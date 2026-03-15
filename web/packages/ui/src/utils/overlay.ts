@@ -1,6 +1,36 @@
 /**
  * Lightweight overlay utility for focus trapping and backdrop management.
  * Used by wf-dialog, wf-drawer, wf-tooltip, and wf-popover.
+ *
+ * ## Why not Lion's OverlayMixin?
+ *
+ * Lion's OverlayMixin and OverlayController are designed around shadow DOM
+ * slot-based architecture:
+ *
+ * 1. **Slot expectations**: OverlayMixin looks for `slot="invoker"`,
+ *    `slot="content"`, and `slot="backdrop"` children projected via shadow DOM.
+ *    Our components use light DOM (`createRenderRoot() → this`), so slots are
+ *    not available.
+ *
+ * 2. **DOM rearrangement**: OverlayController wraps content in a `<dialog>`
+ *    element and moves nodes via `rearrangeNodes()`. This breaks our CSS
+ *    class-based styling (e.g. `.wf-dialog--open`, `.wf-dialog__panel`) because
+ *    the content gets relocated away from the host element.
+ *
+ * 3. **shadowRoot dependency**: `_overlayContentWrapperNode` accesses
+ *    `this.shadowRoot?.querySelector('#overlay-content-node-wrapper')`, which
+ *    returns undefined in light DOM mode.
+ *
+ * 4. **Popper.js coupling**: Local overlays (tooltip, popover) use Popper.js
+ *    for positioning, but our CSS already handles positioning via
+ *    `position: absolute` on content elements.
+ *
+ * These are not individual bugs but fundamental architectural assumptions in
+ * Lion's overlay system. The custom utilities here are intentionally minimal
+ * (~80 lines) and well-tested. If Lion adds light DOM overlay support in a
+ * future version, this file can be removed.
+ *
+ * Investigated: 2026-03-14, Lion @0.16.1
  */
 
 const FOCUSABLE_SELECTOR =
