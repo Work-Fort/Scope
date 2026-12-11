@@ -9,3 +9,5 @@ node_modules/
 /screenshots/
 crates/scope-core/sqlite::memory:*
 .claude/worktrees/
+.nexus/
+.sharkfin/
