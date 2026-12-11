@@ -8,3 +8,4 @@ node_modules/
 /*.png
 /screenshots/
 crates/scope-core/sqlite::memory:*
+.claude/worktrees/
