@@ -6,6 +6,10 @@ type Handedness = 'left' | 'right';
 
 const STORAGE_KEY = 'wf-theme';
 const HANDEDNESS_KEY = 'wf-handedness';
+const TEXT_SCALE_KEY = 'wf-text-scale';
+export const MIN_TEXT_SCALE = 0.8;
+export const MAX_TEXT_SCALE = 1.8;
+const BASE_FONT_REM = 0.875;
 
 function getInitialTheme(): Theme {
   if (typeof window === 'undefined') return 'dark';
@@ -53,5 +57,50 @@ export function closeSidebar(): void {
 }
 export { sidebarOpen };
 
-// Apply saved theme on load (overrides the static "dark" in index.html if user chose light).
+// --- Text size scaling ---
+
+function clampTextScale(scale: number): number {
+  if (!Number.isFinite(scale)) return 1;
+  return Math.min(MAX_TEXT_SCALE, Math.max(MIN_TEXT_SCALE, scale));
+}
+
+function getInitialTextScale(): number {
+  if (typeof window === 'undefined') return 1;
+  const raw = localStorage.getItem(TEXT_SCALE_KEY);
+  if (!raw) return 1;
+  return clampTextScale(Number.parseFloat(raw));
+}
+
+const [textScale, setTextScale] = createSignal<number>(getInitialTextScale());
+
+export function applyTextScale(next: number, persist = true): void {
+  const clamped = clampTextScale(next);
+  setTextScale(clamped);
+  if (typeof document !== 'undefined') {
+    if (clamped === 1) {
+      document.documentElement.style.removeProperty('--void-font-size');
+    } else {
+      document.documentElement.style.setProperty(
+        '--void-font-size',
+        `${(BASE_FONT_REM * clamped).toFixed(4)}rem`,
+      );
+    }
+  }
+  if (persist && typeof window !== 'undefined') {
+    if (clamped === 1) {
+      localStorage.removeItem(TEXT_SCALE_KEY);
+    } else {
+      localStorage.setItem(TEXT_SCALE_KEY, clamped.toFixed(2));
+    }
+  }
+}
+
+export function resetTextScale(): void {
+  applyTextScale(1, true);
+}
+
+export { textScale };
+
+// Apply saved theme and text scale on load.
 applyTheme(getInitialTheme());
+applyTextScale(getInitialTextScale(), false);

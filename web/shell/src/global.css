@@ -44,6 +44,13 @@ void-nav-bar {
   grid-area: nav;
 }
 
+.shell-nav {
+  --void-font-size: 0.875rem;
+  --void-text-xs: 0.75rem;
+  --void-text-sm: 0.8125rem;
+  --void-text-base: 0.875rem;
+}
+
 .shell-nav__brand {
   font-weight: var(--void-weight-semibold);
   font-size: var(--void-text-sm);

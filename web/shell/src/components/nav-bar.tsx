@@ -1,7 +1,7 @@
 import { For, Show, type Component } from 'solid-js';
 import { useNavigate, useLocation, useParams } from '@solidjs/router';
 import { services } from '../stores/services';
-import { theme, toggleTheme, toggleHandedness, handedness, toggleSidebar } from '../stores/theme';
+import { theme, toggleTheme, toggleHandedness, handedness, toggleSidebar, textScale, resetTextScale } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
 import AppLauncher from './app-launcher';
@@ -71,6 +71,14 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         >
           {handedness() === 'right' ? '← Left-handed' : '→ Right-handed'}
         </void-dropdown-menu-item>
+        <Show when={textScale() !== 1}>
+          <void-dropdown-menu-item
+            value="reset-text-scale"
+            on:void-select={() => resetTextScale()}
+          >
+            Reset text size ({Math.round(textScale() * 100)}%)
+          </void-dropdown-menu-item>
+        </Show>
         <void-dropdown-menu-separator />
         <void-dropdown-menu-item
           value="status"

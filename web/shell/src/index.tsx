@@ -5,9 +5,11 @@ import '@voidable/theme/themes/aurora.css';
 import './global.css';
 import { render } from 'solid-js/web';
 import { installTauriShims } from './lib/mobile';
+import { installPinchTextZoom } from './lib/text-zoom';
 import App from './app';
 
 installTauriShims();
+installPinchTextZoom();
 
 if (import.meta.env.DEV) import('@voidable/ui/dev');
 
