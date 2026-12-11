@@ -156,6 +156,8 @@ pub fn run() {
             auth::get_oidc_session,
             auth::get_mobile_service_credentials,
             auth::save_oidc_config,
+            auth::discover_fort,
+            auth::start_fort_login,
             auth::start_oidc_login,
             auth::complete_oidc_callback,
             auth::check_oidc_session,
@@ -212,7 +214,8 @@ pub fn run() {
                 let store = scope_core::open_store(&db_url)
                     .await
                     .expect("Failed to open SQLite store");
-                let state = AppState::new(&api_base_url(), store);
+                let state = AppState::new(&api_base_url(), store, data_dir.clone());
+                state.hydrate_discovered_services("default");
                 if let Err(e) = proxy::start_ws_proxy(state.clone()).await {
                     log::warn!("Failed to start WS proxy: {e}");
                 }
@@ -314,21 +317,27 @@ async fn try_handle_direct_oidc_route_parts(
 
         match service {
             "services" => {
+                let cached = state.get_discovered_services(fort);
+                let services_json = if cached.is_empty() {
+                    serde_json::json!([{
+                        "name": "sharkfin",
+                        "label": "Sharkfin",
+                        "route": "/chat",
+                        "base_url": stored.server_url,
+                        "ui": true,
+                        "connected": true,
+                        "display": "nav",
+                        "ws_paths": ["/ws"]
+                    }])
+                } else {
+                    serde_json::to_value(&cached).unwrap_or_else(|_| serde_json::json!([]))
+                };
                 return Some((
                     200,
                     "application/json".to_string(),
                     serde_json::json!({
                         "fort": stored.fort_name,
-                        "services": [{
-                            "name": "sharkfin",
-                            "label": "Sharkfin",
-                            "route": "/chat",
-                            "base_url": stored.server_url,
-                            "ui": true,
-                            "connected": true,
-                            "display": "nav",
-                            "ws_paths": ["/ws"]
-                        }],
+                        "services": services_json,
                         "conflicts": []
                     })
                     .to_string(),

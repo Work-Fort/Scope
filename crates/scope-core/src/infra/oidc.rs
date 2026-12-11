@@ -33,6 +33,23 @@ pub struct PkceChallenge {
     pub nonce: String,
 }
 
+/// OIDC public-client configuration advertised by Pylon `GET /api/discovery`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FortDiscoveryOidc {
+    pub issuer_url: String,
+    pub client_id: String,
+    #[serde(default = "default_scopes")]
+    pub scopes: Vec<String>,
+}
+
+/// Public fort discovery response from Pylon `GET /api/discovery`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FortDiscovery {
+    #[serde(default)]
+    pub fort: Option<String>,
+    pub oidc: FortDiscoveryOidc,
+}
+
 /// Subset of OIDC provider discovery metadata (`.well-known/openid-configuration`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OidcDiscovery {
@@ -120,6 +137,46 @@ pub fn generate_pkce() -> PkceChallenge {
         state: random_base64url(24),
         nonce: random_base64url(24),
     }
+}
+
+/// Fetch public OIDC sign-in configuration from Pylon `GET <fort_url>/api/discovery`.
+pub async fn discover_fort(
+    client: &reqwest::Client,
+    fort_url: &str,
+) -> Result<FortDiscovery, crate::Error> {
+    let base = fort_url.trim_end_matches('/');
+    let url = format!("{base}/api/discovery");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| crate::Error::Other(format!("Fort discovery failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(crate::Error::Other(format!(
+            "Fort discovery returned {status}: {body}"
+        )));
+    }
+
+    let mut discovery = resp
+        .json::<FortDiscovery>()
+        .await
+        .map_err(|e| crate::Error::Other(format!("invalid fort discovery JSON: {e}")))?;
+
+    discovery.oidc.issuer_url = discovery.oidc.issuer_url.trim().to_string();
+    discovery.oidc.client_id = discovery.oidc.client_id.trim().to_string();
+    if discovery.oidc.issuer_url.is_empty() || discovery.oidc.client_id.is_empty() {
+        return Err(crate::Error::Other(
+            "fort discovery missing required oidc.issuer_url or oidc.client_id".into(),
+        ));
+    }
+    if discovery.oidc.scopes.is_empty() {
+        discovery.oidc.scopes = default_scopes();
+    }
+
+    Ok(discovery)
 }
 
 /// Fetch OIDC discovery metadata from `<issuer_url>/.well-known/openid-configuration`.
@@ -251,20 +308,77 @@ pub async fn exchange_code(
         .map_err(|e| crate::Error::Other(format!("invalid OIDC token JSON: {e}")))
 }
 
-async fn post_session_with_bearer(
+fn token_candidates(tokens: &OidcTokenResponse) -> Result<Vec<&str>, crate::Error> {
+    let mut candidates: Vec<&str> = Vec::new();
+    if let Some(id) = tokens.id_token.as_deref().filter(|s| !s.is_empty()) {
+        candidates.push(id);
+    }
+    if let Some(access) = tokens.access_token.as_deref().filter(|s| !s.is_empty()) {
+        if !candidates.contains(&access) {
+            candidates.push(access);
+        }
+    }
+    if candidates.is_empty() {
+        return Err(crate::Error::Other(
+            "OIDC response contained neither id_token nor access_token".into(),
+        ));
+    }
+    Ok(candidates)
+}
+
+async fn request_with_bearer(
     client: &reqwest::Client,
+    method: reqwest::Method,
     url: &str,
     bearer: &str,
 ) -> Result<(u16, String), crate::Error> {
     let resp = client
-        .post(url)
+        .request(method, url)
         .header("Authorization", format!("Bearer {bearer}"))
         .send()
         .await
-        .map_err(|e| crate::Error::Other(format!("session exchange request failed: {e}")))?;
+        .map_err(|e| crate::Error::Other(format!("authenticated request failed: {e}")))?;
     let status = resp.status().as_u16();
     let body = resp.text().await.unwrap_or_default();
     Ok((status, body))
+}
+
+/// Fetch the authenticated fort service catalog from Pylon `GET <fort_url>/api/services`.
+pub async fn fetch_fort_services(
+    client: &reqwest::Client,
+    fort_url: &str,
+    tokens: &OidcTokenResponse,
+) -> Result<Vec<crate::domain::TrackedService>, crate::Error> {
+    #[derive(Deserialize)]
+    struct ServicesPayload {
+        services: Vec<crate::domain::TrackedService>,
+    }
+
+    let base = fort_url.trim_end_matches('/');
+    let url = format!("{base}/api/services");
+    let candidates = token_candidates(tokens)?;
+
+    let mut last_err = String::new();
+    for (idx, bearer) in candidates.iter().enumerate() {
+        let (status, body) =
+            request_with_bearer(client, reqwest::Method::GET, &url, bearer).await?;
+        if (200..300).contains(&status) {
+            let payload = serde_json::from_str::<ServicesPayload>(&body).map_err(|e| {
+                crate::Error::Other(format!("invalid Pylon services JSON: {e}"))
+            })?;
+            return Ok(payload.services);
+        }
+        last_err = if status == 401 {
+            format!("Pylon rejected OIDC token (401): {body}")
+        } else {
+            format!("Pylon services request failed ({status}): {body}")
+        };
+        if status != 401 || idx + 1 >= candidates.len() {
+            break;
+        }
+    }
+
+    Err(crate::Error::Other(last_err))
 }
 
 /// Exchange an OIDC token response (`id_token` first, falling back to `access_token`
@@ -276,26 +390,12 @@ pub async fn exchange_sharkfin_session(
 ) -> Result<SharkfinSession, crate::Error> {
     let base = server_url.trim_end_matches('/');
     let url = format!("{base}/api/v1/auth/session");
-
-    let mut candidates: Vec<&str> = Vec::new();
-    if let Some(id) = tokens.id_token.as_deref().filter(|s| !s.is_empty()) {
-        candidates.push(id);
-    }
-    if let Some(access) = tokens.access_token.as_deref().filter(|s| !s.is_empty()) {
-        if !candidates.contains(&access) {
-            candidates.push(access);
-        }
-    }
-
-    if candidates.is_empty() {
-        return Err(crate::Error::Other(
-            "OIDC response contained neither id_token nor access_token".into(),
-        ));
-    }
+    let candidates = token_candidates(tokens)?;
 
     let mut last_err = String::new();
     for (idx, bearer) in candidates.iter().enumerate() {
-        let (status, body) = post_session_with_bearer(client, &url, bearer).await?;
+        let (status, body) =
+            request_with_bearer(client, reqwest::Method::POST, &url, bearer).await?;
         if (200..300).contains(&status) {
             return serde_json::from_str::<SharkfinSession>(&body).map_err(|e| {
                 crate::Error::Other(format!("invalid Sharkfin session JSON: {e}"))
@@ -547,5 +647,98 @@ mod tests {
             .await
             .unwrap();
         assert!(after.is_none());
+    }
+
+    #[tokio::test]
+    async fn discover_fort_and_fetch_services_with_bearer_fallback() {
+        async fn discovery_ep() -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "fort": "primary",
+                "oidc": {
+                    "issuer_url": "https://id.example.com",
+                    "client_id": "scope-mobile",
+                    "scopes": []
+                }
+            }))
+        }
+
+        async fn services_ep(headers: HeaderMap) -> (StatusCode, Json<serde_json::Value>) {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth == "Bearer accepted-access-token" {
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "services": [{
+                            "name": "sharkfin",
+                            "label": "Sharkfin",
+                            "route": "/chat",
+                            "base_url": "https://chat.example.com",
+                            "ui": true,
+                            "connected": true,
+                            "display": "nav",
+                            "ws_paths": ["/ws"],
+                            "notification_path": "/notifications/subscribe"
+                        }]
+                    })),
+                )
+            } else {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "error": "invalid token" })),
+                )
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+
+        let app = Router::new()
+            .route("/api/discovery", get(discovery_ep))
+            .route("/api/services", get(services_ep));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let fort = discover_fort(&client, &addr).await.unwrap();
+        assert_eq!(fort.fort.as_deref(), Some("primary"));
+        assert_eq!(fort.oidc.issuer_url, "https://id.example.com");
+        assert_eq!(fort.oidc.client_id, "scope-mobile");
+        assert_eq!(fort.oidc.scopes, vec!["openid", "profile", "email", "groups"]);
+
+        let svcs = fetch_fort_services(
+            &client,
+            &addr,
+            &OidcTokenResponse {
+                id_token: Some("rejected-id-token".into()),
+                access_token: Some("accepted-access-token".into()),
+                refresh_token: None,
+                expires_in: None,
+                token_type: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(svcs.len(), 1);
+        assert_eq!(svcs[0].name, "sharkfin");
+        assert_eq!(svcs[0].base_url, "https://chat.example.com");
+
+        let err = fetch_fort_services(
+            &client,
+            &addr,
+            &OidcTokenResponse {
+                id_token: Some("wrong-token".into()),
+                access_token: None,
+                refresh_token: None,
+                expires_in: None,
+                token_type: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("401"));
     }
 }

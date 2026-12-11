@@ -70,6 +70,7 @@ pub struct PendingOidcLogin {
     pub config: OidcConfig,
     pub discovery: OidcDiscovery,
     pub pkce: PkceChallenge,
+    pub pylon_url: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -103,10 +104,16 @@ pub struct AppState {
     pub discovery: Arc<ServiceDiscovery>,
     pub api_base: Url,
     pub ws_proxy_port: Arc<AtomicU16>,
+    pub data_dir: std::path::PathBuf,
+    pub discovered_services: Arc<Mutex<HashMap<String, Vec<scope_core::domain::TrackedService>>>>,
 }
 
 impl AppState {
-    pub fn new(api_base_url: &str, store: Arc<dyn Store>) -> Self {
+    pub fn new(
+        api_base_url: &str,
+        store: Arc<dyn Store>,
+        data_dir: std::path::PathBuf,
+    ) -> Self {
         let client = tls::build_reqwest_client(Duration::from_secs(15), &[]).unwrap_or_else(|e| {
             log::warn!("falling back to default Tauri reqwest client: {e}");
             reqwest::Client::builder()
@@ -124,7 +131,70 @@ impl AppState {
             discovery: Arc::new(ServiceDiscovery::new()),
             api_base: Url::parse(api_base_url).expect("Invalid API base URL"),
             ws_proxy_port: Arc::new(AtomicU16::new(0)),
+            data_dir,
+            discovered_services: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn services_cache_path(&self, fort: &str) -> std::path::PathBuf {
+        let safe: String = fort
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        self.data_dir.join(format!("services-{safe}.json"))
+    }
+
+    pub fn set_discovered_services(
+        &self,
+        fort: &str,
+        services: Vec<scope_core::domain::TrackedService>,
+    ) {
+        let path = self.services_cache_path(fort);
+        if let Ok(json) = serde_json::to_string(&services) {
+            let _ = std::fs::write(path, json);
+        }
+        self.discovered_services
+            .lock()
+            .unwrap()
+            .insert(fort.to_string(), services);
+    }
+
+    pub fn get_discovered_services(&self, fort: &str) -> Vec<scope_core::domain::TrackedService> {
+        self.discovered_services
+            .lock()
+            .unwrap()
+            .get(fort)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn hydrate_discovered_services(&self, fort: &str) {
+        let path = self.services_cache_path(fort);
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(services) =
+                serde_json::from_str::<Vec<scope_core::domain::TrackedService>>(&raw)
+            {
+                self.discovered_services
+                    .lock()
+                    .unwrap()
+                    .insert(fort.to_string(), services);
+            }
+        }
+    }
+
+    pub fn resolve_service_base_url(&self, fort: &str, service: &str) -> Option<String> {
+        self.discovered_services
+            .lock()
+            .unwrap()
+            .get(fort)
+            .and_then(|svcs| svcs.iter().find(|s| s.name == service))
+            .map(|s| s.base_url.trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty())
+    }
+
+    pub fn clear_discovered_services(&self, fort: &str) {
+        self.discovered_services.lock().unwrap().remove(fort);
+        let _ = std::fs::remove_file(self.services_cache_path(fort));
     }
 }
 
@@ -178,13 +248,19 @@ pub async fn proxy_request(
         .map(|t| t.jwt);
 
     if let Some((fort, service, service_path)) = extract_fort_service_path(path) {
-        if let Ok(Some(oidc)) = state.store.get_oidc_session(fort).await {
-            if service != "services" && service != "session" && service != "notifications" && service != "config" {
-                let bearer = in_mem_token.or(oidc.session_token);
+        if service != "services" && service != "session" && service != "notifications" && service != "config" {
+            let oidc = state.store.get_oidc_session(fort).await.ok().flatten();
+            let target_base = state.resolve_service_base_url(fort, service).or_else(|| {
+                oidc.as_ref()
+                    .map(|o| o.server_url.clone())
+                    .filter(|u| !u.is_empty())
+            });
+            if let Some(base_url) = target_base {
+                let bearer = in_mem_token.or_else(|| oidc.and_then(|o| o.session_token));
                 let resp = state
                     .proxy
                     .forward_http(
-                        &oidc.server_url,
+                        &base_url,
                         method,
                         &service_path,
                         query,
@@ -367,10 +443,20 @@ async fn handle_ws_connection(state: AppState, stream: tokio::net::TcpStream) ->
     };
 
     let (backend_base, target_path, bearer) =
-        if let Some((fort, _service, service_path)) = extract_fort_service_path(path) {
+        if let Some((fort, service, service_path)) = extract_fort_service_path(path) {
             let in_mem = state.tokens.get(fort).map(|t| t.jwt);
-            if let Ok(Some(oidc)) = state.store.get_oidc_session(fort).await {
-                (to_ws_base(&oidc.server_url), service_path, in_mem.or(oidc.session_token))
+            let oidc = state.store.get_oidc_session(fort).await.ok().flatten();
+            let resolved_base = state.resolve_service_base_url(fort, service).or_else(|| {
+                oidc.as_ref()
+                    .map(|o| o.server_url.clone())
+                    .filter(|u| !u.is_empty())
+            });
+            if let Some(base_url) = resolved_base {
+                (
+                    to_ws_base(&base_url),
+                    service_path,
+                    in_mem.or_else(|| oidc.and_then(|o| o.session_token)),
+                )
             } else {
                 (to_ws_base(state.api_base.as_str()), path.to_string(), in_mem)
             }
@@ -441,6 +527,7 @@ mod tests {
                     end_session_endpoint: None,
                 },
                 pkce: pkce.clone(),
+                pylon_url: None,
             },
         );
         let taken = store.take("default").unwrap();

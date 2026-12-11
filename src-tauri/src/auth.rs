@@ -57,6 +57,8 @@ pub struct CompleteOidcResponse {
     pub fort_name: String,
     pub server_url: String,
     pub session_token: String,
+    #[serde(default)]
+    pub notification_url: Option<String>,
     pub expires_at: Option<String>,
     pub identity: Option<SharkfinIdentity>,
     pub last_notification_id: i64,
@@ -138,6 +140,7 @@ pub async fn login(
 #[tauri::command]
 pub async fn logout(state: State<'_, AppState>, fort: String) -> Result<(), String> {
     state.tokens.remove(&fort);
+    state.clear_discovered_services(&fort);
     Ok(())
 }
 
@@ -321,6 +324,80 @@ pub async fn save_oidc_config(
         .map_err(|e| e.to_string())
 }
 
+/// Tauri command: discover public OIDC sign-in settings from Pylon `GET /api/discovery`.
+#[tauri::command]
+pub async fn discover_fort(
+    state: State<'_, AppState>,
+    fort_url: String,
+) -> Result<oidc::FortDiscovery, String> {
+    let fort_url = validate_endpoint_url(&fort_url, "fort_url")?;
+    oidc::discover_fort(&state.client, &fort_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Tauri command: start OIDC PKCE login by discovering issuer & client_id from a Fort/Pylon URL.
+#[tauri::command]
+pub async fn start_fort_login(
+    state: State<'_, AppState>,
+    fort: String,
+    fort_url: String,
+    redirect_uri: String,
+) -> Result<StartOidcResponse, String> {
+    let fort_url = validate_endpoint_url(&fort_url, "fort_url")?;
+    let redirect_uri = redirect_uri.trim().to_string();
+    if redirect_uri.is_empty() {
+        return Err("redirect_uri is required".into());
+    }
+
+    let fort_disc = oidc::discover_fort(&state.client, &fort_url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let issuer_url = validate_endpoint_url(&fort_disc.oidc.issuer_url, "issuer_url")?;
+    let client_id = fort_disc.oidc.client_id.trim().to_string();
+    let scopes = if fort_disc.oidc.scopes.is_empty() {
+        vec![
+            "openid".into(),
+            "profile".into(),
+            "email".into(),
+            "groups".into(),
+        ]
+    } else {
+        fort_disc.oidc.scopes
+    };
+
+    let config = OidcConfig {
+        server_url: fort_url.clone(),
+        issuer_url: issuer_url.clone(),
+        client_id,
+        redirect_uri,
+        scopes,
+    };
+
+    let discovery = oidc::discover(&state.client, &issuer_url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let pkce = oidc::generate_pkce();
+    let auth_url = oidc::build_authorization_url(&discovery, &config, &pkce)
+        .map_err(|e| e.to_string())?;
+
+    let state_param = pkce.state.clone();
+    state.pending_oidc.insert(
+        &fort,
+        PendingOidcLogin {
+            config,
+            discovery,
+            pkce,
+            pylon_url: Some(fort_url),
+        },
+    );
+
+    Ok(StartOidcResponse {
+        auth_url,
+        state: state_param,
+    })
+}
+
 /// Tauri command: start an OIDC PKCE login flow and return the authorization URL to open in a browser / Custom Tab.
 #[tauri::command]
 pub async fn start_oidc_login(
@@ -370,6 +447,7 @@ pub async fn start_oidc_login(
             config,
             discovery,
             pkce,
+            pylon_url: None,
         },
     );
 
@@ -404,13 +482,56 @@ pub async fn complete_oidc_callback(
     .await
     .map_err(|e| e.to_string())?;
 
-    let session = oidc::exchange_sharkfin_session(
-        &state.client,
-        &pending.config.server_url,
-        &oidc_tokens,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let (server_url, session_token, expires_at, identity, notification_url) =
+        if let Some(ref pylon_url) = pending.pylon_url {
+            let services = oidc::fetch_fort_services(&state.client, pylon_url, &oidc_tokens)
+                .await
+                .map_err(|e| e.to_string())?;
+            state.set_discovered_services(&fort, services.clone());
+
+            let sharkfin_url = services
+                .iter()
+                .find(|s| s.name == "sharkfin" || s.notification_path.is_some())
+                .map(|s| s.base_url.trim_end_matches('/').to_string())
+                .filter(|u| !u.is_empty());
+
+            if let Some(sf_url) = sharkfin_url {
+                let session = oidc::exchange_sharkfin_session(&state.client, &sf_url, &oidc_tokens)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                (
+                    sf_url.clone(),
+                    session.token,
+                    session.expires_at,
+                    session.identity,
+                    Some(sf_url),
+                )
+            } else {
+                let fallback_token = oidc_tokens
+                    .id_token
+                    .clone()
+                    .or_else(|| oidc_tokens.access_token.clone())
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| "OIDC response did not include an access or ID token".to_string())?;
+                (pylon_url.clone(), fallback_token, None, None, None)
+            }
+        } else {
+            state.clear_discovered_services(&fort);
+            let session = oidc::exchange_sharkfin_session(
+                &state.client,
+                &pending.config.server_url,
+                &oidc_tokens,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            (
+                pending.config.server_url.clone(),
+                session.token,
+                session.expires_at,
+                session.identity,
+                Some(pending.config.server_url.clone()),
+            )
+        };
 
     let existing_cursor = state
         .store
@@ -418,23 +539,22 @@ pub async fn complete_oidc_callback(
         .await
         .ok()
         .flatten()
-        .filter(|e| e.server_url == pending.config.server_url)
+        .filter(|e| e.server_url == server_url)
         .map(|e| e.last_notification_id)
         .unwrap_or(0);
 
-    let identity_json = session
-        .identity
+    let identity_json = identity
         .as_ref()
         .and_then(|id| serde_json::to_string(id).ok());
 
     let stored = StoredOidcSession {
         fort_name: fort.clone(),
-        server_url: pending.config.server_url.clone(),
+        server_url: server_url.clone(),
         issuer_url: pending.config.issuer_url.clone(),
         client_id: pending.config.client_id.clone(),
         redirect_uri: pending.config.redirect_uri.clone(),
-        session_token: Some(session.token.clone()),
-        expires_at: session.expires_at.clone(),
+        session_token: Some(session_token.clone()),
+        expires_at: expires_at.clone(),
         identity_json,
         last_notification_id: existing_cursor,
     };
@@ -449,19 +569,20 @@ pub async fn complete_oidc_callback(
     state.tokens.set(
         &fort,
         FortTokens {
-            jwt: session.token.clone(),
+            jwt: session_token.clone(),
             refresh_token: String::new(),
             expiry: Instant::now() + Duration::from_secs(30 * 24 * 3600),
-            auth_url: pending.config.server_url.clone(),
+            auth_url: server_url.clone(),
         },
     );
 
     Ok(CompleteOidcResponse {
         fort_name: fort,
-        server_url: pending.config.server_url,
-        session_token: session.token,
-        expires_at: session.expires_at,
-        identity: session.identity,
+        server_url,
+        session_token,
+        notification_url,
+        expires_at,
+        identity,
         last_notification_id: existing_cursor,
     })
 }
@@ -560,6 +681,7 @@ pub async fn oidc_logout(state: State<'_, AppState>, fort: String) -> Result<(),
             .map_err(|e| e.to_string())?;
     }
     state.tokens.remove(&fort);
+    state.clear_discovered_services(&fort);
     Ok(())
 }
 

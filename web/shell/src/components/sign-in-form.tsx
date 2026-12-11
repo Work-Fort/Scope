@@ -7,6 +7,7 @@ import {
   isTauri,
   openOidcUrl,
   startAndroidNotifications,
+  startFortLogin,
   startOidcLogin,
 } from '../lib/mobile';
 
@@ -22,7 +23,10 @@ function defaultRedirect(): string {
 }
 
 const SignInForm: Component<SignInFormProps> = (props) => {
-  // OIDC + PKCE state (Tauri / mobile)
+  // Primary Fort URL discovery state (Tauri / mobile)
+  const [fortUrl, setFortUrl] = createSignal('');
+
+  // Manual OIDC + PKCE fallback state (Tauri / mobile)
   const [serverUrl, setServerUrl] = createSignal('');
   const [issuerUrl, setIssuerUrl] = createSignal('');
   const [clientId, setClientId] = createSignal('');
@@ -43,9 +47,9 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     setLoading(true);
     try {
       const session = await completeOidcCallback(props.fort, callbackUrl.trim());
-      if (isAndroid()) {
+      if (isAndroid() && session.notification_url) {
         startAndroidNotifications(
-          session.server_url,
+          session.notification_url,
           session.session_token,
           session.fort_name,
         );
@@ -64,6 +68,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     try {
       const existing = await getOidcSession(props.fort);
       if (existing) {
+        setFortUrl(existing.server_url);
         setServerUrl(existing.server_url);
         setIssuerUrl(existing.issuer_url);
         setClientId(existing.client_id);
@@ -87,6 +92,31 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     window.addEventListener('workfort:oidc-callback', onCallbackEvent);
     onCleanup(() => window.removeEventListener('workfort:oidc-callback', onCallbackEvent));
   });
+
+  async function handleFortStart(e: Event) {
+    e.preventDefault();
+    setError('');
+
+    if (!fortUrl().trim()) {
+      setError('Fort URL is required');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { auth_url } = await startFortLogin({
+        fort: props.fort,
+        fortUrl: fortUrl().trim(),
+        redirectUri: redirectUri().trim() || defaultRedirect(),
+      });
+      setAwaitingCallback(true);
+      openOidcUrl(auth_url);
+    } catch (err: any) {
+      setError(typeof err === 'string' ? err : err?.message ?? 'Failed to discover fort');
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleOidcStart(e: Event) {
     e.preventDefault();
@@ -191,48 +221,19 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           </form>
         }
       >
-        <form onSubmit={handleOidcStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
-          <void-field label="Sharkfin Server URL" helper="Your fort communication server" required>
+        <form onSubmit={handleFortStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
+          <void-field label="Fort URL" helper="Your fort's Pylon address — issuer and client settings are discovered automatically" required>
             <void-input
               type="url"
-              name="server_url"
-              placeholder="https://chat.example.com"
+              name="fort_url"
+              placeholder="https://fort.example.com"
               required
-              value={serverUrl()}
-              on:void-input={(e) => setServerUrl(e.detail.value)}
-            />
-          </void-field>
-          <void-field label="OIDC Issuer URL" helper="Identity provider supporting PKCE" required>
-            <void-input
-              type="url"
-              name="issuer_url"
-              placeholder="https://id.example.com"
-              required
-              value={issuerUrl()}
-              on:void-input={(e) => setIssuerUrl(e.detail.value)}
-            />
-          </void-field>
-          <void-field label="OIDC Public Client ID" required>
-            <void-input
-              type="text"
-              name="client_id"
-              placeholder="your-public-client-id"
-              required
-              value={clientId()}
-              on:void-input={(e) => setClientId(e.detail.value)}
-            />
-          </void-field>
-          <void-field label="Redirect URI" helper="Must match the OIDC client callback URI" required>
-            <void-input
-              type="text"
-              name="redirect_uri"
-              required
-              value={redirectUri()}
-              on:void-input={(e) => setRedirectUri(e.detail.value)}
+              value={fortUrl()}
+              on:void-input={(e) => setFortUrl(e.detail.value)}
             />
           </void-field>
           <void-button variant="filled" type="submit" disabled={loading()} style="margin-top: var(--void-space-sm);">
-            {loading() ? 'Connecting...' : 'Sign in with OIDC / Passkey'}
+            {loading() ? 'Connecting...' : 'Sign In'}
           </void-button>
         </form>
 
@@ -264,6 +265,55 @@ const SignInForm: Component<SignInFormProps> = (props) => {
 
         <div style="margin-top: var(--void-space-xl);">
           <void-accordion>
+            <void-accordion-item>
+              <void-accordion-trigger>Direct server / manual OIDC config</void-accordion-trigger>
+              <void-accordion-content>
+                <form onSubmit={handleOidcStart} style="display: flex; flex-direction: column; gap: var(--void-space-md); padding-top: var(--void-space-sm);">
+                  <void-field label="Sharkfin Server URL" required>
+                    <void-input
+                      type="url"
+                      name="server_url"
+                      placeholder="https://chat.example.com"
+                      required
+                      value={serverUrl()}
+                      on:void-input={(e) => setServerUrl(e.detail.value)}
+                    />
+                  </void-field>
+                  <void-field label="OIDC Issuer URL" required>
+                    <void-input
+                      type="url"
+                      name="issuer_url"
+                      placeholder="https://id.example.com"
+                      required
+                      value={issuerUrl()}
+                      on:void-input={(e) => setIssuerUrl(e.detail.value)}
+                    />
+                  </void-field>
+                  <void-field label="OIDC Public Client ID" required>
+                    <void-input
+                      type="text"
+                      name="client_id"
+                      placeholder="your-public-client-id"
+                      required
+                      value={clientId()}
+                      on:void-input={(e) => setClientId(e.detail.value)}
+                    />
+                  </void-field>
+                  <void-field label="Redirect URI" required>
+                    <void-input
+                      type="text"
+                      name="redirect_uri"
+                      required
+                      value={redirectUri()}
+                      on:void-input={(e) => setRedirectUri(e.detail.value)}
+                    />
+                  </void-field>
+                  <void-button variant="outline" type="submit" disabled={loading()}>
+                    {loading() ? 'Connecting...' : 'Sign in with Manual OIDC'}
+                  </void-button>
+                </form>
+              </void-accordion-content>
+            </void-accordion-item>
             <void-accordion-item>
               <void-accordion-trigger>Legacy password sign-in</void-accordion-trigger>
               <void-accordion-content>

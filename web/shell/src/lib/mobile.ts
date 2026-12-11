@@ -28,9 +28,19 @@ export interface CompleteOidcResponse {
   fort_name: string;
   server_url: string;
   session_token: string;
+  notification_url?: string | null;
   expires_at?: string | null;
   identity?: OidcSessionView['identity'];
   last_notification_id: number;
+}
+
+export interface FortDiscovery {
+  fort?: string | null;
+  oidc: {
+    issuer_url: string;
+    client_id: string;
+    scopes: string[];
+  };
 }
 
 export interface MobileServiceStatus {
@@ -82,6 +92,22 @@ export async function getOidcSession(fort: string): Promise<OidcSessionView | nu
 export async function getMobileServiceCredentials(fort: string): Promise<MobileServiceCredentials | null> {
   if (!isTauri()) return null;
   return invokeTauri<MobileServiceCredentials | null>('get_mobile_service_credentials', { fort });
+}
+
+export async function discoverFort(fortUrl: string): Promise<FortDiscovery> {
+  return invokeTauri('discover_fort', { fortUrl });
+}
+
+export async function startFortLogin(params: {
+  fort: string;
+  fortUrl: string;
+  redirectUri: string;
+}): Promise<{ auth_url: string; state: string }> {
+  return invokeTauri('start_fort_login', {
+    fort: params.fort,
+    fortUrl: params.fortUrl,
+    redirectUri: params.redirectUri,
+  });
 }
 
 export async function startOidcLogin(params: {
