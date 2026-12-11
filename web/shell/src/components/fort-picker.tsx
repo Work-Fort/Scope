@@ -36,7 +36,7 @@ const FortPicker: Component = () => {
   return (
     <Show when={!forts.loading && !checking()} fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
       <Show
-        when={forts() && forts()!.length !== 1}
+        when={forts() && forts()!.length > 1}
         fallback={
           forts() && forts()!.length === 1
             ? <Navigate href={`/forts/${forts()![0].name}`} />
