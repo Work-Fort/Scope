@@ -1,6 +1,7 @@
 export interface OidcSessionView {
   fort_name: string;
   server_url: string;
+  pylon_url?: string | null;
   issuer_url: string;
   client_id: string;
   redirect_uri: string;
@@ -99,15 +100,21 @@ export async function discoverFort(fortUrl: string): Promise<FortDiscovery> {
   return invokeTauri('discover_fort', { fortUrl });
 }
 
+export type StartFortLoginResponse =
+  | { status: 'ready'; auth_url: string; state: string }
+  | { status: 'http_fallback_required'; http_url: string; https_url: string; reason: string };
+
 export async function startFortLogin(params: {
   fort: string;
   fortUrl: string;
   redirectUri: string;
-}): Promise<{ auth_url: string; state: string }> {
+  allowInsecureHttp?: boolean;
+}): Promise<StartFortLoginResponse> {
   return invokeTauri('start_fort_login', {
     fort: params.fort,
     fortUrl: params.fortUrl,
     redirectUri: params.redirectUri,
+    allowInsecureHttp: params.allowInsecureHttp ?? false,
   });
 }
 

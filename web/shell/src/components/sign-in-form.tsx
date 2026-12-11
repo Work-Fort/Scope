@@ -25,6 +25,11 @@ function defaultRedirect(): string {
 const SignInForm: Component<SignInFormProps> = (props) => {
   // Primary Fort URL discovery state (Tauri / mobile)
   const [fortUrl, setFortUrl] = createSignal('');
+  const [httpFallback, setHttpFallback] = createSignal<{
+    httpUrl: string;
+    httpsUrl: string;
+    reason: string;
+  } | null>(null);
 
   // Manual OIDC + PKCE fallback state (Tauri / mobile)
   const [serverUrl, setServerUrl] = createSignal('');
@@ -68,7 +73,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     try {
       const existing = await getOidcSession(props.fort);
       if (existing) {
-        setFortUrl(existing.server_url);
+        setFortUrl(existing.pylon_url || existing.server_url);
         setServerUrl(existing.server_url);
         setIssuerUrl(existing.issuer_url);
         setClientId(existing.client_id);
@@ -93,29 +98,45 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     onCleanup(() => window.removeEventListener('workfort:oidc-callback', onCallbackEvent));
   });
 
-  async function handleFortStart(e: Event) {
-    e.preventDefault();
+  async function submitFortLogin(targetUrl: string, allowInsecureHttp: boolean) {
     setError('');
-
-    if (!fortUrl().trim()) {
-      setError('Fort URL is required');
-      return;
-    }
-
     setLoading(true);
     try {
-      const { auth_url } = await startFortLogin({
+      const res = await startFortLogin({
         fort: props.fort,
-        fortUrl: fortUrl().trim(),
+        fortUrl: targetUrl,
         redirectUri: redirectUri().trim() || defaultRedirect(),
+        allowInsecureHttp,
       });
+      if (res.status === 'http_fallback_required') {
+        setHttpFallback({
+          httpUrl: res.http_url,
+          httpsUrl: res.https_url,
+          reason: res.reason,
+        });
+        return;
+      }
+      setHttpFallback(null);
       setAwaitingCallback(true);
-      openOidcUrl(auth_url);
+      openOidcUrl(res.auth_url);
     } catch (err: any) {
       setError(typeof err === 'string' ? err : err?.message ?? 'Failed to discover fort');
     } finally {
       setLoading(false);
     }
+  }
+
+  async function handleFortStart(e: Event) {
+    e.preventDefault();
+    setError('');
+    setHttpFallback(null);
+
+    if (!fortUrl().trim()) {
+      setError('Fort address is required');
+      return;
+    }
+
+    await submitFortLogin(fortUrl().trim(), false);
   }
 
   async function handleOidcStart(e: Event) {
@@ -222,20 +243,56 @@ const SignInForm: Component<SignInFormProps> = (props) => {
         }
       >
         <form onSubmit={handleFortStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
-          <void-field label="Fort URL" helper="Your fort's Pylon address. Issuer and client settings are discovered automatically." required>
+          <void-field label="Fort Address" helper="Enter a hostname or URL. HTTPS is tried first automatically." required>
             <void-input
-              type="url"
+              type="text"
+              inputmode="url"
+              autocapitalize="none"
+              autocomplete="url"
+              spellcheck="false"
               name="fort_url"
-              placeholder="https://fort.example.com"
+              placeholder="fort.example.com"
               required
               value={fortUrl()}
-              on:void-input={(e) => setFortUrl(e.detail.value)}
+              on:void-input={(e) => {
+                setFortUrl(e.detail.value);
+                setHttpFallback(null);
+              }}
             />
           </void-field>
           <void-button variant="filled" type="submit" disabled={loading()} style="margin-top: var(--void-space-sm);">
             {loading() ? 'Connecting...' : 'Sign In'}
           </void-button>
         </form>
+
+        <Show when={httpFallback()}>
+          {(fb) => (
+            <void-banner color="warning" style="margin-top: var(--void-space-md);">
+              <void-banner-title>Unencrypted HTTP connection</void-banner-title>
+              <void-banner-description>
+                {`Could not connect securely over HTTPS (${fb().httpsUrl}). ${fb().httpUrl} responded over plain HTTP, which does not encrypt credentials or traffic.`}
+              </void-banner-description>
+              <void-banner-actions>
+                <void-button
+                  size="sm"
+                  variant="outline"
+                  disabled={loading()}
+                  on:void-click={() => void submitFortLogin(fb().httpUrl, true)}
+                >
+                  Continue over HTTP
+                </void-button>
+                <void-button
+                  size="sm"
+                  variant="ghost"
+                  disabled={loading()}
+                  on:void-click={() => setHttpFallback(null)}
+                >
+                  Cancel
+                </void-button>
+              </void-banner-actions>
+            </void-banner>
+          )}
+        </Show>
 
         <Show when={awaitingCallback()}>
           <div style="margin-top: var(--void-space-lg); display: flex; flex-direction: column; gap: var(--void-space-sm);">

@@ -29,6 +29,8 @@ struct AuthResponse {
 pub struct OidcSessionView {
     pub fort_name: String,
     pub server_url: String,
+    #[serde(default)]
+    pub pylon_url: Option<String>,
     pub issuer_url: String,
     pub client_id: String,
     pub redirect_uri: String,
@@ -53,6 +55,20 @@ pub struct StartOidcResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum StartFortLoginResponse {
+    Ready {
+        auth_url: String,
+        state: String,
+    },
+    HttpFallbackRequired {
+        http_url: String,
+        https_url: String,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct CompleteOidcResponse {
     pub fort_name: String,
     pub server_url: String,
@@ -71,15 +87,71 @@ pub struct OidcSessionCheck {
     pub identity: Option<SharkfinIdentity>,
 }
 
-/// Validate a configured server or OIDC issuer URL (HTTPS required, except localhost/127.0.0.1 for local tests).
-pub fn validate_endpoint_url(raw: &str, field_name: &str) -> Result<String, String> {
+fn is_local_host(url: &Url) -> bool {
+    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ParsedFortEndpoint {
+    ExplicitHttps(String),
+    ExplicitHttp { url: String, is_local: bool },
+    BareHost { https_url: String, http_url: String, is_local: bool },
+}
+
+fn parse_fort_endpoint(raw: &str) -> Result<ParsedFortEndpoint, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("fort_url is required".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        let canonical = format!("https://{}", &trimmed[8..]);
+        let url = Url::parse(&canonical).map_err(|e| format!("Invalid fort_url: {e}"))?;
+        if url.host_str().is_none_or(str::is_empty) {
+            return Err("Invalid fort_url: missing host".into());
+        }
+        return Ok(ParsedFortEndpoint::ExplicitHttps(canonical));
+    }
+    if lower.starts_with("http://") {
+        let canonical = format!("http://{}", &trimmed[7..]);
+        let url = Url::parse(&canonical).map_err(|e| format!("Invalid fort_url: {e}"))?;
+        if url.host_str().is_none_or(str::is_empty) {
+            return Err("Invalid fort_url: missing host".into());
+        }
+        return Ok(ParsedFortEndpoint::ExplicitHttp {
+            is_local: is_local_host(&url),
+            url: canonical,
+        });
+    }
+    if let Some((scheme, _)) = trimmed.split_once("://") {
+        return Err(format!("Unsupported scheme '{scheme}' for fort_url"));
+    }
+
+    let https_url = format!("https://{trimmed}");
+    let parsed = Url::parse(&https_url).map_err(|e| format!("Invalid fort_url: {e}"))?;
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err("Invalid fort_url: missing host".into());
+    }
+    let http_url = format!("http://{trimmed}");
+    Ok(ParsedFortEndpoint::BareHost {
+        is_local: is_local_host(&parsed),
+        https_url,
+        http_url,
+    })
+}
+
+/// Validate a configured server or OIDC issuer URL (HTTPS required, except localhost/127.0.0.1 or when allowed).
+pub fn validate_endpoint_url_with_http(
+    raw: &str,
+    field_name: &str,
+    allow_insecure_http: bool,
+) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     let url = Url::parse(trimmed).map_err(|e| format!("Invalid {field_name}: {e}"))?;
     match url.scheme() {
         "https" => Ok(trimmed.to_string()),
         "http" => {
-            let host = url.host_str().unwrap_or("");
-            if host == "localhost" || host == "127.0.0.1" {
+            if is_local_host(&url) || allow_insecure_http {
                 Ok(trimmed.to_string())
             } else {
                 Err(format!("{field_name} must use https:// (http:// only allowed for localhost)"))
@@ -87,6 +159,11 @@ pub fn validate_endpoint_url(raw: &str, field_name: &str) -> Result<String, Stri
         }
         other => Err(format!("Unsupported scheme '{other}' for {field_name}")),
     }
+}
+
+/// Validate a configured server or OIDC issuer URL (HTTPS required, except localhost/127.0.0.1 for local tests).
+pub fn validate_endpoint_url(raw: &str, field_name: &str) -> Result<String, String> {
+    validate_endpoint_url_with_http(raw, field_name, false)
 }
 
 /// Tauri command: login to a specific fort with email/password (legacy Passport flow).
@@ -220,6 +297,7 @@ pub async fn get_oidc_session(
         OidcSessionView {
             fort_name: s.fort_name,
             server_url: s.server_url,
+            pylon_url: s.pylon_url,
             issuer_url: s.issuer_url,
             client_id: s.client_id,
             redirect_uri: s.redirect_uri,
@@ -345,8 +423,17 @@ pub async fn discover_fort(
     state: State<'_, AppState>,
     fort_url: String,
 ) -> Result<oidc::FortDiscovery, String> {
-    let fort_url = validate_endpoint_url(&fort_url, "fort_url")?;
-    oidc::discover_fort(&state.client, &fort_url)
+    let target_url = match parse_fort_endpoint(&fort_url)? {
+        ParsedFortEndpoint::ExplicitHttps(u) => u,
+        ParsedFortEndpoint::ExplicitHttp { url, is_local } => {
+            if !is_local {
+                return Err("fort_url must use https:// (http:// requires explicit user confirmation)".into());
+            }
+            url
+        }
+        ParsedFortEndpoint::BareHost { https_url, .. } => https_url,
+    };
+    oidc::discover_fort(&state.client, &target_url)
         .await
         .map_err(|e| e.to_string())
 }
@@ -358,17 +445,76 @@ pub async fn start_fort_login(
     fort: String,
     fort_url: String,
     redirect_uri: String,
-) -> Result<StartOidcResponse, String> {
-    let fort_url = validate_endpoint_url(&fort_url, "fort_url")?;
+    allow_insecure_http: Option<bool>,
+) -> Result<StartFortLoginResponse, String> {
+    let parsed_endpoint = parse_fort_endpoint(&fort_url)?;
     let redirect_uri = redirect_uri.trim().to_string();
     if redirect_uri.is_empty() {
         return Err("redirect_uri is required".into());
     }
+    let allow_http = allow_insecure_http.unwrap_or(false);
 
-    let fort_disc = oidc::discover_fort(&state.client, &fort_url)
-        .await
-        .map_err(|e| e.to_string())?;
-    let issuer_url = validate_endpoint_url(&fort_disc.oidc.issuer_url, "issuer_url")?;
+    let (resolved_fort_url, fort_disc) = match parsed_endpoint {
+        ParsedFortEndpoint::ExplicitHttps(url) => {
+            let disc = oidc::discover_fort(&state.client, &url)
+                .await
+                .map_err(|e| e.to_string())?;
+            (url, disc)
+        }
+        ParsedFortEndpoint::ExplicitHttp { url, is_local } => {
+            let disc = oidc::discover_fort(&state.client, &url)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !is_local && !allow_http {
+                let https_url = format!("https://{}", url.trim_start_matches("http://"));
+                return Ok(StartFortLoginResponse::HttpFallbackRequired {
+                    http_url: url,
+                    https_url,
+                    reason: "Plain HTTP was entered without HTTPS".into(),
+                });
+            }
+            (url, disc)
+        }
+        ParsedFortEndpoint::BareHost {
+            https_url,
+            http_url,
+            is_local,
+        } => {
+            if allow_http {
+                let disc = oidc::discover_fort(&state.client, &http_url)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                (http_url, disc)
+            } else {
+                match oidc::discover_fort(&state.client, &https_url).await {
+                    Ok(disc) => (https_url, disc),
+                    Err(https_err) => {
+                        match oidc::discover_fort(&state.client, &http_url).await {
+                            Ok(disc) => {
+                                if is_local {
+                                    (http_url, disc)
+                                } else {
+                                    return Ok(StartFortLoginResponse::HttpFallbackRequired {
+                                        http_url,
+                                        https_url,
+                                        reason: https_err.to_string(),
+                                    });
+                                }
+                            }
+                            Err(_) => {
+                                return Err(format!(
+                                    "Could not connect securely to {https_url}: {https_err}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    let issuer_url =
+        validate_endpoint_url_with_http(&fort_disc.oidc.issuer_url, "issuer_url", allow_http)?;
     let client_id = fort_disc.oidc.client_id.trim().to_string();
     let mut scopes = if fort_disc.oidc.scopes.is_empty() {
         vec![
@@ -386,7 +532,7 @@ pub async fn start_fort_login(
     }
 
     let config = OidcConfig {
-        server_url: fort_url.clone(),
+        server_url: resolved_fort_url.clone(),
         issuer_url: issuer_url.clone(),
         client_id,
         redirect_uri,
@@ -407,11 +553,11 @@ pub async fn start_fort_login(
             config,
             discovery,
             pkce,
-            pylon_url: Some(fort_url),
+            pylon_url: Some(resolved_fort_url),
         },
     );
 
-    Ok(StartOidcResponse {
+    Ok(StartFortLoginResponse::Ready {
         auth_url,
         state: state_param,
     })
@@ -862,6 +1008,59 @@ mod tests {
             "http://localhost:16000"
         );
         assert!(validate_endpoint_url("http://chat.example.com", "server_url").is_err());
+        assert_eq!(
+            validate_endpoint_url_with_http("http://chat.example.com/", "server_url", true).unwrap(),
+            "http://chat.example.com"
+        );
         assert!(validate_endpoint_url("ftp://chat.example.com", "server_url").is_err());
+    }
+
+    #[test]
+    fn parses_fort_endpoints_for_bare_hosts_and_schemes() {
+        assert_eq!(
+            parse_fort_endpoint("fort.example.com/").unwrap(),
+            ParsedFortEndpoint::BareHost {
+                https_url: "https://fort.example.com".into(),
+                http_url: "http://fort.example.com".into(),
+                is_local: false,
+            }
+        );
+        assert_eq!(
+            parse_fort_endpoint("fort.example.com:8443").unwrap(),
+            ParsedFortEndpoint::BareHost {
+                https_url: "https://fort.example.com:8443".into(),
+                http_url: "http://fort.example.com:8443".into(),
+                is_local: false,
+            }
+        );
+        assert_eq!(
+            parse_fort_endpoint("localhost:16000").unwrap(),
+            ParsedFortEndpoint::BareHost {
+                https_url: "https://localhost:16000".into(),
+                http_url: "http://localhost:16000".into(),
+                is_local: true,
+            }
+        );
+        assert_eq!(
+            parse_fort_endpoint("HTTPS://fort.example.com/").unwrap(),
+            ParsedFortEndpoint::ExplicitHttps("https://fort.example.com".into())
+        );
+        assert_eq!(
+            parse_fort_endpoint("http://fort.example.com/").unwrap(),
+            ParsedFortEndpoint::ExplicitHttp {
+                url: "http://fort.example.com".into(),
+                is_local: false,
+            }
+        );
+        assert_eq!(
+            parse_fort_endpoint("http://127.0.0.1:8080").unwrap(),
+            ParsedFortEndpoint::ExplicitHttp {
+                url: "http://127.0.0.1:8080".into(),
+                is_local: true,
+            }
+        );
+        assert!(parse_fort_endpoint("").is_err());
+        assert!(parse_fort_endpoint("ftp://fort.example.com").is_err());
+        assert!(parse_fort_endpoint("https://").is_err());
     }
 }
