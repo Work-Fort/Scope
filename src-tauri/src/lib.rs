@@ -5,6 +5,7 @@ use proxy::{proxy_with_refresh, should_proxy, AppState};
 use scope_core::config;
 use scope_core::domain::session::FortTokens;
 use scope_core::domain::NotificationLevel;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::http::{Request, Response};
 use tauri::{Manager, State, UriSchemeResponder};
@@ -80,6 +81,68 @@ async fn set_preference(
         .map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize)]
+struct ProxyHttpResponse {
+    status: u16,
+    content_type: String,
+    body: String,
+}
+
+#[tauri::command]
+fn get_ws_proxy_port(state: State<'_, AppState>) -> u16 {
+    state.ws_proxy_port.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+async fn proxy_http(
+    state: State<'_, AppState>,
+    method: String,
+    path: String,
+    query: Option<String>,
+    body: Option<String>,
+    content_type: Option<String>,
+) -> Result<ProxyHttpResponse, String> {
+    if let Some((status, ct, body)) = try_handle_direct_oidc_route_parts(&state, &path).await {
+        return Ok(ProxyHttpResponse {
+            status,
+            content_type: ct,
+            body,
+        });
+    }
+
+    match proxy_with_refresh(
+        &state,
+        &method,
+        &path,
+        query.as_deref(),
+        body.map(|b| b.into_bytes()),
+        content_type.as_deref(),
+    )
+    .await
+    {
+        Ok((bytes, status, ct)) => Ok(ProxyHttpResponse {
+            status,
+            content_type: ct,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }),
+        Err(e) => {
+            if path == "/api/forts" {
+                Ok(ProxyHttpResponse {
+                    status: 200,
+                    content_type: "application/json".to_string(),
+                    body: "[]".to_string(),
+                })
+            } else {
+                Ok(ProxyHttpResponse {
+                    status: 502,
+                    content_type: "application/json".to_string(),
+                    body: serde_json::json!({ "error": e }).to_string(),
+                })
+            }
+        }
+    }
+}
+
 // ── App entry point ─────────────────────────────────────────────────
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -98,24 +161,41 @@ pub fn run() {
             auth::check_oidc_session,
             auth::oidc_logout,
             auth::update_notification_cursor,
+            get_ws_proxy_port,
+            proxy_http,
             get_notifications,
             mark_notifications_read,
             get_preference,
             set_preference,
         ])
-        .register_asynchronous_uri_scheme_protocol("https", move |ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let Some(state) = app.try_state::<AppState>() else {
-                    let resp = Response::builder()
-                        .status(503)
-                        .body(Vec::new())
-                        .unwrap();
-                    responder.respond(resp);
-                    return;
-                };
-                handle_request(state.inner().clone(), request, responder).await;
-            });
+            let path = request.uri().path().to_string();
+            let use_https = request.uri().scheme_str() == Some("https");
+            if should_proxy(&path) {
+                tauri::async_runtime::spawn(async move {
+                    let Some(state) = app.try_state::<AppState>() else {
+                        let resp = Response::builder()
+                            .status(503)
+                            .body(Vec::new())
+                            .unwrap();
+                        responder.respond(resp);
+                        return;
+                    };
+                    handle_request(state.inner().clone(), request, responder).await;
+                });
+            } else if let Some(asset) = app.asset_resolver().get_for_scheme(path, use_https) {
+                let mut builder = Response::builder()
+                    .status(200)
+                    .header("Content-Type", asset.mime_type)
+                    .header("Access-Control-Allow-Origin", "*");
+                if let Some(csp) = asset.csp_header {
+                    builder = builder.header("Content-Security-Policy", csp);
+                }
+                responder.respond(builder.body(asset.bytes).unwrap());
+            } else {
+                responder.respond(Response::builder().status(404).body(Vec::new()).unwrap());
+            }
         })
         .setup(move |app| {
             // Resolve data dir inside setup() so Android's Context-backed app_data_dir works cleanly.
@@ -126,18 +206,22 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir).ok();
 
             let db_path = data_dir.join("scope.db");
-            let db_url = format!("sqlite:{}", db_path.display());
+            let db_url = db_path.to_string_lossy().to_string();
 
-            let store = tauri::async_runtime::block_on(async {
-                scope_core::open_store(&db_url)
+            let (state, stored_default) = tauri::async_runtime::block_on(async {
+                let store = scope_core::open_store(&db_url)
                     .await
-                    .expect("Failed to open SQLite store")
+                    .expect("Failed to open SQLite store");
+                let state = AppState::new(&api_base_url(), store);
+                if let Err(e) = proxy::start_ws_proxy(state.clone()).await {
+                    log::warn!("Failed to start WS proxy: {e}");
+                }
+                let stored_default = state.store.get_oidc_session("default").await.ok().flatten();
+                (state, stored_default)
             });
 
-            let state = AppState::new(&api_base_url(), store);
-
             // Hydrate any persisted OIDC Sharkfin session for the default fort.
-            if let Ok(Some(stored)) = tauri::async_runtime::block_on(state.store.get_oidc_session("default")) {
+            if let Some(stored) = stored_default {
                 if let Some(token) = stored.session_token.filter(|t| !t.is_empty()) {
                     state.tokens.set(
                         &stored.fort_name,
@@ -204,15 +288,20 @@ fn json_response(status: u16, value: serde_json::Value) -> Response<Vec<u8>> {
         .unwrap()
 }
 
-async fn try_handle_direct_oidc_route(state: &AppState, path: &str) -> Option<Response<Vec<u8>>> {
+async fn try_handle_direct_oidc_route_parts(
+    state: &AppState,
+    path: &str,
+) -> Option<(u16, String, String)> {
     if path == "/api/forts" {
         if let Ok(Some(stored)) = state.store.get_oidc_session("default").await {
-            return Some(json_response(
+            return Some((
                 200,
+                "application/json".to_string(),
                 serde_json::json!([{
                     "name": stored.fort_name,
                     "local": true,
-                }]),
+                }])
+                .to_string(),
             ));
         }
         return None;
@@ -225,8 +314,9 @@ async fn try_handle_direct_oidc_route(state: &AppState, path: &str) -> Option<Re
 
         match service {
             "services" => {
-                return Some(json_response(
+                return Some((
                     200,
+                    "application/json".to_string(),
                     serde_json::json!({
                         "fort": stored.fort_name,
                         "services": [{
@@ -240,7 +330,8 @@ async fn try_handle_direct_oidc_route(state: &AppState, path: &str) -> Option<Re
                             "ws_paths": ["/ws"]
                         }],
                         "conflicts": []
-                    }),
+                    })
+                    .to_string(),
                 ));
             }
             "session" => {
@@ -248,20 +339,27 @@ async fn try_handle_direct_oidc_route(state: &AppState, path: &str) -> Option<Re
                     .session_token
                     .as_deref()
                     .is_some_and(|t| !t.is_empty());
-                return Some(json_response(
+                return Some((
                     200,
-                    serde_json::json!({ "authenticated": authenticated }),
+                    "application/json".to_string(),
+                    serde_json::json!({ "authenticated": authenticated }).to_string(),
                 ));
             }
             "notifications" => {
-                let notifications = state.store.list_notifications(50, None).await.unwrap_or_default();
+                let notifications = state
+                    .store
+                    .list_notifications(50, None)
+                    .await
+                    .unwrap_or_default();
                 let unread = state.store.unread_count().await.unwrap_or(0);
-                return Some(json_response(
+                return Some((
                     200,
+                    "application/json".to_string(),
                     serde_json::json!({
                         "notifications": notifications,
                         "unread": unread
-                    }),
+                    })
+                    .to_string(),
                 ));
             }
             _ => {}
@@ -269,6 +367,18 @@ async fn try_handle_direct_oidc_route(state: &AppState, path: &str) -> Option<Re
     }
 
     None
+}
+
+async fn try_handle_direct_oidc_route(state: &AppState, path: &str) -> Option<Response<Vec<u8>>> {
+    let (status, ct, body) = try_handle_direct_oidc_route_parts(state, path).await?;
+    Some(
+        Response::builder()
+            .status(status)
+            .header("Content-Type", ct)
+            .header("Access-Control-Allow-Origin", "*")
+            .body(body.into_bytes())
+            .unwrap(),
+    )
 }
 
 async fn handle_request(

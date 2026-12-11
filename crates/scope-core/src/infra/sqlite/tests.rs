@@ -261,3 +261,17 @@ async fn oidc_session_crud_and_cursor() {
     store.delete_oidc_session("primary").await.unwrap();
     assert!(store.get_oidc_session("primary").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn open_supports_plain_and_sqlite_prefixed_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain_path = dir.path().join("plain.db");
+    let plain_str = plain_path.to_string_lossy().to_string();
+    let store_plain = SqliteStore::open(&plain_str).await.unwrap();
+    assert!(store_plain.list_forts().await.unwrap().is_empty());
+
+    let prefixed_path = dir.path().join("prefixed.db");
+    let prefixed_str = format!("sqlite:{}", prefixed_path.display());
+    let store_prefixed = SqliteStore::open(&prefixed_str).await.unwrap();
+    assert!(store_prefixed.list_forts().await.unwrap().is_empty());
+}

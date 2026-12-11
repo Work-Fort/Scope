@@ -5,6 +5,7 @@ use scope_core::infra::oidc::{OidcConfig, OidcDiscovery, PkceChallenge};
 use scope_core::infra::proxy::ProxyHandler;
 use scope_core::infra::tls;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::Url;
@@ -101,6 +102,7 @@ pub struct AppState {
     pub store: Arc<dyn Store>,
     pub discovery: Arc<ServiceDiscovery>,
     pub api_base: Url,
+    pub ws_proxy_port: Arc<AtomicU16>,
 }
 
 impl AppState {
@@ -121,13 +123,14 @@ impl AppState {
             store,
             discovery: Arc::new(ServiceDiscovery::new()),
             api_base: Url::parse(api_base_url).expect("Invalid API base URL"),
+            ws_proxy_port: Arc::new(AtomicU16::new(0)),
         }
     }
 }
 
 /// Determines whether a request path should be proxied to the API backend.
 pub fn should_proxy(path: &str) -> bool {
-    path.starts_with("/api/") || path.starts_with("/forts/")
+    path.starts_with("/api/") || extract_fort_service_path(path).is_some()
 }
 
 /// Extracts the fort name from a path like `/forts/{fort}/api/...`.
@@ -302,9 +305,107 @@ pub async fn proxy_with_refresh(
     Ok(result)
 }
 
+fn to_ws_base(http_url: &str) -> String {
+    let trimmed = http_url.trim_end_matches('/');
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Starts a loopback WebSocket proxy on `127.0.0.1:0` so Android WebView WebSockets
+/// reach Sharkfin / `scope-server` with bearer authentication and custom user CAs.
+pub async fn start_ws_proxy(state: AppState) -> Result<u16, String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("Failed to bind WS proxy: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read WS proxy address: {e}"))?
+        .port();
+    state.ws_proxy_port.store(port, Ordering::Relaxed);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let state = state.clone();
+            tokio::spawn(async move {
+                if let Err(e) = handle_ws_connection(state, stream).await {
+                    log::warn!("WS proxy connection ended: {e}");
+                }
+            });
+        }
+    });
+
+    Ok(port)
+}
+
+async fn handle_ws_connection(state: AppState, stream: tokio::net::TcpStream) -> Result<(), String> {
+    use futures_util::StreamExt;
+
+    let mut req_uri = None::<String>;
+    let ws_stream = tokio_tungstenite::accept_hdr_async(
+        stream,
+        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+         resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            req_uri = Some(req.uri().to_string());
+            Ok(resp)
+        },
+    )
+    .await
+    .map_err(|e| format!("WS handshake failed: {e}"))?;
+
+    let full_uri = req_uri.unwrap_or_else(|| "/".to_string());
+    let (path, query) = match full_uri.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (full_uri.as_str(), None),
+    };
+
+    let (backend_base, target_path, bearer) =
+        if let Some((fort, _service, service_path)) = extract_fort_service_path(path) {
+            let in_mem = state.tokens.get(fort).map(|t| t.jwt);
+            if let Ok(Some(oidc)) = state.store.get_oidc_session(fort).await {
+                (to_ws_base(&oidc.server_url), service_path, in_mem.or(oidc.session_token))
+            } else {
+                (to_ws_base(state.api_base.as_str()), path.to_string(), in_mem)
+            }
+        } else {
+            let in_mem = extract_fort_name(path)
+                .and_then(|name| state.tokens.get(name))
+                .map(|t| t.jwt);
+            (to_ws_base(state.api_base.as_str()), path.to_string(), in_mem)
+        };
+
+    let mut backend_ws_url = format!("{backend_base}{target_path}");
+    if let Some(q) = query.filter(|q| !q.is_empty()) {
+        backend_ws_url.push('?');
+        backend_ws_url.push_str(q);
+    }
+
+    let (client_tx, client_rx) = ws_stream.split();
+    scope_core::infra::proxy::pipe_ws(&backend_ws_url, bearer.as_deref(), client_rx, client_tx)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_proxy_matches_api_and_fort_service_paths_only() {
+        assert!(should_proxy("/api/forts"));
+        assert!(should_proxy("/forts/default/api/services"));
+        assert!(should_proxy("/forts/default/api/sharkfin/ui/remoteEntry.js"));
+        assert!(!should_proxy("/forts/default"));
+        assert!(!should_proxy("/forts/default/chat"));
+        assert!(!should_proxy("/assets/index.js"));
+    }
 
     #[test]
     fn parses_fort_and_service_paths() {

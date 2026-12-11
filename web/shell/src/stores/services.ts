@@ -231,9 +231,11 @@ export function startPolling(fort: string, info?: FortInfo): void {
   // Fetch initial notifications
   fetchNotifications().catch(() => {});
 
-  // Connect the shell WebSocket for live updates
-  wsActiveFort = fort;
-  connectShellWs(fort);
+  // Connect the shell WebSocket for live updates (desktop / browser scope-server only)
+  if (!isAndroid()) {
+    wsActiveFort = fort;
+    connectShellWs(fort);
+  }
 
   // Keep HTTP polling at a slower interval as fallback for conflict detection
   intervalId = setInterval(() => {

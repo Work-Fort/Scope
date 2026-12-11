@@ -13,6 +13,10 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     pub async fn open(path: &str) -> Result<Self, Error> {
+        let path = path
+            .strip_prefix("sqlite://")
+            .or_else(|| path.strip_prefix("sqlite:"))
+            .unwrap_or(path);
         let opts = if path == ":memory:" {
             SqliteConnectOptions::new()
                 .filename(":memory:")

@@ -15,16 +15,18 @@ interface SignInFormProps {
   onComplete: () => void;
 }
 
-const DEFAULT_REDIRECT = isAndroid()
-  ? 'workfort://auth/callback'
-  : 'http://127.0.0.1:16199/auth/callback';
+function defaultRedirect(): string {
+  return isAndroid()
+    ? 'workfort://auth/callback'
+    : 'http://127.0.0.1:16199/auth/callback';
+}
 
 const SignInForm: Component<SignInFormProps> = (props) => {
   // OIDC + PKCE state (Tauri / mobile)
   const [serverUrl, setServerUrl] = createSignal('');
   const [issuerUrl, setIssuerUrl] = createSignal('');
   const [clientId, setClientId] = createSignal('');
-  const [redirectUri, setRedirectUri] = createSignal(DEFAULT_REDIRECT);
+  const [redirectUri, setRedirectUri] = createSignal(defaultRedirect());
   const [awaitingCallback, setAwaitingCallback] = createSignal(false);
   const [manualCallbackUrl, setManualCallbackUrl] = createSignal('');
 
@@ -65,7 +67,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
         setServerUrl(existing.server_url);
         setIssuerUrl(existing.issuer_url);
         setClientId(existing.client_id);
-        setRedirectUri(existing.redirect_uri || DEFAULT_REDIRECT);
+        setRedirectUri(existing.redirect_uri || defaultRedirect());
       }
     } catch {
       // Ignore initial load error; user can enter config cleanly.
@@ -102,7 +104,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
         server_url: serverUrl().trim(),
         issuer_url: issuerUrl().trim(),
         client_id: clientId().trim(),
-        redirect_uri: redirectUri().trim() || DEFAULT_REDIRECT,
+        redirect_uri: redirectUri().trim() || defaultRedirect(),
       });
       setAwaitingCallback(true);
       openOidcUrl(auth_url);

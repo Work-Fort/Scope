@@ -91,7 +91,13 @@ export async function startOidcLogin(params: {
   client_id: string;
   redirect_uri: string;
 }): Promise<{ auth_url: string; state: string }> {
-  return invokeTauri('start_oidc_login', params);
+  return invokeTauri('start_oidc_login', {
+    fort: params.fort,
+    serverUrl: params.server_url,
+    issuerUrl: params.issuer_url,
+    clientId: params.client_id,
+    redirectUri: params.redirect_uri,
+  });
 }
 
 export async function completeOidcCallback(
@@ -152,4 +158,128 @@ export function consumePendingCallbackUrl(): string {
 
 export function consumePendingRoute(): string {
   return window.WorkFortAndroid?.consumePendingRoute() ?? '';
+}
+
+interface ProxyHttpResponse {
+  status: number;
+  content_type: string;
+  body: string;
+}
+
+let shimsInstalled = false;
+let wsProxyPort = 0;
+
+function shouldProxyPath(pathname: string): boolean {
+  return pathname.startsWith('/api/') || /^\/forts\/[^/]+\/api\//.test(pathname);
+}
+
+/**
+ * Installs Tauri/Android WebView shims:
+ * - Routes non-GET same-origin API calls through Tauri's `proxy_http` command
+ *   because Android `shouldInterceptRequest` drops request bodies.
+ * - Rewrites `ws(s)://tauri.localhost/forts/...` WebSocket URLs to the Rust
+ *   loopback WebSocket proxy (`ws://127.0.0.1:<port>`).
+ */
+export function installTauriShims(): void {
+  if (shimsInstalled || !isTauri()) return;
+  shimsInstalled = true;
+
+  void invokeTauri<number>('get_ws_proxy_port')
+    .then((port) => {
+      if (port > 0) wsProxyPort = port;
+    })
+    .catch(() => {});
+
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const rawUrl =
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl, window.location.href);
+    } catch {
+      return nativeFetch(input, init);
+    }
+
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : 'GET')
+    ).toUpperCase();
+
+    if (
+      parsed.origin === window.location.origin &&
+      shouldProxyPath(parsed.pathname) &&
+      method !== 'GET' &&
+      method !== 'HEAD'
+    ) {
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      );
+      const contentType = headers.get('Content-Type') ?? headers.get('content-type');
+      let body: string | null = null;
+      if (init?.body !== undefined && init.body !== null) {
+        if (typeof init.body === 'string') {
+          body = init.body;
+        } else if (init.body instanceof URLSearchParams) {
+          body = init.body.toString();
+        } else {
+          body = await new Response(init.body).text();
+        }
+      } else if (input instanceof Request) {
+        const cloned = input.clone();
+        const text = await cloned.text();
+        body = text.length > 0 ? text : null;
+      }
+
+      const query = parsed.search.startsWith('?') ? parsed.search.slice(1) : null;
+      const res = await invokeTauri<ProxyHttpResponse>('proxy_http', {
+        method,
+        path: parsed.pathname,
+        query: query || null,
+        body,
+        contentType,
+      });
+
+      return new Response(res.body, {
+        status: res.status,
+        headers: { 'Content-Type': res.content_type || 'application/octet-stream' },
+      });
+    }
+
+    return nativeFetch(input, init);
+  };
+
+  const NativeWebSocket = window.WebSocket;
+  const WrappedWebSocket = function (
+    this: WebSocket,
+    url: string | URL,
+    protocols?: string | string[],
+  ) {
+    let target = typeof url === 'string' ? url : url.toString();
+    try {
+      const parsed = new URL(target, window.location.href);
+      if (
+        wsProxyPort > 0 &&
+        (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
+        parsed.hostname === 'tauri.localhost' &&
+        parsed.pathname.startsWith('/forts/')
+      ) {
+        target = `ws://127.0.0.1:${wsProxyPort}${parsed.pathname}${parsed.search}`;
+      }
+    } catch {
+      // Leave unparseable URL unchanged so NativeWebSocket reports the standard error.
+    }
+
+    return protocols !== undefined
+      ? new NativeWebSocket(target, protocols)
+      : new NativeWebSocket(target);
+  } as unknown as typeof WebSocket;
+
+  WrappedWebSocket.prototype = NativeWebSocket.prototype;
+  Object.defineProperties(WrappedWebSocket, {
+    CONNECTING: { value: NativeWebSocket.CONNECTING },
+    OPEN: { value: NativeWebSocket.OPEN },
+    CLOSING: { value: NativeWebSocket.CLOSING },
+    CLOSED: { value: NativeWebSocket.CLOSED },
+  });
+  window.WebSocket = WrappedWebSocket;
 }
