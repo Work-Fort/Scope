@@ -6,7 +6,7 @@ import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
 import NotificationBell from './notification-bell';
 
-const NavBar: Component = () => {
+const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams<{ fort: string }>();
@@ -90,6 +90,20 @@ const NavBar: Component = () => {
 
   return (
     <void-nav-bar class="shell-nav">
+      <Show when={props.hasSidebar}>
+        <button
+          type="button"
+          class="shell-sidebar-toggle"
+          aria-label="Toggle sidebar"
+          onClick={() => { closeNotificationPanel(); toggleSidebar(); }}
+        >
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="1" y="1" width="16" height="16" rx="2" />
+            <line x1="7" y1="1" x2="7" y2="17" />
+          </svg>
+        </button>
+      </Show>
+
       <Show when={handedness() === 'left'}>
         {renderMenu('start')}
       </Show>
@@ -103,7 +117,7 @@ const NavBar: Component = () => {
             navigate(`/forts/${params.fort}`);
           }}
         >
-          {fortName() || 'WorkFort'}
+          {fortName() && fortName() !== 'default' ? fortName() : 'WorkFort'}
         </a>
       </void-brand>
 
@@ -128,17 +142,6 @@ const NavBar: Component = () => {
       <void-spacer />
 
       <span class="shell-nav-controls">
-        <button
-          type="button"
-          class="shell-sidebar-toggle"
-          aria-label="Toggle sidebar"
-          onClick={() => { closeNotificationPanel(); toggleSidebar(); }}
-        >
-          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-            <rect x="1" y="1" width="16" height="16" rx="2" />
-            <line x1="7" y1="1" x2="7" y2="17" />
-          </svg>
-        </button>
         <NotificationBell />
       </span>
 

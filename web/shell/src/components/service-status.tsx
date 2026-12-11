@@ -50,7 +50,8 @@ const ServiceStatus: Component = () => {
     <div class="service-status">
       <h2 class="service-status__title">Service Status</h2>
       <p class="service-status__subtitle">Fort: {params.fort}</p>
-      <table class="service-status__table">
+      <div style="overflow-x: auto;">
+        <table class="service-status__table">
         <thead>
           <tr>
             <th>Service</th>
@@ -94,7 +95,8 @@ const ServiceStatus: Component = () => {
             )}
           </For>
         </tbody>
-      </table>
+        </table>
+      </div>
 
       <Show when={isTauri()}>
         <div style="margin-top: var(--void-space-xl); padding-top: var(--void-space-lg); border-top: 1px solid var(--void-color-border);">

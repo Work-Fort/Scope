@@ -59,7 +59,7 @@ const ShellLayout: Component<{
           )}
         </For>
       </div>
-      <NavBar />
+      <NavBar hasSidebar={Boolean(props.sidebar)} />
       <Show when={props.sidebar}>
         <aside
           class="shell-sidebar"
@@ -67,6 +67,16 @@ const ShellLayout: Component<{
             'shell-sidebar--open': sidebarOpen(),
             'shell-sidebar--left': handedness() === 'right',
             'shell-sidebar--right': handedness() === 'left',
+          }}
+          onClick={(e) => {
+            if (!sidebarOpen()) return;
+            const target = e.target as HTMLElement | null;
+            if (!target || target.closest('input, textarea, [role="dialog"]')) return;
+            const item = target.closest('button, a, [role="listitem"], [role="option"]');
+            if (!item) return;
+            const label = (item.getAttribute('aria-label') ?? item.textContent ?? '').trim().toLowerCase();
+            if (label === '+' || label.startsWith('new ') || label.startsWith('create ')) return;
+            closeSidebar();
           }}
         >
           <div ref={sidebarRef} style="display:contents" />

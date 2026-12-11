@@ -66,8 +66,11 @@ void-nav-bar {
 
 .shell-content {
   grid-area: content;
-  overflow-y: auto;
-  padding: var(--void-space-lg);
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
 }
 
 .shell-unavailable {
@@ -208,6 +211,17 @@ void-nav-bar {
 
 /* --- Responsive: mobile sidebar overlay --- */
 
+@media (max-width: 48rem) {
+  .shell-nav .shell-nav__tabs {
+    order: 0;
+    flex: 0 1 auto;
+    margin-inline: 0;
+    padding-inline: 0;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
 @media (max-width: 640px) {
   .shell-layout {
     grid-template-columns: 1fr;
@@ -215,6 +229,10 @@ void-nav-bar {
       "banners"
       "nav"
       "content";
+  }
+
+  .shell-nav {
+    gap: var(--void-space-sm);
   }
 
   .shell-sidebar-toggle {
@@ -259,10 +277,6 @@ void-nav-bar {
     z-index: 104;
     background: var(--void-color-scrim);
   }
-
-  .shell-content {
-    padding: var(--void-space-md);
-  }
 }
 
 /* Fort Picker */
@@ -281,6 +295,15 @@ void-nav-bar {
 .service-status {
   padding: var(--void-space-lg);
   max-width: 800px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+@media (max-width: 640px) {
+  .service-status {
+    padding: var(--void-space-md);
+  }
 }
 .service-status__title {
   font-size: var(--void-text-xl);
