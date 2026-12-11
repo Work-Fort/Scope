@@ -23,9 +23,22 @@ class WorkFortJsBridge(private val activity: MainActivity) {
         activity.runOnUiThread {
             val uri = Uri.parse(url)
             try {
-                CustomTabsIntent.Builder().build().launchUrl(activity, uri)
+                val customTabsIntent = CustomTabsIntent.Builder().build()
+                val hasChrome = try {
+                    activity.packageManager.getApplicationInfo("com.android.chrome", 0).enabled
+                } catch (_: Exception) {
+                    false
+                }
+                if (hasChrome) {
+                    customTabsIntent.intent.setPackage("com.android.chrome")
+                }
+                customTabsIntent.launchUrl(activity, uri)
             } catch (_: Exception) {
-                activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                try {
+                    CustomTabsIntent.Builder().build().launchUrl(activity, uri)
+                } catch (_: Exception) {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                }
             }
         }
     }
