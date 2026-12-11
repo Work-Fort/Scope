@@ -139,9 +139,10 @@ class SharkfinNotificationService : Service() {
         if (webSocket != null && !forceReconnect) return
 
         cancelReconnect()
-        webSocket?.cancel()
+        val previous = webSocket
         webSocket = null
         isConnected = false
+        previous?.cancel()
 
         val lastId = session.lastNotificationId
         val wsUrl = NotificationProtocol.buildSubscribeUrl(
@@ -161,14 +162,18 @@ class SharkfinNotificationService : Service() {
 
         webSocket = client.newWebSocket(requestBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (this@SharkfinNotificationService.webSocket !== webSocket) return
+                cancelReconnect()
                 reconnectAttempt = 0
                 lastRxElapsedMs = SystemClock.elapsedRealtime()
                 isConnected = true
                 lastError = null
+                Log.i(TAG, "Notification WebSocket connected")
                 updateServiceNotification("Connected")
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (this@SharkfinNotificationService.webSocket !== webSocket) return
                 lastRxElapsedMs = SystemClock.elapsedRealtime()
                 when (val frame = NotificationProtocol.parseIncomingFrame(text)) {
                     IncomingFrame.Ping -> {
@@ -189,22 +194,21 @@ class SharkfinNotificationService : Service() {
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (this@SharkfinNotificationService.webSocket !== webSocket) return
                 webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (this@SharkfinNotificationService.webSocket === webSocket) {
-                    this@SharkfinNotificationService.webSocket = null
-                    isConnected = false
-                    scheduleReconnect("Disconnected ($code)")
-                }
+                if (this@SharkfinNotificationService.webSocket !== webSocket) return
+                this@SharkfinNotificationService.webSocket = null
+                isConnected = false
+                scheduleReconnect("Disconnected ($code)")
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (this@SharkfinNotificationService.webSocket === webSocket) {
-                    this@SharkfinNotificationService.webSocket = null
-                    isConnected = false
-                }
+                if (this@SharkfinNotificationService.webSocket !== webSocket) return
+                this@SharkfinNotificationService.webSocket = null
+                isConnected = false
                 val code = response?.code
                 if (code == 401) {
                     stoppedByAuthFailure = true
@@ -292,9 +296,9 @@ class SharkfinNotificationService : Service() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 mainHandler.post {
-                    if (!isConnected && !stoppedByAuthFailure) {
+                    if (webSocket == null && !stoppedByAuthFailure) {
                         reconnectAttempt = 0
-                        connectIfNeeded(forceReconnect = true)
+                        connectIfNeeded(forceReconnect = false)
                     }
                 }
             }

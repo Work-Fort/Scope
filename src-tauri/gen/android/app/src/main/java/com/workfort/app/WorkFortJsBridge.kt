@@ -48,6 +48,12 @@ class WorkFortJsBridge(private val activity: MainActivity) {
         if (serverUrl.isBlank() || sessionToken.isBlank()) return
         SecureSessionStore(activity).save(serverUrl, fortName.ifBlank { "default" }, sessionToken)
         SharkfinNotificationService.start(activity)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotificationPermission()
+        }
     }
 
     @JavascriptInterface
