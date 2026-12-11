@@ -31,19 +31,19 @@ const ServiceStatus: Component = () => {
                 </td>
                 <td>
                   <span class="service-status__indicator">
-                    <wf-status-dot status={svc.connected ? 'online' : 'offline'} />
+                    <void-status-dot status={svc.connected ? 'online' : 'offline'} />
                     {svc.connected ? 'Connected' : 'Disconnected'}
                   </span>
                 </td>
                 <td>
                   <span class="service-status__indicator">
-                    <wf-status-dot status={svc.ui ? 'online' : 'away'} />
+                    <void-status-dot status={svc.ui ? 'online' : 'away'} />
                     {svc.ui ? 'Available' : 'No UI'}
                   </span>
                 </td>
                 <td>
                   <span class="service-status__indicator">
-                    <wf-status-dot status={svc.base_url?.startsWith('https://') ? 'online' : 'away'} />
+                    <void-status-dot status={svc.base_url?.startsWith('https://') ? 'online' : 'away'} />
                     {svc.base_url?.startsWith('https://') ? 'HTTPS' : 'HTTP'}
                   </span>
                 </td>

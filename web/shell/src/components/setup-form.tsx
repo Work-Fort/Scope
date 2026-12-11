@@ -68,42 +68,65 @@ const SetupForm: Component<SetupFormProps> = (props) => {
     }
   }
 
-  const inputStyle = "padding: var(--wf-space-sm); border-radius: var(--wf-radius-sm); border: 1px solid var(--wf-color-border); background: var(--wf-color-bg); color: var(--wf-color-text); font-family: inherit; font-size: var(--wf-text-sm); outline: none; box-sizing: border-box; width: 100%;";
-  const labelStyle = "display: flex; flex-direction: column; gap: var(--wf-space-xs); font-size: var(--wf-text-sm); color: var(--wf-color-text-secondary);";
-
   return (
-    <div style="max-width: 24rem; margin: 4rem auto; padding: var(--wf-space-lg);">
-      <h1 style="font-size: var(--wf-text-lg); font-weight: var(--wf-weight-semibold); margin-bottom: var(--wf-space-md); color: var(--wf-color-text);">
+    <div style="max-width: 24rem; margin: 4rem auto; padding: var(--void-space-lg);">
+      <h1 style="font-size: var(--void-text-lg); font-weight: var(--void-weight-semibold); margin-bottom: var(--void-space-md); color: var(--void-color-text);">
         Create Admin Account
       </h1>
-      <p style="font-size: var(--wf-text-sm); color: var(--wf-color-text-secondary); margin-bottom: var(--wf-space-lg);">
+      <p style="font-size: var(--void-text-sm); color: var(--void-color-text-secondary); margin-bottom: var(--void-space-lg);">
         Set up the first account to get started with WorkFort.
       </p>
 
       <Show when={error()}>
-        <wf-banner variant="error" headline={error()} style="margin-bottom: var(--wf-space-md);" />
+        <void-banner color="error" style="margin-bottom: var(--void-space-md);">
+          <void-banner-description>{error()}</void-banner-description>
+        </void-banner>
       </Show>
 
-      <form on:submit={handleSubmit} style="display: flex; flex-direction: column; gap: var(--wf-space-md);">
-        <label style={labelStyle}>
-          Email
-          <input type="email" required value={email()} on:input={(e: Event) => setEmail((e.target as HTMLInputElement).value)} style={inputStyle} />
-        </label>
-        <label style={labelStyle}>
-          Username
-          <input type="text" required value={username()} on:input={(e: Event) => setUsername((e.target as HTMLInputElement).value)} style={inputStyle} />
-        </label>
-        <label style={labelStyle}>
-          Password
-          <input type="password" required value={password()} on:input={(e: Event) => setPassword((e.target as HTMLInputElement).value)} style={inputStyle} />
-        </label>
-        <label style={labelStyle}>
-          Confirm Password
-          <input type="password" required value={confirm()} on:input={(e: Event) => setConfirm((e.target as HTMLInputElement).value)} style={inputStyle} />
-        </label>
-        <wf-button type="submit" disabled={loading()} style="margin-top: var(--wf-space-sm);">
+      <form onSubmit={handleSubmit} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
+        <void-field label="Email" required>
+          <void-input
+            type="email"
+            name="email"
+            autocomplete="email"
+            required
+            value={email()}
+            on:void-input={(e) => setEmail(e.detail.value)}
+          />
+        </void-field>
+        <void-field label="Username" required>
+          <void-input
+            type="text"
+            name="username"
+            autocomplete="username"
+            required
+            value={username()}
+            on:void-input={(e) => setUsername(e.detail.value)}
+          />
+        </void-field>
+        <void-field label="Password" required>
+          <void-input
+            type="password"
+            name="password"
+            autocomplete="new-password"
+            required
+            value={password()}
+            on:void-input={(e) => setPassword(e.detail.value)}
+          />
+        </void-field>
+        <void-field label="Confirm Password" required>
+          <void-input
+            type="password"
+            name="confirmPassword"
+            autocomplete="new-password"
+            required
+            value={confirm()}
+            on:void-input={(e) => setConfirm(e.detail.value)}
+          />
+        </void-field>
+        <void-button variant="filled" type="submit" disabled={loading()} style="margin-top: var(--void-space-sm);">
           {loading() ? 'Creating...' : 'Create Account'}
-        </wf-button>
+        </void-button>
       </form>
     </div>
   );

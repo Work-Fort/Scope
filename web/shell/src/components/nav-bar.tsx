@@ -1,31 +1,22 @@
 import { For, Show, type Component } from 'solid-js';
 import { useNavigate, useLocation, useParams } from '@solidjs/router';
-import { services, fortName, clearAuthRequired } from '../stores/services';
-import { toggleTheme, toggleHandedness, handedness, toggleSidebar, sidebarOpen, closeSidebar } from '../stores/theme';
+import { services, fortName } from '../stores/services';
+import { theme, toggleTheme, toggleHandedness, handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
-import { useTheme } from '@workfort/ui-solid';
 import NotificationBell from './notification-bell';
 
 const NavBar: Component = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams<{ fort: string }>();
-  const theme = useTheme();
 
   /** Services that show as tabs in the nav bar. */
   const navServices = () =>
     services().filter((s) => s.enabled && s.ui && (s.display ?? 'nav') === 'nav');
 
-  /** Services that show as links in the hamburger menu. */
+  /** Services that show as links in the overflow menu. */
   const menuServices = () =>
     services().filter((s) => s.enabled && s.ui && s.display === 'menu');
-
-  function closeHamburger() {
-    const hamburger = document.querySelector('wf-hamburger') as any;
-    if (hamburger?.open) {
-      hamburger.open = false;
-    }
-  }
 
   async function handleLogout() {
     // Clear the session cookie via the auth proxy.
@@ -34,24 +25,105 @@ const NavBar: Component = () => {
     window.location.reload();
   }
 
+  const renderMenu = (align: 'start' | 'end') => (
+    <void-dropdown-menu align={align}>
+      <void-dropdown-menu-trigger>
+        <void-button variant="ghost" aria-label="Menu">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <line x1="2" y1="4.5" x2="16" y2="4.5" />
+            <line x1="2" y1="9" x2="16" y2="9" />
+            <line x1="2" y1="13.5" x2="16" y2="13.5" />
+          </svg>
+        </void-button>
+      </void-dropdown-menu-trigger>
+      <void-dropdown-menu-content>
+        <For each={menuServices()}>
+          {(svc) => (
+            <void-dropdown-menu-item
+              value={`service:${svc.name}`}
+              on:void-select={() => navigate(`/forts/${params.fort}${svc.route}`)}
+            >
+              {svc.label}
+            </void-dropdown-menu-item>
+          )}
+        </For>
+        <Show when={menuServices().length > 0}>
+          <void-dropdown-menu-separator />
+        </Show>
+        <void-dropdown-menu-item
+          value="theme"
+          keep-open
+          on:void-select={() => toggleTheme()}
+        >
+          {theme() === 'dark' ? '☀ Light mode' : '☾ Dark mode'}
+        </void-dropdown-menu-item>
+        <void-dropdown-menu-item
+          value="handedness"
+          keep-open
+          on:void-select={() => toggleHandedness()}
+        >
+          {handedness() === 'right' ? '← Left-handed' : '→ Right-handed'}
+        </void-dropdown-menu-item>
+        <void-dropdown-menu-separator />
+        <void-dropdown-menu-item
+          value="status"
+          on:void-select={() => navigate(`/forts/${params.fort}/status`)}
+        >
+          Service status
+        </void-dropdown-menu-item>
+        <void-dropdown-menu-item
+          value="logout"
+          destructive
+          on:void-select={handleLogout}
+        >
+          Sign out
+        </void-dropdown-menu-item>
+      </void-dropdown-menu-content>
+    </void-dropdown-menu>
+  );
+
   return (
-    <wf-nav-bar hamburger-position={handedness() === 'left' ? 'top-left' : 'top-right'}>
-      <span slot="brand" class="shell-nav__brand">{fortName() || 'WorkFort'}</span>
+    <void-nav-bar class="shell-nav">
+      <Show when={handedness() === 'left'}>
+        {renderMenu('start')}
+      </Show>
 
-      <For each={navServices()}>
-        {(svc) => (
-          <wf-list-item
-            active={location.pathname.includes(svc.route)}
-            on:wf-select={() => navigate(`/forts/${params.fort}${svc.route}`)}
-          >
-            <wf-status-dot status={svc.connected ? 'online' : 'offline'} />
-            {svc.label}
-          </wf-list-item>
-        )}
-      </For>
+      <void-brand>
+        <a
+          href={`/forts/${params.fort}`}
+          class="shell-nav__brand"
+          onClick={(e) => {
+            e.preventDefault();
+            navigate(`/forts/${params.fort}`);
+          }}
+        >
+          {fortName() || 'WorkFort'}
+        </a>
+      </void-brand>
 
-      <span slot="controls" class="shell-nav-controls">
+      <void-nav-links class="shell-nav__tabs">
+        <For each={navServices()}>
+          {(svc) => (
+            <a
+              href={`/forts/${params.fort}${svc.route}`}
+              aria-current={location.pathname.includes(svc.route) ? 'page' : undefined}
+              onClick={(e) => {
+                e.preventDefault();
+                navigate(`/forts/${params.fort}${svc.route}`);
+              }}
+            >
+              <void-status-dot status={svc.connected ? 'online' : 'offline'} />
+              {svc.label}
+            </a>
+          )}
+        </For>
+      </void-nav-links>
+
+      <void-spacer />
+
+      <span class="shell-nav-controls">
         <button
+          type="button"
           class="shell-sidebar-toggle"
           aria-label="Toggle sidebar"
           onClick={() => { closeNotificationPanel(); toggleSidebar(); }}
@@ -64,34 +136,10 @@ const NavBar: Component = () => {
         <NotificationBell />
       </span>
 
-      <div slot="menu">
-        <wf-list>
-          <For each={menuServices()}>
-            {(svc) => (
-              <wf-list-item on:wf-select={() => { closeHamburger(); navigate(`/forts/${params.fort}${svc.route}`); }}>
-                {svc.label}
-              </wf-list-item>
-            )}
-          </For>
-          <Show when={menuServices().length > 0}>
-            <wf-divider />
-          </Show>
-          <wf-list-item on:wf-select={() => toggleTheme()}>
-            {theme() === 'dark' ? '☀ Light mode' : '☾ Dark mode'}
-          </wf-list-item>
-          <wf-list-item on:wf-select={() => toggleHandedness()}>
-            {handedness() === 'right' ? '← Left-handed' : '→ Right-handed'}
-          </wf-list-item>
-          <wf-divider />
-          <wf-list-item on:wf-select={() => { closeHamburger(); navigate(`/forts/${params.fort}/status`); }}>
-            Service status
-          </wf-list-item>
-          <wf-list-item on:wf-select={handleLogout}>
-            Sign out
-          </wf-list-item>
-        </wf-list>
-      </div>
-    </wf-nav-bar>
+      <Show when={handedness() === 'right'}>
+        {renderMenu('end')}
+      </Show>
+    </void-nav-bar>
   );
 };
 

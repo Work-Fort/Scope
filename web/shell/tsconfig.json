@@ -6,6 +6,7 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsx": "preserve",
     "jsxImportSource": "solid-js",
+    "types": ["vite/client", "@voidable/ui/types/solid"],
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,

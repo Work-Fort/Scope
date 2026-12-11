@@ -42,13 +42,20 @@ const ShellLayout: Component<{
       <div class="shell-banners">
         <For each={sortedBanners()}>
           {(banner) => (
-            <wf-banner
-              variant={banner.variant}
-              headline={banner.headline}
-              details={banner.details ?? ''}
-              dismissible
-              on:wf-dismiss={() => dismissBanner(banner.key)}
-            />
+            <void-banner
+              color={banner.variant}
+              on:void-close={() => dismissBanner(banner.key)}
+            >
+              <Show when={banner.details}>
+                <void-banner-title>{banner.headline}</void-banner-title>
+              </Show>
+              <void-banner-description>
+                {banner.details ?? banner.headline}
+              </void-banner-description>
+              <void-banner-close>
+                <button type="button" aria-label="Dismiss">&times;</button>
+              </void-banner-close>
+            </void-banner>
           )}
         </For>
       </div>
@@ -69,20 +76,22 @@ const ShellLayout: Component<{
         </Show>
       </Show>
       <main class="shell-content">{props.children}</main>
-      <wf-toast-container position="top-right">
+      <void-toast-container placement="top-right">
         <For each={toasts()}>
           {(toast) => (
-            <wf-toast
-              variant={toast.variant}
-              sticky={toast.sticky}
-              duration={toast.duration}
-              on:wf-dismiss={() => dismissToast(toast.id)}
+            <void-toast
+              color={toast.variant}
+              duration={toast.sticky ? 0 : toast.duration}
+              on:void-close={() => dismissToast(toast.id)}
             >
-              {toast.message}
-            </wf-toast>
+              <void-toast-description>{toast.message}</void-toast-description>
+              <void-toast-close>
+                <button type="button" aria-label="Dismiss">&times;</button>
+              </void-toast-close>
+            </void-toast>
           )}
         </For>
-      </wf-toast-container>
+      </void-toast-container>
     </div>
   );
 };

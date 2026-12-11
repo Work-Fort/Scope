@@ -61,7 +61,7 @@ const FortShell: Component = (props: { children?: any }) => {
         <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); }} />
       }>
         <Show when={isSessionChecked()} fallback={
-          <div style="display:flex;align-items:center;justify-content:center;height:100vh;color:var(--wf-color-text-secondary)">Loading…</div>
+          <div style="display:flex;align-items:center;justify-content:center;height:100vh;color:var(--void-color-text-secondary)">Loading…</div>
         }>
           <Show when={!isAuthRequired()} fallback={
             <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); startPolling(params.fort); }} />

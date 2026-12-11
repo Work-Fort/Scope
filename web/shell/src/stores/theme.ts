@@ -11,15 +11,19 @@ function getInitialTheme(): Theme {
   return (localStorage.getItem(STORAGE_KEY) as Theme) ?? 'dark';
 }
 
-export function applyTheme(theme: Theme): void {
-  document.documentElement.setAttribute('data-theme', theme);
-  localStorage.setItem(STORAGE_KEY, theme);
+const [theme, setTheme] = createSignal<Theme>(getInitialTheme());
+
+export function applyTheme(next: Theme): void {
+  setTheme(next);
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem(STORAGE_KEY, next);
 }
 
 export function toggleTheme(): void {
-  const current = (document.documentElement.getAttribute('data-theme') ?? 'dark') as Theme;
-  applyTheme(current === 'dark' ? 'light' : 'dark');
+  applyTheme(theme() === 'dark' ? 'light' : 'dark');
 }
+
+export { theme };
 
 // --- Handedness preference ---
 

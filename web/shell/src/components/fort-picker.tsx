@@ -33,7 +33,7 @@ const FortPicker: Component = () => {
   });
 
   return (
-    <Show when={!forts.loading && !checking()} fallback={<wf-skeleton width="100%" height="200px" />}>
+    <Show when={!forts.loading && !checking()} fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
       <Show
         when={forts() && forts()!.length !== 1}
         fallback={
@@ -44,18 +44,18 @@ const FortPicker: Component = () => {
       >
         <div class="fort-picker">
           <h2 class="fort-picker__title">Select a Fort</h2>
-          <wf-list>
+          <void-list dividers>
             <For each={forts()}>
               {(fort) => (
-                <wf-list-item on:wf-select={() => navigate(`/forts/${fort.name}`)}>
+                <void-list-item interactive on:void-click={() => navigate(`/forts/${fort.name}`)}>
                   {fort.name}
                   <Show when={httpWarnings()[fort.name]}>
-                    <wf-badge color="yellow">HTTP</wf-badge>
+                    <void-badge color="warning">HTTP</void-badge>
                   </Show>
-                </wf-list-item>
+                </void-list-item>
               )}
             </For>
-          </wf-list>
+          </void-list>
         </div>
       </Show>
     </Show>

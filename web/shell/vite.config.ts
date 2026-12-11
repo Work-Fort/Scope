@@ -19,8 +19,7 @@ export default defineConfig({
         // generator uses require() to detect named exports, which fails for
         // ESM-only packages. Remotes don't need router context (they receive
         // props from the host's router), so sharing is unnecessary.
-        '@workfort/ui': { singleton: true, eager: true },
-        '@workfort/ui-solid': { singleton: true, eager: true },
+        '@voidable/ui': { singleton: true, eager: true },
         '@workfort/auth': { singleton: true, eager: true },
       },
     }),

@@ -156,15 +156,15 @@ importers:
       '@solidjs/router':
         specifier: ^0.15.0
         version: 0.15.4(solid-js@1.9.11)
+      '@voidable/theme':
+        specifier: 0.13.1
+        version: 0.13.1
+      '@voidable/ui':
+        specifier: 0.13.1
+        version: 0.13.1(lit@3.3.2)(solid-js@1.9.11)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       '@workfort/auth':
         specifier: ^0.1.0
         version: 0.1.1
-      '@workfort/ui':
-        specifier: workspace:*
-        version: link:../packages/ui
-      '@workfort/ui-solid':
-        specifier: workspace:*
-        version: link:../packages/solid
       solid-js:
         specifier: ^1.9.0
         version: 1.9.11
@@ -1267,6 +1267,33 @@ packages:
   '@vitest/utils@2.1.9':
     resolution: {integrity: sha512-v0psaMSkNJ3A2NMrUEHFRzJtDPFn+/VWZ5WxImB21T9fjucJRmS7xCS3ppEnARb9y11OAzaD+P2Ps+b+BGX5iQ==}
 
+  '@voidable/theme@0.13.1':
+    resolution: {integrity: sha512-pRPlsx0eLLHp/qwvvJOdPg2tNN8Aq8a6A5mrHsmJyl1PrrWsWdSqhP6jjvFo2NrCGGB2+Lbu39NN8t1KkcIT+w==}
+
+  '@voidable/ui@0.13.1':
+    resolution: {integrity: sha512-XRUTbjz3WYztoxY4chS71M+ZvmFWiU+kcfCMevGWYm+kCbmCIc5V90vY69kecahEir2eG2DIhSa/1cF2q20bIA==}
+    peerDependencies:
+      '@angular/core': '>=19'
+      '@angular/forms': '>=19'
+      '@types/react': '>=19'
+      lit: ^3.3.0
+      solid-js: '>=1.8.0'
+      svelte: '>=5'
+      vue: '>=3.5'
+    peerDependenciesMeta:
+      '@angular/core':
+        optional: true
+      '@angular/forms':
+        optional: true
+      '@types/react':
+        optional: true
+      solid-js:
+        optional: true
+      svelte:
+        optional: true
+      vue:
+        optional: true
+
   '@volar/language-core@2.4.28':
     resolution: {integrity: sha512-w4qhIJ8ZSitgLAkVay6AbcnC7gP3glYM3fYwKV3srj8m494E3xtrCv6E+bWviiK/8hs6e6t1ij1s2Endql7vzQ==}
 
@@ -1519,6 +1546,7 @@ packages:
   cron-parser@4.9.0:
     resolution: {integrity: sha512-p0SaNjrHOnQeR8/VnfGbmg9te2kfyYSQ7Sc/j/6DtPL3JQvKxmjO9TSjNFpujqV3vEYYBvNNvXSxzyksBWAx1Q==}
     engines: {node: '>=12.0.0'}
+    deprecated: v4 is no longer maintained, upgrade to v5
 
   css-tree@3.2.1:
     resolution: {integrity: sha512-X7sjQzceUhu1u7Y/ylrRZFU2FS6LRiFVp6rKLPg23y3x3c3DOKAwuXGDp+PAGjh6CSnCjYeAul8pcT8bAl+lSA==}
@@ -3515,6 +3543,16 @@ snapshots:
       '@vitest/pretty-format': 2.1.9
       loupe: 3.2.1
       tinyrainbow: 1.2.0
+
+  '@voidable/theme@0.13.1': {}
+
+  '@voidable/ui@0.13.1(lit@3.3.2)(solid-js@1.9.11)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))':
+    dependencies:
+      lit: 3.3.2
+    optionalDependencies:
+      solid-js: 1.9.11
+      svelte: 5.53.11
+      vue: 3.5.30(typescript@5.9.3)
 
   '@volar/language-core@2.4.28':
     dependencies:

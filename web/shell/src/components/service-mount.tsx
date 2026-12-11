@@ -51,14 +51,15 @@ const ServiceMount: Component<{
 
   return (
     <ErrorBoundary fallback={<Unavailable label={props.label} />}>
-      <Suspense fallback={<wf-skeleton width="100%" height="200px" />}>
+      <Suspense fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
         <Show
           when={mod() || props.connected}
           fallback={
-            <wf-banner
-              variant="warning"
-              headline={`${props.label} is starting up or temporarily unavailable. This page will update automatically when it's ready.`}
-            />
+            <void-banner color="warning">
+              <void-banner-description>
+                {`${props.label} is starting up or temporarily unavailable. This page will update automatically when it's ready.`}
+              </void-banner-description>
+            </void-banner>
           }
         >
           <div ref={containerRef} style="display:contents" />
