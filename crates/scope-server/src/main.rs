@@ -127,7 +127,26 @@ async fn main() {
             tokio::spawn(async move {
                 loop {
                     let prev = state_clone.discovery.services().await;
-                    state_clone.discovery.probe_all(&fort_clone).await;
+                    if fort_clone.pylon.is_some() {
+                        let token = {
+                            let t = state_clone.tokens.lock().await;
+                            t.get(&fort_clone.name).map(|ft| ft.jwt.clone())
+                        };
+                        let result = state_clone
+                            .discovery
+                            .probe_and_merge_pylon(&fort_clone, token.as_deref())
+                            .await;
+                        if let Some(url) = result {
+                            if url == "__expired__" {
+                                state_clone.tokens.lock().await.remove(&fort_clone.name);
+                                log::info!("cleared expired pylon token for '{}'", fort_clone.name);
+                            } else {
+                                state_clone.passport_urls.lock().await.insert(fort_clone.name.clone(), url);
+                            }
+                        }
+                    } else {
+                        state_clone.discovery.probe_all(&fort_clone).await;
+                    }
                     if state_clone.discovery.has_changed_since(&prev).await {
                         let _ = state_clone.services_tx.send(state_clone.discovery.services().await);
                     }

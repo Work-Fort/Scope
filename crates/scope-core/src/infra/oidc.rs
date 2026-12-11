@@ -1,0 +1,551 @@
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use url::Url;
+
+/// OIDC public-client configuration for authenticating a fort via PKCE.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OidcConfig {
+    pub server_url: String,
+    pub issuer_url: String,
+    pub client_id: String,
+    pub redirect_uri: String,
+    #[serde(default = "default_scopes")]
+    pub scopes: Vec<String>,
+}
+
+fn default_scopes() -> Vec<String> {
+    vec![
+        "openid".to_string(),
+        "profile".to_string(),
+        "email".to_string(),
+        "groups".to_string(),
+    ]
+}
+
+/// Generated PKCE verifier, S256 challenge, state, and nonce.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PkceChallenge {
+    pub verifier: String,
+    pub challenge: String,
+    pub state: String,
+    pub nonce: String,
+}
+
+/// Subset of OIDC provider discovery metadata (`.well-known/openid-configuration`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OidcDiscovery {
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    #[serde(default)]
+    pub end_session_endpoint: Option<String>,
+}
+
+/// OAuth2 / OIDC token endpoint response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OidcTokenResponse {
+    #[serde(default)]
+    pub access_token: Option<String>,
+    #[serde(default)]
+    pub id_token: Option<String>,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub expires_in: Option<u64>,
+    #[serde(default)]
+    pub token_type: Option<String>,
+}
+
+/// Identity object returned by Sharkfin `/api/v1/auth/session`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SharkfinIdentity {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(rename = "type", default)]
+    pub identity_type: Option<String>,
+    #[serde(default)]
+    pub sub: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Long-lived revocable session returned by `POST /api/v1/auth/session`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharkfinSession {
+    pub token: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub identity: Option<SharkfinIdentity>,
+}
+
+/// Session inspection payload returned by `GET /api/v1/auth/session`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharkfinSessionStatus {
+    #[serde(default)]
+    pub auth_method: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub identity: Option<SharkfinIdentity>,
+}
+
+fn random_base64url(len: usize) -> String {
+    let mut bytes = vec![0u8; len];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Generate a fresh RFC 7636 S256 PKCE verifier/challenge pair plus CSRF state and nonce.
+pub fn generate_pkce() -> PkceChallenge {
+    let verifier = random_base64url(32);
+    let digest = Sha256::digest(verifier.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(digest);
+    PkceChallenge {
+        verifier,
+        challenge,
+        state: random_base64url(24),
+        nonce: random_base64url(24),
+    }
+}
+
+/// Fetch OIDC discovery metadata from `<issuer_url>/.well-known/openid-configuration`.
+pub async fn discover(
+    client: &reqwest::Client,
+    issuer_url: &str,
+) -> Result<OidcDiscovery, crate::Error> {
+    let base = issuer_url.trim_end_matches('/');
+    let url = format!("{base}/.well-known/openid-configuration");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| crate::Error::Other(format!("OIDC discovery failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(crate::Error::Other(format!(
+            "OIDC discovery returned {status}: {body}"
+        )));
+    }
+
+    resp.json::<OidcDiscovery>()
+        .await
+        .map_err(|e| crate::Error::Other(format!("invalid OIDC discovery JSON: {e}")))
+}
+
+/// Build the authorization URL to open in the system browser / Android Custom Tab.
+pub fn build_authorization_url(
+    discovery: &OidcDiscovery,
+    config: &OidcConfig,
+    pkce: &PkceChallenge,
+) -> Result<String, crate::Error> {
+    let mut url = Url::parse(&discovery.authorization_endpoint)
+        .map_err(|e| crate::Error::Other(format!("invalid authorization_endpoint: {e}")))?;
+
+    let scope = if config.scopes.is_empty() {
+        default_scopes().join(" ")
+    } else {
+        config.scopes.join(" ")
+    };
+
+    url.query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", &config.client_id)
+        .append_pair("redirect_uri", &config.redirect_uri)
+        .append_pair("scope", &scope)
+        .append_pair("state", &pkce.state)
+        .append_pair("nonce", &pkce.nonce)
+        .append_pair("code_challenge", &pkce.challenge)
+        .append_pair("code_challenge_method", "S256");
+
+    Ok(url.to_string())
+}
+
+/// Validate an OIDC redirect callback URL and extract its authorization code.
+pub fn parse_callback_url(callback_url: &str, expected_state: &str) -> Result<String, crate::Error> {
+    let url = Url::parse(callback_url)
+        .map_err(|e| crate::Error::Other(format!("invalid callback URL: {e}")))?;
+
+    let mut code: Option<String> = None;
+    let mut state: Option<String> = None;
+    let mut error: Option<String> = None;
+    let mut error_desc: Option<String> = None;
+
+    for (k, v) in url.query_pairs() {
+        match k.as_ref() {
+            "code" => code = Some(v.into_owned()),
+            "state" => state = Some(v.into_owned()),
+            "error" => error = Some(v.into_owned()),
+            "error_description" => error_desc = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+
+    if let Some(err) = error {
+        let detail = error_desc.unwrap_or_default();
+        return Err(crate::Error::Other(if detail.is_empty() {
+            format!("OIDC authorization error: {err}")
+        } else {
+            format!("OIDC authorization error: {err} ({detail})")
+        }));
+    }
+
+    match state.as_deref() {
+        Some(s) if s == expected_state => {}
+        Some(_) => return Err(crate::Error::Other("OIDC state mismatch".into())),
+        None => return Err(crate::Error::Other("missing OIDC state parameter".into())),
+    }
+
+    code.filter(|c| !c.is_empty())
+        .ok_or_else(|| crate::Error::Other("missing OIDC authorization code".into()))
+}
+
+/// Exchange an authorization code + PKCE verifier at the OIDC token endpoint.
+pub async fn exchange_code(
+    client: &reqwest::Client,
+    discovery: &OidcDiscovery,
+    config: &OidcConfig,
+    verifier: &str,
+    code: &str,
+) -> Result<OidcTokenResponse, crate::Error> {
+    let params = [
+        ("grant_type", "authorization_code"),
+        ("client_id", config.client_id.as_str()),
+        ("redirect_uri", config.redirect_uri.as_str()),
+        ("code", code),
+        ("code_verifier", verifier),
+    ];
+
+    let resp = client
+        .post(&discovery.token_endpoint)
+        .form(&params)
+        .send()
+        .await
+        .map_err(|e| crate::Error::Other(format!("OIDC token request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(crate::Error::Other(format!(
+            "OIDC token exchange failed ({status}): {body}"
+        )));
+    }
+
+    resp.json::<OidcTokenResponse>()
+        .await
+        .map_err(|e| crate::Error::Other(format!("invalid OIDC token JSON: {e}")))
+}
+
+async fn post_session_with_bearer(
+    client: &reqwest::Client,
+    url: &str,
+    bearer: &str,
+) -> Result<(u16, String), crate::Error> {
+    let resp = client
+        .post(url)
+        .header("Authorization", format!("Bearer {bearer}"))
+        .send()
+        .await
+        .map_err(|e| crate::Error::Other(format!("session exchange request failed: {e}")))?;
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    Ok((status, body))
+}
+
+/// Exchange an OIDC token response (`id_token` first, falling back to `access_token`
+/// on 401) for a revocable Sharkfin session via `POST /api/v1/auth/session`.
+pub async fn exchange_sharkfin_session(
+    client: &reqwest::Client,
+    server_url: &str,
+    tokens: &OidcTokenResponse,
+) -> Result<SharkfinSession, crate::Error> {
+    let base = server_url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/auth/session");
+
+    let mut candidates: Vec<&str> = Vec::new();
+    if let Some(id) = tokens.id_token.as_deref().filter(|s| !s.is_empty()) {
+        candidates.push(id);
+    }
+    if let Some(access) = tokens.access_token.as_deref().filter(|s| !s.is_empty()) {
+        if !candidates.contains(&access) {
+            candidates.push(access);
+        }
+    }
+
+    if candidates.is_empty() {
+        return Err(crate::Error::Other(
+            "OIDC response contained neither id_token nor access_token".into(),
+        ));
+    }
+
+    let mut last_err = String::new();
+    for (idx, bearer) in candidates.iter().enumerate() {
+        let (status, body) = post_session_with_bearer(client, &url, bearer).await?;
+        if (200..300).contains(&status) {
+            return serde_json::from_str::<SharkfinSession>(&body).map_err(|e| {
+                crate::Error::Other(format!("invalid Sharkfin session JSON: {e}"))
+            });
+        }
+        last_err = format!("Sharkfin session exchange failed ({status}): {body}");
+        // Only retry with the fallback token on 401 when another candidate exists.
+        if status != 401 || idx + 1 >= candidates.len() {
+            break;
+        }
+    }
+
+    Err(crate::Error::Other(last_err))
+}
+
+/// Validate a stored Sharkfin session token via `GET /api/v1/auth/session`.
+/// Returns `Ok(None)` if the session was rejected with 401.
+pub async fn check_sharkfin_session(
+    client: &reqwest::Client,
+    server_url: &str,
+    session_token: &str,
+) -> Result<Option<serde_json::Value>, crate::Error> {
+    let base = server_url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/auth/session");
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {session_token}"))
+        .send()
+        .await
+        .map_err(|e| crate::Error::Other(format!("session check failed: {e}")))?;
+
+    let status = resp.status().as_u16();
+    if status == 401 {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(crate::Error::Other(format!(
+            "session check returned {status}: {body}"
+        )));
+    }
+
+    let val = resp
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|e| crate::Error::Other(format!("invalid session check JSON: {e}")))?;
+    Ok(Some(val))
+}
+
+/// Revoke a Sharkfin session token via `DELETE /api/v1/auth/session`.
+pub async fn revoke_sharkfin_session(
+    client: &reqwest::Client,
+    server_url: &str,
+    session_token: &str,
+) -> Result<(), crate::Error> {
+    let base = server_url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/auth/session");
+    let resp = client
+        .delete(&url)
+        .header("Authorization", format!("Bearer {session_token}"))
+        .send()
+        .await
+        .map_err(|e| crate::Error::Other(format!("session revoke failed: {e}")))?;
+
+    let status = resp.status().as_u16();
+    if status == 401 || resp.status().is_success() {
+        return Ok(());
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Err(crate::Error::Other(format!(
+        "session revoke returned {status}: {body}"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        extract::State,
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+        Form, Json, Router,
+    };
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct MockState {
+        last_verifier: Arc<Mutex<Option<String>>>,
+        revoked: Arc<Mutex<bool>>,
+    }
+
+    #[test]
+    fn pkce_challenge_matches_sha256_and_callback_parses() {
+        let pkce = generate_pkce();
+        assert_eq!(pkce.verifier.len(), 43);
+        let expected_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.verifier.as_bytes()));
+        assert_eq!(pkce.challenge, expected_challenge);
+
+        let cb = format!(
+            "workfort://auth/callback?code=abc123&state={}",
+            pkce.state
+        );
+        assert_eq!(parse_callback_url(&cb, &pkce.state).unwrap(), "abc123");
+
+        let bad_state = "workfort://auth/callback?code=abc123&state=wrong";
+        assert!(parse_callback_url(bad_state, &pkce.state).is_err());
+
+        let err_cb = "workfort://auth/callback?error=access_denied&error_description=User%20cancelled";
+        let err = parse_callback_url(err_cb, &pkce.state).unwrap_err();
+        assert!(err.to_string().contains("access_denied"));
+    }
+
+    #[tokio::test]
+    async fn full_pkce_and_sharkfin_session_roundtrip() {
+        let mock_state = MockState::default();
+
+        async fn well_known(State(addr): State<String>) -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "authorization_endpoint": format!("{addr}/authorize"),
+                "token_endpoint": format!("{addr}/token"),
+            }))
+        }
+
+        async fn token_ep(
+            State(st): State<MockState>,
+            Form(form): Form<HashMap<String, String>>,
+        ) -> (StatusCode, Json<serde_json::Value>) {
+            assert_eq!(form.get("grant_type").map(String::as_str), Some("authorization_code"));
+            assert_eq!(form.get("code").map(String::as_str), Some("test-code"));
+            *st.last_verifier.lock().unwrap() = form.get("code_verifier").cloned();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "id_token": "jwt-id-token",
+                    "access_token": "jwt-access-token",
+                    "token_type": "Bearer",
+                    "expires_in": 3600
+                })),
+            )
+        }
+
+        async fn create_session(headers: HeaderMap) -> (StatusCode, Json<serde_json::Value>) {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth == "Bearer jwt-id-token" {
+                (
+                    StatusCode::CREATED,
+                    Json(serde_json::json!({
+                        "token": "sf_sess_test_123",
+                        "expires_at": "2027-01-10T00:00:00Z",
+                        "identity": {
+                            "id": "user-1",
+                            "username": "alice",
+                            "display_name": "Alice",
+                            "type": "user",
+                            "role": "admin",
+                            "groups": ["admin"]
+                        }
+                    })),
+                )
+            } else {
+                (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "unauthorized" })))
+            }
+        }
+
+        async fn get_session(
+            State(st): State<MockState>,
+            headers: HeaderMap,
+        ) -> (StatusCode, Json<serde_json::Value>) {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if *st.revoked.lock().unwrap() || auth != "Bearer sf_sess_test_123" {
+                return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "invalid" })));
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "identity": { "sub": "user-1", "role": "admin" } })),
+            )
+        }
+
+        async fn delete_session(State(st): State<MockState>) -> StatusCode {
+            *st.revoked.lock().unwrap() = true;
+            StatusCode::NO_CONTENT
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+
+        let app = Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get(well_known).with_state(addr.clone()),
+            )
+            .route("/token", post(token_ep).with_state(mock_state.clone()))
+            .route(
+                "/api/v1/auth/session",
+                post(create_session)
+                    .get(get_session)
+                    .delete(delete_session)
+                    .with_state(mock_state.clone()),
+            );
+
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let cfg = OidcConfig {
+            server_url: addr.clone(),
+            issuer_url: addr.clone(),
+            client_id: "scope-client".into(),
+            redirect_uri: "workfort://auth/callback".into(),
+            scopes: vec!["openid".into(), "profile".into()],
+        };
+
+        let pkce = generate_pkce();
+        let disc = discover(&client, &cfg.issuer_url).await.unwrap();
+        let auth_url = build_authorization_url(&disc, &cfg, &pkce).unwrap();
+        assert!(auth_url.contains("code_challenge_method=S256"));
+        assert!(auth_url.contains(&pkce.challenge));
+
+        let tokens = exchange_code(&client, &disc, &cfg, &pkce.verifier, "test-code")
+            .await
+            .unwrap();
+        assert_eq!(
+            mock_state.last_verifier.lock().unwrap().as_deref(),
+            Some(pkce.verifier.as_str())
+        );
+
+        let session = exchange_sharkfin_session(&client, &cfg.server_url, &tokens)
+            .await
+            .unwrap();
+        assert_eq!(session.token, "sf_sess_test_123");
+
+        let checked = check_sharkfin_session(&client, &cfg.server_url, &session.token)
+            .await
+            .unwrap();
+        assert!(checked.is_some());
+
+        revoke_sharkfin_session(&client, &cfg.server_url, &session.token)
+            .await
+            .unwrap();
+        let after = check_sharkfin_session(&client, &cfg.server_url, &session.token)
+            .await
+            .unwrap();
+        assert!(after.is_none());
+    }
+}

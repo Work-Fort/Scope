@@ -8,6 +8,13 @@ use tokio::sync::RwLock;
 
 use crate::domain::{Fort, TrackedService};
 
+enum PylonFetch {
+    Services(Vec<TrackedService>),
+    AuthRequired(String),
+    Expired,
+    Error,
+}
+
 fn default_display() -> String {
     "nav".to_string()
 }
@@ -19,11 +26,16 @@ pub struct ServiceDiscovery {
 
 impl ServiceDiscovery {
     pub fn new() -> Self {
+        let client = crate::infra::tls::build_reqwest_client(Duration::from_secs(5), &[])
+            .unwrap_or_else(|e| {
+                log::warn!("falling back to default discovery client: {e}");
+                Client::builder()
+                    .timeout(Duration::from_secs(5))
+                    .build()
+                    .expect("failed to build discovery client")
+            });
         Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .expect("failed to build discovery client"),
+            client,
             services: Arc::new(RwLock::new(Vec::new())),
         }
     }
@@ -52,7 +64,53 @@ impl ServiceDiscovery {
         fort: &Fort,
         token: Option<&str>,
     ) -> Option<String> {
-        let pylon_url = fort.pylon.as_deref()?;
+        match self.request_pylon_services(fort, token).await {
+            PylonFetch::AuthRequired(url) => Some(url),
+            PylonFetch::Expired => Some("__expired__".into()),
+            PylonFetch::Services(services) => {
+                *self.services.write().await = services;
+                None
+            }
+            PylonFetch::Error => None,
+        }
+    }
+
+    /// Probe local `fort.services` AND merge Pylon's service catalog for forts
+    /// that set both `local: true` and `pylon: Some(...)`.
+    pub async fn probe_and_merge_pylon(
+        &self,
+        fort: &Fort,
+        token: Option<&str>,
+    ) -> Option<String> {
+        let mut merged = Vec::new();
+        for svc_config in &fort.services {
+            if let Some(tracked) = self.probe_one(&svc_config.url).await {
+                merged.push(tracked);
+            }
+        }
+
+        let auth_notice = match self.request_pylon_services(fort, token).await {
+            PylonFetch::AuthRequired(url) => Some(url),
+            PylonFetch::Expired => Some("__expired__".into()),
+            PylonFetch::Services(pylon_svcs) => {
+                for svc in pylon_svcs {
+                    if !merged.iter().any(|existing| existing.name == svc.name) {
+                        merged.push(svc);
+                    }
+                }
+                None
+            }
+            PylonFetch::Error => None,
+        };
+
+        *self.services.write().await = merged;
+        auth_notice
+    }
+
+    async fn request_pylon_services(&self, fort: &Fort, token: Option<&str>) -> PylonFetch {
+        let Some(pylon_url) = fort.pylon.as_deref() else {
+            return PylonFetch::Error;
+        };
         let base = pylon_url.trim_end_matches('/');
         let url = format!("{base}/api/services");
 
@@ -65,36 +123,34 @@ impl ServiceDiscovery {
             Ok(r) => r,
             Err(e) => {
                 log::warn!("pylon fetch failed for {}: {e}", fort.name);
-                return None;
+                return PylonFetch::Error;
             }
         };
 
         if resp.status().as_u16() == 401 {
             log::info!("pylon token expired for {}", fort.name);
-            return Some("__expired__".into());
+            return PylonFetch::Expired;
         }
 
         let body: serde_json::Value = match resp.json().await {
             Ok(v) => v,
             Err(e) => {
                 log::warn!("pylon response parse failed for {}: {e}", fort.name);
-                return None;
+                return PylonFetch::Error;
             }
         };
 
-        // If response has passport_url, authentication is needed
         if let Some(passport_url) = body.get("passport_url").and_then(|v| v.as_str()) {
-            return Some(passport_url.to_string());
+            return PylonFetch::AuthRequired(passport_url.to_string());
         }
 
-        // Parse the services array
         if let Some(services_val) = body.get("services") {
             let services: Vec<TrackedService> =
                 serde_json::from_value(services_val.clone()).unwrap_or_default();
-            *self.services.write().await = services;
+            return PylonFetch::Services(services);
         }
 
-        None
+        PylonFetch::Error
     }
 
     /// Probe a single service URL. Returns None if unreachable or unparseable.
@@ -500,5 +556,62 @@ mod tests {
 
         assert_eq!(result.as_deref(), Some("https://passport.example.com"));
         assert!(discovery.services().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn discovery_local_merges_pylon_without_clobbering_direct_services() {
+        let local_app = Router::new().route(
+            "/ui/health",
+            get(|| async {
+                Json(serde_json::json!({
+                    "name": "passport",
+                    "label": "Passport",
+                    "route": "/auth"
+                }))
+            }),
+        );
+        let pylon_app = Router::new().route(
+            "/api/services",
+            get(|| async {
+                Json(serde_json::json!({
+                    "services": [
+                        {
+                            "name": "sharkfin",
+                            "label": "Sharkfin Chat",
+                            "route": "/chat",
+                            "base_url": "http://localhost:16000",
+                            "ui": true,
+                            "connected": true
+                        }
+                    ]
+                }))
+            }),
+        );
+
+        let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a1 = l1.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l1, local_app).await.unwrap(); });
+
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a2 = l2.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l2, pylon_app).await.unwrap(); });
+
+        let fort = Fort {
+            name: "hybrid".into(),
+            local: true,
+            pylon: Some(format!("http://{}", a2)),
+            services: vec![crate::domain::ServiceConfig {
+                url: format!("http://{}", a1),
+            }],
+        };
+
+        let discovery = ServiceDiscovery::new();
+        let res = discovery.probe_and_merge_pylon(&fort, None).await;
+        assert!(res.is_none());
+
+        let svcs = discovery.services().await;
+        assert_eq!(svcs.len(), 2);
+        assert!(svcs.iter().any(|s| s.name == "passport"));
+        assert!(svcs.iter().any(|s| s.name == "sharkfin"));
     }
 }

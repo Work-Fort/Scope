@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use super::{Fort, Notification, NotificationLevel};
+use super::{Fort, Notification, NotificationLevel, StoredOidcSession};
 
 pub type Result<T> = std::result::Result<T, crate::Error>;
 
@@ -27,4 +27,10 @@ pub trait Store: Send + Sync {
     // User preferences
     async fn get_preference(&self, service: &str) -> Result<NotificationLevel>;
     async fn set_preference(&self, service: &str, level: NotificationLevel) -> Result<()>;
+
+    // Persistent OIDC / Sharkfin sessions
+    async fn get_oidc_session(&self, fort_name: &str) -> Result<Option<StoredOidcSession>>;
+    async fn upsert_oidc_session(&self, session: &StoredOidcSession) -> Result<()>;
+    async fn delete_oidc_session(&self, fort_name: &str) -> Result<()>;
+    async fn update_last_notification_id(&self, fort_name: &str, last_id: i64) -> Result<()>;
 }

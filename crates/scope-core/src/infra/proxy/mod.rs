@@ -15,10 +15,14 @@ pub struct ProxyResponse {
 
 impl ProxyHandler {
     pub fn new() -> Self {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("failed to build HTTP client");
+        let client = crate::infra::tls::build_reqwest_client(Duration::from_secs(30), &[])
+            .unwrap_or_else(|e| {
+                log::warn!("falling back to default reqwest client: {e}");
+                Client::builder()
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .expect("failed to build HTTP client")
+            });
         Self { client }
     }
 
@@ -178,9 +182,11 @@ pub async fn pipe_ws(
         );
     }
 
-    let (backend_ws, _resp) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|e| crate::Error::Other(format!("backend WS connect failed: {e}")))?;
+    let connector = crate::infra::tls::build_ws_connector(&[]).ok();
+    let (backend_ws, _resp) =
+        tokio_tungstenite::connect_async_tls_with_config(request, None, false, connector)
+            .await
+            .map_err(|e| crate::Error::Other(format!("backend WS connect failed: {e}")))?;
 
     let (mut backend_tx, mut backend_rx) = backend_ws.split();
 

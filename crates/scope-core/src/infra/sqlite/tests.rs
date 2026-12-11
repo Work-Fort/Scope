@@ -1,7 +1,7 @@
 use chrono::Utc;
 
 use crate::domain::{
-    Fort, Notification, NotificationLevel, ServiceConfig, Store, Urgency,
+    Fort, Notification, NotificationLevel, ServiceConfig, Store, StoredOidcSession, Urgency,
 };
 
 use super::SqliteStore;
@@ -222,4 +222,42 @@ async fn preferences() {
         store.get_preference("other").await.unwrap(),
         NotificationLevel::AllowUrgent,
     );
+}
+
+#[tokio::test]
+async fn oidc_session_crud_and_cursor() {
+    let store = mem_store().await;
+
+    assert!(store.get_oidc_session("primary").await.unwrap().is_none());
+
+    let session = StoredOidcSession {
+        fort_name: "primary".into(),
+        server_url: "https://chat.example.com".into(),
+        issuer_url: "https://id.example.com".into(),
+        client_id: "example-client".into(),
+        redirect_uri: "workfort://auth/callback".into(),
+        session_token: Some("sf_sess_1".into()),
+        expires_at: Some("2027-01-10T00:00:00Z".into()),
+        identity_json: Some(r#"{"sub":"u1"}"#.into()),
+        last_notification_id: 10,
+    };
+    store.upsert_oidc_session(&session).await.unwrap();
+
+    let got = store.get_oidc_session("primary").await.unwrap().unwrap();
+    assert_eq!(got, session);
+
+    // Monotonic cursor update ignores smaller IDs and advances on larger IDs
+    store.update_last_notification_id("primary", 5).await.unwrap();
+    assert_eq!(
+        store.get_oidc_session("primary").await.unwrap().unwrap().last_notification_id,
+        10
+    );
+    store.update_last_notification_id("primary", 42).await.unwrap();
+    assert_eq!(
+        store.get_oidc_session("primary").await.unwrap().unwrap().last_notification_id,
+        42
+    );
+
+    store.delete_oidc_session("primary").await.unwrap();
+    assert!(store.get_oidc_session("primary").await.unwrap().is_none());
 }

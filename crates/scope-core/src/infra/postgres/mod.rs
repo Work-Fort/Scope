@@ -3,7 +3,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
 use crate::domain::{
-    Fort, Notification, NotificationLevel, ServiceConfig, Store, Urgency,
+    Fort, Notification, NotificationLevel, ServiceConfig, Store, StoredOidcSession, Urgency,
 };
 use crate::Error;
 
@@ -18,12 +18,16 @@ impl PostgresStore {
             .connect(url)
             .await?;
 
-        // Run migration
-        let migration = include_str!("../../../migrations/postgres/001_initial.sql");
-        for statement in migration.split(';') {
-            let stmt = statement.trim();
-            if !stmt.is_empty() {
-                sqlx::query(stmt).execute(&pool).await?;
+        // Run migrations
+        for migration in [
+            include_str!("../../../migrations/postgres/001_initial.sql"),
+            include_str!("../../../migrations/postgres/002_oidc_sessions.sql"),
+        ] {
+            for statement in migration.split(';') {
+                let stmt = statement.trim();
+                if !stmt.is_empty() {
+                    sqlx::query(stmt).execute(&pool).await?;
+                }
             }
         }
 
@@ -295,6 +299,92 @@ impl Store for PostgresStore {
         )
         .bind(service)
         .bind(level_to_str(level))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_oidc_session(
+        &self,
+        fort_name: &str,
+    ) -> crate::domain::ports::Result<Option<StoredOidcSession>> {
+        let row = sqlx::query(
+            "SELECT fort_name, server_url, issuer_url, client_id, redirect_uri, \
+             session_token, expires_at, identity_json, last_notification_id \
+             FROM oidc_sessions WHERE fort_name = $1",
+        )
+        .bind(fort_name)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| StoredOidcSession {
+            fort_name: r.get("fort_name"),
+            server_url: r.get("server_url"),
+            issuer_url: r.get("issuer_url"),
+            client_id: r.get("client_id"),
+            redirect_uri: r.get("redirect_uri"),
+            session_token: r.get("session_token"),
+            expires_at: r.get("expires_at"),
+            identity_json: r.get("identity_json"),
+            last_notification_id: r.get("last_notification_id"),
+        }))
+    }
+
+    async fn upsert_oidc_session(
+        &self,
+        s: &StoredOidcSession,
+    ) -> crate::domain::ports::Result<()> {
+        sqlx::query(
+            "INSERT INTO oidc_sessions \
+             (fort_name, server_url, issuer_url, client_id, redirect_uri, \
+              session_token, expires_at, identity_json, last_notification_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+             ON CONFLICT (fort_name) DO UPDATE SET \
+               server_url = EXCLUDED.server_url, \
+               issuer_url = EXCLUDED.issuer_url, \
+               client_id = EXCLUDED.client_id, \
+               redirect_uri = EXCLUDED.redirect_uri, \
+               session_token = EXCLUDED.session_token, \
+               expires_at = EXCLUDED.expires_at, \
+               identity_json = EXCLUDED.identity_json, \
+               last_notification_id = EXCLUDED.last_notification_id",
+        )
+        .bind(&s.fort_name)
+        .bind(&s.server_url)
+        .bind(&s.issuer_url)
+        .bind(&s.client_id)
+        .bind(&s.redirect_uri)
+        .bind(&s.session_token)
+        .bind(&s.expires_at)
+        .bind(&s.identity_json)
+        .bind(s.last_notification_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_oidc_session(
+        &self,
+        fort_name: &str,
+    ) -> crate::domain::ports::Result<()> {
+        sqlx::query("DELETE FROM oidc_sessions WHERE fort_name = $1")
+            .bind(fort_name)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn update_last_notification_id(
+        &self,
+        fort_name: &str,
+        last_id: i64,
+    ) -> crate::domain::ports::Result<()> {
+        sqlx::query(
+            "UPDATE oidc_sessions SET last_notification_id = GREATEST(last_notification_id, $1) \
+             WHERE fort_name = $2",
+        )
+        .bind(last_id)
+        .bind(fort_name)
         .execute(&self.pool)
         .await?;
         Ok(())
