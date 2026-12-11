@@ -226,6 +226,8 @@ void-nav-bar {
     top: 0;
     bottom: 0;
     width: 280px;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     z-index: 105;
     background: var(--void-color-bg);
     border: 1px solid var(--void-color-border);

@@ -10,7 +10,7 @@ class NotificationProtocolTest {
     fun buildsSubscribeUrlWithHttpsAndSince() {
         val url = NotificationProtocol.buildSubscribeUrl("https://chat.example.com/", 42L)
         assertEquals(
-            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&since=42",
+            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&since=42",
             url,
         )
     }
@@ -19,7 +19,7 @@ class NotificationProtocolTest {
     fun omitsSinceWhenZeroOrNull() {
         val url = NotificationProtocol.buildSubscribeUrl("http://localhost:16000", 0L)
         assertEquals(
-            "ws://localhost:16000/notifications/subscribe?ping_interval=60s&pong_timeout=150s",
+            "ws://localhost:16000/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true",
             url,
         )
     }
@@ -53,5 +53,19 @@ class NotificationProtocolTest {
         assertEquals(2_000L, NotificationProtocol.computeBackoffMs(0))
         assertEquals(4_000L, NotificationProtocol.computeBackoffMs(1))
         assertEquals(60_000L, NotificationProtocol.computeBackoffMs(8))
+    }
+
+    @Test
+    fun detectsUrgentNotificationFrames() {
+        for (urgency in listOf("active", "ACTIVE", "high", "urgent", "critical")) {
+            val frame = NotificationProtocol.parseIncomingFrame(
+                """{"id":200,"title":"Alert","urgency":"$urgency"}""",
+            ) as IncomingFrame.Message
+            assertTrue("Expected urgent for $urgency", NotificationProtocol.isUrgent(frame))
+        }
+        val passive = NotificationProtocol.parseIncomingFrame(
+            """{"id":201,"title":"Info","urgency":"passive"}""",
+        ) as IncomingFrame.Message
+        assertTrue(!NotificationProtocol.isUrgent(passive))
     }
 }

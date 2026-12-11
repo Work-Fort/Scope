@@ -44,11 +44,19 @@ object NotificationProtocol {
         val params = mutableListOf(
             "ping_interval=${pingIntervalSec}s",
             "pong_timeout=${pongTimeoutSec}s",
+            "full_body=true",
         )
         if (since != null && since > 0L) {
             params.add("since=$since")
         }
         return "$wsBase/notifications/subscribe?${params.joinToString("&")}"
+    }
+
+    fun isUrgent(frame: IncomingFrame.Message): Boolean {
+        return when (frame.urgency.trim().lowercase()) {
+            "active", "high", "urgent", "critical" -> true
+            else -> false
+        }
     }
 
     fun parseIncomingFrame(rawText: String): IncomingFrame {

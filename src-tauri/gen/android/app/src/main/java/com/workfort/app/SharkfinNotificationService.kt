@@ -116,6 +116,13 @@ class SharkfinNotificationService : Service() {
         super.onDestroy()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!stoppedByAuthFailure && sessionStore.load() != null) {
+            scheduleNextHeartbeat()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun stopForegroundServiceCleanly() {
@@ -179,15 +186,20 @@ class SharkfinNotificationService : Service() {
                     IncomingFrame.Ping -> {
                         webSocket.send("""{"type":"pong"}""")
                     }
-                    IncomingFrame.Pong, IncomingFrame.Ignored -> {}
+                    IncomingFrame.Pong -> {}
+                    IncomingFrame.Ignored -> {
+                        Log.d(TAG, "Ignored non-notification frame")
+                    }
                     is IncomingFrame.Message -> {
                         val prevId = sessionStore.getLastNotificationId()
                         if (frame.id > 0L && frame.id <= prevId) {
+                            Log.d(TAG, "Skipping duplicate notification id=${frame.id} <= $prevId")
                             return
                         }
                         if (frame.id > 0L) {
                             sessionStore.updateLastNotificationId(frame.id)
                         }
+                        Log.i(TAG, "Notification received id=${frame.id} channel=${frame.channel ?: "-"} urgency=${frame.urgency}")
                         postIncomingNotification(frame)
                     }
                 }
@@ -284,12 +296,12 @@ class SharkfinNotificationService : Service() {
         val intent = Intent(this, SharkfinNotificationService::class.java).apply {
             action = ACTION_HEARTBEAT
         }
-        return PendingIntent.getService(
-            this,
-            100,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(this, 100, intent, flags)
+        } else {
+            PendingIntent.getService(this, 100, intent, flags)
+        }
     }
 
     private fun registerNetworkObserver() {
@@ -386,7 +398,7 @@ class SharkfinNotificationService : Service() {
 
     private fun postIncomingNotification(msg: IncomingFrame.Message) {
         if (!canPostNotifications()) return
-        val isActive = msg.urgency == "active"
+        val isActive = NotificationProtocol.isUrgent(msg)
         val channelId = if (isActive) CHANNEL_URGENT else CHANNEL_PASSIVE
         val route = msg.route ?: "/chat"
         val openIntent = Intent(this, MainActivity::class.java).apply {
@@ -406,6 +418,8 @@ class SharkfinNotificationService : Service() {
             .setContentTitle(msg.title)
             .setAutoCancel(true)
             .setContentIntent(pi)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setPriority(if (isActive) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
 
