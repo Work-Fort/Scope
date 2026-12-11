@@ -1,9 +1,10 @@
 import { For, Show, type Component } from 'solid-js';
 import { useNavigate, useLocation, useParams } from '@solidjs/router';
-import { services, fortName } from '../stores/services';
+import { services } from '../stores/services';
 import { theme, toggleTheme, toggleHandedness, handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
+import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
 
 const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
@@ -109,16 +110,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       </Show>
 
       <void-brand>
-        <a
-          href={`/forts/${params.fort}`}
-          class="shell-nav__brand"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate(`/forts/${params.fort}`);
-          }}
-        >
-          {fortName() && fortName() !== 'default' ? fortName() : 'WorkFort'}
-        </a>
+        <AppLauncher />
       </void-brand>
 
       <void-nav-links class="shell-nav__tabs">
