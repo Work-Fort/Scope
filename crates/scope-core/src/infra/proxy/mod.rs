@@ -120,10 +120,12 @@ impl ProxyHandler {
             req = req.body(b);
         }
 
+        log::debug!("proxy: sending to {}", target);
         let resp = req
             .send()
             .await
             .map_err(|e| crate::Error::Other(format!("proxy request failed: {e}")))?;
+        log::debug!("proxy: got response status={} from {}", resp.status(), target);
 
         let status = resp.status().as_u16();
         let resp_headers: Vec<(String, String)> = resp

@@ -218,12 +218,36 @@ pub async fn proxy_handler(
         Ok(resp) => {
             let mut response = Response::builder().status(resp.status);
             for (key, value) in &resp.headers {
+                // Hop-by-hop headers plus Content-Length / Transfer-Encoding must
+                // not be copied verbatim: the outer HTTP server owns the framing of
+                // the fully-buffered body we're about to return. Setting
+                // Transfer-Encoding: chunked here while also handing axum a
+                // finite-length body panics hyper and kills the response.
+                let k = key.to_ascii_lowercase();
+                if matches!(
+                    k.as_str(),
+                    "transfer-encoding"
+                        | "content-length"
+                        | "connection"
+                        | "keep-alive"
+                        | "proxy-authenticate"
+                        | "proxy-authorization"
+                        | "te"
+                        | "trailer"
+                        | "upgrade"
+                ) {
+                    continue;
+                }
                 response = response.header(key.as_str(), value.as_str());
             }
-            response
-                .body(Body::from(resp.body))
-                .unwrap()
-                .into_response()
+            match response.body(Body::from(resp.body)) {
+                Ok(r) => r.into_response(),
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    format!("proxy response build failed: {e}"),
+                )
+                    .into_response(),
+            }
         }
         Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
     }
