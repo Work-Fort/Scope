@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.format.DateFormat
 import android.webkit.JavascriptInterface
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.app.ActivityCompat
@@ -120,6 +121,9 @@ class WorkFortJsBridge(private val activity: MainActivity) {
     fun setSystemBarTheme(isDark: Boolean) {
         activity.applySystemBarTheme(isDark)
     }
+
+    @JavascriptInterface
+    fun is24HourFormat(): Boolean = DateFormat.is24HourFormat(activity)
 
     @JavascriptInterface
     fun consumePendingCallbackUrl(): String = activity.consumePendingCallbackUrl() ?: ""

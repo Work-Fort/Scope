@@ -62,6 +62,7 @@ interface WorkFortAndroidBridge {
   requestBatteryOptimizationExemption(): void;
   requestNotificationPermission(): void;
   setSystemBarTheme(isDark: boolean): void;
+  is24HourFormat?(): boolean;
   consumePendingCallbackUrl(): string;
   consumePendingRoute(): string;
 }
@@ -70,6 +71,7 @@ declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
     WorkFortAndroid?: WorkFortAndroidBridge;
+    __WORKFORT_HOUR_CYCLE__?: 'h23' | 'h12';
   }
 }
 
@@ -190,6 +192,18 @@ export function setAndroidSystemBarTheme(isDark: boolean): void {
   window.WorkFortAndroid?.setSystemBarTheme(isDark);
 }
 
+export function syncAndroidHourCycle(): 'h23' | 'h12' | undefined {
+  if (typeof window === 'undefined' || !window.WorkFortAndroid?.is24HourFormat) {
+    return undefined;
+  }
+  const cycle: 'h23' | 'h12' = window.WorkFortAndroid.is24HourFormat() ? 'h23' : 'h12';
+  window.__WORKFORT_HOUR_CYCLE__ = cycle;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.hourCycle = cycle;
+  }
+  return cycle;
+}
+
 export function consumePendingCallbackUrl(): string {
   return window.WorkFortAndroid?.consumePendingCallbackUrl() ?? '';
 }
@@ -219,6 +233,7 @@ function shouldProxyPath(pathname: string): boolean {
  *   loopback WebSocket proxy (`ws://127.0.0.1:<port>`).
  */
 export function installTauriShims(): void {
+  syncAndroidHourCycle();
   if (shimsInstalled || !isTauri()) return;
   shimsInstalled = true;
 

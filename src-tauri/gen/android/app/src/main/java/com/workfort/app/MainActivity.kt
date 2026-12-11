@@ -3,6 +3,7 @@ package com.workfort.app
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.text.format.DateFormat
 import android.view.View
 import android.webkit.WebView
 import androidx.activity.SystemBarStyle
@@ -55,6 +56,11 @@ class MainActivity : TauriActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        dispatchHourCycleToWebView()
+    }
+
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         this.webView = webView
@@ -105,6 +111,17 @@ class MainActivity : TauriActivity() {
                 dispatchEventToWebView("workfort:open-route", route)
             }
         }
+    }
+
+    private fun dispatchHourCycleToWebView() {
+        val wv = webView ?: return
+        val is24 = DateFormat.is24HourFormat(this)
+        val hourCycle = if (is24) "h23" else "h12"
+        val js =
+            "window.__WORKFORT_HOUR_CYCLE__ = '$hourCycle';" +
+            "if (document.documentElement) { document.documentElement.dataset.hourCycle = '$hourCycle'; }" +
+            "window.dispatchEvent(new CustomEvent('workfort:hour-cycle', { detail: { hourCycle: '$hourCycle', is24Hour: $is24 } }));"
+        wv.post { wv.evaluateJavascript(js, null) }
     }
 
     private fun dispatchEventToWebView(eventName: String, detailValue: String) {
