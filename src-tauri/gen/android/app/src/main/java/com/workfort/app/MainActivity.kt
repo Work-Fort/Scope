@@ -2,8 +2,11 @@ package com.workfort.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -15,6 +18,16 @@ class MainActivity : TauriActivity() {
         UserCaExporter.exportUserCasToEnv(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+
+        val contentView = findViewById<View>(android.R.id.content)
+        ViewCompat.setOnApplyWindowInsetsListener(contentView) { v, insets ->
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val bottomPadding = if (imeBottom > navBottom) imeBottom - navBottom else 0
+            v.setPadding(0, 0, 0, bottomPadding)
+            insets
+        }
+
         handleIncomingIntent(intent)
 
         if (SecureSessionStore(this).load() != null && !SharkfinNotificationService.isRunning) {
