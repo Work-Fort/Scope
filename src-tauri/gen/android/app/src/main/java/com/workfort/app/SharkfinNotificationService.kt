@@ -210,7 +210,7 @@ class SharkfinNotificationService : Service() {
                     stoppedByAuthFailure = true
                     lastError = "Session expired (401)"
                     sessionStore.clearToken()
-                    updateServiceNotification("Session expired — tap to sign in")
+                    updateServiceNotification("Session expired. Tap to sign in.")
                     postSessionExpiredNotification()
                     return
                 }

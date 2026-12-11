@@ -222,7 +222,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
         }
       >
         <form onSubmit={handleFortStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
-          <void-field label="Fort URL" helper="Your fort's Pylon address — issuer and client settings are discovered automatically" required>
+          <void-field label="Fort URL" helper="Your fort's Pylon address. Issuer and client settings are discovered automatically." required>
             <void-input
               type="url"
               name="fort_url"
