@@ -1,11 +1,14 @@
 package com.workfort.app
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.webkit.WebView
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 
@@ -16,17 +19,28 @@ class MainActivity : TauriActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         UserCaExporter.exportUserCasToEnv(this)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
 
         val contentView = findViewById<View>(android.R.id.content)
+        applySystemBarTheme(isDark = true)
         ViewCompat.setOnApplyWindowInsetsListener(contentView) { v, insets ->
-            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-            val bottomPadding = if (imeBottom > navBottom) imeBottom - navBottom else 0
-            v.setPadding(0, 0, 0, bottomPadding)
-            insets
+            val sysBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(
+                sysBars.left,
+                sysBars.top,
+                sysBars.right,
+                maxOf(sysBars.bottom, ime.bottom),
+            )
+            WindowInsetsCompat.CONSUMED
         }
+        ViewCompat.requestApplyInsets(contentView)
 
         handleIncomingIntent(intent)
 
@@ -45,6 +59,17 @@ class MainActivity : TauriActivity() {
         super.onWebViewCreate(webView)
         this.webView = webView
         webView.addJavascriptInterface(WorkFortJsBridge(this), "WorkFortAndroid")
+    }
+
+    fun applySystemBarTheme(isDark: Boolean) {
+        runOnUiThread {
+            val bgColor = if (isDark) Color.BLACK else Color.WHITE
+            window.decorView.setBackgroundColor(bgColor)
+            findViewById<View>(android.R.id.content)?.setBackgroundColor(bgColor)
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !isDark
+            controller.isAppearanceLightNavigationBars = !isDark
+        }
     }
 
     fun consumePendingCallbackUrl(): String? {

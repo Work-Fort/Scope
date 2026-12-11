@@ -117,6 +117,11 @@ class WorkFortJsBridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
+    fun setSystemBarTheme(isDark: Boolean) {
+        activity.applySystemBarTheme(isDark)
+    }
+
+    @JavascriptInterface
     fun consumePendingCallbackUrl(): String = activity.consumePendingCallbackUrl() ?: ""
 
     @JavascriptInterface

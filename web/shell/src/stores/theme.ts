@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js';
+import { setAndroidSystemBarTheme } from '../lib/mobile';
 
 type Theme = 'dark' | 'light';
 type Handedness = 'left' | 'right';
@@ -17,6 +18,7 @@ export function applyTheme(next: Theme): void {
   setTheme(next);
   document.documentElement.setAttribute('data-theme', next);
   localStorage.setItem(STORAGE_KEY, next);
+  setAndroidSystemBarTheme(next === 'dark');
 }
 
 export function toggleTheme(): void {

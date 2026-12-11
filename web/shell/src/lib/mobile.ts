@@ -60,6 +60,7 @@ interface WorkFortAndroidBridge {
   getServiceStatus(): string;
   requestBatteryOptimizationExemption(): void;
   requestNotificationPermission(): void;
+  setSystemBarTheme(isDark: boolean): void;
   consumePendingCallbackUrl(): string;
   consumePendingRoute(): string;
 }
@@ -176,6 +177,10 @@ export function requestBatteryExemption(): void {
 
 export function requestNotificationPermission(): void {
   window.WorkFortAndroid?.requestNotificationPermission();
+}
+
+export function setAndroidSystemBarTheme(isDark: boolean): void {
+  window.WorkFortAndroid?.setSystemBarTheme(isDark);
 }
 
 export function consumePendingCallbackUrl(): string {
