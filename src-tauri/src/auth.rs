@@ -99,13 +99,17 @@ enum ParsedFortEndpoint {
 }
 
 fn parse_fort_endpoint(raw: &str) -> Result<ParsedFortEndpoint, String> {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("fort_url is required".into());
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("https://") {
-        let canonical = format!("https://{}", &trimmed[8..]);
+        let rest = trimmed[8..].trim_end_matches('/');
+        if rest.is_empty() {
+            return Err("Invalid fort_url: missing host".into());
+        }
+        let canonical = format!("https://{rest}");
         let url = Url::parse(&canonical).map_err(|e| format!("Invalid fort_url: {e}"))?;
         if url.host_str().is_none_or(str::is_empty) {
             return Err("Invalid fort_url: missing host".into());
@@ -113,7 +117,11 @@ fn parse_fort_endpoint(raw: &str) -> Result<ParsedFortEndpoint, String> {
         return Ok(ParsedFortEndpoint::ExplicitHttps(canonical));
     }
     if lower.starts_with("http://") {
-        let canonical = format!("http://{}", &trimmed[7..]);
+        let rest = trimmed[7..].trim_end_matches('/');
+        if rest.is_empty() {
+            return Err("Invalid fort_url: missing host".into());
+        }
+        let canonical = format!("http://{rest}");
         let url = Url::parse(&canonical).map_err(|e| format!("Invalid fort_url: {e}"))?;
         if url.host_str().is_none_or(str::is_empty) {
             return Err("Invalid fort_url: missing host".into());
@@ -127,12 +135,16 @@ fn parse_fort_endpoint(raw: &str) -> Result<ParsedFortEndpoint, String> {
         return Err(format!("Unsupported scheme '{scheme}' for fort_url"));
     }
 
-    let https_url = format!("https://{trimmed}");
+    let bare = trimmed.trim_end_matches('/');
+    if bare.is_empty() {
+        return Err("fort_url is required".into());
+    }
+    let https_url = format!("https://{bare}");
     let parsed = Url::parse(&https_url).map_err(|e| format!("Invalid fort_url: {e}"))?;
     if parsed.host_str().is_none_or(str::is_empty) {
         return Err("Invalid fort_url: missing host".into());
     }
-    let http_url = format!("http://{trimmed}");
+    let http_url = format!("http://{bare}");
     Ok(ParsedFortEndpoint::BareHost {
         is_local: is_local_host(&parsed),
         https_url,
@@ -1062,5 +1074,6 @@ mod tests {
         assert!(parse_fort_endpoint("").is_err());
         assert!(parse_fort_endpoint("ftp://fort.example.com").is_err());
         assert!(parse_fort_endpoint("https://").is_err());
+        assert!(parse_fort_endpoint("http://").is_err());
     }
 }
