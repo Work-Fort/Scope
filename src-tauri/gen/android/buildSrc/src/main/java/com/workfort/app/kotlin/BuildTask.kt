@@ -48,19 +48,11 @@ open class BuildTask : DefaultTask() {
         val rootDirRel = rootDirRel ?: throw GradleException("rootDirRel cannot be null")
         val target = target ?: throw GradleException("target cannot be null")
         val release = release ?: throw GradleException("release cannot be null")
-        val rootDir = File(project.projectDir, rootDirRel)
-        val localTauri = File(rootDir, "web/shell/node_modules/.bin/tauri")
-        val useDirect = localTauri.exists() && localTauri.canExecute()
-        val resolvedExec = if (useDirect) localTauri.absolutePath else executable
-        val args = if (useDirect) {
-            listOf("android", "android-studio-script")
-        } else {
-            listOf("run", "tauri", "--", "android", "android-studio-script")
-        }
+        val args = listOf("run", "tauri", "android", "android-studio-script")
 
         project.exec {
-            workingDir(rootDir)
-            executable(resolvedExec)
+            workingDir(File(project.projectDir, rootDirRel))
+            executable(executable)
             args(args)
             if (project.logger.isEnabled(LogLevel.DEBUG)) {
                 args("-vv")
