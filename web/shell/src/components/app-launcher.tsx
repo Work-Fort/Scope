@@ -26,6 +26,14 @@ function renderAppIcon(svc: ServiceInfo) {
       </svg>
     );
   }
+  if (key.includes('hive')) {
+    return (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polygon points="12 2.5 20 7 20 17 12 21.5 4 17 4 7" />
+        <circle cx="12" cy="12" r="2.2" />
+      </svg>
+    );
+  }
   if (key.includes('auth') || key.includes('passport')) {
     return (
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

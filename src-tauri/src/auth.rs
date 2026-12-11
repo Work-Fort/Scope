@@ -311,9 +311,24 @@ pub async fn save_oidc_config(
             None
         },
         last_notification_id: if same_server {
-            existing.map(|e| e.last_notification_id).unwrap_or(0)
+            existing.as_ref().map(|e| e.last_notification_id).unwrap_or(0)
         } else {
             0
+        },
+        pylon_url: if same_server {
+            existing.as_ref().and_then(|e| e.pylon_url.clone())
+        } else {
+            None
+        },
+        oidc_token: if same_server {
+            existing.as_ref().and_then(|e| e.oidc_token.clone())
+        } else {
+            None
+        },
+        oidc_refresh_token: if same_server {
+            existing.and_then(|e| e.oidc_refresh_token)
+        } else {
+            None
         },
     };
 
@@ -355,16 +370,20 @@ pub async fn start_fort_login(
         .map_err(|e| e.to_string())?;
     let issuer_url = validate_endpoint_url(&fort_disc.oidc.issuer_url, "issuer_url")?;
     let client_id = fort_disc.oidc.client_id.trim().to_string();
-    let scopes = if fort_disc.oidc.scopes.is_empty() {
+    let mut scopes = if fort_disc.oidc.scopes.is_empty() {
         vec![
             "openid".into(),
             "profile".into(),
             "email".into(),
             "groups".into(),
+            "offline_access".into(),
         ]
     } else {
         fort_disc.oidc.scopes
     };
+    if !scopes.iter().any(|s| s == "offline_access") {
+        scopes.push("offline_access".into());
+    }
 
     let config = OidcConfig {
         server_url: fort_url.clone(),
@@ -557,6 +576,9 @@ pub async fn complete_oidc_callback(
         expires_at: expires_at.clone(),
         identity_json,
         last_notification_id: existing_cursor,
+        pylon_url: pending.pylon_url.clone(),
+        oidc_token: oidc::preferred_oidc_jwt(&oidc_tokens),
+        oidc_refresh_token: oidc_tokens.refresh_token.clone(),
     };
 
     state
@@ -674,6 +696,8 @@ pub async fn oidc_logout(state: State<'_, AppState>, fort: String) -> Result<(),
         }
         stored.expires_at = None;
         stored.identity_json = None;
+        stored.oidc_token = None;
+        stored.oidc_refresh_token = None;
         state
             .store
             .upsert_oidc_session(&stored)
@@ -683,6 +707,130 @@ pub async fn oidc_logout(state: State<'_, AppState>, fort: String) -> Result<(),
     state.tokens.remove(&fort);
     state.clear_discovered_services(&fort);
     Ok(())
+}
+
+/// Refresh the stored OIDC JWT using the persisted `offline_access` refresh token.
+pub async fn refresh_oidc_token(state: &AppState, fort: &str) -> Option<String> {
+    let _guard = state.oidc_refresh_lock.lock().await;
+    let mut stored = state.store.get_oidc_session(fort).await.ok().flatten()?;
+    let refresh_tok = stored
+        .oidc_refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+
+    let discovery = match oidc::discover(&state.client, &stored.issuer_url).await {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!("OIDC discovery failed during token refresh for {fort}: {e}");
+            return None;
+        }
+    };
+
+    let refreshed = match oidc::refresh_tokens(
+        &state.client,
+        &discovery,
+        &stored.client_id,
+        &refresh_tok,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("OIDC token refresh failed for {fort}: {e}");
+            return None;
+        }
+    };
+
+    let new_jwt = oidc::preferred_oidc_jwt(&refreshed)?;
+    stored.oidc_token = Some(new_jwt.clone());
+    if let Some(rt) = refreshed
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stored.oidc_refresh_token = Some(rt.to_string());
+    }
+
+    if let Err(e) = state.store.upsert_oidc_session(&stored).await {
+        log::warn!("Failed to persist refreshed OIDC token for {fort}: {e}");
+    }
+
+    Some(new_jwt)
+}
+
+/// Fetch live fort services from Pylon (throttled to every 10s), refreshing OIDC tokens on 401
+/// and falling back to cached `discovered_services` if Pylon is unreachable.
+pub async fn refresh_fort_services(
+    state: &AppState,
+    fort: &str,
+) -> Vec<scope_core::domain::TrackedService> {
+    let cached = state.get_discovered_services(fort);
+    let recently_refreshed = {
+        let map = state.services_last_refreshed.lock().unwrap();
+        map.get(fort)
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+    };
+    if recently_refreshed && !cached.is_empty() {
+        return cached;
+    }
+
+    let Ok(Some(stored)) = state.store.get_oidc_session(fort).await else {
+        return cached;
+    };
+    let Some(pylon_url) = stored
+        .pylon_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return cached;
+    };
+    let Some(jwt) = stored
+        .oidc_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return cached;
+    };
+
+    match oidc::fetch_fort_services_with_bearer(&state.client, &pylon_url, &jwt).await {
+        Ok(Some(services)) => {
+            state.set_discovered_services(fort, services.clone());
+            state
+                .services_last_refreshed
+                .lock()
+                .unwrap()
+                .insert(fort.to_string(), Instant::now());
+            return services;
+        }
+        Ok(None) => {
+            if let Some(fresh_jwt) = refresh_oidc_token(state, fort).await {
+                if let Ok(Some(services)) =
+                    oidc::fetch_fort_services_with_bearer(&state.client, &pylon_url, &fresh_jwt)
+                        .await
+                {
+                    state.set_discovered_services(fort, services.clone());
+                    state
+                        .services_last_refreshed
+                        .lock()
+                        .unwrap()
+                        .insert(fort.to_string(), Instant::now());
+                    return services;
+                }
+            }
+        }
+        Err(e) => {
+            log::warn!("Live Pylon service refresh failed for {fort}: {e}");
+        }
+    }
+
+    state.get_discovered_services(fort)
 }
 
 /// Tauri command: advance the monotonic notification replay cursor in SQLite.

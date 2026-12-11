@@ -317,7 +317,7 @@ async fn try_handle_direct_oidc_route_parts(
 
         match service {
             "services" => {
-                let cached = state.get_discovered_services(fort);
+                let cached = auth::refresh_fort_services(state, fort).await;
                 let services_json = if cached.is_empty() {
                     serde_json::json!([{
                         "name": "sharkfin",

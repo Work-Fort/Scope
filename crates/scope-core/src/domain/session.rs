@@ -41,4 +41,10 @@ pub struct StoredOidcSession {
     pub identity_json: Option<String>,
     #[serde(default)]
     pub last_notification_id: i64,
+    #[serde(default)]
+    pub pylon_url: Option<String>,
+    #[serde(default)]
+    pub oidc_token: Option<String>,
+    #[serde(default)]
+    pub oidc_refresh_token: Option<String>,
 }

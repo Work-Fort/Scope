@@ -240,6 +240,9 @@ async fn oidc_session_crud_and_cursor() {
         expires_at: Some("2027-01-10T00:00:00Z".into()),
         identity_json: Some(r#"{"sub":"u1"}"#.into()),
         last_notification_id: 10,
+        pylon_url: Some("https://fort.example.com".into()),
+        oidc_token: Some("jwt_1".into()),
+        oidc_refresh_token: Some("rt_1".into()),
     };
     store.upsert_oidc_session(&session).await.unwrap();
 

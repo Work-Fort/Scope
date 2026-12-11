@@ -21,6 +21,7 @@ fn default_scopes() -> Vec<String> {
         "profile".to_string(),
         "email".to_string(),
         "groups".to_string(),
+        "offline_access".to_string(),
     ]
 }
 
@@ -308,6 +309,54 @@ pub async fn exchange_code(
         .map_err(|e| crate::Error::Other(format!("invalid OIDC token JSON: {e}")))
 }
 
+/// Returns the preferred JWT string from an OIDC token response (`id_token` first, then `access_token`).
+pub fn preferred_oidc_jwt(tokens: &OidcTokenResponse) -> Option<String> {
+    let id = tokens
+        .id_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let access = tokens
+        .access_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    id.or(access).map(str::to_string)
+}
+
+/// Refresh OIDC tokens using an `offline_access` refresh token.
+pub async fn refresh_tokens(
+    client: &reqwest::Client,
+    discovery: &OidcDiscovery,
+    client_id: &str,
+    refresh_token: &str,
+) -> Result<OidcTokenResponse, crate::Error> {
+    let params = [
+        ("grant_type", "refresh_token"),
+        ("client_id", client_id),
+        ("refresh_token", refresh_token),
+    ];
+
+    let resp = client
+        .post(&discovery.token_endpoint)
+        .form(&params)
+        .send()
+        .await
+        .map_err(|e| crate::Error::Other(format!("OIDC refresh request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(crate::Error::Other(format!(
+            "OIDC token refresh failed ({status}): {body}"
+        )));
+    }
+
+    resp.json::<OidcTokenResponse>()
+        .await
+        .map_err(|e| crate::Error::Other(format!("invalid OIDC refresh JSON: {e}")))
+}
+
 fn token_candidates(tokens: &OidcTokenResponse) -> Result<Vec<&str>, crate::Error> {
     let mut candidates: Vec<&str> = Vec::new();
     if let Some(id) = tokens.id_token.as_deref().filter(|s| !s.is_empty()) {
@@ -343,12 +392,13 @@ async fn request_with_bearer(
     Ok((status, body))
 }
 
-/// Fetch the authenticated fort service catalog from Pylon `GET <fort_url>/api/services`.
-pub async fn fetch_fort_services(
+/// Fetch the authenticated fort service catalog from Pylon `GET <fort_url>/api/services`
+/// using a single Bearer JWT. Returns `Ok(None)` when Pylon rejects the token with 401.
+pub async fn fetch_fort_services_with_bearer(
     client: &reqwest::Client,
     fort_url: &str,
-    tokens: &OidcTokenResponse,
-) -> Result<Vec<crate::domain::TrackedService>, crate::Error> {
+    bearer: &str,
+) -> Result<Option<Vec<crate::domain::TrackedService>>, crate::Error> {
     #[derive(Deserialize)]
     struct ServicesPayload {
         services: Vec<crate::domain::TrackedService>,
@@ -356,25 +406,41 @@ pub async fn fetch_fort_services(
 
     let base = fort_url.trim_end_matches('/');
     let url = format!("{base}/api/services");
+    let (status, body) =
+        request_with_bearer(client, reqwest::Method::GET, &url, bearer).await?;
+    if (200..300).contains(&status) {
+        let payload = serde_json::from_str::<ServicesPayload>(&body).map_err(|e| {
+            crate::Error::Other(format!("invalid Pylon services JSON: {e}"))
+        })?;
+        return Ok(Some(payload.services));
+    }
+    if status == 401 {
+        return Ok(None);
+    }
+    Err(crate::Error::Other(format!(
+        "Pylon services request failed ({status}): {body}"
+    )))
+}
+
+/// Fetch the authenticated fort service catalog from Pylon `GET <fort_url>/api/services`.
+pub async fn fetch_fort_services(
+    client: &reqwest::Client,
+    fort_url: &str,
+    tokens: &OidcTokenResponse,
+) -> Result<Vec<crate::domain::TrackedService>, crate::Error> {
     let candidates = token_candidates(tokens)?;
 
     let mut last_err = String::new();
     for (idx, bearer) in candidates.iter().enumerate() {
-        let (status, body) =
-            request_with_bearer(client, reqwest::Method::GET, &url, bearer).await?;
-        if (200..300).contains(&status) {
-            let payload = serde_json::from_str::<ServicesPayload>(&body).map_err(|e| {
-                crate::Error::Other(format!("invalid Pylon services JSON: {e}"))
-            })?;
-            return Ok(payload.services);
-        }
-        last_err = if status == 401 {
-            format!("Pylon rejected OIDC token (401): {body}")
-        } else {
-            format!("Pylon services request failed ({status}): {body}")
-        };
-        if status != 401 || idx + 1 >= candidates.len() {
-            break;
+        match fetch_fort_services_with_bearer(client, fort_url, bearer).await {
+            Ok(Some(services)) => return Ok(services),
+            Ok(None) => {
+                last_err = "Pylon rejected OIDC token (401)".to_string();
+                if idx + 1 >= candidates.len() {
+                    break;
+                }
+            }
+            Err(e) => return Err(e),
         }
     }
 
@@ -707,7 +773,32 @@ mod tests {
         assert_eq!(fort.fort.as_deref(), Some("primary"));
         assert_eq!(fort.oidc.issuer_url, "https://id.example.com");
         assert_eq!(fort.oidc.client_id, "scope-mobile");
-        assert_eq!(fort.oidc.scopes, vec!["openid", "profile", "email", "groups"]);
+        assert_eq!(
+            fort.oidc.scopes,
+            vec!["openid", "profile", "email", "groups", "offline_access"]
+        );
+        assert_eq!(
+            preferred_oidc_jwt(&OidcTokenResponse {
+                id_token: Some("id-tok".into()),
+                access_token: Some("acc-tok".into()),
+                refresh_token: None,
+                expires_in: None,
+                token_type: None,
+            })
+            .as_deref(),
+            Some("id-tok")
+        );
+        assert_eq!(
+            preferred_oidc_jwt(&OidcTokenResponse {
+                id_token: Some("  ".into()),
+                access_token: Some("acc-tok".into()),
+                refresh_token: None,
+                expires_in: None,
+                token_type: None,
+            })
+            .as_deref(),
+            Some("acc-tok")
+        );
 
         let svcs = fetch_fort_services(
             &client,

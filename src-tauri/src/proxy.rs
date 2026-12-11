@@ -106,6 +106,8 @@ pub struct AppState {
     pub ws_proxy_port: Arc<AtomicU16>,
     pub data_dir: std::path::PathBuf,
     pub discovered_services: Arc<Mutex<HashMap<String, Vec<scope_core::domain::TrackedService>>>>,
+    pub oidc_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    pub services_last_refreshed: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl AppState {
@@ -133,6 +135,8 @@ impl AppState {
             ws_proxy_port: Arc::new(AtomicU16::new(0)),
             data_dir,
             discovered_services: Arc::new(Mutex::new(HashMap::new())),
+            oidc_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            services_last_refreshed: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -194,8 +198,21 @@ impl AppState {
 
     pub fn clear_discovered_services(&self, fort: &str) {
         self.discovered_services.lock().unwrap().remove(fort);
+        self.services_last_refreshed.lock().unwrap().remove(fort);
         let _ = std::fs::remove_file(self.services_cache_path(fort));
     }
+}
+
+fn is_sharkfin_service(
+    service: &str,
+    base_url: &str,
+    stored: Option<&scope_core::domain::StoredOidcSession>,
+) -> bool {
+    service == "sharkfin"
+        || stored.is_some_and(|s| {
+            !s.server_url.is_empty()
+                && s.server_url.trim_end_matches('/') == base_url.trim_end_matches('/')
+        })
 }
 
 /// Determines whether a request path should be proxied to the API backend.
@@ -251,13 +268,25 @@ pub async fn proxy_request(
         if service != "services" && service != "session" && service != "notifications" && service != "config" {
             let oidc = state.store.get_oidc_session(fort).await.ok().flatten();
             let target_base = state.resolve_service_base_url(fort, service).or_else(|| {
-                oidc.as_ref()
-                    .map(|o| o.server_url.clone())
-                    .filter(|u| !u.is_empty())
+                if service == "sharkfin" {
+                    oidc.as_ref()
+                        .map(|o| o.server_url.clone())
+                        .filter(|u| !u.is_empty())
+                } else {
+                    None
+                }
             });
             if let Some(base_url) = target_base {
-                let bearer = in_mem_token.or_else(|| oidc.and_then(|o| o.session_token));
-                let resp = state
+                let is_sharkfin = is_sharkfin_service(service, &base_url, oidc.as_ref());
+                let bearer = if is_sharkfin {
+                    in_mem_token.or_else(|| oidc.as_ref().and_then(|o| o.session_token.clone()))
+                } else {
+                    oidc.as_ref()
+                        .and_then(|o| o.oidc_token.clone())
+                        .filter(|t| !t.is_empty())
+                };
+                let retry_body = body.clone();
+                let mut resp = state
                     .proxy
                     .forward_http(
                         &base_url,
@@ -270,6 +299,24 @@ pub async fn proxy_request(
                     )
                     .await
                     .map_err(|e| format!("Direct proxy error: {e}"))?;
+
+                if !is_sharkfin && resp.status == 401 {
+                    if let Some(fresh_jwt) = crate::auth::refresh_oidc_token(state, fort).await {
+                        resp = state
+                            .proxy
+                            .forward_http(
+                                &base_url,
+                                method,
+                                &service_path,
+                                query,
+                                &headers,
+                                retry_body,
+                                Some(fresh_jwt.as_str()),
+                            )
+                            .await
+                            .map_err(|e| format!("Direct proxy retry error: {e}"))?;
+                    }
+                }
 
                 let ct = resp
                     .headers
@@ -447,16 +494,28 @@ async fn handle_ws_connection(state: AppState, stream: tokio::net::TcpStream) ->
             let in_mem = state.tokens.get(fort).map(|t| t.jwt);
             let oidc = state.store.get_oidc_session(fort).await.ok().flatten();
             let resolved_base = state.resolve_service_base_url(fort, service).or_else(|| {
-                oidc.as_ref()
-                    .map(|o| o.server_url.clone())
-                    .filter(|u| !u.is_empty())
+                if service == "sharkfin" {
+                    oidc.as_ref()
+                        .map(|o| o.server_url.clone())
+                        .filter(|u| !u.is_empty())
+                } else {
+                    None
+                }
             });
             if let Some(base_url) = resolved_base {
-                (
-                    to_ws_base(&base_url),
-                    service_path,
-                    in_mem.or_else(|| oidc.and_then(|o| o.session_token)),
-                )
+                let ws_bearer = if is_sharkfin_service(service, &base_url, oidc.as_ref()) {
+                    in_mem.or_else(|| oidc.and_then(|o| o.session_token))
+                } else {
+                    match oidc
+                        .as_ref()
+                        .and_then(|o| o.oidc_token.clone())
+                        .filter(|t| !t.is_empty())
+                    {
+                        Some(tok) => Some(tok),
+                        None => crate::auth::refresh_oidc_token(&state, fort).await,
+                    }
+                };
+                (to_ws_base(&base_url), service_path, ws_bearer)
             } else {
                 (to_ws_base(state.api_base.as_str()), path.to_string(), in_mem)
             }

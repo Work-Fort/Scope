@@ -29,7 +29,7 @@ export interface ServiceManifest {
 }
 
 export interface ServiceModule {
-  mount(el: HTMLElement, props: { connected: boolean }): void;
+  mount(el: HTMLElement, props: { fort?: string; apiBase?: string; connected: boolean }): void;
   unmount(el: HTMLElement): void;
   manifest: ServiceManifest;
   mountSidebar?(el: HTMLElement): void;

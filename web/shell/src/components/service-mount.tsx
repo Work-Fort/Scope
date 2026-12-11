@@ -1,4 +1,5 @@
 import { createResource, Suspense, ErrorBoundary, Show, onCleanup, createEffect, untrack, type Component } from 'solid-js';
+import { useParams } from '@solidjs/router';
 import { loadServiceModule, type ServiceModule } from '../lib/remotes';
 import Unavailable from './unavailable';
 
@@ -8,6 +9,7 @@ const ServiceMount: Component<{
   connected: boolean;
   onModule?: (mod: ServiceModule | null) => void;
 }> = (props) => {
+  const params = useParams<{ fort: string }>();
   let containerRef!: HTMLDivElement;
 
   const [mod] = createResource(
@@ -36,7 +38,13 @@ const ServiceMount: Component<{
     // Mount new
     if (m && containerRef && currentMod !== m) {
       const connected = untrack(() => props.connected);
-      m.mount(containerRef, { connected });
+      const fort = untrack(() => params.fort);
+      const name = untrack(() => props.name);
+      m.mount(containerRef, {
+        fort,
+        apiBase: `/forts/${fort}/api/${name}`,
+        connected,
+      });
       currentMod = m;
     }
   });

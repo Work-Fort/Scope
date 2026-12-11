@@ -53,6 +53,21 @@ impl SqliteStore {
             }
         }
 
+        // Idempotently add Pylon + OIDC token columns to existing oidc_sessions tables.
+        let cols: Vec<String> = sqlx::query("PRAGMA table_info(oidc_sessions)")
+            .fetch_all(&pool)
+            .await?
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        for col in ["pylon_url", "oidc_token", "oidc_refresh_token"] {
+            if !cols.iter().any(|c| c == col) {
+                sqlx::query(&format!("ALTER TABLE oidc_sessions ADD COLUMN {col} TEXT"))
+                    .execute(&pool)
+                    .await?;
+            }
+        }
+
         Ok(Self { pool })
     }
 }
@@ -334,7 +349,8 @@ impl Store for SqliteStore {
     ) -> crate::domain::ports::Result<Option<StoredOidcSession>> {
         let row = sqlx::query(
             "SELECT fort_name, server_url, issuer_url, client_id, redirect_uri, \
-             session_token, expires_at, identity_json, last_notification_id \
+             session_token, expires_at, identity_json, last_notification_id, \
+             pylon_url, oidc_token, oidc_refresh_token \
              FROM oidc_sessions WHERE fort_name = ?",
         )
         .bind(fort_name)
@@ -351,6 +367,9 @@ impl Store for SqliteStore {
             expires_at: r.get("expires_at"),
             identity_json: r.get("identity_json"),
             last_notification_id: r.get("last_notification_id"),
+            pylon_url: r.get("pylon_url"),
+            oidc_token: r.get("oidc_token"),
+            oidc_refresh_token: r.get("oidc_refresh_token"),
         }))
     }
 
@@ -361,8 +380,9 @@ impl Store for SqliteStore {
         sqlx::query(
             "INSERT OR REPLACE INTO oidc_sessions \
              (fort_name, server_url, issuer_url, client_id, redirect_uri, \
-              session_token, expires_at, identity_json, last_notification_id) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              session_token, expires_at, identity_json, last_notification_id, \
+              pylon_url, oidc_token, oidc_refresh_token) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&s.fort_name)
         .bind(&s.server_url)
@@ -373,6 +393,9 @@ impl Store for SqliteStore {
         .bind(&s.expires_at)
         .bind(&s.identity_json)
         .bind(s.last_notification_id)
+        .bind(&s.pylon_url)
+        .bind(&s.oidc_token)
+        .bind(&s.oidc_refresh_token)
         .execute(&self.pool)
         .await?;
         Ok(())

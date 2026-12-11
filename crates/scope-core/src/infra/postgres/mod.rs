@@ -22,6 +22,7 @@ impl PostgresStore {
         for migration in [
             include_str!("../../../migrations/postgres/001_initial.sql"),
             include_str!("../../../migrations/postgres/002_oidc_sessions.sql"),
+            include_str!("../../../migrations/postgres/003_oidc_pylon_tokens.sql"),
         ] {
             for statement in migration.split(';') {
                 let stmt = statement.trim();
@@ -310,7 +311,8 @@ impl Store for PostgresStore {
     ) -> crate::domain::ports::Result<Option<StoredOidcSession>> {
         let row = sqlx::query(
             "SELECT fort_name, server_url, issuer_url, client_id, redirect_uri, \
-             session_token, expires_at, identity_json, last_notification_id \
+             session_token, expires_at, identity_json, last_notification_id, \
+             pylon_url, oidc_token, oidc_refresh_token \
              FROM oidc_sessions WHERE fort_name = $1",
         )
         .bind(fort_name)
@@ -327,6 +329,9 @@ impl Store for PostgresStore {
             expires_at: r.get("expires_at"),
             identity_json: r.get("identity_json"),
             last_notification_id: r.get("last_notification_id"),
+            pylon_url: r.get("pylon_url"),
+            oidc_token: r.get("oidc_token"),
+            oidc_refresh_token: r.get("oidc_refresh_token"),
         }))
     }
 
@@ -337,8 +342,9 @@ impl Store for PostgresStore {
         sqlx::query(
             "INSERT INTO oidc_sessions \
              (fort_name, server_url, issuer_url, client_id, redirect_uri, \
-              session_token, expires_at, identity_json, last_notification_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+              session_token, expires_at, identity_json, last_notification_id, \
+              pylon_url, oidc_token, oidc_refresh_token) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
              ON CONFLICT (fort_name) DO UPDATE SET \
                server_url = EXCLUDED.server_url, \
                issuer_url = EXCLUDED.issuer_url, \
@@ -347,7 +353,10 @@ impl Store for PostgresStore {
                session_token = EXCLUDED.session_token, \
                expires_at = EXCLUDED.expires_at, \
                identity_json = EXCLUDED.identity_json, \
-               last_notification_id = EXCLUDED.last_notification_id",
+               last_notification_id = EXCLUDED.last_notification_id, \
+               pylon_url = EXCLUDED.pylon_url, \
+               oidc_token = EXCLUDED.oidc_token, \
+               oidc_refresh_token = EXCLUDED.oidc_refresh_token",
         )
         .bind(&s.fort_name)
         .bind(&s.server_url)
@@ -358,6 +367,9 @@ impl Store for PostgresStore {
         .bind(&s.expires_at)
         .bind(&s.identity_json)
         .bind(s.last_notification_id)
+        .bind(&s.pylon_url)
+        .bind(&s.oidc_token)
+        .bind(&s.oidc_refresh_token)
         .execute(&self.pool)
         .await?;
         Ok(())
