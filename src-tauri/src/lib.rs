@@ -1,18 +1,17 @@
 mod auth;
 mod proxy;
 
-use proxy::{AppState, should_proxy, proxy_with_refresh};
+use proxy::{proxy_with_refresh, should_proxy, AppState};
 use scope_core::config;
+use scope_core::domain::session::FortTokens;
 use scope_core::domain::NotificationLevel;
-use tauri::UriSchemeResponder;
-use tauri::http::{Request, Response};
-use tauri::State;
 use std::time::{Duration, Instant};
+use tauri::http::{Request, Response};
+use tauri::{Manager, State, UriSchemeResponder};
 
 /// API base URL — read from WORKFORT_API_URL env var, defaulting to localhost.
 fn api_base_url() -> String {
-    std::env::var("WORKFORT_API_URL")
-        .unwrap_or_else(|_| "http://localhost:16100".to_string())
+    std::env::var("WORKFORT_API_URL").unwrap_or_else(|_| "http://localhost:16100".to_string())
 }
 
 /// How often the background task checks token expiry.
@@ -85,48 +84,78 @@ async fn set_preference(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Open SQLite store at XDG data dir (always SQLite for desktop).
-    let db_path = config::data_dir().join("scope.db");
-    let db_url = format!("sqlite:{}", db_path.display());
-
-    // Ensure data directory exists before opening DB.
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-
-    let store = tauri::async_runtime::block_on(async {
-        scope_core::open_store(&db_url)
-            .await
-            .expect("Failed to open SQLite store")
-    });
-
-    let state = AppState::new(&api_base_url(), store);
-    let proxy_state = state.clone();
-    let refresh_state = state.clone();
-
     tauri::Builder::default()
-        .manage(state)
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             auth::login,
             auth::logout,
             auth::get_user,
+            auth::get_oidc_session,
+            auth::get_mobile_service_credentials,
+            auth::save_oidc_config,
+            auth::start_oidc_login,
+            auth::complete_oidc_callback,
+            auth::check_oidc_session,
+            auth::oidc_logout,
+            auth::update_notification_cursor,
             get_notifications,
             mark_notifications_read,
             get_preference,
             set_preference,
         ])
-        .register_asynchronous_uri_scheme_protocol("https", move |_ctx, request, responder| {
-            let state = proxy_state.clone();
+        .register_asynchronous_uri_scheme_protocol("https", move |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                handle_request(state, request, responder).await;
+                let Some(state) = app.try_state::<AppState>() else {
+                    let resp = Response::builder()
+                        .status(503)
+                        .body(Vec::new())
+                        .unwrap();
+                    responder.respond(resp);
+                    return;
+                };
+                handle_request(state.inner().clone(), request, responder).await;
             });
         })
-        .setup(move |_app| {
-            // Spawn background token refresh task
-            let state = refresh_state.clone();
+        .setup(move |app| {
+            // Resolve data dir inside setup() so Android's Context-backed app_data_dir works cleanly.
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| config::data_dir());
+            std::fs::create_dir_all(&data_dir).ok();
+
+            let db_path = data_dir.join("scope.db");
+            let db_url = format!("sqlite:{}", db_path.display());
+
+            let store = tauri::async_runtime::block_on(async {
+                scope_core::open_store(&db_url)
+                    .await
+                    .expect("Failed to open SQLite store")
+            });
+
+            let state = AppState::new(&api_base_url(), store);
+
+            // Hydrate any persisted OIDC Sharkfin session for the default fort.
+            if let Ok(Some(stored)) = tauri::async_runtime::block_on(state.store.get_oidc_session("default")) {
+                if let Some(token) = stored.session_token.filter(|t| !t.is_empty()) {
+                    state.tokens.set(
+                        &stored.fort_name,
+                        FortTokens {
+                            jwt: token,
+                            refresh_token: String::new(),
+                            expiry: Instant::now() + Duration::from_secs(30 * 24 * 3600),
+                            auth_url: stored.server_url,
+                        },
+                    );
+                }
+            }
+
+            let refresh_state = state.clone();
+            app.manage(state);
+
             tauri::async_runtime::spawn(async move {
-                background_refresh(state).await;
+                background_refresh(refresh_state).await;
             });
             Ok(())
         })
@@ -136,30 +165,110 @@ pub fn run() {
 
 /// Background task: checks all fort tokens every REFRESH_INTERVAL.
 /// Refreshes any token within REFRESH_BUFFER of expiry.
-// TODO: unify with scope-core session management when available
 async fn background_refresh(state: AppState) {
     loop {
         tokio::time::sleep(REFRESH_INTERVAL).await;
 
         let fort_tokens = state.tokens.all();
         for (fort_name, tokens) in fort_tokens {
+            if tokens.refresh_token.is_empty() {
+                continue;
+            }
             let remaining = tokens.expiry.saturating_duration_since(Instant::now());
             if remaining < REFRESH_BUFFER {
-                log::info!("Refreshing token for fort '{}' (expires in {:?})", fort_name, remaining);
+                log::info!(
+                    "Refreshing token for fort '{}' (expires in {:?})",
+                    fort_name,
+                    remaining
+                );
                 if proxy::try_refresh(&state, &fort_name).await {
                     log::info!("Token refreshed for fort '{}'", fort_name);
                 } else {
                     log::warn!("Token refresh failed for fort '{}'", fort_name);
-                    // If token is already expired, remove it
                     if remaining.is_zero() {
                         log::warn!("Token expired for fort '{}', removing", fort_name);
                         state.tokens.remove(&fort_name);
                     }
-                    // Otherwise, retry on next cycle
                 }
             }
         }
     }
+}
+
+fn json_response(status: u16, value: serde_json::Value) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", "application/json")
+        .header("Access-Control-Allow-Origin", "*")
+        .body(value.to_string().into_bytes())
+        .unwrap()
+}
+
+async fn try_handle_direct_oidc_route(state: &AppState, path: &str) -> Option<Response<Vec<u8>>> {
+    if path == "/api/forts" {
+        if let Ok(Some(stored)) = state.store.get_oidc_session("default").await {
+            return Some(json_response(
+                200,
+                serde_json::json!([{
+                    "name": stored.fort_name,
+                    "local": true,
+                }]),
+            ));
+        }
+        return None;
+    }
+
+    if let Some((fort, service, _rest)) = proxy::extract_fort_service_path(path) {
+        let Ok(Some(stored)) = state.store.get_oidc_session(fort).await else {
+            return None;
+        };
+
+        match service {
+            "services" => {
+                return Some(json_response(
+                    200,
+                    serde_json::json!({
+                        "fort": stored.fort_name,
+                        "services": [{
+                            "name": "sharkfin",
+                            "label": "Sharkfin",
+                            "route": "/chat",
+                            "base_url": stored.server_url,
+                            "ui": true,
+                            "connected": true,
+                            "display": "nav",
+                            "ws_paths": ["/ws"]
+                        }],
+                        "conflicts": []
+                    }),
+                ));
+            }
+            "session" => {
+                let authenticated = stored
+                    .session_token
+                    .as_deref()
+                    .is_some_and(|t| !t.is_empty());
+                return Some(json_response(
+                    200,
+                    serde_json::json!({ "authenticated": authenticated }),
+                ));
+            }
+            "notifications" => {
+                let notifications = state.store.list_notifications(50, None).await.unwrap_or_default();
+                let unread = state.store.unread_count().await.unwrap_or(0);
+                return Some(json_response(
+                    200,
+                    serde_json::json!({
+                        "notifications": notifications,
+                        "unread": unread
+                    }),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    None
 }
 
 async fn handle_request(
@@ -171,8 +280,6 @@ async fn handle_request(
     let path = uri.path();
 
     if !should_proxy(path) {
-        // Let Tauri handle non-API requests (serve frontend assets).
-        // Return a 404 so the default handler takes over.
         let resp = Response::builder()
             .status(404)
             .body(Vec::new())
@@ -181,9 +288,15 @@ async fn handle_request(
         return;
     }
 
+    if let Some(resp) = try_handle_direct_oidc_route(&state, path).await {
+        responder.respond(resp);
+        return;
+    }
+
     let method = request.method().as_str();
     let query = uri.query();
-    let content_type = request.headers()
+    let content_type = request
+        .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok());
     let body = if request.body().is_empty() {
@@ -192,14 +305,7 @@ async fn handle_request(
         Some(request.body().clone())
     };
 
-    match proxy_with_refresh(
-        &state,
-        method,
-        path,
-        query,
-        body,
-        content_type,
-    ).await {
+    match proxy_with_refresh(&state, method, path, query, body, content_type).await {
         Ok((bytes, status, ct)) => {
             let resp = Response::builder()
                 .status(status)
@@ -210,6 +316,11 @@ async fn handle_request(
             responder.respond(resp);
         }
         Err(e) => {
+            // If no local scope-server is running (e.g. Android first launch), return empty forts list cleanly.
+            if path == "/api/forts" {
+                responder.respond(json_response(200, serde_json::json!([])));
+                return;
+            }
             let resp = Response::builder()
                 .status(502)
                 .header("Content-Type", "application/json")

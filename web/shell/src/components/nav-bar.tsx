@@ -3,6 +3,7 @@ import { useNavigate, useLocation, useParams } from '@solidjs/router';
 import { services, fortName } from '../stores/services';
 import { theme, toggleTheme, toggleHandedness, handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
+import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
 import NotificationBell from './notification-bell';
 
 const NavBar: Component = () => {
@@ -19,8 +20,13 @@ const NavBar: Component = () => {
     services().filter((s) => s.enabled && s.ui && s.display === 'menu');
 
   async function handleLogout() {
-    // Clear the session cookie via the auth proxy.
-    await fetch(`/forts/${params.fort}/api/auth/v1/sign-out`, { method: 'POST' }).catch(() => {});
+    if (isTauri()) {
+      stopAndroidNotifications();
+      await oidcLogout(params.fort).catch(() => {});
+    } else {
+      // Clear the session cookie via the auth proxy.
+      await fetch(`/forts/${params.fort}/api/auth/v1/sign-out`, { method: 'POST' }).catch(() => {});
+    }
     // Force sign-in on next load.
     window.location.reload();
   }

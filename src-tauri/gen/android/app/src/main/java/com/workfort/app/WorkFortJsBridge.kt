@@ -1,0 +1,105 @@
+package com.workfort.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.webkit.JavascriptInterface
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+
+/**
+ * JS bridge (`window.WorkFortAndroid`) connecting Scope's WebView to Android Custom Tabs,
+ * background notification foreground service, and battery/notification permissions.
+ */
+class WorkFortJsBridge(private val activity: MainActivity) {
+    @JavascriptInterface
+    fun openCustomTab(url: String) {
+        activity.runOnUiThread {
+            val uri = Uri.parse(url)
+            try {
+                CustomTabsIntent.Builder().build().launchUrl(activity, uri)
+            } catch (_: Exception) {
+                activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun startNotificationService(serverUrl: String, sessionToken: String, fortName: String) {
+        if (serverUrl.isBlank() || sessionToken.isBlank()) return
+        SecureSessionStore(activity).save(serverUrl, fortName.ifBlank { "default" }, sessionToken)
+        SharkfinNotificationService.start(activity)
+    }
+
+    @JavascriptInterface
+    fun stopNotificationService() {
+        SecureSessionStore(activity).clearToken()
+        SharkfinNotificationService.stop(activity)
+    }
+
+    @JavascriptInterface
+    fun getServiceStatus(): String {
+        val store = SecureSessionStore(activity)
+        val pm = activity.getSystemService(PowerManager::class.java)
+        val batteryIgnored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && pm != null) {
+            pm.isIgnoringBatteryOptimizations(activity.packageName)
+        } else {
+            true
+        }
+        val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+        return JSONObject().apply {
+            put("isAndroid", true)
+            put("running", SharkfinNotificationService.isRunning)
+            put("connected", SharkfinNotificationService.isConnected)
+            put("lastNotificationId", store.getLastNotificationId())
+            put("lastError", SharkfinNotificationService.lastError ?: JSONObject.NULL)
+            put("batteryOptimizationIgnored", batteryIgnored)
+            put("notificationsGranted", notificationsGranted)
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun requestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        activity.runOnUiThread {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${activity.packageName}")
+            }
+            try {
+                activity.startActivity(intent)
+            } catch (_: Exception) {
+                activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        activity.runOnUiThread {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                MainActivity.REQ_POST_NOTIFICATIONS,
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun consumePendingCallbackUrl(): String = activity.consumePendingCallbackUrl() ?: ""
+
+    @JavascriptInterface
+    fun consumePendingRoute(): String = activity.consumePendingRoute() ?: ""
+}

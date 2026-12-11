@@ -8,9 +8,10 @@ import {
   onCleanup,
   useContext,
 } from 'solid-js';
-import { Navigate, Route, Router, useParams } from '@solidjs/router';
+import { Navigate, Route, Router, useNavigate, useParams } from '@solidjs/router';
 import { services, startPolling, stopPolling, isSetupMode, isAuthRequired, isSessionChecked, clearAuthRequired, clearSetupMode } from './stores/services';
 import { fetchForts } from './lib/api';
+import { consumePendingRoute } from './lib/mobile';
 import './stores/theme';
 import ShellLayout from './components/shell-layout';
 import ServiceMount from './components/service-mount';
@@ -42,6 +43,7 @@ const App: Component = () => {
 
 const FortShell: Component = (props: { children?: any }) => {
   const params = useParams<{ fort: string }>();
+  const navigate = useNavigate();
   const [sidebarMount, setSidebarMount] = createSignal<SidebarMount | undefined>();
 
   createEffect(() => {
@@ -53,6 +55,23 @@ const FortShell: Component = (props: { children?: any }) => {
       startPolling(fort);
     });
   });
+
+  createEffect(() => {
+    const fort = params.fort;
+    const pending = consumePendingRoute();
+    if (pending && pending.startsWith('/')) {
+      navigate(`/forts/${fort}${pending}`);
+    }
+    const handler = (ev: Event) => {
+      const route = (ev as CustomEvent<string>).detail;
+      if (route && route.startsWith('/')) {
+        navigate(`/forts/${fort}${route}`);
+      }
+    };
+    window.addEventListener('workfort:open-route', handler);
+    onCleanup(() => window.removeEventListener('workfort:open-route', handler));
+  });
+
   onCleanup(() => stopPolling());
 
   return (

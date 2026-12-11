@@ -1,0 +1,57 @@
+package com.workfort.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NotificationProtocolTest {
+    @Test
+    fun buildsSubscribeUrlWithHttpsAndSince() {
+        val url = NotificationProtocol.buildSubscribeUrl("https://chat.example.com/", 42L)
+        assertEquals(
+            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&since=42",
+            url,
+        )
+    }
+
+    @Test
+    fun omitsSinceWhenZeroOrNull() {
+        val url = NotificationProtocol.buildSubscribeUrl("http://localhost:16000", 0L)
+        assertEquals(
+            "ws://localhost:16000/notifications/subscribe?ping_interval=60s&pong_timeout=150s",
+            url,
+        )
+    }
+
+    @Test
+    fun parsesControlAndMessageFrames() {
+        assertEquals(IncomingFrame.Ping, NotificationProtocol.parseIncomingFrame("""{"type":"ping"}"""))
+        assertEquals(IncomingFrame.Pong, NotificationProtocol.parseIncomingFrame("""{"type":"pong"}"""))
+        assertEquals(IncomingFrame.Ignored, NotificationProtocol.parseIncomingFrame("not json"))
+
+        val frame = NotificationProtocol.parseIncomingFrame(
+            """{"id":105,"channel":"general","channel_type":"channel","from":"alice","from_type":"user","title":"#general: alice","body":"hello there","urgency":"active","route":"/chat/general","sent_at":"2026-12-11T04:00:00Z"}""",
+        )
+        assertTrue(frame is IncomingFrame.Message)
+        val msg = frame as IncomingFrame.Message
+        assertEquals(105L, msg.id)
+        assertEquals("active", msg.urgency)
+        assertEquals("#general: alice", msg.title)
+        assertEquals("hello there", msg.body)
+        assertEquals("/chat/general", msg.route)
+
+        val passive = NotificationProtocol.parseIncomingFrame(
+            """{"id":106,"title":"#ops: bob","urgency":"passive"}""",
+        ) as IncomingFrame.Message
+        assertNull(passive.body)
+        assertEquals("passive", passive.urgency)
+    }
+
+    @Test
+    fun backoffCapsAtMax() {
+        assertEquals(2_000L, NotificationProtocol.computeBackoffMs(0))
+        assertEquals(4_000L, NotificationProtocol.computeBackoffMs(1))
+        assertEquals(60_000L, NotificationProtocol.computeBackoffMs(8))
+    }
+}

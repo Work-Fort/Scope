@@ -4,6 +4,13 @@ import { registerNewRemotes } from '../lib/remotes';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast } from './toasts';
 import { addNotification, fetchNotifications } from './notifications';
+import {
+  checkOidcSession,
+  getMobileServiceCredentials,
+  isAndroid,
+  isTauri,
+  startAndroidNotifications,
+} from '../lib/mobile';
 
 const LOCAL_POLL_INTERVAL = 30_000;
 const PYLON_POLL_INTERVAL = 120_000;
@@ -194,8 +201,21 @@ export function startPolling(fort: string, info?: FortInfo): void {
 
     // Probe for existing session if not in setup mode.
     if (!setupMode()) {
-      checkSession(fort).then((authenticated) => {
-        if (authenticated) setNeedsAuth(false);
+      checkSession(fort).then(async (authenticated) => {
+        if (authenticated && isTauri()) {
+          const checked = await checkOidcSession(fort).catch(() => ({ authenticated: true }));
+          if (checked.authenticated) {
+            setNeedsAuth(false);
+            if (isAndroid()) {
+              const creds = await getMobileServiceCredentials(fort).catch(() => null);
+              if (creds) {
+                startAndroidNotifications(creds.server_url, creds.session_token, creds.fort_name);
+              }
+            }
+          }
+        } else if (authenticated) {
+          setNeedsAuth(false);
+        }
         setSessionChecked(true);
       }).catch(() => {
         setSessionChecked(true);

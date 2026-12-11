@@ -1,6 +1,7 @@
 import { createResource, createSignal, createEffect, Show, For, type Component } from 'solid-js';
 import { Navigate, useNavigate } from '@solidjs/router';
 import { fetchForts, checkFortServices } from '../lib/api';
+import { isTauri } from '../lib/mobile';
 
 const FortPicker: Component = () => {
   const [forts] = createResource(fetchForts);
@@ -39,7 +40,9 @@ const FortPicker: Component = () => {
         fallback={
           forts() && forts()!.length === 1
             ? <Navigate href={`/forts/${forts()![0].name}`} />
-            : <div class="shell-unavailable">No forts configured.</div>
+            : isTauri()
+              ? <Navigate href="/forts/default" />
+              : <div class="shell-unavailable">No forts configured.</div>
         }
       >
         <div class="fort-picker">
