@@ -291,6 +291,15 @@ fn json_response(status: u16, value: serde_json::Value) -> Response<Vec<u8>> {
         .unwrap()
 }
 
+fn extract_stored_role(identity_json: Option<&str>) -> Option<String> {
+    let raw = identity_json?;
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()?
+        .get("role")
+        .and_then(|r| r.as_str())
+        .map(|s| s.to_string())
+}
+
 async fn try_handle_direct_oidc_route_parts(
     state: &AppState,
     path: &str,
@@ -317,7 +326,11 @@ async fn try_handle_direct_oidc_route_parts(
 
         match service {
             "services" => {
-                let cached = auth::refresh_fort_services(state, fort).await;
+                let role = extract_stored_role(stored.identity_json.as_deref());
+                let cached = scope_core::domain::filter_services_for_role(
+                    auth::refresh_fort_services(state, fort).await,
+                    role.as_deref(),
+                );
                 let services_json = if cached.is_empty() {
                     serde_json::json!([{
                         "name": "sharkfin",
@@ -348,10 +361,19 @@ async fn try_handle_direct_oidc_route_parts(
                     .session_token
                     .as_deref()
                     .is_some_and(|t| !t.is_empty());
+                let role = if authenticated {
+                    extract_stored_role(stored.identity_json.as_deref())
+                } else {
+                    None
+                };
                 return Some((
                     200,
                     "application/json".to_string(),
-                    serde_json::json!({ "authenticated": authenticated }).to_string(),
+                    serde_json::json!({
+                        "authenticated": authenticated,
+                        "role": role,
+                    })
+                    .to_string(),
                 ));
             }
             "notifications" => {

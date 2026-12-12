@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js';
-import { fetchServices, checkSession, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
+import { fetchServices, checkSession, isAdminRole, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
 import { registerNewRemotes } from '../lib/remotes';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast } from './toasts';
@@ -32,6 +32,7 @@ const [needsAuth, setNeedsAuth] = createSignal(true);
 
 // Gate: false until initial session check finishes (prevents sign-in form flash).
 const [sessionChecked, setSessionChecked] = createSignal(false);
+const [sessionRole, setSessionRole] = createSignal<string | null>(null);
 
 /** Called by the sign-in/setup forms after successful authentication. */
 export function clearAuthRequired(): void {
@@ -182,6 +183,10 @@ let intervalId: ReturnType<typeof setInterval> | null = null;
 let activeFort: string | null = null;
 
 export function startPolling(fort: string, info?: FortInfo): void {
+  if (intervalId) {
+    clearInterval(intervalId);
+    intervalId = null;
+  }
   // If fort changed, reset state.
   if (activeFort !== fort) {
     stopPolling();
@@ -190,6 +195,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
     setConflictList([]);
     setNeedsAuth(true);
     setSessionChecked(false);
+    setSessionRole(null);
   }
   activeFort = fort;
   if (info) setFortInfo(info);
@@ -201,23 +207,41 @@ export function startPolling(fort: string, info?: FortInfo): void {
 
     // Probe for existing session if not in setup mode.
     if (!setupMode()) {
-      checkSession(fort).then(async (authenticated) => {
-        if (authenticated && isTauri()) {
-          const checked = await checkOidcSession(fort).catch(() => ({ authenticated: true }));
+      checkSession(fort).then(async (session) => {
+        if (session.authenticated && isTauri()) {
+          const checked = await checkOidcSession(fort).catch(() => ({
+            authenticated: true,
+            identity: undefined,
+          }));
           if (checked.authenticated) {
+            const role = checked.identity?.role ?? session.role ?? null;
+            setSessionRole(role);
             setNeedsAuth(false);
+            if (isAdminRole(role)) {
+              fetchServices(fort).then(handlePollResult).catch(() => {});
+            }
             if (isAndroid()) {
               const creds = await getMobileServiceCredentials(fort).catch(() => null);
               if (creds) {
                 startAndroidNotifications(creds.server_url, creds.session_token, creds.fort_name);
               }
             }
+          } else {
+            setSessionRole(null);
           }
-        } else if (authenticated) {
+        } else if (session.authenticated) {
+          const role = session.role ?? null;
+          setSessionRole(role);
           setNeedsAuth(false);
+          if (isAdminRole(role)) {
+            fetchServices(fort).then(handlePollResult).catch(() => {});
+          }
+        } else {
+          setSessionRole(null);
         }
         setSessionChecked(true);
       }).catch(() => {
+        setSessionRole(null);
         setSessionChecked(true);
       });
     } else {
@@ -252,10 +276,13 @@ export function stopPolling(): void {
   disconnectShellWs();
 }
 
-export const services = serviceList;
+export const services = () =>
+  serviceList().filter((s) => !s.admin_only || isAdminRole(sessionRole()));
 export const conflicts = conflictList;
 export const fortName = currentFort;
 export const isSetupMode = setupMode;
 export function clearSetupMode(): void { setSetupMode(false); }
 export const isAuthRequired = needsAuth;
 export const isSessionChecked = sessionChecked;
+export const currentSessionRole = sessionRole;
+export const isAdminSession = () => isAdminRole(sessionRole());

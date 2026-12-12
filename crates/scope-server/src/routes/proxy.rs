@@ -366,11 +366,11 @@ pub async fn ws_proxy_handler(
 /// Axum and tokio-tungstenite have different Message types, so we convert
 /// between them in each direction.
 async fn handle_ws_pipe(
-    socket: axum::extract::ws::WebSocket,
+    mut socket: axum::extract::ws::WebSocket,
     ws_url: &str,
     token: Option<&str>,
 ) -> Result<(), scope_core::Error> {
-    use axum::extract::ws::Message as AxumMsg;
+    use axum::extract::ws::{CloseFrame, Message as AxumMsg};
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{
         client::IntoClientRequest, Message as TungsteniteMsg,
@@ -391,14 +391,28 @@ async fn handle_ws_pipe(
     }
 
     let connector = scope_core::infra::tls::build_ws_connector(&[]).ok();
-    let (backend_ws, _resp) = tokio_tungstenite::connect_async_tls_with_config(
+    let (backend_ws, _resp) = match tokio_tungstenite::connect_async_tls_with_config(
         request,
         None,
         false,
         connector,
     )
     .await
-    .map_err(|e| scope_core::Error::Other(format!("backend WS connect failed: {e}")))?;
+    {
+        Ok(pair) => pair,
+        Err(e) => {
+            let (code, reason) = scope_core::infra::proxy::map_ws_connect_error_to_close(&e);
+            let _ = socket
+                .send(AxumMsg::Close(Some(CloseFrame {
+                    code,
+                    reason: reason.into(),
+                })))
+                .await;
+            return Err(scope_core::Error::Other(format!(
+                "backend WS connect failed: {e}"
+            )));
+        }
+    };
 
     let (mut backend_tx, mut backend_rx) = backend_ws.split();
     let (mut client_tx, mut client_rx) = socket.split();

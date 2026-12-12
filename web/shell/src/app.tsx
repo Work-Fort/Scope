@@ -95,7 +95,7 @@ const FortShell: Component = (props: { children?: any }) => {
   return (
     <FortShellContext.Provider value={{ setSidebarMount }}>
       <Show when={!isSetupMode()} fallback={
-        <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); }} />
+        <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); startPolling(params.fort); }} />
       }>
         <Show when={isSessionChecked()} fallback={
           <div style="display:flex;align-items:center;justify-content:center;height:100vh;color:var(--void-color-text-secondary)">Loading…</div>

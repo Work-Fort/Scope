@@ -80,6 +80,18 @@ async fn check_auth_session(state: &AppState, headers: &HeaderMap) -> serde_json
     }
 }
 
+/// Resolve the authenticated caller's role (if any) from Passport.
+pub(crate) async fn session_role(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    let info = check_auth_session(state, headers).await;
+    if info.get("authenticated") == Some(&serde_json::Value::Bool(true)) {
+        info.get("role")
+            .and_then(|r| r.as_str())
+            .map(|r| r.to_string())
+    } else {
+        None
+    }
+}
+
 /// GET /api/session
 pub async fn session(
     State(state): State<Arc<AppState>>,
@@ -89,9 +101,13 @@ pub async fn session(
 }
 
 /// GET /api/services or GET /forts/{fort}/api/services
-pub async fn list_services(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let services = state.discovery.services().await;
-    // TODO: filter admin_only based on session role (Task 2 from passport plan)
+pub async fn list_services(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let role = session_role(&state, &headers).await;
+    let services =
+        scope_core::domain::filter_services_for_role(state.discovery.services().await, role.as_deref());
     Json(serde_json::json!({ "services": services }))
 }
 
@@ -99,8 +115,11 @@ pub async fn list_services(State(state): State<Arc<AppState>>) -> impl IntoRespo
 pub async fn fort_services(
     State(state): State<Arc<AppState>>,
     Path(fort): Path<String>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
-    let services = state.discovery.services().await;
+    let role = session_role(&state, &headers).await;
+    let services =
+        scope_core::domain::filter_services_for_role(state.discovery.services().await, role.as_deref());
     let passport_url = state.passport_urls.lock().await.get(&fort).cloned();
     let mut resp = serde_json::json!({
         "fort": fort,

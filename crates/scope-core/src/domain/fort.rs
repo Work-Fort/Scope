@@ -48,3 +48,71 @@ pub struct TrackedService {
 fn default_display() -> String {
     "nav".to_string()
 }
+
+/// Returns true if the session role grants access to `admin_only` services.
+pub fn is_admin_role(role: Option<&str>) -> bool {
+    matches!(
+        role.map(|r| r.trim().to_ascii_lowercase()).as_deref(),
+        Some("admin" | "super_admin")
+    )
+}
+
+/// Filters `admin_only` services out unless the caller holds an admin role.
+pub fn filter_services_for_role(
+    services: Vec<TrackedService>,
+    role: Option<&str>,
+) -> Vec<TrackedService> {
+    if is_admin_role(role) {
+        return services;
+    }
+    services.into_iter().filter(|s| !s.admin_only).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn svc(name: &str, admin_only: bool) -> TrackedService {
+        TrackedService {
+            name: name.to_string(),
+            label: name.to_string(),
+            route: format!("/{name}"),
+            base_url: format!("http://127.0.0.1/{name}"),
+            ui: true,
+            connected: true,
+            setup_mode: false,
+            admin_only,
+            display: "nav".to_string(),
+            ws_paths: vec![],
+            notification_path: None,
+        }
+    }
+
+    #[test]
+    fn is_admin_role_matches_admin_and_super_admin() {
+        assert!(!is_admin_role(None));
+        assert!(!is_admin_role(Some("user")));
+        assert!(!is_admin_role(Some("")));
+        assert!(is_admin_role(Some("admin")));
+        assert!(is_admin_role(Some("super_admin")));
+        assert!(is_admin_role(Some(" ADMIN ")));
+    }
+
+    #[test]
+    fn filter_services_for_role_hides_admin_only_for_non_admins() {
+        let list = vec![svc("sharkfin", false), svc("nexus", true)];
+        let guest = filter_services_for_role(list.clone(), None);
+        assert_eq!(guest.len(), 1);
+        assert_eq!(guest[0].name, "sharkfin");
+
+        let user = filter_services_for_role(list.clone(), Some("user"));
+        assert_eq!(user.len(), 1);
+        assert_eq!(user[0].name, "sharkfin");
+
+        let admin = filter_services_for_role(list.clone(), Some("admin"));
+        assert_eq!(admin.len(), 2);
+
+        let super_admin = filter_services_for_role(list, Some("super_admin"));
+        assert_eq!(super_admin.len(), 2);
+    }
+}

@@ -157,6 +157,51 @@ impl Default for ProxyHandler {
     }
 }
 
+/// Maps a failed backend WebSocket connection attempt into a custom RFC 6455
+/// close code (`4000-4999`) and a bounded reason string (`<= 100` UTF-8 bytes)
+/// so browser clients can distinguish `401`/`403`/`400` rejections.
+pub fn map_ws_connect_error_to_close(
+    err: &tokio_tungstenite::tungstenite::Error,
+) -> (u16, String) {
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            let status = resp.status().as_u16();
+            let code = match status {
+                400 => 4400,
+                401 => 4401,
+                403 => 4403,
+                404 => 4404,
+                400..=499 => 4000 + status,
+                _ => 4502,
+            };
+            let raw = resp
+                .body()
+                .as_deref()
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| resp.status().canonical_reason().unwrap_or("upstream error"));
+            (code, truncate_close_reason(raw, 100))
+        }
+        _ => (4502, "upstream websocket unavailable".to_string()),
+    }
+}
+
+fn truncate_close_reason(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    s[..end].to_string()
+}
+
 /// Pipe messages between a client WebSocket and a backend service WebSocket.
 /// Returns when either side closes.
 pub async fn pipe_ws(
@@ -168,6 +213,8 @@ pub async fn pipe_ws(
         + Unpin,
 ) -> Result<(), crate::Error> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
     let mut request = service_ws_url
         .into_client_request()
@@ -184,9 +231,22 @@ pub async fn pipe_ws(
 
     let connector = crate::infra::tls::build_ws_connector(&[]).ok();
     let (backend_ws, _resp) =
-        tokio_tungstenite::connect_async_tls_with_config(request, None, false, connector)
+        match tokio_tungstenite::connect_async_tls_with_config(request, None, false, connector)
             .await
-            .map_err(|e| crate::Error::Other(format!("backend WS connect failed: {e}")))?;
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                let (code, reason) = map_ws_connect_error_to_close(&e);
+                let _ = client_tx
+                    .send(Message::Close(Some(CloseFrame {
+                        code: CloseCode::Library(code),
+                        reason: reason.into(),
+                    })))
+                    .await;
+                let _ = client_tx.close().await;
+                return Err(crate::Error::Other(format!("backend WS connect failed: {e}")));
+            }
+        };
 
     let (mut backend_tx, mut backend_rx) = backend_ws.split();
 
@@ -493,5 +553,62 @@ mod tests {
 
         let _ = client_ws.close(None).await;
         pipe_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pipe_ws_maps_upstream_401_and_403_to_custom_close_codes() {
+        use axum::http::StatusCode;
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+        let app = Router::new()
+            .route(
+                "/unauth",
+                get(|| async { (StatusCode::UNAUTHORIZED, "missing token") }),
+            )
+            .route(
+                "/forbidden",
+                get(|| async { (StatusCode::FORBIDDEN, "vm:exec required") }),
+            )
+            .route(
+                "/bad",
+                get(|| async { (StatusCode::BAD_REQUEST, "vm stopped") }),
+            );
+
+        let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_addr = backend_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(backend_listener, app).await.unwrap();
+        });
+
+        for (path, expected_code, expected_reason) in [
+            ("/unauth", 4401u16, "missing token"),
+            ("/forbidden", 4403u16, "vm:exec required"),
+            ("/bad", 4400u16, "vm stopped"),
+        ] {
+            let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_addr = proxy_listener.local_addr().unwrap();
+            let target_ws_url = format!("ws://{backend_addr}{path}");
+            let pipe_task = tokio::spawn(async move {
+                let (stream, _) = proxy_listener.accept().await.unwrap();
+                let ws_stream = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let (client_tx, client_rx) = ws_stream.split();
+                let res = pipe_ws(&target_ws_url, None, client_rx, client_tx).await;
+                assert!(res.is_err());
+            });
+
+            let (mut client_ws, _) =
+                tokio_tungstenite::connect_async(format!("ws://{proxy_addr}"))
+                    .await
+                    .unwrap();
+            let msg = client_ws.next().await.unwrap().unwrap();
+            match msg {
+                Message::Close(Some(frame)) => {
+                    assert_eq!(frame.code, CloseCode::Library(expected_code));
+                    assert_eq!(frame.reason.as_str(), expected_reason);
+                }
+                other => panic!("expected close frame for {path}, got {other:?}"),
+            }
+            pipe_task.await.unwrap();
+        }
     }
 }

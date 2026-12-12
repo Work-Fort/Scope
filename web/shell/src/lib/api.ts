@@ -12,8 +12,19 @@ export interface ServiceInfo {
   ui: boolean;
   connected: boolean;
   setup_mode?: boolean;
+  admin_only?: boolean;
   display?: 'nav' | 'menu';
   base_url?: string;
+}
+
+export interface SessionInfo {
+  authenticated: boolean;
+  role: string | null;
+}
+
+export function isAdminRole(role: string | null | undefined): boolean {
+  const normalized = role?.trim().toLowerCase();
+  return normalized === 'admin' || normalized === 'super_admin';
 }
 
 export interface Conflict {
@@ -60,13 +71,16 @@ export async function checkFortServices(fort: string): Promise<ServiceInfo[]> {
   }
 }
 
-export async function checkSession(fort: string): Promise<boolean> {
+export async function checkSession(fort: string): Promise<SessionInfo> {
   try {
     const res = await fetch(`/forts/${fort}/api/session`);
-    if (!res.ok) return false;
+    if (!res.ok) return { authenticated: false, role: null };
     const body = await res.json();
-    return body.authenticated === true;
+    return {
+      authenticated: body.authenticated === true,
+      role: typeof body.role === 'string' ? body.role : null,
+    };
   } catch {
-    return false;
+    return { authenticated: false, role: null };
   }
 }
