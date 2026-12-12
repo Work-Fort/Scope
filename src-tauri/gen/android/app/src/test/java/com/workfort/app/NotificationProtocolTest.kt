@@ -10,7 +10,7 @@ class NotificationProtocolTest {
     fun buildsSubscribeUrlWithHttpsAndSince() {
         val url = NotificationProtocol.buildSubscribeUrl("https://chat.example.com/", 42L)
         assertEquals(
-            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&since=42",
+            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&delay=45s&since=42",
             url,
         )
     }
@@ -19,7 +19,16 @@ class NotificationProtocolTest {
     fun omitsSinceWhenZeroOrNull() {
         val url = NotificationProtocol.buildSubscribeUrl("http://localhost:16000", 0L)
         assertEquals(
-            "ws://localhost:16000/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true",
+            "ws://localhost:16000/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&delay=45s",
+            url,
+        )
+    }
+
+    @Test
+    fun omitsDelayWhenZero() {
+        val url = NotificationProtocol.buildSubscribeUrl("https://chat.example.com", 0L, delaySec = 0)
+        assertEquals(
+            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true",
             url,
         )
     }
@@ -101,6 +110,22 @@ class NotificationProtocolTest {
         assertEquals(
             "/nexus#/jobs/job_123",
             NotificationProtocol.buildDeepLinkRoute(nexusJob),
+        )
+    }
+
+    @Test
+    fun parsesDismissFrames() {
+        assertEquals(
+            IncomingFrame.Dismiss(channel = "scope", upToId = 450L),
+            NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"scope","up_to_id":450}"""),
+        )
+        assertEquals(
+            IncomingFrame.Ignored,
+            NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"","up_to_id":450}"""),
+        )
+        assertEquals(
+            IncomingFrame.Ignored,
+            NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"scope","up_to_id":0}"""),
         )
     }
 }

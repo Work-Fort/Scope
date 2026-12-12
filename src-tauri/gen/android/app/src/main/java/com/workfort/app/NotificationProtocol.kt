@@ -18,6 +18,10 @@ sealed class IncomingFrame {
         val route: String?,
         val sentAt: String?,
     ) : IncomingFrame()
+    data class Dismiss(
+        val channel: String,
+        val upToId: Long,
+    ) : IncomingFrame()
     data object Ignored : IncomingFrame()
 }
 
@@ -27,12 +31,14 @@ sealed class IncomingFrame {
 object NotificationProtocol {
     const val DEFAULT_PING_INTERVAL_SEC = 60
     const val DEFAULT_PONG_TIMEOUT_SEC = 150
+    const val DEFAULT_DELAY_SEC = 45
 
     fun buildSubscribeUrl(
         serverUrl: String,
         since: Long?,
         pingIntervalSec: Int = DEFAULT_PING_INTERVAL_SEC,
         pongTimeoutSec: Int = DEFAULT_PONG_TIMEOUT_SEC,
+        delaySec: Int? = DEFAULT_DELAY_SEC,
     ): String {
         val clean = serverUrl.trim().trimEnd('/')
         val wsBase = when {
@@ -47,6 +53,9 @@ object NotificationProtocol {
             "pong_timeout=${pongTimeoutSec}s",
             "full_body=true",
         )
+        if (delaySec != null && delaySec > 0) {
+            params.add("delay=${delaySec}s")
+        }
         if (since != null && since > 0L) {
             params.add("since=$since")
         }
@@ -66,6 +75,15 @@ object NotificationProtocol {
             when (obj.optString("type", "")) {
                 "ping" -> return IncomingFrame.Ping
                 "pong" -> return IncomingFrame.Pong
+                "dismiss" -> {
+                    val channel = obj.optString("channel", "").trim()
+                    val upToId = obj.optLong("up_to_id", 0L)
+                    return if (channel.isNotEmpty() && upToId > 0L) {
+                        IncomingFrame.Dismiss(channel = channel, upToId = upToId)
+                    } else {
+                        IncomingFrame.Ignored
+                    }
+                }
             }
             val title = obj.optString("title", "")
             if (title.isEmpty()) {

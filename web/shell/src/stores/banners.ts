@@ -6,6 +6,8 @@ export interface BannerEntry {
   headline: string;
   details?: string;
   source: 'system' | 'app';
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 const [banners, setBanners] = createSignal<BannerEntry[]>([]);
@@ -19,11 +21,23 @@ export function addBanner(
   headline: string,
   details?: string,
   source: BannerEntry['source'] = 'app',
+  action?: { label: string; onAction: () => void },
 ): void {
   setBanners((prev) => {
     if (prev.find((b) => b.key === key)) return prev;
     if (dismissed.has(key)) return prev;
-    return [...prev, { key, variant, headline, details, source }];
+    return [
+      ...prev,
+      {
+        key,
+        variant,
+        headline,
+        details,
+        source,
+        actionLabel: action?.label,
+        onAction: action?.onAction,
+      },
+    ];
   });
 }
 

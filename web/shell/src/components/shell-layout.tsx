@@ -54,6 +54,13 @@ const ShellLayout: Component<{
               <void-banner-description>
                 {banner.details ?? banner.headline}
               </void-banner-description>
+              <Show when={banner.actionLabel && banner.onAction}>
+                <void-banner-actions>
+                  <void-button size="sm" variant="outline" on:void-click={() => banner.onAction?.()}>
+                    {banner.actionLabel}
+                  </void-button>
+                </void-banner-actions>
+              </Show>
               <void-banner-close>
                 <button type="button" aria-label="Dismiss">&times;</button>
               </void-banner-close>

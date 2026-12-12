@@ -38,12 +38,20 @@ import java.util.concurrent.atomic.AtomicInteger
  * WebSocket across Android Doze and high-latency/intermittent VPN+Starlink links.
  */
 class SharkfinNotificationService : Service() {
+    private data class PostedNotification(
+        val notifId: Int,
+        val channel: String,
+        val messageId: Long,
+    )
+
     private lateinit var sessionStore: SecureSessionStore
     private lateinit var prefsStore: NotificationPreferencesStore
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var alarmManager: AlarmManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val notificationIdGen = AtomicInteger(2000)
+    private val postedLock = Any()
+    private val postedNotifications = ArrayDeque<PostedNotification>()
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -197,6 +205,9 @@ class SharkfinNotificationService : Service() {
                     IncomingFrame.Pong -> {}
                     IncomingFrame.Ignored -> {
                         Log.d(TAG, "Ignored non-notification frame")
+                    }
+                    is IncomingFrame.Dismiss -> {
+                        cancelNotificationsForChannel(frame.channel, frame.upToId)
                     }
                     is IncomingFrame.Message -> {
                         val prevId = sessionStore.getLastNotificationId()
@@ -452,7 +463,40 @@ class SharkfinNotificationService : Service() {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(msg.body))
         }
 
+        if (!msg.channel.isNullOrEmpty() && msg.id > 0L) {
+            recordPostedNotification(notifId, msg.channel, msg.id)
+        }
         NotificationManagerCompat.from(this).notify(notifId, builder.build())
+    }
+
+    private fun recordPostedNotification(notifId: Int, channel: String, messageId: Long) {
+        synchronized(postedLock) {
+            postedNotifications.removeAll { it.notifId == notifId }
+            postedNotifications.addLast(PostedNotification(notifId, channel, messageId))
+            while (postedNotifications.size > MAX_TRACKED_NOTIFICATIONS) {
+                postedNotifications.removeFirst()
+            }
+        }
+    }
+
+    private fun cancelNotificationsForChannel(channel: String, upToId: Long) {
+        val toCancel = mutableListOf<Int>()
+        synchronized(postedLock) {
+            val iter = postedNotifications.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.channel == channel && entry.messageId <= upToId) {
+                    toCancel.add(entry.notifId)
+                    iter.remove()
+                }
+            }
+        }
+        if (toCancel.isEmpty()) return
+        val nm = NotificationManagerCompat.from(this)
+        for (id in toCancel) {
+            nm.cancel(id)
+        }
+        Log.i(TAG, "Dismissed ${toCancel.size} notification(s) for channel=$channel up_to_id=$upToId")
     }
 
     private fun postSessionExpiredNotification() {
@@ -491,6 +535,7 @@ class SharkfinNotificationService : Service() {
         private const val NOTIF_ID_EXPIRED = 1002
         private const val HEARTBEAT_INTERVAL_MS = 55_000L
         private const val PONG_TIMEOUT_MS = 150_000L
+        private const val MAX_TRACKED_NOTIFICATIONS = 200
 
         const val ACTION_START = "com.workfort.app.action.START_NOTIFICATIONS"
         const val ACTION_STOP = "com.workfort.app.action.STOP_NOTIFICATIONS"
