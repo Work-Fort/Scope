@@ -397,4 +397,101 @@ mod tests {
         let body = String::from_utf8(resp.body).unwrap();
         assert!(!body.contains("evil.example.com"), "Host header should be overridden, got: {body}");
     }
+
+    #[tokio::test]
+    async fn pipe_ws_forwards_query_auth_binary_and_text_frames() {
+        use axum::extract::ws::{Message as AxumMsg, WebSocketUpgrade};
+        use axum::http::{HeaderMap, Uri};
+        use tokio::sync::oneshot;
+
+        let (seen_tx, seen_rx) = oneshot::channel::<(Option<String>, Option<String>)>();
+        let seen_tx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(seen_tx)));
+
+        let app = Router::new().route(
+            "/v1/vms/vm-1/console",
+            get(
+                move |uri: Uri, headers: HeaderMap, ws: WebSocketUpgrade| async move {
+                    let query = uri.query().map(|q| q.to_string());
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.to_string());
+                    if let Some(tx) = seen_tx.lock().await.take() {
+                        let _ = tx.send((query, auth));
+                    }
+                    ws.on_upgrade(|mut socket| async move {
+                        while let Some(Ok(msg)) = socket.recv().await {
+                            match msg {
+                                AxumMsg::Binary(data) => {
+                                    let mut out = b"pty:".to_vec();
+                                    out.extend_from_slice(&data);
+                                    if socket.send(AxumMsg::Binary(out.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                AxumMsg::Text(txt) => {
+                                    if txt.as_str().contains("\"resize\"") {
+                                        let _ = socket
+                                            .send(AxumMsg::Text(
+                                                r#"{"type":"exit","exit_code":0}"#.into(),
+                                            ))
+                                            .await;
+                                        break;
+                                    }
+                                }
+                                AxumMsg::Close(_) => break,
+                                _ => {}
+                            }
+                        }
+                    })
+                },
+            ),
+        );
+
+        let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_addr = backend_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(backend_listener, app).await.unwrap();
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let target_ws_url = format!(
+            "ws://{backend_addr}/v1/vms/vm-1/console?cmd=%2Fbin%2Fsh&cols=120&rows=40"
+        );
+        let pipe_task = tokio::spawn(async move {
+            let (stream, _) = proxy_listener.accept().await.unwrap();
+            let ws_stream = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (client_tx, client_rx) = ws_stream.split();
+            pipe_ws(&target_ws_url, Some("pty-test-token"), client_rx, client_tx)
+                .await
+                .unwrap();
+        });
+
+        let (mut client_ws, _) =
+            tokio_tungstenite::connect_async(format!("ws://{proxy_addr}"))
+                .await
+                .unwrap();
+
+        let (seen_query, seen_auth) = seen_rx.await.unwrap();
+        assert_eq!(seen_query.as_deref(), Some("cmd=%2Fbin%2Fsh&cols=120&rows=40"));
+        assert_eq!(seen_auth.as_deref(), Some("Bearer pty-test-token"));
+
+        client_ws
+            .send(Message::Binary(b"echo hi\n".to_vec().into()))
+            .await
+            .unwrap();
+        let first = client_ws.next().await.unwrap().unwrap();
+        assert_eq!(first, Message::Binary(b"pty:echo hi\n".to_vec().into()));
+
+        client_ws
+            .send(Message::Text(r#"{"type":"resize","cols":120,"rows":40}"#.into()))
+            .await
+            .unwrap();
+        let second = client_ws.next().await.unwrap().unwrap();
+        assert_eq!(second, Message::Text(r#"{"type":"exit","exit_code":0}"#.into()));
+
+        let _ = client_ws.close(None).await;
+        pipe_task.await.unwrap();
+    }
 }

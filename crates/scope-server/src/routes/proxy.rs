@@ -108,6 +108,16 @@ async fn get_or_refresh_token(state: &AppState, fort: &str, headers: &HeaderMap)
     Some(jwt)
 }
 
+fn build_ws_url(base_url: &str, service_path: &str, query: Option<&str>) -> String {
+    let ws_base = base_url
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    match query {
+        Some(q) if !q.is_empty() => format!("{ws_base}{service_path}?{q}"),
+        _ => format!("{ws_base}{service_path}"),
+    }
+}
+
 /// ANY /forts/{fort}/api/{*rest}
 /// Handles both HTTP requests and WebSocket upgrades.
 pub async fn proxy_handler(
@@ -156,10 +166,8 @@ pub async fn proxy_handler(
 
     // If this is a WebSocket upgrade, handle it as WS proxy
     if is_ws_upgrade {
-        let ws_base = base_url
-            .replacen("https://", "wss://", 1)
-            .replacen("http://", "ws://", 1);
-        let ws_url = format!("{ws_base}{service_path}");
+        let query = req.uri().query().map(|q| q.to_string());
+        let ws_url = build_ws_url(&base_url, &service_path, query.as_deref());
         let svc_name = service_name.to_string();
 
         log::info!("WS proxy: {svc_name}{service_path} → {ws_url}");
@@ -299,10 +307,7 @@ async fn ws_proxy_handler_for(
     // Get or exchange token
     let token = get_or_refresh_token(&state, &fort, &headers).await;
 
-    let ws_base = base_url
-        .replacen("https://", "wss://", 1)
-        .replacen("http://", "ws://", 1);
-    let ws_url = format!("{ws_base}{ws_path}");
+    let ws_url = build_ws_url(&base_url, ws_path, None);
 
     log::info!("WS proxy: {service}{ws_path} → {ws_url}");
 
@@ -317,6 +322,7 @@ async fn ws_proxy_handler_for(
 pub async fn ws_proxy_handler(
     State(state): State<Arc<AppState>>,
     Path((fort, rest)): Path<(String, String)>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
@@ -346,11 +352,7 @@ pub async fn ws_proxy_handler(
     // Get or exchange token for this fort
     let token = get_or_refresh_token(&state, &fort, &headers).await;
 
-    // Convert http:// base URL to ws://
-    let ws_base = base_url
-        .replacen("https://", "wss://", 1)
-        .replacen("http://", "ws://", 1);
-    let ws_url = format!("{ws_base}{service_path}");
+    let ws_url = build_ws_url(&base_url, &service_path, uri.query());
 
     ws.on_upgrade(move |socket| async move {
         if let Err(e) = handle_ws_pipe(socket, &ws_url, token.as_deref()).await {
@@ -388,9 +390,15 @@ async fn handle_ws_pipe(
         );
     }
 
-    let (backend_ws, _resp) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|e| scope_core::Error::Other(format!("backend WS connect failed: {e}")))?;
+    let connector = scope_core::infra::tls::build_ws_connector(&[]).ok();
+    let (backend_ws, _resp) = tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        None,
+        false,
+        connector,
+    )
+    .await
+    .map_err(|e| scope_core::Error::Other(format!("backend WS connect failed: {e}")))?;
 
     let (mut backend_tx, mut backend_rx) = backend_ws.split();
     let (mut client_tx, mut client_rx) = socket.split();
@@ -440,4 +448,37 @@ async fn handle_ws_pipe(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_ws_url;
+
+    #[test]
+    fn build_ws_url_preserves_query_and_scheme() {
+        assert_eq!(
+            build_ws_url(
+                "http://127.0.0.1:8377",
+                "/v1/vms/vm-1/console",
+                Some("cmd=%2Fbin%2Fsh&cols=120&rows=40")
+            ),
+            "ws://127.0.0.1:8377/v1/vms/vm-1/console?cmd=%2Fbin%2Fsh&cols=120&rows=40"
+        );
+        assert_eq!(
+            build_ws_url(
+                "https://nexus.prv.mltvs.net",
+                "/v1/vms/vm-1/console",
+                Some("cols=80&rows=24")
+            ),
+            "wss://nexus.prv.mltvs.net/v1/vms/vm-1/console?cols=80&rows=24"
+        );
+        assert_eq!(
+            build_ws_url("https://nexus.prv.mltvs.net", "/v1/vms/vm-1/console", Some("")),
+            "wss://nexus.prv.mltvs.net/v1/vms/vm-1/console"
+        );
+        assert_eq!(
+            build_ws_url("http://127.0.0.1:8377", "/v1/vms/vm-1/console", None),
+            "ws://127.0.0.1:8377/v1/vms/vm-1/console"
+        );
+    }
 }
