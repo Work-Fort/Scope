@@ -30,7 +30,7 @@ const FortShellContext = createContext<{
 
 const App: Component = () => {
   return (
-    <Router>
+    <Router explicitLinks>
       <Route path="/" component={FortPicker} />
       <Route path="/forts/:fort" component={FortShell}>
         <Route path="/status" component={ServiceStatus} />

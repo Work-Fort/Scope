@@ -1,8 +1,12 @@
 import { init, registerRemotes, loadRemote } from '@module-federation/runtime';
+import { createStore } from 'solid-js/store';
 import type { ServiceInfo } from './api';
 
-// Bootstrap MF runtime once.
+// Bootstrap MF runtime once and materialize shared solid-js/store eagerly so
+// remotes with a newer patch version share the host singleton instead of loading
+// a duplicate SolidJS reactive runtime.
 init({ name: 'shell', remotes: [] });
+void createStore({});
 
 const registeredNames = new Set<string>();
 
