@@ -9,6 +9,7 @@ const HANDEDNESS_KEY = 'wf-handedness';
 const TEXT_SCALE_KEY = 'wf-text-scale';
 export const MIN_TEXT_SCALE = 0.8;
 export const MAX_TEXT_SCALE = 1.8;
+export const TEXT_SCALE_STEP = 0.05;
 const BASE_FONT_REM = 0.875;
 
 function getInitialTheme(): Theme {
@@ -61,7 +62,12 @@ export { sidebarOpen };
 
 function clampTextScale(scale: number): number {
   if (!Number.isFinite(scale)) return 1;
-  return Math.min(MAX_TEXT_SCALE, Math.max(MIN_TEXT_SCALE, scale));
+  return Number(Math.min(MAX_TEXT_SCALE, Math.max(MIN_TEXT_SCALE, scale)).toFixed(2));
+}
+
+export function snapTextScale(scale: number): number {
+  if (!Number.isFinite(scale)) return 1;
+  return clampTextScale(Math.round(scale / TEXT_SCALE_STEP) * TEXT_SCALE_STEP);
 }
 
 function getInitialTextScale(): number {
@@ -72,8 +78,22 @@ function getInitialTextScale(): number {
 }
 
 const [textScale, setTextScale] = createSignal<number>(getInitialTextScale());
+const [textScaleHudVisible, setTextScaleHudVisible] = createSignal(false);
+let hudTimer: number | undefined;
 
-export function applyTextScale(next: number, persist = true): void {
+export function showTextScaleHud(durationMs = 900): void {
+  setTextScaleHudVisible(true);
+  if (typeof window === 'undefined') return;
+  if (hudTimer !== undefined) {
+    window.clearTimeout(hudTimer);
+  }
+  hudTimer = window.setTimeout(() => {
+    hudTimer = undefined;
+    setTextScaleHudVisible(false);
+  }, durationMs);
+}
+
+export function applyTextScale(next: number, persist = true, showHud = false): void {
   const clamped = clampTextScale(next);
   setTextScale(clamped);
   if (typeof document !== 'undefined') {
@@ -93,14 +113,22 @@ export function applyTextScale(next: number, persist = true): void {
       localStorage.setItem(TEXT_SCALE_KEY, clamped.toFixed(2));
     }
   }
+  if (showHud) {
+    showTextScaleHud();
+  }
+}
+
+export function stepTextScale(delta: number): void {
+  const next = snapTextScale(textScale() + delta);
+  applyTextScale(next, true, true);
 }
 
 export function resetTextScale(): void {
-  applyTextScale(1, true);
+  applyTextScale(1, true, true);
 }
 
-export { textScale };
+export { textScale, textScaleHudVisible };
 
 // Apply saved theme and text scale on load.
 applyTheme(getInitialTheme());
-applyTextScale(getInitialTextScale(), false);
+applyTextScale(getInitialTextScale(), false, false);

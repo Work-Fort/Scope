@@ -1,7 +1,11 @@
 @layer base {
   html, body, #app {
     height: 100%;
+    width: 100%;
+    max-width: 100%;
     margin: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
     font-family: var(--void-font-sans);
     font-size: var(--void-text-base);
     background: var(--void-color-bg);
@@ -18,30 +22,45 @@
 
 .shell-layout {
   display: grid;
-  grid-template-rows: auto auto 1fr;
-  grid-template-columns: 240px 1fr;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
   grid-template-areas:
-    "banners banners"
-    "nav     nav"
-    "sidebar content";
+    "banners   banners"
+    "nav       nav"
+    "dictation dictation"
+    "sidebar   content";
   height: 100%;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .shell-layout--no-sidebar {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
     "banners"
     "nav"
+    "dictation"
     "content";
 }
 
 .shell-banners {
   grid-area: banners;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .shell-nav,
 void-nav-bar {
   grid-area: nav;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.shell-dictation {
+  grid-area: dictation;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .shell-nav {
@@ -239,8 +258,11 @@ void-nav-bar {
 .shell-content {
   grid-area: content;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-x: none;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -399,10 +421,11 @@ void-nav-bar {
 
 @media (max-width: 640px) {
   .shell-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
       "banners"
       "nav"
+      "dictation"
       "content";
   }
 
@@ -513,38 +536,59 @@ void-nav-bar {
   gap: var(--void-space-xs);
 }
 
+/* --- Text zoom HUD indicator --- */
+.text-scale-hud {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 120;
+  pointer-events: none;
+  padding: var(--void-space-xs) var(--void-space-md);
+  border-radius: 999px;
+  background: var(--void-color-bg-elevated);
+  border: 1px solid var(--void-color-border);
+  color: var(--void-color-text);
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-semibold);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  white-space: nowrap;
+}
+
 /* --- On-device Whisper dictation --- */
-.dictation-btn {
-  position: relative;
+.dictation-fab {
+  position: fixed;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  z-index: 115;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--void-control-height);
-  height: var(--void-control-height);
-  padding: 0;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--void-radius-sm);
-  color: var(--void-color-text-secondary);
+  background: var(--void-color-bg-elevated);
+  border: 1px solid var(--void-color-border);
+  border-radius: 999px;
+  color: var(--void-color-text);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   cursor: pointer;
-  transition: color 0.15s, background 0.15s, border-color 0.15s;
+  transition: color 0.15s, background 0.15s, border-color 0.15s, transform 0.15s;
 }
 
-.dictation-btn:hover {
-  color: var(--void-color-text);
+.dictation-fab:hover {
   background: var(--void-color-bg-hover);
 }
 
-.dictation-btn--active {
+.dictation-fab--active {
   color: var(--void-color-error);
   background: var(--void-color-bg-active);
   border-color: var(--void-color-error);
+  transform: scale(1.06);
 }
 
-.dictation-btn--busy {
+.dictation-fab--busy {
   color: var(--void-color-primary);
   background: var(--void-color-bg-elevated);
-  border-color: var(--void-color-border);
+  border-color: var(--void-color-primary);
 }
 
 .dictation-bar {

@@ -1,9 +1,10 @@
 import { type Component, type JSX, Show, For, onCleanup, createEffect } from 'solid-js';
 import NavBar from './nav-bar';
 import DictationBar from './dictation-bar';
+import DictationTrigger from './dictation-trigger';
 import { sortedBanners, dismissBanner } from '../stores/banners';
 import { toasts, dismissToast } from '../stores/toasts';
-import { sidebarOpen, closeSidebar, toggleSidebar, handedness } from '../stores/theme';
+import { sidebarOpen, closeSidebar, toggleSidebar, handedness, textScale, textScaleHudVisible } from '../stores/theme';
 
 export interface SidebarMount {
   mount(el: HTMLElement): void;
@@ -61,6 +62,9 @@ const ShellLayout: Component<{
         </For>
       </div>
       <NavBar hasSidebar={Boolean(props.sidebar)} />
+      <div class="shell-dictation">
+        <DictationBar />
+      </div>
       <Show when={props.sidebar}>
         <aside
           class="shell-sidebar"
@@ -87,9 +91,14 @@ const ShellLayout: Component<{
         </Show>
       </Show>
       <main class="shell-content">
-        <DictationBar />
         {props.children}
       </main>
+      <DictationTrigger />
+      <Show when={textScaleHudVisible()}>
+        <div class="text-scale-hud" role="status" aria-live="polite">
+          Text size {Math.round(textScale() * 100)}%
+        </div>
+      </Show>
       <void-toast-container placement="top-right">
         <For each={toasts()}>
           {(toast) => (

@@ -118,9 +118,11 @@ class WhisperDictationManager(
     }
 
     fun startDictation() {
+        Log.i(TAG, "startDictation called: hasPermission=${hasAudioPermission()}, state=$currentState, model=$selectedModel")
         if (!hasAudioPermission()) {
             pendingStartAfterPermission = true
             activity.runOnUiThread {
+                Log.i(TAG, "Requesting RECORD_AUDIO runtime permission")
                 ActivityCompat.requestPermissions(
                     activity,
                     arrayOf(Manifest.permission.RECORD_AUDIO),
@@ -164,6 +166,7 @@ class WhisperDictationManager(
     }
 
     fun stopDictation() {
+        Log.i(TAG, "stopDictation called: state=$currentState, isRecording=$isRecording")
         val wasListening: Boolean
         synchronized(stateLock) {
             wasListening = currentState == STATE_LISTENING || isRecording
@@ -261,13 +264,14 @@ class WhisperDictationManager(
     fun onPermissionResult(granted: Boolean) {
         val shouldStart = pendingStartAfterPermission
         pendingStartAfterPermission = false
+        Log.i(TAG, "onPermissionResult: granted=$granted, shouldStart=$shouldStart")
         if (!granted) {
             updateState(
                 STATE_ERROR,
                 progress = 0,
                 elapsedMs = 0L,
                 level = 0.0,
-                error = "Microphone permission is required for dictation",
+                error = "Microphone permission denied. Allow Microphone for WorkFort in Android Settings.",
             )
             return
         }
@@ -456,6 +460,7 @@ class WhisperDictationManager(
 
         try {
             recorder.startRecording()
+            Log.i(TAG, "startAudioCapture started recording with model=$selectedModel")
         } catch (t: Throwable) {
             Log.e(TAG, "startRecording failed", t)
             isRecording = false
