@@ -43,6 +43,10 @@ pub struct TrackedService {
     pub ws_paths: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notification_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_hash: Option<String>,
 }
 
 fn default_display() -> String {
@@ -85,6 +89,8 @@ mod tests {
             display: "nav".to_string(),
             ws_paths: vec![],
             notification_path: None,
+            version: None,
+            ui_hash: None,
         }
     }
 

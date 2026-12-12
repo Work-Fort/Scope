@@ -8,20 +8,41 @@ import type { ServiceInfo } from './api';
 init({ name: 'shell', remotes: [] });
 void createStore({});
 
-const registeredNames = new Set<string>();
+const registeredEntries = new Map<string, string>();
+const loadedNames = new Set<string>();
+
+export function isRemoteLoaded(serviceName: string): boolean {
+  return loadedNames.has(serviceName);
+}
+
+function buildRemoteEntryUrl(fort: string, svc: ServiceInfo): string {
+  const stamp = svc.ui_hash?.trim() || svc.version?.trim();
+  const base = `/forts/${fort}/api/${svc.name}/ui/remoteEntry.js`;
+  return stamp ? `${base}?v=${encodeURIComponent(stamp)}` : base;
+}
 
 export function registerNewRemotes(fort: string, services: ServiceInfo[]): void {
-  const newRemotes = services
-    .filter((s) => s.enabled && s.ui && !registeredNames.has(s.name))
-    .map((s) => ({
-      name: s.name,
-      entry: `/forts/${fort}/api/${s.name}/ui/remoteEntry.js`,
-      type: 'module' as const,
-    }));
+  const freshRemotes: Array<{ name: string; entry: string; type: 'module' }> = [];
+  const updatedRemotes: Array<{ name: string; entry: string; type: 'module' }> = [];
 
-  if (newRemotes.length > 0) {
-    registerRemotes(newRemotes);
-    newRemotes.forEach((r) => registeredNames.add(r.name));
+  for (const s of services) {
+    if (!s.enabled || !s.ui) continue;
+    const entry = buildRemoteEntryUrl(fort, s);
+    const prev = registeredEntries.get(s.name);
+    if (prev === undefined) {
+      freshRemotes.push({ name: s.name, entry, type: 'module' });
+    } else if (prev !== entry && !loadedNames.has(s.name)) {
+      updatedRemotes.push({ name: s.name, entry, type: 'module' });
+    }
+  }
+
+  if (freshRemotes.length > 0) {
+    registerRemotes(freshRemotes);
+    freshRemotes.forEach((r) => registeredEntries.set(r.name, r.entry));
+  }
+  if (updatedRemotes.length > 0) {
+    registerRemotes(updatedRemotes, { force: true });
+    updatedRemotes.forEach((r) => registeredEntries.set(r.name, r.entry));
   }
 }
 
@@ -49,5 +70,6 @@ export async function loadServiceModule(
       `Remote "${serviceName}" must export mount, unmount, and manifest`,
     );
   }
+  loadedNames.add(serviceName);
   return mod;
 }

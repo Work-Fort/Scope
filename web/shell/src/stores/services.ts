@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js';
 import { fetchServices, checkSession, isAdminRole, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
-import { registerNewRemotes } from '../lib/remotes';
+import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast } from './toasts';
 import { addNotification, fetchNotifications } from './notifications';
@@ -40,6 +40,7 @@ export function clearAuthRequired(): void {
 }
 
 let prevConnected = new Map<string, boolean>();
+let prevVersions = new Map<string, string>();
 
 function handleServiceUpdate(services: ServiceInfo[], fort?: string): void {
   if (fort) setCurrentFort(fort);
@@ -69,6 +70,23 @@ function handleServiceUpdate(services: ServiceInfo[], fort?: string): void {
   for (const svc of services) {
     if (svc.connected) {
       removeBanner(`disconnected:${svc.name}`);
+    }
+    const stamp = svc.ui_hash?.trim() || svc.version?.trim();
+    if (stamp) {
+      const prevStamp = prevVersions.get(svc.name);
+      if (prevStamp !== undefined && prevStamp !== stamp && isRemoteLoaded(svc.name)) {
+        window.dispatchEvent(
+          new CustomEvent('workfort:update-available', {
+            detail: {
+              service: svc.name,
+              label: svc.label,
+              version: svc.version,
+              ui_hash: svc.ui_hash,
+            },
+          }),
+        );
+      }
+      prevVersions.set(svc.name, stamp);
     }
   }
 
@@ -191,6 +209,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
   if (activeFort !== fort) {
     stopPolling();
     prevConnected = new Map();
+    prevVersions = new Map();
     setServiceList([]);
     setConflictList([]);
     setNeedsAuth(true);

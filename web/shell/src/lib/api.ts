@@ -15,6 +15,8 @@ export interface ServiceInfo {
   admin_only?: boolean;
   display?: 'nav' | 'menu';
   base_url?: string;
+  version?: string;
+  ui_hash?: string;
 }
 
 export interface SessionInfo {

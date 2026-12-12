@@ -3,12 +3,14 @@ import { addBanner, removeBanner } from '../stores/banners';
 
 export interface UpdateAvailableDetail {
   service?: string;
+  label?: string;
   version?: string;
   ui_hash?: string;
   uiHash?: string;
 }
 
 const RELOAD_GUARD_KEY = 'wf-reloaded-ui-hash';
+const RELOAD_GUARDS_KEY = 'wf-reloaded-ui-hashes';
 const RECENT_INPUT_WINDOW_MS = 5000;
 const AUTO_RELOAD_DELAY_MS = 300;
 
@@ -36,7 +38,7 @@ function isElementVisible(el: Element): boolean {
 export function isShellBusyForReload(): boolean {
   if (dictationState() !== 'idle') return true;
   if (Date.now() - lastUserInputAt < RECENT_INPUT_WINDOW_MS) return true;
-  if (document.querySelector('void-dialog[open], dialog[open]')) return true;
+  if (document.querySelector('[data-wf-busy="true"], void-dialog[open], dialog[open]')) return true;
 
   const controls = document.querySelectorAll('textarea, input');
   for (const el of controls) {
@@ -47,29 +49,59 @@ export function isShellBusyForReload(): boolean {
   return false;
 }
 
-function triggerReload(guardToken: string): void {
+function readReloadedMap(): Record<string, string> {
+  try {
+    const raw = sessionStorage.getItem(RELOAD_GUARDS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function wasAlreadyReloaded(serviceKey: string, uiHash: string): boolean {
+  const guardToken = `${serviceKey}:${uiHash}`;
+  try {
+    if (sessionStorage.getItem(RELOAD_GUARD_KEY) === guardToken) return true;
+  } catch {
+    // Ignore storage errors in restricted webviews.
+  }
+  return readReloadedMap()[serviceKey] === uiHash;
+}
+
+function triggerReload(serviceKey: string, uiHash: string): void {
+  const guardToken = `${serviceKey}:${uiHash}`;
   try {
     sessionStorage.setItem(RELOAD_GUARD_KEY, guardToken);
+    const next = readReloadedMap();
+    next[serviceKey] = uiHash;
+    sessionStorage.setItem(RELOAD_GUARDS_KEY, JSON.stringify(next));
   } catch {
     // Ignore storage errors in restricted webviews.
   }
   window.location.reload();
 }
 
-function showUpdateBanner(service: string, version: string, guardToken: string): void {
-  const bannerKey = `update:${service}`;
+function showUpdateBanner(
+  serviceKey: string,
+  displayLabel: string,
+  version: string,
+  uiHash: string,
+): void {
+  const bannerKey = `update:${serviceKey}`;
   removeBanner(bannerKey);
   addBanner(
     bannerKey,
     'info',
-    `Update ready for ${service}`,
+    `Update ready for ${displayLabel}`,
     version
       ? `Version ${version} is available. Reload when ready.`
       : 'A newer UI version is available. Reload when ready.',
     'app',
     {
       label: 'Reload',
-      onAction: () => triggerReload(guardToken),
+      onAction: () => triggerReload(serviceKey, uiHash),
     },
   );
 }
@@ -91,17 +123,12 @@ export function installUpdateHandler(): void {
 
   window.addEventListener('workfort:update-available', (ev) => {
     const detail = (ev as CustomEvent<UpdateAvailableDetail>).detail;
-    const service = detail?.service?.trim() || 'service';
+    const rawService = detail?.service?.trim() || 'service';
+    const serviceKey = rawService.toLowerCase();
+    const displayLabel = detail?.label?.trim() || rawService;
     const version = detail?.version?.trim() || '';
     const uiHash = detail?.ui_hash?.trim() || detail?.uiHash?.trim() || version || 'latest';
-    const guardToken = `${service}:${uiHash}`;
-
-    let alreadyReloaded = false;
-    try {
-      alreadyReloaded = sessionStorage.getItem(RELOAD_GUARD_KEY) === guardToken;
-    } catch {
-      alreadyReloaded = false;
-    }
+    const alreadyReloaded = wasAlreadyReloaded(serviceKey, uiHash);
 
     if (!alreadyReloaded && !isShellBusyForReload()) {
       if (reloadTimer !== undefined) {
@@ -110,9 +137,9 @@ export function installUpdateHandler(): void {
       reloadTimer = window.setTimeout(() => {
         reloadTimer = undefined;
         if (!isShellBusyForReload()) {
-          triggerReload(guardToken);
+          triggerReload(serviceKey, uiHash);
         } else {
-          showUpdateBanner(service, version, guardToken);
+          showUpdateBanner(serviceKey, displayLabel, version, uiHash);
         }
       }, AUTO_RELOAD_DELAY_MS);
       return;
@@ -123,6 +150,6 @@ export function installUpdateHandler(): void {
       reloadTimer = undefined;
     }
 
-    showUpdateBanner(service, version, guardToken);
+    showUpdateBanner(serviceKey, displayLabel, version, uiHash);
   });
 }

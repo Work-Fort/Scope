@@ -177,6 +177,10 @@ impl ServiceDiscovery {
             ws_paths: Vec<String>,
             #[serde(default)]
             notification_path: Option<String>,
+            #[serde(default)]
+            version: Option<String>,
+            #[serde(default)]
+            ui_hash: Option<String>,
         }
 
         let status = resp.status();
@@ -194,6 +198,8 @@ impl ServiceDiscovery {
             display: manifest.display,
             ws_paths: manifest.ws_paths,
             notification_path: manifest.notification_path,
+            version: manifest.version,
+            ui_hash: manifest.ui_hash,
         })
     }
 
@@ -226,6 +232,8 @@ impl ServiceDiscovery {
         for (a, b) in current.iter().zip(prev.iter()) {
             if a.name != b.name || a.connected != b.connected || a.ui != b.ui
                 || a.base_url != b.base_url || a.setup_mode != b.setup_mode
+                || a.admin_only != b.admin_only || a.version != b.version
+                || a.ui_hash != b.ui_hash
             {
                 return true;
             }
@@ -265,7 +273,9 @@ mod tests {
             "setup_mode": false,
             "admin_only": false,
             "ws_paths": ["/ws"],
-            "notification_path": "/notifications/subscribe"
+            "notification_path": "/notifications/subscribe",
+            "version": "v0.40.0",
+            "ui_hash": "6a67c23a63640655"
         });
 
         let app = Router::new().route(
@@ -310,6 +320,8 @@ mod tests {
             svc.notification_path.as_deref(),
             Some("/notifications/subscribe")
         );
+        assert_eq!(svc.version.as_deref(), Some("v0.40.0"));
+        assert_eq!(svc.ui_hash.as_deref(), Some("6a67c23a63640655"));
         assert_eq!(svc.base_url, format!("http://{}", addr));
     }
 
@@ -346,6 +358,8 @@ mod tests {
                 display: "nav".into(),
                 ws_paths: vec![],
                 notification_path: Some("/notifications/subscribe".into()),
+                version: None,
+                ui_hash: None,
             });
             svcs.push(TrackedService {
                 name: "wiki".into(),
@@ -359,6 +373,8 @@ mod tests {
                 display: "nav".into(),
                 ws_paths: vec![],
                 notification_path: None,
+                version: None,
+                ui_hash: None,
             });
         }
 
@@ -486,6 +502,8 @@ mod tests {
             display: "nav".into(),
             ws_paths: vec![],
             notification_path: None,
+            version: None,
+            ui_hash: None,
         };
 
         // Set initial state
@@ -499,9 +517,17 @@ mod tests {
         // Same state — no change
         assert!(!discovery.has_changed_since(&snapshot).await);
 
+        // Change ui_hash status
+        {
+            let mut svcs = discovery.services.write().await;
+            svcs[0].ui_hash = Some("abc123".into());
+        }
+        assert!(discovery.has_changed_since(&snapshot).await);
+
         // Change connected status
         {
             let mut svcs = discovery.services.write().await;
+            svcs[0].ui_hash = None;
             svcs[0].connected = false;
         }
         assert!(discovery.has_changed_since(&snapshot).await);
@@ -522,6 +548,8 @@ mod tests {
                 display: "nav".into(),
                 ws_paths: vec![],
                 notification_path: None,
+                version: None,
+                ui_hash: None,
             });
         }
         assert!(discovery.has_changed_since(&snapshot).await);
