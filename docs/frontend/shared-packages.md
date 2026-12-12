@@ -13,7 +13,7 @@ Scope's shell eagerly provides these shared singletons; service MF remotes shoul
 | Package | Version | Role |
 |---|---|---|
 | `solid-js` | `^1.9.0` | Shared reactive runtime for SolidJS remotes |
-| `@voidable/ui` | `^0.15.0` | Custom elements (`void-*`, Light DOM Lit 3) |
+| `@voidable/ui` | `^0.18.0` | Custom elements (`void-*`, Light DOM Lit 3) |
 | `@workfort/auth` | `^0.1.0` | Shared auth client contract |
 
 ---

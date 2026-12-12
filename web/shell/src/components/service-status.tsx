@@ -120,6 +120,7 @@ const ServiceStatus: Component = () => {
         </div>
         <div class="notification-controls notification-controls--inline">
           <void-switch
+            block
             size="sm"
             checked={notificationPrefs().muted}
             on:void-change={(e: CustomEvent<{ checked: boolean }>) => setNotificationsMuted(e.detail.checked)}
@@ -127,6 +128,7 @@ const ServiceStatus: Component = () => {
             Mute all notifications
           </void-switch>
           <void-switch
+            block
             size="sm"
             checked={notificationPrefs().quietHoursEnabled}
             on:void-change={(e: CustomEvent<{ checked: boolean }>) => setQuietHours(e.detail.checked)}

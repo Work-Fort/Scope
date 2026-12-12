@@ -104,6 +104,7 @@ const NotificationBell: Component = () => {
         </div>
         <div class="notification-controls">
           <void-switch
+            block
             size="sm"
             checked={notificationPrefs().muted}
             on:void-change={(e: CustomEvent<{ checked: boolean }>) => setNotificationsMuted(e.detail.checked)}
@@ -111,6 +112,7 @@ const NotificationBell: Component = () => {
             Mute all notifications
           </void-switch>
           <void-switch
+            block
             size="sm"
             checked={notificationPrefs().quietHoursEnabled}
             on:void-change={(e: CustomEvent<{ checked: boolean }>) => setQuietHours(e.detail.checked)}
