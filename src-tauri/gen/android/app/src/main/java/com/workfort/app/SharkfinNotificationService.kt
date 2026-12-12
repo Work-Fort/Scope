@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class SharkfinNotificationService : Service() {
     private lateinit var sessionStore: SecureSessionStore
+    private lateinit var prefsStore: NotificationPreferencesStore
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var alarmManager: AlarmManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -64,6 +65,7 @@ class SharkfinNotificationService : Service() {
     override fun onCreate() {
         super.onCreate()
         sessionStore = SecureSessionStore(this)
+        prefsStore = NotificationPreferencesStore(this)
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
@@ -93,6 +95,12 @@ class SharkfinNotificationService : Service() {
             }
             ACTION_HEARTBEAT -> {
                 handleDozeHeartbeat()
+                return START_STICKY
+            }
+            ACTION_REFRESH_STATUS -> {
+                if (isConnected) {
+                    updateServiceNotification(connectedStatusText())
+                }
                 return START_STICKY
             }
             else -> {
@@ -176,7 +184,7 @@ class SharkfinNotificationService : Service() {
                 isConnected = true
                 lastError = null
                 Log.i(TAG, "Notification WebSocket connected")
-                updateServiceNotification("Connected")
+                updateServiceNotification(connectedStatusText())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -198,6 +206,11 @@ class SharkfinNotificationService : Service() {
                         }
                         if (frame.id > 0L) {
                             sessionStore.updateLastNotificationId(frame.id)
+                        }
+                        val suppressionReason = prefsStore.suppressionReasonNow()
+                        if (suppressionReason != null) {
+                            Log.i(TAG, "Suppressed notification id=${frame.id} channel=${frame.channel ?: "-"} reason=$suppressionReason")
+                            return
                         }
                         Log.i(TAG, "Notification received id=${frame.id} channel=${frame.channel ?: "-"} urgency=${frame.urgency}")
                         postIncomingNotification(frame)
@@ -268,6 +281,9 @@ class SharkfinNotificationService : Service() {
             if (ws == null || elapsedSinceRx > PONG_TIMEOUT_MS) {
                 connectIfNeeded(forceReconnect = true)
             } else {
+                if (isConnected) {
+                    updateServiceNotification(connectedStatusText())
+                }
                 ws.send("""{"type":"ping"}""")
             }
         } finally {
@@ -391,6 +407,13 @@ class SharkfinNotificationService : Service() {
             .build()
     }
 
+    private fun connectedStatusText(): String =
+        when (prefsStore.suppressionReasonNow()) {
+            "muted" -> "Connected (Muted)"
+            "quiet_hours" -> "Connected (Quiet hours)"
+            else -> "Connected"
+        }
+
     private fun updateServiceNotification(status: String) {
         if (!canPostNotifications()) return
         NotificationManagerCompat.from(this).notify(NOTIF_ID_SERVICE, buildServiceNotification(status))
@@ -472,6 +495,7 @@ class SharkfinNotificationService : Service() {
         const val ACTION_START = "com.workfort.app.action.START_NOTIFICATIONS"
         const val ACTION_STOP = "com.workfort.app.action.STOP_NOTIFICATIONS"
         const val ACTION_HEARTBEAT = "com.workfort.app.action.HEARTBEAT"
+        const val ACTION_REFRESH_STATUS = "com.workfort.app.action.REFRESH_STATUS"
 
         @Volatile var isRunning: Boolean = false
             private set
@@ -490,6 +514,14 @@ class SharkfinNotificationService : Service() {
         fun stop(context: Context) {
             val intent = Intent(context, SharkfinNotificationService::class.java).apply {
                 action = ACTION_STOP
+            }
+            context.startService(intent)
+        }
+
+        fun refreshStatus(context: Context) {
+            if (!isRunning) return
+            val intent = Intent(context, SharkfinNotificationService::class.java).apply {
+                action = ACTION_REFRESH_STATUS
             }
             context.startService(intent)
         }

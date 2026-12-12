@@ -2,6 +2,13 @@ import { createSignal, onMount, Show, For, type Component } from 'solid-js';
 import { useParams } from '@solidjs/router';
 import { services } from '../stores/services';
 import {
+  isNotificationsSuppressed,
+  notificationPrefs,
+  notificationSuppressionReason,
+  setNotificationsMuted,
+  setQuietHours,
+} from '../stores/notifications';
+import {
   getMobileServiceCredentials,
   getMobileServiceStatus,
   getOidcSession,
@@ -96,6 +103,59 @@ const ServiceStatus: Component = () => {
           </For>
         </tbody>
         </table>
+      </div>
+
+      <div style="margin-top: var(--void-space-xl); padding-top: var(--void-space-lg); border-top: 1px solid var(--void-color-border);">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: var(--void-space-sm); margin-bottom: var(--void-space-sm);">
+          <h3 style="font-size: var(--void-text-lg); font-weight: var(--void-weight-semibold); margin: 0;">
+            Notification Schedule &amp; Mute
+          </h3>
+          <void-badge color={isNotificationsSuppressed() ? 'warning' : 'success'}>
+            {notificationSuppressionReason() === 'muted'
+              ? 'Muted'
+              : notificationSuppressionReason() === 'quiet_hours'
+                ? 'Quiet hours active'
+                : 'Active'}
+          </void-badge>
+        </div>
+        <div class="notification-controls notification-controls--inline">
+          <void-switch
+            size="sm"
+            checked={notificationPrefs().muted}
+            on:void-change={(e: CustomEvent<{ checked: boolean }>) => setNotificationsMuted(e.detail.checked)}
+          >
+            Mute all notifications
+          </void-switch>
+          <void-switch
+            size="sm"
+            checked={notificationPrefs().quietHoursEnabled}
+            on:void-change={(e: CustomEvent<{ checked: boolean }>) => setQuietHours(e.detail.checked)}
+          >
+            Quiet hours
+          </void-switch>
+          <Show when={notificationPrefs().quietHoursEnabled}>
+            <div class="notification-controls__times">
+              <label class="notification-controls__field">
+                <span>From</span>
+                <input
+                  type="time"
+                  class="notification-time-input"
+                  value={notificationPrefs().quietStart}
+                  onChange={(e) => setQuietHours(true, e.currentTarget.value, undefined)}
+                />
+              </label>
+              <label class="notification-controls__field">
+                <span>To</span>
+                <input
+                  type="time"
+                  class="notification-time-input"
+                  value={notificationPrefs().quietEnd}
+                  onChange={(e) => setQuietHours(true, undefined, e.currentTarget.value)}
+                />
+              </label>
+            </div>
+          </Show>
+        </div>
       </div>
 
       <Show when={isTauri()}>

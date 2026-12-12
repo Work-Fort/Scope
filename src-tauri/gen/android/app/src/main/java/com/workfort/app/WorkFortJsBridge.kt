@@ -79,6 +79,10 @@ class WorkFortJsBridge(private val activity: MainActivity) {
             true
         }
 
+        val notifPrefs = NotificationPreferencesStore(activity)
+        val currentPrefs = notifPrefs.load()
+        val suppressionReason = notifPrefs.suppressionReasonNow()
+
         return JSONObject().apply {
             put("isAndroid", true)
             put("running", SharkfinNotificationService.isRunning)
@@ -87,7 +91,22 @@ class WorkFortJsBridge(private val activity: MainActivity) {
             put("lastError", SharkfinNotificationService.lastError ?: JSONObject.NULL)
             put("batteryOptimizationIgnored", batteryIgnored)
             put("notificationsGranted", notificationsGranted)
+            put("muted", currentPrefs.muted)
+            put("quietHoursEnabled", currentPrefs.quietHoursEnabled)
+            put("suppressedNow", suppressionReason != null)
+            put("suppressionReason", suppressionReason ?: JSONObject.NULL)
         }.toString()
+    }
+
+    @JavascriptInterface
+    fun getNotificationPreferences(): String = NotificationPreferencesStore(activity).toJson()
+
+    @JavascriptInterface
+    fun setNotificationPreferences(json: String): String {
+        val store = NotificationPreferencesStore(activity)
+        store.updateFromJson(json)
+        SharkfinNotificationService.refreshStatus(activity)
+        return store.toJson()
     }
 
     @JavascriptInterface

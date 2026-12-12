@@ -54,6 +54,19 @@ export interface MobileServiceStatus {
   lastError: string | null;
   batteryOptimizationIgnored: boolean;
   notificationsGranted: boolean;
+  muted?: boolean;
+  quietHoursEnabled?: boolean;
+  suppressedNow?: boolean;
+  suppressionReason?: 'muted' | 'quiet_hours' | null;
+}
+
+export interface NotificationPreferences {
+  muted: boolean;
+  quietHoursEnabled: boolean;
+  quietStart: string;
+  quietEnd: string;
+  suppressedNow?: boolean;
+  suppressionReason?: 'muted' | 'quiet_hours' | null;
 }
 
 interface WorkFortAndroidBridge {
@@ -61,6 +74,8 @@ interface WorkFortAndroidBridge {
   startNotificationService(serverUrl: string, sessionToken: string, fortName: string): void;
   stopNotificationService(): void;
   getServiceStatus(): string;
+  getNotificationPreferences?(): string;
+  setNotificationPreferences?(json: string): string;
   requestBatteryOptimizationExemption(): void;
   requestNotificationPermission(): void;
   setSystemBarTheme(isDark: boolean): void;
@@ -198,6 +213,28 @@ export function getMobileServiceStatus(): MobileServiceStatus | null {
   if (!window.WorkFortAndroid) return null;
   try {
     return JSON.parse(window.WorkFortAndroid.getServiceStatus()) as MobileServiceStatus;
+  } catch {
+    return null;
+  }
+}
+
+export function getAndroidNotificationPreferences(): NotificationPreferences | null {
+  const raw = window.WorkFortAndroid?.getNotificationPreferences?.();
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as NotificationPreferences;
+  } catch {
+    return null;
+  }
+}
+
+export function setAndroidNotificationPreferences(
+  prefs: NotificationPreferences,
+): NotificationPreferences | null {
+  const raw = window.WorkFortAndroid?.setNotificationPreferences?.(JSON.stringify(prefs));
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as NotificationPreferences;
   } catch {
     return null;
   }
