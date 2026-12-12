@@ -71,16 +71,12 @@ function isEditableTarget(el: unknown): el is HTMLElement {
 
 function resolveEditableFromEvent(e: Event): HTMLElement | null {
   const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-  let fallback: HTMLElement | null = null;
   for (const node of path) {
-    if (node instanceof HTMLElement && node.tagName === 'VOID-COMPOSE-INPUT') {
-      return isEditableTarget(node) ? node : null;
-    }
-    if (!fallback && isEditableTarget(node)) {
-      fallback = node;
+    if (isEditableTarget(node)) {
+      return node;
     }
   }
-  return fallback;
+  return null;
 }
 
 function getDeepActiveElement(): Element | null {
@@ -156,7 +152,7 @@ export function insertDictatedText(rawText: string): boolean {
   }
 
   if (target.tagName === 'VOID-COMPOSE-INPUT') {
-    const inner = target.shadowRoot?.querySelector('textarea');
+    const inner = target.querySelector('textarea') ?? target.shadowRoot?.querySelector('textarea');
     if (inner instanceof HTMLTextAreaElement) {
       const cur = inner.value;
       const start = typeof inner.selectionStart === 'number' ? inner.selectionStart : cur.length;
