@@ -1,3 +1,5 @@
+import { initDictation } from './dictation';
+
 export interface OidcSessionView {
   fort_name: string;
   server_url: string;
@@ -65,6 +67,12 @@ interface WorkFortAndroidBridge {
   is24HourFormat?(): boolean;
   consumePendingCallbackUrl(): string;
   consumePendingRoute(): string;
+  startDictation?(): void;
+  stopDictation?(): void;
+  cancelDictation?(): void;
+  getDictationStatus?(): string;
+  setWhisperModel?(modelId: string): void;
+  downloadWhisperModel?(modelId: string): void;
 }
 
 declare global {
@@ -72,6 +80,15 @@ declare global {
     __TAURI_INTERNALS__?: unknown;
     WorkFortAndroid?: WorkFortAndroidBridge;
     __WORKFORT_HOUR_CYCLE__?: 'h23' | 'h12';
+    WorkFortVoice?: {
+      available: () => boolean;
+      start: () => void;
+      stop: () => void;
+      cancel: () => void;
+      getStatus: () => unknown;
+      setModel: (modelId: 'tiny.en' | 'base.en' | 'small.en') => void;
+      downloadModel: (modelId: 'tiny.en' | 'base.en' | 'small.en') => void;
+    };
   }
 }
 
@@ -81,6 +98,10 @@ export function isTauri(): boolean {
 
 export function isAndroid(): boolean {
   return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid);
+}
+
+export function hasNativeDictation(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid?.startDictation);
 }
 
 async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -234,6 +255,7 @@ function shouldProxyPath(pathname: string): boolean {
  */
 export function installTauriShims(): void {
   syncAndroidHourCycle();
+  initDictation();
   if (shimsInstalled || !isTauri()) return;
   shimsInstalled = true;
 

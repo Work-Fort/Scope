@@ -130,4 +130,32 @@ class WorkFortJsBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun consumePendingRoute(): String = activity.consumePendingRoute() ?: ""
+
+    @JavascriptInterface
+    fun startDictation() {
+        activity.whisperDictation.startDictation()
+    }
+
+    @JavascriptInterface
+    fun stopDictation() {
+        activity.whisperDictation.stopDictation()
+    }
+
+    @JavascriptInterface
+    fun cancelDictation() {
+        activity.whisperDictation.cancelDictation()
+    }
+
+    @JavascriptInterface
+    fun getDictationStatus(): String = activity.whisperDictation.getStatusJson()
+
+    @JavascriptInterface
+    fun setWhisperModel(modelId: String) {
+        activity.whisperDictation.setModel(modelId)
+    }
+
+    @JavascriptInterface
+    fun downloadWhisperModel(modelId: String) {
+        activity.whisperDictation.downloadModel(modelId)
+    }
 }

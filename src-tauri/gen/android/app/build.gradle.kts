@@ -1,3 +1,11 @@
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.time.Duration
 import java.util.Properties
 
 plugins {
@@ -57,7 +65,53 @@ rust {
     rootDirRel = "../../../"
 }
 
+val sherpaOnnxUrl =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+val sherpaOnnxSha256 = "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087"
+val sherpaOnnxAar = File(
+    gradle.gradleUserHomeDir,
+    "caches/workfort-aar/sherpa-onnx-static-link-onnxruntime-2.0.4.aar",
+).apply {
+    fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    if (!exists() || sha256Of(this) != sherpaOnnxSha256) {
+        parentFile.mkdirs()
+        val tmp = File(parentFile, "$name.tmp")
+        val client = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .connectTimeout(Duration.ofSeconds(30))
+            .build()
+        val request = HttpRequest.newBuilder(URI.create(sherpaOnnxUrl))
+            .timeout(Duration.ofSeconds(180))
+            .GET()
+            .build()
+        val response = client.send(request, HttpResponse.BodyHandlers.ofFile(tmp.toPath()))
+        if (response.statusCode() !in 200..299) {
+            tmp.delete()
+            error("Failed to download sherpa-onnx AAR: HTTP ${response.statusCode()}")
+        }
+        val actual = sha256Of(tmp)
+        if (actual != sherpaOnnxSha256) {
+            tmp.delete()
+            error("sherpa-onnx AAR SHA-256 mismatch: expected $sherpaOnnxSha256, got $actual")
+        }
+        Files.move(tmp.toPath(), toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
 dependencies {
+    implementation(files(sherpaOnnxAar))
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

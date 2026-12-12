@@ -512,3 +512,114 @@ void-nav-bar {
   align-items: center;
   gap: var(--void-space-xs);
 }
+
+/* --- On-device Whisper dictation --- */
+.dictation-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--void-control-height);
+  height: var(--void-control-height);
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--void-radius-sm);
+  color: var(--void-color-text-secondary);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+
+.dictation-btn:hover {
+  color: var(--void-color-text);
+  background: var(--void-color-bg-hover);
+}
+
+.dictation-btn--active {
+  color: var(--void-color-error);
+  background: var(--void-color-bg-active);
+  border-color: var(--void-color-error);
+}
+
+.dictation-btn--busy {
+  color: var(--void-color-primary);
+  background: var(--void-color-bg-elevated);
+  border-color: var(--void-color-border);
+}
+
+.dictation-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--void-space-sm);
+  padding: var(--void-space-xs) var(--void-space-md);
+  background: var(--void-color-bg-elevated);
+  border-bottom: 1px solid var(--void-color-border);
+  font-size: var(--void-text-sm);
+  color: var(--void-color-text);
+}
+
+.dictation-bar__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-sm);
+  min-width: 0;
+}
+
+.dictation-bar__pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--void-color-error);
+  transition: transform 0.12s ease-out;
+  flex-shrink: 0;
+}
+
+.dictation-bar__label {
+  font-weight: var(--void-weight-medium);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dictation-bar__progress {
+  flex: 1 1 80px;
+  max-width: 180px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--void-color-bg);
+  overflow: hidden;
+}
+
+.dictation-bar__progress-fill {
+  height: 100%;
+  background: var(--void-color-primary);
+  transition: width 0.15s ease-out;
+}
+
+.dictation-bar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-xs);
+  margin-left: auto;
+}
+
+.dictation-bar__btn {
+  padding: var(--void-space-xs) var(--void-space-sm);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-sm);
+  background: transparent;
+  color: var(--void-color-text-secondary);
+  font-family: inherit;
+  font-size: var(--void-text-xs);
+  font-weight: var(--void-weight-medium);
+  cursor: pointer;
+}
+
+.dictation-bar__btn--primary {
+  background: var(--void-color-primary);
+  border-color: var(--void-color-primary);
+  color: var(--void-white);
+}

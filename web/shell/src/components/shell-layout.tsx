@@ -1,5 +1,6 @@
 import { type Component, type JSX, Show, For, onCleanup, createEffect } from 'solid-js';
 import NavBar from './nav-bar';
+import DictationBar from './dictation-bar';
 import { sortedBanners, dismissBanner } from '../stores/banners';
 import { toasts, dismissToast } from '../stores/toasts';
 import { sidebarOpen, closeSidebar, toggleSidebar, handedness } from '../stores/theme';
@@ -85,7 +86,10 @@ const ShellLayout: Component<{
           <div class="shell-sidebar-backdrop" onClick={() => closeSidebar()} />
         </Show>
       </Show>
-      <main class="shell-content">{props.children}</main>
+      <main class="shell-content">
+        <DictationBar />
+        {props.children}
+      </main>
       <void-toast-container placement="top-right">
         <For each={toasts()}>
           {(toast) => (
