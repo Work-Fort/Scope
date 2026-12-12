@@ -15,6 +15,8 @@ export default defineConfig({
       remotes: {},
       shared: {
         'solid-js': { singleton: true, eager: true },
+        'solid-js/web': { singleton: true, eager: true },
+        'solid-js/store': { singleton: true, eager: true },
         // @solidjs/router excluded from shared — MF's dev-mode virtual module
         // generator uses require() to detect named exports, which fails for
         // ESM-only packages. Remotes don't need router context (they receive
