@@ -33,7 +33,7 @@ export interface ServiceManifest {
 }
 
 export interface ServiceModule {
-  mount(el: HTMLElement, props: { fort?: string; apiBase?: string; connected: boolean }): void;
+  mount(el: HTMLElement, props: { fort?: string; apiBase?: string; connected: boolean; route?: string }): void;
   unmount(el: HTMLElement): void;
   manifest: ServiceManifest;
   mountSidebar?(el: HTMLElement): void;

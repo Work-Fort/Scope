@@ -115,7 +115,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
             keep-open
             on:void-select={() => cycleWhisperModel()}
           >
-            Whisper model: {dictationModel()}
+            Voice model: {dictationModel()}
           </void-dropdown-menu-item>
         </Show>
         <void-dropdown-menu-separator />

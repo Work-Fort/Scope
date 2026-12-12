@@ -423,7 +423,8 @@ class SharkfinNotificationService : Service() {
         if (!canPostNotifications()) return
         val isActive = NotificationProtocol.isUrgent(msg)
         val channelId = if (isActive) CHANNEL_URGENT else CHANNEL_PASSIVE
-        val route = msg.route ?: "/chat"
+        val route = NotificationProtocol.buildDeepLinkRoute(msg)
+        val notifId = if (msg.id > 0L) (msg.id % 1_000_000L).toInt() + 10_000 else notificationIdGen.incrementAndGet()
         val openIntent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             data = Uri.parse("workfort://open?route=${Uri.encode(route)}")
@@ -431,7 +432,7 @@ class SharkfinNotificationService : Service() {
         }
         val pi = PendingIntent.getActivity(
             this,
-            notificationIdGen.incrementAndGet(),
+            notifId,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -451,7 +452,6 @@ class SharkfinNotificationService : Service() {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(msg.body))
         }
 
-        val notifId = if (msg.id > 0L) (msg.id % 1_000_000L).toInt() + 10_000 else notificationIdGen.incrementAndGet()
         NotificationManagerCompat.from(this).notify(notifId, builder.build())
     }
 

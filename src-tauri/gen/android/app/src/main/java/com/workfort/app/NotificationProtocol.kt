@@ -1,6 +1,7 @@
 package com.workfort.app
 
 import org.json.JSONObject
+import java.net.URLEncoder
 
 sealed class IncomingFrame {
     data object Ping : IncomingFrame()
@@ -96,6 +97,56 @@ object NotificationProtocol {
             IncomingFrame.Ignored
         }
     }
+
+    fun buildDeepLinkRoute(msg: IncomingFrame.Message): String {
+        val raw = msg.route?.trim()?.takeIf { it.isNotEmpty() }
+        val normalized = if (raw != null && !raw.startsWith('/')) "/$raw" else raw
+        val channel = msg.channel?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (normalized == null) {
+            return if (channel != null) {
+                buildChatDeepLink(channel = channel, existingQuery = null, messageId = msg.id)
+            } else {
+                "/chat"
+            }
+        }
+
+        if (normalized == "/chat" || normalized.startsWith("/chat?")) {
+            val query = normalized.substringAfter('?', "")
+            return buildChatDeepLink(channel = channel, existingQuery = query.ifEmpty { null }, messageId = msg.id)
+        }
+
+        if (normalized.startsWith("/chat/")) {
+            val pathPart = normalized.substringBefore('?')
+            val slug = pathPart.removePrefix("/chat/").trim('/')
+            val query = normalized.substringAfter('?', "").ifEmpty { null }
+            val resolvedChannel = slug.ifEmpty { channel }
+            return buildChatDeepLink(channel = resolvedChannel, existingQuery = query, messageId = msg.id)
+        }
+
+        return normalized
+    }
+
+    private fun buildChatDeepLink(
+        channel: String?,
+        existingQuery: String?,
+        messageId: Long,
+    ): String {
+        val params = mutableListOf<String>()
+        if (!existingQuery.isNullOrBlank()) {
+            params.add(existingQuery)
+        }
+        val queryStr = existingQuery ?: ""
+        if (channel != null && !queryStr.contains("channel=")) {
+            params.add("channel=${urlEncode(channel)}")
+        }
+        if (messageId > 0L && !queryStr.contains("message_id=")) {
+            params.add("message_id=$messageId")
+        }
+        return if (params.isEmpty()) "/chat" else "/chat?${params.joinToString("&")}"
+    }
+
+    private fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     fun computeBackoffMs(attempt: Int, baseMs: Long = 2_000L, maxMs: Long = 60_000L): Long {
         val clampedAttempt = attempt.coerceIn(0, 10)

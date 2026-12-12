@@ -8,10 +8,11 @@ import {
   onCleanup,
   useContext,
 } from 'solid-js';
-import { Navigate, Route, Router, useNavigate, useParams } from '@solidjs/router';
+import { Navigate, Route, Router, useLocation, useNavigate, useParams } from '@solidjs/router';
 import { services, startPolling, stopPolling, isSetupMode, isAuthRequired, isSessionChecked, clearAuthRequired, clearSetupMode } from './stores/services';
 import { fetchForts } from './lib/api';
 import { consumePendingRoute } from './lib/mobile';
+import { navigateDeepLink } from './lib/deep-link';
 import './stores/theme';
 import ShellLayout from './components/shell-layout';
 import ServiceMount from './components/service-mount';
@@ -43,8 +44,14 @@ const App: Component = () => {
 
 const FortShell: Component = (props: { children?: any }) => {
   const params = useParams<{ fort: string }>();
+  const location = useLocation();
   const navigate = useNavigate();
   const [sidebarMount, setSidebarMount] = createSignal<SidebarMount | undefined>();
+  let pendingRouteConsumed = false;
+
+  const openDeepLinkRoute = (rawRoute: string) => {
+    navigateDeepLink(rawRoute, params.fort, location.pathname, navigate);
+  };
 
   createEffect(() => {
     const fort = params.fort;
@@ -57,15 +64,26 @@ const FortShell: Component = (props: { children?: any }) => {
   });
 
   createEffect(() => {
-    const fort = params.fort;
-    const pending = consumePendingRoute();
-    if (pending && pending.startsWith('/')) {
-      navigate(`/forts/${fort}${pending}`);
+    if (
+      !pendingRouteConsumed &&
+      isSessionChecked() &&
+      !isAuthRequired() &&
+      !isSetupMode() &&
+      services().length > 0
+    ) {
+      pendingRouteConsumed = true;
+      const pending = consumePendingRoute();
+      if (pending && pending.startsWith('/')) {
+        openDeepLinkRoute(pending);
+      }
     }
+  });
+
+  createEffect(() => {
     const handler = (ev: Event) => {
       const route = (ev as CustomEvent<string>).detail;
       if (route && route.startsWith('/')) {
-        navigate(`/forts/${fort}${route}`);
+        openDeepLinkRoute(route);
       }
     };
     window.addEventListener('workfort:open-route', handler);
@@ -114,17 +132,27 @@ const ServicePage: Component = () => {
   );
 
   return (
-    <>
-      {svc() ? (
-        svc()!.ui ? (
-          <ServiceMount name={svc()!.name} label={svc()!.label} connected={svc()!.connected} onModule={handleModule} />
+    <Show
+      when={svc()}
+      fallback={
+        <Show
+          when={services().length > 0}
+          fallback={
+            <div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--void-color-text-secondary)">Loading…</div>
+          }
+        >
+          <Navigate href={`/forts/${params.fort}`} />
+        </Show>
+      }
+    >
+      {(service) =>
+        service().ui ? (
+          <ServiceMount name={service().name} label={service().label} connected={service().connected} onModule={handleModule} />
         ) : (
-          <Unavailable label={svc()!.label} />
+          <Unavailable label={service().label} />
         )
-      ) : (
-        <Navigate href={`/forts/${params.fort}`} />
-      )}
-    </>
+      }
+    </Show>
   );
 };
 

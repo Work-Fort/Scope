@@ -68,4 +68,39 @@ class NotificationProtocolTest {
         ) as IncomingFrame.Message
         assertTrue(!NotificationProtocol.isUrgent(passive))
     }
+
+    @Test
+    fun buildsDeepLinkRoutesForChatAndOtherApps() {
+        val pathChannel = NotificationProtocol.parseIncomingFrame(
+            """{"id":42,"channel":"agent-scope-antigravity","title":"Alert","route":"/chat/agent-scope-antigravity"}""",
+        ) as IncomingFrame.Message
+        assertEquals(
+            "/chat?channel=agent-scope-antigravity&message_id=42",
+            NotificationProtocol.buildDeepLinkRoute(pathChannel),
+        )
+
+        val bareChat = NotificationProtocol.parseIncomingFrame(
+            """{"id":99,"channel":"general","title":"Msg","route":"/chat"}""",
+        ) as IncomingFrame.Message
+        assertEquals(
+            "/chat?channel=general&message_id=99",
+            NotificationProtocol.buildDeepLinkRoute(bareChat),
+        )
+
+        val noRouteWithChannel = NotificationProtocol.parseIncomingFrame(
+            """{"id":101,"channel":"ops","title":"Msg"}""",
+        ) as IncomingFrame.Message
+        assertEquals(
+            "/chat?channel=ops&message_id=101",
+            NotificationProtocol.buildDeepLinkRoute(noRouteWithChannel),
+        )
+
+        val nexusJob = NotificationProtocol.parseIncomingFrame(
+            """{"id":102,"title":"Nexus","route":"/nexus#/jobs/job_123"}""",
+        ) as IncomingFrame.Message
+        assertEquals(
+            "/nexus#/jobs/job_123",
+            NotificationProtocol.buildDeepLinkRoute(nexusJob),
+        )
+    }
 }

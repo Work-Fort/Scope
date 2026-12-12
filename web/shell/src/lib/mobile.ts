@@ -97,14 +97,22 @@ declare global {
     __WORKFORT_HOUR_CYCLE__?: 'h23' | 'h12';
     WorkFortVoice?: {
       available: () => boolean;
-      start: (options?: { target?: HTMLElement | null; onResult?: (text: string, detail: unknown) => void }) => void;
-      toggle: (options?: { target?: HTMLElement | null; onResult?: (text: string, detail: unknown) => void }) => void;
+      start: (options?: {
+        target?: HTMLElement | null;
+        onPartial?: (text: string) => void;
+        onResult?: (text: string, detail: unknown) => void;
+      }) => void;
+      toggle: (options?: {
+        target?: HTMLElement | null;
+        onPartial?: (text: string) => void;
+        onResult?: (text: string, detail: unknown) => void;
+      }) => void;
       stop: () => void;
       cancel: () => void;
       getStatus: () => unknown;
       subscribe: (listener: (status: unknown) => void) => () => void;
-      setModel: (modelId: 'tiny.en' | 'base.en' | 'small.en') => void;
-      downloadModel: (modelId: 'tiny.en' | 'base.en' | 'small.en') => void;
+      setModel: (modelId: 'live.en' | 'tiny.en' | 'base.en' | 'small.en') => void;
+      downloadModel: (modelId: 'live.en' | 'tiny.en' | 'base.en' | 'small.en') => void;
     };
   }
 }

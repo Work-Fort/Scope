@@ -10,7 +10,7 @@ export type DictationState =
   | 'transcribing'
   | 'error';
 
-export type WhisperModelId = 'tiny.en' | 'base.en' | 'small.en';
+export type WhisperModelId = 'live.en' | 'tiny.en' | 'base.en' | 'small.en';
 
 export interface DictationStatus {
   state: DictationState;
@@ -28,18 +28,25 @@ export interface DictationResultDetail {
   text: string;
   durationMs: number;
   model: WhisperModelId;
+  streaming?: boolean;
+}
+
+export interface DictationPartialDetail {
+  text: string;
+  model: WhisperModelId;
 }
 
 export interface DictationStartOptions {
   target?: HTMLElement | null;
+  onPartial?: (text: string) => void;
   onResult?: (text: string, detail: DictationResultDetail) => void;
 }
 
-const DEFAULT_MODELS: WhisperModelId[] = ['tiny.en', 'base.en', 'small.en'];
+const DEFAULT_MODELS: WhisperModelId[] = ['live.en', 'tiny.en', 'base.en', 'small.en'];
 const OPT_OUT_SELECTOR = '[data-wf-voice="custom"], [data-wf-voice="off"]';
 
 const [dictationState, setDictationState] = createSignal<DictationState>('idle');
-const [dictationModel, setDictationModel] = createSignal<WhisperModelId>('base.en');
+const [dictationModel, setDictationModel] = createSignal<WhisperModelId>('live.en');
 const [dictationModels, setDictationModels] = createSignal<WhisperModelId[]>(DEFAULT_MODELS);
 const [dictationModelReady, setDictationModelReady] = createSignal(false);
 const [dictationProgress, setDictationProgress] = createSignal(0);
@@ -65,6 +72,12 @@ export {
 let initialized = false;
 let lastEditableTarget: HTMLElement | null = null;
 let pendingOptions: DictationStartOptions | null = null;
+let liveSession: {
+  ctrl: HTMLTextAreaElement | HTMLInputElement;
+  basePrefix: string;
+  baseSuffix: string;
+  applied: boolean;
+} | null = null;
 let blurTimer: number | undefined;
 const lastSelection = new WeakMap<HTMLElement, { start: number; end: number }>();
 const subscribers = new Set<(status: DictationStatus) => void>();
@@ -170,11 +183,7 @@ function findBestEditableTarget(): HTMLElement | null {
   return null;
 }
 
-function spliceText(current: string, start: number, end: number, text: string) {
-  const safeStart = Math.max(0, Math.min(start, current.length));
-  const safeEnd = Math.max(safeStart, Math.min(end, current.length));
-  const before = current.slice(0, safeStart);
-  const after = current.slice(safeEnd);
+function spliceLiveParts(before: string, after: string, text: string) {
   const needsLeadingSpace =
     before.length > 0 && !/\s$/.test(before) && !/^[,.;:!?)}\]]/.test(text);
   const needsTrailingSpace = after.length > 0 && !/^\s/.test(after);
@@ -183,6 +192,77 @@ function spliceText(current: string, start: number, end: number, text: string) {
     nextValue: `${before}${inserted}${after}`,
     caretPos: before.length + inserted.length,
   };
+}
+
+function spliceText(current: string, start: number, end: number, text: string) {
+  const safeStart = Math.max(0, Math.min(start, current.length));
+  const safeEnd = Math.max(safeStart, Math.min(end, current.length));
+  const before = current.slice(0, safeStart);
+  const after = current.slice(safeEnd);
+  return spliceLiveParts(before, after, text);
+}
+
+function applyLiveText(rawText: string): boolean {
+  const text = rawText.trim();
+  if (!text) return false;
+
+  if (!liveSession || !liveSession.ctrl.isConnected) {
+    const explicit = pendingOptions?.target;
+    const target =
+      explicit && explicit.isConnected && isEditableTarget(explicit)
+        ? explicit
+        : findBestEditableTarget();
+    const ctrl = target ? getSelectionControl(target) : null;
+    if (!ctrl) return false;
+
+    const cur = ctrl.value;
+    const deepActive = getDeepActiveElement();
+    const isFocused = document.activeElement === ctrl || deepActive === ctrl;
+    const saved = lastSelection.get(ctrl);
+    const start = isFocused && typeof ctrl.selectionStart === 'number'
+      ? ctrl.selectionStart
+      : (saved?.start ?? cur.length);
+    const end = isFocused && typeof ctrl.selectionEnd === 'number'
+      ? ctrl.selectionEnd
+      : (saved?.end ?? start);
+    const safeStart = Math.max(0, Math.min(start, cur.length));
+    const safeEnd = Math.max(safeStart, Math.min(end, cur.length));
+
+    liveSession = {
+      ctrl,
+      basePrefix: cur.slice(0, safeStart),
+      baseSuffix: cur.slice(safeEnd),
+      applied: false,
+    };
+  }
+
+  const { ctrl, basePrefix, baseSuffix } = liveSession;
+  const { nextValue, caretPos } = spliceLiveParts(basePrefix, baseSuffix, text);
+  setNativeControlValue(ctrl, nextValue);
+  try {
+    ctrl.setSelectionRange(caretPos, caretPos);
+  } catch {
+    // Ignore selection errors if element rejects range changes.
+  }
+  lastSelection.set(ctrl, { start: caretPos, end: caretPos });
+  ctrl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  liveSession.applied = true;
+  return true;
+}
+
+function revertLiveText(): void {
+  if (liveSession?.applied && liveSession.ctrl.isConnected) {
+    const { ctrl, basePrefix, baseSuffix } = liveSession;
+    setNativeControlValue(ctrl, `${basePrefix}${baseSuffix}`);
+    try {
+      ctrl.setSelectionRange(basePrefix.length, basePrefix.length);
+    } catch {
+      // Ignore selection errors if element rejects range changes.
+    }
+    lastSelection.set(ctrl, { start: basePrefix.length, end: basePrefix.length });
+    ctrl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  }
+  liveSession = null;
 }
 
 function setNativeControlValue(el: HTMLTextAreaElement | HTMLInputElement, value: string): void {
@@ -320,6 +400,7 @@ export function getDictationStatusSnapshot(): DictationStatus | null {
 }
 
 export function startDictation(options?: DictationStartOptions): void {
+  liveSession = null;
   pendingOptions = options ?? null;
   if (options?.target && options.target.isConnected && isEditableTarget(options.target)) {
     lastEditableTarget = options.target;
@@ -333,6 +414,7 @@ export function stopDictation(): void {
 }
 
 export function cancelDictation(): void {
+  revertLiveText();
   pendingOptions = null;
   window.WorkFortAndroid?.cancelDictation?.();
 }
@@ -359,7 +441,7 @@ export function downloadWhisperModel(modelId: WhisperModelId): void {
 export function cycleWhisperModel(): void {
   const models = dictationModels();
   const idx = models.indexOf(dictationModel());
-  const next = models[(idx + 1) % models.length] ?? 'base.en';
+  const next = models[(idx + 1) % models.length] ?? 'live.en';
   setWhisperModel(next);
 }
 
@@ -443,15 +525,41 @@ export function initDictation(): void {
     applyStatus(detail);
   });
 
+  window.addEventListener('workfort:dictation-partial', (ev) => {
+    const detail = (ev as CustomEvent<DictationPartialDetail>).detail;
+    if (!detail?.text) return;
+    if (pendingOptions?.onPartial) {
+      pendingOptions.onPartial(detail.text);
+      return;
+    }
+    applyLiveText(detail.text);
+  });
+
+  window.addEventListener('workfort:dictation-cancel', () => {
+    revertLiveText();
+    pendingOptions = null;
+  });
+
   window.addEventListener('workfort:dictation-result', (ev) => {
     const detail = (ev as CustomEvent<DictationResultDetail>).detail;
     const opts = pendingOptions;
     pendingOptions = null;
-    if (!detail?.text) return;
+    const hadLiveApplied = Boolean(liveSession?.applied);
+    if (!detail?.text) {
+      liveSession = null;
+      return;
+    }
     if (opts?.onResult) {
+      liveSession = null;
       opts.onResult(detail.text, detail);
       return;
     }
+    if (hadLiveApplied) {
+      applyLiveText(detail.text);
+      liveSession = null;
+      return;
+    }
+    liveSession = null;
     insertDictatedText(detail.text, opts?.target ?? undefined);
   });
 

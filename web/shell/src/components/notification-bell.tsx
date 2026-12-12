@@ -13,15 +13,17 @@ import {
   setQuietHours,
 } from '../stores/notifications';
 import { closeSidebar } from '../stores/theme';
-import { useNavigate, useParams } from '@solidjs/router';
+import { navigateDeepLink } from '../lib/deep-link';
+import { useLocation, useNavigate, useParams } from '@solidjs/router';
 
 const NotificationBell: Component = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const params = useParams<{ fort: string }>();
 
   const handleClick = (route?: string) => {
     if (route && params.fort) {
-      navigate(`/forts/${params.fort}${route}`);
+      navigateDeepLink(route, params.fort, location.pathname, navigate);
     }
     closeNotificationPanel();
   };

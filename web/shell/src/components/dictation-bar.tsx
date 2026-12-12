@@ -18,9 +18,9 @@ const DictationBar: Component = () => {
   const statusText = () => {
     switch (dictationState()) {
       case 'downloading':
-        return `Downloading Whisper ${dictationModel()} (${dictationProgress()}%)`;
+        return `Downloading ${dictationModel()} (${dictationProgress()}%)`;
       case 'loading':
-        return `Loading Whisper ${dictationModel()}...`;
+        return `Loading ${dictationModel()}...`;
       case 'listening':
         return `Listening ${formatDictationElapsed(dictationElapsedMs())}`;
       case 'transcribing':

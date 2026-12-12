@@ -1,6 +1,7 @@
 import { createResource, Suspense, ErrorBoundary, Show, onCleanup, createEffect, untrack, type Component } from 'solid-js';
-import { useParams } from '@solidjs/router';
+import { useLocation, useParams } from '@solidjs/router';
 import { loadServiceModule, type ServiceModule } from '../lib/remotes';
+import { clearPendingDeepLink, dispatchDeepLink, pendingDeepLink } from '../lib/deep-link';
 import Unavailable from './unavailable';
 
 const ServiceMount: Component<{
@@ -10,6 +11,7 @@ const ServiceMount: Component<{
   onModule?: (mod: ServiceModule | null) => void;
 }> = (props) => {
   const params = useParams<{ fort: string }>();
+  const location = useLocation();
   let containerRef!: HTMLDivElement;
 
   const [mod] = createResource(
@@ -40,12 +42,23 @@ const ServiceMount: Component<{
       const connected = untrack(() => props.connected);
       const fort = untrack(() => params.fort);
       const name = untrack(() => props.name);
+      const currentRoute = untrack(() => `${location.pathname}${location.search}${location.hash}`);
       m.mount(containerRef, {
         fort,
         apiBase: `/forts/${fort}/api/${name}`,
         connected,
+        route: currentRoute,
       });
       currentMod = m;
+      const link = untrack(() => pendingDeepLink());
+      if (link && link.serviceRoute === m.manifest.route) {
+        queueMicrotask(() => {
+          window.requestAnimationFrame(() => {
+            dispatchDeepLink(link);
+            clearPendingDeepLink();
+          });
+        });
+      }
     }
   });
 

@@ -16,6 +16,11 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OnlineStream
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,13 +28,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
 /**
- * On-device Whisper speech-to-text manager backed by sherpa-onnx (`OfflineRecognizer`).
- * Downloads and caches quantized int8 Whisper ONNX models in app-private storage on first use.
+ * On-device speech-to-text manager backed by sherpa-onnx:
+ * - `live.en`: real-time word-by-word streaming Zipformer English (`OnlineRecognizer`)
+ * - `tiny.en` / `base.en` / `small.en`: offline Whisper ONNX (`OfflineRecognizer`)
+ * Models are downloaded and cached in app-private storage on first use.
  */
 class WhisperDictationManager(
     private val activity: MainActivity,
@@ -55,9 +64,7 @@ class WhisperDictationManager(
     private val stateLock = Any()
 
     @Volatile private var currentState: String = STATE_IDLE
-    @Volatile private var selectedModel: String = sanitizeModel(
-        prefs.getString(KEY_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL,
-    )
+    @Volatile private var selectedModel: String = loadInitialModel()
     @Volatile private var downloadProgress: Int = 0
     @Volatile private var currentElapsedMs: Long = 0L
     @Volatile private var currentLevel: Double = 0.0
@@ -67,32 +74,48 @@ class WhisperDictationManager(
     @Volatile private var activeDownloadCall: Call? = null
 
     @Volatile private var isRecording: Boolean = false
+    @Volatile private var isStreamingSession: Boolean = false
     private var audioRecord: AudioRecord? = null
     private var audioThread: Thread? = null
+    private var decodeThread: Thread? = null
+    private var streamQueue: LinkedBlockingQueue<FloatArray>? = null
     private var recordedChunks: MutableList<FloatArray> = ArrayList()
     private var recordedSampleCount: Int = 0
     private var recordStartMs: Long = 0L
 
-    private var cachedRecognizer: OfflineRecognizer? = null
-    private var cachedModelId: String? = null
+    private var cachedOfflineRecognizer: OfflineRecognizer? = null
+    private var cachedOfflineModelId: String? = null
+    private var cachedOnlineRecognizer: OnlineRecognizer? = null
+    private var cachedOnlineModelId: String? = null
+
+    private fun loadInitialModel(): String {
+        if (!prefs.getBoolean(KEY_MODEL_EXPLICIT, false)) {
+            return DEFAULT_MODEL
+        }
+        return sanitizeModel(prefs.getString(KEY_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL)
+    }
 
     fun getStatusJson(): String = buildStatusJson()
 
     fun setModel(modelId: String) {
         val next = sanitizeModel(modelId)
         synchronized(stateLock) {
-            if (next != selectedModel) {
-                selectedModel = next
-                prefs.edit().putString(KEY_MODEL, next).apply()
-            }
+            selectedModel = next
+            prefs.edit()
+                .putString(KEY_MODEL, next)
+                .putBoolean(KEY_MODEL_EXPLICIT, true)
+                .apply()
             if (currentState == STATE_ERROR) {
                 currentState = STATE_IDLE
                 currentError = null
             }
         }
         worker.execute {
-            if (cachedModelId != null && cachedModelId != next) {
-                releaseRecognizerLocked()
+            if (cachedOfflineModelId != null && cachedOfflineModelId != next) {
+                releaseOfflineRecognizerLocked()
+            }
+            if (cachedOnlineModelId != null && cachedOnlineModelId != next) {
+                releaseOnlineRecognizerLocked()
             }
         }
         emitState()
@@ -103,7 +126,10 @@ class WhisperDictationManager(
         synchronized(stateLock) {
             if (currentState != STATE_IDLE && currentState != STATE_ERROR) return
             selectedModel = target
-            prefs.edit().putString(KEY_MODEL, target).apply()
+            prefs.edit()
+                .putString(KEY_MODEL, target)
+                .putBoolean(KEY_MODEL_EXPLICIT, true)
+                .apply()
             cancelled = false
             currentError = null
         }
@@ -152,26 +178,78 @@ class WhisperDictationManager(
             activeModel = selectedModel
         }
 
+        if (isStreamingModel(activeModel)) {
+            worker.execute {
+                try {
+                    if (!isModelDownloaded(activeModel)) {
+                        if (!downloadModelFiles(activeModel)) return@execute
+                    }
+                    if (cancelled) return@execute
+                    val recognizer = ensureOnlineRecognizer(activeModel) ?: return@execute
+                    if (!cancelled) {
+                        startStreamingCapture(activeModel, recognizer)
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Streaming dictation initialization failed", t)
+                    if (!cancelled) {
+                        updateState(
+                            STATE_ERROR,
+                            progress = 0,
+                            elapsedMs = 0L,
+                            level = 0.0,
+                            error = t.message ?: "Unable to initialize live dictation",
+                        )
+                    }
+                }
+            }
+            return
+        }
+
         if (isModelDownloaded(activeModel)) {
-            startAudioCapture()
+            startOfflineAudioCapture()
             return
         }
 
         worker.execute {
             if (!downloadModelFiles(activeModel)) return@execute
             if (!cancelled) {
-                startAudioCapture()
+                startOfflineAudioCapture()
             }
         }
     }
 
     fun stopDictation() {
-        Log.i(TAG, "stopDictation called: state=$currentState, isRecording=$isRecording")
+        Log.i(TAG, "stopDictation called: state=$currentState, isRecording=$isRecording, streaming=$isStreamingSession")
         val wasListening: Boolean
+        val wasStreaming: Boolean
         synchronized(stateLock) {
             wasListening = currentState == STATE_LISTENING || isRecording
             if (!wasListening) return
             isRecording = false
+            wasStreaming = isStreamingSession
+        }
+
+        if (wasStreaming) {
+            val durationMs = maxOf(0L, SystemClock.elapsedRealtime() - recordStartMs)
+            updateState(
+                STATE_TRANSCRIBING,
+                progress = 0,
+                elapsedMs = durationMs,
+                level = 0.0,
+                error = null,
+            )
+            worker.execute {
+                finishAudioCapture()
+                streamQueue?.offer(STOP_SENTINEL)
+                val dec = synchronized(stateLock) { decodeThread }
+                if (dec != null && Thread.currentThread() !== dec) {
+                    try {
+                        dec.join(4000L)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+            }
+            return
         }
 
         val captured = finishAudioCapture()
@@ -185,7 +263,7 @@ class WhisperDictationManager(
         worker.execute {
             if (cancelled) return@execute
             try {
-                val recognizer = ensureRecognizer(activeModel) ?: return@execute
+                val recognizer = ensureOfflineRecognizer(activeModel) ?: return@execute
                 if (cancelled) return@execute
 
                 updateState(
@@ -230,6 +308,7 @@ class WhisperDictationManager(
                         put("text", text)
                         put("durationMs", durationMs)
                         put("model", activeModel)
+                        put("streaming", false)
                     }.toString()
                     emitJsonEvent("workfort:dictation-result", payload)
                 }
@@ -250,14 +329,35 @@ class WhisperDictationManager(
     }
 
     fun cancelDictation() {
-        cancelled = true
-        pendingStartAfterPermission = false
-        isRecording = false
+        val wasStreaming: Boolean
+        synchronized(stateLock) {
+            wasStreaming = isStreamingSession
+            cancelled = true
+            pendingStartAfterPermission = false
+            isRecording = false
+            isStreamingSession = false
+        }
         try {
             activeDownloadCall?.cancel()
         } catch (_: Exception) {
         }
+        streamQueue?.offer(STOP_SENTINEL)
         finishAudioCapture()
+        val dec = synchronized(stateLock) {
+            val t = decodeThread
+            decodeThread = null
+            streamQueue = null
+            t
+        }
+        if (dec != null && Thread.currentThread() !== dec) {
+            try {
+                dec.join(800L)
+            } catch (_: InterruptedException) {
+            }
+        }
+        if (wasStreaming) {
+            emitJsonEvent("workfort:dictation-cancel", "{}")
+        }
         updateState(STATE_IDLE, progress = 0, elapsedMs = 0L, level = 0.0, error = null)
     }
 
@@ -284,13 +384,15 @@ class WhisperDictationManager(
     fun shutdown() {
         cancelled = true
         isRecording = false
+        isStreamingSession = false
         try {
             activeDownloadCall?.cancel()
         } catch (_: Exception) {
         }
+        streamQueue?.offer(STOP_SENTINEL)
         finishAudioCapture()
         worker.execute {
-            releaseRecognizerLocked()
+            releaseRecognizersLocked()
         }
         worker.shutdown()
     }
@@ -302,10 +404,35 @@ class WhisperDictationManager(
     private fun sanitizeModel(raw: String): String =
         if (SUPPORTED_MODELS.contains(raw)) raw else DEFAULT_MODEL
 
+    private fun isStreamingModel(modelId: String): Boolean = modelId == STREAMING_MODEL_ID
+
     private fun modelDir(modelId: String): File =
         File(File(activity.filesDir, "whisper"), modelId)
 
     private fun modelSpecs(modelId: String): List<ModelFileSpec> {
+        if (modelId == STREAMING_MODEL_ID) {
+            val baseUrl =
+                "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main"
+            return listOf(
+                ModelFileSpec(
+                    "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                    "$baseUrl/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                    0.95,
+                ),
+                ModelFileSpec(
+                    "decoder-epoch-99-avg-1-chunk-16-left-128.onnx",
+                    "$baseUrl/decoder-epoch-99-avg-1-chunk-16-left-128.onnx",
+                    0.03,
+                ),
+                ModelFileSpec(
+                    "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                    "$baseUrl/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                    0.015,
+                ),
+                ModelFileSpec("tokens.txt", "$baseUrl/tokens.txt", 0.005),
+            )
+        }
+
         val baseUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-$modelId/resolve/main"
         return listOf(
             ModelFileSpec("$modelId-encoder.int8.onnx", "$baseUrl/$modelId-encoder.int8.onnx", 0.22),
@@ -325,7 +452,7 @@ class WhisperDictationManager(
     private fun downloadModelFiles(modelId: String): Boolean {
         val dir = modelDir(modelId)
         if (!dir.exists() && !dir.mkdirs()) {
-            updateState(STATE_ERROR, error = "Unable to create Whisper model directory")
+            updateState(STATE_ERROR, error = "Unable to create voice model directory")
             return false
         }
 
@@ -425,7 +552,188 @@ class WhisperDictationManager(
     }
 
     @SuppressLint("MissingPermission")
-    private fun startAudioCapture() {
+    private fun startStreamingCapture(activeModel: String, recognizer: OnlineRecognizer) {
+        if (!hasAudioPermission() || cancelled) return
+
+        val minBufBytes = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (minBufBytes <= 0) {
+            updateState(STATE_ERROR, error = "Audio hardware unavailable on this device")
+            return
+        }
+
+        // 100ms chunks give responsive word-by-word updates without CPU overhead.
+        val bufferBytes = maxOf(minBufBytes * 2, (SAMPLE_RATE / 10) * 2)
+        val recorder = createRecorder(bufferBytes)
+        if (recorder == null) {
+            updateState(STATE_ERROR, error = "Unable to open microphone")
+            return
+        }
+
+        val queue = LinkedBlockingQueue<FloatArray>()
+        synchronized(stateLock) {
+            recordedChunks = ArrayList()
+            recordedSampleCount = 0
+            audioRecord = recorder
+            streamQueue = queue
+            isRecording = true
+            isStreamingSession = true
+            recordStartMs = SystemClock.elapsedRealtime()
+            currentState = STATE_LISTENING
+            currentElapsedMs = 0L
+            currentLevel = 0.0
+            currentError = null
+        }
+
+        val decoder = Thread({
+            var stream: OnlineStream? = null
+            val committedSegments = ArrayList<String>()
+            var lastEmittedText = ""
+            try {
+                stream = recognizer.createStream()
+                while (!cancelled) {
+                    val chunk = queue.take()
+                    if (chunk === STOP_SENTINEL || cancelled) break
+                    stream.acceptWaveform(chunk, SAMPLE_RATE)
+                    while (!cancelled && recognizer.isReady(stream)) {
+                        recognizer.decode(stream)
+                    }
+                    val rawUtterance = cleanTranscript(recognizer.getResult(stream).text)
+                    val formatted = formatStreamingUtterance(rawUtterance)
+                    val liveText = combineSegments(committedSegments, formatted)
+                    if (liveText.isNotEmpty() && liveText != lastEmittedText && !cancelled) {
+                        lastEmittedText = liveText
+                        val payload = JSONObject().apply {
+                            put("text", liveText)
+                            put("model", activeModel)
+                        }.toString()
+                        emitJsonEvent("workfort:dictation-partial", payload)
+                    }
+                    if (recognizer.isEndpoint(stream) && formatted.isNotEmpty()) {
+                        committedSegments.add(formatted)
+                        recognizer.reset(stream)
+                    }
+                }
+
+                if (!cancelled && stream != null) {
+                    stream.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
+                    stream.inputFinished()
+                    while (!cancelled && recognizer.isReady(stream)) {
+                        recognizer.decode(stream)
+                    }
+                    val tailSegment = formatStreamingUtterance(cleanTranscript(recognizer.getResult(stream).text))
+                    val finalText = combineSegments(committedSegments, tailSegment).ifEmpty { lastEmittedText }
+                    val durationMs = maxOf(0L, SystemClock.elapsedRealtime() - recordStartMs)
+                    if (finalText.isNotEmpty()) {
+                        val payload = JSONObject().apply {
+                            put("text", finalText)
+                            put("durationMs", durationMs)
+                            put("model", activeModel)
+                            put("streaming", true)
+                        }.toString()
+                        emitJsonEvent("workfort:dictation-result", payload)
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Streaming decode error", t)
+                if (!cancelled) {
+                    updateState(
+                        STATE_ERROR,
+                        progress = 0,
+                        elapsedMs = 0L,
+                        level = 0.0,
+                        error = t.message ?: "Live transcription failed",
+                    )
+                    return@Thread
+                }
+            } finally {
+                try {
+                    stream?.release()
+                } catch (_: Exception) {
+                }
+                synchronized(stateLock) {
+                    isStreamingSession = false
+                    streamQueue = null
+                    decodeThread = null
+                }
+            }
+
+            if (!cancelled) {
+                updateState(STATE_IDLE, progress = 0, elapsedMs = 0L, level = 0.0, error = null)
+            }
+        }, "WorkFortStreamDecode")
+
+        synchronized(stateLock) {
+            decodeThread = decoder
+        }
+        emitState()
+
+        try {
+            recorder.startRecording()
+            Log.i(TAG, "startStreamingCapture started recording with model=$activeModel")
+        } catch (t: Throwable) {
+            Log.e(TAG, "startRecording (streaming) failed", t)
+            synchronized(stateLock) {
+                isRecording = false
+                isStreamingSession = false
+                audioRecord = null
+                streamQueue = null
+                decodeThread = null
+            }
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+            }
+            updateState(STATE_ERROR, error = t.message ?: "Unable to start microphone")
+            return
+        }
+
+        decoder.start()
+
+        val captureThread = Thread({
+            val shortBuf = ShortArray((SAMPLE_RATE / 10))
+            var lastUiMs = 0L
+            while (isRecording && !cancelled) {
+                val read = recorder.read(shortBuf, 0, shortBuf.size)
+                if (read <= 0) continue
+
+                val floats = FloatArray(read)
+                var sumSq = 0.0
+                for (i in 0 until read) {
+                    val norm = shortBuf[i] / 32768.0f
+                    floats[i] = norm
+                    sumSq += norm * norm
+                }
+
+                queue.offer(floats)
+                val now = SystemClock.elapsedRealtime()
+                val elapsed = now - recordStartMs
+                if (now - lastUiMs >= 120L) {
+                    lastUiMs = now
+                    val rms = sqrt(sumSq / read)
+                    val level = (rms * 6.0).coerceIn(0.0, 1.0)
+                    currentElapsedMs = elapsed
+                    currentLevel = level
+                    emitState()
+                }
+
+                if (elapsed >= MAX_RECORD_DURATION_MS) {
+                    activity.runOnUiThread { stopDictation() }
+                    break
+                }
+            }
+        }, "WorkFortWhisperAudio")
+        synchronized(stateLock) {
+            audioThread = captureThread
+        }
+        captureThread.start()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startOfflineAudioCapture() {
         if (!hasAudioPermission()) return
 
         val minBufBytes = AudioRecord.getMinBufferSize(
@@ -450,6 +758,7 @@ class WhisperDictationManager(
             recordedSampleCount = 0
             audioRecord = recorder
             isRecording = true
+            isStreamingSession = false
             recordStartMs = SystemClock.elapsedRealtime()
             currentState = STATE_LISTENING
             currentElapsedMs = 0L
@@ -460,7 +769,7 @@ class WhisperDictationManager(
 
         try {
             recorder.startRecording()
-            Log.i(TAG, "startAudioCapture started recording with model=$selectedModel")
+            Log.i(TAG, "startOfflineAudioCapture started recording with model=$selectedModel")
         } catch (t: Throwable) {
             Log.e(TAG, "startRecording failed", t)
             isRecording = false
@@ -515,7 +824,9 @@ class WhisperDictationManager(
                 }
             }
         }, "WorkFortWhisperAudio")
-        audioThread = thread
+        synchronized(stateLock) {
+            audioThread = thread
+        }
         thread.start()
     }
 
@@ -592,16 +903,65 @@ class WhisperDictationManager(
         }
     }
 
-    private fun ensureRecognizer(modelId: String): OfflineRecognizer? {
+    private fun ensureOnlineRecognizer(modelId: String): OnlineRecognizer? {
         synchronized(stateLock) {
-            val existing = cachedRecognizer
-            if (existing != null && cachedModelId == modelId) {
+            val existing = cachedOnlineRecognizer
+            if (existing != null && cachedOnlineModelId == modelId) {
                 return existing
             }
         }
 
         updateState(STATE_LOADING, progress = 100, elapsedMs = 0L, level = 0.0, error = null)
-        releaseRecognizerLocked()
+        releaseRecognizersLocked()
+
+        val dir = modelDir(modelId)
+        val encoder = File(dir, "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx")
+        val decoder = File(dir, "decoder-epoch-99-avg-1-chunk-16-left-128.onnx")
+        val joiner = File(dir, "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx")
+        val tokens = File(dir, "tokens.txt")
+        if (!encoder.isFile || !decoder.isFile || !joiner.isFile || !tokens.isFile) {
+            updateState(STATE_ERROR, error = "Streaming model $modelId files are missing")
+            return null
+        }
+
+        val threads = minOf(4, maxOf(1, Runtime.getRuntime().availableProcessors()))
+        val config = OnlineRecognizerConfig(
+            featConfig = FeatureConfig(
+                sampleRate = SAMPLE_RATE,
+                featureDim = 80,
+            ),
+            modelConfig = OnlineModelConfig(
+                transducer = OnlineTransducerModelConfig(
+                    encoder = encoder.absolutePath,
+                    decoder = decoder.absolutePath,
+                    joiner = joiner.absolutePath,
+                ),
+                tokens = tokens.absolutePath,
+                numThreads = threads,
+                provider = "cpu",
+            ),
+            decodingMethod = "greedy_search",
+            enableEndpoint = true,
+        )
+
+        val recognizer = OnlineRecognizer(config = config)
+        synchronized(stateLock) {
+            cachedOnlineRecognizer = recognizer
+            cachedOnlineModelId = modelId
+        }
+        return recognizer
+    }
+
+    private fun ensureOfflineRecognizer(modelId: String): OfflineRecognizer? {
+        synchronized(stateLock) {
+            val existing = cachedOfflineRecognizer
+            if (existing != null && cachedOfflineModelId == modelId) {
+                return existing
+            }
+        }
+
+        updateState(STATE_LOADING, progress = 100, elapsedMs = 0L, level = 0.0, error = null)
+        releaseRecognizersLocked()
 
         val dir = modelDir(modelId)
         val encoder = File(dir, "$modelId-encoder.int8.onnx")
@@ -634,18 +994,18 @@ class WhisperDictationManager(
 
         val recognizer = OfflineRecognizer(config = config)
         synchronized(stateLock) {
-            cachedRecognizer = recognizer
-            cachedModelId = modelId
+            cachedOfflineRecognizer = recognizer
+            cachedOfflineModelId = modelId
         }
         return recognizer
     }
 
-    private fun releaseRecognizerLocked() {
+    private fun releaseOfflineRecognizerLocked() {
         val old: OfflineRecognizer?
         synchronized(stateLock) {
-            old = cachedRecognizer
-            cachedRecognizer = null
-            cachedModelId = null
+            old = cachedOfflineRecognizer
+            cachedOfflineRecognizer = null
+            cachedOfflineModelId = null
         }
         try {
             old?.release()
@@ -653,10 +1013,51 @@ class WhisperDictationManager(
         }
     }
 
+    private fun releaseOnlineRecognizerLocked() {
+        val old: OnlineRecognizer?
+        synchronized(stateLock) {
+            old = cachedOnlineRecognizer
+            cachedOnlineRecognizer = null
+            cachedOnlineModelId = null
+        }
+        try {
+            old?.release()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseRecognizersLocked() {
+        releaseOfflineRecognizerLocked()
+        releaseOnlineRecognizerLocked()
+    }
+
     private fun cleanTranscript(raw: String): String =
         raw.replace(BLANK_ARTIFACT_RE, " ")
             .replace(WHITESPACE_RE, " ")
             .trim()
+
+    private fun formatStreamingUtterance(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return ""
+        val lower = clean.lowercase(Locale.US)
+        val withPronoun = PRONOUN_I_RE.replace(lower) { mr ->
+            "I" + mr.groupValues[1]
+        }
+        val chars = withPronoun.toCharArray()
+        for (i in chars.indices) {
+            if (chars[i].isLetter()) {
+                chars[i] = chars[i].uppercaseChar()
+                break
+            }
+        }
+        return String(chars)
+    }
+
+    private fun combineSegments(committed: List<String>, activeSegment: String): String {
+        if (committed.isEmpty()) return activeSegment
+        if (activeSegment.isEmpty()) return committed.joinToString(". ")
+        return committed.joinToString(". ") + ". " + activeSegment
+    }
 
     private fun updateState(
         state: String,
@@ -696,8 +1097,10 @@ class WhisperDictationManager(
         private const val TAG = "WorkFortWhisper"
         private const val PREFS_NAME = "workfort_whisper"
         private const val KEY_MODEL = "selected_model"
-        private const val DEFAULT_MODEL = "base.en"
-        private val SUPPORTED_MODELS = listOf("tiny.en", "base.en", "small.en")
+        private const val KEY_MODEL_EXPLICIT = "model_explicit_v2"
+        private const val STREAMING_MODEL_ID = "live.en"
+        private const val DEFAULT_MODEL = STREAMING_MODEL_ID
+        private val SUPPORTED_MODELS = listOf("live.en", "tiny.en", "base.en", "small.en")
 
         private const val STATE_IDLE = "idle"
         private const val STATE_DOWNLOADING = "downloading"
@@ -710,9 +1113,13 @@ class WhisperDictationManager(
         private const val MIN_CAPTURE_SAMPLES = 4000
         private const val MAX_CHUNK_SAMPLES = SAMPLE_RATE * 28
         private const val MAX_RECORD_SAMPLES = SAMPLE_RATE * 120
+        private const val MAX_RECORD_DURATION_MS = 120_000L
+
+        private val STOP_SENTINEL = FloatArray(0)
 
         private val BLANK_ARTIFACT_RE =
             Regex("""(\[(?:BLANK_AUDIO|silence|music|noise)\]|\((?:silence|music|inaudible)\))""", RegexOption.IGNORE_CASE)
         private val WHITESPACE_RE = Regex("""\s+""")
+        private val PRONOUN_I_RE = Regex("""\bi('m|'ve|'ll|'d)?\b""")
     }
 }
