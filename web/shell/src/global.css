@@ -334,6 +334,12 @@ void-nav-bar {
   border-bottom: 1px solid var(--void-color-border);
 }
 
+.notification-controls void-switch {
+  width: 100%;
+  justify-content: space-between;
+  gap: var(--void-space-sm);
+}
+
 .notification-controls--inline {
   padding: var(--void-space-md);
   border: 1px solid var(--void-color-border);
