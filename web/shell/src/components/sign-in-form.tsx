@@ -1,5 +1,6 @@
 import { createSignal, onCleanup, onMount, Show, type Component } from 'solid-js';
 import {
+  cancelOidcLoopback,
   completeOidcCallback,
   consumePendingCallbackUrl,
   getOidcSession,
@@ -60,6 +61,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
         );
       }
       setAwaitingCallback(false);
+      void cancelOidcLoopback();
       props.onComplete();
     } catch (err: any) {
       setError(typeof err === 'string' ? err : err?.message ?? 'OIDC sign-in failed');
@@ -95,7 +97,10 @@ const SignInForm: Component<SignInFormProps> = (props) => {
       }
     };
     window.addEventListener('workfort:oidc-callback', onCallbackEvent);
-    onCleanup(() => window.removeEventListener('workfort:oidc-callback', onCallbackEvent));
+    onCleanup(() => {
+      window.removeEventListener('workfort:oidc-callback', onCallbackEvent);
+      void cancelOidcLoopback();
+    });
   });
 
   async function submitFortLogin(targetUrl: string, allowInsecureHttp: boolean) {
@@ -298,14 +303,14 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           <div style="margin-top: var(--void-space-lg); display: flex; flex-direction: column; gap: var(--void-space-sm);">
             <void-banner color="info">
               <void-banner-description>
-                Complete sign-in in your browser. On desktop, paste the callback URL below if it did not redirect automatically.
+                Complete sign-in in your browser. WorkFort picks up the redirect automatically; if it does not, paste the callback URL from the browser's address bar below.
               </void-banner-description>
             </void-banner>
             <void-field label="Callback URL">
               <void-input
                 type="text"
                 name="callback_url"
-                placeholder="workfort://auth/callback?code=...&state=..."
+                placeholder={`${defaultRedirect()}?code=...&state=...`}
                 value={manualCallbackUrl()}
                 on:void-input={(e) => setManualCallbackUrl(e.detail.value)}
               />

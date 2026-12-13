@@ -1,0 +1,356 @@
+//! One-shot loopback HTTP listener for desktop OIDC redirects
+//! (`http://127.0.0.1:<port>/auth/callback`, RFC 8252 §7.3).
+//!
+//! Started when a desktop login begins with a loopback redirect URI. It waits
+//! for the browser redirect carrying the expected `state`, serves a short
+//! confirmation page, emits the full callback URL to the frontend, focuses the
+//! main window, and shuts down. It also stops on timeout, on cancel, or when a
+//! newer login replaces it.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use url::Url;
+
+/// Tauri event carrying the full callback URL to the frontend.
+pub const CALLBACK_EVENT: &str = "workfort://oidc-callback";
+
+/// How long the listener waits for the browser redirect.
+pub const LISTEN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+const MAX_REQUEST_HEAD: usize = 8 * 1024;
+
+/// Handle of the currently running listener, so a new login (or a cancel)
+/// frees the port before the next bind.
+static ACTIVE: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
+
+/// Loopback redirect target parsed from a redirect URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopbackTarget {
+    pub port: u16,
+    pub path: String,
+}
+
+/// Returns the loopback target when `redirect_uri` is `http://127.0.0.1:<port>/...`
+/// (or `localhost` / `[::1]`) with an explicit port. Other URIs (for example
+/// `workfort://auth/callback` on Android) return `None`.
+pub fn parse_loopback_redirect(redirect_uri: &str) -> Option<LoopbackTarget> {
+    let url = Url::parse(redirect_uri.trim()).ok()?;
+    if url.scheme() != "http" {
+        return None;
+    }
+    let host = url.host_str()?;
+    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return None;
+    }
+    let port = url.port()?;
+    let path = if url.path().is_empty() {
+        "/".to_string()
+    } else {
+        url.path().to_string()
+    };
+    Some(LoopbackTarget { port, path })
+}
+
+/// What the listener should do with one incoming request.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Matching callback (code or error with our state): reply and finish.
+    Complete { callback_url: String },
+    /// Right path but wrong / missing state: reply 400 and keep listening.
+    BadState,
+    /// Anything else (favicon, probes): reply 404 and keep listening.
+    NotFound,
+}
+
+fn classify_request(head: &str, target: &LoopbackTarget, expected_state: &str) -> Outcome {
+    let Some(request_line) = head.lines().next() else {
+        return Outcome::NotFound;
+    };
+    let mut parts = request_line.split_whitespace();
+    let (Some(method), Some(raw_target)) = (parts.next(), parts.next()) else {
+        return Outcome::NotFound;
+    };
+    if method != "GET" {
+        return Outcome::NotFound;
+    }
+    let base = format!("http://127.0.0.1:{}", target.port);
+    let Ok(url) = Url::parse(&format!("{base}{raw_target}")) else {
+        return Outcome::NotFound;
+    };
+    if url.path() != target.path {
+        return Outcome::NotFound;
+    }
+    let state = url
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned());
+    if state.as_deref() != Some(expected_state) {
+        return Outcome::BadState;
+    }
+    Outcome::Complete {
+        callback_url: url.to_string(),
+    }
+}
+
+fn html_response(status: &str, title: &str, message: &str) -> Vec<u8> {
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>{title}</title><style>\
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;\
+font-family:system-ui,-apple-system,sans-serif;background:#0f1115;color:#e6e8eb}}\
+main{{max-width:28rem;padding:2rem;text-align:center}}\
+h1{{font-size:1.25rem;margin:0 0 .75rem}}p{{margin:0;color:#a3a9b3;line-height:1.5}}\
+</style></head><body><main><h1>{title}</h1><p>{message}</p></main></body></html>"
+    );
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+async fn read_request_head(stream: &mut TcpStream) -> Option<String> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut chunk))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= MAX_REQUEST_HEAD {
+            break;
+        }
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Serves requests until a matching callback arrives; returns its URL.
+async fn serve_until_callback(
+    listener: TcpListener,
+    target: LoopbackTarget,
+    expected_state: String,
+) -> Option<String> {
+    loop {
+        let (mut stream, _) = listener.accept().await.ok()?;
+        let Some(head) = read_request_head(&mut stream).await else {
+            continue;
+        };
+        let outcome = classify_request(&head, &target, &expected_state);
+        let response = match &outcome {
+            Outcome::Complete { .. } => html_response(
+                "200 OK",
+                "Sign-in complete",
+                "You can close this tab and return to WorkFort.",
+            ),
+            Outcome::BadState => html_response(
+                "400 Bad Request",
+                "Sign-in link expired",
+                "This sign-in response does not match the current request. Start sign-in again from WorkFort.",
+            ),
+            Outcome::NotFound => html_response("404 Not Found", "Not found", ""),
+        };
+        let _ = stream.write_all(&response).await;
+        let _ = stream.shutdown().await;
+        if let Outcome::Complete { callback_url } = outcome {
+            return Some(callback_url);
+        }
+    }
+}
+
+async fn bind_loopback(port: u16) -> std::io::Result<TcpListener> {
+    // A listener from a previous login may still be releasing the port right
+    // after its task was aborted; retry briefly.
+    let mut last_err = None;
+    for _ in 0..10 {
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(l) => return Ok(l),
+            Err(e) => {
+                last_err = Some(e);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("bind failed")))
+}
+
+/// Stops any running loopback listener.
+pub fn cancel() {
+    if let Some(handle) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        handle.abort();
+    }
+}
+
+/// Starts the one-shot listener for `redirect_uri` if it is a loopback URI.
+/// Binds before returning, so the browser can never race the listener.
+pub async fn start<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    redirect_uri: &str,
+    expected_state: String,
+) -> Result<(), String> {
+    let Some(target) = parse_loopback_redirect(redirect_uri) else {
+        return Ok(());
+    };
+    cancel();
+    let listener = bind_loopback(target.port).await.map_err(|e| {
+        format!(
+            "Could not listen for the sign-in redirect on 127.0.0.1:{}: {e}",
+            target.port
+        )
+    })?;
+
+    let handle = tauri::async_runtime::spawn(async move {
+        use tauri::Emitter;
+        #[cfg(desktop)]
+        use tauri::Manager;
+        let result = tokio::time::timeout(
+            LISTEN_TIMEOUT,
+            serve_until_callback(listener, target, expected_state),
+        )
+        .await;
+        match result {
+            Ok(Some(callback_url)) => {
+                if let Err(e) = app.emit(CALLBACK_EVENT, callback_url) {
+                    log::warn!("failed to emit OIDC callback: {e}");
+                }
+                #[cfg(desktop)]
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            Ok(None) => log::warn!("OIDC loopback listener stopped without a callback"),
+            Err(_) => log::info!("OIDC loopback listener timed out"),
+        }
+        // Listener is dropped here, closing the port.
+    });
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> LoopbackTarget {
+        LoopbackTarget {
+            port: 16199,
+            path: "/auth/callback".into(),
+        }
+    }
+
+    #[test]
+    fn parses_loopback_redirects_only() {
+        assert_eq!(
+            parse_loopback_redirect("http://127.0.0.1:16199/auth/callback"),
+            Some(target())
+        );
+        assert_eq!(
+            parse_loopback_redirect(" http://localhost:16199/auth/callback "),
+            Some(LoopbackTarget {
+                port: 16199,
+                path: "/auth/callback".into()
+            })
+        );
+        assert_eq!(parse_loopback_redirect("workfort://auth/callback"), None);
+        assert_eq!(
+            parse_loopback_redirect("https://127.0.0.1:16199/auth/callback"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_redirect("http://127.0.0.1/auth/callback"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_redirect("http://example.com:16199/auth/callback"),
+            None
+        );
+    }
+
+    #[test]
+    fn classifies_callback_requests() {
+        let t = target();
+        assert_eq!(
+            classify_request(
+                "GET /auth/callback?code=abc&state=s1 HTTP/1.1\r\nHost: x\r\n\r\n",
+                &t,
+                "s1"
+            ),
+            Outcome::Complete {
+                callback_url: "http://127.0.0.1:16199/auth/callback?code=abc&state=s1".into()
+            }
+        );
+        assert_eq!(
+            classify_request(
+                "GET /auth/callback?error=access_denied&state=s1 HTTP/1.1\r\n\r\n",
+                &t,
+                "s1"
+            ),
+            Outcome::Complete {
+                callback_url: "http://127.0.0.1:16199/auth/callback?error=access_denied&state=s1"
+                    .into()
+            }
+        );
+        assert_eq!(
+            classify_request(
+                "GET /auth/callback?code=abc&state=other HTTP/1.1\r\n\r\n",
+                &t,
+                "s1"
+            ),
+            Outcome::BadState
+        );
+        assert_eq!(
+            classify_request("GET /favicon.ico HTTP/1.1\r\n\r\n", &t, "s1"),
+            Outcome::NotFound
+        );
+        assert_eq!(
+            classify_request("POST /auth/callback?state=s1 HTTP/1.1\r\n\r\n", &t, "s1"),
+            Outcome::NotFound
+        );
+        assert_eq!(classify_request("", &t, "s1"), Outcome::NotFound);
+    }
+
+    #[tokio::test]
+    async fn serves_until_matching_callback() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let t = LoopbackTarget {
+            port,
+            path: "/auth/callback".into(),
+        };
+        let server = tokio::spawn(serve_until_callback(listener, t, "s1".into()));
+
+        async fn get(port: u16, path: &str) -> String {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            out
+        }
+
+        assert!(get(port, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
+        assert!(get(port, "/auth/callback?code=x&state=bad")
+            .await
+            .starts_with("HTTP/1.1 400"));
+        let ok = get(port, "/auth/callback?code=x&state=s1").await;
+        assert!(ok.starts_with("HTTP/1.1 200"));
+        assert!(ok.contains("Sign-in complete"));
+
+        let url = server.await.unwrap().unwrap();
+        assert_eq!(
+            url,
+            format!("http://127.0.0.1:{port}/auth/callback?code=x&state=s1")
+        );
+    }
+}

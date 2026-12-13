@@ -1,4 +1,7 @@
 mod auth;
+#[cfg(desktop)]
+mod desktop_notify;
+mod loopback;
 mod proxy;
 
 use proxy::{proxy_with_refresh, should_proxy, AppState};
@@ -144,12 +147,54 @@ async fn proxy_http(
     }
 }
 
+// ── Desktop shell commands ──────────────────────────────────────────
+
+/// Opens an http(s) URL in the user's default browser (desktop sign-in).
+#[tauri::command]
+fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let parsed = url::Url::parse(url.trim()).map_err(|e| format!("invalid URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("only http(s) URLs can be opened".into());
+    }
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url(parsed.as_str(), None::<&str>)
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("open_external_url is only available on desktop".into())
+    }
+}
+
+/// Stops a pending desktop OIDC loopback listener (sign-in cancelled).
+#[tauri::command]
+fn cancel_oidc_loopback() {
+    loopback::cancel();
+}
+
 // ── App entry point ─────────────────────────────────────────────────
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_notification::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            // Closing the main window quits Scope Desktop outright: no tray icon,
+            // no background daemon, and the mTLS kill-switch guarantee holds.
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                loopback::cancel();
+                window.app_handle().exit(0);
+            }
+        });
+    builder
         .invoke_handler(tauri::generate_handler![
             auth::login,
             auth::logout,
@@ -170,6 +215,8 @@ pub fn run() {
             mark_notifications_read,
             get_preference,
             set_preference,
+            open_external_url,
+            cancel_oidc_loopback,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -237,6 +284,8 @@ pub fn run() {
             }
 
             let refresh_state = state.clone();
+            #[cfg(desktop)]
+            desktop_notify::start(app.handle().clone(), state.clone());
             app.manage(state);
 
             tauri::async_runtime::spawn(async move {
