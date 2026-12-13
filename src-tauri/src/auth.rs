@@ -453,6 +453,7 @@ pub async fn discover_fort(
 /// Tauri command: start OIDC PKCE login by discovering issuer & client_id from a Fort/Pylon URL.
 #[tauri::command]
 pub async fn start_fort_login(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     fort: String,
     fort_url: String,
@@ -559,6 +560,7 @@ pub async fn start_fort_login(
         .map_err(|e| e.to_string())?;
 
     let state_param = pkce.state.clone();
+    crate::loopback::start(app, &config.redirect_uri, state_param.clone()).await?;
     state.pending_oidc.insert(
         &fort,
         PendingOidcLogin {
@@ -578,6 +580,7 @@ pub async fn start_fort_login(
 /// Tauri command: start an OIDC PKCE login flow and return the authorization URL to open in a browser / Custom Tab.
 #[tauri::command]
 pub async fn start_oidc_login(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     fort: String,
     server_url: String,
@@ -618,6 +621,7 @@ pub async fn start_oidc_login(
         .map_err(|e| e.to_string())?;
 
     let state_param = pkce.state.clone();
+    crate::loopback::start(app, &config.redirect_uri, state_param.clone()).await?;
     state.pending_oidc.insert(
         &fort,
         PendingOidcLogin {

@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+# Maintainer: Kaz Walker <me@kazatron.com>
+#
+# Scope Desktop (Tauri + WebKitGTK). Installs as /usr/bin/workfort-desktop so it
+# can sit alongside the headless `workfort` package (scope-server at /usr/bin/workfort).
+pkgname=workfort-desktop
+pkgver=0.0.0
+pkgrel=1
+pkgdesc='WorkFort desktop shell (Tauri)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Work-Fort/Scope'
+license=('Apache-2.0')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'openssl' 'hicolor-icon-theme')
+optdepends=('xdg-utils: open sign-in in the default browser'
+            'libnotify: desktop notification daemon client')
+makedepends=('rust' 'cargo' 'nodejs' 'pnpm' 'pkg-config')
+source=("${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "Scope-${pkgver}"
+
+    # Remove mise.toml to avoid tool version conflicts
+    rm -f mise.toml
+
+    (cd web && pnpm install --frozen-lockfile)
+    ./web/shell/node_modules/.bin/tauri build --no-bundle
+}
+
+check() {
+    cd "Scope-${pkgver}"
+    cargo test -p workfort -p scope-core
+}
+
+package() {
+    cd "Scope-${pkgver}"
+    install -Dm755 target/release/workfort "${pkgdir}/usr/bin/workfort-desktop"
+    install -Dm644 src-tauri/linux/workfort-desktop.desktop \
+        "${pkgdir}/usr/share/applications/workfort-desktop.desktop"
+    install -Dm644 src-tauri/icons/32x32.png \
+        "${pkgdir}/usr/share/icons/hicolor/32x32/apps/workfort-desktop.png"
+    install -Dm644 src-tauri/icons/128x128.png \
+        "${pkgdir}/usr/share/icons/hicolor/128x128/apps/workfort-desktop.png"
+    install -Dm644 src-tauri/icons/128x128@2x.png \
+        "${pkgdir}/usr/share/icons/hicolor/256x256/apps/workfort-desktop.png"
+    install -Dm644 LICENSE.md "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.md"
+}
