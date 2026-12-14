@@ -28,7 +28,7 @@ build() {
     # Remove mise.toml to avoid tool version conflicts
     rm -f mise.toml
 
-    export CARGO_TARGET_DIR=target
+    export CARGO_TARGET_DIR="${PWD}/target"
 
     (cd web && pnpm install --frozen-lockfile)
 
