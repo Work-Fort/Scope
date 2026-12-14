@@ -1,6 +1,6 @@
 # Local Mode: Single-Host WorkFort — Design Spec
 
-**Status:** Draft, revised after Pylon review #scope#4252 and Flow contract notes #workfort#4243 (2026-12-14)
+**Status:** Draft, revised after Pylon review #scope#4252 and Flow review #scope#4254 (2026-12-14)
 **Decisions:** #vulture#4235 (Kaz). Vulture stays retired, and single-host WorkFort becomes a running mode of Scope.
 **Naming:** "Scope" is the internal code name. In all user-facing text (UI copy, package names, docs) this is
 **"the WorkFort application"**, and this mode is **"Local WorkFort"**.
@@ -158,22 +158,34 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
 1. **Engine access:** mount the engine's **Unix socket from inside the runtime's Linux VM** into Flow's container.
    Docker Desktop, OrbStack and Colima expose `/var/run/docker.sock` to containers. Podman machine (macOS/Windows)
    exposes its rootful socket at `/run/podman/podman.sock`, and native Linux uses the host socket. The orchestrator
-   works out the right in-VM path during preflight and passes it to Flow as `FLOW_LOCAL_ENGINE_SOCKET`. No TCP and
-   no host proxy. Socket access is root-equivalent *inside the user's own container VM*, which is acceptable for
+   works out the right in-VM path during preflight and bind-mounts it at the **fixed container path**
+   `/run/workfort/engine.sock` (Flow's `FLOW_LOCAL_ENGINE_SOCKET` defaults to that). It is always the VM-side Unix
+   socket, never a Windows named pipe, with no TCP and no host proxy. **Rootless Podman** (native Linux): mount
+   `/run/user/<uid>/podman/podman.sock`, run Flow with the matching user namespace (`--userns=keep-id`), and on
+   SELinux hosts disable labelling for that container (`--security-opt label=disable`), because `:z` relabelling
+   of a socket is unreliable. Preflight checks that Flow can call `/_ping` through the mount before init finishes.
+   Flow's v1 call: a Scope-hosted API was rejected because containers outlive the app, so spawns and teardown
+   reconciliation must keep working while Scope is closed. Socket access is root-equivalent *inside the user's own container VM*, which is acceptable for
    single-user local mode.
 2. **Network and env:** workers join `workfort-local`. The Adjutant image ref comes from the stack manifest
    (`images.adjutant`, pinned by digest) and is passed to Flow as config. Workers get plain-HTTP service URLs
    (`SHARKFIN_URL=http://sharkfin:<port>`, likewise for Hive, Flow and Combine) and **no** Nexus or mTLS settings.
-3. **Secrets:** Flow mints the worker's per-identity keys and copies them into the **created, not-yet-started**
-   container (`PUT /containers/{id}/archive`) at `/run/workfort/keys/<service>`, mode `0400`. They are never passed
-   as env (env shows up in `docker inspect`), and teardown removes them with the container. Model credentials
+3. **Secrets:** `local-init` gives Flow **per-service key-minting admin keys** (Sharkfin, Hive, Combine), not a
+   pre-minted agent key set. At spawn, Flow mints per-worker keys for that worker's identity; at teardown, it revokes
+   them. Flow copies them into the **created, not-yet-started** container (`PUT /containers/{id}/archive`) at
+   `/run/workfort/keys/<service>`, mode `0400`. That lands in the container's writable layer, not a tmpfs, which is
+   accepted for v1: they're never in env or `docker inspect`, there's no startup race, and they're deleted when the
+   container is removed. RAM-only tmpfs would need a start-handshake, so it's deferred. Model credentials
    (e.g. Claude) are entered in Scope, kept in the OS keychain, seeded to Flow, and delivered the same way.
 4. **Workspaces:** each work item gets a named volume `workfort-ws-<wi>` mounted at `/workspace`, and Adjutant
    clones from local Combine over `workfort-local` with its `cbk_` key. There are no btrfs clones and no
    host-folder bind mounts in v1 (they cause UID and filesystem trouble on macOS and Windows).
-5. **Lifecycle and labels:** containers are named `workfort-worker-<wi>` and labelled `dev.workfort.local=1`
-   plus `dev.workfort.wi=<wi>`. `TeardownWorker` removes the container and its workspace volume. Resource limits
-   come from Flow config (see Open questions).
+5. **Lifecycle and labels:** containers are named `workfort-adjutant-<wi>` and labelled `dev.workfort.local=1`
+   plus `dev.workfort.wi=<wi>`, so `local_status`, `local_stop` and `local_reset` cover workers and their volumes too.
+   `TeardownWorker` removes the container and its workspace volume.
+6. **Sizing:** uses Flow's existing `domain.WorkerSizing`. The default is **2 cores / 4 GiB per worker** with
+   **at most 2 concurrent workers**. Preflight reads the engine VM's resources: below 8 GiB it sets concurrency to 1,
+   and below 6 GiB it warns the user to enlarge the Docker/Podman VM.
 
 ## Dependencies and sequencing
 
@@ -181,7 +193,7 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
 |---|------|-------|--------|
 | 1 | This doc reviewed | Scope, with Pylon/Flow review | everything |
 | 2 | `--local-auth` issuer + `local-init` seed command (after Pylon `--db` / 0047 lands) | Pylon | Scope init |
-| 3 | Validators: expected issuer + explicit JWKS URL + `workfort-local` aud | each service | sign-in |
+| 3 | Validators: expected issuer + explicit JWKS URL + `workfort-local` aud (Flow: aud already supported via `--oidc-audiences`; adding `--oidc-jwks-url`) | each service | sign-in |
 | 4 | Decision 0047 seed import in each service, **accepting caller-supplied keys** (Flow: `wi_6870722f`, PR open) | each service | bootstrap |
 | 5 | Multi-arch (`amd64`/`arm64`) images for all 5 services + Adjutant, pinned by digest | each service / infra | macOS |
 | 6 | Docker/Podman `WorkerLauncher` (`wi_be027755`) | Flow | agents |
@@ -195,5 +207,4 @@ Items 2, 3, 4, 5 and 6 can run in parallel once this doc is approved.
 1. **Image registry** for the public pinned images. Where are they published?
 2. **Windows support for the Phase 1 desktop build** (WebView2 vs the Linux WebKitGTK shims). That needs its own
    follow-up ticket.
-3. **Resource defaults** (CPU and memory limits per agent container) and how many agents can run at once in
-   local mode.
+3. ~~Resource defaults~~ resolved: see Agents → Sizing.
