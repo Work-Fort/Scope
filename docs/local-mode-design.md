@@ -129,9 +129,10 @@ Use the existing scoped keys (`sfk_` / `hvk_` / `flk_` / `cbk_`) over plain HTTP
 ### Bootstrap contract (answering #workfort#4240)
 
 1. Preflight fixes the port block (see Network and ports). The orchestrator then creates the volumes and network
-   and runs a **one-shot** `pylon local-init --seed-out /seed/` container on a temporary `workfort-seed` volume.
-   It writes **one file per consumer**: `/seed/sharkfin.json`, `hive.json`, `flow.json`, `combine.json`,
-   `scope.json`. Pylon generates:
+   and runs a **one-shot** `pylon local-init --seed-out /seed/` container with **one temporary volume per consumer**
+   mounted at `/seed/<consumer>/` (`workfort-seed-sharkfin`, `-hive`, `-flow`, `-combine`, `-scope`). It writes
+   `/seed/<consumer>/seed.json`. Separate volumes avoid needing volume-subpath support (Docker Engine 26+ /
+   Podman `subpath=`), so older engines work. Pylon generates:
    - its signing key (written into its own data volume, not the seed),
    - the local user record (from OS user name and display name, passed as flags by Scope),
    - per-service admin keys, plus the keys Flow needs to mint agent identities.
@@ -139,11 +140,11 @@ Use the existing scoped keys (`sfk_` / `hvk_` / `flk_` / `cbk_`) over plain HTTP
    (`sfk_` / `hvk_` / `flk_` / `cbk_`). Hashing, storage and scopes stay with the owning service: its 0047 import
    hashes and stores the caller-supplied key. Each service lead must confirm their import accepts a caller-supplied
    key.
-3. On first start, each service mounts **only its own file** read-only (a single-file bind from the seed volume) and
+3. On first start, each service mounts **only its own seed volume** read-only at `/seed` and
    imports it through its **Decision 0047 DB-backed config/permissions import path**, so there's no second,
    file-based config path. A service without 0047 blocks local mode.
 4. The orchestrator reads `scope.json` once and stores what Scope needs (the local fort session config) in app
-   data with `0600` permissions. Once every service reports healthy, it **deletes the `workfort-seed` volume**.
+   data with `0600` permissions. Once every service reports healthy, it **deletes all `workfort-seed-*` volumes**.
    Keys never show up in UI text or logs.
 
 ## Agents: Flow local worker runtime (owned by @flow, `wi_be027755`)
