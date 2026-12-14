@@ -232,8 +232,9 @@ fields will follow that design.
 - **Credential refresh has a single owner.** Workers mount provider credentials **read-only** and never write them
   back. Flow owns refresh for captured ACP and Copilot credentials. Before expiry, Flow runs a short-lived Adjutant
   refresh container (it holds the provider's refresh token), writes the result to its secret store, and new workers
-  get the fresh copy. Running workers pick it up on their next spawn. The exact mechanism follows Adjutant's design
-  in `wi_10e5fccb`.
+  get the fresh copy. Running workers pick it up on their next spawn. The refresh container runs Adjutant's existing
+  `--auth-keeper` logic, so there's no second implementation. Flow runs **at most one refresh per credential at a
+  time**, because refresh tokens rotate on each use (#workfort#4360). Details are in `wi_10e5fccb`.
 - **Validation:** "Test" runs a minimal request through a one-shot worker container on `workfort-local`, so it
   checks the same network path the agents use. It shows the **resolved provider, model and base URL** along with
   the result.
