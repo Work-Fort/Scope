@@ -3,6 +3,7 @@ mod atk_guard;
 mod auth;
 #[cfg(desktop)]
 mod desktop_notify;
+mod hour_cycle;
 mod loopback;
 mod proxy;
 
@@ -214,6 +215,7 @@ pub fn run() {
             auth::check_oidc_session,
             auth::oidc_logout,
             auth::update_notification_cursor,
+            hour_cycle::get_system_hour_cycle,
             get_ws_proxy_port,
             proxy_http,
             get_notifications,
