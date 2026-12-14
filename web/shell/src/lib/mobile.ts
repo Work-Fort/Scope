@@ -125,6 +125,11 @@ export function isAndroid(): boolean {
   return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid);
 }
 
+/** Tauri on a desktop OS (Linux/macOS/Windows), not the Android app. */
+export function isTauriDesktop(): boolean {
+  return isTauri() && !isAndroid();
+}
+
 export function hasNativeDictation(): boolean {
   return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid?.startDictation);
 }
@@ -204,9 +209,44 @@ export async function oidcLogout(fort: string): Promise<void> {
 export function openOidcUrl(url: string): void {
   if (window.WorkFortAndroid) {
     window.WorkFortAndroid.openCustomTab(url);
+  } else if (isTauri()) {
+    // Desktop: hand off to the system browser; the loopback listener brings the
+    // callback back. On failure keep the manual paste fallback usable.
+    void invokeTauri<void>('open_external_url', { url }).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
   } else {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
+}
+
+/** Stops the desktop OIDC loopback listener (sign-in cancelled). */
+export async function cancelOidcLoopback(): Promise<void> {
+  if (!isTauri() || isAndroid()) return;
+  await invokeTauri<void>('cancel_oidc_loopback').catch(() => {});
+}
+
+/** Tauri event names emitted by the desktop Rust side. */
+export const OIDC_CALLBACK_EVENT = 'workfort://oidc-callback';
+export const DESKTOP_NOTIFICATION_EVENT = 'workfort://notification';
+
+export interface DesktopNotificationPayload {
+  id?: number | null;
+  service: string;
+  title: string;
+  body?: string | null;
+  urgency: 'passive' | 'active';
+  route?: string | null;
+  channel?: string | null;
+  from?: string | null;
+  created_at: string;
+}
+
+/** Subscribes to a Tauri event; returns an unlisten function (no-op outside Tauri). */
+export async function listenTauri<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen<T>(event, (e) => handler(e.payload));
 }
 
 export function startAndroidNotifications(serverUrl: string, sessionToken: string, fortName: string): void {
@@ -288,17 +328,85 @@ interface ProxyHttpResponse {
 
 let shimsInstalled = false;
 let wsProxyPort = 0;
+let shimsReady: Promise<void> = Promise.resolve();
 
 function shouldProxyPath(pathname: string): boolean {
   return pathname.startsWith('/api/') || /^\/forts\/[^/]+\/api\//.test(pathname);
 }
 
 /**
- * Installs Tauri/Android WebView shims:
+ * True when `location` is a Tauri app origin: `tauri://localhost` (Linux
+ * WebKitGTK, macOS) or `http(s)://tauri.localhost` (Android, Windows).
+ */
+export function isTauriOrigin(location: { protocol: string; hostname: string }): boolean {
+  return location.protocol === 'tauri:' || location.hostname === 'tauri.localhost';
+}
+
+/** True when `url` points at the same app origin as `location` (scheme + host). */
+export function isSameAppOrigin(url: URL, location: { protocol: string; host: string }): boolean {
+  return url.protocol === location.protocol && url.host === location.host;
+}
+
+/**
+ * Rewrites a fort-scoped WebSocket URL on a Tauri app origin to the Rust
+ * loopback WebSocket proxy. Returns the input unchanged otherwise.
+ *
+ * Under `tauri://localhost` pages build `ws://localhost/forts/...`; under
+ * `https://tauri.localhost` they build `wss://tauri.localhost/forts/...`.
+ */
+export function rewriteWsUrl(
+  target: string,
+  location: { href: string; protocol: string; hostname: string; host: string },
+  port: number,
+): string {
+  if (port <= 0 || !isTauriOrigin(location)) return target;
+  let parsed: URL;
+  try {
+    parsed = new URL(target, location.href);
+  } catch {
+    return target;
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return target;
+  const sameHost =
+    parsed.hostname === 'tauri.localhost' ||
+    (location.protocol === 'tauri:' && parsed.host === location.host);
+  if (!sameHost || !parsed.pathname.startsWith('/forts/')) return target;
+  return `ws://127.0.0.1:${port}${parsed.pathname}${parsed.search}`;
+}
+
+/** Serializes a fetch body to text for `proxy_http`; returns the body's implied content type. */
+async function bodyToText(
+  body: BodyInit,
+): Promise<{ text: string; impliedContentType: string | null }> {
+  if (typeof body === 'string') return { text: body, impliedContentType: null };
+  if (body instanceof URLSearchParams) {
+    return {
+      text: body.toString(),
+      impliedContentType: 'application/x-www-form-urlencoded;charset=UTF-8',
+    };
+  }
+  // FormData / Blob / buffers: let Response encode it and report the
+  // content type (multipart boundary, blob type) it chose.
+  const res = new Response(body);
+  return { text: await res.text(), impliedContentType: res.headers.get('Content-Type') };
+}
+
+/**
+ * Resolves once the Tauri shims know the WebSocket proxy port (or after a
+ * short timeout). Await before the first fort WebSocket connects.
+ */
+export function tauriShimsReady(): Promise<void> {
+  return shimsReady;
+}
+
+/**
+ * Installs Tauri WebView shims (Android, Linux WebKitGTK, other desktops):
  * - Routes non-GET same-origin API calls through Tauri's `proxy_http` command
- *   because Android `shouldInterceptRequest` drops request bodies.
- * - Rewrites `ws(s)://tauri.localhost/forts/...` WebSocket URLs to the Rust
- *   loopback WebSocket proxy (`ws://127.0.0.1:<port>`).
+ *   because Android `shouldInterceptRequest` drops request bodies and custom
+ *   scheme bodies are unreliable across WebKitGTK versions.
+ * - Rewrites fort WebSocket URLs on the app origin (`ws://localhost/forts/...`
+ *   under `tauri://localhost`, `ws(s)://tauri.localhost/forts/...` on Android)
+ *   to the Rust loopback WebSocket proxy (`ws://127.0.0.1:<port>`).
  */
 export function installTauriShims(): void {
   syncAndroidHourCycle();
@@ -306,11 +414,15 @@ export function installTauriShims(): void {
   if (shimsInstalled || !isTauri()) return;
   shimsInstalled = true;
 
-  void invokeTauri<number>('get_ws_proxy_port')
+  const portLookup = invokeTauri<number>('get_ws_proxy_port')
     .then((port) => {
       if (port > 0) wsProxyPort = port;
     })
     .catch(() => {});
+  shimsReady = Promise.race([
+    portLookup,
+    new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+  ]);
 
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -328,7 +440,7 @@ export function installTauriShims(): void {
     ).toUpperCase();
 
     if (
-      parsed.origin === window.location.origin &&
+      isSameAppOrigin(parsed, window.location) &&
       shouldProxyPath(parsed.pathname) &&
       method !== 'GET' &&
       method !== 'HEAD'
@@ -336,16 +448,12 @@ export function installTauriShims(): void {
       const headers = new Headers(
         init?.headers ?? (input instanceof Request ? input.headers : undefined),
       );
-      const contentType = headers.get('Content-Type') ?? headers.get('content-type');
+      let contentType = headers.get('Content-Type');
       let body: string | null = null;
       if (init?.body !== undefined && init.body !== null) {
-        if (typeof init.body === 'string') {
-          body = init.body;
-        } else if (init.body instanceof URLSearchParams) {
-          body = init.body.toString();
-        } else {
-          body = await new Response(init.body).text();
-        }
+        const { text, impliedContentType } = await bodyToText(init.body);
+        body = text;
+        contentType = contentType ?? impliedContentType;
       } else if (input instanceof Request) {
         const cloned = input.clone();
         const text = await cloned.text();
@@ -376,21 +484,8 @@ export function installTauriShims(): void {
     url: string | URL,
     protocols?: string | string[],
   ) {
-    let target = typeof url === 'string' ? url : url.toString();
-    try {
-      const parsed = new URL(target, window.location.href);
-      if (
-        wsProxyPort > 0 &&
-        (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
-        parsed.hostname === 'tauri.localhost' &&
-        parsed.pathname.startsWith('/forts/')
-      ) {
-        target = `ws://127.0.0.1:${wsProxyPort}${parsed.pathname}${parsed.search}`;
-      }
-    } catch {
-      // Leave unparseable URL unchanged so NativeWebSocket reports the standard error.
-    }
-
+    const raw = typeof url === 'string' ? url : url.toString();
+    const target = rewriteWsUrl(raw, window.location, wsProxyPort);
     return protocols !== undefined
       ? new NativeWebSocket(target, protocols)
       : new NativeWebSocket(target);

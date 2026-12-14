@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=WorkFort
+GenericName=WorkFort Desktop
+Comment=WorkFort desktop shell (Sharkfin chat and fort services)
+Exec=workfort
+Icon=workfort
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+StartupNotify=true
+StartupWMClass=workfort
