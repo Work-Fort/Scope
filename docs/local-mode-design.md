@@ -1,0 +1,218 @@
+# Local Mode: Single-Host WorkFort — Design Spec
+
+**Status:** Draft, revised after Pylon review #scope#4252 Flow review #scope#4254, and WorkFort review #scope#4259 (2026-12-14)
+**Decisions:** #vulture#4235 (Kaz). Vulture stays retired, and single-host WorkFort becomes a running mode of Scope.
+**Naming:** "Scope" is the internal code name. In all user-facing text (UI copy, package names, docs) this is
+**"the WorkFort application"**, and this mode is **"Local WorkFort"**.
+
+## Goal
+
+From a fresh desktop install (macOS and Windows first, Linux too), one button ("Initialize a local WorkFort
+cluster") brings up the real WorkFort constellation (Pylon, Sharkfin, Hive, Flow, Combine) as small containers on the
+user's Docker or Podman, signs the user in, and lets Flow run Adjutant agents locally. The local and cluster setups
+share the same services, APIs and auth code paths. The differences are scale, plain HTTP instead of TLS, and Docker
+in place of Nexus.
+
+## Non-goals
+
+- No mTLS, internal CA, or TLS anywhere in local mode. Everything stays on the container network or `127.0.0.1`.
+- No Nexus, Firecracker, or btrfs. No multi-host, and no exposure beyond loopback.
+- No Vulture code reuse.
+
+## Architecture
+
+```
+┌────────────── WorkFort application (Scope / Tauri) ──────────────┐
+│ shell UI ── Rust proxy (existing) ── local-mode orchestrator (new)│
+└───────┬───────────────────────────────────────────┬──────────────┘
+        │ HTTP via 127.0.0.1:<published ports>       │ Docker Engine API
+        ▼                                            ▼ (Docker / Podman socket)
+┌──────────────── bridge network `workfort-local` ────────────────┐
+│ pylon  sharkfin  hive  flow  combine                             │
+│ workfort-adjutant-<wi> (spawned by Flow)                         │
+│ (one container each, named volume each)                          │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+### Orchestrator (new Rust module, `src-tauri/src/local/`)
+
+- Talks the **Docker Engine API** directly via `bollard`, not the Compose CLI. Podman serves the same API through
+  its compatible socket, so one code path covers Docker Desktop, OrbStack, Colima, Podman Desktop and native Linux.
+- **Preflight:** find a socket (`DOCKER_HOST`, the platform default, the Podman machine socket). Check the API
+  version, architecture (images must be multi-arch `amd64` + `arm64` for Apple Silicon), free ports, and disk
+  space. If nothing is found, show install guidance with links. Never install a runtime silently.
+- **Stack manifest:** each app release embeds `local-stack.json`, listing every service image **pinned by digest**,
+  with its env, volumes and ports. Upgrading means a new app release: pull the new digests and recreate the
+  containers while keeping the volumes. Each service runs its own migrations on start.
+- **Lifecycle commands** (Tauri): `local_preflight`, `local_init`, `local_start`, `local_stop`, `local_status`,
+  `local_logs(service)`, `local_reset` (destructive and confirmed: deletes the volumes and rotates every key).
+- **Default on app quit:** the containers **keep running**, so agents keep working. A setting
+  "Stop Local WorkFort when the app quits" changes that.
+- **Resource labels:** every container, volume and the network carry the label `dev.workfort.local=1` plus a
+  `workfort-` name prefix, so status and reset only ever touch our own resources.
+
+### Network and ports
+
+- Network: user-defined bridge `workfort-local`. Each container's alias is its service name (`pylon`, `sharkfin`,
+  `hive`, `flow`, `combine`), and services reach each other at `http://<name>:<port>`.
+- Each service listens on `0.0.0.0` inside its container. **Published ports bind to `127.0.0.1` only.** Scope's
+  proxy reaches services through those published ports, because it already connects directly to each service's
+  `base_url` (see `pylon-integration-design.md`).
+- Proposed host port block: `127.0.0.1:16180–16189`, one port per service. Port 16199 stays reserved for the OIDC
+  loopback callback.
+- **The port block is fixed before `local-init` and then frozen.** The token issuer contains Pylon's published port
+  (see Auth), so preflight chooses the block (default, or the first free alternative), records it, and only then runs
+  `local-init`. If the block later has to change (for example another app took the port), that means `local_reset`
+  and a re-init. There's no silent remap.
+
+### Fort integration
+
+Successful init writes a normal fort entry (`tauri-fort-config-design.md`) with one new field:
+
+```json
+{ "name": "local", "local": false, "pylon": "http://127.0.0.1:16180", "managed": true }
+```
+
+Note that the existing `local` field means *direct service URLs, without Pylon discovery*, not *on this machine*.
+A Local WorkFort fort uses Pylon discovery, so it sets `local: false`. `managed: true` tells the UI to show start/stop/status/logs/reset controls and to have the orchestrator start the
+stack (if it's down) before the fort is activated. Discovery uses the existing Pylon path, and Pylon's
+`/api/services` returns `base_url`s on `127.0.0.1` published ports.
+
+### UI
+
+A third option on the fort setup screen, **"This computer (Local WorkFort)"**, next to Direct and Pylon. The flow:
+preflight checklist → "Initialize a local WorkFort cluster" → progress (pull, create, start, health) → automatic
+sign-in → fort is active. Generic pieces such as the step checklist, the progress log and the container-status row
+should be built as reusable `@voidable` components.
+
+## Auth
+
+### Humans: Pylon `--local-auth` (owned by @pylon)
+
+Pylon runs a minimal OIDC provider with discovery, JWKS, authorize (PKCE) and token endpoints. It has exactly one
+local user, created at init, and logs that user in automatically with no password prompt. Scope reuses its existing
+`OidcConfig` flow: `issuer_url` = the local Pylon, the redirect goes to `http://127.0.0.1:16199/auth/callback`
+(Phase 1 listener), and `client_id = workfort-app`.
+
+**Issuer vs JWKS URL (the key constraint).** The token's `iss` must be the URL the *browser and Scope* use, which
+is `http://127.0.0.1:16180`. Services in other containers can't reach that address (inside a container, `127.0.0.1`
+is the container itself). So:
+
+- `iss` = `http://127.0.0.1:<pylon published port>`. Every service's validator is configured with this
+  **expected issuer**.
+- Services fetch keys from **`http://pylon:<port>/.well-known/jwks.json`** on the container network, using a
+  **separate JWKS-URL setting**, and skip OIDC discovery against the issuer.
+- `aud` = `workfort-local`. Every service accepts that audience in local mode.
+- **Dependency:** each service's JWT validator must support the pair *expected issuer* + *explicit JWKS URL*. Each
+  service lead should confirm or add this. It's small, and it avoids DNS tricks like `*.localhost` aliases, which
+  behave differently across Go, musl and browsers.
+
+Pylon itself validates its own tokens in-process when `--local-auth` is set, so it needs no JWKS round-trip.
+Pylon already separates `probe_url` (container network) from the advertised `base_url` (`127.0.0.1` published
+port), so discovery needs no Pylon change.
+
+Bind scope (answering #workfort#4240): the issuer listens on the container network, and its port is published to
+the host only on `127.0.0.1`. No TLS.
+
+**Signing key:** stored on Pylon's named volume `workfort-pylon-data`. It is generated at init and rotated **only**
+by `local_reset` (re-initialize).
+
+**Accepted risk (v1):** auto-login without a password means any process or OS user on the host that can reach
+`127.0.0.1:<pylon port>` can obtain a token. Pylon narrows this by accepting authorize requests only with
+`client_id=workfort-app`, the exact `redirect_uri` `http://127.0.0.1:16199/auth/callback`, and PKCE `S256`. It's
+still host-trust only, which is acceptable for a single-user local install. A later option is an app-held secret
+(e.g. Pylon requires a one-time bootstrap token that Scope keeps in the OS keychain).
+
+### Agents and CLIs: static keys
+
+Use the existing scoped keys (`sfk_` / `hvk_` / `flk_` / `cbk_`) over plain HTTP on `workfort-local`.
+
+### Bootstrap contract (answering #workfort#4240)
+
+1. Preflight fixes the port block (see Network and ports). The orchestrator then creates the volumes and network
+   and runs a **one-shot** `pylon local-init --seed-out /seed/` container with **one temporary volume per consumer**
+   mounted at `/seed/<consumer>/` (`workfort-seed-sharkfin`, `-hive`, `-flow`, `-combine`, `-scope`). It writes
+   `/seed/<consumer>/seed.json`. Separate volumes avoid needing volume-subpath support (Docker Engine 26+ /
+   Podman `subpath=`), so older engines work. Pylon generates:
+   - its signing key (written into its own data volume, not the seed),
+   - the local user record (from OS user name and display name, passed as flags by Scope),
+   - per-service admin keys, plus the keys Flow needs to mint agent identities.
+2. **Key ownership:** Pylon only generates the random plaintext **in each service's documented key format**
+   (`sfk_` / `hvk_` / `flk_` / `cbk_`). Hashing, storage and scopes stay with the owning service: its 0047 import
+   hashes and stores the caller-supplied key. Each service lead must confirm their import accepts a caller-supplied
+   key.
+3. On first start, each service mounts **only its own seed volume** read-only at `/seed` and
+   imports it through its **Decision 0047 DB-backed config/permissions import path**, so there's no second,
+   file-based config path. A service without 0047 blocks local mode.
+4. The orchestrator reads `scope.json` once and stores what Scope needs (the local fort session config) in app
+   data with `0600` permissions. Once every service reports healthy, it **deletes all `workfort-seed-*` volumes**.
+   Keys never show up in UI text or logs.
+
+## Agents: Flow local worker runtime (owned by @flow, `wi_be027755`)
+
+Flow has two runtime ports (`internal/domain/ports.go`). **`WorkerLauncher`** (`SpawnWorker` / `TeardownWorker`)
+spawns the ephemeral per-work-item Adjutant workers; today that's the `nexus` implementation. **`RuntimeDriver`** is
+the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLauncher`**. Pooled agents
+(`RuntimeDriver`) wait until local mode actually needs them.
+
+### Contract
+
+1. **Engine access:** mount the engine's **Unix socket from inside the runtime's Linux VM** into Flow's container.
+   Docker Desktop, OrbStack and Colima expose `/var/run/docker.sock` to containers. Podman machine (macOS/Windows)
+   exposes its rootful socket at `/run/podman/podman.sock`, and native Linux uses the host socket. The orchestrator
+   works out the right in-VM path during preflight and bind-mounts it at the **fixed container path**
+   `/run/workfort/engine.sock` (Flow's `FLOW_LOCAL_ENGINE_SOCKET` defaults to that). It is always the VM-side Unix
+   socket, never a Windows named pipe, with no TCP and no host proxy. **Rootless Podman** (native Linux): mount
+   `/run/user/<uid>/podman/podman.sock`, run Flow with the matching user namespace (`--userns=keep-id`), and on
+   SELinux hosts disable labelling for that container (`--security-opt label=disable`), because `:z` relabelling
+   of a socket is unreliable. Preflight checks that Flow can call `/_ping` through the mount before init finishes.
+   Flow's v1 call: a Scope-hosted API was rejected because containers outlive the app, so spawns and teardown
+   reconciliation must keep working while Scope is closed. Socket access is root-equivalent *inside the user's own container VM*, which is acceptable for
+   single-user local mode.
+2. **Network and env:** workers join `workfort-local`. The Adjutant image ref comes from the stack manifest
+   (`images.adjutant`, pinned by digest) and is passed to Flow as config. Workers get plain-HTTP service URLs
+   (`SHARKFIN_URL=http://sharkfin:<port>`, likewise for Hive, Flow and Combine) and **no** Nexus or mTLS settings.
+3. **Secrets:** `local-init` gives Flow **per-service key-minting admin keys** (Sharkfin, Hive, Combine), not a
+   pre-minted agent key set. At spawn, Flow mints per-worker keys for that worker's identity; at teardown, it revokes
+   them. Flow copies them into the **created, not-yet-started** container (`PUT /containers/{id}/archive`) at
+   `/run/workfort/keys/<service>`, mode `0400`, with the tar entries' UID/GID set to the Adjutant image's runtime user
+   (read from the image config's `User`). That lands in the container's writable layer, not a tmpfs, which is
+   accepted for v1: they're never in env or `docker inspect`, there's no startup race, and they're deleted when the
+   container is removed. RAM-only tmpfs would need a start-handshake, so it's deferred. Model credentials
+   (e.g. Claude) are entered in Scope, kept in the OS keychain, seeded to Flow, and delivered the same way.
+4. **Workspaces:** each work item gets a named volume `workfort-ws-<wi>` mounted at `/workspace`, and Adjutant
+   clones from local Combine over `workfort-local` with its `cbk_` key. There are no btrfs clones and no
+   host-folder bind mounts in v1 (they cause UID and filesystem trouble on macOS and Windows).
+5. **Lifecycle and labels:** containers are named `workfort-adjutant-<wi>` and labelled `dev.workfort.local=1`
+   plus `dev.workfort.wi=<wi>`, so `local_status`, `local_stop` and `local_reset` cover workers and their volumes too.
+   `TeardownWorker` removes the container and its workspace volume.
+6. **Agent tool binaries:** the public `ghcr.io/work-fort/adjutant-*` images deliberately leave out proprietary
+   agent CLIs. On the cluster these come from a read-only NFS mount filled by `adjutant-tools-updater`. In local
+   mode, the orchestrator creates a **`workfort-tools` named volume**, runs `adjutant-tools-updater` as a one-shot
+   at init and on each app update (and on demand from the UI), and Flow mounts it **read-only** into every worker at
+   the same path the cluster uses. Users with no proprietary CLI can use `adjutant-openai` with an API key instead.
+7. **Sizing:** uses Flow's existing `domain.WorkerSizing`. The default is **2 cores / 4 GiB per worker** with
+   **at most 2 concurrent workers**. Preflight reads the engine VM's resources: below 8 GiB it sets concurrency to 1,
+   and below 6 GiB it warns the user to enlarge the Docker/Podman VM.
+
+## Dependencies and sequencing
+
+| # | Item | Owner | Blocks |
+|---|------|-------|--------|
+| 1 | This doc reviewed | Scope, with Pylon/Flow review | everything |
+| 2 | `--local-auth` issuer + `local-init` seed command (after Pylon `--db` / 0047 lands) | Pylon | Scope init |
+| 3 | Validators: expected issuer + explicit JWKS URL + `workfort-local` aud (Flow: aud already supported via `--oidc-audiences`; adding `--oidc-jwks-url`) | each service | sign-in |
+| 4 | Decision 0047 seed import in each service, **accepting caller-supplied keys**. Status: Sharkfin live; Flow `wi_6870722f` PR open; Combine `wi_63314066` and Pylon `wi_a9e6318d` in local review; Hive `wi_4c277444` in progress | each service | bootstrap |
+| 5 | Multi-arch (`amd64`/`arm64`) images on `ghcr.io/work-fort/` (already published per `docs/service-contract.md`). The stack manifest pins them by digest | Scope | — |
+| 6 | Docker/Podman `WorkerLauncher` (`wi_be027755`) | Flow | agents |
+| 7 | Orchestrator + init UI | Scope (after `wi_30ac1e98` lands) | — |
+| 8 | ~~Roadmap/naming update on docs.workfort.dev~~ done (`617b57f`) | WorkFort | — |
+
+Items 2, 3, 4, 5 and 6 can run in parallel once this doc is approved.
+
+## Open questions
+
+1. ~~Image registry~~ resolved: public multi-arch images on `ghcr.io/work-fort/` (#scope#4259).
+2. **Windows support for the Phase 1 desktop build** (WebView2 vs the Linux WebKitGTK shims). That needs its own
+   follow-up ticket.
+3. ~~Resource defaults~~ resolved: see Agents → Sizing.
