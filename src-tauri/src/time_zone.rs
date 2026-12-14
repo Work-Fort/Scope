@@ -63,13 +63,24 @@ fn fixed_offset_zone(east_minutes: i32) -> String {
     format!("{sign}{:02}:{:02}", abs / 60, abs % 60)
 }
 
+#[cfg(unix)]
+unsafe extern "C" {
+    /// POSIX `tzset(3)` (not bound by the `libc` crate on every target).
+    fn tzset();
+}
+
 /// The system's current UTC offset (minutes east), from libc `localtime_r`
 /// (`tm_gmtoff`), i.e. the system tzdata.
 #[cfg(unix)]
 fn system_offset_minutes() -> Option<i32> {
-    // SAFETY: `time` with a null pointer only returns the time; `localtime_r`
-    // writes into the zeroed `tm` we own and returns null on failure.
+    // SAFETY: `tzset` takes no arguments; `time` with a null pointer only
+    // returns the time; `localtime_r` writes into the zeroed `tm` we own and
+    // returns null on failure.
     unsafe {
+        // `localtime_r` is not required to re-read the zone (glibc caches
+        // it); `tzset` picks up `/etc/localtime` / `$TZ` changes made while
+        // the app runs.
+        tzset();
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
