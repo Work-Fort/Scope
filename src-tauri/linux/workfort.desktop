@@ -8,4 +8,4 @@ Icon=workfort
 Terminal=false
 Categories=Network;Chat;InstantMessaging;
 StartupNotify=true
-StartupWMClass=com.workfort.app
+StartupWMClass=workfort

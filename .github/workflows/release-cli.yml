@@ -232,12 +232,12 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur_key"
 
           git clone ssh://aur@aur.archlinux.org/workfort.git aur-repo
-          cp aur/PKGBUILD aur/.SRCINFO aur-repo/
+          cp aur/PKGBUILD aur/.SRCINFO aur/workfort.install aur-repo/
 
           cd aur-repo
           git config user.name "Kaz Walker"
           git config user.email "me@kazatron.com"
-          git add PKGBUILD .SRCINFO
+          git add PKGBUILD .SRCINFO workfort.install
           if ! git diff --cached --quiet; then
             VERSION=$(echo "$TAG" | sed 's/^v//')
             git commit -m "Update to v${VERSION}"

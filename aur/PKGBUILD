@@ -6,12 +6,13 @@
 pkgname=workfort
 pkgver=0.0.0
 pkgrel=1
-pkgdesc='WorkFort desktop app (Sharkfin chat and fort services) and headless service shell'
+pkgdesc='Desktop app for Sharkfin chat and fort services, plus the headless service shell'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Work-Fort/Scope'
 license=('Apache-2.0')
+# at-spi2-core: libatk-1.0 is linked directly by src-tauri/csrc (ATK guard).
 depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'glib2' 'cairo' 'pango'
-         'gdk-pixbuf2' 'hicolor-icon-theme' 'gcc-libs' 'glibc')
+         'gdk-pixbuf2' 'at-spi2-core' 'hicolor-icon-theme' 'gcc-libs' 'glibc')
 optdepends=('xdg-utils: open sign-in in the default browser'
             'libnotify: desktop notification daemon client')
 makedepends=('rust' 'cargo' 'nodejs' 'pnpm' 'pkg-config')
@@ -19,6 +20,8 @@ makedepends=('rust' 'cargo' 'nodejs' 'pnpm' 'pkg-config')
 # libsqlite3-sys objects become GCC LTO bitcode and the sqlx-macros proc-macro
 # fails to dlopen ("undefined symbol: sqlite3_commit_hook").
 options=('!lto')
+# 0.21.0 repurposed /usr/bin/workfort (headless server -> desktop app).
+install=workfort.install
 source=("${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
