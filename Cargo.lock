@@ -6679,8 +6679,10 @@ dependencies = [
 name = "workfort"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "futures-util",
  "log",
+ "pkg-config",
  "reqwest 0.12.28",
  "scope-core",
  "serde",

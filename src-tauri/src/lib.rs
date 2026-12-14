@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod atk_guard;
 mod auth;
 #[cfg(desktop)]
 mod desktop_notify;
@@ -180,6 +182,9 @@ fn cancel_oidc_loopback() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    atk_guard::install();
+
     let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
     #[cfg(desktop)]
     let builder = builder
