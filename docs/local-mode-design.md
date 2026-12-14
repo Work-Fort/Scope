@@ -195,6 +195,32 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
    **at most 2 concurrent workers**. Preflight reads the engine VM's resources: below 8 GiB it sets concurrency to 1,
    and below 6 GiB it warns the user to enlarge the Docker/Podman VM.
 
+## Agent providers and credentials
+
+This is the user-facing configuration surface in the WorkFort application: **Settings → Agent providers**. It
+follows Adjutant's dual-mode design (#workfort#4264; Adjutant tracks it in `ins_780065de`), so the exact
+fields will follow that design.
+
+| Provider type | Adjutant mode | User enters | Notes |
+|---|---|---|---|
+| ACP agent CLI (e.g. Claude Code) | ACP | Sign-in through the CLI's own login flow | The CLI binary comes from the `workfort-tools` volume (Agents §6) |
+| Anthropic API | native | API key, optional **base URL** | — |
+| OpenAI-compatible | native | **base URL** + API key | Covers proxies such as Langfuse |
+| GitHub Copilot | native | GitHub sign-in (device flow) | Token refresh is handled by Adjutant |
+
+- **Storage:** the OS keychain in the app is the source of truth. On save, the app pushes the credential into
+  Flow's secret store through Flow's API, over the local static-key channel. Flow delivers it to workers the same
+  way as other keys (Agents §3: files only, never env). Removing a provider deletes it from both places.
+- **Selection:** one provider is marked as the default. Each project (and each work item, as an override) can name
+  a different provider, and Flow passes that choice to the worker it spawns.
+- **Base URLs that point at the host:** inside a container, `localhost` / `127.0.0.1` is the container itself. If a
+  base URL names the host's loopback, the app rewrites it to `host.docker.internal` (Docker Desktop, OrbStack) or
+  `host.containers.internal` (Podman) and shows that it did. Preflight checks that the engine supports the alias.
+- **ACP sign-in flows** run in a short-lived helper container that has the tools volume mounted. The resulting
+  credential files are captured into Flow's secret store, so users never sign in again per worker.
+- **Validation:** "Test" runs a minimal request through a one-shot worker container on `workfort-local`, so it
+  checks the same network path the agents use.
+
 ## Dependencies and sequencing
 
 | # | Item | Owner | Blocks |
@@ -207,8 +233,9 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
 | 6 | Docker/Podman `WorkerLauncher` (`wi_be027755`) | Flow | agents |
 | 7 | Orchestrator + init UI | Scope (after `wi_30ac1e98` lands) | — |
 | 8 | ~~Roadmap/naming update on docs.workfort.dev~~ done (`617b57f`) | WorkFort | — |
+| 9 | Adjutant dual-mode (ACP + native Anthropic / OpenAI-compatible / Copilot), `ins_780065de` | Adjutant | provider settings |
 
-Items 2, 3, 4, 5 and 6 can run in parallel once this doc is approved.
+Items 2, 3, 4, 5, 6 and 9 can run in parallel once this doc is approved.
 
 ## Open questions
 
