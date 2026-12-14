@@ -87,6 +87,9 @@ fn default_urgency() -> Urgency {
 /// none at all; the shell mounts chat at `/chat`. When the frame names a
 /// channel (or the route does), the result is
 /// `/chat?channel=<name>&message_id=<id>`. Other routes pass through unchanged.
+///
+/// Sharkfin's seq-addressed routes (`/chat?channel=<uuid>&seq=<n>`) already name
+/// the message, so they pass through unchanged and never gain a `message_id`.
 pub fn resolve_notification_route(
     route: Option<&str>,
     channel: Option<&str>,
@@ -156,7 +159,10 @@ fn build_chat_route(
             pairs.push(("channel".to_string(), c.to_string()));
         }
     }
-    if let Some(id) = message_id.filter(|id| *id > 0) {
+    // A `seq` already addresses the message; the global id would be a second,
+    // conflicting target.
+    let has_seq = pairs.iter().any(|(k, _)| k == "seq");
+    if let Some(id) = message_id.filter(|id| *id > 0 && !has_seq) {
         if !pairs.iter().any(|(k, _)| k == "message_id") {
             pairs.push(("message_id".to_string(), id.to_string()));
         }
@@ -628,6 +634,31 @@ mod tests {
         assert_eq!(
             resolve_notification_route(Some("/chat?messageId=8"), Some("ops"), Some(9)).as_deref(),
             Some("/chat?message_id=8&channel=ops")
+        );
+    }
+
+    #[test]
+    fn resolve_route_passes_seq_routes_through_without_message_id() {
+        let uuid = "3f1c0e9a-1b2c-4d5e-8f90-123456789abc";
+        let route = format!("/chat?channel={uuid}&seq=42");
+        assert_eq!(
+            resolve_notification_route(Some(&route), Some("ops"), Some(9001)).as_deref(),
+            Some(route.as_str())
+        );
+        assert_eq!(
+            resolve_notification_route(Some(&route), None, None).as_deref(),
+            Some(route.as_str())
+        );
+        // Sharkfin web-root form maps to /chat, still without message_id.
+        assert_eq!(
+            resolve_notification_route(Some(&format!("/?channel={uuid}&seq=7")), None, Some(5))
+                .as_deref(),
+            Some(format!("/chat?channel={uuid}&seq=7").as_str())
+        );
+        // A seq route that omits the channel takes it from the frame.
+        assert_eq!(
+            resolve_notification_route(Some("/chat?seq=3"), Some(uuid), Some(5)).as_deref(),
+            Some(format!("/chat?seq=3&channel={uuid}").as_str())
         );
     }
 

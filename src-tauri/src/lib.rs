@@ -151,6 +151,27 @@ async fn proxy_http(
 
 // ── Desktop shell commands ──────────────────────────────────────────
 
+/// Raises a native desktop toast; clicking it focuses Scope and emits
+/// `workfort://open-route` with `route`. The frontend applies mute/quiet-hours/focus
+/// gating before calling this.
+#[tauri::command]
+fn show_desktop_notification(
+    app: tauri::AppHandle,
+    title: String,
+    body: Option<String>,
+    route: Option<String>,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        desktop_notify::show(&app, title, body, route)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, title, body, route);
+        Err("desktop notifications are not supported on this platform".into())
+    }
+}
+
 /// Opens an http(s) URL in the user's default browser (desktop sign-in).
 #[tauri::command]
 fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
@@ -221,6 +242,7 @@ pub fn run() {
             get_preference,
             set_preference,
             open_external_url,
+            show_desktop_notification,
             cancel_oidc_loopback,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {

@@ -4,7 +4,13 @@
 //! WebSocket open for the default fort's stored OIDC session. Each delivery is
 //! persisted by `NotificationSubscriber` and forwarded to the webview as a
 //! Tauri event; the frontend owns display policy (mute, quiet hours, window
-//! focus) and raises the native notification through `tauri-plugin-notification`.
+//! focus) and asks Rust to raise the native toast via [`show`].
+//!
+//! On Linux the toast is raised with `notify-rust` and a freedesktop `default`
+//! action, so clicking it focuses the main window and emits
+//! [`OPEN_ROUTE_EVENT`] with the notification's route (the shell turns that
+//! into a `workfort:open-route` window event, as Android's `MainActivity` does).
+//! Elsewhere it falls back to `tauri-plugin-notification`.
 //!
 //! Android keeps its own foreground service (`SharkfinNotificationService`),
 //! so this module is only started on desktop.
@@ -13,12 +19,20 @@ use std::time::Duration;
 
 use scope_core::infra::discovery::notifications::{NotificationSubscriber, SubscribeOptions};
 use serde::Serialize;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use crate::proxy::AppState;
 
 /// Tauri event carrying one notification to the frontend.
 pub const NOTIFICATION_EVENT: &str = "workfort://notification";
+
+/// Tauri event carrying the route of a clicked desktop toast to the frontend.
+pub const OPEN_ROUTE_EVENT: &str = "workfort://open-route";
+
+/// Freedesktop action key servers invoke when the toast body is clicked.
+pub const DEFAULT_ACTION: &str = "default";
+
+const MAIN_WINDOW: &str = "main";
 
 const FORT: &str = "default";
 const NO_SESSION_RECHECK: Duration = Duration::from_secs(10);
@@ -38,6 +52,86 @@ pub struct DesktopNotification {
     pub channel: Option<String>,
     pub from: Option<String>,
     pub created_at: String,
+}
+
+/// What a clicked toast acts on; abstracted so the action wiring is testable
+/// without a running Tauri app.
+pub trait ClickTarget {
+    /// Unminimizes, shows and focuses the main window.
+    fn focus_main(&self);
+    /// Hands the route to the frontend.
+    fn open_route(&self, route: &str);
+}
+
+impl<R: tauri::Runtime> ClickTarget for tauri::AppHandle<R> {
+    fn focus_main(&self) {
+        if let Some(window) = self.get_webview_window(MAIN_WINDOW) {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+
+    fn open_route(&self, route: &str) {
+        if let Err(e) = self.emit(OPEN_ROUTE_EVENT, route.to_string()) {
+            log::warn!("failed to emit notification route: {e}");
+        }
+    }
+}
+
+/// Handles the action a toast reported. Only a click (`default`) acts:
+/// dismissals and timeouts (`__closed`) do nothing. Returns whether it acted.
+pub fn handle_action(target: &impl ClickTarget, action: &str, route: Option<&str>) -> bool {
+    if action != DEFAULT_ACTION {
+        return false;
+    }
+    target.focus_main();
+    if let Some(route) = route.map(str::trim).filter(|r| r.starts_with('/')) {
+        target.open_route(route);
+    }
+    true
+}
+
+/// Raises a native toast whose click focuses Scope and opens `route`.
+pub fn show<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    title: String,
+    body: Option<String>,
+    route: Option<String>,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut toast = notify_rust::Notification::new();
+        toast
+            .summary(&title)
+            .auto_icon()
+            .action(DEFAULT_ACTION, "Open");
+        if let Some(body) = body.as_deref().filter(|b| !b.is_empty()) {
+            toast.body(body);
+        }
+        let app = app.clone();
+        // `wait_for_action` blocks until the toast is clicked or closed.
+        std::thread::Builder::new()
+            .name("desktop-notify".into())
+            .spawn(move || match toast.show() {
+                Ok(handle) => handle.wait_for_action(|action| {
+                    handle_action(&app, action, route.as_deref());
+                }),
+                Err(e) => log::warn!("failed to show desktop notification: {e}"),
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = route;
+        let mut builder = app.notification().builder().title(title);
+        if let Some(body) = body.filter(|b| !b.is_empty()) {
+            builder = builder.body(body);
+        }
+        builder.show().map_err(|e| e.to_string())
+    }
 }
 
 /// Builds the subscribe URL base, matching the Android service's query
@@ -150,6 +244,46 @@ mod tests {
             subscribe_url("chat.example.com"),
             "wss://chat.example.com/notifications/subscribe?full_body=true&delay=45s"
         );
+    }
+
+    #[derive(Default)]
+    struct FakeTarget {
+        calls: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl ClickTarget for FakeTarget {
+        fn focus_main(&self) {
+            self.calls.borrow_mut().push("focus".into());
+        }
+        fn open_route(&self, route: &str) {
+            self.calls.borrow_mut().push(format!("open {route}"));
+        }
+    }
+
+    #[test]
+    fn click_focuses_then_opens_route() {
+        let t = FakeTarget::default();
+        let route = "/chat?channel=3f1c0e9a-1b2c-4d5e-8f90-123456789abc&seq=42";
+        assert!(handle_action(&t, DEFAULT_ACTION, Some(route)));
+        assert_eq!(
+            *t.calls.borrow(),
+            vec!["focus".to_string(), format!("open {route}")]
+        );
+    }
+
+    #[test]
+    fn click_without_route_only_focuses() {
+        let t = FakeTarget::default();
+        assert!(handle_action(&t, DEFAULT_ACTION, None));
+        assert!(handle_action(&t, DEFAULT_ACTION, Some("  ")));
+        assert_eq!(*t.calls.borrow(), vec!["focus", "focus"]);
+    }
+
+    #[test]
+    fn dismissal_does_nothing() {
+        let t = FakeTarget::default();
+        assert!(!handle_action(&t, "__closed", Some("/chat?channel=ops")));
+        assert!(t.calls.borrow().is_empty());
     }
 
     #[test]

@@ -27,3 +27,8 @@ log = "0.4"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-opener = "2"
+
+# Raise desktop toasts directly so a click carries the message route
+# (tauri-plugin-notification's shim does not deliver clicks on freedesktop).
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = "4.11"

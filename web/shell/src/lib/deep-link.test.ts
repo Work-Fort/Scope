@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPendingDeepLink,
+  listenOpenRoute,
   navigateDeepLink,
   notificationRoute,
   openNotificationTarget,
@@ -59,6 +60,17 @@ describe('parseDeepLink', () => {
     });
   });
 
+  it('keeps a seq-addressed chat route and exposes seq', () => {
+    const uuid = '3f1c0e9a-1b2c-4d5e-8f90-123456789abc';
+    expect(parseDeepLink(`/chat?channel=${uuid}&seq=42`)).toMatchObject({
+      path: '/chat',
+      search: `?channel=${uuid}&seq=42`,
+      channel: uuid,
+      messageId: null,
+      seq: '42',
+    });
+  });
+
   it('rejects empty and bare-root routes', () => {
     expect(parseDeepLink('')).toBeNull();
     expect(parseDeepLink('/')).toBeNull();
@@ -110,6 +122,72 @@ describe('openNotificationTarget', () => {
     const navigate = vi.fn();
     expect(openNotificationTarget({}, 'home', '/forts/home', navigate)).toBe(false);
     expect(openNotificationTarget({ route: '/chat' }, undefined, '/', navigate)).toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe('listenOpenRoute', () => {
+  const uuid = '3f1c0e9a-1b2c-4d5e-8f90-123456789abc';
+  const route = `/chat?channel=${uuid}&seq=42`;
+
+  afterEach(() => clearPendingDeepLink());
+
+  function capture() {
+    const deepLinks: unknown[] = [];
+    const openChannels: unknown[] = [];
+    const onDeepLink = (ev: Event) => deepLinks.push((ev as CustomEvent).detail);
+    const onOpenChannel = (ev: Event) => openChannels.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:deep-link', onDeepLink);
+    window.addEventListener('workfort:open-channel', onOpenChannel);
+    return {
+      deepLinks,
+      openChannels,
+      stop: () => {
+        window.removeEventListener('workfort:deep-link', onDeepLink);
+        window.removeEventListener('workfort:open-channel', onOpenChannel);
+      },
+    };
+  }
+
+  it('navigates and dispatches deep-link events on every open-route, even on /chat', async () => {
+    const navigate = vi.fn();
+    const stop = listenOpenRoute(() => ({ fort: 'home', pathname: '/forts/home/chat' }), navigate);
+    const seen = capture();
+
+    window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: route }));
+    await Promise.resolve();
+    window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: route }));
+    await Promise.resolve();
+    seen.stop();
+    stop();
+
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(navigate).toHaveBeenLastCalledWith(`/forts/home${route}`);
+    expect(seen.deepLinks).toHaveLength(2);
+    expect(seen.deepLinks[0]).toMatchObject({ channel: uuid, seq: '42', messageId: null });
+    expect(seen.openChannels).toEqual([
+      { channel: uuid, messageId: null, seq: '42' },
+      { channel: uuid, messageId: null, seq: '42' },
+    ]);
+    expect(pendingDeepLink()).toBeNull();
+  });
+
+  it('leaves the target pending when chat is not mounted yet', () => {
+    const navigate = vi.fn();
+    const stop = listenOpenRoute(() => ({ fort: 'home', pathname: '/forts/home/nexus' }), navigate);
+    window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: route }));
+    stop();
+    expect(navigate).toHaveBeenCalledWith(`/forts/home${route}`);
+    expect(pendingDeepLink()).toMatchObject({ channel: uuid, seq: '42' });
+  });
+
+  it('ignores non-route payloads and stops after cleanup', () => {
+    const navigate = vi.fn();
+    const stop = listenOpenRoute(() => ({ fort: 'home', pathname: '/forts/home/chat' }), navigate);
+    window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: 'chat' }));
+    window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: 42 }));
+    stop();
+    window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: route }));
     expect(navigate).not.toHaveBeenCalled();
   });
 });

@@ -8,6 +8,8 @@ export interface DeepLinkTarget {
   hash: string;
   channel: string | null;
   messageId: string | null;
+  /** Per-channel message sequence (`/chat?channel=<uuid>&seq=<n>`), if any. */
+  seq: string | null;
 }
 
 const [pendingDeepLink, setPendingDeepLinkSignal] = createSignal<DeepLinkTarget | null>(null);
@@ -83,6 +85,7 @@ export function parseDeepLink(rawRoute: string): DeepLinkTarget | null {
   }
 
   const messageId = params.get('message_id');
+  const seq = params.get('seq');
   const query = params.toString();
 
   return {
@@ -93,6 +96,7 @@ export function parseDeepLink(rawRoute: string): DeepLinkTarget | null {
     hash: parsed.hash,
     channel: channel || null,
     messageId: messageId || null,
+    seq: seq || null,
   };
 }
 
@@ -107,6 +111,7 @@ export function dispatchDeepLink(target: DeepLinkTarget): void {
         detail: {
           channel: target.channel,
           messageId: target.messageId,
+          ...(target.seq ? { seq: target.seq } : {}),
         },
       }),
     );
@@ -135,6 +140,29 @@ export function navigateDeepLink(
       clearPendingDeepLink();
     });
   }
+}
+
+/** Window event carrying a route to open (Android `MainActivity`, desktop toast clicks). */
+export const OPEN_ROUTE_EVENT = 'workfort:open-route';
+
+/**
+ * Routes `workfort:open-route` window events through {@link navigateDeepLink}.
+ * Each event re-dispatches the deep-link events when the service is already
+ * mounted, so clicking the same notification twice still reaches chat.
+ * Returns a cleanup function.
+ */
+export function listenOpenRoute(
+  context: () => { fort: string; pathname: string },
+  navigate: (to: string) => void,
+): () => void {
+  const handler = (ev: Event) => {
+    const route = (ev as CustomEvent<unknown>).detail;
+    if (typeof route !== 'string' || !route.startsWith('/')) return;
+    const { fort, pathname } = context();
+    navigateDeepLink(route, fort, pathname, navigate);
+  };
+  window.addEventListener(OPEN_ROUTE_EVENT, handler);
+  return () => window.removeEventListener(OPEN_ROUTE_EVENT, handler);
 }
 
 /** Fields of a shell notification that can address a deep-link target. */
