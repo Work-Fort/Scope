@@ -6682,6 +6682,7 @@ dependencies = [
  "cc",
  "futures-util",
  "log",
+ "notify-rust",
  "pkg-config",
  "reqwest 0.12.28",
  "scope-core",

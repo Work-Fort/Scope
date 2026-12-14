@@ -1,11 +1,14 @@
 import {
   DESKTOP_NOTIFICATION_EVENT,
+  DESKTOP_OPEN_ROUTE_EVENT,
   isAndroid,
   isTauri,
   listenTauri,
   OIDC_CALLBACK_EVENT,
+  showDesktopNotification,
   type DesktopNotificationPayload,
 } from './mobile';
+import { notificationRoute, OPEN_ROUTE_EVENT } from './deep-link';
 import { addNotification, isNotificationsSuppressed, type ShellNotification } from '../stores/notifications';
 
 let installed = false;
@@ -33,26 +36,22 @@ export function shouldShowNative(opts: { suppressed: boolean; focused: boolean; 
   return opts.hidden || !opts.focused;
 }
 
-async function ensurePermission(): Promise<boolean> {
-  if (typeof Notification === 'undefined') return false;
-  if (Notification.permission === 'granted') return true;
-  if (Notification.permission === 'denied') return false;
-  try {
-    return (await Notification.requestPermission()) === 'granted';
-  } catch {
-    return false;
-  }
+/** The route a desktop toast click opens: the payload route, else its channel. */
+export function toastRoute(p: Pick<DesktopNotificationPayload, 'route' | 'channel'>): string | null {
+  return notificationRoute({ route: p.route, channel: p.channel });
 }
 
-function showNative(n: ShellNotification): void {
-  void ensurePermission().then((granted) => {
-    if (!granted) return;
-    try {
-      // tauri-plugin-notification replaces window.Notification with a native shim.
-      new Notification(n.title, { body: n.body });
-    } catch {
-      // Ignore: the bell still has the notification.
-    }
+/** Hands a clicked toast's route to the shell router (`workfort:open-route`). */
+export function forwardOpenRoute(route: unknown): void {
+  if (typeof route !== 'string' || !route.startsWith('/')) return;
+  window.dispatchEvent(new CustomEvent(OPEN_ROUTE_EVENT, { detail: route }));
+}
+
+function showNative(n: ShellNotification, route: string | null): void {
+  // Rust raises the toast so its click can carry the route (the
+  // tauri-plugin-notification web shim drops clicks on Linux).
+  void showDesktopNotification({ title: n.title, body: n.body, route }).catch(() => {
+    // Ignore: the bell still has the notification.
   });
 }
 
@@ -60,6 +59,7 @@ function showNative(n: ShellNotification): void {
  * Desktop (non-Android Tauri) bridge for Rust-side events:
  * - `workfort://oidc-callback` → `workfort:oidc-callback` window event the sign-in form handles.
  * - `workfort://notification` → shell bell + native notification (respecting mute/quiet/focus).
+ * - `workfort://open-route` (toast clicked) → `workfort:open-route` window event the shell routes.
  */
 export function installDesktopBridge(): void {
   if (installed || !isTauri() || isAndroid()) return;
@@ -68,6 +68,8 @@ export function installDesktopBridge(): void {
   void listenTauri<string>(OIDC_CALLBACK_EVENT, (url) => {
     if (url) window.dispatchEvent(new CustomEvent('workfort:oidc-callback', { detail: url }));
   });
+
+  void listenTauri<string>(DESKTOP_OPEN_ROUTE_EVENT, forwardOpenRoute);
 
   let localId = -1;
   void listenTauri<DesktopNotificationPayload>(DESKTOP_NOTIFICATION_EVENT, (payload) => {
@@ -80,7 +82,7 @@ export function installDesktopBridge(): void {
         hidden: document.hidden,
       })
     ) {
-      showNative(n);
+      showNative(n, toastRoute(payload));
     }
   });
 }

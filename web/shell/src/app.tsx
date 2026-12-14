@@ -12,7 +12,7 @@ import { Navigate, Route, Router, useLocation, useNavigate, useParams } from '@s
 import { services, startPolling, stopPolling, isSetupMode, isAuthRequired, isSessionChecked, clearAuthRequired, clearSetupMode } from './stores/services';
 import { fetchForts } from './lib/api';
 import { consumePendingRoute } from './lib/mobile';
-import { navigateDeepLink } from './lib/deep-link';
+import { listenOpenRoute, navigateDeepLink } from './lib/deep-link';
 import './stores/theme';
 import ShellLayout from './components/shell-layout';
 import ServiceMount from './components/service-mount';
@@ -80,14 +80,11 @@ const FortShell: Component = (props: { children?: any }) => {
   });
 
   createEffect(() => {
-    const handler = (ev: Event) => {
-      const route = (ev as CustomEvent<string>).detail;
-      if (route && route.startsWith('/')) {
-        openDeepLinkRoute(route);
-      }
-    };
-    window.addEventListener('workfort:open-route', handler);
-    onCleanup(() => window.removeEventListener('workfort:open-route', handler));
+    const stop = listenOpenRoute(
+      () => ({ fort: params.fort, pathname: location.pathname }),
+      navigate,
+    );
+    onCleanup(stop);
   });
 
   onCleanup(() => stopPolling());

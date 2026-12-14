@@ -229,6 +229,25 @@ export async function cancelOidcLoopback(): Promise<void> {
 /** Tauri event names emitted by the desktop Rust side. */
 export const OIDC_CALLBACK_EVENT = 'workfort://oidc-callback';
 export const DESKTOP_NOTIFICATION_EVENT = 'workfort://notification';
+/** Emitted with a route when the user clicks a desktop toast. */
+export const DESKTOP_OPEN_ROUTE_EVENT = 'workfort://open-route';
+
+/**
+ * Asks Rust to raise a native toast; clicking it focuses the window and emits
+ * {@link DESKTOP_OPEN_ROUTE_EVENT} with `route`.
+ */
+export async function showDesktopNotification(params: {
+  title: string;
+  body?: string | null;
+  route?: string | null;
+}): Promise<void> {
+  if (!isTauriDesktop()) return;
+  await invokeTauri<void>('show_desktop_notification', {
+    title: params.title,
+    body: params.body ?? null,
+    route: params.route ?? null,
+  });
+}
 
 export interface DesktopNotificationPayload {
   id?: number | null;
