@@ -85,6 +85,12 @@ preflight checklist → "Initialize a local WorkFort cluster" → progress (pull
 sign-in → fort is active. Generic pieces such as the step checklist, the progress log and the container-status row
 should be built as reusable `@voidable` components.
 
+**Mobile (Android/iOS): no mode selection.** Phones have no container runtime, so the Local WorkFort option is
+never shown there and the setup screen keeps only the existing remote options (Direct / Pylon). The orchestrator
+module is compiled only for desktop (`#[cfg(desktop)]`), and its Tauri commands aren't registered on mobile. A
+phone can't reach a desktop's Local WorkFort either, because ports bind to `127.0.0.1` only. Making that possible
+is a possible future option (an explicit LAN or Tailnet exposure toggle) and is out of scope for v1.
+
 ## Auth
 
 ### Humans: Pylon `--local-auth` (owned by @pylon)
@@ -195,6 +201,44 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
    **at most 2 concurrent workers**. Preflight reads the engine VM's resources: below 8 GiB it sets concurrency to 1,
    and below 6 GiB it warns the user to enlarge the Docker/Podman VM.
 
+## Agent providers and credentials
+
+This is the user-facing configuration surface in the WorkFort application: **Settings → Agent providers**. It
+follows Adjutant's dual-mode design (#workfort#4264; Adjutant tracks it in `ins_780065de`), so the exact
+fields will follow that design.
+
+| Provider type | Adjutant mode | User enters | Notes |
+|---|---|---|---|
+| ACP agent CLI (e.g. Claude Code) | ACP | Sign-in through the CLI's own login flow | The CLI binary comes from the `workfort-tools` volume (Agents §6) |
+| Anthropic API | native | API key, optional **base URL** | — |
+| OpenAI-compatible | native | **base URL** + API key | Covers proxies such as Langfuse |
+| GitHub Copilot | native | GitHub sign-in (device flow) | Token refresh is handled by Adjutant |
+
+- **Storage:** the OS keychain in the app is the source of truth. On save, the app pushes the credential into
+  Flow's secret store through Flow's API, over the local static-key channel. Flow delivers it to workers the same
+  way as other keys (Agents §3: files only, never env). Removing a provider deletes it from both places.
+- **Selection:** one provider is marked as the default. Each project (and each work item, as an override) can name
+  a different provider, and Flow passes that choice to the worker it spawns.
+- **Base URLs that point at the host:** inside a container, `localhost` / `127.0.0.1` is the container itself. If a
+  base URL names the host's loopback, the app rewrites it to `host.docker.internal` (Docker Desktop, OrbStack) or
+  `host.containers.internal` (Podman) and shows that it did. Preflight checks that the engine supports the alias.
+- **ACP sign-in flows** run in a short-lived helper container that has the tools volume mounted. The resulting
+  credential files are captured into Flow's secret store, so users never sign in again per worker.
+- **Model:** each provider has a default **model** field. Projects and work items can override the provider, the
+  model, or both, and Flow passes the resolved pair to the worker (Adjutant pins it, `wi_10e5fccb`).
+- **TLS for custom base URLs:** each provider can optionally take a **custom CA bundle** and an **mTLS client
+  cert/key** for its base URL. These are stored like keys (keychain → Flow secret store → files) and exposed to
+  Adjutant as `*_FILE` settings.
+- **Credential refresh has a single owner.** Workers mount provider credentials **read-only** and never write them
+  back. Flow owns refresh for captured ACP and Copilot credentials. Before expiry, Flow runs a short-lived Adjutant
+  refresh container (it holds the provider's refresh token), writes the result to its secret store, and new workers
+  get the fresh copy. Running workers pick it up on their next spawn. The refresh container runs Adjutant's existing
+  `--auth-keeper` logic, so there's no second implementation. Flow runs **at most one refresh per credential at a
+  time**, because refresh tokens rotate on each use (#workfort#4360). Details are in `wi_10e5fccb`.
+- **Validation:** "Test" runs a minimal request through a one-shot worker container on `workfort-local`, so it
+  checks the same network path the agents use. It shows the **resolved provider, model and base URL** along with
+  the result.
+
 ## Dependencies and sequencing
 
 | # | Item | Owner | Blocks |
@@ -207,8 +251,10 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
 | 6 | Docker/Podman `WorkerLauncher` (`wi_be027755`) | Flow | agents |
 | 7 | Orchestrator + init UI | Scope (after `wi_30ac1e98` lands) | — |
 | 8 | ~~Roadmap/naming update on docs.workfort.dev~~ done (`617b57f`) | WorkFort | — |
+| 9 | Adjutant dual-mode (ACP + native Anthropic / OpenAI-compatible / Copilot), `wi_10e5fccb` in `ins_780065de` | Adjutant | provider settings |
+| 10 | One uniform key API on **Hive's existing `/v1/api-keys` shape**, used by Flow's `HTTPKeyMinter` (#scope#4301): `POST /v1/api-keys` `{name, principal, scopes?, expires_at?}` → `{id, key, …}` (creates the agent identity if missing); `GET /v1/api-keys?principal=`; `DELETE /v1/api-keys/{id}` (`404` counts as success). Each worker gets its own identity, `local-worker-<wi-with-hyphens>`, and teardown lists that identity's keys and revokes them all. Hive: exists. Sharkfin: `wi_03753408`. Combine: `wi_54da3588`. The seed grants Flow `agent:manage` (Hive), `policy:admin` (Combine) and identity admin (Sharkfin); each seed also defines a **`local-worker` role** (standard agent permissions), which 0047 policy grants to every principal matching `local-worker-*`, so a newly minted key can do its job (#scope#4304); **worker keys always carry explicit, minimal `scopes`**, taken from Flow's seed per service. Flow refuses to mint with an empty list, because in some services an unscoped key with no policy loaded is all-powerful (#scope#4308). Local mode always starts services with their seeded 0047 policy loaded, and **every service refuses to start in local mode without one**. Each 0047 matcher needs prefix-glob principals (`local-worker-*`, trailing `*` only); Hive is adding them in `wi_31249bf0` Combine's base URL is `<combine>/api` | Sharkfin, Combine, Pylon (seed) | agents |
 
-Items 2, 3, 4, 5 and 6 can run in parallel once this doc is approved.
+Items 2, 3, 4, 5, 6, 9 and 10 can run in parallel once this doc is approved.
 
 ## Open questions
 
