@@ -6681,6 +6681,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "futures-util",
+ "libc",
  "log",
  "pkg-config",
  "reqwest 0.12.28",

@@ -6,6 +6,7 @@ mod desktop_notify;
 mod hour_cycle;
 mod loopback;
 mod proxy;
+mod time_zone;
 
 use proxy::{proxy_with_refresh, should_proxy, AppState};
 use scope_core::config;
@@ -216,6 +217,7 @@ pub fn run() {
             auth::oidc_logout,
             auth::update_notification_cursor,
             hour_cycle::get_system_hour_cycle,
+            time_zone::get_host_time_zone,
             get_ws_proxy_port,
             proxy_http,
             get_notifications,
