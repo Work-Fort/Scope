@@ -725,3 +725,10 @@ void-nav-bar {
   border-color: var(--void-color-primary);
   color: var(--void-white);
 }
+
+/* Undecorated Tauri desktop window: the top bar is the drag handle
+   (see lib/drag-region.ts). Don't select text while dragging. */
+[data-tauri-drag-region] {
+  -webkit-user-select: none;
+  user-select: none;
+}

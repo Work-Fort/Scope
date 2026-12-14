@@ -19,6 +19,7 @@ import { isTauri, oidcLogout, stopAndroidNotifications, hasNativeDictation } fro
 import { cycleWhisperModel, dictationModel } from '../lib/dictation';
 import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
+import { dragRegion } from '../lib/drag-region';
 
 const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   const navigate = useNavigate();
@@ -137,7 +138,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   );
 
   return (
-    <void-nav-bar class="shell-nav">
+    <void-nav-bar class="shell-nav" data-tauri-drag-region={dragRegion}>
       <Show when={props.hasSidebar}>
         <button
           type="button"
@@ -156,11 +157,11 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         {renderMenu('start')}
       </Show>
 
-      <void-brand>
+      <void-brand data-tauri-drag-region={dragRegion}>
         <AppLauncher />
       </void-brand>
 
-      <void-nav-links class="shell-nav__tabs">
+      <void-nav-links class="shell-nav__tabs" data-tauri-drag-region={dragRegion}>
         <For each={navServices()}>
           {(svc) => (
             <a
@@ -177,9 +178,9 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         </For>
       </void-nav-links>
 
-      <void-spacer />
+      <void-spacer data-tauri-drag-region={dragRegion} />
 
-      <span class="shell-nav-controls">
+      <span class="shell-nav-controls" data-tauri-drag-region={dragRegion}>
         <NotificationBell />
       </span>
 
