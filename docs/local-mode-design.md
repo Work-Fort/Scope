@@ -28,8 +28,9 @@ in place of Nexus.
         │ HTTP via 127.0.0.1:<published ports>       │ Docker Engine API
         ▼                                            ▼ (Docker / Podman socket)
 ┌──────────────── bridge network `workfort-local` ────────────────┐
-│ pylon  sharkfin  hive  flow  combine     workfort-adjutant-<wi> (by Flow) │
-│ (one container each, named volume each)                          │
+│ pylon  sharkfin  hive  flow  combine                           │
+│ workfort-adjutant-<wi> (spawned by Flow)                       │
+│ (one container each, named volume each)                        │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
