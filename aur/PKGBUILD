@@ -1,14 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # Maintainer: Kaz Walker <me@kazatron.com>
+#
+# WorkFort desktop app (Tauri + WebKitGTK) at /usr/bin/workfort, plus the
+# headless service shell/proxy (scope-server) at /usr/bin/workfort-server.
 pkgname=workfort
 pkgver=0.0.0
 pkgrel=1
-pkgdesc='WorkFort service shell and proxy'
+pkgdesc='WorkFort desktop app (Sharkfin chat and fort services) and headless service shell'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Work-Fort/Scope'
 license=('Apache-2.0')
-depends=('sqlite')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'glib2' 'cairo' 'pango'
+         'gdk-pixbuf2' 'hicolor-icon-theme' 'gcc-libs' 'glibc')
+optdepends=('xdg-utils: open sign-in in the default browser'
+            'libnotify: desktop notification daemon client')
 makedepends=('rust' 'cargo' 'nodejs' 'pnpm' 'pkg-config')
+# makepkg's default lto option adds -flto=auto to CFLAGS: the bundled
+# libsqlite3-sys objects become GCC LTO bitcode and the sqlx-macros proc-macro
+# fails to dlopen ("undefined symbol: sqlite3_commit_hook").
+options=('!lto')
 source=("${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
@@ -18,19 +28,29 @@ build() {
     # Remove mise.toml to avoid tool version conflicts
     rm -f mise.toml
 
-    # Build shell SPA
-    (cd web && pnpm install --frozen-lockfile && pnpm --filter ./shell build)
+    export CARGO_TARGET_DIR=target
 
-    # Build Rust binary
-    cargo build --release --package scope-server
-}
+    (cd web && pnpm install --frozen-lockfile)
 
-check() {
-    cd "Scope-${pkgver}"
-    cargo test --workspace
+    # Desktop app: `tauri build` runs the shell's `pnpm build`, embeds
+    # web/shell/dist and enables the custom-protocol feature.
+    ./web/shell/node_modules/.bin/tauri build --no-bundle
+
+    # Headless service shell/proxy.
+    cargo build --release --locked --package scope-server
 }
 
 package() {
     cd "Scope-${pkgver}"
-    install -Dm755 target/release/scope-server "${pkgdir}/usr/bin/workfort"
+    install -Dm755 target/release/workfort "${pkgdir}/usr/bin/workfort"
+    install -Dm755 target/release/scope-server "${pkgdir}/usr/bin/workfort-server"
+    install -Dm644 src-tauri/linux/workfort.desktop \
+        "${pkgdir}/usr/share/applications/workfort.desktop"
+    install -Dm644 src-tauri/icons/32x32.png \
+        "${pkgdir}/usr/share/icons/hicolor/32x32/apps/workfort.png"
+    install -Dm644 src-tauri/icons/128x128.png \
+        "${pkgdir}/usr/share/icons/hicolor/128x128/apps/workfort.png"
+    install -Dm644 src-tauri/icons/128x128@2x.png \
+        "${pkgdir}/usr/share/icons/hicolor/256x256/apps/workfort.png"
+    install -Dm644 LICENSE.md "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.md"
 }

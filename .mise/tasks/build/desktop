@@ -16,7 +16,7 @@ fi
 
 # `tauri build` runs the shell's beforeBuildCommand (pnpm build), embeds
 # web/shell/dist, and enables the custom-protocol feature. Bundling (deb/rpm/
-# AppImage) is left to packaging; Arch uses aur/workfort-desktop/PKGBUILD.
+# AppImage) is left to packaging; Arch uses aur/PKGBUILD.
 ./web/shell/node_modules/.bin/tauri build --no-bundle "$@"
 
-echo "Built target/release/workfort (install as workfort-desktop; see aur/workfort-desktop/PKGBUILD)"
+echo "Built target/release/workfort (packaged as /usr/bin/workfort by aur/PKGBUILD)"
