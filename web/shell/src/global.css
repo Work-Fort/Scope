@@ -245,10 +245,6 @@ void-nav-bar {
   color: var(--void-color-text);
 }
 
-.shell-nav__tabs void-status-dot {
-  margin-right: var(--void-space-xs);
-}
-
 .shell-sidebar {
   grid-area: sidebar;
   border-right: 1px solid var(--void-color-border);

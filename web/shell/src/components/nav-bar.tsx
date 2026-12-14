@@ -171,7 +171,6 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
                 navigate(`/forts/${params.fort}${svc.route}`);
               }}
             >
-              <void-status-dot status={svc.connected ? 'online' : 'offline'} />
               {svc.label}
             </a>
           )}
