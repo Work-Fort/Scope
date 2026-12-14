@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Type-check and unit-test the shell SPA"
+set -euo pipefail
+
+cd web
+pnpm install --frozen-lockfile
+cd shell
+pnpm typecheck
+pnpm test

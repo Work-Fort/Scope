@@ -1,0 +1,115 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearPendingDeepLink,
+  navigateDeepLink,
+  notificationRoute,
+  openNotificationTarget,
+  parseDeepLink,
+  pendingDeepLink,
+} from './deep-link';
+
+describe('parseDeepLink', () => {
+  it('parses a chat route with channel and message_id', () => {
+    const t = parseDeepLink('/chat?channel=ops&message_id=42');
+    expect(t).toMatchObject({
+      serviceRoute: '/chat',
+      path: '/chat',
+      search: '?channel=ops&message_id=42',
+      channel: 'ops',
+      messageId: '42',
+    });
+  });
+
+  it('maps /chat/<channel> to a channel query', () => {
+    expect(parseDeepLink('/chat/my%20room?message_id=3')).toMatchObject({
+      path: '/chat',
+      channel: 'my room',
+      messageId: '3',
+    });
+  });
+
+  it('maps Sharkfin /channels/<name> routes to chat', () => {
+    expect(parseDeepLink('/channels/ops')).toMatchObject({
+      serviceRoute: '/chat',
+      path: '/chat',
+      search: '?channel=ops',
+      channel: 'ops',
+    });
+  });
+
+  it('maps Sharkfin root routes with a channel to chat', () => {
+    expect(parseDeepLink('/?channel=ops&messageId=9')).toMatchObject({
+      serviceRoute: '/chat',
+      search: '?channel=ops&message_id=9',
+      channel: 'ops',
+      messageId: '9',
+    });
+  });
+
+  it('strips a /forts/<name> prefix', () => {
+    expect(parseDeepLink('/forts/home/chat?channel=x')?.channel).toBe('x');
+  });
+
+  it('keeps non-chat routes and hashes', () => {
+    expect(parseDeepLink('/nexus#/jobs')).toMatchObject({
+      serviceRoute: '/nexus',
+      path: '/nexus',
+      hash: '#/jobs',
+      channel: null,
+    });
+  });
+
+  it('rejects empty and bare-root routes', () => {
+    expect(parseDeepLink('')).toBeNull();
+    expect(parseDeepLink('/')).toBeNull();
+  });
+});
+
+describe('notificationRoute', () => {
+  it('prefers an explicit route', () => {
+    expect(notificationRoute({ route: '/chat?channel=a', channel: 'b' })).toBe('/chat?channel=a');
+  });
+
+  it('builds a chat route from channel and message_id', () => {
+    expect(notificationRoute({ channel: 'ops', message_id: 7 })).toBe('/chat?channel=ops&message_id=7');
+    expect(notificationRoute({ channel: 'ops' })).toBe('/chat?channel=ops');
+  });
+
+  it('returns null when nothing is addressable', () => {
+    expect(notificationRoute({})).toBeNull();
+    expect(notificationRoute({ route: '  ', message_id: 3 })).toBeNull();
+  });
+});
+
+describe('navigateDeepLink', () => {
+  afterEach(() => clearPendingDeepLink());
+
+  it('navigates to another service and leaves the link pending for its mount', () => {
+    const navigate = vi.fn();
+    navigateDeepLink('/chat?channel=ops&message_id=5', 'home', '/forts/home/nexus', navigate);
+    expect(navigate).toHaveBeenCalledWith('/forts/home/chat?channel=ops&message_id=5');
+    expect(pendingDeepLink()?.messageId).toBe('5');
+  });
+
+  it('dispatches open-channel when chat is already mounted', async () => {
+    const navigate = vi.fn();
+    const seen: unknown[] = [];
+    const listener = (ev: Event) => seen.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:open-channel', listener);
+    navigateDeepLink('/channels/ops?message_id=5', 'home', '/forts/home/chat', navigate);
+    await Promise.resolve();
+    window.removeEventListener('workfort:open-channel', listener);
+    expect(navigate).toHaveBeenCalledWith('/forts/home/chat?message_id=5&channel=ops');
+    expect(seen).toEqual([{ channel: 'ops', messageId: '5' }]);
+    expect(pendingDeepLink()).toBeNull();
+  });
+});
+
+describe('openNotificationTarget', () => {
+  it('does nothing without a route or fort', () => {
+    const navigate = vi.fn();
+    expect(openNotificationTarget({}, 'home', '/forts/home', navigate)).toBe(false);
+    expect(openNotificationTarget({ route: '/chat' }, undefined, '/', navigate)).toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+});

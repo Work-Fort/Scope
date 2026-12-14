@@ -22,6 +22,14 @@ export function clearPendingDeepLink(): void {
   setPendingDeepLinkSignal(null);
 }
 
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /**
  * Parses an incoming app or notification route (`/chat?channel=...`, `/chat/general`,
  * `/nexus#/jobs`) into normalized service navigation components.
@@ -43,23 +51,38 @@ export function parseDeepLink(rawRoute: string): DeepLinkTarget | null {
     return null;
   }
 
-  let pathname = parsed.pathname;
-  if (pathname === '/' || pathname.length === 0) return null;
+  let pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(parsed.search);
+
+  // Sharkfin's own web routes (`/?channel=ops&message_id=5`, `/channels/ops`)
+  // address the chat service, which the shell mounts at `/chat`.
+  if (pathname === '/') {
+    if (!params.get('channel')) return null;
+    pathname = '/chat';
+  } else if (pathname === '/channels' || pathname.startsWith('/channels/')) {
+    pathname = `/chat${pathname.slice('/channels'.length)}`;
+  }
 
   const segments = pathname.split('/').filter(Boolean);
   if (segments.length === 0) return null;
 
   const serviceRoute = `/${segments[0]}`;
-  const params = new URLSearchParams(parsed.search);
 
   let channel = params.get('channel');
-  if (serviceRoute === '/chat' && segments.length > 1 && !channel) {
-    channel = decodeURIComponent(segments.slice(1).join('/'));
-    params.set('channel', channel);
+  if (serviceRoute === '/chat' && segments.length > 1) {
+    if (!channel) {
+      channel = safeDecode(segments.slice(1).join('/'));
+      params.set('channel', channel);
+    }
     pathname = '/chat';
   }
 
-  const messageId = params.get('message_id') ?? params.get('messageId');
+  if (!params.has('message_id') && params.has('messageId')) {
+    params.set('message_id', params.get('messageId') ?? '');
+    params.delete('messageId');
+  }
+
+  const messageId = params.get('message_id');
   const query = params.toString();
 
   return {
@@ -112,4 +135,40 @@ export function navigateDeepLink(
       clearPendingDeepLink();
     });
   }
+}
+
+/** Fields of a shell notification that can address a deep-link target. */
+export interface NotificationLinkFields {
+  route?: string | null;
+  channel?: string | null;
+  message_id?: number | string | null;
+}
+
+/**
+ * Returns the route a notification opens, or null when it has none. Falls back
+ * to `/chat?channel=..&message_id=..` when the payload names a channel but no
+ * route.
+ */
+export function notificationRoute(n: NotificationLinkFields): string | null {
+  const route = n.route?.trim();
+  if (route) return route;
+  const channel = n.channel?.trim();
+  if (!channel) return null;
+  const params = new URLSearchParams({ channel });
+  const messageId = n.message_id == null ? '' : String(n.message_id).trim();
+  if (messageId) params.set('message_id', messageId);
+  return `/chat?${params.toString()}`;
+}
+
+/** Opens a notification's target; returns false when it has nothing to open. */
+export function openNotificationTarget(
+  n: NotificationLinkFields,
+  fort: string | undefined,
+  currentPathname: string,
+  navigate: (to: string) => void,
+): boolean {
+  const route = notificationRoute(n);
+  if (!route || !fort) return false;
+  navigateDeepLink(route, fort, currentPathname, navigate);
+  return true;
 }

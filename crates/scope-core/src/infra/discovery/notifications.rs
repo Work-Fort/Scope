@@ -80,9 +80,99 @@ fn default_urgency() -> Urgency {
     Urgency::Passive
 }
 
+/// Normalizes a notification's deep-link route so the shell can open the
+/// referenced message.
+///
+/// Sharkfin emits its own web routes (`/channels/<name>`, `/?channel=<name>`) or
+/// none at all; the shell mounts chat at `/chat`. When the frame names a
+/// channel (or the route does), the result is
+/// `/chat?channel=<name>&message_id=<id>`. Other routes pass through unchanged.
+pub fn resolve_notification_route(
+    route: Option<&str>,
+    channel: Option<&str>,
+    message_id: Option<i64>,
+) -> Option<String> {
+    let channel = channel.map(str::trim).filter(|c| !c.is_empty());
+    let raw = route.map(str::trim).filter(|r| !r.is_empty());
+
+    let Some(raw) = raw else {
+        return channel.map(|c| build_chat_route(Some(c), None, message_id));
+    };
+    let normalized = if raw.starts_with('/') {
+        raw.to_string()
+    } else {
+        format!("/{raw}")
+    };
+
+    let Ok(parsed) = Url::parse(&format!("http://route.invalid{normalized}")) else {
+        return Some(normalized);
+    };
+    let path = parsed.path().trim_end_matches('/');
+    let query = parsed.query().filter(|q| !q.is_empty());
+
+    let slug_channel = ["/chat/", "/channels/"]
+        .iter()
+        .find_map(|prefix| path.strip_prefix(prefix))
+        .map(|slug| slug.trim_matches('/'))
+        .filter(|slug| !slug.is_empty())
+        .map(|slug| {
+            url::form_urlencoded::parse(format!("c={slug}").as_bytes())
+                .next()
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_else(|| slug.to_string())
+        });
+
+    let is_chat = path == "/chat" || path == "/channels" || slug_channel.is_some();
+    let is_root_with_channel =
+        path.is_empty() && (channel.is_some() || parsed.query_pairs().any(|(k, _)| k == "channel"));
+    if !is_chat && !is_root_with_channel {
+        return Some(normalized);
+    }
+
+    let resolved_channel = slug_channel.as_deref().or(channel);
+    Some(build_chat_route(resolved_channel, query, message_id))
+}
+
+fn build_chat_route(
+    channel: Option<&str>,
+    existing_query: Option<&str>,
+    message_id: Option<i64>,
+) -> String {
+    let mut pairs: Vec<(String, String)> = existing_query
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Normalize the camelCase variant some producers emit.
+    for (k, _) in pairs.iter_mut() {
+        if k == "messageId" {
+            *k = "message_id".to_string();
+        }
+    }
+    if let Some(c) = channel {
+        if !pairs.iter().any(|(k, _)| k == "channel") {
+            pairs.push(("channel".to_string(), c.to_string()));
+        }
+    }
+    if let Some(id) = message_id.filter(|id| *id > 0) {
+        if !pairs.iter().any(|(k, _)| k == "message_id") {
+            pairs.push(("message_id".to_string(), id.to_string()));
+        }
+    }
+    if pairs.is_empty() {
+        return "/chat".to_string();
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .finish();
+    format!("/chat?{query}")
+}
+
 fn build_subscribe_url(ws_url: &str, opts: &SubscribeOptions) -> Result<String, crate::Error> {
-    let mut url = Url::parse(ws_url)
-        .map_err(|e| crate::Error::Other(format!("invalid ws url: {e}")))?;
+    let mut url =
+        Url::parse(ws_url).map_err(|e| crate::Error::Other(format!("invalid ws url: {e}")))?;
 
     {
         let mut pairs = url.query_pairs_mut();
@@ -245,7 +335,11 @@ impl NotificationSubscriber {
                                 title,
                                 body: incoming.body,
                                 urgency: incoming.urgency,
-                                route: incoming.route,
+                                route: resolve_notification_route(
+                                    incoming.route.as_deref(),
+                                    incoming.channel.as_deref(),
+                                    incoming.id,
+                                ),
                                 read: false,
                                 created_at,
                             };
@@ -354,7 +448,9 @@ mod tests {
         });
 
         let store: Arc<dyn Store> = Arc::new(
-            crate::infra::sqlite::SqliteStore::open(":memory:").await.unwrap(),
+            crate::infra::sqlite::SqliteStore::open(":memory:")
+                .await
+                .unwrap(),
         );
 
         let subscriber = NotificationSubscriber::new(store.clone());
@@ -396,39 +492,49 @@ mod tests {
 
         let app = Router::new().route(
             "/notifications/subscribe",
-            get(move |Query(q): Query<HashMap<String, String>>, headers: HeaderMap, ws: WebSocketUpgrade| {
-                let s = seen_clone.clone();
-                *s.since_query.lock().unwrap() = q.get("since").cloned();
-                *s.last_event_id.lock().unwrap() = headers
-                    .get("last-event-id")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string);
-                async move {
-                    ws.on_upgrade(move |mut socket: WebSocket| async move {
-                        let _ = socket.send(AxumMessage::Text(r#"{"type":"pong"}"#.into())).await;
-                        let _ = socket.send(AxumMessage::Text(r#"{"type":"ping"}"#.into())).await;
-                        if let Some(Ok(AxumMessage::Text(reply))) = socket.recv().await {
-                            if reply.contains(r#""type":"pong""#) {
-                                *s.sent_pong.lock().unwrap() = true;
+            get(
+                move |Query(q): Query<HashMap<String, String>>,
+                      headers: HeaderMap,
+                      ws: WebSocketUpgrade| {
+                    let s = seen_clone.clone();
+                    *s.since_query.lock().unwrap() = q.get("since").cloned();
+                    *s.last_event_id.lock().unwrap() = headers
+                        .get("last-event-id")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    async move {
+                        ws.on_upgrade(move |mut socket: WebSocket| async move {
+                            let _ = socket
+                                .send(AxumMessage::Text(r#"{"type":"pong"}"#.into()))
+                                .await;
+                            let _ = socket
+                                .send(AxumMessage::Text(r#"{"type":"ping"}"#.into()))
+                                .await;
+                            if let Some(Ok(AxumMessage::Text(reply))) = socket.recv().await {
+                                if reply.contains(r#""type":"pong""#) {
+                                    *s.sent_pong.lock().unwrap() = true;
+                                }
                             }
-                        }
-                        let payload = serde_json::json!({
-                            "id": 99,
-                            "channel": "ops",
-                            "channel_type": "channel",
-                            "from": "alice",
-                            "from_type": "user",
-                            "title": "#ops: alice",
-                            "body": "Server deploy ready",
-                            "urgency": "passive",
-                            "route": "/channels/ops",
-                            "sent_at": "2026-12-11T04:00:00Z"
-                        });
-                        let _ = socket.send(AxumMessage::Text(payload.to_string().into())).await;
-                        let _ = socket.send(AxumMessage::Close(None)).await;
-                    })
-                }
-            }),
+                            let payload = serde_json::json!({
+                                "id": 99,
+                                "channel": "ops",
+                                "channel_type": "channel",
+                                "from": "alice",
+                                "from_type": "user",
+                                "title": "#ops: alice",
+                                "body": "Server deploy ready",
+                                "urgency": "passive",
+                                "route": "/channels/ops",
+                                "sent_at": "2026-12-11T04:00:00Z"
+                            });
+                            let _ = socket
+                                .send(AxumMessage::Text(payload.to_string().into()))
+                                .await;
+                            let _ = socket.send(AxumMessage::Close(None)).await;
+                        })
+                    }
+                },
+            ),
         );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -438,7 +544,9 @@ mod tests {
         });
 
         let store: Arc<dyn Store> = Arc::new(
-            crate::infra::sqlite::SqliteStore::open(":memory:").await.unwrap(),
+            crate::infra::sqlite::SqliteStore::open(":memory:")
+                .await
+                .unwrap(),
         );
         let subscriber = NotificationSubscriber::new(store.clone());
 
@@ -473,5 +581,69 @@ mod tests {
         assert_eq!(captured[0].channel.as_deref(), Some("ops"));
         assert_eq!(captured[0].from.as_deref(), Some("alice"));
         assert_eq!(captured[0].notification.urgency, Urgency::Passive);
+        assert_eq!(
+            captured[0].notification.route.as_deref(),
+            Some("/chat?channel=ops&message_id=99")
+        );
+
+        let stored = store.list_notifications(10, None).await.unwrap();
+        assert_eq!(
+            stored[0].route.as_deref(),
+            Some("/chat?channel=ops&message_id=99")
+        );
+    }
+
+    #[test]
+    fn resolve_route_builds_chat_link_from_channel_when_route_missing() {
+        assert_eq!(
+            resolve_notification_route(None, Some("general"), Some(7)).as_deref(),
+            Some("/chat?channel=general&message_id=7")
+        );
+        assert_eq!(
+            resolve_notification_route(Some("  "), Some("dm alice"), None).as_deref(),
+            Some("/chat?channel=dm+alice")
+        );
+        assert_eq!(resolve_notification_route(None, None, Some(7)), None);
+    }
+
+    #[test]
+    fn resolve_route_maps_sharkfin_native_routes() {
+        assert_eq!(
+            resolve_notification_route(Some("/channels/ops"), None, Some(12)).as_deref(),
+            Some("/chat?channel=ops&message_id=12")
+        );
+        assert_eq!(
+            resolve_notification_route(Some("/?channel=ops&message_id=5"), None, Some(99))
+                .as_deref(),
+            Some("/chat?channel=ops&message_id=5")
+        );
+        assert_eq!(
+            resolve_notification_route(Some("/"), Some("ops"), Some(3)).as_deref(),
+            Some("/chat?channel=ops&message_id=3")
+        );
+        assert_eq!(
+            resolve_notification_route(Some("chat/my%20room"), Some("ignored"), Some(4)).as_deref(),
+            Some("/chat?channel=my+room&message_id=4")
+        );
+        assert_eq!(
+            resolve_notification_route(Some("/chat?messageId=8"), Some("ops"), Some(9)).as_deref(),
+            Some("/chat?message_id=8&channel=ops")
+        );
+    }
+
+    #[test]
+    fn resolve_route_passes_through_other_services() {
+        assert_eq!(
+            resolve_notification_route(Some("/nexus#/jobs"), None, None).as_deref(),
+            Some("/nexus#/jobs")
+        );
+        assert_eq!(
+            resolve_notification_route(Some("/"), None, None).as_deref(),
+            Some("/")
+        );
+        assert_eq!(
+            resolve_notification_route(Some("/chat"), None, None).as_deref(),
+            Some("/chat")
+        );
     }
 }

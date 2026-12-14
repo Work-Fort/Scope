@@ -1,4 +1,4 @@
-import { Show, For, type Component } from 'solid-js';
+import { Show, For, type Component, type JSX } from 'solid-js';
 import {
   notifications,
   unreadCount,
@@ -11,9 +11,10 @@ import {
   isNotificationsSuppressed,
   setNotificationsMuted,
   setQuietHours,
+  type ShellNotification,
 } from '../stores/notifications';
 import { closeSidebar } from '../stores/theme';
-import { navigateDeepLink } from '../lib/deep-link';
+import { notificationRoute, openNotificationTarget } from '../lib/deep-link';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 
 const NotificationBell: Component = () => {
@@ -21,11 +22,9 @@ const NotificationBell: Component = () => {
   const location = useLocation();
   const params = useParams<{ fort: string }>();
 
-  const handleClick = (route?: string) => {
-    if (route && params.fort) {
-      navigateDeepLink(route, params.fort, location.pathname, navigate);
-    }
+  const handleClick = (n: ShellNotification) => {
     closeNotificationPanel();
+    openNotificationTarget(n, params.fort, location.pathname, navigate);
   };
 
   const handleOpen = () => {
@@ -147,20 +146,40 @@ const NotificationBell: Component = () => {
           fallback={<div class="notification-empty">No notifications</div>}
         >
           <For each={notifications().slice(0, 20)}>
-            {(n) => (
-              <button
-                type="button"
-                class="notification-item"
-                classList={{ 'notification-item--unread': !n.read }}
-                onClick={() => handleClick(n.route)}
-              >
-                <div class="notification-item__title">{n.title}</div>
-                <Show when={n.body}>
-                  <div class="notification-item__body">{n.body}</div>
+            {(n) => {
+              const content = (): JSX.Element => (
+                <>
+                  <div class="notification-item__title">{n.title}</div>
+                  <Show when={n.body}>
+                    <div class="notification-item__body">{n.body}</div>
+                  </Show>
+                  <div class="notification-item__meta">{n.service}</div>
+                </>
+              );
+              return (
+                <Show
+                  when={notificationRoute(n)}
+                  fallback={
+                    <div
+                      class="notification-item notification-item--static"
+                      classList={{ 'notification-item--unread': !n.read }}
+                    >
+                      {content()}
+                    </div>
+                  }
+                >
+                  <button
+                    type="button"
+                    class="notification-item notification-item--link"
+                    classList={{ 'notification-item--unread': !n.read }}
+                    title="Open"
+                    onClick={() => handleClick(n)}
+                  >
+                    {content()}
+                  </button>
                 </Show>
-                <div class="notification-item__meta">{n.service}</div>
-              </button>
-            )}
+              );
+            }}
           </For>
         </Show>
       </void-popover-content>
