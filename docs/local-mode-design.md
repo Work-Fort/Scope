@@ -240,8 +240,9 @@ fields will follow that design.
 | 7 | Orchestrator + init UI | Scope (after `wi_30ac1e98` lands) | — |
 | 8 | ~~Roadmap/naming update on docs.workfort.dev~~ done (`617b57f`) | WorkFort | — |
 | 9 | Adjutant dual-mode (ACP + native Anthropic / OpenAI-compatible / Copilot), `ins_780065de` | Adjutant | provider settings |
+| 10 | HTTP admin **mint + single-key revoke** endpoints for per-worker keys, called by Flow's `WorkerLauncher` (shape defined by Flow). Sharkfin adds it in `wi_03753408`; Hive and Combine to confirm | Sharkfin, Hive, Combine | agents |
 
-Items 2, 3, 4, 5, 6 and 9 can run in parallel once this doc is approved.
+Items 2, 3, 4, 5, 6, 9 and 10 can run in parallel once this doc is approved.
 
 ## Open questions
 
