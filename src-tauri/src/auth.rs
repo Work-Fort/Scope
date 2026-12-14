@@ -1,7 +1,5 @@
 use scope_core::domain::session::{FortTokens, StoredOidcSession};
-use scope_core::infra::oidc::{
-    self, OidcConfig, SharkfinIdentity,
-};
+use scope_core::infra::oidc::{self, OidcConfig, SharkfinIdentity};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tauri::State;
@@ -94,8 +92,15 @@ fn is_local_host(url: &Url) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 enum ParsedFortEndpoint {
     ExplicitHttps(String),
-    ExplicitHttp { url: String, is_local: bool },
-    BareHost { https_url: String, http_url: String, is_local: bool },
+    ExplicitHttp {
+        url: String,
+        is_local: bool,
+    },
+    BareHost {
+        https_url: String,
+        http_url: String,
+        is_local: bool,
+    },
 }
 
 fn parse_fort_endpoint(raw: &str) -> Result<ParsedFortEndpoint, String> {
@@ -166,7 +171,9 @@ pub fn validate_endpoint_url_with_http(
             if is_local_host(&url) || allow_insecure_http {
                 Ok(trimmed.to_string())
             } else {
-                Err(format!("{field_name} must use https:// (http:// only allowed for localhost)"))
+                Err(format!(
+                    "{field_name} must use https:// (http:// only allowed for localhost)"
+                ))
             }
         }
         other => Err(format!("Unsupported scheme '{other}' for {field_name}")),
@@ -401,7 +408,10 @@ pub async fn save_oidc_config(
             None
         },
         last_notification_id: if same_server {
-            existing.as_ref().map(|e| e.last_notification_id).unwrap_or(0)
+            existing
+                .as_ref()
+                .map(|e| e.last_notification_id)
+                .unwrap_or(0)
         } else {
             0
         },
@@ -439,7 +449,10 @@ pub async fn discover_fort(
         ParsedFortEndpoint::ExplicitHttps(u) => u,
         ParsedFortEndpoint::ExplicitHttp { url, is_local } => {
             if !is_local {
-                return Err("fort_url must use https:// (http:// requires explicit user confirmation)".into());
+                return Err(
+                    "fort_url must use https:// (http:// requires explicit user confirmation)"
+                        .into(),
+                );
             }
             url
         }
@@ -500,26 +513,24 @@ pub async fn start_fort_login(
             } else {
                 match oidc::discover_fort(&state.client, &https_url).await {
                     Ok(disc) => (https_url, disc),
-                    Err(https_err) => {
-                        match oidc::discover_fort(&state.client, &http_url).await {
-                            Ok(disc) => {
-                                if is_local {
-                                    (http_url, disc)
-                                } else {
-                                    return Ok(StartFortLoginResponse::HttpFallbackRequired {
-                                        http_url,
-                                        https_url,
-                                        reason: https_err.to_string(),
-                                    });
-                                }
-                            }
-                            Err(_) => {
-                                return Err(format!(
-                                    "Could not connect securely to {https_url}: {https_err}"
-                                ));
+                    Err(https_err) => match oidc::discover_fort(&state.client, &http_url).await {
+                        Ok(disc) => {
+                            if is_local {
+                                (http_url, disc)
+                            } else {
+                                return Ok(StartFortLoginResponse::HttpFallbackRequired {
+                                    http_url,
+                                    https_url,
+                                    reason: https_err.to_string(),
+                                });
                             }
                         }
-                    }
+                        Err(_) => {
+                            return Err(format!(
+                                "Could not connect securely to {https_url}: {https_err}"
+                            ));
+                        }
+                    },
                 }
             }
         }
@@ -555,8 +566,8 @@ pub async fn start_fort_login(
         .await
         .map_err(|e| e.to_string())?;
     let pkce = oidc::generate_pkce();
-    let auth_url = oidc::build_authorization_url(&discovery, &config, &pkce)
-        .map_err(|e| e.to_string())?;
+    let auth_url =
+        oidc::build_authorization_url(&discovery, &config, &pkce).map_err(|e| e.to_string())?;
 
     let state_param = pkce.state.clone();
     state.pending_oidc.insert(
@@ -614,8 +625,8 @@ pub async fn start_oidc_login(
         .await
         .map_err(|e| e.to_string())?;
     let pkce = oidc::generate_pkce();
-    let auth_url = oidc::build_authorization_url(&discovery, &config, &pkce)
-        .map_err(|e| e.to_string())?;
+    let auth_url =
+        oidc::build_authorization_url(&discovery, &config, &pkce).map_err(|e| e.to_string())?;
 
     let state_param = pkce.state.clone();
     state.pending_oidc.insert(
@@ -641,13 +652,12 @@ pub async fn complete_oidc_callback(
     fort: String,
     callback_url: String,
 ) -> Result<CompleteOidcResponse, String> {
-    let pending = state
-        .pending_oidc
-        .take(&fort)
-        .ok_or_else(|| "No pending OIDC login for this fort. Please start sign-in again.".to_string())?;
+    let pending = state.pending_oidc.take(&fort).ok_or_else(|| {
+        "No pending OIDC login for this fort. Please start sign-in again.".to_string()
+    })?;
 
-    let code = oidc::parse_callback_url(&callback_url, &pending.pkce.state)
-        .map_err(|e| e.to_string())?;
+    let code =
+        oidc::parse_callback_url(&callback_url, &pending.pkce.state).map_err(|e| e.to_string())?;
 
     let oidc_tokens = oidc::exchange_code(
         &state.client,
@@ -689,7 +699,9 @@ pub async fn complete_oidc_callback(
                     .clone()
                     .or_else(|| oidc_tokens.access_token.clone())
                     .filter(|t| !t.is_empty())
-                    .ok_or_else(|| "OIDC response did not include an access or ID token".to_string())?;
+                    .ok_or_else(|| {
+                        "OIDC response did not include an access or ID token".to_string()
+                    })?;
                 (pylon_url.clone(), fallback_token, None, None, None)
             }
         } else {
@@ -1021,7 +1033,8 @@ mod tests {
         );
         assert!(validate_endpoint_url("http://chat.example.com", "server_url").is_err());
         assert_eq!(
-            validate_endpoint_url_with_http("http://chat.example.com/", "server_url", true).unwrap(),
+            validate_endpoint_url_with_http("http://chat.example.com/", "server_url", true)
+                .unwrap(),
             "http://chat.example.com"
         );
         assert!(validate_endpoint_url("ftp://chat.example.com", "server_url").is_err());

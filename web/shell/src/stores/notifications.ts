@@ -12,6 +12,10 @@ export interface ShellNotification {
   body?: string;
   urgency: 'passive' | 'active';
   route?: string;
+  /** Optional source channel, used to build a chat route when `route` is absent. */
+  channel?: string;
+  /** Optional source message ID, paired with `channel`. */
+  message_id?: number | string;
   read: boolean;
   created_at: string;
 }

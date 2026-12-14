@@ -34,15 +34,16 @@ async fn get_notifications(
         .list_notifications(limit.unwrap_or(20), before_id)
         .await
         .map_err(|e| e.to_string())?;
-    let unread = state.store.unread_count().await.map_err(|e| e.to_string())?;
+    let unread = state
+        .store
+        .unread_count()
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({ "notifications": notifications, "unread": unread }))
 }
 
 #[tauri::command]
-async fn mark_notifications_read(
-    up_to_id: i64,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+async fn mark_notifications_read(up_to_id: i64, state: State<'_, AppState>) -> Result<(), String> {
     state
         .store
         .mark_read(up_to_id)
@@ -177,10 +178,7 @@ pub fn run() {
             if should_proxy(&path) {
                 tauri::async_runtime::spawn(async move {
                     let Some(state) = app.try_state::<AppState>() else {
-                        let resp = Response::builder()
-                            .status(503)
-                            .body(Vec::new())
-                            .unwrap();
+                        let resp = Response::builder().status(503).body(Vec::new()).unwrap();
                         responder.respond(resp);
                         return;
                     };
@@ -412,19 +410,12 @@ async fn try_handle_direct_oidc_route(state: &AppState, path: &str) -> Option<Re
     )
 }
 
-async fn handle_request(
-    state: AppState,
-    request: Request<Vec<u8>>,
-    responder: UriSchemeResponder,
-) {
+async fn handle_request(state: AppState, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
     let uri = request.uri().clone();
     let path = uri.path();
 
     if !should_proxy(path) {
-        let resp = Response::builder()
-            .status(404)
-            .body(Vec::new())
-            .unwrap();
+        let resp = Response::builder().status(404).body(Vec::new()).unwrap();
         responder.respond(resp);
         return;
     }

@@ -101,6 +101,7 @@ pub struct AppState {
     pub tokens: TokenStore,
     pub pending_oidc: PendingOidcStore,
     pub store: Arc<dyn Store>,
+    #[allow(dead_code)]
     pub discovery: Arc<ServiceDiscovery>,
     pub api_base: Url,
     pub ws_proxy_port: Arc<AtomicU16>,
@@ -111,11 +112,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(
-        api_base_url: &str,
-        store: Arc<dyn Store>,
-        data_dir: std::path::PathBuf,
-    ) -> Self {
+    pub fn new(api_base_url: &str, store: Arc<dyn Store>, data_dir: std::path::PathBuf) -> Self {
         let client = tls::build_reqwest_client(Duration::from_secs(15), &[]).unwrap_or_else(|e| {
             log::warn!("falling back to default Tauri reqwest client: {e}");
             reqwest::Client::builder()
@@ -143,7 +140,13 @@ impl AppState {
     fn services_cache_path(&self, fort: &str) -> std::path::PathBuf {
         let safe: String = fort
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         self.data_dir.join(format!("services-{safe}.json"))
     }
@@ -265,7 +268,11 @@ pub async fn proxy_request(
         .map(|t| t.jwt);
 
     if let Some((fort, service, service_path)) = extract_fort_service_path(path) {
-        if service != "services" && service != "session" && service != "notifications" && service != "config" {
+        if service != "services"
+            && service != "session"
+            && service != "notifications"
+            && service != "config"
+        {
             let oidc = state.store.get_oidc_session(fort).await.ok().flatten();
             let target_base = state.resolve_service_base_url(fort, service).or_else(|| {
                 if service == "sharkfin" {
@@ -468,7 +475,11 @@ pub async fn start_ws_proxy(state: AppState) -> Result<u16, String> {
     Ok(port)
 }
 
-async fn handle_ws_connection(state: AppState, stream: tokio::net::TcpStream) -> Result<(), String> {
+#[allow(clippy::result_large_err)] // tungstenite's handshake callback signature
+async fn handle_ws_connection(
+    state: AppState,
+    stream: tokio::net::TcpStream,
+) -> Result<(), String> {
     use futures_util::StreamExt;
 
     let mut req_uri = None::<String>;
@@ -517,13 +528,21 @@ async fn handle_ws_connection(state: AppState, stream: tokio::net::TcpStream) ->
                 };
                 (to_ws_base(&base_url), service_path, ws_bearer)
             } else {
-                (to_ws_base(state.api_base.as_str()), path.to_string(), in_mem)
+                (
+                    to_ws_base(state.api_base.as_str()),
+                    path.to_string(),
+                    in_mem,
+                )
             }
         } else {
             let in_mem = extract_fort_name(path)
                 .and_then(|name| state.tokens.get(name))
                 .map(|t| t.jwt);
-            (to_ws_base(state.api_base.as_str()), path.to_string(), in_mem)
+            (
+                to_ws_base(state.api_base.as_str()),
+                path.to_string(),
+                in_mem,
+            )
         };
 
     let mut backend_ws_url = format!("{backend_base}{target_path}");
@@ -546,7 +565,9 @@ mod tests {
     fn should_proxy_matches_api_and_fort_service_paths_only() {
         assert!(should_proxy("/api/forts"));
         assert!(should_proxy("/forts/default/api/services"));
-        assert!(should_proxy("/forts/default/api/sharkfin/ui/remoteEntry.js"));
+        assert!(should_proxy(
+            "/forts/default/api/sharkfin/ui/remoteEntry.js"
+        ));
         assert!(!should_proxy("/forts/default"));
         assert!(!should_proxy("/forts/default/chat"));
         assert!(!should_proxy("/assets/index.js"));
@@ -554,7 +575,10 @@ mod tests {
 
     #[test]
     fn parses_fort_and_service_paths() {
-        assert_eq!(extract_fort_name("/forts/default/api/services"), Some("default"));
+        assert_eq!(
+            extract_fort_name("/forts/default/api/services"),
+            Some("default")
+        );
         assert_eq!(extract_fort_name("/api/forts"), None);
         assert_eq!(
             extract_fort_service_path("/forts/default/api/sharkfin/v1/channels"),

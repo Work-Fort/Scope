@@ -24,8 +24,12 @@ async fn fort_crud() {
         local: true,
         pylon: None,
         services: vec![
-            ServiceConfig { url: "http://localhost:8080".into() },
-            ServiceConfig { url: "http://localhost:9090".into() },
+            ServiceConfig {
+                url: "http://localhost:8080".into(),
+            },
+            ServiceConfig {
+                url: "http://localhost:9090".into(),
+            },
         ],
     };
     store.upsert_fort(&fort).await.unwrap();
@@ -47,7 +51,9 @@ async fn fort_crud() {
         name: "local".into(),
         local: true,
         pylon: Some("https://gw.example.com".into()),
-        services: vec![ServiceConfig { url: "http://localhost:3000".into() }],
+        services: vec![ServiceConfig {
+            url: "http://localhost:3000".into(),
+        }],
     };
     store.upsert_fort(&updated).await.unwrap();
     let f = store.get_fort("local").await.unwrap();
@@ -114,8 +120,12 @@ async fn fort_delete_cascades_services() {
             local: true,
             pylon: None,
             services: vec![
-                ServiceConfig { url: "http://a".into() },
-                ServiceConfig { url: "http://b".into() },
+                ServiceConfig {
+                    url: "http://a".into(),
+                },
+                ServiceConfig {
+                    url: "http://b".into(),
+                },
             ],
         })
         .await
@@ -151,7 +161,11 @@ async fn notification_crud() {
                 service: "chat".into(),
                 title: format!("msg {i}"),
                 body: Some(format!("body {i}")),
-                urgency: if i % 2 == 0 { Urgency::Passive } else { Urgency::Active },
+                urgency: if i % 2 == 0 {
+                    Urgency::Passive
+                } else {
+                    Urgency::Active
+                },
                 route: Some("/chat".into()),
                 read: false,
                 created_at: now,
@@ -184,9 +198,9 @@ async fn notification_crud() {
     let all = store.list_notifications(10, None).await.unwrap();
     assert!(!all[0].read); // msg 4
     assert!(!all[1].read); // msg 3
-    assert!(all[2].read);  // msg 2
-    assert!(all[3].read);  // msg 1
-    assert!(all[4].read);  // msg 0
+    assert!(all[2].read); // msg 2
+    assert!(all[3].read); // msg 1
+    assert!(all[4].read); // msg 0
 }
 
 #[tokio::test]
@@ -250,14 +264,30 @@ async fn oidc_session_crud_and_cursor() {
     assert_eq!(got, session);
 
     // Monotonic cursor update ignores smaller IDs and advances on larger IDs
-    store.update_last_notification_id("primary", 5).await.unwrap();
+    store
+        .update_last_notification_id("primary", 5)
+        .await
+        .unwrap();
     assert_eq!(
-        store.get_oidc_session("primary").await.unwrap().unwrap().last_notification_id,
+        store
+            .get_oidc_session("primary")
+            .await
+            .unwrap()
+            .unwrap()
+            .last_notification_id,
         10
     );
-    store.update_last_notification_id("primary", 42).await.unwrap();
+    store
+        .update_last_notification_id("primary", 42)
+        .await
+        .unwrap();
     assert_eq!(
-        store.get_oidc_session("primary").await.unwrap().unwrap().last_notification_id,
+        store
+            .get_oidc_session("primary")
+            .await
+            .unwrap()
+            .unwrap()
+            .last_notification_id,
         42
     );
 

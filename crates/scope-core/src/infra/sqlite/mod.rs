@@ -112,16 +112,13 @@ impl Store for SqliteStore {
         let mut forts = Vec::with_capacity(rows.len());
         for row in rows {
             let name: String = row.get("name");
-            let svc_rows =
-                sqlx::query("SELECT url FROM fort_services WHERE fort_name = ?")
-                    .bind(&name)
-                    .fetch_all(&self.pool)
-                    .await?;
+            let svc_rows = sqlx::query("SELECT url FROM fort_services WHERE fort_name = ?")
+                .bind(&name)
+                .fetch_all(&self.pool)
+                .await?;
             let services = svc_rows
                 .iter()
-                .map(|r| ServiceConfig {
-                    url: r.get("url"),
-                })
+                .map(|r| ServiceConfig { url: r.get("url") })
                 .collect();
             forts.push(Fort {
                 name,
@@ -134,23 +131,19 @@ impl Store for SqliteStore {
     }
 
     async fn get_fort(&self, name: &str) -> crate::domain::ports::Result<Fort> {
-        let row =
-            sqlx::query("SELECT name, local, pylon, active FROM forts WHERE name = ?")
-                .bind(name)
-                .fetch_optional(&self.pool)
-                .await?
-                .ok_or_else(|| Error::NotFound(format!("fort '{name}'")))?;
+        let row = sqlx::query("SELECT name, local, pylon, active FROM forts WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("fort '{name}'")))?;
 
-        let svc_rows =
-            sqlx::query("SELECT url FROM fort_services WHERE fort_name = ?")
-                .bind(name)
-                .fetch_all(&self.pool)
-                .await?;
+        let svc_rows = sqlx::query("SELECT url FROM fort_services WHERE fort_name = ?")
+            .bind(name)
+            .fetch_all(&self.pool)
+            .await?;
         let services = svc_rows
             .iter()
-            .map(|r| ServiceConfig {
-                url: r.get("url"),
-            })
+            .map(|r| ServiceConfig { url: r.get("url") })
             .collect();
 
         Ok(Fort {
@@ -162,14 +155,12 @@ impl Store for SqliteStore {
     }
 
     async fn upsert_fort(&self, fort: &Fort) -> crate::domain::ports::Result<()> {
-        sqlx::query(
-            "INSERT OR REPLACE INTO forts (name, local, pylon) VALUES (?, ?, ?)",
-        )
-        .bind(&fort.name)
-        .bind(fort.local as i32)
-        .bind(&fort.pylon)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query("INSERT OR REPLACE INTO forts (name, local, pylon) VALUES (?, ?, ?)")
+            .bind(&fort.name)
+            .bind(fort.local as i32)
+            .bind(&fort.pylon)
+            .execute(&self.pool)
+            .await?;
 
         // Replace services: delete old, insert new
         sqlx::query("DELETE FROM fort_services WHERE fort_name = ?")
@@ -178,13 +169,11 @@ impl Store for SqliteStore {
             .await?;
 
         for svc in &fort.services {
-            sqlx::query(
-                "INSERT INTO fort_services (fort_name, url) VALUES (?, ?)",
-            )
-            .bind(&fort.name)
-            .bind(&svc.url)
-            .execute(&self.pool)
-            .await?;
+            sqlx::query("INSERT INTO fort_services (fort_name, url) VALUES (?, ?)")
+                .bind(&fort.name)
+                .bind(&svc.url)
+                .execute(&self.pool)
+                .await?;
         }
 
         Ok(())
@@ -203,20 +192,18 @@ impl Store for SqliteStore {
     }
 
     async fn get_active_fort(&self) -> crate::domain::ports::Result<Option<String>> {
-        let row =
-            sqlx::query("SELECT name FROM forts WHERE active = 1")
-                .fetch_optional(&self.pool)
-                .await?;
+        let row = sqlx::query("SELECT name FROM forts WHERE active = 1")
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(row.map(|r| r.get("name")))
     }
 
     async fn set_active_fort(&self, name: &str) -> crate::domain::ports::Result<()> {
         // Verify fort exists
-        let exists =
-            sqlx::query("SELECT 1 FROM forts WHERE name = ?")
-                .bind(name)
-                .fetch_optional(&self.pool)
-                .await?;
+        let exists = sqlx::query("SELECT 1 FROM forts WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?;
         if exists.is_none() {
             return Err(Error::NotFound(format!("fort '{name}'")));
         }
@@ -231,10 +218,7 @@ impl Store for SqliteStore {
         Ok(())
     }
 
-    async fn insert_notification(
-        &self,
-        n: &Notification,
-    ) -> crate::domain::ports::Result<i64> {
+    async fn insert_notification(&self, n: &Notification) -> crate::domain::ports::Result<i64> {
         let created = n.created_at.to_rfc3339();
         let row = sqlx::query(
             "INSERT INTO notifications (service, title, body, urgency, route, created_at) \
@@ -298,10 +282,9 @@ impl Store for SqliteStore {
     }
 
     async fn unread_count(&self) -> crate::domain::ports::Result<i64> {
-        let row =
-            sqlx::query("SELECT COUNT(*) as cnt FROM notifications WHERE read = 0")
-                .fetch_one(&self.pool)
-                .await?;
+        let row = sqlx::query("SELECT COUNT(*) as cnt FROM notifications WHERE read = 0")
+            .fetch_one(&self.pool)
+            .await?;
         Ok(row.get::<i64, _>("cnt"))
     }
 
@@ -317,11 +300,10 @@ impl Store for SqliteStore {
         &self,
         service: &str,
     ) -> crate::domain::ports::Result<NotificationLevel> {
-        let row =
-            sqlx::query("SELECT level FROM preferences WHERE service = ?")
-                .bind(service)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row = sqlx::query("SELECT level FROM preferences WHERE service = ?")
+            .bind(service)
+            .fetch_optional(&self.pool)
+            .await?;
         match row {
             Some(r) => Ok(str_to_level(r.get("level"))),
             None => Ok(NotificationLevel::AllowUrgent),
@@ -333,13 +315,11 @@ impl Store for SqliteStore {
         service: &str,
         level: NotificationLevel,
     ) -> crate::domain::ports::Result<()> {
-        sqlx::query(
-            "INSERT OR REPLACE INTO preferences (service, level) VALUES (?, ?)",
-        )
-        .bind(service)
-        .bind(level_to_str(level))
-        .execute(&self.pool)
-        .await?;
+        sqlx::query("INSERT OR REPLACE INTO preferences (service, level) VALUES (?, ?)")
+            .bind(service)
+            .bind(level_to_str(level))
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -373,10 +353,7 @@ impl Store for SqliteStore {
         }))
     }
 
-    async fn upsert_oidc_session(
-        &self,
-        s: &StoredOidcSession,
-    ) -> crate::domain::ports::Result<()> {
+    async fn upsert_oidc_session(&self, s: &StoredOidcSession) -> crate::domain::ports::Result<()> {
         sqlx::query(
             "INSERT OR REPLACE INTO oidc_sessions \
              (fort_name, server_url, issuer_url, client_id, redirect_uri, \
@@ -401,10 +378,7 @@ impl Store for SqliteStore {
         Ok(())
     }
 
-    async fn delete_oidc_session(
-        &self,
-        fort_name: &str,
-    ) -> crate::domain::ports::Result<()> {
+    async fn delete_oidc_session(&self, fort_name: &str) -> crate::domain::ports::Result<()> {
         sqlx::query("DELETE FROM oidc_sessions WHERE fort_name = ?")
             .bind(fort_name)
             .execute(&self.pool)
