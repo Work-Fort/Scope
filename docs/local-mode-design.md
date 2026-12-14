@@ -240,7 +240,7 @@ fields will follow that design.
 | 7 | Orchestrator + init UI | Scope (after `wi_30ac1e98` lands) | — |
 | 8 | ~~Roadmap/naming update on docs.workfort.dev~~ done (`617b57f`) | WorkFort | — |
 | 9 | Adjutant dual-mode (ACP + native Anthropic / OpenAI-compatible / Copilot), `ins_780065de` | Adjutant | provider settings |
-| 10 | HTTP admin **mint + single-key revoke** endpoints for per-worker keys, called by Flow's `WorkerLauncher` (shape defined by Flow). Sharkfin adds it in `wi_03753408`; Hive and Combine to confirm | Sharkfin, Hive, Combine | agents |
+| 10 | HTTP admin key **mint** plus **revoke-all-for-identity**, used by Flow's `WorkerLauncher` through per-service adapters. Each worker gets its own identity, `local-worker-<wi-with-hyphens>`, and teardown revokes everything for it, which is restart-safe. Sharkfin: mint added in `wi_03753408`, revoke exists. Hive: exists (`/v1/api-keys`). Combine: both added in `wi_54da3588`. The seed grants Flow `agent:manage` (Hive), `policy:admin` (Combine) and identity admin (Sharkfin) | Sharkfin, Combine | agents |
 
 Items 2, 3, 4, 5, 6, 9 and 10 can run in parallel once this doc is approved.
 
