@@ -1,6 +1,6 @@
 # Local Mode: Single-Host WorkFort — Design Spec
 
-**Status:** Draft, revised after Pylon review #scope#4252 and Flow review #scope#4254 (2026-12-14)
+**Status:** Draft, revised after Pylon review #scope#4252 Flow review #scope#4254, and WorkFort review #scope#4259 (2026-12-14)
 **Decisions:** #vulture#4235 (Kaz). Vulture stays retired, and single-host WorkFort becomes a running mode of Scope.
 **Naming:** "Scope" is the internal code name. In all user-facing text (UI copy, package names, docs) this is
 **"the WorkFort application"**, and this mode is **"Local WorkFort"**.
@@ -184,7 +184,12 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
 5. **Lifecycle and labels:** containers are named `workfort-adjutant-<wi>` and labelled `dev.workfort.local=1`
    plus `dev.workfort.wi=<wi>`, so `local_status`, `local_stop` and `local_reset` cover workers and their volumes too.
    `TeardownWorker` removes the container and its workspace volume.
-6. **Sizing:** uses Flow's existing `domain.WorkerSizing`. The default is **2 cores / 4 GiB per worker** with
+6. **Agent tool binaries:** the public `ghcr.io/work-fort/adjutant-*` images deliberately leave out proprietary
+   agent CLIs. On the cluster these come from a read-only NFS mount filled by `adjutant-tools-updater`. In local
+   mode, the orchestrator creates a **`workfort-tools` named volume**, runs `adjutant-tools-updater` as a one-shot
+   at init and on each app update (and on demand from the UI), and Flow mounts it **read-only** into every worker at
+   the same path the cluster uses. Users with no proprietary CLI can use `adjutant-openai` with an API key instead.
+7. **Sizing:** uses Flow's existing `domain.WorkerSizing`. The default is **2 cores / 4 GiB per worker** with
    **at most 2 concurrent workers**. Preflight reads the engine VM's resources: below 8 GiB it sets concurrency to 1,
    and below 6 GiB it warns the user to enlarge the Docker/Podman VM.
 
@@ -195,17 +200,17 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
 | 1 | This doc reviewed | Scope, with Pylon/Flow review | everything |
 | 2 | `--local-auth` issuer + `local-init` seed command (after Pylon `--db` / 0047 lands) | Pylon | Scope init |
 | 3 | Validators: expected issuer + explicit JWKS URL + `workfort-local` aud (Flow: aud already supported via `--oidc-audiences`; adding `--oidc-jwks-url`) | each service | sign-in |
-| 4 | Decision 0047 seed import in each service, **accepting caller-supplied keys** (Flow: `wi_6870722f`, PR open) | each service | bootstrap |
-| 5 | Multi-arch (`amd64`/`arm64`) images for all 5 services + Adjutant, pinned by digest | each service / infra | macOS |
+| 4 | Decision 0047 seed import in each service, **accepting caller-supplied keys**. Status: Sharkfin live; Flow `wi_6870722f` PR open; Combine `wi_63314066` and Pylon `wi_a9e6318d` in local review; Hive `wi_4c277444` in progress | each service | bootstrap |
+| 5 | Multi-arch (`amd64`/`arm64`) images on `ghcr.io/work-fort/` (already published per `docs/service-contract.md`). The stack manifest pins them by digest | Scope | — |
 | 6 | Docker/Podman `WorkerLauncher` (`wi_be027755`) | Flow | agents |
 | 7 | Orchestrator + init UI | Scope (after `wi_30ac1e98` lands) | — |
-| 8 | Roadmap/naming update on docs.workfort.dev | WorkFort | — |
+| 8 | ~~Roadmap/naming update on docs.workfort.dev~~ done (`617b57f`) | WorkFort | — |
 
 Items 2, 3, 4, 5 and 6 can run in parallel once this doc is approved.
 
 ## Open questions
 
-1. **Image registry** for the public pinned images. Where are they published?
+1. ~~Image registry~~ resolved: public multi-arch images on `ghcr.io/work-fort/` (#scope#4259).
 2. **Windows support for the Phase 1 desktop build** (WebView2 vs the Linux WebKitGTK shims). That needs its own
    follow-up ticket.
 3. ~~Resource defaults~~ resolved: see Agents → Sizing.
