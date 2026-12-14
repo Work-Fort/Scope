@@ -67,6 +67,14 @@ Results (Fedora 45 container, GTK 3.24.52, at-spi2-core 2.62.2, Xvfb):
 | `workfort` release binary, 15 s × 6 | off (`WORKFORT_DISABLE_ATK_GUARD=1`) | 6/6 |
 | `workfort` release binary, 15 s × 6 | on (default) | 0/6 |
 
+Arch Linux (bootstrap chroot, Arch GTK3/at-spi2-core), `workfort` from
+`aur/PKGBUILD` (`makepkg`, Arch's default `lto` on, so the `!lto` override applies):
+
+| Target | Guard | Crashes |
+| --- | --- | --- |
+| `/usr/bin/workfort`, 15 s × 5 | off (`WORKFORT_DISABLE_ATK_GUARD=1`) | 5/5 |
+| `/usr/bin/workfort`, 15 s × 5 | on (default) | 0/5 |
+
 ## Upstream GTK3 issue (draft)
 
 **Title:** a11y: `_gtk_accessibility_key_snooper` is not safe against listener
