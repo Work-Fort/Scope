@@ -133,12 +133,20 @@ jobs:
 
           ## Installation
 
+          > **Binary rename:** the headless service shell/proxy (\`scope-server\`) is
+          > now installed as \`workfort-server\`. The name \`workfort\` now belongs to
+          > the WorkFort desktop app (GUI). If you previously installed the CLI as
+          > \`/usr/local/bin/workfort\`, rename it to \`workfort-server\` and update
+          > any scripts or service units that invoke it.
+
+          The \`workfort-linux-*\` assets below are the headless service shell/proxy.
+
           ### Linux (x86_64)
           \`\`\`bash
           wget https://github.com/${REPO}/releases/download/${TAG}/workfort-linux-amd64.xz
           xz -d workfort-linux-amd64.xz
           chmod +x workfort-linux-amd64
-          sudo mv workfort-linux-amd64 /usr/local/bin/workfort
+          sudo mv workfort-linux-amd64 /usr/local/bin/workfort-server
           \`\`\`
 
           ### Linux (ARM64)
@@ -146,10 +154,13 @@ jobs:
           wget https://github.com/${REPO}/releases/download/${TAG}/workfort-linux-arm64.xz
           xz -d workfort-linux-arm64.xz
           chmod +x workfort-linux-arm64
-          sudo mv workfort-linux-arm64 /usr/local/bin/workfort
+          sudo mv workfort-linux-arm64 /usr/local/bin/workfort-server
           \`\`\`
 
           ### Arch Linux (AUR)
+          The \`workfort\` AUR package installs both the desktop app
+          (\`/usr/bin/workfort\`) and the headless service shell/proxy
+          (\`/usr/bin/workfort-server\`).
           \`\`\`bash
           yay -S workfort
           \`\`\`
