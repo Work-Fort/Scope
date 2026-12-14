@@ -95,6 +95,7 @@ declare global {
     __TAURI_INTERNALS__?: unknown;
     WorkFortAndroid?: WorkFortAndroidBridge;
     __WORKFORT_HOUR_CYCLE__?: 'h23' | 'h12';
+    __WORKFORT_TIME_ZONE__?: string;
     WorkFortVoice?: {
       available: () => boolean;
       start: (options?: {

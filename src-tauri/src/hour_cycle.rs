@@ -1,5 +1,7 @@
 //! Detect the operating system's preferred clock format (12h vs 24h).
 //!
+//! Linux: GNOME `clock-format` (only on GNOME), else the `LC_TIME` `t_fmt`.
+//!
 //! The shell exposes the result to service remotes as
 //! `window.__WORKFORT_HOUR_CYCLE__` / `<html data-hour-cycle>`, so they can
 //! format times the way the user's desktop does instead of falling back to the
@@ -34,12 +36,18 @@ fn detect() -> Option<&'static str> {
     None
 }
 
-/// GNOME/GTK desktop setting: `org.gnome.desktop.interface clock-format`.
+/// GNOME desktop setting: `org.gnome.desktop.interface clock-format`.
+///
+/// Only trusted on GNOME: elsewhere the schema is usually installed but unused,
+/// and `gsettings` returns its default (`'24h'`), which would mask the locale.
 #[cfg(all(
     unix,
     not(any(target_os = "android", target_os = "ios", target_os = "macos"))
 ))]
 fn gnome_clock_format() -> Option<&'static str> {
+    if !is_gnome_desktop(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
+        return None;
+    }
     let out = std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "clock-format"])
         .stdin(std::process::Stdio::null())
@@ -76,6 +84,21 @@ fn locale_time_format() -> Option<&'static str> {
             .map(|v| v.trim().trim_matches('"').to_string())
     })?;
     hour_cycle_from_strftime(&t_fmt)
+}
+
+/// `XDG_CURRENT_DESKTOP` is a colon-separated list (e.g. `ubuntu:GNOME`).
+#[cfg_attr(
+    not(all(
+        unix,
+        not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+    )),
+    allow(dead_code)
+)]
+fn is_gnome_desktop(xdg_current_desktop: Option<&str>) -> bool {
+    xdg_current_desktop
+        .unwrap_or("")
+        .split(':')
+        .any(|d| d.eq_ignore_ascii_case("GNOME"))
 }
 
 /// Parses `gsettings` output such as `'24h'` or `'12h'`.
@@ -134,6 +157,17 @@ mod tests {
         assert_eq!(parse_gsettings_clock_format("'12h'"), Some("h12"));
         assert_eq!(parse_gsettings_clock_format("'auto'"), None);
         assert_eq!(parse_gsettings_clock_format(""), None);
+    }
+
+    #[test]
+    fn gnome_detection() {
+        assert!(is_gnome_desktop(Some("GNOME")));
+        assert!(is_gnome_desktop(Some("ubuntu:GNOME")));
+        assert!(is_gnome_desktop(Some("GNOME-Classic:GNOME")));
+        assert!(!is_gnome_desktop(Some("KDE")));
+        assert!(!is_gnome_desktop(Some("Hyprland")));
+        assert!(!is_gnome_desktop(Some("")));
+        assert!(!is_gnome_desktop(None));
     }
 
     #[test]
