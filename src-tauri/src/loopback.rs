@@ -22,6 +22,11 @@ pub const LISTEN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 const MAX_REQUEST_HEAD: usize = 8 * 1024;
 
+/// Per-connection read timeout. Browsers open speculative "preconnect"
+/// sockets that never send a request; each connection is served on its own
+/// task, and this bounds how long an idle one is kept open.
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Handle of the currently running listener, so a new login (or a cancel)
 /// frees the port before the next bind.
 static ACTIVE: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
@@ -34,15 +39,16 @@ pub struct LoopbackTarget {
 }
 
 /// Returns the loopback target when `redirect_uri` is `http://127.0.0.1:<port>/...`
-/// (or `localhost` / `[::1]`) with an explicit port. Other URIs (for example
+/// with an explicit port. The listener only binds `127.0.0.1`, so `localhost`
+/// and `[::1]` redirects are rejected rather than silently missed (RFC 8252
+/// §8.3 recommends the IP literal). Other URIs (for example
 /// `workfort://auth/callback` on Android) return `None`.
 pub fn parse_loopback_redirect(redirect_uri: &str) -> Option<LoopbackTarget> {
     let url = Url::parse(redirect_uri.trim()).ok()?;
     if url.scheme() != "http" {
         return None;
     }
-    let host = url.host_str()?;
-    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+    if url.host_str()? != "127.0.0.1" {
         return None;
     }
     let port = url.port()?;
@@ -118,7 +124,7 @@ async fn read_request_head(stream: &mut TcpStream) -> Option<String> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
-        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut chunk))
+        let n = tokio::time::timeout(READ_TIMEOUT, stream.read(&mut chunk))
             .await
             .ok()?
             .ok()?;
@@ -133,35 +139,63 @@ async fn read_request_head(stream: &mut TcpStream) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Reads one request, replies, and returns the callback URL if it matched.
+async fn handle_connection(
+    mut stream: TcpStream,
+    target: &LoopbackTarget,
+    expected_state: &str,
+) -> Option<String> {
+    let head = read_request_head(&mut stream).await?;
+    let outcome = classify_request(&head, target, expected_state);
+    let response = match &outcome {
+        Outcome::Complete { .. } => html_response(
+            "200 OK",
+            "Sign-in complete",
+            "You can close this tab and return to WorkFort.",
+        ),
+        Outcome::BadState => html_response(
+            "400 Bad Request",
+            "Sign-in link expired",
+            "This sign-in response does not match the current request. Start sign-in again from WorkFort.",
+        ),
+        Outcome::NotFound => html_response("404 Not Found", "Not found", ""),
+    };
+    let _ = stream.write_all(&response).await;
+    let _ = stream.shutdown().await;
+    match outcome {
+        Outcome::Complete { callback_url } => Some(callback_url),
+        _ => None,
+    }
+}
+
 /// Serves requests until a matching callback arrives; returns its URL.
+///
+/// Each connection runs on its own task, so an idle preconnect socket can
+/// never block the real redirect. All connection tasks are aborted when this
+/// returns (the `JoinSet` is dropped).
 async fn serve_until_callback(
     listener: TcpListener,
     target: LoopbackTarget,
     expected_state: String,
 ) -> Option<String> {
+    let target = std::sync::Arc::new(target);
+    let expected_state = std::sync::Arc::<str>::from(expected_state);
+    let mut conns = tokio::task::JoinSet::new();
     loop {
-        let (mut stream, _) = listener.accept().await.ok()?;
-        let Some(head) = read_request_head(&mut stream).await else {
-            continue;
-        };
-        let outcome = classify_request(&head, &target, &expected_state);
-        let response = match &outcome {
-            Outcome::Complete { .. } => html_response(
-                "200 OK",
-                "Sign-in complete",
-                "You can close this tab and return to WorkFort.",
-            ),
-            Outcome::BadState => html_response(
-                "400 Bad Request",
-                "Sign-in link expired",
-                "This sign-in response does not match the current request. Start sign-in again from WorkFort.",
-            ),
-            Outcome::NotFound => html_response("404 Not Found", "Not found", ""),
-        };
-        let _ = stream.write_all(&response).await;
-        let _ = stream.shutdown().await;
-        if let Outcome::Complete { callback_url } = outcome {
-            return Some(callback_url);
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted.ok()?;
+                let target = target.clone();
+                let expected_state = expected_state.clone();
+                conns.spawn(async move {
+                    handle_connection(stream, &target, &expected_state).await
+                });
+            }
+            Some(done) = conns.join_next(), if !conns.is_empty() => {
+                if let Ok(Some(callback_url)) = done {
+                    return Some(callback_url);
+                }
+            }
         }
     }
 }
@@ -255,11 +289,16 @@ mod tests {
             Some(target())
         );
         assert_eq!(
-            parse_loopback_redirect(" http://localhost:16199/auth/callback "),
-            Some(LoopbackTarget {
-                port: 16199,
-                path: "/auth/callback".into()
-            })
+            parse_loopback_redirect(" http://127.0.0.1:16199/auth/callback "),
+            Some(target())
+        );
+        assert_eq!(
+            parse_loopback_redirect("http://localhost:16199/auth/callback"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_redirect("http://[::1]:16199/auth/callback"),
+            None
         );
         assert_eq!(parse_loopback_redirect("workfort://auth/callback"), None);
         assert_eq!(
@@ -339,6 +378,11 @@ mod tests {
             out
         }
 
+        // Idle preconnect sockets (no request bytes) must not block the
+        // real callback.
+        let _idle1 = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let _idle2 = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+
         assert!(get(port, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
         assert!(get(port, "/auth/callback?code=x&state=bad")
             .await
@@ -347,7 +391,11 @@ mod tests {
         assert!(ok.starts_with("HTTP/1.1 200"));
         assert!(ok.contains("Sign-in complete"));
 
-        let url = server.await.unwrap().unwrap();
+        let url = tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .expect("listener stalled")
+            .unwrap()
+            .unwrap();
         assert_eq!(
             url,
             format!("http://127.0.0.1:{port}/auth/callback?code=x&state=s1")
