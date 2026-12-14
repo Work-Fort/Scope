@@ -85,6 +85,12 @@ preflight checklist → "Initialize a local WorkFort cluster" → progress (pull
 sign-in → fort is active. Generic pieces such as the step checklist, the progress log and the container-status row
 should be built as reusable `@voidable` components.
 
+**Mobile (Android/iOS): no mode selection.** Phones have no container runtime, so the Local WorkFort option is
+never shown there and the setup screen keeps only the existing remote options (Direct / Pylon). The orchestrator
+module is compiled only for desktop (`#[cfg(desktop)]`), and its Tauri commands aren't registered on mobile. A
+phone can't reach a desktop's Local WorkFort either, because ports bind to `127.0.0.1` only. Making that possible
+is a possible future option (an explicit LAN or Tailnet exposure toggle) and is out of scope for v1.
+
 ## Auth
 
 ### Humans: Pylon `--local-auth` (owned by @pylon)
