@@ -22,19 +22,27 @@ options=('!lto')
 source=("${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
-build() {
+prepare() {
     cd "Scope-${pkgver}"
 
     # Remove mise.toml to avoid tool version conflicts
     rm -f mise.toml
 
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "Scope-${pkgver}"
+
+    export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR="${PWD}/target"
 
     (cd web && pnpm install --frozen-lockfile)
 
     # Desktop app: `tauri build` runs the shell's `pnpm build`, embeds
     # web/shell/dist and enables the custom-protocol feature.
-    ./web/shell/node_modules/.bin/tauri build --no-bundle
+    ./web/shell/node_modules/.bin/tauri build --no-bundle -- --locked
 
     # Headless service shell/proxy.
     cargo build --release --locked --package scope-server
