@@ -224,8 +224,19 @@ fields will follow that design.
   `host.containers.internal` (Podman) and shows that it did. Preflight checks that the engine supports the alias.
 - **ACP sign-in flows** run in a short-lived helper container that has the tools volume mounted. The resulting
   credential files are captured into Flow's secret store, so users never sign in again per worker.
+- **Model:** each provider has a default **model** field. Projects and work items can override the provider, the
+  model, or both, and Flow passes the resolved pair to the worker (Adjutant pins it, `wi_10e5fccb`).
+- **TLS for custom base URLs:** each provider can optionally take a **custom CA bundle** and an **mTLS client
+  cert/key** for its base URL. These are stored like keys (keychain → Flow secret store → files) and exposed to
+  Adjutant as `*_FILE` settings.
+- **Credential refresh has a single owner.** Workers mount provider credentials **read-only** and never write them
+  back. Flow owns refresh for captured ACP and Copilot credentials. Before expiry, Flow runs a short-lived Adjutant
+  refresh container (it holds the provider's refresh token), writes the result to its secret store, and new workers
+  get the fresh copy. Running workers pick it up on their next spawn. The exact mechanism follows Adjutant's design
+  in `wi_10e5fccb`.
 - **Validation:** "Test" runs a minimal request through a one-shot worker container on `workfort-local`, so it
-  checks the same network path the agents use.
+  checks the same network path the agents use. It shows the **resolved provider, model and base URL** along with
+  the result.
 
 ## Dependencies and sequencing
 
@@ -239,7 +250,7 @@ fields will follow that design.
 | 6 | Docker/Podman `WorkerLauncher` (`wi_be027755`) | Flow | agents |
 | 7 | Orchestrator + init UI | Scope (after `wi_30ac1e98` lands) | — |
 | 8 | ~~Roadmap/naming update on docs.workfort.dev~~ done (`617b57f`) | WorkFort | — |
-| 9 | Adjutant dual-mode (ACP + native Anthropic / OpenAI-compatible / Copilot), `ins_780065de` | Adjutant | provider settings |
+| 9 | Adjutant dual-mode (ACP + native Anthropic / OpenAI-compatible / Copilot), `wi_10e5fccb` in `ins_780065de` | Adjutant | provider settings |
 | 10 | One uniform key API on **Hive's existing `/v1/api-keys` shape**, used by Flow's `HTTPKeyMinter` (#scope#4301): `POST /v1/api-keys` `{name, principal, scopes?, expires_at?}` → `{id, key, …}` (creates the agent identity if missing); `GET /v1/api-keys?principal=`; `DELETE /v1/api-keys/{id}` (`404` counts as success). Each worker gets its own identity, `local-worker-<wi-with-hyphens>`, and teardown lists that identity's keys and revokes them all. Hive: exists. Sharkfin: `wi_03753408`. Combine: `wi_54da3588`. The seed grants Flow `agent:manage` (Hive), `policy:admin` (Combine) and identity admin (Sharkfin); each seed also defines a **`local-worker` role** (standard agent permissions), which 0047 policy grants to every principal matching `local-worker-*`, so a newly minted key can do its job (#scope#4304); **worker keys always carry explicit, minimal `scopes`**, taken from Flow's seed per service. Flow refuses to mint with an empty list, because in some services an unscoped key with no policy loaded is all-powerful (#scope#4308). Local mode always starts services with their seeded 0047 policy loaded, and **every service refuses to start in local mode without one**. Each 0047 matcher needs prefix-glob principals (`local-worker-*`, trailing `*` only); Hive is adding them in `wi_31249bf0` Combine's base URL is `<combine>/api` | Sharkfin, Combine, Pylon (seed) | agents |
 
 Items 2, 3, 4, 5, 6, 9 and 10 can run in parallel once this doc is approved.
