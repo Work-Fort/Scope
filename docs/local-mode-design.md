@@ -28,7 +28,7 @@ in place of Nexus.
         │ HTTP via 127.0.0.1:<published ports>       │ Docker Engine API
         ▼                                            ▼ (Docker / Podman socket)
 ┌──────────────── bridge network `workfort-local` ────────────────┐
-│ pylon  sharkfin  hive  flow  combine     adjutant-<wi> (by Flow) │
+│ pylon  sharkfin  hive  flow  combine     workfort-adjutant-<wi> (by Flow) │
 │ (one container each, named volume each)                          │
 └──────────────────────────────────────────────────────────────────┘
 ```
@@ -174,7 +174,8 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
 3. **Secrets:** `local-init` gives Flow **per-service key-minting admin keys** (Sharkfin, Hive, Combine), not a
    pre-minted agent key set. At spawn, Flow mints per-worker keys for that worker's identity; at teardown, it revokes
    them. Flow copies them into the **created, not-yet-started** container (`PUT /containers/{id}/archive`) at
-   `/run/workfort/keys/<service>`, mode `0400`. That lands in the container's writable layer, not a tmpfs, which is
+   `/run/workfort/keys/<service>`, mode `0400`, with the tar entries' UID/GID set to the Adjutant image's runtime user
+   (read from the image config's `User`). That lands in the container's writable layer, not a tmpfs, which is
    accepted for v1: they're never in env or `docker inspect`, there's no startup race, and they're deleted when the
    container is removed. RAM-only tmpfs would need a start-handshake, so it's deferred. Model credentials
    (e.g. Claude) are entered in Scope, kept in the OS keychain, seeded to Flow, and delivered the same way.
