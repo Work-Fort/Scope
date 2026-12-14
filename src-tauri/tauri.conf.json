@@ -20,7 +20,8 @@
         "width": 1024,
         "height": 768,
         "minWidth": 375,
-        "minHeight": 600
+        "minHeight": 600,
+        "decorations": false
       }
     ]
   },

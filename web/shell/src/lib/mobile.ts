@@ -125,6 +125,11 @@ export function isAndroid(): boolean {
   return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid);
 }
 
+/** Tauri on a desktop OS (Linux/macOS/Windows), not the Android app. */
+export function isTauriDesktop(): boolean {
+  return isTauri() && !isAndroid();
+}
+
 export function hasNativeDictation(): boolean {
   return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid?.startDictation);
 }
