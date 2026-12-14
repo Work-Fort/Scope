@@ -67,14 +67,8 @@ async fn main() {
         .route("/api/forts", get(routes::api::list_forts))
         .route("/api/session", get(routes::api::session))
         .route("/api/services", get(routes::api::list_services))
-        .route(
-            "/api/notifications",
-            get(routes::api::list_notifications),
-        )
-        .route(
-            "/api/notifications/read",
-            post(routes::api::mark_read),
-        )
+        .route("/api/notifications", get(routes::api::list_notifications))
+        .route("/api/notifications/read", post(routes::api::mark_read))
         .route(
             "/api/preferences/{service}",
             get(routes::api::get_preference).put(routes::api::set_preference),
@@ -84,10 +78,7 @@ async fn main() {
             "/forts/{fort}/api/services",
             get(routes::api::fort_services),
         )
-        .route(
-            "/forts/{fort}/api/session",
-            get(routes::api::fort_session),
-        )
+        .route("/forts/{fort}/api/session", get(routes::api::fort_session))
         .route(
             "/forts/{fort}/ws/{*rest}",
             any(routes::proxy::ws_proxy_handler),
@@ -141,14 +132,20 @@ async fn main() {
                                 state_clone.tokens.lock().await.remove(&fort_clone.name);
                                 log::info!("cleared expired pylon token for '{}'", fort_clone.name);
                             } else {
-                                state_clone.passport_urls.lock().await.insert(fort_clone.name.clone(), url);
+                                state_clone
+                                    .passport_urls
+                                    .lock()
+                                    .await
+                                    .insert(fort_clone.name.clone(), url);
                             }
                         }
                     } else {
                         state_clone.discovery.probe_all(&fort_clone).await;
                     }
                     if state_clone.discovery.has_changed_since(&prev).await {
-                        let _ = state_clone.services_tx.send(state_clone.discovery.services().await);
+                        let _ = state_clone
+                            .services_tx
+                            .send(state_clone.discovery.services().await);
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                 }
@@ -170,12 +167,21 @@ async fn main() {
                             state_clone.tokens.lock().await.remove(&fort_clone.name);
                             log::info!("cleared expired pylon token for '{}'", fort_clone.name);
                         } else {
-                            state_clone.passport_urls.lock().await.insert(fort_clone.name.clone(), url.clone());
-                            log::info!("pylon requires auth via {url} for fort '{}'", fort_clone.name);
+                            state_clone
+                                .passport_urls
+                                .lock()
+                                .await
+                                .insert(fort_clone.name.clone(), url.clone());
+                            log::info!(
+                                "pylon requires auth via {url} for fort '{}'",
+                                fort_clone.name
+                            );
                         }
                     }
                     if state_clone.discovery.has_changed_since(&prev).await {
-                        let _ = state_clone.services_tx.send(state_clone.discovery.services().await);
+                        let _ = state_clone
+                            .services_tx
+                            .send(state_clone.discovery.services().await);
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(120)).await;
                 }
@@ -206,9 +212,7 @@ async fn main() {
                     let tx = state_clone.notify_tx.clone();
                     let svc_name = svc.name.clone();
                     tokio::spawn(async move {
-                        log::info!(
-                            "subscribing to notifications from {svc_name} at {ws_url}"
-                        );
+                        log::info!("subscribing to notifications from {svc_name} at {ws_url}");
                         if let Err(e) = subscriber
                             .subscribe(
                                 &svc_name,
@@ -220,9 +224,7 @@ async fn main() {
                             )
                             .await
                         {
-                            log::warn!(
-                                "notification subscriber for {svc_name} failed: {e}"
-                            );
+                            log::warn!("notification subscriber for {svc_name} failed: {e}");
                         }
                     });
                 }

@@ -13,10 +13,7 @@ pub struct PostgresStore {
 
 impl PostgresStore {
     pub async fn open(url: &str) -> Result<Self, Error> {
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .connect(url)
-            .await?;
+        let pool = PgPoolOptions::new().max_connections(5).connect(url).await?;
 
         // Run migrations
         for migration in [
@@ -76,16 +73,13 @@ impl Store for PostgresStore {
         let mut forts = Vec::with_capacity(rows.len());
         for row in rows {
             let name: String = row.get("name");
-            let svc_rows =
-                sqlx::query("SELECT url FROM fort_services WHERE fort_name = $1")
-                    .bind(&name)
-                    .fetch_all(&self.pool)
-                    .await?;
+            let svc_rows = sqlx::query("SELECT url FROM fort_services WHERE fort_name = $1")
+                .bind(&name)
+                .fetch_all(&self.pool)
+                .await?;
             let services = svc_rows
                 .iter()
-                .map(|r| ServiceConfig {
-                    url: r.get("url"),
-                })
+                .map(|r| ServiceConfig { url: r.get("url") })
                 .collect();
             forts.push(Fort {
                 name,
@@ -98,23 +92,19 @@ impl Store for PostgresStore {
     }
 
     async fn get_fort(&self, name: &str) -> crate::domain::ports::Result<Fort> {
-        let row =
-            sqlx::query("SELECT name, local, pylon, active FROM forts WHERE name = $1")
-                .bind(name)
-                .fetch_optional(&self.pool)
-                .await?
-                .ok_or_else(|| Error::NotFound(format!("fort '{name}'")))?;
+        let row = sqlx::query("SELECT name, local, pylon, active FROM forts WHERE name = $1")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("fort '{name}'")))?;
 
-        let svc_rows =
-            sqlx::query("SELECT url FROM fort_services WHERE fort_name = $1")
-                .bind(name)
-                .fetch_all(&self.pool)
-                .await?;
+        let svc_rows = sqlx::query("SELECT url FROM fort_services WHERE fort_name = $1")
+            .bind(name)
+            .fetch_all(&self.pool)
+            .await?;
         let services = svc_rows
             .iter()
-            .map(|r| ServiceConfig {
-                url: r.get("url"),
-            })
+            .map(|r| ServiceConfig { url: r.get("url") })
             .collect();
 
         Ok(Fort {
@@ -143,13 +133,11 @@ impl Store for PostgresStore {
             .await?;
 
         for svc in &fort.services {
-            sqlx::query(
-                "INSERT INTO fort_services (fort_name, url) VALUES ($1, $2)",
-            )
-            .bind(&fort.name)
-            .bind(&svc.url)
-            .execute(&self.pool)
-            .await?;
+            sqlx::query("INSERT INTO fort_services (fort_name, url) VALUES ($1, $2)")
+                .bind(&fort.name)
+                .bind(&svc.url)
+                .execute(&self.pool)
+                .await?;
         }
 
         Ok(())
@@ -168,20 +156,18 @@ impl Store for PostgresStore {
     }
 
     async fn get_active_fort(&self) -> crate::domain::ports::Result<Option<String>> {
-        let row =
-            sqlx::query("SELECT name FROM forts WHERE active = true")
-                .fetch_optional(&self.pool)
-                .await?;
+        let row = sqlx::query("SELECT name FROM forts WHERE active = true")
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(row.map(|r| r.get("name")))
     }
 
     async fn set_active_fort(&self, name: &str) -> crate::domain::ports::Result<()> {
         // Verify fort exists
-        let exists =
-            sqlx::query("SELECT 1 FROM forts WHERE name = $1")
-                .bind(name)
-                .fetch_optional(&self.pool)
-                .await?;
+        let exists = sqlx::query("SELECT 1 FROM forts WHERE name = $1")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?;
         if exists.is_none() {
             return Err(Error::NotFound(format!("fort '{name}'")));
         }
@@ -196,10 +182,7 @@ impl Store for PostgresStore {
         Ok(())
     }
 
-    async fn insert_notification(
-        &self,
-        n: &Notification,
-    ) -> crate::domain::ports::Result<i64> {
+    async fn insert_notification(&self, n: &Notification) -> crate::domain::ports::Result<i64> {
         let row = sqlx::query(
             "INSERT INTO notifications (service, title, body, urgency, route, created_at) \
              VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
@@ -259,10 +242,9 @@ impl Store for PostgresStore {
     }
 
     async fn unread_count(&self) -> crate::domain::ports::Result<i64> {
-        let row =
-            sqlx::query("SELECT COUNT(*) as cnt FROM notifications WHERE read = false")
-                .fetch_one(&self.pool)
-                .await?;
+        let row = sqlx::query("SELECT COUNT(*) as cnt FROM notifications WHERE read = false")
+            .fetch_one(&self.pool)
+            .await?;
         Ok(row.get::<i64, _>("cnt"))
     }
 
@@ -278,11 +260,10 @@ impl Store for PostgresStore {
         &self,
         service: &str,
     ) -> crate::domain::ports::Result<NotificationLevel> {
-        let row =
-            sqlx::query("SELECT level FROM preferences WHERE service = $1")
-                .bind(service)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row = sqlx::query("SELECT level FROM preferences WHERE service = $1")
+            .bind(service)
+            .fetch_optional(&self.pool)
+            .await?;
         match row {
             Some(r) => Ok(str_to_level(r.get("level"))),
             None => Ok(NotificationLevel::AllowUrgent),
@@ -335,10 +316,7 @@ impl Store for PostgresStore {
         }))
     }
 
-    async fn upsert_oidc_session(
-        &self,
-        s: &StoredOidcSession,
-    ) -> crate::domain::ports::Result<()> {
+    async fn upsert_oidc_session(&self, s: &StoredOidcSession) -> crate::domain::ports::Result<()> {
         sqlx::query(
             "INSERT INTO oidc_sessions \
              (fort_name, server_url, issuer_url, client_id, redirect_uri, \
@@ -375,10 +353,7 @@ impl Store for PostgresStore {
         Ok(())
     }
 
-    async fn delete_oidc_session(
-        &self,
-        fort_name: &str,
-    ) -> crate::domain::ports::Result<()> {
+    async fn delete_oidc_session(&self, fort_name: &str) -> crate::domain::ports::Result<()> {
         sqlx::query("DELETE FROM oidc_sessions WHERE fort_name = $1")
             .bind(fort_name)
             .execute(&self.pool)

@@ -22,12 +22,10 @@ async fn check_auth_session(state: &AppState, headers: &HeaderMap) -> serde_json
     let services = state.discovery.services().await;
     let auth_url = match services.iter().find(|s| s.name == "auth") {
         Some(svc) => svc.base_url.clone(),
-        None => {
-            match state.passport_urls.lock().await.values().next().cloned() {
-                Some(url) => url,
-                None => return serde_json::json!({ "authenticated": false }),
-            }
-        }
+        None => match state.passport_urls.lock().await.values().next().cloned() {
+            Some(url) => url,
+            None => return serde_json::json!({ "authenticated": false }),
+        },
     };
 
     // Extract cookie header from the incoming request
@@ -60,7 +58,11 @@ async fn check_auth_session(state: &AppState, headers: &HeaderMap) -> serde_json
 
     let status = r.status();
     let body_text = r.text().await.unwrap_or_default();
-    log::debug!("session check: passport {} — {}", status, &body_text[..body_text.len().min(200)]);
+    log::debug!(
+        "session check: passport {} — {}",
+        status,
+        &body_text[..body_text.len().min(200)]
+    );
 
     if !status.is_success() {
         return serde_json::json!({ "authenticated": false });
@@ -93,10 +95,7 @@ pub(crate) async fn session_role(state: &AppState, headers: &HeaderMap) -> Optio
 }
 
 /// GET /api/session
-pub async fn session(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
+pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
     Json(check_auth_session(&state, &headers).await)
 }
 
@@ -106,8 +105,10 @@ pub async fn list_services(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let role = session_role(&state, &headers).await;
-    let services =
-        scope_core::domain::filter_services_for_role(state.discovery.services().await, role.as_deref());
+    let services = scope_core::domain::filter_services_for_role(
+        state.discovery.services().await,
+        role.as_deref(),
+    );
     Json(serde_json::json!({ "services": services }))
 }
 
@@ -118,8 +119,10 @@ pub async fn fort_services(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let role = session_role(&state, &headers).await;
-    let services =
-        scope_core::domain::filter_services_for_role(state.discovery.services().await, role.as_deref());
+    let services = scope_core::domain::filter_services_for_role(
+        state.discovery.services().await,
+        role.as_deref(),
+    );
     let passport_url = state.passport_urls.lock().await.get(&fort).cloned();
     let mut resp = serde_json::json!({
         "fort": fort,
@@ -146,7 +149,9 @@ pub async fn fort_session(
     if result.get("authenticated") == Some(&serde_json::Value::Bool(true)) {
         let has_token = state.tokens.lock().await.contains_key(&fort);
         if !has_token {
-            if let Some(token) = super::proxy::exchange_cookie_for_token(&state, &fort, &headers).await {
+            if let Some(token) =
+                super::proxy::exchange_cookie_for_token(&state, &fort, &headers).await
+            {
                 log::info!("exchanged session cookie for pylon JWT for fort '{fort}'");
                 // Trigger an immediate Pylon fetch now that we have a token
                 let discovery = state.discovery.clone();

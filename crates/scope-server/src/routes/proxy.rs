@@ -11,7 +11,11 @@ use crate::state::AppState;
 
 /// Exchange a session cookie for a JWT via Passport's /v1/token endpoint,
 /// without checking the cache. Used by fort_session to bootstrap Pylon auth.
-pub async fn exchange_cookie_for_token(state: &AppState, fort: &str, headers: &HeaderMap) -> Option<String> {
+pub async fn exchange_cookie_for_token(
+    state: &AppState,
+    fort: &str,
+    headers: &HeaderMap,
+) -> Option<String> {
     let cookie = headers.get("cookie")?.to_str().ok()?;
 
     let services = state.discovery.services().await;
@@ -149,7 +153,9 @@ pub async fn proxy_handler(
         None if service_name == "auth" => {
             match state.passport_urls.lock().await.get(&fort).cloned() {
                 Some(url) => url,
-                None => return (StatusCode::BAD_GATEWAY, "auth service not available").into_response(),
+                None => {
+                    return (StatusCode::BAD_GATEWAY, "auth service not available").into_response()
+                }
             }
         }
         None => {
@@ -184,7 +190,8 @@ pub async fn proxy_handler(
                     .into_response();
             }
             Err(e) => {
-                return (StatusCode::BAD_REQUEST, format!("WS upgrade failed: {e}")).into_response();
+                return (StatusCode::BAD_REQUEST, format!("WS upgrade failed: {e}"))
+                    .into_response();
             }
         }
     }
@@ -200,7 +207,10 @@ pub async fn proxy_handler(
     // Debug: log cookie header for proxy requests
     for (k, v) in &headers {
         if k == "cookie" {
-            log::debug!("proxy {service_name}{service_path}: cookie={}", &v[..v.len().min(60)]);
+            log::debug!(
+                "proxy {service_name}{service_path}: cookie={}",
+                &v[..v.len().min(60)]
+            );
         }
     }
 
@@ -262,6 +272,7 @@ pub async fn proxy_handler(
 }
 
 /// GET /forts/{fort}/api/{service}/ws
+#[allow(dead_code)] // not yet routed; kept for service-specific WS endpoints
 pub async fn ws_proxy_handler_ws(
     state: State<Arc<AppState>>,
     path: Path<(String, String)>,
@@ -272,6 +283,7 @@ pub async fn ws_proxy_handler_ws(
 }
 
 /// GET /forts/{fort}/api/{service}/presence
+#[allow(dead_code)] // not yet routed; kept for service-specific WS endpoints
 pub async fn ws_proxy_handler_presence(
     state: State<Arc<AppState>>,
     path: Path<(String, String)>,
@@ -282,6 +294,7 @@ pub async fn ws_proxy_handler_presence(
 }
 
 /// Shared WS proxy logic for service-specific endpoints.
+#[allow(dead_code)] // not yet routed; kept for service-specific WS endpoints
 async fn ws_proxy_handler_for(
     State(state): State<Arc<AppState>>,
     Path((fort, service)): Path<(String, String)>,
@@ -289,7 +302,6 @@ async fn ws_proxy_handler_for(
     ws: WebSocketUpgrade,
     ws_path: &'static str,
 ) -> impl IntoResponse {
-
     // Find service URL from discovery
     let services = state.discovery.services().await;
     let svc = services.iter().find(|s| s.name == service);
@@ -372,9 +384,7 @@ async fn handle_ws_pipe(
 ) -> Result<(), scope_core::Error> {
     use axum::extract::ws::{CloseFrame, Message as AxumMsg};
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::{
-        client::IntoClientRequest, Message as TungsteniteMsg,
-    };
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as TungsteniteMsg};
 
     // Build the backend WS request with optional auth
     let mut request = ws_url
@@ -391,28 +401,24 @@ async fn handle_ws_pipe(
     }
 
     let connector = scope_core::infra::tls::build_ws_connector(&[]).ok();
-    let (backend_ws, _resp) = match tokio_tungstenite::connect_async_tls_with_config(
-        request,
-        None,
-        false,
-        connector,
-    )
-    .await
-    {
-        Ok(pair) => pair,
-        Err(e) => {
-            let (code, reason) = scope_core::infra::proxy::map_ws_connect_error_to_close(&e);
-            let _ = socket
-                .send(AxumMsg::Close(Some(CloseFrame {
-                    code,
-                    reason: reason.into(),
-                })))
-                .await;
-            return Err(scope_core::Error::Other(format!(
-                "backend WS connect failed: {e}"
-            )));
-        }
-    };
+    let (backend_ws, _resp) =
+        match tokio_tungstenite::connect_async_tls_with_config(request, None, false, connector)
+            .await
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                let (code, reason) = scope_core::infra::proxy::map_ws_connect_error_to_close(&e);
+                let _ = socket
+                    .send(AxumMsg::Close(Some(CloseFrame {
+                        code,
+                        reason: reason.into(),
+                    })))
+                    .await;
+                return Err(scope_core::Error::Other(format!(
+                    "backend WS connect failed: {e}"
+                )));
+            }
+        };
 
     let (mut backend_tx, mut backend_rx) = backend_ws.split();
     let (mut client_tx, mut client_rx) = socket.split();
@@ -487,7 +493,11 @@ mod tests {
             "wss://nexus.prv.mltvs.net/v1/vms/vm-1/console?cols=80&rows=24"
         );
         assert_eq!(
-            build_ws_url("https://nexus.prv.mltvs.net", "/v1/vms/vm-1/console", Some("")),
+            build_ws_url(
+                "https://nexus.prv.mltvs.net",
+                "/v1/vms/vm-1/console",
+                Some("")
+            ),
             "wss://nexus.prv.mltvs.net/v1/vms/vm-1/console"
         );
         assert_eq!(

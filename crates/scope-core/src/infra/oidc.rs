@@ -235,7 +235,10 @@ pub fn build_authorization_url(
 }
 
 /// Validate an OIDC redirect callback URL and extract its authorization code.
-pub fn parse_callback_url(callback_url: &str, expected_state: &str) -> Result<String, crate::Error> {
+pub fn parse_callback_url(
+    callback_url: &str,
+    expected_state: &str,
+) -> Result<String, crate::Error> {
     let url = Url::parse(callback_url)
         .map_err(|e| crate::Error::Other(format!("invalid callback URL: {e}")))?;
 
@@ -406,12 +409,10 @@ pub async fn fetch_fort_services_with_bearer(
 
     let base = fort_url.trim_end_matches('/');
     let url = format!("{base}/api/services");
-    let (status, body) =
-        request_with_bearer(client, reqwest::Method::GET, &url, bearer).await?;
+    let (status, body) = request_with_bearer(client, reqwest::Method::GET, &url, bearer).await?;
     if (200..300).contains(&status) {
-        let payload = serde_json::from_str::<ServicesPayload>(&body).map_err(|e| {
-            crate::Error::Other(format!("invalid Pylon services JSON: {e}"))
-        })?;
+        let payload = serde_json::from_str::<ServicesPayload>(&body)
+            .map_err(|e| crate::Error::Other(format!("invalid Pylon services JSON: {e}")))?;
         return Ok(Some(payload.services));
     }
     if status == 401 {
@@ -463,9 +464,8 @@ pub async fn exchange_sharkfin_session(
         let (status, body) =
             request_with_bearer(client, reqwest::Method::POST, &url, bearer).await?;
         if (200..300).contains(&status) {
-            return serde_json::from_str::<SharkfinSession>(&body).map_err(|e| {
-                crate::Error::Other(format!("invalid Sharkfin session JSON: {e}"))
-            });
+            return serde_json::from_str::<SharkfinSession>(&body)
+                .map_err(|e| crate::Error::Other(format!("invalid Sharkfin session JSON: {e}")));
         }
         last_err = format!("Sharkfin session exchange failed ({status}): {body}");
         // Only retry with the fallback token on 401 when another candidate exists.
@@ -561,16 +561,14 @@ mod tests {
         let expected_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.verifier.as_bytes()));
         assert_eq!(pkce.challenge, expected_challenge);
 
-        let cb = format!(
-            "workfort://auth/callback?code=abc123&state={}",
-            pkce.state
-        );
+        let cb = format!("workfort://auth/callback?code=abc123&state={}", pkce.state);
         assert_eq!(parse_callback_url(&cb, &pkce.state).unwrap(), "abc123");
 
         let bad_state = "workfort://auth/callback?code=abc123&state=wrong";
         assert!(parse_callback_url(bad_state, &pkce.state).is_err());
 
-        let err_cb = "workfort://auth/callback?error=access_denied&error_description=User%20cancelled";
+        let err_cb =
+            "workfort://auth/callback?error=access_denied&error_description=User%20cancelled";
         let err = parse_callback_url(err_cb, &pkce.state).unwrap_err();
         assert!(err.to_string().contains("access_denied"));
     }
@@ -590,7 +588,10 @@ mod tests {
             State(st): State<MockState>,
             Form(form): Form<HashMap<String, String>>,
         ) -> (StatusCode, Json<serde_json::Value>) {
-            assert_eq!(form.get("grant_type").map(String::as_str), Some("authorization_code"));
+            assert_eq!(
+                form.get("grant_type").map(String::as_str),
+                Some("authorization_code")
+            );
             assert_eq!(form.get("code").map(String::as_str), Some("test-code"));
             *st.last_verifier.lock().unwrap() = form.get("code_verifier").cloned();
             (
@@ -626,7 +627,10 @@ mod tests {
                     })),
                 )
             } else {
-                (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "unauthorized" })))
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "error": "unauthorized" })),
+                )
             }
         }
 
@@ -639,7 +643,10 @@ mod tests {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             if *st.revoked.lock().unwrap() || auth != "Bearer sf_sess_test_123" {
-                return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "invalid" })));
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "error": "invalid" })),
+                );
             }
             (
                 StatusCode::OK,

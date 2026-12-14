@@ -23,9 +23,8 @@ pub fn register_extra_ca_ders(ders: Vec<Vec<u8>>) {
 }
 
 fn load_pem_file(path: &Path, roots: &mut RootCertStore) -> Result<usize, crate::Error> {
-    let file = File::open(path).map_err(|e| {
-        crate::Error::Config(format!("open CA bundle {}: {e}", path.display()))
-    })?;
+    let file = File::open(path)
+        .map_err(|e| crate::Error::Config(format!("open CA bundle {}: {e}", path.display())))?;
     let mut reader = BufReader::new(file);
     let mut certs = Vec::new();
     for item in rustls_pemfile::certs(&mut reader) {

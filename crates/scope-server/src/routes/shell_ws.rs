@@ -24,8 +24,10 @@ async fn handle_shell_ws(mut socket: WebSocket, state: Arc<AppState>, headers: H
     let role = super::api::session_role(&state, &headers).await;
 
     // Send initial service list
-    let services =
-        scope_core::domain::filter_services_for_role(state.discovery.services().await, role.as_deref());
+    let services = scope_core::domain::filter_services_for_role(
+        state.discovery.services().await,
+        role.as_deref(),
+    );
     let initial = serde_json::json!({
         "type": "services_changed",
         "data": services,

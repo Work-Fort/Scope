@@ -8,18 +8,13 @@ pub enum Urgency {
     Active,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationLevel {
     Mute,
     PassiveOnly,
+    #[default]
     AllowUrgent,
-}
-
-impl Default for NotificationLevel {
-    fn default() -> Self {
-        Self::AllowUrgent
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

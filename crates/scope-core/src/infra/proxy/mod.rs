@@ -29,6 +29,7 @@ impl ProxyHandler {
     /// Forward an HTTP request to a backend service.
     /// Copies method, path, query, headers, and body.
     /// Attaches Authorization header if token is provided.
+    #[allow(clippy::too_many_arguments)]
     pub async fn forward_http(
         &self,
         service_url: &str,
@@ -64,7 +65,8 @@ impl ProxyHandler {
         // Origin: rewritten to the target service's origin (required by Better Auth CSRF).
         // Referer: stripped (leaks browser URL, not useful for backend).
         let target_origin = {
-            let u = url::Url::parse(&target).unwrap_or_else(|_| url::Url::parse(service_url).unwrap());
+            let u =
+                url::Url::parse(&target).unwrap_or_else(|_| url::Url::parse(service_url).unwrap());
             format!("{}://{}", u.scheme(), u.host_str().unwrap_or("localhost"))
                 + &u.port().map(|p| format!(":{p}")).unwrap_or_default()
         };
@@ -78,7 +80,11 @@ impl ProxyHandler {
                 continue;
             }
             if name.eq_ignore_ascii_case("origin") {
-                log::debug!("proxy: rewriting Origin from '{}' to '{}'", value, target_origin);
+                log::debug!(
+                    "proxy: rewriting Origin from '{}' to '{}'",
+                    value,
+                    target_origin
+                );
                 has_origin = true;
                 req = req.header("origin", &target_origin);
                 continue;
@@ -86,7 +92,8 @@ impl ProxyHandler {
             // Forward session token cookie but strip session_data (contains origin info
             // that causes CSRF rejection). Other cookies are also stripped.
             if name.eq_ignore_ascii_case("cookie") {
-                let filtered: Vec<&str> = value.split(';')
+                let filtered: Vec<&str> = value
+                    .split(';')
                     .map(|c| c.trim())
                     .filter(|c| c.starts_with("better-auth.session_token="))
                     .collect();
@@ -129,7 +136,11 @@ impl ProxyHandler {
             .send()
             .await
             .map_err(|e| crate::Error::Other(format!("proxy request failed: {e}")))?;
-        log::debug!("proxy: got response status={} from {}", resp.status(), target);
+        log::debug!(
+            "proxy: got response status={} from {}",
+            resp.status(),
+            target
+        );
 
         let status = resp.status().as_u16();
         let resp_headers: Vec<(String, String)> = resp
@@ -160,17 +171,12 @@ impl Default for ProxyHandler {
 /// Maps a failed backend WebSocket connection attempt into a custom RFC 6455
 /// close code (`4000-4999`) and a bounded reason string (`<= 100` UTF-8 bytes)
 /// so browser clients can distinguish `401`/`403`/`400` rejections.
-pub fn map_ws_connect_error_to_close(
-    err: &tokio_tungstenite::tungstenite::Error,
-) -> (u16, String) {
+pub fn map_ws_connect_error_to_close(err: &tokio_tungstenite::tungstenite::Error) -> (u16, String) {
     match err {
         tokio_tungstenite::tungstenite::Error::Http(resp) => {
             let status = resp.status().as_u16();
             let code = match status {
-                400 => 4400,
-                401 => 4401,
-                403 => 4403,
-                404 => 4404,
+                // 400 -> 4400, 401 -> 4401, 403 -> 4403, 404 -> 4404, ...
                 400..=499 => 4000 + status,
                 _ => 4502,
             };
@@ -244,7 +250,9 @@ pub async fn pipe_ws(
                     })))
                     .await;
                 let _ = client_tx.close().await;
-                return Err(crate::Error::Other(format!("backend WS connect failed: {e}")));
+                return Err(crate::Error::Other(format!(
+                    "backend WS connect failed: {e}"
+                )));
             }
         };
 
@@ -302,14 +310,12 @@ mod tests {
         let app = Router::new()
             .route(
                 "/echo",
-                get(|| async { "hello from echo" }).post(
-                    |req: Request| async move {
-                        let body = axum::body::to_bytes(req.into_body(), 1024 * 1024)
-                            .await
-                            .unwrap();
-                        String::from_utf8(body.to_vec()).unwrap()
-                    },
-                ),
+                get(|| async { "hello from echo" }).post(|req: Request| async move {
+                    let body = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap();
+                    String::from_utf8(body.to_vec()).unwrap()
+                }),
             )
             .route(
                 "/auth-check",
@@ -362,10 +368,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(resp.status, 200);
-        assert_eq!(
-            String::from_utf8(resp.body).unwrap(),
-            "request body here"
-        );
+        assert_eq!(String::from_utf8(resp.body).unwrap(), "request body here");
     }
 
     #[tokio::test]
@@ -397,9 +400,7 @@ mod tests {
     async fn proxy_forwards_query_string() {
         let app = Router::new().route(
             "/qs",
-            get(|req: Request| async move {
-                req.uri().query().unwrap_or("none").to_string()
-            }),
+            get(|req: Request| async move { req.uri().query().unwrap_or("none").to_string() }),
         );
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -455,7 +456,10 @@ mod tests {
         assert_eq!(resp.status, 200);
         // The Host header should be set by reqwest to the target, not the custom one
         let body = String::from_utf8(resp.body).unwrap();
-        assert!(!body.contains("evil.example.com"), "Host header should be overridden, got: {body}");
+        assert!(
+            !body.contains("evil.example.com"),
+            "Host header should be overridden, got: {body}"
+        );
     }
 
     #[tokio::test]
@@ -516,9 +520,8 @@ mod tests {
 
         let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy_addr = proxy_listener.local_addr().unwrap();
-        let target_ws_url = format!(
-            "ws://{backend_addr}/v1/vms/vm-1/console?cmd=%2Fbin%2Fsh&cols=120&rows=40"
-        );
+        let target_ws_url =
+            format!("ws://{backend_addr}/v1/vms/vm-1/console?cmd=%2Fbin%2Fsh&cols=120&rows=40");
         let pipe_task = tokio::spawn(async move {
             let (stream, _) = proxy_listener.accept().await.unwrap();
             let ws_stream = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -528,13 +531,15 @@ mod tests {
                 .unwrap();
         });
 
-        let (mut client_ws, _) =
-            tokio_tungstenite::connect_async(format!("ws://{proxy_addr}"))
-                .await
-                .unwrap();
+        let (mut client_ws, _) = tokio_tungstenite::connect_async(format!("ws://{proxy_addr}"))
+            .await
+            .unwrap();
 
         let (seen_query, seen_auth) = seen_rx.await.unwrap();
-        assert_eq!(seen_query.as_deref(), Some("cmd=%2Fbin%2Fsh&cols=120&rows=40"));
+        assert_eq!(
+            seen_query.as_deref(),
+            Some("cmd=%2Fbin%2Fsh&cols=120&rows=40")
+        );
         assert_eq!(seen_auth.as_deref(), Some("Bearer pty-test-token"));
 
         client_ws
@@ -545,11 +550,16 @@ mod tests {
         assert_eq!(first, Message::Binary(b"pty:echo hi\n".to_vec().into()));
 
         client_ws
-            .send(Message::Text(r#"{"type":"resize","cols":120,"rows":40}"#.into()))
+            .send(Message::Text(
+                r#"{"type":"resize","cols":120,"rows":40}"#.into(),
+            ))
             .await
             .unwrap();
         let second = client_ws.next().await.unwrap().unwrap();
-        assert_eq!(second, Message::Text(r#"{"type":"exit","exit_code":0}"#.into()));
+        assert_eq!(
+            second,
+            Message::Text(r#"{"type":"exit","exit_code":0}"#.into())
+        );
 
         let _ = client_ws.close(None).await;
         pipe_task.await.unwrap();
@@ -596,10 +606,9 @@ mod tests {
                 assert!(res.is_err());
             });
 
-            let (mut client_ws, _) =
-                tokio_tungstenite::connect_async(format!("ws://{proxy_addr}"))
-                    .await
-                    .unwrap();
+            let (mut client_ws, _) = tokio_tungstenite::connect_async(format!("ws://{proxy_addr}"))
+                .await
+                .unwrap();
             let msg = client_ws.next().await.unwrap().unwrap();
             match msg {
                 Message::Close(Some(frame)) => {

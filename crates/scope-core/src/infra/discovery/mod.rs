@@ -24,6 +24,12 @@ pub struct ServiceDiscovery {
     services: Arc<RwLock<Vec<TrackedService>>>,
 }
 
+impl Default for ServiceDiscovery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ServiceDiscovery {
     pub fn new() -> Self {
         let client = crate::infra::tls::build_reqwest_client(Duration::from_secs(5), &[])
@@ -59,11 +65,7 @@ impl ServiceDiscovery {
     /// Returns Some(passport_url) if authentication is required.
     /// Returns Some("__expired__") if the token is invalid (401).
     /// Returns None on success (services updated) or on network error.
-    pub async fn fetch_from_pylon(
-        &self,
-        fort: &Fort,
-        token: Option<&str>,
-    ) -> Option<String> {
+    pub async fn fetch_from_pylon(&self, fort: &Fort, token: Option<&str>) -> Option<String> {
         match self.request_pylon_services(fort, token).await {
             PylonFetch::AuthRequired(url) => Some(url),
             PylonFetch::Expired => Some("__expired__".into()),
@@ -77,11 +79,7 @@ impl ServiceDiscovery {
 
     /// Probe local `fort.services` AND merge Pylon's service catalog for forts
     /// that set both `local: true` and `pylon: Some(...)`.
-    pub async fn probe_and_merge_pylon(
-        &self,
-        fort: &Fort,
-        token: Option<&str>,
-    ) -> Option<String> {
+    pub async fn probe_and_merge_pylon(&self, fort: &Fort, token: Option<&str>) -> Option<String> {
         let mut merged = Vec::new();
         for svc_config in &fort.services {
             if let Some(tracked) = self.probe_one(&svc_config.url).await {
@@ -230,9 +228,13 @@ impl ServiceDiscovery {
             return true;
         }
         for (a, b) in current.iter().zip(prev.iter()) {
-            if a.name != b.name || a.connected != b.connected || a.ui != b.ui
-                || a.base_url != b.base_url || a.setup_mode != b.setup_mode
-                || a.admin_only != b.admin_only || a.version != b.version
+            if a.name != b.name
+                || a.connected != b.connected
+                || a.ui != b.ui
+                || a.base_url != b.base_url
+                || a.setup_mode != b.setup_mode
+                || a.admin_only != b.admin_only
+                || a.version != b.version
                 || a.ui_hash != b.ui_hash
             {
                 return true;
@@ -260,9 +262,9 @@ impl ServiceDiscovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ServiceConfig;
     use axum::response::IntoResponse;
     use axum::{routing::get, Json, Router};
-    use crate::domain::ServiceConfig;
 
     #[tokio::test]
     async fn discovery_probes_health() {
@@ -397,9 +399,7 @@ mod tests {
             "/ui/health",
             get(move || {
                 let m = manifest.clone();
-                async move {
-                    (axum::http::StatusCode::from_u16(267).unwrap(), Json(m))
-                }
+                async move { (axum::http::StatusCode::from_u16(267).unwrap(), Json(m)) }
             }),
         );
 
@@ -435,27 +435,23 @@ mod tests {
             get(|headers: axum::http::HeaderMap| async move {
                 let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
                 match auth {
-                    Some(h) if h.starts_with("Bearer ") => {
-                        Json(serde_json::json!({
-                            "services": [{
-                                "name": "sharkfin",
-                                "label": "Chat",
-                                "route": "/chat",
-                                "base_url": "http://10.0.0.1:16000",
-                                "ui": true,
-                                "connected": true,
-                                "display": "nav",
-                                "ws_paths": ["/ws"],
-                            }]
-                        }))
-                        .into_response()
-                    }
-                    _ => {
-                        Json(serde_json::json!({
-                            "passport_url": "https://passport.example.com"
-                        }))
-                        .into_response()
-                    }
+                    Some(h) if h.starts_with("Bearer ") => Json(serde_json::json!({
+                        "services": [{
+                            "name": "sharkfin",
+                            "label": "Chat",
+                            "route": "/chat",
+                            "base_url": "http://10.0.0.1:16000",
+                            "ui": true,
+                            "connected": true,
+                            "display": "nav",
+                            "ws_paths": ["/ws"],
+                        }]
+                    }))
+                    .into_response(),
+                    _ => Json(serde_json::json!({
+                        "passport_url": "https://passport.example.com"
+                    }))
+                    .into_response(),
                 }
             }),
         );
@@ -618,11 +614,15 @@ mod tests {
 
         let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let a1 = l1.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(l1, local_app).await.unwrap(); });
+        tokio::spawn(async move {
+            axum::serve(l1, local_app).await.unwrap();
+        });
 
         let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let a2 = l2.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(l2, pylon_app).await.unwrap(); });
+        tokio::spawn(async move {
+            axum::serve(l2, pylon_app).await.unwrap();
+        });
 
         let fort = Fort {
             name: "hybrid".into(),
