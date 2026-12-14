@@ -173,8 +173,8 @@ async fn handle_connection(
 /// Each connection runs on its own task, so an idle preconnect socket can
 /// never block the real redirect. All connection tasks are aborted when this
 /// returns (the `JoinSet` is dropped).
-async fn serve_until_callback(
-    listener: TcpListener,
+async fn serve_until_callback<L: Accept>(
+    listener: L,
     target: LoopbackTarget,
     expected_state: String,
 ) -> Option<String> {
@@ -183,8 +183,18 @@ async fn serve_until_callback(
     let mut conns = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
-            accepted = listener.accept() => {
-                let (stream, _) = accepted.ok()?;
+            accepted = listener.accept_stream() => {
+                let stream = match accepted {
+                    Ok(stream) => stream,
+                    Err(e) => {
+                        // Transient (EMFILE, ECONNABORTED, ...): keep the
+                        // listener alive; back off briefly so a persistent
+                        // error cannot spin the loop.
+                        log::warn!("OIDC loopback accept failed: {e}");
+                        tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
+                        continue;
+                    }
+                };
                 let target = target.clone();
                 let expected_state = expected_state.clone();
                 conns.spawn(async move {
@@ -197,6 +207,20 @@ async fn serve_until_callback(
                 }
             }
         }
+    }
+}
+
+/// Back-off after a failed `accept()` before trying again.
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+
+/// Source of accepted connections (a `TcpListener`; faked in tests).
+trait Accept {
+    async fn accept_stream(&self) -> std::io::Result<TcpStream>;
+}
+
+impl Accept for TcpListener {
+    async fn accept_stream(&self) -> std::io::Result<TcpStream> {
+        self.accept().await.map(|(stream, _)| stream)
     }
 }
 
@@ -233,18 +257,27 @@ pub async fn start<R: tauri::Runtime>(
     let Some(target) = parse_loopback_redirect(redirect_uri) else {
         return Ok(());
     };
-    cancel();
-    let listener = bind_loopback(target.port).await.map_err(|e| {
-        format!(
-            "Could not listen for the sign-in redirect on 127.0.0.1:{}: {e}",
-            target.port
-        )
-    })?;
-
+    // Register the new listener task before awaiting the bind: a concurrent
+    // login then aborts this one (freeing the port) instead of failing to bind
+    // against it.
+    let (bound_tx, bound_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
     let handle = tauri::async_runtime::spawn(async move {
         use tauri::Emitter;
         #[cfg(desktop)]
         use tauri::Manager;
+        let listener = match bind_loopback(target.port).await {
+            Ok(listener) => {
+                let _ = bound_tx.send(Ok(()));
+                listener
+            }
+            Err(e) => {
+                let _ = bound_tx.send(Err(format!(
+                    "Could not listen for the sign-in redirect on 127.0.0.1:{}: {e}",
+                    target.port
+                )));
+                return;
+            }
+        };
         let result = tokio::time::timeout(
             LISTEN_TIMEOUT,
             serve_until_callback(listener, target, expected_state),
@@ -267,8 +300,18 @@ pub async fn start<R: tauri::Runtime>(
         }
         // Listener is dropped here, closing the port.
     });
-    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-    Ok(())
+    if let Some(previous) = ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(handle)
+    {
+        previous.abort();
+    }
+    match bound_rx.await {
+        Ok(result) => result,
+        // The task was aborted before binding: a newer login replaced it.
+        Err(_) => Err("Sign-in was superseded by a newer sign-in request".into()),
+    }
 }
 
 #[cfg(test)]
@@ -396,6 +439,59 @@ mod tests {
             .expect("listener stalled")
             .unwrap()
             .unwrap();
+        assert_eq!(
+            url,
+            format!("http://127.0.0.1:{port}/auth/callback?code=x&state=s1")
+        );
+    }
+
+    /// Fails the first `failures` accepts (like EMFILE), then delegates.
+    struct FlakyListener {
+        inner: TcpListener,
+        failures: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Accept for FlakyListener {
+        async fn accept_stream(&self) -> std::io::Result<TcpStream> {
+            use std::sync::atomic::Ordering;
+            if self
+                .failures
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(std::io::Error::from_raw_os_error(24)); // EMFILE
+            }
+            self.inner.accept_stream().await
+        }
+    }
+
+    #[tokio::test]
+    async fn survives_transient_accept_errors() {
+        let inner = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = inner.local_addr().unwrap().port();
+        let listener = FlakyListener {
+            inner,
+            failures: 3.into(),
+        };
+        let t = LoopbackTarget {
+            port,
+            path: "/auth/callback".into(),
+        };
+        let server = tokio::spawn(serve_until_callback(listener, t, "s1".into()));
+
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(b"GET /auth/callback?code=x&state=s1 HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 200"));
+
+        let url = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("listener stalled")
+            .unwrap()
+            .expect("listener ended on a transient accept error");
         assert_eq!(
             url,
             format!("http://127.0.0.1:{port}/auth/callback?code=x&state=s1")
