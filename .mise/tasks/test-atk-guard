@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Linux: test the GTK3 ATK key-listener guard (needs gtk3/atk dev libs and a display or Xvfb)"
+#MISE sources=["src-tauri/csrc/**/*.c", "src-tauri/csrc/**/*.h"]
+set -euo pipefail
+
+if [ "$(uname -s)" != Linux ] || ! pkg-config --exists gtk+-3.0 atk 2>/dev/null; then
+  echo "skip: gtk+-3.0/atk development files not found"
+  exit 0
+fi
+
+out="$(mktemp -d)"
+trap 'rm -rf "$out"; [ -n "${xvfb:-}" ] && kill "$xvfb" 2>/dev/null || true' EXIT
+csrc=src-tauri/csrc
+# shellcheck disable=SC2046
+gcc -O1 -g -Wall -Wextra -Werror -o "$out/atk_guard_test" \
+  "$csrc/tests/atk_guard_test.c" "$csrc/atk_key_listener_guard.c" \
+  $(pkg-config --cflags --libs gtk+-3.0 atk)
+
+if [ -z "${DISPLAY:-}" ]; then
+  if ! command -v Xvfb >/dev/null; then
+    echo "skip: no DISPLAY and no Xvfb"
+    exit 0
+  fi
+  Xvfb :93 -screen 0 640x480x24 >/dev/null 2>&1 &
+  xvfb=$!
+  export DISPLAY=:93
+  sleep 1
+fi
+
+# The synthetic dispatch does not need the AT-SPI bus.
+NO_AT_BRIDGE=1 MALLOC_PERTURB_=165 "$out/atk_guard_test"
