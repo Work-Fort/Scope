@@ -82,6 +82,10 @@ void-nav-bar {
 }
 
 /* --- Settings dialog --- */
+.settings void-rows {
+  --void-rows-rule-edge: none;
+}
+
 .settings void-row {
   flex-wrap: wrap;
 }
