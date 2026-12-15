@@ -209,6 +209,27 @@ pub async fn mark_read(
     }
 }
 
+/// POST /api/notifications/{id}/read — mark a single notification read (e.g. on click).
+/// Responds with `{ "read_ids": [..] }` (empty if it was already read) and pushes
+/// the same over the shell WS.
+pub async fn mark_one_read(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.store.mark_one_read(id).await {
+        Ok(changed) => {
+            let read = scope_core::domain::NotificationsRead {
+                read_ids: if changed { vec![id] } else { Vec::new() },
+            };
+            if changed {
+                let _ = state.read_tx.send(read.clone());
+            }
+            Json(read).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// GET /api/preferences/:service
 pub async fn get_preference(
     State(state): State<Arc<AppState>>,

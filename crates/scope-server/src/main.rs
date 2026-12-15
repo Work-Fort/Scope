@@ -11,6 +11,7 @@ use tower_http::services::{ServeDir, ServeFile};
 mod routes;
 mod state;
 
+use scope_core::infra::discovery::notifications::SubscribeOptions;
 use state::AppState;
 
 #[tokio::main]
@@ -43,6 +44,7 @@ async fn main() {
     // Create discovery and notification broadcast
     let discovery = Arc::new(scope_core::infra::discovery::ServiceDiscovery::new());
     let (notify_tx, _) = broadcast::channel(256);
+    let (read_tx, _) = broadcast::channel(256);
     let (services_tx, _) = broadcast::channel::<Vec<scope_core::domain::TrackedService>>(16);
 
     let proxy = scope_core::infra::proxy::ProxyHandler::new();
@@ -51,6 +53,7 @@ async fn main() {
         store,
         discovery,
         notify_tx,
+        read_tx,
         services_tx,
         proxy,
         tokens: Mutex::new(HashMap::new()),
@@ -69,6 +72,10 @@ async fn main() {
         .route("/api/services", get(routes::api::list_services))
         .route("/api/notifications", get(routes::api::list_notifications))
         .route("/api/notifications/read", post(routes::api::mark_read))
+        .route(
+            "/api/notifications/{id}/read",
+            post(routes::api::mark_one_read),
+        )
         .route(
             "/api/preferences/{service}",
             get(routes::api::get_preference).put(routes::api::set_preference),
@@ -210,16 +217,18 @@ async fn main() {
                             Arc::clone(&state_clone.store),
                         );
                     let tx = state_clone.notify_tx.clone();
+                    let read_tx = state_clone.read_tx.clone();
                     let svc_name = svc.name.clone();
                     tokio::spawn(async move {
                         log::info!("subscribing to notifications from {svc_name} at {ws_url}");
                         if let Err(e) = subscriber
-                            .subscribe(
+                            .subscribe_events(
                                 &svc_name,
                                 &ws_url,
                                 None, // TODO: attach fort token
-                                move |notif| {
-                                    let _ = tx.send(notif);
+                                SubscribeOptions::default(),
+                                move |event| {
+                                    routes::shell_ws::forward_subscriber_event(&tx, &read_tx, event)
                                 },
                             )
                             .await

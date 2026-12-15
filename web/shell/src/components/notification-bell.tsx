@@ -3,6 +3,7 @@ import {
   notifications,
   unreadCount,
   markAllRead,
+  markNotificationRead,
   notificationPanelOpen,
   toggleNotificationPanel,
   closeNotificationPanel,
@@ -23,6 +24,9 @@ const NotificationBell: Component = () => {
   const params = useParams<{ fort: string }>();
 
   const handleClick = (n: ShellNotification) => {
+    if (n.id) {
+      markNotificationRead(n.id);
+    }
     closeNotificationPanel();
     openNotificationTarget(n, params.fort, location.pathname, navigate);
   };

@@ -79,17 +79,29 @@ describe('parseDeepLink', () => {
 
 describe('notificationRoute', () => {
   it('prefers an explicit route', () => {
-    expect(notificationRoute({ route: '/chat?channel=a', channel: 'b' })).toBe('/chat?channel=a');
+    expect(notificationRoute({ route: '/chat?channel=a', source_channel: 'b' })).toBe('/chat?channel=a');
   });
 
-  it('builds a chat route from channel and message_id', () => {
-    expect(notificationRoute({ channel: 'ops', message_id: 7 })).toBe('/chat?channel=ops&message_id=7');
-    expect(notificationRoute({ channel: 'ops' })).toBe('/chat?channel=ops');
+  it('builds a chat route from the source channel and id', () => {
+    expect(notificationRoute({ service: 'sharkfin', source_channel: 'ops', source_id: 7 })).toBe(
+      '/chat?channel=ops&message_id=7',
+    );
+    expect(notificationRoute({ source_channel: 'ops' })).toBe('/chat?channel=ops');
+  });
+
+  it('prefers the channel uuid over the name', () => {
+    expect(
+      notificationRoute({ source_channel: 'ops', source_channel_uuid: 'u-ops', source_id: 7 }),
+    ).toBe('/chat?channel=u-ops&message_id=7');
+  });
+
+  it('only builds a fallback for the chat service', () => {
+    expect(notificationRoute({ service: 'nexus', source_channel: 'ops', source_id: 1 })).toBeNull();
   });
 
   it('returns null when nothing is addressable', () => {
     expect(notificationRoute({})).toBeNull();
-    expect(notificationRoute({ route: '  ', message_id: 3 })).toBeNull();
+    expect(notificationRoute({ route: '  ', source_id: 3 })).toBeNull();
   });
 });
 
