@@ -18,6 +18,7 @@ import {
 import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications, hasNativeDictation } from '../lib/mobile';
 import { cycleWhisperModel, dictationModel } from '../lib/dictation';
+import { clockPreferenceLabel, cycleClockPreference } from '../lib/hour-cycle';
 import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
 import { dragRegion } from '../lib/drag-region';
@@ -93,6 +94,13 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
           on:void-select={() => toggleHandedness()}
         >
           {handedness() === 'right' ? '← Left-handed' : '→ Right-handed'}
+        </void-dropdown-menu-item>
+        <void-dropdown-menu-item
+          value="clock"
+          keep-open
+          on:void-select={() => cycleClockPreference()}
+        >
+          Clock: {clockPreferenceLabel()}
         </void-dropdown-menu-item>
         <void-dropdown-menu-item
           value="text-scale-up"

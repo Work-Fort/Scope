@@ -1,4 +1,6 @@
 import { init, registerRemotes, loadRemote } from '@module-federation/runtime';
+import { hourCycleReady } from './hour-cycle';
+import { timeZoneReady } from './time-zone';
 import { createStore } from 'solid-js/store';
 import type { ServiceInfo } from './api';
 
@@ -69,6 +71,8 @@ export interface ServiceModule {
 export async function loadServiceModule(
   serviceName: string,
 ): Promise<ServiceModule> {
+  // Remotes read the host hour cycle and time zone at mount; publish them first.
+  await Promise.all([hourCycleReady(), timeZoneReady()]);
   const mod = await loadRemote<ServiceModule>(`${serviceName}/index`);
   if (!mod || !mod.mount || !mod.unmount || !mod.manifest) {
     throw new Error(
