@@ -1,4 +1,14 @@
 @layer base {
+  /* Fixed: the type scale is in rem, so a root size that followed the text size
+     setting would apply it twice (150% drew text at 225%). */
+  html {
+    font-size: 87.5%;
+  }
+
+  body, #app {
+    font-size: var(--void-text-base);
+  }
+
   html, body, #app {
     height: 100%;
     width: 100%;
@@ -7,7 +17,6 @@
     overflow: hidden;
     overscroll-behavior: none;
     font-family: var(--void-font-sans);
-    font-size: var(--void-text-base);
     background: var(--void-color-bg);
     color: var(--void-color-text);
     -webkit-font-smoothing: antialiased;
