@@ -466,17 +466,6 @@ void-nav-bar {
 
 /* --- Responsive: mobile sidebar overlay --- */
 
-@media (max-width: 48rem) {
-  .shell-nav .shell-nav__tabs {
-    order: 0;
-    flex: 0 1 auto;
-    margin-inline: 0;
-    padding-inline: 0;
-    -webkit-mask-image: none;
-    mask-image: none;
-  }
-}
-
 @media (max-width: 640px) {
   .shell-layout {
     grid-template-columns: minmax(0, 1fr);

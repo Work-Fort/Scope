@@ -1,6 +1,6 @@
 import { For, Show, createSignal, type Component } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { useNavigate, useLocation, useParams } from '@solidjs/router';
+import { useNavigate, useParams } from '@solidjs/router';
 import { services } from '../stores/services';
 import {
   MIN_TEXT_SCALE,
@@ -26,12 +26,7 @@ import { forceRefresh, hasUnsavedWork } from '../lib/force-refresh';
 
 const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   const navigate = useNavigate();
-  const location = useLocation();
   const params = useParams<{ fort: string }>();
-
-  /** Services that show as tabs in the nav bar. */
-  const navServices = () =>
-    services().filter((s) => s.enabled && s.ui && (s.display ?? 'nav') === 'nav');
 
   /** Services that show as links in the overflow menu. */
   const menuServices = () =>
@@ -158,7 +153,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   );
 
   return (
-    <void-nav-bar class="shell-nav" data-tauri-drag-region={dragRegion}>
+    <void-nav-bar class="shell-nav" attr:data-tauri-drag-region={dragRegion}>
       <Show when={props.hasSidebar}>
         <button
           type="button"
@@ -177,28 +172,11 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         {renderMenu('start')}
       </Show>
 
-      <void-brand data-tauri-drag-region={dragRegion}>
+      <void-brand attr:data-tauri-drag-region={dragRegion}>
         <AppLauncher />
       </void-brand>
 
-      <void-nav-links class="shell-nav__tabs" data-tauri-drag-region={dragRegion}>
-        <For each={navServices()}>
-          {(svc) => (
-            <a
-              href={`/forts/${params.fort}${svc.route}`}
-              aria-current={location.pathname.includes(svc.route) ? 'page' : undefined}
-              onClick={(e) => {
-                e.preventDefault();
-                navigate(`/forts/${params.fort}${svc.route}`);
-              }}
-            >
-              {svc.label}
-            </a>
-          )}
-        </For>
-      </void-nav-links>
-
-      <void-spacer data-tauri-drag-region={dragRegion} />
+      <void-spacer attr:data-tauri-drag-region={dragRegion} />
 
       <span class="shell-nav-controls" data-tauri-drag-region={dragRegion}>
         <NotificationBell />
