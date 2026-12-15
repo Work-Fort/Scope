@@ -167,23 +167,31 @@ export function listenOpenRoute(
 
 /** Fields of a shell notification that can address a deep-link target. */
 export interface NotificationLinkFields {
+  service?: string | null;
   route?: string | null;
-  channel?: string | null;
-  message_id?: number | string | null;
+  /** Upstream channel name (scope-core `Notification.source_channel`). */
+  source_channel?: string | null;
+  /** Upstream immutable channel UUID; preferred over the name. */
+  source_channel_uuid?: string | null;
+  /** Upstream message ID (`Notification.source_id`). */
+  source_id?: number | string | null;
 }
 
+const CHAT_SERVICES = new Set(['sharkfin', 'chat']);
+
 /**
- * Returns the route a notification opens, or null when it has none. Falls back
- * to `/chat?channel=..&message_id=..` when the payload names a channel but no
- * route.
+ * Returns the route a notification opens, or null when it has none. For chat
+ * (Sharkfin) notifications without a route, falls back to
+ * `/chat?channel=<uuid-or-name>&message_id=<source_id>`.
  */
 export function notificationRoute(n: NotificationLinkFields): string | null {
   const route = n.route?.trim();
   if (route) return route;
-  const channel = n.channel?.trim();
+  if (n.service && !CHAT_SERVICES.has(n.service.trim().toLowerCase())) return null;
+  const channel = n.source_channel_uuid?.trim() || n.source_channel?.trim();
   if (!channel) return null;
   const params = new URLSearchParams({ channel });
-  const messageId = n.message_id == null ? '' : String(n.message_id).trim();
+  const messageId = n.source_id == null ? '' : String(n.source_id).trim();
   if (messageId) params.set('message_id', messageId);
   return `/chat?${params.toString()}`;
 }

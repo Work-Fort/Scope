@@ -7,7 +7,9 @@ use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite;
 use url::Url;
 
-use crate::domain::{Notification, NotificationLevel, Store, Urgency};
+use crate::domain::{
+    Notification, NotificationLevel, NotificationsRead, SourceChannel, Store, Urgency,
+};
 
 /// Options for subscribing to a Sharkfin / WorkFort notification WebSocket.
 #[derive(Debug, Clone)]
@@ -45,6 +47,24 @@ pub struct ReceivedNotification {
     pub notification: Notification,
 }
 
+/// Notifications marked read because the upstream service reported the source
+/// message(s) as seen (Sharkfin `{"type":"dismiss"}` frame).
+#[derive(Debug, Clone)]
+pub struct DismissedNotifications {
+    pub service: String,
+    pub channel: Option<String>,
+    pub channel_uuid: Option<String>,
+    pub up_to_id: i64,
+    pub read: NotificationsRead,
+}
+
+/// Events emitted by [`NotificationSubscriber::subscribe_events`].
+#[derive(Debug, Clone)]
+pub enum SubscriberEvent {
+    Notification(Box<ReceivedNotification>),
+    Dismissed(DismissedNotifications),
+}
+
 pub struct NotificationSubscriber {
     store: Arc<dyn Store>,
 }
@@ -59,7 +79,11 @@ struct IncomingNotification {
     #[serde(default)]
     channel: Option<String>,
     #[serde(default)]
+    channel_uuid: Option<String>,
+    #[serde(default)]
     channel_type: Option<String>,
+    #[serde(default)]
+    up_to_id: Option<i64>,
     #[serde(default)]
     from: Option<String>,
     #[serde(default)]
@@ -80,23 +104,48 @@ fn default_urgency() -> Urgency {
     Urgency::Passive
 }
 
+/// Services whose notifications address the chat (Sharkfin) micro-UI.
+fn is_chat_service(service: &str) -> bool {
+    matches!(
+        service.trim().to_ascii_lowercase().as_str(),
+        "sharkfin" | "chat"
+    )
+}
+
+/// Source fields of a notification frame used to build a chat deep link.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RouteSource<'a> {
+    /// Channel name from the frame.
+    pub channel: Option<&'a str>,
+    /// Immutable channel UUID from the frame; preferred over the name.
+    pub channel_uuid: Option<&'a str>,
+    /// Upstream message ID.
+    pub message_id: Option<i64>,
+}
+
 /// Normalizes a notification's deep-link route so the shell can open the
 /// referenced message.
 ///
-/// Sharkfin emits its own web routes (`/channels/<name>`, `/?channel=<name>`) or
-/// none at all; the shell mounts chat at `/chat`. When the frame names a
-/// channel (or the route does), the result is
-/// `/chat?channel=<name>&message_id=<id>`. Other routes pass through unchanged.
-///
-/// Sharkfin's seq-addressed routes (`/chat?channel=<uuid>&seq=<n>`) already name
-/// the message, so they pass through unchanged and never gain a `message_id`.
+/// Only applies to the chat service (`sharkfin`/`chat`); other services'
+/// routes pass through unchanged. Sharkfin emits its own web routes
+/// (`/channels/<name>`, `/?channel=<name>`) or none at all; the shell mounts
+/// chat at `/chat`. When the frame names a channel (or the route does), the
+/// result is `/chat?channel=<uuid-or-name>&message_id=<id>`. `message_id` is
+/// not added when the route already addresses a message (`message_id`/`seq`):
+/// Sharkfin's seq-addressed routes (`/chat?channel=<uuid>&seq=<n>`) pass
+/// through without gaining a `message_id`.
 pub fn resolve_notification_route(
+    service: &str,
     route: Option<&str>,
-    channel: Option<&str>,
-    message_id: Option<i64>,
+    source: RouteSource<'_>,
 ) -> Option<String> {
-    let channel = channel.map(str::trim).filter(|c| !c.is_empty());
     let raw = route.map(str::trim).filter(|r| !r.is_empty());
+    if !is_chat_service(service) {
+        return raw.map(str::to_string);
+    }
+
+    let channel = nonempty(source.channel_uuid).or_else(|| nonempty(source.channel));
+    let message_id = source.message_id;
 
     let Some(raw) = raw else {
         return channel.map(|c| build_chat_route(Some(c), None, message_id));
@@ -176,6 +225,10 @@ fn build_chat_route(
     format!("/chat?{query}")
 }
 
+fn nonempty(v: Option<&str>) -> Option<&str> {
+    v.map(str::trim).filter(|c| !c.is_empty())
+}
+
 fn build_subscribe_url(ws_url: &str, opts: &SubscribeOptions) -> Result<String, crate::Error> {
     let mut url =
         Url::parse(ws_url).map_err(|e| crate::Error::Other(format!("invalid ws url: {e}")))?;
@@ -187,6 +240,8 @@ fn build_subscribe_url(ws_url: &str, opts: &SubscribeOptions) -> Result<String, 
         }
         pairs.append_pair("ping_interval", &format!("{}s", opts.ping_interval_secs));
         pairs.append_pair("pong_timeout", &format!("{}s", opts.pong_timeout_secs));
+        // Ask Sharkfin to tell us when the user has seen notified messages.
+        pairs.append_pair("dismiss", "true");
     }
 
     Ok(url.to_string())
@@ -231,6 +286,27 @@ impl NotificationSubscriber {
     ) -> Result<Option<i64>, crate::Error>
     where
         F: Fn(ReceivedNotification) + Send + Sync + 'static,
+    {
+        self.subscribe_events(service_name, ws_url, token, opts, move |event| {
+            if let SubscriberEvent::Notification(n) = event {
+                on_notification(*n);
+            }
+        })
+        .await
+    }
+
+    /// Like [`Self::subscribe_with_options`], but also reports notifications
+    /// marked read by upstream `dismiss` frames.
+    pub async fn subscribe_events<F>(
+        &self,
+        service_name: &str,
+        ws_url: &str,
+        token: Option<&str>,
+        opts: SubscribeOptions,
+        on_event: F,
+    ) -> Result<Option<i64>, crate::Error>
+    where
+        F: Fn(SubscriberEvent) + Send + Sync + 'static,
     {
         let full_url = build_subscribe_url(ws_url, &opts)?;
         let uri = full_url
@@ -317,6 +393,14 @@ impl NotificationSubscriber {
                                         .await;
                                     continue;
                                 }
+                                if kind == "dismiss" {
+                                    if let Some(dismissed) =
+                                        self.apply_dismiss(service_name, &incoming).await
+                                    {
+                                        on_event(SubscriberEvent::Dismissed(dismissed));
+                                    }
+                                    continue;
+                                }
                             }
 
                             let Some(title) = incoming.title else {
@@ -335,19 +419,26 @@ impl NotificationSubscriber {
                                 .map(|dt| dt.with_timezone(&Utc))
                                 .unwrap_or_else(Utc::now);
 
-                            let notification = Notification {
+                            let mut notification = Notification {
                                 id: None,
                                 service: service_name.to_string(),
                                 title,
                                 body: incoming.body,
                                 urgency: incoming.urgency,
                                 route: resolve_notification_route(
+                                    service_name,
                                     incoming.route.as_deref(),
-                                    incoming.channel.as_deref(),
-                                    incoming.id,
+                                    RouteSource {
+                                        channel: incoming.channel.as_deref(),
+                                        channel_uuid: incoming.channel_uuid.as_deref(),
+                                        message_id: incoming.id,
+                                    },
                                 ),
                                 read: false,
                                 created_at,
+                                source_id: incoming.id,
+                                source_channel: incoming.channel.clone(),
+                                source_channel_uuid: incoming.channel_uuid.clone(),
                             };
 
                             let level = self
@@ -362,12 +453,15 @@ impl NotificationSubscriber {
                                 NotificationLevel::AllowUrgent => true,
                             };
 
-                            if let Err(e) = self.store.insert_notification(&notification).await {
-                                log::warn!("failed to store notification from {service_name}: {e}");
+                            match self.store.insert_notification(&notification).await {
+                                Ok(id) => notification.id = Some(id),
+                                Err(e) => {
+                                    log::warn!("failed to store notification from {service_name}: {e}")
+                                }
                             }
 
                             if should_notify {
-                                on_notification(ReceivedNotification {
+                                on_event(SubscriberEvent::Notification(Box::new(ReceivedNotification {
                                     external_id: incoming.id,
                                     channel: incoming.channel,
                                     channel_type: incoming.channel_type,
@@ -375,7 +469,7 @@ impl NotificationSubscriber {
                                     from_type: incoming.from_type,
                                     sent_at: incoming.sent_at,
                                     notification,
-                                });
+                                })));
                             }
                         }
                         tungstenite::Message::Ping(payload) => {
@@ -407,6 +501,48 @@ impl NotificationSubscriber {
         }
 
         Ok(max_id)
+    }
+
+    /// Mark stored notifications matched by a `dismiss` frame as read. Returns
+    /// `None` when the frame is malformed or nothing changed.
+    async fn apply_dismiss(
+        &self,
+        service_name: &str,
+        frame: &IncomingNotification,
+    ) -> Option<DismissedNotifications> {
+        let up_to_id = frame.up_to_id.filter(|id| *id > 0)?;
+        let name = frame.channel.as_deref().map(str::trim).unwrap_or("");
+        let uuid = frame
+            .channel_uuid
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
+        if name.is_empty() && uuid.is_none() {
+            log::debug!("ignoring dismiss frame without channel from {service_name}");
+            return None;
+        }
+
+        let read_ids = match self
+            .store
+            .mark_read_by_source(service_name, SourceChannel { name, uuid }, up_to_id)
+            .await
+        {
+            Ok(ids) => ids,
+            Err(e) => {
+                log::warn!("failed to apply dismiss from {service_name}: {e}");
+                return None;
+            }
+        };
+        if read_ids.is_empty() {
+            return None;
+        }
+        Some(DismissedNotifications {
+            service: service_name.to_string(),
+            channel: (!name.is_empty()).then(|| name.to_string()),
+            channel_uuid: uuid.map(str::to_string),
+            up_to_id,
+            read: NotificationsRead { read_ids },
+        })
     }
 }
 
@@ -599,40 +735,51 @@ mod tests {
         );
     }
 
+    fn route(route: Option<&str>, channel: Option<&str>, id: Option<i64>) -> Option<String> {
+        resolve_notification_route(
+            "sharkfin",
+            route,
+            RouteSource {
+                channel,
+                channel_uuid: None,
+                message_id: id,
+            },
+        )
+    }
+
     #[test]
     fn resolve_route_builds_chat_link_from_channel_when_route_missing() {
         assert_eq!(
-            resolve_notification_route(None, Some("general"), Some(7)).as_deref(),
+            route(None, Some("general"), Some(7)).as_deref(),
             Some("/chat?channel=general&message_id=7")
         );
         assert_eq!(
-            resolve_notification_route(Some("  "), Some("dm alice"), None).as_deref(),
+            route(Some("  "), Some("dm alice"), None).as_deref(),
             Some("/chat?channel=dm+alice")
         );
-        assert_eq!(resolve_notification_route(None, None, Some(7)), None);
+        assert_eq!(route(None, None, Some(7)), None);
     }
 
     #[test]
     fn resolve_route_maps_sharkfin_native_routes() {
         assert_eq!(
-            resolve_notification_route(Some("/channels/ops"), None, Some(12)).as_deref(),
+            route(Some("/channels/ops"), None, Some(12)).as_deref(),
             Some("/chat?channel=ops&message_id=12")
         );
         assert_eq!(
-            resolve_notification_route(Some("/?channel=ops&message_id=5"), None, Some(99))
-                .as_deref(),
+            route(Some("/?channel=ops&message_id=5"), None, Some(99)).as_deref(),
             Some("/chat?channel=ops&message_id=5")
         );
         assert_eq!(
-            resolve_notification_route(Some("/"), Some("ops"), Some(3)).as_deref(),
+            route(Some("/"), Some("ops"), Some(3)).as_deref(),
             Some("/chat?channel=ops&message_id=3")
         );
         assert_eq!(
-            resolve_notification_route(Some("chat/my%20room"), Some("ignored"), Some(4)).as_deref(),
+            route(Some("chat/my%20room"), Some("ignored"), Some(4)).as_deref(),
             Some("/chat?channel=my+room&message_id=4")
         );
         assert_eq!(
-            resolve_notification_route(Some("/chat?messageId=8"), Some("ops"), Some(9)).as_deref(),
+            route(Some("/chat?messageId=8"), Some("ops"), Some(9)).as_deref(),
             Some("/chat?message_id=8&channel=ops")
         );
     }
@@ -640,24 +787,20 @@ mod tests {
     #[test]
     fn resolve_route_passes_seq_routes_through_without_message_id() {
         let uuid = "3f1c0e9a-1b2c-4d5e-8f90-123456789abc";
-        let route = format!("/chat?channel={uuid}&seq=42");
+        let r = format!("/chat?channel={uuid}&seq=42");
         assert_eq!(
-            resolve_notification_route(Some(&route), Some("ops"), Some(9001)).as_deref(),
-            Some(route.as_str())
+            route(Some(&r), Some("ops"), Some(9001)).as_deref(),
+            Some(r.as_str())
         );
-        assert_eq!(
-            resolve_notification_route(Some(&route), None, None).as_deref(),
-            Some(route.as_str())
-        );
+        assert_eq!(route(Some(&r), None, None).as_deref(), Some(r.as_str()));
         // Sharkfin web-root form maps to /chat, still without message_id.
         assert_eq!(
-            resolve_notification_route(Some(&format!("/?channel={uuid}&seq=7")), None, Some(5))
-                .as_deref(),
+            route(Some(&format!("/?channel={uuid}&seq=7")), None, Some(5)).as_deref(),
             Some(format!("/chat?channel={uuid}&seq=7").as_str())
         );
         // A seq route that omits the channel takes it from the frame.
         assert_eq!(
-            resolve_notification_route(Some("/chat?seq=3"), Some(uuid), Some(5)).as_deref(),
+            route(Some("/chat?seq=3"), Some(uuid), Some(5)).as_deref(),
             Some(format!("/chat?seq=3&channel={uuid}").as_str())
         );
     }
@@ -665,16 +808,169 @@ mod tests {
     #[test]
     fn resolve_route_passes_through_other_services() {
         assert_eq!(
-            resolve_notification_route(Some("/nexus#/jobs"), None, None).as_deref(),
+            route(Some("/nexus#/jobs"), None, None).as_deref(),
             Some("/nexus#/jobs")
         );
+        assert_eq!(route(Some("/"), None, None).as_deref(), Some("/"));
+        assert_eq!(route(Some("/chat"), None, None).as_deref(), Some("/chat"));
+    }
+
+    #[test]
+    fn resolve_route_prefers_channel_uuid_in_fallback() {
+        let src = RouteSource {
+            channel: Some("ops"),
+            channel_uuid: Some("4f0c-uuid"),
+            message_id: Some(7),
+        };
         assert_eq!(
-            resolve_notification_route(Some("/"), None, None).as_deref(),
-            Some("/")
+            resolve_notification_route("sharkfin", None, src).as_deref(),
+            Some("/chat?channel=4f0c-uuid&message_id=7")
+        );
+        // A route that already names the channel (by uuid) wins over a
+        // differing frame name, and its message_id is kept.
+        let src = RouteSource {
+            channel: Some("ops-renamed"),
+            channel_uuid: None,
+            message_id: Some(99),
+        };
+        assert_eq!(
+            resolve_notification_route(
+                "sharkfin",
+                Some("/chat?channel=4f0c-uuid&message_id=7"),
+                src
+            )
+            .as_deref(),
+            Some("/chat?channel=4f0c-uuid&message_id=7")
+        );
+    }
+
+    #[test]
+    fn resolve_route_keeps_seq_without_adding_message_id() {
+        assert_eq!(
+            route(Some("/chat?channel=ops&seq=42"), Some("ops"), Some(900)).as_deref(),
+            Some("/chat?channel=ops&seq=42")
+        );
+    }
+
+    #[test]
+    fn resolve_route_only_rewrites_chat_service() {
+        let src = RouteSource {
+            channel: Some("ops"),
+            channel_uuid: None,
+            message_id: Some(5),
+        };
+        assert_eq!(resolve_notification_route("nexus", None, src), None);
+        assert_eq!(
+            resolve_notification_route("nexus", Some(" /channels/ops "), src).as_deref(),
+            Some("/channels/ops")
         );
         assert_eq!(
-            resolve_notification_route(Some("/chat"), None, None).as_deref(),
-            Some("/chat")
+            resolve_notification_route("Chat", Some("/channels/ops"), src).as_deref(),
+            Some("/chat?channel=ops&message_id=5")
         );
+    }
+
+    #[test]
+    fn subscribe_url_requests_dismiss_frames() {
+        let url = build_subscribe_url(
+            "wss://chat.example.com/notifications/subscribe",
+            &SubscribeOptions {
+                since: Some(7),
+                ..SubscribeOptions::default()
+            },
+        )
+        .unwrap();
+        let parsed = Url::parse(&url).unwrap();
+        let pairs: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(pairs.get("dismiss").map(String::as_str), Some("true"));
+        assert_eq!(pairs.get("since").map(String::as_str), Some("7"));
+    }
+
+    #[tokio::test]
+    async fn dismiss_frames_mark_matching_notifications_read() {
+        let app = Router::new().route(
+            "/notifications/subscribe",
+            get(|ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(|mut socket: WebSocket| async move {
+                    let frames = [
+                        serde_json::json!({"id": 10, "channel": "ops", "channel_uuid": "u-ops", "title": "a"}),
+                        serde_json::json!({"id": 20, "channel": "ops", "channel_uuid": "u-ops", "title": "b"}),
+                        serde_json::json!({"id": 30, "channel": "ops", "channel_uuid": "u-ops", "title": "c"}),
+                        serde_json::json!({"id": 15, "channel": "general", "title": "d"}),
+                        // Other channel: nothing matches -> no event.
+                        serde_json::json!({"type": "dismiss", "channel": "random", "up_to_id": 100}),
+                        // Malformed: no up_to_id -> ignored.
+                        serde_json::json!({"type": "dismiss", "channel": "ops"}),
+                        // UUID match, renamed channel name.
+                        serde_json::json!({"type": "dismiss", "channel": "ops-renamed", "channel_uuid": "u-ops", "up_to_id": 20}),
+                        // Name match (no uuid on either side).
+                        serde_json::json!({"type": "dismiss", "channel": "general", "up_to_id": 15}),
+                    ];
+                    for f in frames {
+                        let _ = socket.send(AxumMessage::Text(f.to_string().into())).await;
+                    }
+                    let _ = socket.send(AxumMessage::Close(None)).await;
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let store: Arc<dyn Store> = Arc::new(
+            crate::infra::sqlite::SqliteStore::open(":memory:")
+                .await
+                .unwrap(),
+        );
+        let subscriber = NotificationSubscriber::new(store.clone());
+        let events: Arc<Mutex<Vec<SubscriberEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_clone = Arc::clone(&events);
+
+        subscriber
+            .subscribe_events(
+                "sharkfin",
+                &format!("ws://{addr}/notifications/subscribe"),
+                None,
+                SubscribeOptions::default(),
+                move |e| events_clone.lock().unwrap().push(e),
+            )
+            .await
+            .unwrap();
+
+        let events = events.lock().unwrap();
+        let local_ids: Vec<i64> = events
+            .iter()
+            .filter_map(|e| match e {
+                SubscriberEvent::Notification(n) => n.notification.id,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            local_ids.len(),
+            4,
+            "delivered notifications carry stored ids"
+        );
+
+        let dismissed: Vec<&DismissedNotifications> = events
+            .iter()
+            .filter_map(|e| match e {
+                SubscriberEvent::Dismissed(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dismissed.len(), 2);
+        assert_eq!(dismissed[0].read.read_ids, vec![local_ids[0], local_ids[1]]);
+        assert_eq!(dismissed[0].channel_uuid.as_deref(), Some("u-ops"));
+        assert_eq!(dismissed[1].read.read_ids, vec![local_ids[3]]);
+
+        let stored = store.list_notifications(10, None).await.unwrap();
+        let unread: Vec<Option<i64>> = stored
+            .iter()
+            .filter(|n| !n.read)
+            .map(|n| n.source_id)
+            .collect();
+        assert_eq!(unread, vec![Some(30)]);
     }
 }

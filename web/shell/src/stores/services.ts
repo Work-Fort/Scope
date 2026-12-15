@@ -3,7 +3,7 @@ import { fetchServices, checkSession, isAdminRole, type ServiceInfo, type Confli
 import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast } from './toasts';
-import { addNotification, fetchNotifications } from './notifications';
+import { addNotification, applyNotificationsRead, fetchNotifications } from './notifications';
 import {
   checkOidcSession,
   getMobileServiceCredentials,
@@ -136,6 +136,27 @@ let shellWs: WebSocket | null = null;
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let wsActiveFort: string | null = null;
 
+/** Applies one `/ws/shell` frame to the shell stores. Exported for tests. */
+export function handleShellWsMessage(fort: string, msg: any): void {
+  switch (msg?.type) {
+    case 'services_changed': {
+      const services: ServiceInfo[] = (msg.data ?? []).map((s: any) => ({
+        ...s,
+        enabled: s.connected || s.ui,
+      }));
+      registerNewRemotes(fort, services);
+      handleServiceUpdate(services);
+      break;
+    }
+    case 'notification':
+      addNotification(msg.data);
+      break;
+    case 'notifications_read':
+      applyNotificationsRead(msg.data ?? {});
+      break;
+  }
+}
+
 function connectShellWs(fort: string): void {
   if (shellWs) {
     shellWs.onclose = null;
@@ -149,22 +170,7 @@ function connectShellWs(fort: string): void {
 
   shellWs.onmessage = (event) => {
     try {
-      const msg = JSON.parse(event.data);
-
-      switch (msg.type) {
-        case 'services_changed': {
-          const services: ServiceInfo[] = (msg.data ?? []).map((s: any) => ({
-            ...s,
-            enabled: s.connected || s.ui,
-          }));
-          registerNewRemotes(fort, services);
-          handleServiceUpdate(services);
-          break;
-        }
-        case 'notification':
-          addNotification(msg.data);
-          break;
-      }
+      handleShellWsMessage(fort, JSON.parse(event.data));
     } catch {
       // Ignore malformed messages.
     }

@@ -4,6 +4,15 @@ import {
   setAndroidNotificationPreferences,
   type NotificationPreferences,
 } from '../lib/mobile';
+import {
+  applyMarkAllRead,
+  applyNotification,
+  applyReadUpdate,
+  applySnapshot,
+  emptyBellState,
+  type BellState,
+  type NotificationsReadUpdate,
+} from './notification-read';
 
 export interface ShellNotification {
   id: number;
@@ -12,10 +21,12 @@ export interface ShellNotification {
   body?: string;
   urgency: 'passive' | 'active';
   route?: string;
-  /** Optional source channel, used to build a chat route when `route` is absent. */
-  channel?: string;
-  /** Optional source message ID, paired with `channel`. */
-  message_id?: number | string;
+  /** Upstream message ID; with the channel fields, builds a chat route when `route` is absent. */
+  source_id?: number;
+  /** Upstream channel name. */
+  source_channel?: string;
+  /** Upstream immutable channel UUID (preferred over the name). */
+  source_channel_uuid?: string;
   read: boolean;
   created_at: string;
 }
@@ -137,8 +148,7 @@ export function setQuietHours(enabled: boolean, start?: string, end?: string): v
   });
 }
 
-const [notificationList, setNotificationList] = createSignal<ShellNotification[]>([]);
-const [unreadTotal, setUnreadTotal] = createSignal(0);
+const [bell, setBell] = createSignal<BellState<ShellNotification>>(emptyBellState());
 const [panelOpen, setPanelOpen] = createSignal(false);
 
 export const notificationPanelOpen = panelOpen;
@@ -146,22 +156,18 @@ export function openNotificationPanel(): void { setPanelOpen(true); }
 export function closeNotificationPanel(): void { setPanelOpen(false); }
 export function toggleNotificationPanel(): void { setPanelOpen(!panelOpen()); }
 
-export const notifications = notificationList;
-export const unreadCount = unreadTotal;
+export const notifications = (): ShellNotification[] => bell().list;
+export const unreadCount = (): number => bell().unread;
 
 export function addNotification(n: ShellNotification): void {
-  setNotificationList((prev) => [n, ...prev]);
-  if (!n.read) {
-    setUnreadTotal((c) => c + 1);
-  }
+  setBell((s) => applyNotification(s, n));
 }
 
 export function markAllRead(): void {
-  setUnreadTotal(0);
-  setNotificationList((prev) => prev.map((n) => ({ ...n, read: true })));
+  const latest = bell().list[0];
+  setBell((s) => applyMarkAllRead(s));
 
   // Tell the server to mark all as read (fire-and-forget).
-  const latest = notificationList()[0];
   if (latest?.id) {
     fetch('/api/notifications/read', {
       method: 'POST',
@@ -171,14 +177,34 @@ export function markAllRead(): void {
   }
 }
 
+/**
+ * Apply a `notifications_read` update (shell WS push after a Sharkfin dismiss
+ * or a click elsewhere). Decrements once per id not already applied, so
+ * repeats and out-of-order delivery are safe.
+ */
+export function applyNotificationsRead(update: NotificationsReadUpdate): void {
+  setBell((s) => applyReadUpdate(s, update));
+}
+
+/** Mark a single notification read (e.g. when the user clicks it). */
+export function markNotificationRead(id: number): void {
+  const target = bell().list.find((n) => n.id === id);
+  if (!target || target.read) return;
+  applyNotificationsRead({ read_ids: [id] });
+
+  // The server echoes the change over the shell WS; the reducer dedupes it.
+  fetch(`/api/notifications/${encodeURIComponent(String(id))}/read`, { method: 'POST' }).catch(
+    () => {},
+  );
+}
+
 /** Fetch initial notifications from the scope-server API. */
 export async function fetchNotifications(): Promise<void> {
   try {
     const resp = await fetch('/api/notifications?limit=20');
     if (resp.ok) {
       const data = await resp.json();
-      setNotificationList(data.notifications ?? []);
-      setUnreadTotal(data.unread ?? 0);
+      setBell((s) => applySnapshot(s, data.notifications ?? [], Number(data.unread ?? 0)));
     }
   } catch {
     // Silently ignore -- WS will deliver new ones.

@@ -2,6 +2,15 @@ use async_trait::async_trait;
 
 use super::{Fort, Notification, NotificationLevel, StoredOidcSession};
 
+/// Identifies the upstream channel targeted by a Sharkfin `dismiss` frame.
+#[derive(Debug, Clone, Copy)]
+pub struct SourceChannel<'a> {
+    pub name: &'a str,
+    /// When present, matched against the stored channel UUID; rows without a
+    /// stored UUID fall back to matching on `name`.
+    pub uuid: Option<&'a str>,
+}
+
 pub type Result<T> = std::result::Result<T, crate::Error>;
 
 #[async_trait]
@@ -23,6 +32,16 @@ pub trait Store: Send + Sync {
     ) -> Result<Vec<Notification>>;
     async fn unread_count(&self) -> Result<i64>;
     async fn mark_read(&self, up_to_id: i64) -> Result<()>;
+    /// Mark one notification read. Returns `true` if it was unread before.
+    async fn mark_one_read(&self, id: i64) -> Result<bool>;
+    /// Mark unread notifications from `service` in `channel` whose upstream
+    /// source ID is `<= up_to_source_id` as read. Returns the local IDs changed.
+    async fn mark_read_by_source(
+        &self,
+        service: &str,
+        channel: SourceChannel<'_>,
+        up_to_source_id: i64,
+    ) -> Result<Vec<i64>>;
 
     // User preferences
     async fn get_preference(&self, service: &str) -> Result<NotificationLevel>;

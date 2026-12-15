@@ -1,7 +1,8 @@
 use chrono::Utc;
 
 use crate::domain::{
-    Fort, Notification, NotificationLevel, ServiceConfig, Store, StoredOidcSession, Urgency,
+    Fort, Notification, NotificationLevel, ServiceConfig, SourceChannel, Store, StoredOidcSession,
+    Urgency,
 };
 
 use super::SqliteStore;
@@ -169,6 +170,9 @@ async fn notification_crud() {
                 route: Some("/chat".into()),
                 read: false,
                 created_at: now,
+                source_id: None,
+                source_channel: None,
+                source_channel_uuid: None,
             })
             .await
             .unwrap();
@@ -307,4 +311,116 @@ async fn open_supports_plain_and_sqlite_prefixed_paths() {
     let prefixed_str = format!("sqlite:{}", prefixed_path.display());
     let store_prefixed = SqliteStore::open(&prefixed_str).await.unwrap();
     assert!(store_prefixed.list_forts().await.unwrap().is_empty());
+}
+
+async fn insert_sourced(
+    store: &SqliteStore,
+    service: &str,
+    channel: &str,
+    uuid: Option<&str>,
+    source_id: i64,
+) -> i64 {
+    store
+        .insert_notification(&Notification {
+            id: None,
+            service: service.into(),
+            title: format!("#{channel} {source_id}"),
+            body: None,
+            urgency: Urgency::Passive,
+            route: None,
+            read: false,
+            created_at: Utc::now(),
+            source_id: Some(source_id),
+            source_channel: Some(channel.into()),
+            source_channel_uuid: uuid.map(str::to_string),
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn notification_source_fields_round_trip() {
+    let store = mem_store().await;
+    let id = insert_sourced(&store, "sharkfin", "ops", Some("u-ops"), 42).await;
+    let all = store.list_notifications(10, None).await.unwrap();
+    assert_eq!(all[0].id, Some(id));
+    assert_eq!(all[0].source_id, Some(42));
+    assert_eq!(all[0].source_channel.as_deref(), Some("ops"));
+    assert_eq!(all[0].source_channel_uuid.as_deref(), Some("u-ops"));
+}
+
+#[tokio::test]
+async fn mark_read_by_source_scopes_by_service_channel_and_id() {
+    let store = mem_store().await;
+    let ops10 = insert_sourced(&store, "sharkfin", "ops", None, 10).await;
+    let ops20 = insert_sourced(&store, "sharkfin", "ops", None, 20).await;
+    let _ops30 = insert_sourced(&store, "sharkfin", "ops", None, 30).await;
+    let _gen15 = insert_sourced(&store, "sharkfin", "general", None, 15).await;
+    let _other = insert_sourced(&store, "other", "ops", None, 5).await;
+
+    let ids = store
+        .mark_read_by_source(
+            "sharkfin",
+            SourceChannel {
+                name: "ops",
+                uuid: None,
+            },
+            20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ids, vec![ops10, ops20]);
+    assert_eq!(store.unread_count().await.unwrap(), 3);
+
+    // Idempotent: already-read rows are not reported again.
+    let again = store
+        .mark_read_by_source(
+            "sharkfin",
+            SourceChannel {
+                name: "ops",
+                uuid: None,
+            },
+            20,
+        )
+        .await
+        .unwrap();
+    assert!(again.is_empty());
+}
+
+#[tokio::test]
+async fn mark_read_by_source_prefers_uuid_and_falls_back_to_name() {
+    let store = mem_store().await;
+    // Same name, different UUID (channel renamed/recreated): must not match.
+    let other_uuid = insert_sourced(&store, "sharkfin", "ops", Some("u-old"), 5).await;
+    let same_uuid_renamed = insert_sourced(&store, "sharkfin", "ops-old", Some("u-ops"), 6).await;
+    let no_uuid = insert_sourced(&store, "sharkfin", "ops", None, 7).await;
+
+    let ids = store
+        .mark_read_by_source(
+            "sharkfin",
+            SourceChannel {
+                name: "ops",
+                uuid: Some("u-ops"),
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ids, vec![same_uuid_renamed, no_uuid]);
+    let all = store.list_notifications(10, None).await.unwrap();
+    let unread: Vec<i64> = all
+        .iter()
+        .filter(|n| !n.read)
+        .filter_map(|n| n.id)
+        .collect();
+    assert_eq!(unread, vec![other_uuid]);
+}
+
+#[tokio::test]
+async fn mark_one_read_reports_change() {
+    let store = mem_store().await;
+    let id = insert_sourced(&store, "sharkfin", "ops", None, 1).await;
+    assert!(store.mark_one_read(id).await.unwrap());
+    assert!(!store.mark_one_read(id).await.unwrap());
+    assert_eq!(store.unread_count().await.unwrap(), 0);
 }

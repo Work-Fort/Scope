@@ -38,7 +38,7 @@ export function shouldShowNative(opts: { suppressed: boolean; focused: boolean; 
 
 /** The route a desktop toast click opens: the payload route, else its channel. */
 export function toastRoute(p: Pick<DesktopNotificationPayload, 'route' | 'channel'>): string | null {
-  return notificationRoute({ route: p.route, channel: p.channel });
+  return notificationRoute({ route: p.route, source_channel: p.channel });
 }
 
 /** Hands a clicked toast's route to the shell router (`workfort:open-route`). */

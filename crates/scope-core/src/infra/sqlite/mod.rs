@@ -3,7 +3,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
 use crate::domain::{
-    Fort, Notification, NotificationLevel, ServiceConfig, Store, StoredOidcSession, Urgency,
+    Fort, Notification, NotificationLevel, ServiceConfig, SourceChannel, Store, StoredOidcSession,
+    Urgency,
 };
 use crate::Error;
 
@@ -66,6 +67,34 @@ impl SqliteStore {
                     .execute(&pool)
                     .await?;
             }
+        }
+
+        // Idempotently add upstream source columns used to match Sharkfin dismiss frames.
+        let notif_cols: Vec<String> = sqlx::query("PRAGMA table_info(notifications)")
+            .fetch_all(&pool)
+            .await?
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        for (col, ty) in [
+            ("source_id", "INTEGER"),
+            ("source_channel", "TEXT"),
+            ("source_channel_uuid", "TEXT"),
+        ] {
+            if !notif_cols.iter().any(|c| c == col) {
+                sqlx::query(&format!("ALTER TABLE notifications ADD COLUMN {col} {ty}"))
+                    .execute(&pool)
+                    .await?;
+            }
+        }
+        // Name and UUID matches are separate OR arms, so each gets an index.
+        for stmt in [
+            "CREATE INDEX IF NOT EXISTS idx_notifications_source \
+             ON notifications (service, source_channel, source_id)",
+            "CREATE INDEX IF NOT EXISTS idx_notifications_source_uuid \
+             ON notifications (service, source_channel_uuid, source_id)",
+        ] {
+            sqlx::query(stmt).execute(&pool).await?;
         }
 
         Ok(Self { pool })
@@ -221,8 +250,9 @@ impl Store for SqliteStore {
     async fn insert_notification(&self, n: &Notification) -> crate::domain::ports::Result<i64> {
         let created = n.created_at.to_rfc3339();
         let row = sqlx::query(
-            "INSERT INTO notifications (service, title, body, urgency, route, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO notifications \
+             (service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
         .bind(&n.service)
         .bind(&n.title)
@@ -230,6 +260,9 @@ impl Store for SqliteStore {
         .bind(urgency_to_str(n.urgency))
         .bind(&n.route)
         .bind(&created)
+        .bind(n.source_id)
+        .bind(&n.source_channel)
+        .bind(&n.source_channel_uuid)
         .fetch_one(&self.pool)
         .await?;
 
@@ -243,7 +276,8 @@ impl Store for SqliteStore {
     ) -> crate::domain::ports::Result<Vec<Notification>> {
         let rows = if let Some(bid) = before_id {
             sqlx::query(
-                "SELECT id, service, title, body, urgency, route, read, created_at \
+                "SELECT id, service, title, body, urgency, route, read, created_at, \
+                 source_id, source_channel, source_channel_uuid \
                  FROM notifications WHERE id < ? ORDER BY id DESC LIMIT ?",
             )
             .bind(bid)
@@ -252,7 +286,8 @@ impl Store for SqliteStore {
             .await?
         } else {
             sqlx::query(
-                "SELECT id, service, title, body, urgency, route, read, created_at \
+                "SELECT id, service, title, body, urgency, route, read, created_at, \
+                 source_id, source_channel, source_channel_uuid \
                  FROM notifications ORDER BY id DESC LIMIT ?",
             )
             .bind(limit)
@@ -276,6 +311,9 @@ impl Store for SqliteStore {
                 route: row.get("route"),
                 read: row.get::<i32, _>("read") != 0,
                 created_at,
+                source_id: row.get("source_id"),
+                source_channel: row.get("source_channel"),
+                source_channel_uuid: row.get("source_channel_uuid"),
             });
         }
         Ok(notifications)
@@ -294,6 +332,39 @@ impl Store for SqliteStore {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    async fn mark_one_read(&self, id: i64) -> crate::domain::ports::Result<bool> {
+        let res = sqlx::query("UPDATE notifications SET read = 1 WHERE id = ? AND read = 0")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn mark_read_by_source(
+        &self,
+        service: &str,
+        channel: SourceChannel<'_>,
+        up_to_source_id: i64,
+    ) -> crate::domain::ports::Result<Vec<i64>> {
+        let rows = sqlx::query(
+            "UPDATE notifications SET read = 1 \
+             WHERE read = 0 AND service = ?1 \
+               AND source_id IS NOT NULL AND source_id <= ?2 \
+               AND ((?3 IS NOT NULL AND source_channel_uuid = ?3) \
+                    OR ((?3 IS NULL OR source_channel_uuid IS NULL) AND source_channel = ?4)) \
+             RETURNING id",
+        )
+        .bind(service)
+        .bind(up_to_source_id)
+        .bind(channel.uuid)
+        .bind(channel.name)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut ids: Vec<i64> = rows.into_iter().map(|r| r.get("id")).collect();
+        ids.sort_unstable();
+        Ok(ids)
     }
 
     async fn get_preference(

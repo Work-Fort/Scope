@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
 import NotificationBell from './notification-bell';
-import { addNotification, notificationPanelOpen, openNotificationPanel } from '../stores/notifications';
+import {
+  addNotification,
+  notificationPanelOpen,
+  notifications,
+  openNotificationPanel,
+} from '../stores/notifications';
 import { clearPendingDeepLink } from '../lib/deep-link';
 
 function mount(path: string) {
@@ -25,7 +30,8 @@ describe('NotificationBell', () => {
   afterEach(() => clearPendingDeepLink());
 
   it('opens the referenced Sharkfin message on click', async () => {
-    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
+    const fetchMock = vi.fn(() => Promise.resolve(new Response('{}')));
+    vi.stubGlobal('fetch', fetchMock);
     addNotification({
       id: 2,
       service: 'sharkfin',
@@ -65,6 +71,9 @@ describe('NotificationBell', () => {
       expect(history.get()).toBe('/forts/home/chat?channel=ops&message_id=99');
       expect(seen).toEqual([{ channel: 'ops', messageId: '99' }]);
       expect(notificationPanelOpen()).toBe(false);
+      // Clicking marks that one notification read.
+      expect(notifications().find((n) => n.id === 2)?.read).toBe(true);
+      expect(fetchMock).toHaveBeenCalledWith('/api/notifications/2/read', { method: 'POST' });
     } finally {
       window.removeEventListener('workfort:open-channel', listener);
       dispose();
