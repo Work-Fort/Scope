@@ -72,7 +72,7 @@ void-nav-bar {
   max-width: 100%;
 }
 
-/* A long app or fort name gives way to the buttons. */
+/* A long fort name gives way to the buttons. */
 .shell-nav > void-brand {
   display: block;
   flex: 0 1 auto;
