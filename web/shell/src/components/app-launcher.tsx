@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal, type Component } from 'solid-js';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import type { ServiceInfo } from '../lib/api';
 import { closeNotificationPanel } from '../stores/notifications';
-import { fortName, services } from '../stores/services';
+import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
 import { closeSidebar } from '../stores/theme';
 
 function renderAppIcon(svc: ServiceInfo) {
@@ -57,23 +57,15 @@ const AppLauncher: Component = () => {
   const params = useParams<{ fort: string }>();
   const [open, setOpen] = createSignal(false);
 
-  const brandLabel = () => (fortName() && fortName() !== 'default' ? fortName() : 'WorkFort');
-
-  const appServices = createMemo(() => {
-    const enabled = services().filter((s) => s.enabled && s.ui);
-    return [...enabled].sort(
+  const appServices = createMemo(() =>
+    listApps().sort(
       (a, b) => ((a.display ?? 'nav') === 'nav' ? 0 : 1) - ((b.display ?? 'nav') === 'nav' ? 0 : 1),
-    );
-  });
+    ),
+  );
 
   const onlineCount = () => appServices().filter((s) => s.connected).length;
 
-  const isActive = (svc: ServiceInfo) =>
-    Boolean(
-      svc.route &&
-      (location.pathname === `/forts/${params.fort}${svc.route}` ||
-        location.pathname.startsWith(`/forts/${params.fort}${svc.route}/`)),
-    );
+  const isActive = (svc: ServiceInfo) => isAppPath(svc, location.pathname);
 
   const handleOpen = () => {
     setOpen(true);
@@ -108,13 +100,8 @@ const AppLauncher: Component = () => {
       on:void-close={handleClose}
     >
       <void-popover-trigger>
-        <button
-          type="button"
-          class="app-launcher__trigger"
-          aria-label="Open app launcher"
-        >
+        <void-button variant="ghost" aria-label="Open app launcher">
           <svg
-            class="app-launcher__waffle"
             width="16"
             height="16"
             viewBox="0 0 16 16"
@@ -131,8 +118,7 @@ const AppLauncher: Component = () => {
             <circle cx="8" cy="13" r="1.4" />
             <circle cx="13" cy="13" r="1.4" />
           </svg>
-          <span class="shell-nav__brand">{brandLabel()}</span>
-        </button>
+        </void-button>
       </void-popover-trigger>
 
       <void-popover-content class="app-launcher">

@@ -1,4 +1,14 @@
 @layer base {
+  /* Fixed: the type scale is in rem, so a root size that followed the text size
+     setting would apply it twice (150% drew text at 225%). */
+  html {
+    font-size: 87.5%;
+  }
+
+  body, #app {
+    font-size: var(--void-text-base);
+  }
+
   html, body, #app {
     height: 100%;
     width: 100%;
@@ -7,7 +17,6 @@
     overflow: hidden;
     overscroll-behavior: none;
     font-family: var(--void-font-sans);
-    font-size: var(--void-text-base);
     background: var(--void-color-bg);
     color: var(--void-color-text);
     -webkit-font-smoothing: antialiased;
@@ -63,57 +72,30 @@ void-nav-bar {
   max-width: 100%;
 }
 
-.shell-nav {
-  --void-font-size: 0.875rem;
-  --void-text-xs: 0.75rem;
-  --void-text-sm: 0.8125rem;
-  --void-text-base: 0.875rem;
+/* A long app or fort name gives way to the buttons. */
+.shell-nav > void-brand {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.shell-nav__brand {
-  font-weight: var(--void-weight-semibold);
-  font-size: var(--void-text-sm);
-  letter-spacing: var(--void-tracking-tight);
-  color: var(--void-color-text);
-  white-space: nowrap;
-  text-transform: uppercase;
-  text-decoration: none;
+/* --- Settings dialog --- */
+.settings void-rows {
+  --void-rows-rule-edge: none;
+}
+
+.settings void-row {
+  flex-wrap: wrap;
+}
+
+.settings void-number-input {
+  inline-size: calc(6em + 5rem);
+  flex: none;
 }
 
 /* --- App launcher --- */
-
-.app-launcher__trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--void-space-xs);
-  padding: var(--void-space-xs) var(--void-space-sm);
-  margin-left: calc(-1 * var(--void-space-xs));
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--void-radius-sm);
-  color: var(--void-color-text);
-  cursor: pointer;
-  font-family: inherit;
-  transition: background 0.15s, border-color 0.15s;
-}
-
-.app-launcher__trigger:hover,
-.app-launcher__trigger[aria-expanded="true"] {
-  background: var(--void-color-bg-hover);
-  border-color: var(--void-color-border);
-}
-
-.app-launcher__waffle {
-  display: block;
-  flex-shrink: 0;
-  color: var(--void-color-text-secondary);
-  transition: color 0.15s;
-}
-
-.app-launcher__trigger:hover .app-launcher__waffle,
-.app-launcher__trigger[aria-expanded="true"] .app-launcher__waffle {
-  color: var(--void-color-text);
-}
 
 .app-launcher {
   width: min(304px, calc(100vw - 2 * var(--void-space-md)));
@@ -436,27 +418,9 @@ void-nav-bar {
   color: var(--void-color-text-tertiary);
 }
 
-/* --- Nav controls wrapper --- */
-.shell-nav-controls {
-  display: flex;
-  align-items: center;
-  gap: var(--void-space-sm);
-}
-
-/* --- Mobile sidebar toggle button (hidden on desktop, inline on mobile) --- */
+/* --- Sidebar toggle (phones only) --- */
 .shell-sidebar-toggle {
   display: none;
-  align-items: center;
-  justify-content: center;
-  width: var(--void-control-height);
-  height: var(--void-control-height);
-  padding: 0;
-  background: transparent;
-  border: 1px solid var(--void-color-border);
-  border-radius: var(--void-radius-sm);
-  color: var(--void-color-text);
-  cursor: pointer;
-  line-height: 1;
 }
 
 /* --- Mobile sidebar backdrop --- */
@@ -476,12 +440,8 @@ void-nav-bar {
       "content";
   }
 
-  .shell-nav {
-    gap: var(--void-space-sm);
-  }
-
   .shell-sidebar-toggle {
-    display: inline-flex !important;
+    display: inline-flex;
   }
 
   .shell-sidebar {

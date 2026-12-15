@@ -8,6 +8,9 @@ declare module 'solid-js' {
     interface IntrinsicElements {
       'void-brand': JSX.HTMLAttributes<HTMLElement>;
       'void-spacer': JSX.HTMLAttributes<HTMLElement>;
+      'void-rows': JSX.HTMLAttributes<HTMLElement>;
+      'void-row': JSX.HTMLAttributes<HTMLElement>;
+      'void-row-text': JSX.HTMLAttributes<HTMLElement>;
     }
   }
 }

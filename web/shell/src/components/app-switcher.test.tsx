@@ -64,11 +64,13 @@ describe('App switching from the top bar', () => {
   });
 
   it('keeps the empty bar area a window drag region', () => {
-    for (const selector of ['void-nav-bar', 'void-brand', 'void-spacer', '.shell-nav-controls']) {
+    for (const selector of ['void-nav-bar', 'void-brand', 'void-spacer']) {
       expect(document.querySelector(selector)!.hasAttribute('data-tauri-drag-region')).toBe(true);
     }
     expect(
-      document.querySelector('.app-launcher__trigger')!.hasAttribute('data-tauri-drag-region'),
+      document
+        .querySelector('[aria-label="Open app launcher"]')!
+        .hasAttribute('data-tauri-drag-region'),
     ).toBe(false);
   });
 

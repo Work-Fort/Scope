@@ -438,13 +438,6 @@ export function downloadWhisperModel(modelId: WhisperModelId): void {
   window.WorkFortAndroid?.downloadWhisperModel?.(modelId);
 }
 
-export function cycleWhisperModel(): void {
-  const models = dictationModels();
-  const idx = models.indexOf(dictationModel());
-  const next = models[(idx + 1) % models.length] ?? 'live.en';
-  setWhisperModel(next);
-}
-
 export function dismissDictationError(): void {
   setDictationError(null);
   if (dictationState() === 'error') {

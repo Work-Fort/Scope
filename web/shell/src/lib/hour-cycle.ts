@@ -22,8 +22,8 @@ const DETECT_TIMEOUT_MS = 500;
 
 export const CLOCK_OPTIONS: ReadonlyArray<{ value: ClockPreference; label: string }> = [
   { value: 'system', label: 'System' },
-  { value: 'h12', label: '12-hour' },
-  { value: 'h23', label: '24-hour' },
+  { value: 'h12', label: '12h' },
+  { value: 'h23', label: '24h' },
 ];
 
 function readPreference(): ClockPreference {
@@ -77,11 +77,6 @@ export function setClockPreference(next: ClockPreference): void {
   apply();
 }
 
-export function cycleClockPreference(): void {
-  const i = CLOCK_OPTIONS.findIndex((o) => o.value === clockPreference());
-  setClockPreference(CLOCK_OPTIONS[(i + 1) % CLOCK_OPTIONS.length].value);
-}
-
 let ready: Promise<void> = Promise.resolve();
 let installed = false;
 
@@ -131,11 +126,4 @@ export function installHourCycle(): void {
 /** Resolves once the OS hour cycle is known (or detection timed out). */
 export function hourCycleReady(): Promise<void> {
   return ready;
-}
-
-export function clockPreferenceLabel(): string {
-  const pref = clockPreference();
-  if (pref !== 'system') return CLOCK_OPTIONS.find((o) => o.value === pref)!.label;
-  const sys = systemHourCycle();
-  return sys ? `System (${sys === 'h23' ? '24h' : '12h'})` : 'System';
 }
