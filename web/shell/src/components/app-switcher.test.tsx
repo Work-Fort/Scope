@@ -67,11 +67,12 @@ describe('App switching from the top bar', () => {
     for (const selector of ['void-nav-bar', 'void-brand', 'void-spacer']) {
       expect(document.querySelector(selector)!.hasAttribute('data-tauri-drag-region')).toBe(true);
     }
-    expect(
-      document
-        .querySelector('[aria-label="Open app launcher"]')!
-        .hasAttribute('data-tauri-drag-region'),
-    ).toBe(false);
+    // Tauri drags only from the pressed element itself: a press on the dots or
+    // the name must open the menu.
+    const launcher = document.querySelector('[aria-label="Open app launcher"]')!;
+    for (const el of [launcher, ...launcher.querySelectorAll('*')]) {
+      expect(el.hasAttribute('data-tauri-drag-region')).toBe(false);
+    }
   });
 
   it('lists every enabled UI service in the launcher and marks the current one', () => {

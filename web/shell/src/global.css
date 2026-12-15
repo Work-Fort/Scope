@@ -74,11 +74,24 @@ void-nav-bar {
 
 /* A long fort name gives way to the buttons. */
 .shell-nav > void-brand {
-  display: block;
   flex: 0 1 auto;
+  min-width: 0;
+}
+
+.shell-nav > void-brand > void-popover {
+  min-width: 0;
+}
+
+.shell-nav__brand {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-semibold);
+  letter-spacing: var(--void-tracking-tight);
+  text-transform: uppercase;
+  color: var(--void-color-text);
 }
 
 /* --- Settings dialog --- */
@@ -96,6 +109,39 @@ void-nav-bar {
 }
 
 /* --- App launcher --- */
+
+.app-launcher__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-xs);
+  min-width: 0;
+  padding: var(--void-space-xs) var(--void-space-sm);
+  margin-left: calc(-1 * var(--void-space-xs));
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--void-radius-sm);
+  color: var(--void-color-text);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.app-launcher__trigger:hover,
+.app-launcher__trigger[aria-expanded="true"] {
+  background: var(--void-color-bg-hover);
+  border-color: var(--void-color-border);
+}
+
+.app-launcher__waffle {
+  flex-shrink: 0;
+  color: var(--void-color-text-secondary);
+  transition: color 0.15s;
+}
+
+.app-launcher__trigger:hover .app-launcher__waffle,
+.app-launcher__trigger[aria-expanded="true"] .app-launcher__waffle {
+  color: var(--void-color-text);
+}
 
 .app-launcher {
   width: min(304px, calc(100vw - 2 * var(--void-space-md)));
