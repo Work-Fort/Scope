@@ -15,6 +15,11 @@ export function isRemoteLoaded(serviceName: string): boolean {
   return loadedNames.has(serviceName);
 }
 
+/** Exact remoteEntry URLs (including `?v=`) of every registered UI service. */
+export function registeredRemoteEntries(): string[] {
+  return [...registeredEntries.values()];
+}
+
 function buildRemoteEntryUrl(fort: string, svc: ServiceInfo): string {
   const stamp = svc.ui_hash?.trim() || svc.version?.trim();
   const base = `/forts/${fort}/api/${svc.name}/ui/remoteEntry.js`;
