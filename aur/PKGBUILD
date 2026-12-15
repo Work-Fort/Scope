@@ -11,8 +11,17 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/Work-Fort/Scope'
 license=('Apache-2.0')
 # at-spi2-core: libatk-1.0 is linked directly by src-tauri/csrc (ATK guard).
+# GStreamer plugins for <video>/<audio> in WebKitGTK (webkit2gtk-4.1 only
+# pulls in the GStreamer libraries, not the plugins):
+#   gst-plugins-base: playbin/decodebin, typefind, appsrc/appsink, GL and
+#                     converters; Ogg demux, Vorbis, Opus, Theora.
+#   gst-plugins-good: MP4 demux (isomp4), WebM/Matroska demux, VP8/VP9,
+#                     MP3 (mpg123, mpegaudioparse), AAC parse, autoaudiosink
+#                     and PulseAudio sink.
+#   gst-libav:        H.264 and AAC decoders (avdec_h264, avdec_aac).
 depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'glib2' 'cairo' 'pango'
-         'gdk-pixbuf2' 'at-spi2-core' 'hicolor-icon-theme' 'gcc-libs' 'glibc')
+         'gdk-pixbuf2' 'at-spi2-core' 'hicolor-icon-theme' 'gcc-libs' 'glibc'
+         'gst-plugins-base' 'gst-plugins-good' 'gst-libav')
 optdepends=('xdg-utils: open sign-in in the default browser'
             'libnotify: desktop notification daemon client')
 makedepends=('rust' 'cargo' 'nodejs' 'pnpm' 'pkg-config')

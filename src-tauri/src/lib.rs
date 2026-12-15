@@ -7,6 +7,7 @@ mod bell_routes;
 mod desktop_notify;
 mod hour_cycle;
 mod loopback;
+mod media_proxy;
 mod proxy;
 mod time_zone;
 
@@ -103,6 +104,13 @@ fn get_ws_proxy_port(state: State<'_, AppState>) -> u16 {
     state.ws_proxy_port.load(Ordering::Relaxed)
 }
 
+/// Port and per-launch secret of the loopback media proxy (`media_proxy.rs`).
+/// The secret authorizes attachment uploads; signed media GETs need none.
+#[tauri::command]
+fn get_media_proxy(state: State<'_, AppState>) -> media_proxy::MediaProxyView {
+    media_proxy::view(&state)
+}
+
 #[tauri::command]
 async fn proxy_http(
     state: State<'_, AppState>,
@@ -128,20 +136,23 @@ async fn proxy_http(
         });
     }
 
+    let headers: Vec<(String, String)> = content_type
+        .map(|ct| vec![("Content-Type".to_string(), ct)])
+        .unwrap_or_default();
     match proxy_with_refresh(
         &state,
         &method,
         &path,
         query.as_deref(),
         body.map(|b| b.into_bytes()),
-        content_type.as_deref(),
+        &headers,
     )
     .await
     {
-        Ok((bytes, status, ct)) => Ok(ProxyHttpResponse {
-            status,
-            content_type: ct,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
+        Ok(resp) => Ok(ProxyHttpResponse {
+            status: resp.status,
+            content_type: resp.content_type(),
+            body: String::from_utf8_lossy(&resp.body).into_owned(),
         }),
         Err(e) => {
             if path == "/api/forts" {
@@ -250,6 +261,7 @@ pub fn run() {
             hour_cycle::get_system_hour_cycle,
             time_zone::get_host_time_zone,
             get_ws_proxy_port,
+            get_media_proxy,
             proxy_http,
             get_notifications,
             mark_notifications_read,
@@ -304,6 +316,9 @@ pub fn run() {
                 state.hydrate_discovered_services("default");
                 if let Err(e) = proxy::start_ws_proxy(state.clone()).await {
                     log::warn!("Failed to start WS proxy: {e}");
+                }
+                if let Err(e) = media_proxy::start(state.clone()).await {
+                    log::warn!("Failed to start media proxy: {e}");
                 }
                 let stored_default = state.store.get_oidc_session("default").await.ok().flatten();
                 (state, stored_default)
@@ -546,24 +561,38 @@ async fn handle_request(state: AppState, request: Request<Vec<u8>>, responder: U
 
     let method = request.method().as_str();
     let query = uri.query();
-    let content_type = request
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok());
+    let headers = proxy::forwardable_request_headers(
+        request
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_bytes())),
+    );
     let body = if request.body().is_empty() {
         None
     } else {
         Some(request.body().clone())
     };
 
-    match proxy_with_refresh(&state, method, path, query, body, content_type).await {
-        Ok((bytes, status, ct)) => {
-            let resp = Response::builder()
-                .status(status)
-                .header("Content-Type", ct)
+    match proxy_with_refresh(&state, method, path, query, body, &headers).await {
+        Ok(resp) => {
+            let mut builder = Response::builder().status(resp.status);
+            for (k, v) in proxy::passthrough_response_headers(&resp.headers) {
+                builder = builder.header(k, v);
+            }
+            if !resp
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            {
+                builder = builder.header("Content-Type", "application/octet-stream");
+            }
+            let resp = builder
                 .header("Access-Control-Allow-Origin", "*")
-                .body(bytes)
-                .unwrap();
+                .body(resp.body)
+                .unwrap_or_else(|e| {
+                    log::warn!("proxy response build failed: {e}");
+                    Response::builder().status(502).body(Vec::new()).unwrap()
+                });
             responder.respond(resp);
         }
         Err(e) => {
