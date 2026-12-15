@@ -6,12 +6,16 @@ import './global.css';
 import { render } from 'solid-js/web';
 import { installDesktopBridge } from './lib/desktop-bridge';
 import { installTauriShims, tauriShimsReady } from './lib/mobile';
+import { installHourCycle } from './lib/hour-cycle';
+import { installTimeZone } from './lib/time-zone';
 import { installPinchTextZoom } from './lib/text-zoom';
 import { installUpdateHandler } from './lib/updates';
 import App from './app';
 
 installTauriShims();
 installDesktopBridge();
+installHourCycle();
+installTimeZone();
 installPinchTextZoom();
 installUpdateHandler();
 

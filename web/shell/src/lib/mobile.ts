@@ -95,6 +95,7 @@ declare global {
     __TAURI_INTERNALS__?: unknown;
     WorkFortAndroid?: WorkFortAndroidBridge;
     __WORKFORT_HOUR_CYCLE__?: 'h23' | 'h12';
+    __WORKFORT_TIME_ZONE__?: string;
     WorkFortVoice?: {
       available: () => boolean;
       start: (options?: {
@@ -428,7 +429,6 @@ export function tauriShimsReady(): Promise<void> {
  *   to the Rust loopback WebSocket proxy (`ws://127.0.0.1:<port>`).
  */
 export function installTauriShims(): void {
-  syncAndroidHourCycle();
   initDictation();
   if (shimsInstalled || !isTauri()) return;
   shimsInstalled = true;

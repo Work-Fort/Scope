@@ -32,3 +32,6 @@ tauri-plugin-opener = "2"
 # (tauri-plugin-notification's shim does not deliver clicks on freedesktop).
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
