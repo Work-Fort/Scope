@@ -13,10 +13,26 @@ const RELOAD_GUARD_KEY = 'wf-reloaded-ui-hash';
 const RELOAD_GUARDS_KEY = 'wf-reloaded-ui-hashes';
 const RECENT_INPUT_WINDOW_MS = 5000;
 const AUTO_RELOAD_DELAY_MS = 300;
+const SETTLED_POLL_MS = 2000;
+
+interface PendingUpdate {
+  uiHash: string;
+  displayLabel: string;
+  version: string;
+}
+
+export interface UpdateHandlerOptions {
+  /** Override the page reload (tests). Defaults to `window.location.reload()`. */
+  reload?: () => void;
+}
 
 let installed = false;
 let lastUserInputAt = 0;
 let reloadTimer: number | undefined;
+let pollTimer: number | undefined;
+let reloadPage: () => void = () => window.location.reload();
+/** Services with an update that has not been applied yet, keyed by service. */
+const pending = new Map<string, PendingUpdate>();
 
 function isTextControl(el: Element): el is HTMLInputElement | HTMLTextAreaElement {
   if (el instanceof HTMLTextAreaElement) return true;
@@ -33,12 +49,21 @@ function isElementVisible(el: Element): boolean {
 
 /**
  * Returns true if the user is mid-dictation, recently interacted with an input,
- * has an open modal dialog, or has non-empty unsaved text in a visible input.
+ * has an open modal dialog or drawer, or has non-empty unsaved text in a visible input.
  */
 export function isShellBusyForReload(): boolean {
   if (dictationState() !== 'idle') return true;
   if (Date.now() - lastUserInputAt < RECENT_INPUT_WINDOW_MS) return true;
-  if (document.querySelector('[data-wf-busy="true"], void-dialog[open], dialog[open]')) return true;
+  // Light-DOM query only: it does not pierce shadow roots. MFEs that keep
+  // unsaved state inside shadow DOM (e.g. Sharkfin's compose box, voice) must
+  // set data-wf-busy="true" on their light-DOM root element.
+  if (
+    document.querySelector(
+      '[data-wf-busy="true"], void-dialog[open], void-drawer[open], dialog[open]',
+    )
+  ) {
+    return true;
+  }
 
   const controls = document.querySelectorAll('textarea, input');
   for (const el of controls) {
@@ -70,17 +95,68 @@ function wasAlreadyReloaded(serviceKey: string, uiHash: string): boolean {
   return readReloadedMap()[serviceKey] === uiHash;
 }
 
-function triggerReload(serviceKey: string, uiHash: string): void {
-  const guardToken = `${serviceKey}:${uiHash}`;
+function rememberReloaded(entries: Array<[string, string]>): void {
+  if (entries.length === 0) return;
   try {
-    sessionStorage.setItem(RELOAD_GUARD_KEY, guardToken);
     const next = readReloadedMap();
-    next[serviceKey] = uiHash;
+    for (const [serviceKey, uiHash] of entries) next[serviceKey] = uiHash;
+    const [lastKey, lastHash] = entries[entries.length - 1];
+    sessionStorage.setItem(RELOAD_GUARD_KEY, `${lastKey}:${lastHash}`);
     sessionStorage.setItem(RELOAD_GUARDS_KEY, JSON.stringify(next));
   } catch {
     // Ignore storage errors in restricted webviews.
   }
-  window.location.reload();
+}
+
+function stopSettledWatch(): void {
+  if (reloadTimer !== undefined) {
+    window.clearTimeout(reloadTimer);
+    reloadTimer = undefined;
+  }
+  if (pollTimer !== undefined) {
+    window.clearInterval(pollTimer);
+    pollTimer = undefined;
+  }
+  document.removeEventListener('focusout', onSettleHint, true);
+  document.removeEventListener('visibilitychange', onSettleHint);
+}
+
+/**
+ * Records every pending update (and the explicitly requested one) in the
+ * sessionStorage dedupe guard, stops all timers/listeners, then reloads.
+ */
+function triggerReload(serviceKey?: string, uiHash?: string): void {
+  const entries: Array<[string, string]> = [...pending].map(([k, p]) => [k, p.uiHash]);
+  if (serviceKey && uiHash && pending.get(serviceKey)?.uiHash !== uiHash) {
+    entries.push([serviceKey, uiHash]);
+  }
+  rememberReloaded(entries);
+  pending.clear();
+  stopSettledWatch();
+  reloadPage();
+}
+
+/** Reloads if updates are pending and the shell is idle. Returns true if it reloaded. */
+function reloadIfSettled(): boolean {
+  if (pending.size === 0) {
+    stopSettledWatch();
+    return false;
+  }
+  if (isShellBusyForReload()) return false;
+  triggerReload();
+  return true;
+}
+
+function onSettleHint(): void {
+  // focusout fires before focus moves on; check after the DOM settles.
+  window.setTimeout(reloadIfSettled, 0);
+}
+
+function startSettledWatch(): void {
+  if (pollTimer !== undefined) return;
+  pollTimer = window.setInterval(reloadIfSettled, SETTLED_POLL_MS);
+  document.addEventListener('focusout', onSettleHint, true);
+  document.addEventListener('visibilitychange', onSettleHint);
 }
 
 function showUpdateBanner(
@@ -88,16 +164,16 @@ function showUpdateBanner(
   displayLabel: string,
   version: string,
   uiHash: string,
+  autoReload: boolean,
 ): void {
   const bannerKey = `update:${serviceKey}`;
+  const when = autoReload ? 'It will reload automatically when you are done.' : 'Reload when ready.';
   removeBanner(bannerKey);
   addBanner(
     bannerKey,
     'info',
     `Update ready for ${displayLabel}`,
-    version
-      ? `Version ${version} is available. Reload when ready.`
-      : 'A newer UI version is available. Reload when ready.',
+    version ? `Version ${version} is available. ${when}` : `A newer UI version is available. ${when}`,
     'app',
     {
       label: 'Reload',
@@ -106,50 +182,74 @@ function showUpdateBanner(
   );
 }
 
+function showPendingBanners(): void {
+  for (const [serviceKey, p] of pending) {
+    showUpdateBanner(serviceKey, p.displayLabel, p.version, p.uiHash, true);
+  }
+}
+
 /**
- * Listens for micro-UI rollout notifications (`workfort:update-available`) and
- * cleanly reloads the host shell when idle, or surfaces a non-intrusive banner
- * with a manual Reload button if the user is typing, dictating, or in a modal.
+ * Listens for micro-UI rollout notifications (`workfort:update-available`).
+ * Reloads the host shell right away when idle; otherwise shows a banner with
+ * a manual Reload button and keeps re-checking (every 2s and on focusout /
+ * visibilitychange) until the shell is settled, then reloads once. Each
+ * service/ui_hash pair reloads at most once per session (sessionStorage guard).
  */
-export function installUpdateHandler(): void {
-  if (installed || typeof window === 'undefined') return;
+export function installUpdateHandler(options: UpdateHandlerOptions = {}): () => void {
+  if (installed || typeof window === 'undefined') return () => {};
   installed = true;
+  if (options.reload) reloadPage = options.reload;
 
   const markActivity = () => {
     lastUserInputAt = Date.now();
   };
-  document.addEventListener('input', markActivity, true);
-  document.addEventListener('keydown', markActivity, true);
-
-  window.addEventListener('workfort:update-available', (ev) => {
+  const onUpdate = (ev: Event) => {
     const detail = (ev as CustomEvent<UpdateAvailableDetail>).detail;
     const rawService = detail?.service?.trim() || 'service';
     const serviceKey = rawService.toLowerCase();
     const displayLabel = detail?.label?.trim() || rawService;
     const version = detail?.version?.trim() || '';
     const uiHash = detail?.ui_hash?.trim() || detail?.uiHash?.trim() || version || 'latest';
-    const alreadyReloaded = wasAlreadyReloaded(serviceKey, uiHash);
 
-    if (!alreadyReloaded && !isShellBusyForReload()) {
-      if (reloadTimer !== undefined) {
-        window.clearTimeout(reloadTimer);
-      }
-      reloadTimer = window.setTimeout(() => {
-        reloadTimer = undefined;
-        if (!isShellBusyForReload()) {
-          triggerReload(serviceKey, uiHash);
-        } else {
-          showUpdateBanner(serviceKey, displayLabel, version, uiHash);
-        }
-      }, AUTO_RELOAD_DELAY_MS);
+    if (wasAlreadyReloaded(serviceKey, uiHash)) {
+      // This build was already applied once this session; do not loop. Offer
+      // a manual reload only.
+      if (pending.get(serviceKey)?.uiHash === uiHash) pending.delete(serviceKey);
+      showUpdateBanner(serviceKey, displayLabel, version, uiHash, false);
       return;
     }
 
-    if (reloadTimer !== undefined) {
-      window.clearTimeout(reloadTimer);
-      reloadTimer = undefined;
+    pending.set(serviceKey, { uiHash, displayLabel, version });
+    startSettledWatch();
+
+    if (isShellBusyForReload()) {
+      if (reloadTimer !== undefined) {
+        window.clearTimeout(reloadTimer);
+        reloadTimer = undefined;
+      }
+      showUpdateBanner(serviceKey, displayLabel, version, uiHash, true);
+      return;
     }
 
-    showUpdateBanner(serviceKey, displayLabel, version, uiHash);
-  });
+    if (reloadTimer !== undefined) window.clearTimeout(reloadTimer);
+    reloadTimer = window.setTimeout(() => {
+      reloadTimer = undefined;
+      if (!reloadIfSettled()) showPendingBanners();
+    }, AUTO_RELOAD_DELAY_MS);
+  };
+
+  document.addEventListener('input', markActivity, true);
+  document.addEventListener('keydown', markActivity, true);
+  window.addEventListener('workfort:update-available', onUpdate);
+
+  return () => {
+    document.removeEventListener('input', markActivity, true);
+    document.removeEventListener('keydown', markActivity, true);
+    window.removeEventListener('workfort:update-available', onUpdate);
+    stopSettledWatch();
+    pending.clear();
+    lastUserInputAt = 0;
+    reloadPage = () => window.location.reload();
+    installed = false;
+  };
 }
