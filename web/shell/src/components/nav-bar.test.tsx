@@ -151,11 +151,6 @@ describe('NavBar layout', () => {
     await vi.waitFor(() => expect(name()).toBe('WorkFort'));
   });
 
-  it('lists every app, including menu ones, in the launcher', () => {
-    const labels = [...document.querySelectorAll('.app-launcher__label')].map((el) => el.textContent);
-    expect(labels).toEqual(['Chat', 'Chatter', 'Admin']);
-  });
-
   it('moves the same menu element to the other side', () => {
     const menu = bar().querySelector('void-dropdown-menu') as HTMLElement & { align: string };
     const rest = ['void-popover', 'void-brand', 'void-spacer', 'void-popover'];

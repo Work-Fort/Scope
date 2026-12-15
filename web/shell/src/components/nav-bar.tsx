@@ -78,13 +78,13 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       </void-button>
     </Show>,
     <AppLauncher />,
-    <void-brand data-tauri-drag-region={dragRegion}>{pageLabel(location.pathname)}</void-brand>,
-    <void-spacer data-tauri-drag-region={dragRegion} />,
+    <void-brand attr:data-tauri-drag-region={dragRegion}>{pageLabel(location.pathname)}</void-brand>,
+    <void-spacer attr:data-tauri-drag-region={dragRegion} />,
     <NotificationBell />,
   ];
 
   return (
-    <void-nav-bar class="shell-nav" data-tauri-drag-region={dragRegion}>
+    <void-nav-bar class="shell-nav" attr:data-tauri-drag-region={dragRegion}>
       {handedness() === 'left' ? [menu, ...bar] : [...bar, menu]}
 
       <SettingsDialog open={settingsOpen()} onClose={() => setSettingsOpen(false)} />
