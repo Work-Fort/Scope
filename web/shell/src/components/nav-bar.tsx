@@ -1,10 +1,10 @@
 import { Show, createSignal, type Component } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { useLocation, useParams } from '@solidjs/router';
+import { useParams } from '@solidjs/router';
 import { handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
-import { pageLabel } from '../lib/current-app';
+import { brandLabel } from '../lib/current-app';
 import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
 import SettingsDialog from './settings-dialog';
@@ -12,7 +12,6 @@ import { dragRegion } from '../lib/drag-region';
 import { forceRefresh, hasUnsavedWork } from '../lib/force-refresh';
 
 const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
-  const location = useLocation();
   const params = useParams<{ fort: string }>();
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -78,7 +77,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       </void-button>
     </Show>,
     <AppLauncher />,
-    <void-brand attr:data-tauri-drag-region={dragRegion}>{pageLabel(location.pathname)}</void-brand>,
+    <void-brand attr:data-tauri-drag-region={dragRegion}>{brandLabel()}</void-brand>,
     <void-spacer attr:data-tauri-drag-region={dragRegion} />,
     <NotificationBell />,
   ];

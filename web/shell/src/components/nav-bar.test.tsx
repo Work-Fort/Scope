@@ -143,12 +143,25 @@ describe('NavBar layout', () => {
     expect(dialog.open).toBe(false);
   });
 
-  it('shows the name of the app on the current route', async () => {
-    expect(name()).toBe('Chat');
-    history.set({ value: '/forts/home/chatter' });
-    await vi.waitFor(() => expect(name()).toBe('Chatter'));
-    history.set({ value: '/forts/home/status' });
-    await vi.waitFor(() => expect(name()).toBe('WorkFort'));
+  it('shows WorkFort on every page, with app names only in the launcher', async () => {
+    const currentApp = () =>
+      bar().querySelector('[aria-current="page"] .app-launcher__label')?.textContent;
+    const textOutsideLauncher = () => {
+      const copy = bar().cloneNode(true) as HTMLElement;
+      copy.querySelector('.app-launcher')!.remove();
+      return copy.textContent;
+    };
+    for (const [path, app] of [
+      ['chat/general', 'Chat'],
+      ['chatter', 'Chatter'],
+      ['status', undefined],
+    ] as const) {
+      history.set({ value: `/forts/home/${path}` });
+      // The launcher's mark shows that the route change has been applied.
+      await vi.waitFor(() => expect(currentApp()).toBe(app));
+      expect(name()).toBe('WorkFort');
+      expect(textOutsideLauncher()).not.toMatch(/Chat|Chatter|Admin/);
+    }
   });
 
   it('moves the same menu element to the other side', () => {

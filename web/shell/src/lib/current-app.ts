@@ -13,7 +13,3 @@ export function isAppPath(svc: ServiceInfo, pathname: string): boolean {
 /** The fort's name, or WorkFort for the default fort. */
 export const brandLabel = (): string =>
   fortName() && fortName() !== 'default' ? fortName() : 'WorkFort';
-
-/** What the top bar shows: the current app's name, else the fort's. */
-export const pageLabel = (pathname: string): string =>
-  appServices().find((s) => isAppPath(s, pathname))?.label ?? brandLabel();
