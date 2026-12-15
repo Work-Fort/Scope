@@ -4,7 +4,6 @@ import { useParams } from '@solidjs/router';
 import { handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
-import { brandLabel } from '../lib/current-app';
 import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
 import SettingsDialog from './settings-dialog';
@@ -76,8 +75,9 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         </svg>
       </void-button>
     </Show>,
-    <AppLauncher />,
-    <void-brand attr:data-tauri-drag-region={dragRegion}>{brandLabel()}</void-brand>,
+    <void-brand attr:data-tauri-drag-region={dragRegion}>
+      <AppLauncher />
+    </void-brand>,
     <void-spacer attr:data-tauri-drag-region={dragRegion} />,
     <NotificationBell />,
   ];

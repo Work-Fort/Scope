@@ -100,8 +100,13 @@ const AppLauncher: Component = () => {
       on:void-close={handleClose}
     >
       <void-popover-trigger>
-        <void-button variant="ghost" aria-label="Open app launcher">
+        <button
+          type="button"
+          class="app-launcher__trigger"
+          aria-label="Open app launcher"
+        >
           <svg
+            class="app-launcher__waffle"
             width="16"
             height="16"
             viewBox="0 0 16 16"
@@ -118,7 +123,8 @@ const AppLauncher: Component = () => {
             <circle cx="8" cy="13" r="1.4" />
             <circle cx="13" cy="13" r="1.4" />
           </svg>
-        </void-button>
+          <span class="shell-nav__brand">{brandLabel()}</span>
+        </button>
       </void-popover-trigger>
 
       <void-popover-content class="app-launcher">

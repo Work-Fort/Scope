@@ -119,7 +119,8 @@ describe('NavBar layout', () => {
 
   const bar = () => document.querySelector('void-nav-bar')!;
   const order = () => [...bar().children].map((el) => el.localName);
-  const name = () => bar().querySelector('void-brand')!.textContent;
+  const launcher = () => bar().querySelector('button[aria-label="Open app launcher"]')!;
+  const name = () => launcher().querySelector('.shell-nav__brand')!.textContent;
 
   it('has exactly Settings, Force refresh and Sign out in the menu', () => {
     const content = document.querySelector('void-dropdown-menu-content')!;
@@ -164,9 +165,18 @@ describe('NavBar layout', () => {
     }
   });
 
+  it('puts the 9 dots and the name in one launcher button', () => {
+    expect([...launcher().children].map((el) => el.localName)).toEqual(['svg', 'span']);
+    expect(launcher().closest('void-popover-trigger')).not.toBeNull();
+    // The launcher is all there is in the brand: no second copy of the name.
+    const brand = bar().querySelector('void-brand')!;
+    expect([...brand.children].map((el) => el.localName)).toEqual(['void-popover']);
+    expect(launcher().textContent).toBe('WorkFort');
+  });
+
   it('moves the same menu element to the other side', () => {
     const menu = bar().querySelector('void-dropdown-menu') as HTMLElement & { align: string };
-    const rest = ['void-popover', 'void-brand', 'void-spacer', 'void-popover'];
+    const rest = ['void-brand', 'void-spacer', 'void-popover'];
     expect(order()).toEqual([...rest, 'void-dropdown-menu']);
     expect(menu.align).toBe('end');
     applyHandedness('left');
