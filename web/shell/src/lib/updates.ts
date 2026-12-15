@@ -18,14 +18,14 @@ let installed = false;
 let lastUserInputAt = 0;
 let reloadTimer: number | undefined;
 
-function isTextControl(el: Element): el is HTMLInputElement | HTMLTextAreaElement {
+export function isTextControl(el: Element): el is HTMLInputElement | HTMLTextAreaElement {
   if (el instanceof HTMLTextAreaElement) return true;
   if (!(el instanceof HTMLInputElement)) return false;
   const type = (el.type || 'text').toLowerCase();
   return type === 'text' || type === 'search' || type === 'url' || type === 'email' || type === 'tel';
 }
 
-function isElementVisible(el: Element): boolean {
+export function isElementVisible(el: Element): boolean {
   if (!(el instanceof HTMLElement)) return false;
   const rect = el.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;

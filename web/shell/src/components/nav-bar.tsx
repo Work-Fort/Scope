@@ -1,4 +1,5 @@
-import { For, Show, type Component } from 'solid-js';
+import { For, Show, createSignal, type Component } from 'solid-js';
+import { Portal } from 'solid-js/web';
 import { useNavigate, useLocation, useParams } from '@solidjs/router';
 import { services } from '../stores/services';
 import {
@@ -20,6 +21,7 @@ import { cycleWhisperModel, dictationModel } from '../lib/dictation';
 import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
 import { dragRegion } from '../lib/drag-region';
+import { forceRefresh, hasUnsavedWork } from '../lib/force-refresh';
 
 const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   const navigate = useNavigate();
@@ -33,6 +35,13 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   /** Services that show as links in the overflow menu. */
   const menuServices = () =>
     services().filter((s) => s.enabled && s.ui && s.display === 'menu');
+
+  const [confirmRefreshOpen, setConfirmRefreshOpen] = createSignal(false);
+
+  function handleForceRefresh() {
+    if (hasUnsavedWork()) setConfirmRefreshOpen(true);
+    else void forceRefresh();
+  }
 
   async function handleLogout() {
     if (isTauri()) {
@@ -120,6 +129,9 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
           </void-dropdown-menu-item>
         </Show>
         <void-dropdown-menu-separator />
+        <void-dropdown-menu-item value="force-refresh" on:void-select={handleForceRefresh}>
+          Force refresh
+        </void-dropdown-menu-item>
         <void-dropdown-menu-item
           value="status"
           on:void-select={() => navigate(`/forts/${params.fort}/status`)}
@@ -187,6 +199,34 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       <Show when={handedness() === 'right'}>
         {renderMenu('end')}
       </Show>
+
+      <Portal>
+        <void-dialog
+          size="sm"
+          open={confirmRefreshOpen()}
+          on:void-close={() => setConfirmRefreshOpen(false)}
+        >
+          <void-dialog-title>Discard unsaved work?</void-dialog-title>
+          <void-dialog-description>
+            Refreshing reloads the shell and all services. Unsaved text or work in progress may be
+            lost.
+          </void-dialog-description>
+          <void-dialog-actions>
+            <void-button variant="outline" on:void-click={() => setConfirmRefreshOpen(false)}>
+              Cancel
+            </void-button>
+            <void-button
+              variant="filled"
+              on:void-click={() => {
+                setConfirmRefreshOpen(false);
+                void forceRefresh();
+              }}
+            >
+              Refresh
+            </void-button>
+          </void-dialog-actions>
+        </void-dialog>
+      </Portal>
     </void-nav-bar>
   );
 };
