@@ -167,16 +167,28 @@ pub async fn proxy_handler(
         }
     };
 
+    let query = req.uri().query().map(|q| q.to_string());
+
+    // Signed media (`/media/{att_id}?exp&sig`): the signature is the
+    // authorization. Never attach a token or forward credentials.
+    let signed_media = !is_ws_upgrade
+        && matches!(req.method().as_str(), "GET" | "HEAD")
+        && scope_core::infra::proxy::is_signed_media_path(&service_path, query.as_deref());
+
     // Get or exchange token for this fort
-    let token = get_or_refresh_token(&state, &fort, req.headers()).await;
+    let token = if signed_media {
+        None
+    } else {
+        get_or_refresh_token(&state, &fort, req.headers()).await
+    };
 
     // If this is a WebSocket upgrade, handle it as WS proxy
     if is_ws_upgrade {
-        let query = req.uri().query().map(|q| q.to_string());
         let ws_url = build_ws_url(&base_url, &service_path, query.as_deref());
         let svc_name = service_name.to_string();
 
-        log::info!("WS proxy: {svc_name}{service_path} → {ws_url}");
+        // The query string may carry credentials or signatures: log the path only.
+        log::info!("WS proxy: {svc_name}{service_path}");
 
         // Extract WebSocketUpgrade from the request
         match WebSocketUpgrade::from_request(req, &state).await {
@@ -196,33 +208,32 @@ pub async fn proxy_handler(
         }
     }
 
-    // Extract request details
     let method = req.method().to_string();
-    let query = req.uri().query().map(|q| q.to_string());
     let headers: Vec<(String, String)> = req
         .headers()
         .iter()
+        .filter(|(k, _)| {
+            !(signed_media
+                && (k.as_str().eq_ignore_ascii_case("cookie")
+                    || k.as_str().eq_ignore_ascii_case("authorization")))
+        })
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
-    // Debug: log cookie header for proxy requests
-    for (k, v) in &headers {
-        if k == "cookie" {
-            log::debug!(
-                "proxy {service_name}{service_path}: cookie={}",
-                &v[..v.len().min(60)]
-            );
-        }
-    }
 
-    let body = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024) // 10MB limit
-        .await
-        .ok()
-        .map(|b| b.to_vec());
+    // Stream the request body (uploads up to Sharkfin's 50 MiB and beyond):
+    // no buffering and no proxy-side size cap.
+    let has_body = req.headers().contains_key("transfer-encoding")
+        || req
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .is_some_and(|n| n > 0);
+    let body = has_body.then(|| reqwest::Body::wrap_stream(req.into_body().into_data_stream()));
 
-    // Forward
     match state
         .proxy
-        .forward_http(
+        .forward_stream(
             &base_url,
             &method,
             &service_path,
@@ -233,41 +244,32 @@ pub async fn proxy_handler(
         )
         .await
     {
-        Ok(resp) => {
-            let mut response = Response::builder().status(resp.status);
-            for (key, value) in &resp.headers {
-                // Hop-by-hop headers plus Content-Length / Transfer-Encoding must
-                // not be copied verbatim: the outer HTTP server owns the framing of
-                // the fully-buffered body we're about to return. Setting
-                // Transfer-Encoding: chunked here while also handing axum a
-                // finite-length body panics hyper and kills the response.
-                let k = key.to_ascii_lowercase();
-                if matches!(
-                    k.as_str(),
-                    "transfer-encoding"
-                        | "content-length"
-                        | "connection"
-                        | "keep-alive"
-                        | "proxy-authenticate"
-                        | "proxy-authorization"
-                        | "te"
-                        | "trailer"
-                        | "upgrade"
-                ) {
-                    continue;
-                }
-                response = response.header(key.as_str(), value.as_str());
-            }
-            match response.body(Body::from(resp.body)) {
-                Ok(r) => r.into_response(),
-                Err(e) => (
-                    StatusCode::BAD_GATEWAY,
-                    format!("proxy response build failed: {e}"),
-                )
-                    .into_response(),
-            }
-        }
+        Ok(resp) => streamed_response(resp),
         Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+/// Converts a backend response into an axum response without buffering it.
+///
+/// Status (200/206/304/...) and every end-to-end header pass through,
+/// including `Content-Length`, `Content-Range`, `Accept-Ranges`, `ETag`,
+/// `Content-Disposition`, `Cache-Control`, CSP and `X-Content-Type-Options`.
+/// Hop-by-hop headers are dropped: the outer server owns the framing.
+fn streamed_response(resp: reqwest::Response) -> Response {
+    let mut response = Response::builder().status(resp.status().as_u16());
+    for (key, value) in resp.headers() {
+        if scope_core::infra::proxy::is_hop_by_hop(key.as_str()) {
+            continue;
+        }
+        response = response.header(key.as_str(), value.as_bytes());
+    }
+    match response.body(Body::from_stream(resp.bytes_stream())) {
+        Ok(r) => r,
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            format!("proxy response build failed: {e}"),
+        )
+            .into_response(),
     }
 }
 
@@ -469,6 +471,9 @@ async fn handle_ws_pipe(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod media_tests;
 
 #[cfg(test)]
 mod tests {

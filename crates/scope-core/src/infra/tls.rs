@@ -97,6 +97,27 @@ pub fn build_reqwest_client(
         .map_err(|e| crate::Error::Other(format!("build HTTP client failed: {e}")))
 }
 
+/// Build a `reqwest::Client` for streamed proxying: a connect timeout and an
+/// idle (per-read) timeout but no total timeout, and no transparent
+/// decompression, so bodies and `Content-Length` pass through byte for byte.
+pub fn build_streaming_reqwest_client(
+    connect_timeout: Duration,
+    idle_timeout: Duration,
+    extra_ca_paths: &[PathBuf],
+) -> Result<reqwest::Client, crate::Error> {
+    let tls_config = build_rustls_config(extra_ca_paths)?;
+    reqwest::Client::builder()
+        .use_preconfigured_tls((*tls_config).clone())
+        .connect_timeout(connect_timeout)
+        .read_timeout(idle_timeout)
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .build()
+        .map_err(|e| crate::Error::Other(format!("build HTTP client failed: {e}")))
+}
+
 /// Build a `tokio_tungstenite::Connector` using the shared TLS root store configuration.
 pub fn build_ws_connector(
     extra_ca_paths: &[PathBuf],

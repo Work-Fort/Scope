@@ -216,6 +216,11 @@ impl ServiceDiscovery {
         })
     }
 
+    /// Replace the tracked services (static setups and tests).
+    pub async fn set_services(&self, services: Vec<TrackedService>) {
+        *self.services.write().await = services;
+    }
+
     /// Get a snapshot of currently tracked services.
     pub async fn services(&self) -> Vec<TrackedService> {
         self.services.read().await.clone()
