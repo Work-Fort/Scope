@@ -3,7 +3,9 @@
 //! While Scope Desktop runs, keep one Sharkfin `/notifications/subscribe`
 //! WebSocket open for the default fort's stored OIDC session. Each delivery is
 //! persisted by `NotificationSubscriber` and forwarded to the webview as a
-//! Tauri event; the frontend owns display policy (mute, quiet hours, window
+//! Tauri event, as are the rows a Sharkfin `dismiss` frame marked read. Both
+//! events identify notifications by store row id, like the bell's HTTP
+//! endpoints ([`crate::bell_routes`]). The frontend owns display policy (mute, quiet hours, window
 //! focus) and asks Rust to raise the native toast via [`show`].
 //!
 //! On Linux the toast is raised with `notify-rust` and a freedesktop `default`
@@ -15,9 +17,13 @@
 //! Android keeps its own foreground service (`SharkfinNotificationService`),
 //! so this module is only started on desktop.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use scope_core::infra::discovery::notifications::{NotificationSubscriber, SubscribeOptions};
+use scope_core::domain::{NotificationsRead, Store, StoredOidcSession};
+use scope_core::infra::discovery::notifications::{
+    NotificationSubscriber, SubscribeOptions, SubscriberEvent,
+};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
 
@@ -25,6 +31,10 @@ use crate::proxy::AppState;
 
 /// Tauri event carrying one notification to the frontend.
 pub const NOTIFICATION_EVENT: &str = "workfort://notification";
+
+/// Tauri event carrying the store row ids that were marked read because the
+/// messages were read in Sharkfin.
+pub const NOTIFICATIONS_READ_EVENT: &str = "workfort://notifications-read";
 
 /// Tauri event carrying the route of a clicked desktop toast to the frontend.
 pub const OPEN_ROUTE_EVENT: &str = "workfort://open-route";
@@ -43,6 +53,7 @@ const HEALTHY_CONNECTION: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DesktopNotification {
+    /// Store row id (not the Sharkfin message id); `None` if storing it failed.
     pub id: Option<i64>,
     pub service: String,
     pub title: String,
@@ -52,6 +63,13 @@ pub struct DesktopNotification {
     pub channel: Option<String>,
     pub from: Option<String>,
     pub created_at: String,
+}
+
+/// A change the bell must show.
+#[derive(Debug, Clone)]
+pub enum BellEvent {
+    Notification(Box<DesktopNotification>),
+    Read(NotificationsRead),
 }
 
 /// What a clicked toast acts on; abstracted so the action wiring is testable
@@ -154,10 +172,77 @@ fn next_backoff(current: Duration) -> Duration {
     (current * 2).min(MAX_BACKOFF)
 }
 
+fn emit_bell_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: BellEvent) {
+    let result = match event {
+        BellEvent::Notification(n) => app.emit(NOTIFICATION_EVENT, n),
+        BellEvent::Read(read) => app.emit(NOTIFICATIONS_READ_EVENT, read),
+    };
+    if let Err(e) = result {
+        log::warn!("failed to emit desktop notification event: {e}");
+    }
+}
+
+/// Runs one Sharkfin connection until it ends, passing every bell change to
+/// `sink` after it is in the store, and saving the replay cursor.
+async fn run_connection(
+    store: &Arc<dyn Store>,
+    session: &StoredOidcSession,
+    token: &str,
+    sink: impl Fn(BellEvent) + Send + Sync + 'static,
+) {
+    let since = (session.last_notification_id > 0).then_some(session.last_notification_id);
+    let opts = SubscribeOptions {
+        since,
+        ..SubscribeOptions::default()
+    };
+    let url = subscribe_url(&session.server_url);
+    let cursor_store = store.clone();
+
+    let result = NotificationSubscriber::new(store.clone())
+        .subscribe_events("sharkfin", &url, Some(token), opts, move |event| {
+            let delivery = match event {
+                SubscriberEvent::Notification(delivery) => *delivery,
+                SubscriberEvent::Dismissed(dismissed) => {
+                    sink(BellEvent::Read(dismissed.read));
+                    return;
+                }
+            };
+            // Persist the replay cursor per delivery so a quit mid-stream
+            // does not re-announce old messages on the next launch.
+            if let Some(id) = delivery.external_id {
+                let store = cursor_store.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = store.update_last_notification_id(FORT, id).await;
+                });
+            }
+            let n = delivery.notification;
+            sink(BellEvent::Notification(Box::new(DesktopNotification {
+                id: n.id,
+                service: n.service,
+                title: n.title,
+                body: n.body,
+                urgency: n.urgency,
+                route: n.route,
+                channel: delivery.channel,
+                from: delivery.from,
+                created_at: n.created_at.to_rfc3339(),
+            })));
+        })
+        .await;
+
+    match result {
+        Ok(max_id) => {
+            if let Some(max_id) = max_id.filter(|id| Some(*id) != since) {
+                let _ = store.update_last_notification_id(FORT, max_id).await;
+            }
+        }
+        Err(e) => log::warn!("desktop notification stream error: {e}"),
+    }
+}
+
 /// Spawns the supervisor loop. It ends with the process (no tray / daemon).
 pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
     tauri::async_runtime::spawn(async move {
-        let subscriber = NotificationSubscriber::new(state.store.clone());
         let mut backoff = MIN_BACKOFF;
         loop {
             let session = state.store.get_oidc_session(FORT).await.ok().flatten();
@@ -170,52 +255,12 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
                 continue;
             };
 
-            let since = (session.last_notification_id > 0).then_some(session.last_notification_id);
-            let opts = SubscribeOptions {
-                since,
-                ..SubscribeOptions::default()
-            };
-            let url = subscribe_url(&session.server_url);
-            let emitter = app.clone();
-            let cursor_store = state.store.clone();
             let started = std::time::Instant::now();
-
-            let result = subscriber
-                .subscribe_with_options("sharkfin", &url, Some(&token), opts, move |delivery| {
-                    // Persist the replay cursor per delivery so a quit mid-stream
-                    // does not re-announce old messages on the next launch.
-                    if let Some(id) = delivery.external_id {
-                        let store = cursor_store.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = store.update_last_notification_id(FORT, id).await;
-                        });
-                    }
-                    let n = delivery.notification;
-                    let payload = DesktopNotification {
-                        id: delivery.external_id,
-                        service: n.service,
-                        title: n.title,
-                        body: n.body,
-                        urgency: n.urgency,
-                        route: n.route,
-                        channel: delivery.channel,
-                        from: delivery.from,
-                        created_at: n.created_at.to_rfc3339(),
-                    };
-                    if let Err(e) = emitter.emit(NOTIFICATION_EVENT, payload) {
-                        log::warn!("failed to emit desktop notification: {e}");
-                    }
-                })
-                .await;
-
-            match result {
-                Ok(max_id) => {
-                    if let Some(max_id) = max_id.filter(|id| Some(*id) != since) {
-                        let _ = state.store.update_last_notification_id(FORT, max_id).await;
-                    }
-                }
-                Err(e) => log::warn!("desktop notification stream error: {e}"),
-            }
+            let emitter = app.clone();
+            run_connection(&state.store, &session, &token, move |event| {
+                emit_bell_event(&emitter, event)
+            })
+            .await;
 
             if started.elapsed() >= HEALTHY_CONNECTION {
                 backoff = MIN_BACKOFF;
@@ -293,5 +338,124 @@ mod tests {
             b = next_backoff(b);
         }
         assert_eq!(b, MAX_BACKOFF);
+    }
+
+    /// Fake Sharkfin: each connection sends the next script of frames, then closes.
+    async fn fake_sharkfin(scripts: Vec<Vec<serde_json::Value>>) -> String {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for frames in scripts {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                for frame in frames {
+                    ws.send(Message::text(frame.to_string())).await.unwrap();
+                }
+                let _ = ws.close(None).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn session(server_url: &str) -> StoredOidcSession {
+        StoredOidcSession {
+            fort_name: FORT.into(),
+            server_url: server_url.into(),
+            issuer_url: String::new(),
+            client_id: String::new(),
+            redirect_uri: String::new(),
+            session_token: Some("test".into()),
+            expires_at: None,
+            identity_json: None,
+            last_notification_id: 0,
+            pylon_url: None,
+            oidc_token: None,
+            oidc_refresh_token: None,
+        }
+    }
+
+    /// Runs one connection; returns `("new", [row id])` / `("read", row ids)`
+    /// as the webview receives them.
+    async fn connect(store: &Arc<dyn Store>, url: &str) -> Vec<(&'static str, Vec<i64>)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        run_connection(store, &session(url), "test", move |event| {
+            tx.send(match event {
+                BellEvent::Notification(n) => {
+                    let n = serde_json::to_value(n).unwrap();
+                    ("new", vec![n["id"].as_i64().unwrap()])
+                }
+                BellEvent::Read(r) => ("read", r.read_ids),
+            })
+            .unwrap();
+        })
+        .await;
+        rx.into_iter().collect()
+    }
+
+    fn message(id: i64, channel: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "channel": channel, "channel_uuid": format!("u-{channel}"),
+            "title": format!("#{channel}: alice"), "sent_at": "2026-12-15T10:00:00Z",
+        })
+    }
+
+    fn dismiss(channel: &str, up_to_id: i64) -> serde_json::Value {
+        serde_json::json!({
+            "type": "dismiss", "channel": channel,
+            "channel_uuid": format!("u-{channel}"), "up_to_id": up_to_id,
+        })
+    }
+
+    #[tokio::test]
+    async fn dismiss_reports_the_row_ids_it_marked_read() {
+        let store = scope_core::open_store(":memory:").await.unwrap();
+        let url = fake_sharkfin(vec![vec![
+            message(700, "ops"),
+            message(701, "general"),
+            message(702, "ops"),
+            message(703, "ops"),
+            dismiss("ops", 702),
+            // Nothing left to mark: no event.
+            dismiss("ops", 702),
+        ]])
+        .await;
+
+        // Only #ops up to 702, by store row id.
+        assert_eq!(
+            connect(&store, &url).await,
+            vec![
+                ("new", vec![1]),
+                ("new", vec![2]),
+                ("new", vec![3]),
+                ("new", vec![4]),
+                ("read", vec![1, 3]),
+            ]
+        );
+        assert_eq!(store.unread_count().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn reconnect_does_not_announce_or_store_replays_again() {
+        let store = scope_core::open_store(":memory:").await.unwrap();
+        let url = fake_sharkfin(vec![
+            vec![message(700, "ops"), message(701, "general")],
+            // Replays both, catches up on #ops, then sends a new message.
+            vec![
+                message(700, "ops"),
+                message(701, "general"),
+                dismiss("ops", 700),
+                message(702, "ops"),
+            ],
+        ])
+        .await;
+
+        assert_eq!(connect(&store, &url).await.len(), 2);
+        assert_eq!(
+            connect(&store, &url).await,
+            vec![("read", vec![1]), ("new", vec![3])]
+        );
+        assert_eq!(store.unread_count().await.unwrap(), 2);
     }
 }

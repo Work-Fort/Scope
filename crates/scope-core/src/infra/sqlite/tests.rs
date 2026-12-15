@@ -1,4 +1,5 @@
 use chrono::Utc;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 use crate::domain::{
     Fort, Notification, NotificationLevel, ServiceConfig, SourceChannel, Store, StoredOidcSession,
@@ -423,4 +424,118 @@ async fn mark_one_read_reports_change() {
     assert!(store.mark_one_read(id).await.unwrap());
     assert!(!store.mark_one_read(id).await.unwrap());
     assert_eq!(store.unread_count().await.unwrap(), 0);
+}
+
+fn sourced(channel: &str, uuid: Option<&str>, source_id: Option<i64>, at: &str) -> Notification {
+    Notification {
+        id: None,
+        service: "sharkfin".into(),
+        title: "t".into(),
+        body: None,
+        urgency: Urgency::Passive,
+        route: None,
+        read: false,
+        created_at: at.parse().unwrap(),
+        source_id,
+        source_channel: Some(channel.into()),
+        source_channel_uuid: uuid.map(str::to_string),
+    }
+}
+
+#[tokio::test]
+async fn insert_if_new_skips_only_replays_of_the_same_message() {
+    const T1: &str = "2026-12-15T10:00:00Z";
+    const T2: &str = "2026-12-15T11:00:00Z";
+    let store = mem_store().await;
+    for (n, stored) in [
+        (sourced("ops", Some("u-ops"), Some(1), T1), true),
+        (sourced("ops", Some("u-ops"), Some(1), T1), false),
+        // Renamed channel, same UUID.
+        (sourced("ops-new", Some("u-ops"), Some(1), T1), false),
+        // Another server's channel with the same message ID.
+        (sourced("ops", Some("u-other"), Some(1), T1), true),
+        (sourced("ops", Some("u-ops"), Some(2), T1), true),
+        // No UUID: name and time decide.
+        (sourced("general", None, Some(5), T1), true),
+        (sourced("general", None, Some(5), T1), false),
+        (sourced("general", None, Some(5), T2), true),
+        // No source ID: never a known replay.
+        (sourced("ops", None, None, T1), true),
+        (sourced("ops", None, None, T1), true),
+    ] {
+        let got = store.insert_notification_if_new(&n).await.unwrap();
+        assert_eq!(got.is_some(), stored, "{n:?}");
+    }
+
+    // A replay of a message already read does not bring it back.
+    let top = store.list_notifications(1, None).await.unwrap()[0].id;
+    store.mark_read(top.unwrap()).await.unwrap();
+    let replay = sourced("ops", Some("u-ops"), Some(1), T1);
+    assert_eq!(
+        store.insert_notification_if_new(&replay).await.unwrap(),
+        None
+    );
+    assert_eq!(store.unread_count().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn old_sharkfin_rows_without_source_are_marked_read_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scope.db");
+    let path = path.to_str().unwrap();
+
+    // A database from before v0.22.0: no source columns, no user_version.
+    {
+        let pool = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        for stmt in include_str!("../../../migrations/sqlite/001_initial.sql").split(';') {
+            if !stmt.trim().is_empty() {
+                sqlx::query(stmt).execute(&pool).await.unwrap();
+            }
+        }
+        for service in ["sharkfin", "sharkfin", "nexus"] {
+            sqlx::query(
+                "INSERT INTO notifications (service, title, urgency) VALUES (?, 'old', 'passive')",
+            )
+            .bind(service)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+    }
+
+    let unread = |all: Vec<Notification>| -> Vec<(String, Option<i64>)> {
+        all.into_iter()
+            .filter(|n| !n.read)
+            .map(|n| (n.service, n.source_id))
+            .collect()
+    };
+    {
+        let store = SqliteStore::open(path).await.unwrap();
+        let left = unread(store.list_notifications(10, None).await.unwrap());
+        assert_eq!(left, vec![("nexus".to_string(), None)]);
+        insert_sourced(&store, "sharkfin", "ops", None, 7).await;
+        let mut unsourced = sourced("ops", None, None, "2026-12-15T10:00:00Z");
+        unsourced.title = "after upgrade".into();
+        store.insert_notification(&unsourced).await.unwrap();
+        store.pool.close().await;
+    }
+    // Runs once: rows stored after the upgrade stay unread on the next start.
+    let store = SqliteStore::open(path).await.unwrap();
+    let left = unread(store.list_notifications(10, None).await.unwrap());
+    assert_eq!(
+        left,
+        vec![
+            ("sharkfin".to_string(), None),
+            ("sharkfin".to_string(), Some(7)),
+            ("nexus".to_string(), None),
+        ]
+    );
 }

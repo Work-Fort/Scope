@@ -2,6 +2,8 @@
 mod atk_guard;
 mod auth;
 #[cfg(desktop)]
+mod bell_routes;
+#[cfg(desktop)]
 mod desktop_notify;
 mod hour_cycle;
 mod loopback;
@@ -110,7 +112,15 @@ async fn proxy_http(
     body: Option<String>,
     content_type: Option<String>,
 ) -> Result<ProxyHttpResponse, String> {
-    if let Some((status, ct, body)) = try_handle_direct_oidc_route_parts(&state, &path).await {
+    let local = try_handle_local_route_parts(
+        &state,
+        &method,
+        &path,
+        query.as_deref(),
+        body.as_deref().map(str::as_bytes),
+    )
+    .await;
+    if let Some((status, ct, body)) = local {
         return Ok(ProxyHttpResponse {
             status,
             content_type: ct,
@@ -478,8 +488,37 @@ async fn try_handle_direct_oidc_route_parts(
     None
 }
 
-async fn try_handle_direct_oidc_route(state: &AppState, path: &str) -> Option<Response<Vec<u8>>> {
-    let (status, ct, body) = try_handle_direct_oidc_route_parts(state, path).await?;
+/// Answers a request from local state when possible: the bell endpoints on
+/// desktop, then the direct OIDC fort routes.
+async fn try_handle_local_route_parts(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    body: Option<&[u8]>,
+) -> Option<(u16, String, String)> {
+    #[cfg(desktop)]
+    if let Some(resp) = bell_routes::handle(state.store.as_ref(), method, path, query, body).await {
+        return Some(resp);
+    }
+    #[cfg(not(desktop))]
+    let _ = (method, query, body);
+    try_handle_direct_oidc_route_parts(state, path).await
+}
+
+async fn try_handle_local_route(
+    state: &AppState,
+    request: &Request<Vec<u8>>,
+) -> Option<Response<Vec<u8>>> {
+    let uri = request.uri();
+    let (status, ct, body) = try_handle_local_route_parts(
+        state,
+        request.method().as_str(),
+        uri.path(),
+        uri.query(),
+        Some(request.body()),
+    )
+    .await?;
     Some(
         Response::builder()
             .status(status)
@@ -500,7 +539,7 @@ async fn handle_request(state: AppState, request: Request<Vec<u8>>, responder: U
         return;
     }
 
-    if let Some(resp) = try_handle_direct_oidc_route(&state, path).await {
+    if let Some(resp) = try_handle_local_route(&state, &request).await {
         responder.respond(resp);
         return;
     }

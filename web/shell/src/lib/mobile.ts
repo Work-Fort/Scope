@@ -230,6 +230,8 @@ export async function cancelOidcLoopback(): Promise<void> {
 /** Tauri event names emitted by the desktop Rust side. */
 export const OIDC_CALLBACK_EVENT = 'workfort://oidc-callback';
 export const DESKTOP_NOTIFICATION_EVENT = 'workfort://notification';
+/** Emitted with the ids of notifications whose messages were read in Sharkfin. */
+export const DESKTOP_NOTIFICATIONS_READ_EVENT = 'workfort://notifications-read';
 /** Emitted with a route when the user clicks a desktop toast. */
 export const DESKTOP_OPEN_ROUTE_EVENT = 'workfort://open-route';
 
@@ -251,6 +253,7 @@ export async function showDesktopNotification(params: {
 }
 
 export interface DesktopNotificationPayload {
+  /** Local store row id, as in `/api/notifications`; null if storing it failed. */
   id?: number | null;
   service: string;
   title: string;

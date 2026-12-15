@@ -97,8 +97,37 @@ impl SqliteStore {
             sqlx::query(stmt).execute(&pool).await?;
         }
 
+        mark_unsourced_sharkfin_read(&pool).await?;
+
         Ok(Self { pool })
     }
+}
+
+/// `PRAGMA user_version` once the one-time data fix-ups below have run.
+const DATA_VERSION: i64 = 1;
+
+/// Sharkfin rows stored before source columns existed have no `source_id`, so
+/// no dismiss frame can ever clear them. Mark them read, once per database.
+async fn mark_unsourced_sharkfin_read(pool: &SqlitePool) -> Result<(), Error> {
+    let version: i64 = sqlx::query("PRAGMA user_version")
+        .fetch_one(pool)
+        .await?
+        .get(0);
+    if version >= DATA_VERSION {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE notifications SET read = 1 \
+         WHERE read = 0 AND service = 'sharkfin' AND source_id IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(&format!("PRAGMA user_version = {DATA_VERSION}"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 fn urgency_to_str(u: Urgency) -> &'static str {
@@ -267,6 +296,36 @@ impl Store for SqliteStore {
         .await?;
 
         Ok(row.get("id"))
+    }
+
+    async fn insert_notification_if_new(
+        &self,
+        n: &Notification,
+    ) -> crate::domain::ports::Result<Option<i64>> {
+        let row = sqlx::query(
+            "INSERT INTO notifications \
+             (service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM notifications WHERE service = ?1 AND source_id = ?7 \
+                 AND (source_channel_uuid = ?9 \
+                      OR ((source_channel_uuid IS NULL OR ?9 IS NULL) \
+                          AND source_channel IS ?8 AND created_at = ?6))) \
+             RETURNING id",
+        )
+        .bind(&n.service)
+        .bind(&n.title)
+        .bind(&n.body)
+        .bind(urgency_to_str(n.urgency))
+        .bind(&n.route)
+        .bind(n.created_at.to_rfc3339())
+        .bind(n.source_id)
+        .bind(&n.source_channel)
+        .bind(&n.source_channel_uuid)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| r.get("id")))
     }
 
     async fn list_notifications(
