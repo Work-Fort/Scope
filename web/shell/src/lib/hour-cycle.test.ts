@@ -148,20 +148,6 @@ describe('clock override', () => {
     const hc = await load();
     expect(hc.clockPreference()).toBe('system');
   });
-
-  it('cycles System, 12-hour, 24-hour with matching labels', async () => {
-    invoke.mockResolvedValue('h23');
-    const hc = await load();
-    hc.installHourCycle();
-    await hc.hourCycleReady();
-
-    const labels = [hc.clockPreferenceLabel()];
-    for (let i = 0; i < 3; i++) {
-      hc.cycleClockPreference();
-      labels.push(hc.clockPreferenceLabel());
-    }
-    expect(labels).toEqual(['System (24h)', '12-hour', '24-hour', 'System (24h)']);
-  });
 });
 
 describe('native (Android) change events', () => {

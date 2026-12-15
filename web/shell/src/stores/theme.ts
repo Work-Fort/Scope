@@ -1,8 +1,8 @@
 import { createSignal } from 'solid-js';
 import { setAndroidSystemBarTheme } from '../lib/mobile';
 
-type Theme = 'dark' | 'light';
-type Handedness = 'left' | 'right';
+export type Theme = 'dark' | 'light';
+export type Handedness = 'left' | 'right';
 
 const STORAGE_KEY = 'wf-theme';
 const HANDEDNESS_KEY = 'wf-handedness';
@@ -26,10 +26,6 @@ export function applyTheme(next: Theme): void {
   setAndroidSystemBarTheme(next === 'dark');
 }
 
-export function toggleTheme(): void {
-  applyTheme(theme() === 'dark' ? 'light' : 'dark');
-}
-
 export { theme };
 
 // --- Handedness preference ---
@@ -40,8 +36,7 @@ const [handedness, setHandedness] = createSignal<Handedness>(
     : null) || 'right',
 );
 
-export function toggleHandedness(): void {
-  const next = handedness() === 'right' ? 'left' : 'right';
+export function applyHandedness(next: Handedness): void {
   setHandedness(next);
   localStorage.setItem(HANDEDNESS_KEY, next);
 }
@@ -116,15 +111,6 @@ export function applyTextScale(next: number, persist = true, showHud = false): v
   if (showHud) {
     showTextScaleHud();
   }
-}
-
-export function stepTextScale(delta: number): void {
-  const next = snapTextScale(textScale() + delta);
-  applyTextScale(next, true, true);
-}
-
-export function resetTextScale(): void {
-  applyTextScale(1, true, true);
 }
 
 export { textScale, textScaleHudVisible };

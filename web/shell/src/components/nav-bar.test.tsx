@@ -3,7 +3,8 @@ import { render } from 'solid-js/web';
 import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
 import NavBar from './nav-bar';
 import { forceRefresh } from '../lib/force-refresh';
-import { handedness, toggleHandedness } from '../stores/theme';
+import { handleShellWsMessage } from '../stores/services';
+import { applyHandedness } from '../stores/theme';
 
 vi.mock('../lib/force-refresh', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/force-refresh')>()),
@@ -33,13 +34,13 @@ describe('NavBar force refresh', () => {
   afterEach(() => {
     dispose();
     document.body.innerHTML = '';
-    if (handedness() === 'left') toggleHandedness();
+    applyHandedness('right');
     vi.unstubAllGlobals();
   });
 
   const item = () =>
     document.querySelector('void-dropdown-menu-item[value="force-refresh"]') as HTMLElement;
-  const dialog = () => document.querySelector('void-dialog') as HTMLElement & { open: boolean };
+  const dialog = () => document.querySelector('void-dialog:not(.settings)') as HTMLElement & { open: boolean };
   const select = () => item().dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
   const press = (label: string) =>
     [...dialog().querySelectorAll('void-button')]
@@ -50,14 +51,6 @@ describe('NavBar force refresh', () => {
     el.dataset.wfBusy = 'true';
     document.body.append(el);
   };
-
-  it('shows the entry just above Service status in both layouts', () => {
-    for (let i = 0; i < 2; i++) {
-      expect(item().textContent?.trim()).toBe('Force refresh');
-      expect(item().nextElementSibling?.getAttribute('value')).toBe('status');
-      toggleHandedness();
-    }
-  });
 
   it('refreshes immediately when nothing is unsaved', () => {
     select();
@@ -85,5 +78,92 @@ describe('NavBar force refresh', () => {
     press('Refresh');
     expect(forceRefresh).toHaveBeenCalledTimes(1);
     expect(dialog().open).toBe(false);
+  });
+});
+
+describe('NavBar layout', () => {
+  let dispose: () => void;
+  let history: ReturnType<typeof createMemoryHistory>;
+
+  const service = (name: string, label: string, display: 'nav' | 'menu' = 'nav') => ({
+    name, label, route: `/${name}`, ui: true, connected: true, display,
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
+    handleShellWsMessage('home', {
+      type: 'services_changed',
+      data: [service('chat', 'Chat'), service('chatter', 'Chatter'), service('admin', 'Admin', 'menu')],
+    });
+    history = createMemoryHistory();
+    history.set({ value: '/forts/home/chat/general' });
+    const root = document.createElement('div');
+    document.body.append(root);
+    dispose = render(
+      () => (
+        <MemoryRouter history={history}>
+          <Route path="/forts/:fort/*rest" component={() => <NavBar />} />
+        </MemoryRouter>
+      ),
+      root,
+    );
+  });
+
+  afterEach(() => {
+    dispose();
+    document.body.innerHTML = '';
+    applyHandedness('right');
+    handleShellWsMessage('home', { type: 'services_changed', data: [] });
+    vi.unstubAllGlobals();
+  });
+
+  const bar = () => document.querySelector('void-nav-bar')!;
+  const order = () => [...bar().children].map((el) => el.localName);
+  const name = () => bar().querySelector('void-brand')!.textContent;
+
+  it('has exactly Settings, Force refresh and Sign out in the menu', () => {
+    const content = document.querySelector('void-dropdown-menu-content')!;
+    expect([...content.children].map((el) => el.textContent!.trim() || el.localName)).toEqual([
+      'Settings…',
+      'Force refresh',
+      'void-dropdown-menu-separator',
+      'Sign out',
+    ]);
+    expect(content.lastElementChild!.hasAttribute('destructive')).toBe(true);
+  });
+
+  it('opens and closes Settings', () => {
+    const dialog = document.querySelector('void-dialog.settings') as HTMLElement & { open: boolean };
+    expect(dialog.open).toBe(false);
+    document
+      .querySelector('void-dropdown-menu-item[value="settings"]')!
+      .dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
+    expect(dialog.open).toBe(true);
+    dialog.dispatchEvent(new CustomEvent('void-close'));
+    expect(dialog.open).toBe(false);
+  });
+
+  it('shows the name of the app on the current route', async () => {
+    expect(name()).toBe('Chat');
+    history.set({ value: '/forts/home/chatter' });
+    await vi.waitFor(() => expect(name()).toBe('Chatter'));
+    history.set({ value: '/forts/home/status' });
+    await vi.waitFor(() => expect(name()).toBe('WorkFort'));
+  });
+
+  it('lists every app, including menu ones, in the launcher', () => {
+    const labels = [...document.querySelectorAll('.app-launcher__label')].map((el) => el.textContent);
+    expect(labels).toEqual(['Chat', 'Chatter', 'Admin']);
+  });
+
+  it('moves the same menu element to the other side', () => {
+    const menu = bar().querySelector('void-dropdown-menu') as HTMLElement & { align: string };
+    const rest = ['void-popover', 'void-brand', 'void-spacer', 'void-popover'];
+    expect(order()).toEqual([...rest, 'void-dropdown-menu']);
+    expect(menu.align).toBe('end');
+    applyHandedness('left');
+    expect(order()).toEqual(['void-dropdown-menu', ...rest]);
+    expect(bar().querySelector('void-dropdown-menu')).toBe(menu);
+    expect(menu.align).toBe('start');
   });
 });
