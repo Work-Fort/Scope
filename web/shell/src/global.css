@@ -152,6 +152,11 @@ void-nav-bar {
   background: var(--void-color-bg-hover);
 }
 
+.app-launcher__tile:focus-visible {
+  outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color);
+  outline-offset: var(--void-focus-ring-offset);
+}
+
 .app-launcher__tile--active {
   background: var(--void-color-bg-active);
   border-color: var(--void-color-border);
