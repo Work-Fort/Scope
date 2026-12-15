@@ -13,7 +13,7 @@ Scope's shell eagerly provides these shared singletons; service MF remotes shoul
 | Package | Version | Role |
 |---|---|---|
 | `solid-js` | `^1.9.0` | Shared reactive runtime for SolidJS remotes |
-| `@voidable/ui` | `^0.24.1` | Custom elements (`void-*`, Light DOM Lit 3) |
+| `@voidable/ui` | `^0.26.0` | Custom elements (`void-*`, Light DOM Lit 3) |
 | `@workfort/auth` | `^0.1.0` | Shared auth client contract |
 
 A remote built against another `@voidable/ui` version still loads and uses the shell's copy. Module Federation only logs a "does not satisfy the requirement" warning, which stops once the remote upgrades.
