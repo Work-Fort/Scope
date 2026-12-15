@@ -1,5 +1,6 @@
 import {
   DESKTOP_NOTIFICATION_EVENT,
+  DESKTOP_NOTIFICATIONS_READ_EVENT,
   DESKTOP_OPEN_ROUTE_EVENT,
   isAndroid,
   isTauri,
@@ -9,7 +10,15 @@ import {
   type DesktopNotificationPayload,
 } from './mobile';
 import { notificationRoute, OPEN_ROUTE_EVENT } from './deep-link';
-import { addNotification, isNotificationsSuppressed, type ShellNotification } from '../stores/notifications';
+import type { NotificationsReadUpdate } from '../stores/notification-read';
+import {
+  addNotification,
+  applyNotificationsRead,
+  fetchNotifications,
+  isNotificationsSuppressed,
+  scheduleNotificationsResync,
+  type ShellNotification,
+} from '../stores/notifications';
 
 let installed = false;
 
@@ -59,7 +68,13 @@ function showNative(n: ShellNotification, route: string | null): void {
  * Desktop (non-Android Tauri) bridge for Rust-side events:
  * - `workfort://oidc-callback` → `workfort:oidc-callback` window event the sign-in form handles.
  * - `workfort://notification` → shell bell + native notification (respecting mute/quiet/focus).
+ * - `workfort://notifications-read` (messages read in Sharkfin) → lowers the shell bell.
  * - `workfort://open-route` (toast clicked) → `workfort:open-route` window event the shell routes.
+ *
+ * Rust stores every change before it emits the event, so the bell reloads its
+ * list once both listeners exist (events emitted before that are lost) and after
+ * each event (a list loaded just before the event may already include it, and
+ * would then be counted twice).
  */
 export function installDesktopBridge(): void {
   if (installed || !isTauri() || isAndroid()) return;
@@ -72,9 +87,10 @@ export function installDesktopBridge(): void {
   void listenTauri<string>(DESKTOP_OPEN_ROUTE_EVENT, forwardOpenRoute);
 
   let localId = -1;
-  void listenTauri<DesktopNotificationPayload>(DESKTOP_NOTIFICATION_EVENT, (payload) => {
+  const onNotification = listenTauri<DesktopNotificationPayload>(DESKTOP_NOTIFICATION_EVENT, (payload) => {
     const n = toShellNotification(payload, localId--);
     addNotification(n);
+    scheduleNotificationsResync();
     if (
       shouldShowNative({
         suppressed: isNotificationsSuppressed(),
@@ -85,4 +101,11 @@ export function installDesktopBridge(): void {
       showNative(n, toastRoute(payload));
     }
   });
+
+  const onRead = listenTauri<NotificationsReadUpdate>(DESKTOP_NOTIFICATIONS_READ_EVENT, (update) => {
+    applyNotificationsRead(update);
+    scheduleNotificationsResync();
+  });
+
+  void Promise.allSettled([onNotification, onRead]).then(() => fetchNotifications());
 }

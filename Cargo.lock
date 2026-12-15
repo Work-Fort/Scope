@@ -6693,6 +6693,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "url",

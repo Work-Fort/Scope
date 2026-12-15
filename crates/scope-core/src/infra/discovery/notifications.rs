@@ -453,8 +453,14 @@ impl NotificationSubscriber {
                                 NotificationLevel::AllowUrgent => true,
                             };
 
-                            match self.store.insert_notification(&notification).await {
-                                Ok(id) => notification.id = Some(id),
+                            match self.store.insert_notification_if_new(&notification).await {
+                                Ok(Some(id)) => notification.id = Some(id),
+                                Ok(None) => {
+                                    log::debug!(
+                                        "skipping replayed notification from {service_name}"
+                                    );
+                                    continue;
+                                }
                                 Err(e) => {
                                     log::warn!("failed to store notification from {service_name}: {e}")
                                 }

@@ -204,6 +204,37 @@ impl Store for PostgresStore {
         Ok(row.get("id"))
     }
 
+    async fn insert_notification_if_new(
+        &self,
+        n: &Notification,
+    ) -> crate::domain::ports::Result<Option<i64>> {
+        let row = sqlx::query(
+            "INSERT INTO notifications \
+             (service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid) \
+             SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::timestamptz, \
+                    $7::bigint, $8::text, $9::text \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM notifications WHERE service = $1 AND source_id = $7 \
+                 AND (source_channel_uuid = $9 \
+                      OR ((source_channel_uuid IS NULL OR $9 IS NULL) \
+                          AND source_channel IS NOT DISTINCT FROM $8 AND created_at = $6))) \
+             RETURNING id",
+        )
+        .bind(&n.service)
+        .bind(&n.title)
+        .bind(&n.body)
+        .bind(urgency_to_str(n.urgency))
+        .bind(&n.route)
+        .bind(n.created_at)
+        .bind(n.source_id)
+        .bind(&n.source_channel)
+        .bind(&n.source_channel_uuid)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| r.get("id")))
+    }
+
     async fn list_notifications(
         &self,
         limit: i64,
@@ -428,6 +459,9 @@ mod tests {
     use crate::domain::SourceChannel;
     use chrono::Utc;
 
+    /// The tests share one database and `store()` empties it.
+    static DB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// Runs against a disposable database named by `SCOPE_TEST_POSTGRES_URL`;
     /// skipped when unset.
     async fn store() -> Option<PostgresStore> {
@@ -467,6 +501,7 @@ mod tests {
 
     #[tokio::test]
     async fn mark_read_by_source_matches_uuid_then_name() {
+        let _db = DB.lock().await;
         let Some(store) = store().await else {
             eprintln!("SCOPE_TEST_POSTGRES_URL unset; skipping");
             return;
@@ -514,5 +549,54 @@ mod tests {
             .unwrap();
         assert_eq!(ids, vec![other_uuid]);
         assert_eq!(store.unread_count().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn insert_if_new_skips_replayed_source() {
+        let _db = DB.lock().await;
+        let Some(store) = store().await else {
+            eprintln!("SCOPE_TEST_POSTGRES_URL unset; skipping");
+            return;
+        };
+        let mut n = Notification {
+            id: None,
+            service: "sharkfin".into(),
+            title: "t".into(),
+            body: None,
+            urgency: Urgency::Passive,
+            route: None,
+            read: false,
+            created_at: "2026-12-15T10:00:00Z".parse().unwrap(),
+            source_id: Some(1),
+            source_channel: Some("ops".into()),
+            source_channel_uuid: Some("u-ops".into()),
+        };
+        assert!(store
+            .insert_notification_if_new(&n)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(store
+            .insert_notification_if_new(&n)
+            .await
+            .unwrap()
+            .is_none());
+        n.source_channel_uuid = None;
+        assert!(store
+            .insert_notification_if_new(&n)
+            .await
+            .unwrap()
+            .is_none());
+        n.source_id = None;
+        assert!(store
+            .insert_notification_if_new(&n)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(store
+            .insert_notification_if_new(&n)
+            .await
+            .unwrap()
+            .is_some());
     }
 }

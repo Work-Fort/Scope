@@ -6,7 +6,8 @@
 // id. scope-server never sends an absolute unread total alongside read
 // updates, because those travel on a different stream than new
 // notifications and a stale total could wipe a newer notification from the
-// badge. Only the initial `GET /api/notifications` snapshot sets the total.
+// badge. Only a `GET /api/notifications` snapshot sets the total: the initial
+// one, and on desktop also the reload after each event (see desktop-bridge.ts).
 
 export interface ReadableNotification {
   id: number;

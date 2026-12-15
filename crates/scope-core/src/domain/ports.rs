@@ -25,6 +25,15 @@ pub trait Store: Send + Sync {
 
     // Notifications
     async fn insert_notification(&self, n: &Notification) -> Result<i64>;
+    /// Like [`Self::insert_notification`], but returns `None` without storing
+    /// anything when the same upstream message is already stored (a service
+    /// replays messages when the replay cursor was not saved before a
+    /// reconnect or restart).
+    ///
+    /// "Same" means equal service and source ID in the same channel: equal
+    /// channel UUIDs or, when either side has none, equal channel name and
+    /// creation time (source IDs and names can repeat across servers).
+    async fn insert_notification_if_new(&self, n: &Notification) -> Result<Option<i64>>;
     async fn list_notifications(
         &self,
         limit: i64,

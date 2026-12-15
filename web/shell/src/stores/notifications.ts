@@ -159,21 +159,34 @@ export function toggleNotificationPanel(): void { setPanelOpen(!panelOpen()); }
 export const notifications = (): ShellNotification[] => bell().list;
 export const unreadCount = (): number => bell().unread;
 
+/** Bumped by every local change, so a list requested before it is known to be out of date. */
+let revision = 0;
+/** "Mark read" requests the store may not have applied yet. */
+const pendingWrites = new Set<Promise<unknown>>();
+
+function postRead(path: string, init: RequestInit = {}): void {
+  const request: Promise<unknown> = fetch(path, { method: 'POST', ...init })
+    .catch(() => {})
+    .finally(() => pendingWrites.delete(request));
+  pendingWrites.add(request);
+}
+
 export function addNotification(n: ShellNotification): void {
+  revision += 1;
   setBell((s) => applyNotification(s, n));
 }
 
 export function markAllRead(): void {
-  const latest = bell().list[0];
+  const upToId = bell().highWater;
+  revision += 1;
   setBell((s) => applyMarkAllRead(s));
 
   // Tell the server to mark all as read (fire-and-forget).
-  if (latest?.id) {
-    fetch('/api/notifications/read', {
-      method: 'POST',
+  if (upToId > 0) {
+    postRead('/api/notifications/read', {
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ up_to_id: latest.id }),
-    }).catch(() => {});
+      body: JSON.stringify({ up_to_id: upToId }),
+    });
   }
 }
 
@@ -183,6 +196,7 @@ export function markAllRead(): void {
  * repeats and out-of-order delivery are safe.
  */
 export function applyNotificationsRead(update: NotificationsReadUpdate): void {
+  revision += 1;
   setBell((s) => applyReadUpdate(s, update));
 }
 
@@ -193,20 +207,57 @@ export function markNotificationRead(id: number): void {
   applyNotificationsRead({ read_ids: [id] });
 
   // The server echoes the change over the shell WS; the reducer dedupes it.
-  fetch(`/api/notifications/${encodeURIComponent(String(id))}/read`, { method: 'POST' }).catch(
-    () => {},
-  );
+  postRead(`/api/notifications/${encodeURIComponent(String(id))}/read`);
 }
 
-/** Fetch initial notifications from the scope-server API. */
-export async function fetchNotifications(): Promise<void> {
+/** Give up on an undisturbed load after this many tries and show the last list. */
+const MAX_RELOADS = 5;
+let loading: Promise<void> | null = null;
+let reloadWanted = false;
+
+/**
+ * Load the list and unread total from the API.
+ *
+ * A change that happens while the request is in flight may or may not be in the
+ * response, so such a response is dropped and the list requested again. Calls
+ * made during a load share it and cause one more request.
+ */
+export function fetchNotifications(): Promise<void> {
+  reloadWanted = true;
+  loading ??= load();
+  return loading;
+}
+
+async function load(): Promise<void> {
   try {
-    const resp = await fetch('/api/notifications?limit=20');
-    if (resp.ok) {
+    for (let reloads = 0; reloadWanted; reloads += 1) {
+      reloadWanted = false;
+      await Promise.all(pendingWrites);
+      const requestedAt = revision;
+      const resp = await fetch('/api/notifications?limit=20', { cache: 'no-store' });
+      if (!resp.ok) return;
       const data = await resp.json();
+      const disturbed = revision !== requestedAt || pendingWrites.size > 0;
+      if (disturbed && reloads < MAX_RELOADS) {
+        reloadWanted = true;
+        continue;
+      }
       setBell((s) => applySnapshot(s, data.notifications ?? [], Number(data.unread ?? 0)));
     }
   } catch {
-    // Silently ignore -- WS will deliver new ones.
+    // Silently ignore -- live events will deliver new ones.
+  } finally {
+    loading = null;
   }
+}
+
+const RESYNC_DELAY_MS = 100;
+let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Reload the list shortly; calls in quick succession share one reload. */
+export function scheduleNotificationsResync(): void {
+  resyncTimer ??= setTimeout(() => {
+    resyncTimer = null;
+    void fetchNotifications();
+  }, RESYNC_DELAY_MS);
 }
