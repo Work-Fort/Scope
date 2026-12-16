@@ -1,16 +1,16 @@
 //! Saves Sharkfin files the user clicks in the desktop app.
 //!
 //! A click on a signed media link would navigate the app's only window to the
-//! file. This plugin refuses every navigation to the loopback media proxy
-//! (`media_proxy.rs`) and streams the file to the Downloads folder instead,
-//! then raises a desktop notification with the result.
+//! file. `external_links.rs` refuses every navigation to the loopback media
+//! proxy (`media_proxy.rs`) and hands the address to [`start`], which streams
+//! the file to the Downloads folder and raises a desktop notification with the
+//! result.
 
 use std::path::{Path, PathBuf};
 
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
 use reqwest::header::{HeaderMap, CONTENT_DISPOSITION};
-use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::io::AsyncWriteExt;
 
@@ -21,26 +21,13 @@ const FALLBACK_NAME: &str = "download";
 /// Longest file name, in bytes (most file systems allow 255).
 const MAX_NAME: usize = 200;
 
-pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
-    tauri::plugin::Builder::new("media-download")
-        .on_navigation(|webview, url| {
-            let app = webview.app_handle();
-            let Some(state) = app.try_state::<AppState>() else {
-                return true;
-            };
-            let on_listener = url.host_str() == Some("127.0.0.1")
-                && url.port().is_some()
-                && url.port() == state.media_proxy.get().map(|info| info.port);
-            if !on_listener {
-                return true;
-            }
-            if media_proxy::is_media_url(&state, url) {
-                let (app, state, url) = (app.clone(), state.inner().clone(), url.clone());
-                tauri::async_runtime::spawn(async move { download(app, state, url).await });
-            }
-            false
-        })
-        .build()
+/// Saves the file behind a loopback media URL in the background. Ignores
+/// addresses that are not a signed media link.
+pub fn start<R: Runtime>(app: &AppHandle<R>, url: &url::Url) {
+    let state = app.state::<AppState>().inner().clone();
+    if media_proxy::is_media_url(&state, url) {
+        tauri::async_runtime::spawn(download(app.clone(), state, url.clone()));
+    }
 }
 
 async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url) {
