@@ -2,7 +2,7 @@ use scope_core::domain::session::FortTokens;
 use scope_core::domain::Store;
 use scope_core::infra::discovery::ServiceDiscovery;
 use scope_core::infra::oidc::{OidcConfig, OidcDiscovery, PkceChallenge};
-use scope_core::infra::proxy::ProxyHandler;
+use scope_core::infra::proxy::{ProxyHandler, BUFFERED_TIMEOUT};
 use scope_core::infra::tls;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -92,12 +92,42 @@ impl PendingOidcStore {
     }
 }
 
+/// Total time limits for buffered requests (tests use short ones).
+#[derive(Debug, Clone, Copy)]
+pub struct BufferedTimeouts {
+    /// Every request without a limit of its own.
+    pub normal: Duration,
+    /// Flow's provider test, which can take a little over a minute.
+    pub provider_test: Duration,
+}
+
+impl Default for BufferedTimeouts {
+    fn default() -> Self {
+        Self {
+            normal: BUFFERED_TIMEOUT,
+            provider_test: Duration::from_secs(120),
+        }
+    }
+}
+
+impl BufferedTimeouts {
+    /// The limit for a request to `path` as the webview sent it (`/forts/...`).
+    fn for_request(&self, method: &str, path: &str) -> Duration {
+        if is_provider_test_request(method, path) {
+            self.provider_test
+        } else {
+            self.normal
+        }
+    }
+}
+
 /// State shared across the Tauri app.
 /// Uses scope-core's ProxyHandler for HTTP forwarding and Store for persistence.
 #[derive(Clone)]
 pub struct AppState {
     pub client: reqwest::Client,
     pub proxy: Arc<ProxyHandler>,
+    pub buffered_timeouts: BufferedTimeouts,
     pub tokens: TokenStore,
     pub pending_oidc: PendingOidcStore,
     pub store: Arc<dyn Store>,
@@ -126,6 +156,7 @@ impl AppState {
         Self {
             client,
             proxy: Arc::new(ProxyHandler::new()),
+            buffered_timeouts: BufferedTimeouts::default(),
             tokens: TokenStore::new(),
             pending_oidc: PendingOidcStore::new(),
             store,
@@ -317,6 +348,19 @@ pub fn is_signed_media_request(method: &str, path: &str, query: Option<&str>) ->
         })
 }
 
+/// True for Flow's provider test:
+/// `POST /forts/{fort}/api/flow/v1/agent-providers/{id}/test`.
+fn is_provider_test_request(method: &str, path: &str) -> bool {
+    method == "POST"
+        && extract_fort_service_path(path).is_some_and(|(_, service, rest)| {
+            service == "flow"
+                && rest
+                    .strip_prefix("/v1/agent-providers/")
+                    .and_then(|rest| rest.strip_suffix("/test"))
+                    .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        })
+}
+
 /// Request headers worth forwarding from the webview: everything end-to-end
 /// (`Range`, `If-Range`, `If-None-Match`, `Accept`, custom `X-*` headers, ...)
 /// except credentials, framing and browser-context headers. The proxy adds its
@@ -437,6 +481,7 @@ pub async fn proxy_request(
     headers: &[(String, String)],
 ) -> Result<ProxiedResponse, String> {
     let signed_media = is_signed_media_request(method, path, query);
+    let timeout = state.buffered_timeouts.for_request(method, path);
     let fort_name = extract_fort_name(path);
     let in_mem_token = fort_name
         .and_then(|name| state.tokens.get(name))
@@ -459,7 +504,8 @@ pub async fn proxy_request(
             let retry_body = body.clone();
             let mut resp = state
                 .proxy
-                .forward_http(
+                .forward_http_within(
+                    timeout,
                     &target.base_url,
                     method,
                     &service_path,
@@ -475,7 +521,8 @@ pub async fn proxy_request(
                 if let Some(fresh_jwt) = crate::auth::refresh_oidc_token(state, fort).await {
                     resp = state
                         .proxy
-                        .forward_http(
+                        .forward_http_within(
+                            timeout,
                             &target.base_url,
                             method,
                             &service_path,
@@ -499,7 +546,8 @@ pub async fn proxy_request(
     }
     let resp = state
         .proxy
-        .forward_http(
+        .forward_http_within(
+            timeout,
             service_url,
             method,
             path,
@@ -568,7 +616,8 @@ pub async fn try_refresh(state: &AppState, fort_name: &str) -> bool {
 /// Proxy with automatic 401 retry: if the first request returns 401,
 /// attempt a per-fort token refresh and retry once. The body here is buffered,
 /// so replaying it is safe; streamed uploads go through `media_proxy.rs`, which
-/// never replays a body.
+/// never replays a body. Only an answered 401 is retried: a timeout is an error
+/// and returns at once, as the backend may still be working on the request.
 pub async fn proxy_with_refresh(
     state: &AppState,
     method: &str,
@@ -690,6 +739,9 @@ async fn handle_ws_connection(
         .await
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod timeout_tests;
 
 #[cfg(test)]
 mod tests {
