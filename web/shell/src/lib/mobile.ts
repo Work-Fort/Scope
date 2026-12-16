@@ -90,6 +90,13 @@ interface WorkFortAndroidBridge {
   downloadWhisperModel?(modelId: string): void;
 }
 
+export interface WorkFortMedia {
+  /** Replaces `/forts/{fort}/api/{service}` in attachment and media URLs. */
+  baseUrl(fort: string, service: string): string;
+  /** Required on uploads (POST) and DELETE; signed media URLs need no header. */
+  readonly uploadHeaders: Readonly<Record<string, string>>;
+}
+
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
@@ -97,12 +104,11 @@ declare global {
     __WORKFORT_HOUR_CYCLE__?: 'h23' | 'h12';
     __WORKFORT_TIME_ZONE__?: string;
     /**
-     * Desktop/Android media helper: maps a same-origin signed Sharkfin media
-     * URL (`/forts/{fort}/api/{service}/media/{att_id}?exp&sig`) to the Rust
-     * loopback media proxy so video and audio stream and seek. Returns other
-     * URLs unchanged. Absent outside the Tauri app.
+     * Loopback address for Sharkfin attachments and media in the Tauri app,
+     * set before any service UI loads. Undefined on the web and when the
+     * loopback proxy is not running.
      */
-    WorkFortMedia?: { resolveUrl: (url: string) => string };
+    __WORKFORT_MEDIA__?: WorkFortMedia;
     WorkFortVoice?: {
       available: () => boolean;
       start: (options?: {
@@ -404,143 +410,52 @@ export function rewriteWsUrl(
   return `ws://127.0.0.1:${port}${parsed.pathname}${parsed.search}`;
 }
 
-/** Header carrying the loopback media proxy's per-launch upload secret. */
+/** Header carrying the loopback media proxy's per-launch secret. */
 export const MEDIA_SECRET_HEADER = 'x-workfort-media-secret';
 
+/** Result of the `get_media_proxy` command. */
 export interface MediaProxyInfo {
-  /** Loopback port; 0 while unknown or not running. */
   port: number;
   secret: string;
 }
 
-const mediaProxy: MediaProxyInfo = { port: 0, secret: '' };
-
-const SIGNED_MEDIA_PATH = /^\/forts\/[^/]+\/api\/[^/]+\/media\/[A-Za-z0-9_-]+$/;
-const UPLOAD_PATH = /^\/forts\/[^/]+\/api\/[^/]+\/api\/v1\/channels\/[^/]+\/attachments$/;
-
-/** The raw `?query` of `url` exactly as written (no re-encoding), or ''. */
-export function rawQuery(url: string): string {
-  const q = url.indexOf('?');
-  if (q < 0) return '';
-  const hash = url.indexOf('#', q);
-  return hash < 0 ? url.slice(q) : url.slice(q, hash);
-}
-
-function hasParam(query: string, key: string): boolean {
-  return query
-    .slice(1)
-    .split('&')
-    .some((pair) => pair.startsWith(`${key}=`) && pair.length > key.length + 1);
-}
-
-type AppLocation = { href: string; protocol: string; hostname: string; host: string };
-
-function appOriginPath(target: string, location: AppLocation): string | null {
-  if (!isTauriOrigin(location)) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(target, location.href);
-  } catch {
-    return null;
-  }
-  return isSameAppOrigin(parsed, location) ? parsed.pathname : null;
+export function createWorkFortMedia({ port, secret }: MediaProxyInfo): WorkFortMedia {
+  return Object.freeze({
+    baseUrl: (fort: string, service: string) =>
+      `http://127.0.0.1:${port}/forts/${encodeURIComponent(fort)}/api/${encodeURIComponent(service)}`,
+    uploadHeaders: Object.freeze({ [MEDIA_SECRET_HEADER]: secret }),
+  });
 }
 
 /**
- * Rewrites a signed media URL on the app origin
- * (`/forts/{fort}/api/{service}/media/{att_id}?exp=…&sig=…`) to the loopback
- * media proxy, keeping the query byte for byte. Other URLs are unchanged.
+ * Turns clicks on `target="_blank"` media links into plain navigations: the
+ * webview ignores new windows, while Rust saves the file of a navigation to
+ * the loopback address instead of following it (`media_download.rs`). Listens on
+ * `document` to come before the Tauri opener plugin, which claims such clicks on
+ * `window` to open them in the browser.
  */
-export function rewriteMediaUrl(target: string, location: AppLocation, port: number): string {
-  if (port <= 0) return target;
-  const path = appOriginPath(target, location);
-  const query = rawQuery(target);
-  if (!path || !SIGNED_MEDIA_PATH.test(path) || !hasParam(query, 'exp') || !hasParam(query, 'sig')) {
-    return target;
-  }
-  return `http://127.0.0.1:${port}${path}${query}`;
-}
-
-/**
- * Loopback URL for an attachment upload (`POST …/api/v1/channels/{c}/attachments`)
- * on the app origin, or null for anything else.
- */
-export function rewriteUploadUrl(
-  target: string,
-  method: string,
-  location: AppLocation,
-  port: number,
-): string | null {
-  if (port <= 0 || method.toUpperCase() !== 'POST') return null;
-  const path = appOriginPath(target, location);
-  if (!path || !UPLOAD_PATH.test(path)) return null;
-  return `http://127.0.0.1:${port}${path}${rawQuery(target)}`;
-}
-
-/**
- * Routes media and uploads through the loopback media proxy:
- * - `XMLHttpRequest` attachment uploads (Sharkfin uses XHR for progress) go
- *   to the loopback with the secret header; the File/Blob/FormData body is
- *   handed to the native XHR untouched.
- * - `src` on `<video>`, `<audio>` and `<source>` (property or `setAttribute`)
- *   is rewritten for signed media so playback streams and seeks.
- * - `window.WorkFortMedia.resolveUrl` exposes the same mapping.
- * Before the port is known everything falls back to the custom protocol.
- */
-export function installMediaShims(
-  win: Window & typeof globalThis,
-  getProxy: () => MediaProxyInfo,
-  getLocation: () => AppLocation = () => win.location,
+export function installMediaLinkHandler(
+  media: WorkFortMedia,
+  navigate: (url: string) => void = (url) => window.location.assign(url),
 ): void {
-  const resolveUrl = (url: string): string => rewriteMediaUrl(url, getLocation(), getProxy().port);
-  win.WorkFortMedia = { resolveUrl };
-
-  const xhrProto = win.XMLHttpRequest.prototype;
-  const nativeOpen = xhrProto.open;
-  const nativeSend = xhrProto.send;
-  const uploads = new WeakSet<XMLHttpRequest>();
-  xhrProto.open = function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
-    const proxy = getProxy();
-    const target = rewriteUploadUrl(String(url), method, getLocation(), proxy.port);
-    if (target !== null) uploads.add(this);
-    else uploads.delete(this);
-    // Keep the caller's arity: open(m, u, undefined) would mean a sync request.
-    return (nativeOpen as (...a: unknown[]) => void).call(this, method, target ?? url, ...rest);
-  } as typeof xhrProto.open;
-  xhrProto.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
-    if (uploads.has(this)) this.setRequestHeader(MEDIA_SECRET_HEADER, getProxy().secret);
-    return nativeSend.call(this, body);
-  };
-
-  const patchSrc = (proto: object | undefined) => {
-    if (!proto) return;
-    const desc = Object.getOwnPropertyDescriptor(proto, 'src');
-    if (!desc?.set || !desc.get) return;
-    const set = desc.set;
-    Object.defineProperty(proto, 'src', {
-      ...desc,
-      set(this: Element, value: string) {
-        set.call(this, resolveUrl(String(value)));
-      },
-    });
-  };
-  patchSrc(win.HTMLMediaElement?.prototype);
-  patchSrc(win.HTMLSourceElement?.prototype);
-
-  const nativeSetAttribute = win.Element.prototype.setAttribute;
-  win.Element.prototype.setAttribute = function (this: Element, name: string, value: string) {
-    if (
-      name.toLowerCase() === 'src' &&
-      (this instanceof win.HTMLMediaElement || this instanceof win.HTMLSourceElement)
-    ) {
-      return nativeSetAttribute.call(this, name, resolveUrl(String(value)));
-    }
-    return nativeSetAttribute.call(this, name, value);
-  };
+  const origin = new URL(media.baseUrl('', '')).origin;
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    const link = event
+      .composedPath()
+      .find((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement);
+    if (!link || link.target !== '_blank' || !link.href.startsWith(`${origin}/`)) return;
+    event.preventDefault();
+    navigate(link.href);
+  });
 }
 
-/** Serializes a fetch body to text for `proxy_http`; returns the body's implied content type. */
-async function bodyToText(
+/**
+ * Serializes a fetch body for `proxy_http`, which carries text only. Returns
+ * the body's implied content type. Rejects binary bodies instead of corrupting
+ * them: they belong on the loopback address (`window.__WORKFORT_MEDIA__`).
+ */
+export async function bodyToText(
   body: BodyInit,
 ): Promise<{ text: string; impliedContentType: string | null }> {
   if (typeof body === 'string') return { text: body, impliedContentType: null };
@@ -553,12 +468,21 @@ async function bodyToText(
   // FormData / Blob / buffers: let Response encode it and report the
   // content type (multipart boundary, blob type) it chose.
   const res = new Response(body);
-  return { text: await res.text(), impliedContentType: res.headers.get('Content-Type') };
+  const bytes = await res.arrayBuffer();
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return { text, impliedContentType: res.headers.get('Content-Type') };
+  } catch {
+    throw new TypeError(
+      'Binary request bodies are not supported here; upload through window.__WORKFORT_MEDIA__',
+    );
+  }
 }
 
 /**
  * Resolves once the Tauri shims know the WebSocket proxy port (or after a
- * short timeout). Await before the first fort WebSocket connects.
+ * short timeout) and `window.__WORKFORT_MEDIA__` is settled. Await before the
+ * first fort WebSocket connects and before any service UI loads.
  */
 export function tauriShimsReady(): Promise<void> {
   return shimsReady;
@@ -572,8 +496,7 @@ export function tauriShimsReady(): Promise<void> {
  * - Rewrites fort WebSocket URLs on the app origin (`ws://localhost/forts/...`
  *   under `tauri://localhost`, `ws(s)://tauri.localhost/forts/...` on Android)
  *   to the Rust loopback WebSocket proxy (`ws://127.0.0.1:<port>`).
- * - Sends attachment uploads and signed media to the loopback media proxy
- *   (see {@link installMediaShims}).
+ * - Publishes the loopback media proxy as `window.__WORKFORT_MEDIA__`.
  */
 export function installTauriShims(): void {
   initDictation();
@@ -585,19 +508,20 @@ export function installTauriShims(): void {
       if (port > 0) wsProxyPort = port;
     })
     .catch(() => {});
+  // No timeout: service UIs read the address once, so it must not come late.
   const mediaLookup = invokeTauri<MediaProxyInfo>('get_media_proxy')
     .then((info) => {
-      if (info && info.port > 0 && info.secret) {
-        mediaProxy.port = info.port;
-        mediaProxy.secret = info.secret;
-      }
+      const media = createWorkFortMedia(info);
+      window.__WORKFORT_MEDIA__ = media;
+      // Android has no Rust side that catches the navigation.
+      if (!isAndroid()) installMediaLinkHandler(media);
     })
-    .catch(() => {});
-  shimsReady = Promise.race([
-    Promise.all([portLookup, mediaLookup]).then(() => {}),
+    .catch((e) => console.error('Media proxy unavailable; attachments will not work:', e));
+  const portOrTimeout = Promise.race([
+    portLookup,
     new Promise<void>((resolve) => setTimeout(resolve, 2000)),
   ]);
-  installMediaShims(window, () => mediaProxy);
+  shimsReady = Promise.all([portOrTimeout, mediaLookup]).then(() => {});
 
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -613,20 +537,6 @@ export function installTauriShims(): void {
     const method = (
       init?.method ?? (input instanceof Request ? input.method : 'GET')
     ).toUpperCase();
-
-    // Attachment uploads stream through the loopback media proxy: the body
-    // (File/Blob/FormData) stays binary instead of going through proxy_http.
-    const uploadUrl = rewriteUploadUrl(rawUrl, method, window.location, mediaProxy.port);
-    if (uploadUrl) {
-      const headers = new Headers(
-        init?.headers ?? (input instanceof Request ? input.headers : undefined),
-      );
-      headers.set(MEDIA_SECRET_HEADER, mediaProxy.secret);
-      if (input instanceof Request) {
-        return nativeFetch(new Request(uploadUrl, input), { ...init, headers });
-      }
-      return nativeFetch(uploadUrl, { ...init, method, headers });
-    }
 
     if (
       isSameAppOrigin(parsed, window.location) &&
@@ -644,8 +554,7 @@ export function installTauriShims(): void {
         body = text;
         contentType = contentType ?? impliedContentType;
       } else if (input instanceof Request) {
-        const cloned = input.clone();
-        const text = await cloned.text();
+        const { text } = await bodyToText(await input.clone().blob());
         body = text.length > 0 ? text : null;
       }
 

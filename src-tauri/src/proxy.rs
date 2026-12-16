@@ -394,8 +394,8 @@ impl ProxiedResponse {
 
 /// Signed media through the custom protocol: no token, connect/idle timeouts
 /// instead of the 30s total timeout. The body is still buffered here (the
-/// custom-protocol responder needs it whole); video and audio use the loopback
-/// media proxy (`media_proxy.rs`) to stream.
+/// custom-protocol responder needs it whole); the Sharkfin UI uses the loopback
+/// media proxy (`media_proxy.rs`) instead, which streams.
 async fn forward_signed_media(
     state: &AppState,
     base_url: &str,
@@ -418,8 +418,7 @@ async fn forward_signed_media(
     let body = resp
         .bytes()
         .await
-        .map_err(|e| format!("Media proxy read error: {}", e.without_url()))?
-        .to_vec();
+        .map_err(|e| format!("Media proxy read error: {e}"))?;
     Ok(ProxiedResponse {
         status,
         headers: resp_headers,

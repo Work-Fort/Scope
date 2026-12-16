@@ -7,6 +7,8 @@ mod bell_routes;
 mod desktop_notify;
 mod hour_cycle;
 mod loopback;
+#[cfg(desktop)]
+mod media_download;
 mod media_proxy;
 mod proxy;
 mod time_zone;
@@ -105,10 +107,15 @@ fn get_ws_proxy_port(state: State<'_, AppState>) -> u16 {
 }
 
 /// Port and per-launch secret of the loopback media proxy (`media_proxy.rs`).
-/// The secret authorizes attachment uploads; signed media GETs need none.
+/// The secret authorizes attachment uploads and deletes; signed media GETs need
+/// none. Fails if the proxy could not start.
 #[tauri::command]
-fn get_media_proxy(state: State<'_, AppState>) -> media_proxy::MediaProxyView {
-    media_proxy::view(&state)
+fn get_media_proxy(state: State<'_, AppState>) -> Result<media_proxy::MediaProxyInfo, String> {
+    state
+        .media_proxy
+        .get()
+        .cloned()
+        .ok_or_else(|| "media proxy is not running".to_string())
 }
 
 #[tauri::command]
@@ -233,6 +240,7 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(media_download::plugin())
         .on_window_event(|window, event| {
             // Closing the main window quits Scope Desktop outright: no tray icon,
             // no background daemon, and the mTLS kill-switch guarantee holds.

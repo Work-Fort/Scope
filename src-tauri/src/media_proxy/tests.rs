@@ -1,11 +1,18 @@
 //! Desktop media proxy checks against a small stub server (no Sharkfin UI).
 
+#[path = "../../../crates/scope-core/src/infra/proxy/big_transfer.rs"]
+mod big_transfer;
+
 use super::*;
 use crate::proxy::{proxy_request, AppState};
 use axum::routing::any;
+use big_transfer::{
+    big_body, big_response, check_big_body, check_upload, post_then_read, BIG, MAX_IN_FLIGHT,
+};
 use futures_util::StreamExt;
 use scope_core::domain::session::FortTokens;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use scope_core::infra::proxy::{ProxyHandler, StreamTimeouts};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex as StdMutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -19,15 +26,14 @@ fn media_bytes() -> Vec<u8> {
 
 #[derive(Default, Clone, Debug)]
 struct Seen {
+    method: String,
     path: String,
     query: Option<String>,
     authorization: Option<String>,
     cookie: Option<String>,
     secret: Option<String>,
-    filename: Option<String>,
     content_length: Option<String>,
     body_len: usize,
-    body_sum: u64,
 }
 
 struct Stub {
@@ -56,12 +62,12 @@ async fn stub() -> Stub {
             let headers = req.headers().clone();
             let path = req.uri().path().to_string();
             let mut rec = Seen {
+                method: req.method().to_string(),
                 path: path.clone(),
                 query: req.uri().query().map(str::to_string),
                 authorization: h(&headers, "authorization"),
                 cookie: h(&headers, "cookie"),
                 secret: h(&headers, SECRET_HEADER),
-                filename: h(&headers, "x-filename"),
                 content_length: h(&headers, "content-length"),
                 ..Default::default()
             };
@@ -75,10 +81,7 @@ async fn stub() -> Stub {
             if path.ends_with("/attachments") {
                 let mut stream = req.into_body().into_data_stream();
                 while let Some(chunk) = stream.next().await {
-                    for b in chunk.unwrap() {
-                        rec.body_sum = rec.body_sum.wrapping_mul(31).wrapping_add(b as u64);
-                        rec.body_len += 1;
-                    }
+                    rec.body_len += chunk.unwrap().len();
                 }
                 *seen.lock().unwrap() = rec;
                 return Response::builder()
@@ -89,6 +92,16 @@ async fn stub() -> Stub {
                     .unwrap();
             }
             *seen.lock().unwrap() = rec;
+            if path.contains("/attachments/") {
+                return Response::builder().status(204).body(Body::empty()).unwrap();
+            }
+            if path.contains("limited") {
+                return Response::builder()
+                    .status(429)
+                    .header("retry-after", "7")
+                    .body(Body::from("slow down"))
+                    .unwrap();
+            }
             let data = media_bytes();
             let mut b = Response::builder()
                 .header("etag", "\"e1\"")
@@ -117,14 +130,18 @@ async fn stub() -> Stub {
                 .unwrap()
         }
     }));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Stub {
-        url: format!("http://{addr}"),
+        url: serve(app).await,
         seen,
         hits,
     }
+}
+
+async fn serve(app: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
 }
 
 struct Harness {
@@ -138,10 +155,15 @@ struct Harness {
 /// App state with a direct Sharkfin service at `backend` and a fort token,
 /// plus a running loopback media proxy.
 async fn harness(backend: &str) -> Harness {
+    harness_with(backend, ProxyHandler::new()).await
+}
+
+async fn harness_with(backend: &str, proxy: ProxyHandler) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let store = scope_core::open_store(":memory:").await.unwrap();
     // Unreachable fallback: every test must take the direct route.
-    let state = AppState::new("http://127.0.0.1:9", store, dir.path().to_path_buf());
+    let mut state = AppState::new("http://127.0.0.1:9", store, dir.path().to_path_buf());
+    state.proxy = Arc::new(proxy);
     let svc: scope_core::domain::TrackedService = serde_json::from_value(serde_json::json!({
         "name": "sharkfin", "label": "Sharkfin", "route": "/chat",
         "base_url": backend, "ui": true, "connected": true
@@ -174,13 +196,31 @@ fn client() -> reqwest::Client {
 
 const MEDIA_PATH: &str = "/forts/default/api/sharkfin/media/att_0a1b";
 const UPLOAD_PATH: &str = "/forts/default/api/sharkfin/api/v1/channels/general/attachments";
+const DELETE_PATH: &str =
+    "/forts/default/api/sharkfin/api/v1/channels/general/attachments/att_0a1b";
+const ORIGIN: &str = "tauri://localhost";
 
 #[test]
-fn classifies_only_signed_media_and_upload_routes() {
+fn classifies_only_the_agreed_routes() {
     let q = Some("exp=1&sig=x");
     assert_eq!(classify(MEDIA_PATH, q), Some(Kind::Media));
     assert_eq!(classify(MEDIA_PATH, Some("exp=1")), None);
     assert_eq!(classify(UPLOAD_PATH, None), Some(Kind::Upload));
+    assert_eq!(classify(DELETE_PATH, None), Some(Kind::Delete));
+    for bad in [
+        // Only Sharkfin is reachable.
+        "/forts/default/api/nexus/media/att_0a1b",
+        "/forts/default/api/nexus/api/v1/channels/a/attachments",
+        "/forts/default/api/sharkfin/api/v1/channels/a/attachments/",
+        "/forts/default/api/sharkfin/api/v1/channels/a/attachments/b/c",
+        "/forts/default/api/sharkfin/api/v1/channels/a/attachments/..",
+        "/forts/default/api/sharkfin/api/v1/channels/a/attachments/%2e%2e",
+        "/forts/default/api/sharkfin/api/v1/channels/../attachments",
+        "/forts/%2e%2e/api/sharkfin/media/att_0a1b",
+        "/forts/default/api/sharkfin/api/v1/media/config",
+    ] {
+        assert_eq!(classify(bad, q), None, "{bad}");
+    }
     assert_eq!(
         classify("/forts/default/api/sharkfin/api/v1/channels", None),
         None
@@ -270,37 +310,43 @@ async fn head_and_full_get_keep_length() {
     assert_eq!(resp.bytes().await.unwrap().len(), MEDIA_LEN);
 }
 
+/// Our own errors carry CORS headers for the app, or the page would only see a
+/// network error.
+fn assert_readable_by_app(resp: &reqwest::Response) {
+    let hd = resp.headers();
+    assert_eq!(hd["access-control-allow-origin"], ORIGIN);
+    let exposed = hd["access-control-expose-headers"].to_str().unwrap();
+    for name in ["Retry-After", "Content-Range"] {
+        assert!(exposed.contains(name), "{exposed}");
+    }
+}
+
 #[tokio::test]
-async fn rejects_non_media_paths_and_unsigned_media() {
+async fn rejects_non_media_paths_and_wrong_methods() {
     let stub = stub().await;
     let hx = harness(&stub.url).await;
-    for path in [
-        "/forts/default/api/sharkfin/api/v1/whoami".to_string(),
-        format!("{MEDIA_PATH}?exp=1"),
-        "/api/forts".to_string(),
-        "/".to_string(),
+    let signed = format!("{MEDIA_PATH}?{SIGNED_QUERY}");
+    for (method, path, status) in [
+        ("GET", "/forts/default/api/sharkfin/api/v1/whoami", 404),
+        ("GET", &format!("{MEDIA_PATH}?exp=1"), 404),
+        ("GET", "/api/forts", 404),
+        ("GET", "/", 404),
+        ("POST", &signed, 405),
+        ("DELETE", &signed, 405),
+        ("GET", UPLOAD_PATH, 405),
+        ("DELETE", UPLOAD_PATH, 405),
+        ("POST", DELETE_PATH, 405),
     ] {
         let resp = client()
-            .get(format!("{}{path}", hx.base))
+            .request(method.parse().unwrap(), format!("{}{path}", hx.base))
+            .header("origin", ORIGIN)
+            .header(SECRET_HEADER, &hx.secret)
             .send()
             .await
             .unwrap();
-        assert_eq!(resp.status(), 404, "{path}");
+        assert_eq!(resp.status(), status, "{method} {path}");
+        assert_readable_by_app(&resp);
     }
-    // A POST to a media path or a GET to the upload path is refused too.
-    let resp = client()
-        .post(format!("{}{MEDIA_PATH}?{SIGNED_QUERY}", hx.base))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 405);
-    let resp = client()
-        .get(format!("{}{UPLOAD_PATH}", hx.base))
-        .header(SECRET_HEADER, &hx.secret)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 405);
     assert_eq!(
         stub.hits.load(Ordering::SeqCst),
         0,
@@ -309,62 +355,241 @@ async fn rejects_non_media_paths_and_unsigned_media() {
 }
 
 #[tokio::test]
-async fn upload_requires_the_secret() {
+async fn upload_and_delete_require_the_secret() {
     let stub = stub().await;
     let hx = harness(&stub.url).await;
     for secret in [None, Some("wrong"), Some("")] {
-        let mut req = client().post(format!("{}{UPLOAD_PATH}", hx.base)).body("x");
-        if let Some(s) = secret {
-            req = req.header(SECRET_HEADER, s);
+        for (method, path) in [("POST", UPLOAD_PATH), ("DELETE", DELETE_PATH)] {
+            let mut req = client()
+                .request(method.parse().unwrap(), format!("{}{path}", hx.base))
+                .header("origin", ORIGIN);
+            if let Some(s) = secret {
+                req = req.header(SECRET_HEADER, s);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status(), 403);
+            assert_readable_by_app(&resp);
         }
-        assert_eq!(req.send().await.unwrap().status(), 403);
     }
     assert_eq!(stub.hits.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
-async fn fifty_mib_upload_with_secret_gets_token_once() {
+async fn unreachable_sharkfin_is_a_readable_502() {
+    let hx = harness("http://127.0.0.1:9").await;
+    for (method, path) in [
+        ("GET", format!("{MEDIA_PATH}?{SIGNED_QUERY}")),
+        ("POST", UPLOAD_PATH.to_string()),
+        ("DELETE", DELETE_PATH.to_string()),
+    ] {
+        let resp = client()
+            .request(method.parse().unwrap(), format!("{}{path}", hx.base))
+            .header("origin", ORIGIN)
+            .header(SECRET_HEADER, &hx.secret)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 502, "{method}");
+        assert_readable_by_app(&resp);
+    }
+}
+
+#[tokio::test]
+async fn delete_gets_the_token() {
     let stub = stub().await;
     let hx = harness(&stub.url).await;
-    const LEN: usize = 50 * 1024 * 1024;
-    let data: Vec<u8> = (0..LEN).map(|i| (i * 13 % 256) as u8).collect();
-    let sum = data
-        .iter()
-        .fold(0u64, |s, b| s.wrapping_mul(31).wrapping_add(*b as u64));
     let resp = client()
-        .post(format!("{}{UPLOAD_PATH}?draft=1", hx.base))
+        .delete(format!("{}{DELETE_PATH}", hx.base))
+        .header("origin", ORIGIN)
         .header(SECRET_HEADER, &hx.secret)
-        .header("origin", "tauri://localhost")
-        .header("content-type", "image/png")
-        .header("x-filename", "shot.png")
-        .header("cookie", "a=b")
-        .body(data)
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 201);
-    assert_eq!(
-        resp.headers()["access-control-allow-origin"],
-        "tauri://localhost",
-        "upstream's wildcard ACAO is replaced by the app origin"
-    );
+    assert_eq!(resp.status(), 204);
+    assert_readable_by_app(&resp);
     let seen = stub.seen.lock().unwrap().clone();
-    assert_eq!(seen.path, "/api/v1/channels/general/attachments");
-    assert_eq!(seen.query.as_deref(), Some("draft=1"));
-    assert_eq!(seen.body_len, LEN);
-    assert_eq!(seen.body_sum, sum);
-    assert_eq!(
-        seen.content_length.as_deref(),
-        Some(LEN.to_string().as_str())
-    );
+    assert_eq!(seen.method, "DELETE");
+    assert_eq!(seen.path, "/api/v1/channels/general/attachments/att_0a1b");
     assert_eq!(
         seen.authorization.as_deref(),
         Some("Bearer sharkfin-session")
     );
-    assert_eq!(seen.filename.as_deref(), Some("shot.png"));
+    assert_eq!(seen.secret, None, "the secret must not leak upstream");
+}
+
+#[tokio::test]
+async fn upload_passes_raw_path_and_query_and_gets_the_token_once() {
+    let stub = stub().await;
+    let hx = harness(&stub.url).await;
+    let query = "filename=sc%C3%A9ne%20%26%20a%2Fb.png&width=3&height=2&duration_ms=1";
+    let resp = client()
+        .post(format!(
+            "{}/forts/default/api/sharkfin/api/v1/channels/dm%3Aa%20b/attachments?{query}",
+            hx.base
+        ))
+        .header(SECRET_HEADER, &hx.secret)
+        .header("origin", ORIGIN)
+        .header("content-type", "image/png")
+        .header("cookie", "a=b")
+        .body(vec![1u8; 5000])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+    // Sharkfin's wildcard is replaced by the app origin.
+    assert_readable_by_app(&resp);
+    let seen = stub.seen.lock().unwrap().clone();
+    assert_eq!(seen.path, "/api/v1/channels/dm%3Aa%20b/attachments");
+    assert_eq!(seen.query.as_deref(), Some(query));
+    assert_eq!(seen.body_len, 5000);
+    assert_eq!(seen.content_length.as_deref(), Some("5000"));
+    assert_eq!(
+        seen.authorization.as_deref(),
+        Some("Bearer sharkfin-session")
+    );
     assert_eq!(seen.secret, None, "the secret must not leak upstream");
     assert_eq!(seen.cookie, None);
     assert_eq!(stub.hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn retry_after_is_passed_and_readable() {
+    let stub = stub().await;
+    let hx = harness(&stub.url).await;
+    let resp = client()
+        .get(format!(
+            "{}/forts/default/api/sharkfin/media/limited?{SIGNED_QUERY}",
+            hx.base
+        ))
+        .header("origin", ORIGIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 429);
+    assert_eq!(resp.headers()["retry-after"], "7");
+    assert_readable_by_app(&resp);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upload_of_500_mib_streams_with_bounded_memory() {
+    let sent = Arc::new(AtomicU64::new(0));
+    let s = sent.clone();
+    let app = Router::new().fallback(any(move |req: Request| check_upload(req, s.clone())));
+    let hx = harness(&serve(app).await).await;
+    let resp = client()
+        .post(format!("{}{UPLOAD_PATH}", hx.base))
+        .header(SECRET_HEADER, &hx.secret)
+        .header("content-length", BIG)
+        .body(reqwest::Body::wrap_stream(big_body(sent)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let text = resp.text().await.unwrap();
+    let (len, in_flight) = text.split_once(' ').unwrap();
+    assert_eq!(len, BIG.to_string());
+    let in_flight: u64 = in_flight.parse().unwrap();
+    assert!(in_flight < MAX_IN_FLIGHT, "{in_flight} bytes in flight");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_of_500_mib_streams_with_bounded_memory() {
+    let sent = Arc::new(AtomicU64::new(0));
+    let s = sent.clone();
+    let app = Router::new().fallback(any(move || async move { big_response(s) }));
+    let hx = harness(&serve(app).await).await;
+    let resp = client()
+        .get(format!("{}{MEDIA_PATH}?{SIGNED_QUERY}", hx.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.headers()["content-length"], BIG.to_string());
+    let (len, in_flight) = check_big_body(resp.bytes_stream(), &sent).await;
+    assert_eq!(len, BIG);
+    assert!(in_flight < MAX_IN_FLIGHT, "{in_flight} bytes in flight");
+}
+
+/// Sharkfin refuses at once and closes; the webview is still sending.
+#[tokio::test(flavor = "multi_thread")]
+async fn early_413_reaches_a_page_that_is_still_sending() {
+    let app = Router::new().fallback(any(|| async {
+        (StatusCode::PAYLOAD_TOO_LARGE, "file too large END")
+    }));
+    let hx = harness(&serve(app).await).await;
+    let addr = format!("127.0.0.1:{}", hx.port);
+    let headers = format!("Origin: {ORIGIN}\r\n{SECRET_HEADER}: {}\r\n", hx.secret);
+    for _ in 0..10 {
+        let resp = post_then_read(&addr, UPLOAD_PATH, &headers, 64 * 1024 * 1024).await;
+        assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
+        assert!(resp.contains("access-control-allow-origin: tauri://localhost"));
+        assert!(resp.ends_with("file too large END"), "{resp}");
+    }
+}
+
+#[tokio::test]
+async fn slow_upload_survives_and_stalled_upload_fails() {
+    let stub = stub().await;
+    let limits = StreamTimeouts {
+        connect: Duration::from_secs(2),
+        idle: Duration::from_millis(500),
+        response: Duration::from_secs(2),
+    };
+    let hx = harness_with(&stub.url, ProxyHandler::with_stream_timeouts(limits)).await;
+    let post = |body| {
+        client()
+            .post(format!("{}{UPLOAD_PATH}", hx.base))
+            .header(SECRET_HEADER, &hx.secret)
+            .header("origin", ORIGIN)
+            .body(body)
+            .send()
+    };
+    let steady = futures_util::stream::iter(0..20).then(|_| async {
+        tokio::time::sleep(Duration::from_millis(125)).await;
+        Ok::<_, std::io::Error>(vec![0u8; 100])
+    });
+    let started = Instant::now();
+    let resp = post(reqwest::Body::wrap_stream(steady)).await.unwrap();
+    assert!(started.elapsed() > Duration::from_secs(2));
+    assert_eq!(resp.status(), 201);
+    assert_eq!(stub.seen.lock().unwrap().body_len, 2000);
+
+    let stalled = futures_util::stream::iter([Ok::<_, std::io::Error>(vec![0u8; 100])])
+        .chain(futures_util::stream::pending());
+    let started = Instant::now();
+    let resp = post(reqwest::Body::wrap_stream(stalled)).await.unwrap();
+    assert_eq!(resp.status(), 504);
+    assert_readable_by_app(&resp);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn clicked_files_are_saved_under_a_free_name() {
+    use crate::media_download::save;
+    let stub = stub().await;
+    let hx = harness(&stub.url).await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = |path: &str| format!("{}{path}", hx.base).parse::<url::Url>().unwrap();
+    let file = url(&format!("{MEDIA_PATH}?{SIGNED_QUERY}"));
+    for name in ["a.ogg", "a (1).ogg"] {
+        let path = save(&hx.state, &file, dir.path()).await.unwrap();
+        assert_eq!(path, dir.path().join(name));
+        assert_eq!(std::fs::read(path).unwrap(), media_bytes());
+    }
+    assert_eq!(
+        stub.seen.lock().unwrap().query.as_deref(),
+        Some(SIGNED_QUERY)
+    );
+
+    let refused = url(&format!(
+        "/forts/default/api/sharkfin/media/limited?{SIGNED_QUERY}"
+    ));
+    let err = save(&hx.state, &refused, dir.path()).await.unwrap_err();
+    assert!(err.contains("429"), "{err}");
+    for other in [url("/api/forts"), "http://127.0.0.1:1/x".parse().unwrap()] {
+        assert!(save(&hx.state, &other, dir.path()).await.is_err());
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 #[tokio::test]
@@ -459,6 +684,23 @@ async fn preflight_only_for_the_app_origin() {
     let resp = client()
         .request(
             reqwest::Method::OPTIONS,
+            format!("{}{DELETE_PATH}", hx.base),
+        )
+        .header("origin", ORIGIN)
+        .header("access-control-request-method", "DELETE")
+        .header("access-control-request-headers", SECRET_HEADER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204);
+    assert_eq!(resp.headers()["access-control-allow-methods"], "DELETE");
+    assert_eq!(
+        resp.headers()["access-control-allow-headers"],
+        SECRET_HEADER
+    );
+    let resp = client()
+        .request(
+            reqwest::Method::OPTIONS,
             format!("{}{UPLOAD_PATH}", hx.base),
         )
         .header("origin", "https://evil.example")
@@ -530,13 +772,4 @@ async fn custom_protocol_path_forwards_headers_and_skips_token_for_signed_media(
         stub.seen.lock().unwrap().authorization.as_deref(),
         Some("Bearer sharkfin-session")
     );
-}
-
-#[tokio::test]
-async fn get_media_proxy_view_reports_port_and_secret() {
-    let stub = stub().await;
-    let hx = harness(&stub.url).await;
-    let v = view(&hx.state);
-    assert_eq!(v.port, hx.port);
-    assert_eq!(v.secret, hx.secret);
 }

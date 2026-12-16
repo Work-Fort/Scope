@@ -1,22 +1,24 @@
 //! Loopback HTTP proxy for Sharkfin media (`http://127.0.0.1:<port>`).
 //!
-//! The custom `tauri://` protocol has to hand the webview a whole body, so
-//! video and audio would be buffered and seeking would be slow. This listener
-//! streams them instead (same pattern as the WebSocket proxy in `proxy.rs`).
+//! The custom `tauri://` protocol hands whole bodies to and from the webview in
+//! memory, so files of several hundred MiB go through this listener instead,
+//! which streams them (same pattern as the WebSocket proxy in `proxy.rs`). The
+//! shell tells the Sharkfin UI about it in `window.__WORKFORT_MEDIA__`.
 //!
 //! It is reachable by every local program and every web page, so it is not an
-//! open proxy and never adds credentials to arbitrary requests:
-//! - Signed `GET`/`HEAD /forts/{fort}/api/{service}/media/{att_id}?exp&sig`
-//!   is forwarded **without** a token or cookie; the signature is the
-//!   authorization and the query string is passed on byte for byte.
-//! - `POST /forts/{fort}/api/{service}/api/v1/channels/{channel}/attachments`
-//!   (attachment upload) needs the per-launch secret in
-//!   [`SECRET_HEADER`]; only then is the fort token added. The body is
-//!   streamed once and never replayed.
-//! - Every other path is 404. The `Host` header must name this listener
-//!   (DNS-rebinding guard), and a request carrying an `Origin` must come from
-//!   the app (`tauri://localhost`, `http(s)://tauri.localhost`). CORS answers
-//!   only those origins.
+//! open proxy and never adds credentials to arbitrary requests. Below
+//! `/forts/{fort}/api/sharkfin` it serves only:
+//! - Signed `GET`/`HEAD /media/{id}?exp&sig`, forwarded **without** a token or
+//!   cookie: the signature is the authorization.
+//! - `POST /api/v1/channels/{channel}/attachments` (upload) and
+//!   `DELETE /api/v1/channels/{channel}/attachments/{id}`. Both need the
+//!   per-launch secret in [`SECRET_HEADER`]; only then is the fort token added.
+//!   The body is streamed once and never replayed.
+//!
+//! Every other path is 404. The `Host` header must name this listener
+//! (DNS-rebinding guard), and a request carrying an `Origin` must come from the
+//! app (`tauri://localhost`, `http(s)://tauri.localhost`). CORS answers only
+//! those origins, on every response including our own errors.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,17 +26,21 @@ use std::time::{Duration, Instant};
 use axum::{
     body::Body,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode},
+    http::{request::Parts, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     Router,
 };
+use scope_core::infra::proxy::{StreamError, StreamedResponse, Upload};
 
 use crate::proxy::{
     direct_bearer, extract_fort_service_path, forwardable_request_headers, resolve_direct_target,
     AppState, DirectTarget,
 };
 
-/// Header carrying the per-launch upload secret.
+/// The only fort service reachable through the loopback.
+const SERVICE: &str = "sharkfin";
+
+/// Header carrying the per-launch secret for uploads and deletes.
 pub const SECRET_HEADER: &str = "x-workfort-media-secret";
 
 /// Page origins of the app webview (Linux/macOS, Windows/Android).
@@ -55,37 +61,18 @@ const MEDIA_REQUEST_HEADERS: [&str; 5] = [
 
 /// Response headers the app may read cross-origin (fetch / XHR).
 const EXPOSE_HEADERS: &str =
-    "Content-Range, Accept-Ranges, Content-Length, Content-Type, ETag, Content-Disposition, Cache-Control";
+    "Content-Range, Accept-Ranges, Content-Length, Content-Type, ETag, Content-Disposition, Cache-Control, Retry-After";
 
 /// Refresh a JWT that expires within this window before streaming an upload,
 /// since a streamed body cannot be replayed after a 401.
 const REFRESH_BEFORE_UPLOAD: Duration = Duration::from_secs(60);
 
-/// Port and secret of the running listener.
-#[derive(Clone)]
+/// Port and secret of the running listener, as the shell learns them through
+/// `get_media_proxy`.
+#[derive(Clone, serde::Serialize)]
 pub struct MediaProxyInfo {
     pub port: u16,
     pub secret: String,
-}
-
-/// What the webview learns through `get_media_proxy` (`port` 0 = not running).
-#[derive(serde::Serialize)]
-pub struct MediaProxyView {
-    pub port: u16,
-    pub secret: String,
-}
-
-pub fn view(state: &AppState) -> MediaProxyView {
-    match state.media_proxy.get() {
-        Some(info) => MediaProxyView {
-            port: info.port,
-            secret: info.secret.clone(),
-        },
-        None => MediaProxyView {
-            port: 0,
-            secret: String::new(),
-        },
-    }
 }
 
 fn random_secret() -> String {
@@ -134,6 +121,25 @@ pub fn router(state: AppState, info: MediaProxyInfo) -> Router {
 enum Kind {
     Media,
     Upload,
+    Delete,
+}
+
+impl Kind {
+    fn allows(self, method: &Method) -> bool {
+        match self {
+            Kind::Media => matches!(*method, Method::GET | Method::HEAD),
+            Kind::Upload => method == Method::POST,
+            Kind::Delete => method == Method::DELETE,
+        }
+    }
+
+    fn methods(self) -> &'static str {
+        match self {
+            Kind::Media => "GET, HEAD",
+            Kind::Upload => "POST",
+            Kind::Delete => "DELETE",
+        }
+    }
 }
 
 /// A path segment that cannot climb or smuggle a separator.
@@ -148,19 +154,21 @@ fn safe_segment(seg: &str) -> bool {
         && !lower.contains("%2e")
 }
 
-/// Classifies the path (method checked by the caller).
+/// Classifies the raw path (method checked by the caller).
 fn classify(path: &str, query: Option<&str>) -> Option<Kind> {
-    let (_fort, _service, rest) = extract_fort_service_path(path)?;
-    if !path.trim_start_matches('/').split('/').all(safe_segment) {
+    use scope_core::infra::proxy::{is_attachment_upload_path, is_signed_media_path};
+    let (_fort, service, rest) = extract_fort_service_path(path)?;
+    if service != SERVICE || !path.trim_start_matches('/').split('/').all(safe_segment) {
         return None;
     }
-    if scope_core::infra::proxy::is_signed_media_path(&rest, query) {
+    if is_signed_media_path(&rest, query) {
         return Some(Kind::Media);
     }
-    let channel = rest
-        .strip_prefix("/api/v1/channels/")?
-        .strip_suffix("/attachments")?;
-    (!channel.contains('/')).then_some(Kind::Upload)
+    if is_attachment_upload_path(&rest) {
+        return Some(Kind::Upload);
+    }
+    let (collection, _id) = rest.rsplit_once('/')?;
+    is_attachment_upload_path(collection).then_some(Kind::Delete)
 }
 
 fn origin_allowed(origin: &str) -> bool {
@@ -183,9 +191,11 @@ fn plain(status: StatusCode, msg: &'static str) -> Response {
 }
 
 fn add_cors(resp: &mut Response, origin: Option<&str>) {
-    let Some(origin) = origin else { return };
     let h = resp.headers_mut();
-    h.remove("access-control-allow-origin");
+    // Always: a cached response to an <img> (no Origin) must not be reused for
+    // a fetch() of the same URL, which needs the headers below.
+    h.append("vary", HeaderValue::from_static("Origin"));
+    let Some(origin) = origin else { return };
     if let Ok(v) = HeaderValue::from_str(origin) {
         h.insert("access-control-allow-origin", v);
     }
@@ -193,19 +203,14 @@ fn add_cors(resp: &mut Response, origin: Option<&str>) {
         "access-control-expose-headers",
         HeaderValue::from_static(EXPOSE_HEADERS),
     );
-    h.append("vary", HeaderValue::from_static("Origin"));
 }
 
-fn preflight(kind: Kind, headers: &HeaderMap, origin: &str) -> Response {
-    let methods = match kind {
-        Kind::Media => "GET, HEAD",
-        Kind::Upload => "POST",
-    };
+fn preflight(kind: Kind, headers: &HeaderMap) -> Response {
     let mut resp = StatusCode::NO_CONTENT.into_response();
     let h = resp.headers_mut();
     h.insert(
         "access-control-allow-methods",
-        HeaderValue::from_static(methods),
+        HeaderValue::from_static(kind.methods()),
     );
     if let Some(req_headers) = headers
         .get("access-control-request-headers")
@@ -229,11 +234,10 @@ fn preflight(kind: Kind, headers: &HeaderMap, origin: &str) -> Response {
         );
     }
     h.insert("access-control-max-age", HeaderValue::from_static("600"));
-    add_cors(&mut resp, Some(origin));
     resp
 }
 
-/// Bearer for an upload, refreshed first when it is about to expire: the
+/// Bearer for an upload or delete, refreshed first when it is about to expire: the
 /// streamed body is sent once, so a 401 cannot be retried here.
 async fn upload_bearer(
     state: &AppState,
@@ -266,125 +270,209 @@ async fn upload_bearer(
     }
 }
 
-async fn handle(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
-    let headers = req.headers().clone();
-    if !host_allowed(&headers, ctx.info.port) {
-        return plain(StatusCode::MISDIRECTED_REQUEST, "unexpected host");
+/// Streams a signed `/media` path (`/forts/{fort}/api/sharkfin/media/{id}`)
+/// from Sharkfin, without any credentials.
+async fn open_media(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    headers: &[(String, String)],
+) -> Result<StreamedResponse, StreamError> {
+    let Some((fort, service, rest)) = extract_fort_service_path(path) else {
+        return Err(StreamError::Failed("not a media path".into()));
+    };
+    let target = resolve_direct_target(state, fort, service).await;
+    let (base_url, target_path) = upstream(state, target.as_ref(), path, &rest);
+    state
+        .proxy
+        .forward_stream(&base_url, method, target_path, query, headers, None, None)
+        .await
+}
+
+/// [`open_media`] for a loopback media URL; `None` if it is not one of ours.
+#[cfg(desktop)]
+pub async fn open_media_url(
+    state: &AppState,
+    url: &url::Url,
+) -> Option<Result<StreamedResponse, StreamError>> {
+    if !is_media_url(state, url) {
+        return None;
     }
-    let origin = match headers.get("origin").map(|v| v.to_str()) {
+    Some(open_media(state, "GET", url.path(), url.query(), &[]).await)
+}
+
+/// True for a signed media URL on the running listener.
+#[cfg(desktop)]
+pub fn is_media_url(state: &AppState, url: &url::Url) -> bool {
+    url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.port().is_some()
+        && url.port() == state.media_proxy.get().map(|info| info.port)
+        && classify(url.path(), url.query()) == Some(Kind::Media)
+}
+
+/// Base URL and path for a request: Sharkfin itself when it is reached directly,
+/// else scope-server with the unchanged path.
+fn upstream<'a>(
+    state: &AppState,
+    target: Option<&DirectTarget>,
+    path: &'a str,
+    rest: &'a str,
+) -> (String, &'a str) {
+    match target {
+        Some(t) => (t.base_url.clone(), rest),
+        None => (
+            state.api_base.as_str().trim_end_matches('/').to_string(),
+            path,
+        ),
+    }
+}
+
+async fn handle(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
+    let origin = match req.headers().get("origin").map(|v| v.to_str()) {
         None => None,
         Some(Ok(o)) if origin_allowed(o) => Some(o.to_string()),
         Some(_) => return plain(StatusCode::FORBIDDEN, "origin not allowed"),
     };
-
-    let path = req.uri().path().to_string();
-    let query = req.uri().query().map(str::to_string);
-    let Some(kind) = classify(&path, query.as_deref()) else {
-        return plain(StatusCode::NOT_FOUND, "not found");
+    let (parts, body) = req.into_parts();
+    let mut resp = match check(&ctx, &parts, origin.is_some()) {
+        Ok(kind) => forward(&ctx.state, kind, &parts, body).await,
+        Err(resp) => {
+            if origin.is_some() {
+                scope_core::infra::proxy::discard_body(body.into_data_stream());
+            }
+            *resp
+        }
     };
-    let method = req.method().clone();
+    add_cors(&mut resp, origin.as_deref());
+    resp
+}
 
-    if method == Method::OPTIONS {
-        return match origin {
-            Some(o) => preflight(kind, &headers, &o),
-            None => plain(StatusCode::FORBIDDEN, "origin required"),
-        };
+/// Decides whether a request may be forwarded; `Err` is the final answer.
+fn check(ctx: &Ctx, req: &Parts, has_origin: bool) -> Result<Kind, Box<Response>> {
+    let refuse = |status, msg| Err(Box::new(plain(status, msg)));
+    if !host_allowed(&req.headers, ctx.info.port) {
+        return refuse(StatusCode::MISDIRECTED_REQUEST, "unexpected host");
     }
-    match (kind, &method) {
-        (Kind::Media, &Method::GET | &Method::HEAD) | (Kind::Upload, &Method::POST) => {}
-        _ => return plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
+    let Some(kind) = classify(req.uri.path(), req.uri.query()) else {
+        return refuse(StatusCode::NOT_FOUND, "not found");
+    };
+    if req.method == Method::OPTIONS {
+        if !has_origin {
+            return refuse(StatusCode::FORBIDDEN, "origin required");
+        }
+        return Err(Box::new(preflight(kind, &req.headers)));
     }
-    if kind == Kind::Upload {
-        let ok = headers
+    if !kind.allows(&req.method) {
+        return refuse(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    }
+    let secret_ok = || {
+        req.headers
             .get(SECRET_HEADER)
-            .is_some_and(|v| constant_time_eq(v.as_bytes(), ctx.info.secret.as_bytes()));
-        if !ok {
-            let mut resp = plain(
-                StatusCode::FORBIDDEN,
-                "missing or invalid media proxy secret",
-            );
-            add_cors(&mut resp, origin.as_deref());
-            return resp;
-        }
+            .is_some_and(|v| constant_time_eq(v.as_bytes(), ctx.info.secret.as_bytes()))
+    };
+    if kind != Kind::Media && !secret_ok() {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "missing or invalid media proxy secret",
+        );
     }
+    Ok(kind)
+}
 
-    let Some((fort, service, rest)) = extract_fort_service_path(&path) else {
-        return plain(StatusCode::NOT_FOUND, "not found");
-    };
-    let state = &ctx.state;
-    let target = resolve_direct_target(state, fort, service).await;
-    let (base_url, target_path) = match &target {
-        Some(t) => (t.base_url.clone(), rest.clone()),
-        None => (
-            state.api_base.as_str().trim_end_matches('/').to_string(),
-            path.clone(),
-        ),
-    };
-
-    let (fwd_headers, token, body) = match kind {
-        Kind::Media => {
-            let fwd: Vec<(String, String)> = headers
-                .iter()
-                .filter(|(k, _)| MEDIA_REQUEST_HEADERS.contains(&k.as_str()))
-                .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
-                .collect();
-            (fwd, None, None)
-        }
-        Kind::Upload => {
-            let fwd: Vec<(String, String)> = forwardable_request_headers(
-                headers.iter().map(|(k, v)| (k.as_str(), v.as_bytes())),
-            )
-            .into_iter()
-            .filter(|(k, _)| !k.eq_ignore_ascii_case(SECRET_HEADER))
-            // Keep the declared length so the backend sees a sized upload.
-            .chain(
-                headers
-                    .get("content-length")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|v| ("content-length".to_string(), v.to_string())),
-            )
+async fn forward(state: &AppState, kind: Kind, req: &Parts, body: Body) -> Response {
+    let (path, query) = (req.uri.path(), req.uri.query());
+    let method = req.method.as_str();
+    let result = if kind == Kind::Media {
+        let headers: Vec<(String, String)> = req
+            .headers
+            .iter()
+            .filter(|(k, _)| MEDIA_REQUEST_HEADERS.contains(&k.as_str()))
+            .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
             .collect();
-            let token = upload_bearer(state, fort, target.as_ref()).await;
-            let body = reqwest::Body::wrap_stream(req.into_body().into_data_stream());
-            (fwd, token, Some(body))
-        }
+        open_media(state, method, path, query, &headers).await
+    } else {
+        forward_authorized(state, kind, req, body).await
     };
-
-    let resp = match state
-        .proxy
-        .forward_stream(
-            &base_url,
-            method.as_str(),
-            &target_path,
-            query.as_deref(),
-            &fwd_headers,
-            body,
-            token.as_deref(),
-        )
-        .await
-    {
+    let resp = match result {
         Ok(r) => r,
         Err(e) => {
             log::warn!("media proxy: {kind:?} request failed: {e}");
-            let mut resp = plain(StatusCode::BAD_GATEWAY, "upstream unavailable");
-            add_cors(&mut resp, origin.as_deref());
-            return resp;
+            let msg = match &e {
+                StreamError::Failed(_) => "upstream unavailable".to_string(),
+                other => other.to_string(),
+            };
+            return (e.status(), msg).into_response();
         }
     };
 
     let mut builder = Response::builder().status(resp.status().as_u16());
     for (k, v) in resp.headers() {
         let name = k.as_str();
-        if scope_core::infra::proxy::is_hop_by_hop(name) || name.starts_with("access-control-") {
+        if scope_core::infra::proxy::is_hop_by_hop(name)
+            || name.starts_with("access-control-")
+            // The page is on another origin than this listener, so a
+            // same-origin policy from Sharkfin would block <img> and <video>.
+            || name == "cross-origin-resource-policy"
+            || name == "set-cookie"
+        {
             continue;
         }
         builder = builder.header(k, v);
     }
-    let mut out = builder
+    builder
         .body(Body::from_stream(resp.bytes_stream()))
-        .unwrap_or_else(|_| plain(StatusCode::BAD_GATEWAY, "bad upstream response"));
-    add_cors(&mut out, origin.as_deref());
-    out
+        .unwrap_or_else(|_| plain(StatusCode::BAD_GATEWAY, "bad upstream response"))
+}
+
+/// Forwards an upload or delete, whose secret was checked, with the fort token.
+async fn forward_authorized(
+    state: &AppState,
+    kind: Kind,
+    req: &Parts,
+    body: Body,
+) -> Result<StreamedResponse, StreamError> {
+    // Wrapped first, so that the body is discarded whatever goes wrong below.
+    let upload = (kind == Kind::Upload).then(|| Upload::new(body.into_data_stream()));
+    let path = req.uri.path();
+    let Some((fort, service, rest)) = extract_fort_service_path(path) else {
+        return Err(StreamError::Failed("not a service path".into()));
+    };
+    let mut headers = forwardable_request_headers(
+        req.headers
+            .iter()
+            .filter(|(k, _)| k.as_str() != SECRET_HEADER)
+            .map(|(k, v)| (k.as_str(), v.as_bytes())),
+    );
+    if upload.is_some() {
+        // Keep the declared length so Sharkfin can refuse a large file at once.
+        if let Some(len) = req
+            .headers
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+        {
+            headers.push(("content-length".into(), len.into()));
+        }
+    }
+    let target = resolve_direct_target(state, fort, service).await;
+    let token = upload_bearer(state, fort, target.as_ref()).await;
+    let (base_url, target_path) = upstream(state, target.as_ref(), path, &rest);
+    let (method, query) = (req.method.as_str(), req.uri.query());
+    let token = token.as_deref();
+    let proxy = &state.proxy;
+    match upload {
+        Some(body) => {
+            proxy
+                .forward_upload(&base_url, method, target_path, query, &headers, body, token)
+                .await
+        }
+        None => {
+            proxy
+                .forward_stream(&base_url, method, target_path, query, &headers, None, token)
+                .await
+        }
+    }
 }
 
 #[cfg(test)]

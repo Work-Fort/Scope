@@ -22,7 +22,7 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
 scope-core = { path = "../crates/scope-core" }
 url = "2"
-tokio = { version = "1", features = ["time", "rt", "net", "sync", "io-util", "macros"] }
+tokio = { version = "1", features = ["time", "rt", "net", "sync", "io-util", "fs", "macros"] }
 log = "0.4"
 # Loopback media proxy (streams video/audio, accepts uploads); already in the
 # workspace via scope-server.
@@ -30,6 +30,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 rand = "0.8"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+percent-encoding = "2"
 tauri-plugin-opener = "2"
 
 # Raise desktop toasts directly so a click carries the message route
