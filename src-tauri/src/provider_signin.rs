@@ -13,6 +13,7 @@
 mod hive;
 mod openai;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -46,25 +47,32 @@ pub enum SignInResult {
 }
 
 /// The running sign-in. Dropping its sender cancels it.
-struct Running(Mutex<Option<(u64, oneshot::Sender<()>)>>);
+struct Running {
+    slot: Mutex<Option<(u64, oneshot::Sender<()>)>>,
+    /// Never restarts: a cancelled sign-in may still be delivering, and its
+    /// end must not match a newer one.
+    next_id: AtomicU64,
+}
 
 static RUNNING: Running = Running::new();
 
 impl Running {
     const fn new() -> Self {
-        Self(Mutex::new(None))
+        Self {
+            slot: Mutex::new(None),
+            next_id: AtomicU64::new(0),
+        }
     }
 
     fn slot(&self) -> std::sync::MutexGuard<'_, Option<(u64, oneshot::Sender<()>)>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Registers a new sign-in and cancels the previous one.
     fn begin(&self) -> (u64, oneshot::Receiver<()>) {
         let (tx, rx) = oneshot::channel();
-        let mut slot = self.slot();
-        let id = slot.as_ref().map_or(0, |(id, _)| id.wrapping_add(1));
-        *slot = Some((id, tx));
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        *self.slot() = Some((id, tx));
         (id, rx)
     }
 

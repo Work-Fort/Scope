@@ -853,6 +853,21 @@ fn a_new_sign_in_cancels_the_previous_one() {
     running.cancel();
 }
 
+#[test]
+fn a_cancelled_sign_in_that_ends_late_leaves_the_next_one_running() {
+    use oneshot::error::TryRecvError::{Closed, Empty};
+    let running = Running::new();
+    let (first, _first_cancelled) = running.begin();
+    running.cancel();
+    let (second, mut second_cancelled) = running.begin();
+    assert_ne!(first, second);
+    // The first one was delivering, so it ends only now.
+    running.end(first);
+    assert_eq!(second_cancelled.try_recv(), Err(Empty));
+    running.cancel();
+    assert_eq!(second_cancelled.try_recv(), Err(Closed));
+}
+
 // ── Next to a WorkFort sign-in ──────────────────────────────────────
 
 #[tokio::test]
