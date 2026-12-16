@@ -3,18 +3,18 @@ use reqwest::Client;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
+mod stream;
+mod upload_client;
+pub use stream::{discard_body, StreamError, StreamTimeouts, StreamedResponse, Upload};
+
 /// Total timeout for buffered (JSON/API) proxy requests.
 pub const BUFFERED_TIMEOUT: Duration = Duration::from_secs(30);
-/// Connect timeout for streamed proxy requests (media, uploads).
-pub const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Idle timeout for streamed proxy requests: the longest wait for the next
-/// chunk from the backend. There is no total timeout, so long playback and slow
-/// uploads are not cut off.
-pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
-
 pub struct ProxyHandler {
     client: Client,
     stream_client: Client,
+    /// `None` if the TLS setup is broken (a bad CA file, say).
+    upload_client: Option<upload_client::UploadClient>,
+    stream_timeouts: StreamTimeouts,
 }
 
 pub struct ProxyResponse {
@@ -63,6 +63,15 @@ pub fn is_signed_media_path(service_path: &str, query: Option<&str>) -> bool {
     has("exp") && has("sig")
 }
 
+/// True for Sharkfin's attachment upload route (relative to the service base):
+/// `/api/v1/channels/{channel}/attachments`. Sharkfin enforces the size limit.
+pub fn is_attachment_upload_path(service_path: &str) -> bool {
+    service_path
+        .strip_prefix("/api/v1/channels/")
+        .and_then(|rest| rest.strip_suffix("/attachments"))
+        .is_some_and(|channel| !channel.is_empty() && !channel.contains('/'))
+}
+
 /// Builds the backend URL. The query string is appended verbatim.
 fn target_url(service_url: &str, path: &str, query: Option<&str>) -> String {
     let base = service_url.trim_end_matches('/');
@@ -85,12 +94,13 @@ fn loggable(target: &str) -> &str {
 
 impl ProxyHandler {
     pub fn new() -> Self {
-        Self::with_stream_timeouts(STREAM_CONNECT_TIMEOUT, STREAM_IDLE_TIMEOUT)
+        Self::with_stream_timeouts(StreamTimeouts::default())
     }
 
-    /// Like [`ProxyHandler::new`] with custom connect and idle timeouts for
-    /// streamed requests (tests use short ones).
-    pub fn with_stream_timeouts(connect: Duration, idle: Duration) -> Self {
+    /// Like [`ProxyHandler::new`] with custom time limits for streamed requests
+    /// (tests use short ones).
+    pub fn with_stream_timeouts(stream_timeouts: StreamTimeouts) -> Self {
+        let connect = stream_timeouts.connect;
         let client =
             crate::infra::tls::build_reqwest_client(BUFFERED_TIMEOUT, &[]).unwrap_or_else(|e| {
                 log::warn!("falling back to default reqwest client: {e}");
@@ -99,12 +109,11 @@ impl ProxyHandler {
                     .build()
                     .expect("failed to build HTTP client")
             });
-        let stream_client = crate::infra::tls::build_streaming_reqwest_client(connect, idle, &[])
+        let stream_client = crate::infra::tls::build_streaming_reqwest_client(connect, &[])
             .unwrap_or_else(|e| {
                 log::warn!("falling back to default streaming reqwest client: {e}");
                 Client::builder()
                     .connect_timeout(connect)
-                    .read_timeout(idle)
                     .no_gzip()
                     .no_brotli()
                     .no_deflate()
@@ -112,9 +121,15 @@ impl ProxyHandler {
                     .build()
                     .expect("failed to build streaming HTTP client")
             });
+        let upload_client = crate::infra::tls::build_rustls_config(&[])
+            .map(|tls| upload_client::build(connect, (*tls).clone()))
+            .map_err(|e| log::warn!("uploads are unavailable: {e}"))
+            .ok();
         Self {
             client,
             stream_client,
+            upload_client,
+            stream_timeouts,
         }
     }
 
@@ -248,13 +263,10 @@ impl ProxyHandler {
         })
     }
 
-    /// Forward an HTTP request without buffering either body.
+    /// Forward an HTTP request and stream the response.
     ///
-    /// `body` may be a streamed [`reqwest::Body`] (it is sent once and never
-    /// replayed). The caller streams the response with
-    /// [`reqwest::Response::bytes_stream`]. Uses a connect timeout plus an idle
-    /// timeout between chunks, with no total timeout, so long media playback and
-    /// slow uploads survive. Request headers such as `Range`, `If-Range` and
+    /// The limits are [`StreamTimeouts`]: there is no total timeout, so long
+    /// playback survives. Request headers such as `Range`, `If-Range` and
     /// `If-None-Match` pass through, as do all end-to-end response headers.
     #[allow(clippy::too_many_arguments)]
     pub async fn forward_stream(
@@ -264,9 +276,9 @@ impl ProxyHandler {
         path: &str,
         query: Option<&str>,
         headers: &[(String, String)],
-        body: Option<reqwest::Body>,
+        body: Option<bytes::Bytes>,
         token: Option<&str>,
-    ) -> Result<reqwest::Response, crate::Error> {
+    ) -> Result<StreamedResponse, StreamError> {
         let (mut req, target) = Self::build_request(
             &self.stream_client,
             service_url,
@@ -275,16 +287,53 @@ impl ProxyHandler {
             query,
             headers,
             token,
-        )?;
+        )
+        .map_err(|e| StreamError::Failed(e.to_string()))?;
         if let Some(b) = body {
             req = req.body(b);
         }
         log::debug!("proxy: streaming {method} {}", loggable(&target));
-        let resp = req.send().await.map_err(|e| {
-            crate::Error::Other(format!("proxy request failed: {}", e.without_url()))
-        })?;
+        let resp = stream::send_buffered(req, &self.stream_timeouts).await?;
         log::debug!(
             "proxy: got streamed response status={} from {}",
+            resp.status(),
+            loggable(&target)
+        );
+        Ok(resp)
+    }
+
+    /// Like [`ProxyHandler::forward_stream`], but streams the request body too.
+    /// A pause only counts while nothing moves, so slow uploads survive. The
+    /// body is sent once, never replayed, and redirects are not followed.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn forward_upload(
+        &self,
+        service_url: &str,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        headers: &[(String, String)],
+        body: Upload,
+        token: Option<&str>,
+    ) -> Result<StreamedResponse, StreamError> {
+        let (req, target) = Self::build_request(
+            &self.stream_client,
+            service_url,
+            method,
+            path,
+            query,
+            headers,
+            token,
+        )
+        .map_err(|e| StreamError::Failed(e.to_string()))?;
+        log::debug!("proxy: uploading {method} {}", loggable(&target));
+        let client = self
+            .upload_client
+            .as_ref()
+            .ok_or_else(|| StreamError::Failed("TLS is not configured".into()))?;
+        let resp = body.send(client, req, &self.stream_timeouts).await?;
+        log::debug!(
+            "proxy: upload answered with status={} by {}",
             resp.status(),
             loggable(&target)
         );
@@ -479,6 +528,24 @@ mod tests {
     }
 
     #[test]
+    fn attachment_upload_paths() {
+        for ok in ["general", "dm%3A1", "a.b"] {
+            assert!(is_attachment_upload_path(&format!(
+                "/api/v1/channels/{ok}/attachments"
+            )));
+        }
+        for bad in [
+            "/api/v1/channels//attachments",
+            "/api/v1/channels/a/b/attachments",
+            "/api/v1/channels/a/attachments/att_1",
+            "/api/v1/channels/attachments",
+            "/x/api/v1/channels/a/attachments",
+        ] {
+            assert!(!is_attachment_upload_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn logs_never_include_queries() {
         assert_eq!(
             loggable("http://h/media/att_1?exp=1&sig=secret"),
@@ -527,8 +594,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            resp.text().await.unwrap(),
-            format!("false|bytes=0-9|{base}")
+            resp.bytes().await.unwrap(),
+            format!("false|bytes=0-9|{base}").into_bytes()
         );
     }
 
@@ -818,3 +885,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod stream_tests;

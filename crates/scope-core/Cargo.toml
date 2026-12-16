@@ -25,6 +25,14 @@ directories = "6"
 thiserror = "2"
 log = "0.4"
 futures-util = "0.3"
+bytes = "1"
+# Upload client (infra/proxy/upload_client.rs); the same crates reqwest uses.
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+tower-service = "0.3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util", "macros"] }

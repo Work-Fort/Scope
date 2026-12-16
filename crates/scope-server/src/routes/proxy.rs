@@ -4,10 +4,15 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use futures_util::StreamExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::state::AppState;
+
+/// Largest request body passed to a backend, except for attachment uploads: these
+/// are streamed, all others are buffered.
+const MAX_BODY_LEN: usize = 10 * 1024 * 1024;
 
 /// Exchange a session cookie for a JWT via Passport's /v1/token endpoint,
 /// without checking the cache. Used by fort_session to bootstrap Pylon auth.
@@ -220,33 +225,67 @@ pub async fn proxy_handler(
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
 
-    // Stream the request body (uploads up to Sharkfin's 50 MiB and beyond):
-    // no buffering and no proxy-side size cap.
-    let has_body = req.headers().contains_key("transfer-encoding")
-        || req
-            .headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .is_some_and(|n| n > 0);
-    let body = has_body.then(|| reqwest::Body::wrap_stream(req.into_body().into_data_stream()));
-
-    match state
-        .proxy
-        .forward_stream(
-            &base_url,
-            &method,
-            &service_path,
-            query.as_deref(),
-            &headers,
-            body,
-            token.as_deref(),
-        )
-        .await
-    {
+    let query = query.as_deref();
+    let token = token.as_deref();
+    let result =
+        if method == "POST" && scope_core::infra::proxy::is_attachment_upload_path(&service_path) {
+            // Streamed and without a cap: Sharkfin enforces its limit and answers
+            // 413 itself.
+            let body = scope_core::infra::proxy::Upload::new(req.into_body().into_data_stream());
+            state
+                .proxy
+                .forward_upload(
+                    &base_url,
+                    &method,
+                    &service_path,
+                    query,
+                    &headers,
+                    body,
+                    token,
+                )
+                .await
+        } else {
+            let body = match read_body(req).await {
+                Ok(b) => b,
+                Err(resp) => return *resp,
+            };
+            state
+                .proxy
+                .forward_stream(
+                    &base_url,
+                    &method,
+                    &service_path,
+                    query,
+                    &headers,
+                    body,
+                    token,
+                )
+                .await
+        };
+    match result {
         Ok(resp) => streamed_response(resp),
-        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+        Err(e) => (e.status(), e.to_string()).into_response(),
     }
+}
+
+/// Buffers a request body of at most [`MAX_BODY_LEN`]; `Err` is the answer to a
+/// larger or broken one.
+async fn read_body(req: Request) -> Result<Option<axum::body::Bytes>, Box<Response>> {
+    let mut stream = req.into_body().into_data_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| {
+            Box::new((StatusCode::BAD_REQUEST, format!("body read failed: {e}")).into_response())
+        })?;
+        if body.len() + chunk.len() > MAX_BODY_LEN {
+            scope_core::infra::proxy::discard_body(stream);
+            return Err(Box::new(
+                (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((!body.is_empty()).then(|| body.into()))
 }
 
 /// Converts a backend response into an axum response without buffering it.
@@ -255,7 +294,7 @@ pub async fn proxy_handler(
 /// including `Content-Length`, `Content-Range`, `Accept-Ranges`, `ETag`,
 /// `Content-Disposition`, `Cache-Control`, CSP and `X-Content-Type-Options`.
 /// Hop-by-hop headers are dropped: the outer server owns the framing.
-fn streamed_response(resp: reqwest::Response) -> Response {
+fn streamed_response(resp: scope_core::infra::proxy::StreamedResponse) -> Response {
     let mut response = Response::builder().status(resp.status().as_u16());
     for (key, value) in resp.headers() {
         if scope_core::infra::proxy::is_hop_by_hop(key.as_str()) {
@@ -385,7 +424,7 @@ async fn handle_ws_pipe(
     token: Option<&str>,
 ) -> Result<(), scope_core::Error> {
     use axum::extract::ws::{CloseFrame, Message as AxumMsg};
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as TungsteniteMsg};
 
     // Build the backend WS request with optional auth

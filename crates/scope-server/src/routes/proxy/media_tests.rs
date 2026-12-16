@@ -1,6 +1,9 @@
 //! End-to-end tests of the `/forts/{fort}/api/{*rest}` proxy against a stub
 //! backend that behaves like Sharkfin's signed `/media` and upload routes.
 
+#[path = "../../../../scope-core/src/infra/proxy/big_transfer.rs"]
+mod big_transfer;
+
 use super::proxy_handler;
 use crate::state::AppState;
 use axum::{
@@ -11,9 +14,13 @@ use axum::{
     routing::{any, get, post},
     Router,
 };
+use big_transfer::{
+    big_body, big_response, check_big_body, check_upload, post_then_read, BIG, MAX_IN_FLIGHT,
+};
 use futures_util::StreamExt;
+use scope_core::infra::proxy::{ProxyHandler, StreamTimeouts};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
@@ -99,23 +106,20 @@ fn header(h: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Uploads: counts bytes and a running checksum without buffering.
+/// Uploads: counts the bytes without buffering them.
 async fn upload_handler(req: Request) -> impl IntoResponse {
+    let query = req.uri().query().unwrap_or_default().to_string();
     let auth = header(req.headers(), "authorization").unwrap_or_default();
-    let filename = header(req.headers(), "x-filename").unwrap_or_default();
     let declared = header(req.headers(), "content-length").unwrap_or_default();
     let mut stream = req.into_body().into_data_stream();
-    let (mut n, mut sum) = (0u64, 0u64);
-    while let Some(chunk) = stream.next().await {
-        for b in chunk.unwrap() {
-            sum = sum.wrapping_mul(31).wrapping_add(b as u64);
-            n += 1;
-        }
+    let mut n = 0;
+    while let Some(Ok(chunk)) = stream.next().await {
+        n += chunk.len();
     }
-    format!("{n} {sum} {auth} {filename} {declared}")
+    format!("{n} {declared} {query} {auth}")
 }
 
-async fn proxy_app(backend: &str, proxy: scope_core::infra::proxy::ProxyHandler) -> String {
+async fn proxy_app(backend: &str, proxy: ProxyHandler) -> String {
     let store = scope_core::open_store(":memory:").await.unwrap();
     let discovery = Arc::new(scope_core::infra::discovery::ServiceDiscovery::new());
     let svc: scope_core::domain::TrackedService = serde_json::from_value(serde_json::json!({
@@ -278,89 +282,144 @@ async fn unsigned_requests_still_get_the_fort_token() {
     );
 }
 
+const UPLOAD: &str = "/forts/default/api/sharkfin/api/v1/channels/dm%3A1/attachments";
+
 #[tokio::test]
-async fn fifty_mib_upload_streams_through() {
+async fn upload_keeps_length_query_and_gets_the_token() {
     let (backend, _seen) = media_backend().await;
     let proxy = proxy_app(&backend, Default::default()).await;
-    const LEN: usize = 50 * 1024 * 1024;
-    let data: Vec<u8> = (0..LEN).map(|i| (i * 7 % 256) as u8).collect();
-    let expected_sum = data
-        .iter()
-        .fold(0u64, |s, b| s.wrapping_mul(31).wrapping_add(*b as u64));
+    let text = client()
+        .post(format!("{proxy}{UPLOAD}?filename=a%20b.png&width=3"))
+        .body(vec![1; 5000])
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(text, "5000 5000 filename=a%20b.png&width=3 Bearer fort-jwt");
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn upload_of_500_mib_streams_with_bounded_memory() {
+    let sent = Arc::new(AtomicU64::new(0));
+    let s = sent.clone();
+    let app = Router::new().route(
+        "/api/v1/channels/{channel}/attachments",
+        post(move |req: Request| check_upload(req, s.clone())),
+    );
+    let proxy = proxy_app(&serve(app).await, Default::default()).await;
     let resp = client()
-        .post(format!(
-            "{proxy}/forts/default/api/sharkfin/api/v1/channels/general/attachments"
-        ))
-        .header("content-type", "application/octet-stream")
-        .header("x-filename", "big.bin")
-        .body(data)
+        .post(format!("{proxy}{UPLOAD}"))
+        .header("content-length", BIG)
+        .body(reqwest::Body::wrap_stream(big_body(sent)))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 200);
     let text = resp.text().await.unwrap();
-    assert_eq!(
-        text,
-        format!("{LEN} {expected_sum} Bearer fort-jwt big.bin {LEN}")
-    );
+    let (len, in_flight) = text.split_once(' ').unwrap();
+    assert_eq!(len, BIG.to_string());
+    let in_flight: u64 = in_flight.parse().unwrap();
+    assert!(in_flight < MAX_IN_FLIGHT, "{in_flight} bytes in flight");
 }
 
-#[tokio::test]
-async fn large_response_streams_with_bounded_in_flight_data() {
-    const CHUNK: usize = 1024 * 1024;
-    const CHUNKS: u64 = 256; // 256 MiB
-    let produced = Arc::new(AtomicU64::new(0));
-    let p = produced.clone();
-    let app = Router::new().route(
-        "/big",
-        get(move || {
-            let p = p.clone();
-            async move {
-                let stream = futures_util::stream::iter(0..CHUNKS).map(move |_| {
-                    p.fetch_add(CHUNK as u64, Ordering::SeqCst);
-                    Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![7u8; CHUNK]))
-                });
-                Response::builder()
-                    .header("content-length", CHUNK as u64 * CHUNKS)
-                    .body(Body::from_stream(stream))
-                    .unwrap()
-            }
-        }),
-    );
-    let backend = serve(app).await;
-    let proxy = proxy_app(&backend, Default::default()).await;
-
+#[tokio::test(flavor = "multi_thread")]
+async fn download_of_500_mib_streams_with_bounded_memory() {
+    let sent = Arc::new(AtomicU64::new(0));
+    let s = sent.clone();
+    let app = Router::new().route("/media/{id}", get(move || async move { big_response(s) }));
+    let proxy = proxy_app(&serve(app).await, Default::default()).await;
     let resp = client()
-        .get(format!("{proxy}/forts/default/api/sharkfin/big"))
+        .get(format!(
+            "{proxy}/forts/default/api/sharkfin/media/att_1?{SIGNED_QUERY}"
+        ))
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 200);
-    assert_eq!(
-        resp.headers()["content-length"],
-        (CHUNK as u64 * CHUNKS).to_string()
+    assert_eq!(resp.headers()["content-length"], BIG.to_string());
+    let (len, in_flight) = check_big_body(resp.bytes_stream(), &sent).await;
+    assert_eq!(len, BIG);
+    assert!(in_flight < MAX_IN_FLIGHT, "{in_flight} bytes in flight");
+}
+
+/// Sharkfin refuses at once and closes; the browser is still sending.
+#[tokio::test(flavor = "multi_thread")]
+async fn early_413_reaches_a_client_that_is_still_sending() {
+    let app = Router::new().route(
+        "/api/v1/channels/{channel}/attachments",
+        post(|| async { (StatusCode::PAYLOAD_TOO_LARGE, "file too large END") }),
     );
-    let mut stream = resp.bytes_stream();
-    let (mut received, mut max_in_flight, mut n) = (0u64, 0u64, 0u64);
-    while let Some(chunk) = stream.next().await {
-        received += chunk.unwrap().len() as u64;
-        let in_flight = produced.load(Ordering::SeqCst).saturating_sub(received);
-        max_in_flight = max_in_flight.max(in_flight);
-        n += 1;
-        if n % 64 == 0 {
-            // A slow reader: the proxy must apply backpressure, not buffer.
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    let proxy = proxy_app(&serve(app).await, Default::default()).await;
+    let addr = proxy.trim_start_matches("http://");
+    for _ in 0..10 {
+        let resp = post_then_read(addr, UPLOAD, "", 64 * 1024 * 1024).await;
+        assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
+        assert!(resp.ends_with("file too large END"), "{resp}");
     }
-    assert_eq!(received, CHUNK as u64 * CHUNKS);
-    // Data produced by the backend but not yet received by the client is
-    // all that can sit in the proxy (plus kernel socket buffers). A buffering
-    // proxy would hold the full 256 MiB.
-    assert!(
-        max_in_flight < 48 * 1024 * 1024,
-        "proxy held {max_in_flight} bytes in flight"
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_routes_keep_the_body_cap() {
+    let app = Router::new().route(
+        "/api/v1/import",
+        post(|b: axum::body::Bytes| async move { b.len().to_string() })
+            .layer(axum::extract::DefaultBodyLimit::disable()),
     );
+    let proxy = proxy_app(&serve(app).await, Default::default()).await;
+    let path = "/forts/default/api/sharkfin/api/v1/import";
+    let ok = client()
+        .post(format!("{proxy}{path}"))
+        .body(vec![0; super::MAX_BODY_LEN])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.text().await.unwrap(), super::MAX_BODY_LEN.to_string());
+    // Refused, and the client that is still sending sees why.
+    let addr = proxy.trim_start_matches("http://");
+    let headers = "X-Marker: 1\r\nConnection: close\r\n";
+    let resp = post_then_read(addr, path, headers, 64 * 1024 * 1024).await;
+    assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
+}
+
+fn short_limits() -> ProxyHandler {
+    ProxyHandler::with_stream_timeouts(StreamTimeouts {
+        connect: Duration::from_secs(2),
+        idle: Duration::from_millis(500),
+        response: Duration::from_secs(2),
+    })
+}
+
+#[tokio::test]
+async fn slow_upload_survives_and_stalled_upload_fails() {
+    let (backend, _seen) = media_backend().await;
+    let proxy = proxy_app(&backend, short_limits()).await;
+    let steady = futures_util::stream::iter(0..20).then(|_| async {
+        tokio::time::sleep(Duration::from_millis(125)).await;
+        Ok::<_, std::io::Error>(vec![0u8; 100])
+    });
+    let started = Instant::now();
+    let resp = client()
+        .post(format!("{proxy}{UPLOAD}"))
+        .body(reqwest::Body::wrap_stream(steady))
+        .send()
+        .await
+        .unwrap();
+    assert!(started.elapsed() > Duration::from_secs(2));
+    assert_eq!(resp.status(), 200);
+    assert!(resp.text().await.unwrap().starts_with("2000 "));
+
+    let stalled = futures_util::stream::iter([Ok::<_, std::io::Error>(vec![0u8; 100])])
+        .chain(futures_util::stream::pending());
+    let started = Instant::now();
+    let resp = client()
+        .post(format!("{proxy}{UPLOAD}"))
+        .body(reqwest::Body::wrap_stream(stalled))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 504);
+    assert!(started.elapsed() < Duration::from_secs(2));
 }
 
 #[tokio::test]
@@ -406,11 +465,7 @@ async fn stalled_stream_hits_idle_timeout() {
         }),
     );
     let backend = serve(app).await;
-    let handler = scope_core::infra::proxy::ProxyHandler::with_stream_timeouts(
-        Duration::from_secs(2),
-        Duration::from_millis(500),
-    );
-    let proxy = proxy_app(&backend, handler).await;
+    let proxy = proxy_app(&backend, short_limits()).await;
     let started = Instant::now();
     let resp = client()
         .get(format!("{proxy}/forts/default/api/sharkfin/stall"))
