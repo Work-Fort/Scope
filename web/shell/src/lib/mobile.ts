@@ -477,11 +477,10 @@ export function createWorkFortProviderSignIn(
 }
 
 /**
- * Turns clicks on `target="_blank"` media links into plain navigations: the
- * webview ignores new windows, while Rust saves the file of a navigation to
- * the loopback address instead of following it (`media_download.rs`). Listens on
- * `document` to come before the Tauri opener plugin, which claims such clicks on
- * `window` to open them in the browser.
+ * Turns clicks on `target="_blank"` media links into plain navigations, so that
+ * saving a file doesn't depend on how the webview treats new windows. Rust saves
+ * the file behind the loopback address instead of following it, and never opens
+ * that address in the browser (`external_links.rs`, `media_download.rs`).
  */
 export function installMediaLinkHandler(
   media: WorkFortMedia,

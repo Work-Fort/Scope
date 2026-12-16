@@ -5,6 +5,8 @@ mod auth;
 mod bell_routes;
 #[cfg(desktop)]
 mod desktop_notify;
+#[cfg(desktop)]
+mod external_links;
 mod hour_cycle;
 mod loopback;
 #[cfg(desktop)]
@@ -238,11 +240,23 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     atk_guard::install();
 
+    #[cfg_attr(mobile, allow(unused_mut))]
+    let mut context = tauri::generate_context!();
+    #[cfg(desktop)]
+    for window in &mut context.config_mut().app.windows {
+        window.create = false; // see `create_main_window`
+    }
+
     let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
     #[cfg(desktop)]
     let builder = builder
-        .plugin(tauri_plugin_opener::init())
-        .plugin(media_download::plugin())
+        .plugin(
+            // Its click handler asks for a permission the page doesn't have,
+            // and would keep clicks from `external_links.rs`.
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .on_window_event(|window, event| {
             // Closing the main window quits Scope Desktop outright: no tray icon,
             // no background daemon, and the mTLS kill-switch guarantee holds.
@@ -357,14 +371,28 @@ pub fn run() {
             #[cfg(desktop)]
             desktop_notify::start(app.handle().clone(), state.clone());
             app.manage(state);
+            #[cfg(desktop)]
+            create_main_window(app)?;
 
             tauri::async_runtime::spawn(async move {
                 background_refresh(refresh_state).await;
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
+}
+
+/// Builds the main window from `tauri.conf.json` with the link rules of
+/// `external_links.rs`. Those need `AppState` and can only be set on a window
+/// that isn't built yet, so on desktop Tauri doesn't create it by itself.
+#[cfg(desktop)]
+fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
+    for config in &app.config().app.windows {
+        let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
+        external_links::install(builder, app.handle()).build()?;
+    }
+    Ok(())
 }
 
 /// Background task: checks all fort tokens every REFRESH_INTERVAL.
