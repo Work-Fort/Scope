@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification small icon: white silhouette of the WorkFort star-fort
+     (the two overlaid hexagons of src-tauri/icons/workfort-logo.svg). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M128,14L226,71L226,185L128,242L30,185L30,71Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M242,128L185,226L71,226L14,128L71,30L185,30Z" />
+</vector>

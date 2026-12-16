@@ -409,7 +409,7 @@ class SharkfinNotificationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_workfort)
             .setContentTitle("WorkFort")
             .setContentText(status)
             .setOngoing(true)
@@ -449,7 +449,7 @@ class SharkfinNotificationService : Service() {
         )
 
         val builder = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_workfort)
             .setContentTitle(msg.title)
             .setAutoCancel(true)
             .setContentIntent(pi)
@@ -511,7 +511,7 @@ class SharkfinNotificationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notif = NotificationCompat.Builder(this, CHANNEL_URGENT)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_workfort)
             .setContentTitle("WorkFort sign-in required")
             .setContentText("Your session expired. Tap to sign in again.")
             .setAutoCancel(true)
