@@ -242,4 +242,17 @@ describe('theme knobs store', () => {
     s.setKnob('--void-font-size', '1rem');
     expect(html().style.getPropertyValue('--void-font-size')).toBe('1rem');
   });
+
+  describe('formatKnobValue', () => {
+    it('rounds to the step precision and adds the unit', async () => {
+      const { formatKnobValue } = await load();
+      expect(formatKnobValue({ step: 1, unit: 'px' }, 10)).toBe('10 px');
+      expect(formatKnobValue({ step: 1, unit: 'px' }, '9.6px')).toBe('10 px');
+      expect(formatKnobValue({ step: 0.05, unit: '' }, 0.30000000000000004)).toBe('0.3');
+      expect(formatKnobValue({ step: 0.001 }, 0.0041)).toBe('0.004');
+      expect(formatKnobValue({ step: 0.03125, unit: 'rem' }, '0.9375rem')).toBe('0.9375 rem');
+      expect(formatKnobValue({ step: 1e-7 }, 0.12345678)).toBe('0.1234568');
+      expect(formatKnobValue({ step: 1 }, 'abc')).toBe('');
+    });
+  });
 });

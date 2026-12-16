@@ -1,4 +1,4 @@
-import { For, Show, createSignal, type Component } from 'solid-js';
+import { For, Show, createSignal, onCleanup, type Component } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { hasNativeDictation } from '../lib/mobile';
 import {
@@ -34,6 +34,17 @@ const percent = (scale: number) => Math.round(scale * 100);
 /** Shell preferences. Every change applies and persists immediately. */
 const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props) => {
   const [tab, setTab] = createSignal('general');
+
+  // The Theme tab's Undo / Reset bar sticks just below the (sticky) tab strip:
+  // track the strip's height, which follows the text size and theme.
+  let dialog: HTMLElementTagNameMap['void-dialog'] | undefined;
+  function trackTabStrip(list: HTMLElement) {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() =>
+      dialog?.style.setProperty('--settings-tabs-block-size', `${list.offsetHeight}px`));
+    observer.observe(list);
+    onCleanup(() => observer.disconnect());
+  }
   function handleTextSize(e: CustomEvent<{ value: number | null }>) {
     const { value } = e.detail;
     if (value !== null) applyTextScale(snapTextScale(value / 100));
@@ -44,7 +55,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
 
   return (
     <Portal>
-      <void-dialog class="settings" open={props.open} on:void-close={() => props.onClose()}>
+      <void-dialog ref={dialog} class="settings" open={props.open} on:void-close={() => props.onClose()}>
         <void-dialog-title>Settings</void-dialog-title>
         <void-dialog-body>
           <void-tabs
@@ -54,16 +65,16 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
               if (e.target === e.currentTarget) setTab(e.detail.value);
             }}
           >
-            <void-tabs-list>
+            <void-tabs-list ref={trackTabStrip}>
               <void-tabs-trigger value="general">General</void-tabs-trigger>
               <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
             </void-tabs-list>
             <void-tabs-content value="general">
               <void-rows>
                 <void-row>
-                  <void-row-text><span>Theme</span></void-row-text>
+                  <void-row-text><span>Colour scheme</span></void-row-text>
                   <void-segmented-control
-                    aria-label="Theme"
+                    aria-label="Colour scheme"
                     value={theme()}
                     on:void-change={(e: CustomEvent<{ value: string }>) => applyTheme(e.detail.value as Theme)}
                   >
@@ -87,10 +98,10 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
                   </void-segmented-control>
                 </void-row>
                 <void-row>
-                  <void-row-text><span>Text size</span></void-row-text>
+                  <void-row-text><span>Text zoom</span></void-row-text>
                   {/* Digits only: keep the floating dictation button away from it. */}
                   <void-number-input
-                    label="Text size"
+                    label="Text zoom"
                     unit="%"
                     data-wf-voice="off"
                     min={percent(MIN_TEXT_SCALE)}

@@ -11,6 +11,7 @@ import {
   canReset,
   canUndo,
   exportTheme,
+  formatKnobValue,
   importTheme,
   resetToFortDefault,
   resolvedTheme,
@@ -25,6 +26,22 @@ import {
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const CUSTOM_FONT = '__custom';
 
+const PILL_LABEL = 'Pill';
+
+/**
+ * Width of the value column: the longest value any slider knob can show, so
+ * the column lines up and never runs past the row.
+ */
+const VALUE_WIDTH = `${Math.max(
+  PILL_LABEL.length,
+  ...KNOBS.filter((k) => k.type !== 'fontFamily').flatMap((k) => {
+    const min = k.min ?? 0;
+    const max = k.max ?? 100;
+    const step = k.step ?? 1;
+    return [min, max, min + step, max - step].map((v) => formatKnobValue(k, v).length);
+  }),
+)}ch`;
+
 /** A slider for a number or dimension knob, from its range in knobs.json. */
 const KnobSlider: Component<{ knob: Knob }> = (props) => {
   const k = props.knob;
@@ -33,19 +50,21 @@ const KnobSlider: Component<{ knob: Knob }> = (props) => {
   const isPill = () => !!k.pill && raw() >= k.pill.from;
   const send = (value: number, live: boolean) => setKnob(k.name, `${value}${unit}`, live);
   return (
-    <>
+    <div class="theme-settings__control">
       <void-slider
         aria-label={k.label}
         attr:data-knob={k.name}
         min={k.min ?? 0}
         max={k.max ?? 100}
         step={k.step ?? 1}
-        show-value
         disabled={isPill()}
         value={isPill() ? (k.max ?? 0) : raw()}
         on:void-input={(e: CustomEvent<{ value: number }>) => send(e.detail.value, true)}
         on:void-change={(e: CustomEvent<{ value: number }>) => send(e.detail.value, false)}
       />
+      <output class="theme-settings__value" attr:data-knob-value={k.name}>
+        {isPill() ? PILL_LABEL : formatKnobValue(k, raw())}
+      </output>
       <Show when={k.pill}>
         {(pill) => (
           <void-switch
@@ -55,11 +74,11 @@ const KnobSlider: Component<{ knob: Knob }> = (props) => {
             on:void-change={(e: CustomEvent<{ checked: boolean }>) =>
               send(e.detail.checked ? pill().value : (k.max ?? 0), false)}
           >
-            Pill
+            {PILL_LABEL}
           </void-switch>
         )}
       </Show>
-    </>
+    </div>
   );
 };
 
@@ -119,8 +138,9 @@ const ThemeSettings: Component = () => {
   }
 
   return (
-    <div class="theme-settings">
-      <div class="theme-settings__actions">
+    <div class="theme-settings" style={{ '--theme-settings-value-width': VALUE_WIDTH }}>
+      {/* Stays in view below the tab strip while the knob list scrolls. */}
+      <div class="theme-settings__actions theme-settings__toolbar">
         <void-button size="sm" variant="outline" disabled={!canUndo()} on:void-click={() => undo()}>
           Undo
         </void-button>

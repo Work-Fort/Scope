@@ -58,6 +58,28 @@ export function presetValues(theme: ThemeName): Record<KnobName, string> {
   return { ...DEFAULT_VALUES, ...PRESETS[theme] };
 }
 
+/** Number of decimals in a knob's step (0.05 -> 2), the precision its value is shown at. */
+function stepDecimals(step: number | undefined): number {
+  const text = String(step ?? 1);
+  const exp = /e-(\d+)$/.exec(text);
+  if (exp) return Number(exp[1]);
+  return text.split('.')[1]?.length ?? 0;
+}
+
+/**
+ * A slider knob's value as shown beside it: rounded to the knob's step
+ * precision, with its unit from knobs.json when it has one ("10 px").
+ */
+export function formatKnobValue(knob: Pick<Knob, 'step' | 'unit'>, value: number | string): string {
+  const n = typeof value === 'number' ? value : Number.parseFloat(value);
+  if (!Number.isFinite(n)) return '';
+  const shown = new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: stepDecimals(knob.step),
+    useGrouping: false,
+  }).format(n);
+  return knob.unit ? `${shown} ${knob.unit}` : shown;
+}
+
 /**
  * Reads untrusted configuration (a stored override, a fort payload, an
  * imported link or JSON object) through Voidable's `parseKnobs`. `skin: 'none'`
@@ -265,7 +287,7 @@ export function clearThemeHistory(): void {
 // --- Document ---
 
 /**
- * Text size (Settings > General, pinch zoom) multiplies the theme's font size.
+ * Text zoom (Settings > General, pinch zoom) multiplies the theme's font size.
  * Both write `--void-font-size` on `<html>`, so it is set here.
  */
 export function setFontScale(scale: number): void {

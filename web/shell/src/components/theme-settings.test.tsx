@@ -108,4 +108,29 @@ describe('ThemeSettings', () => {
     expect(alert.textContent).toContain('accent-hue');
     expect(alert.textContent).toContain('not a number');
   });
+
+  it('shows each slider value in a value column, rounded to its step, with its unit', () => {
+    const value = (name: string) =>
+      document.querySelector(`[data-knob-value="${name}"]`)?.textContent;
+    for (const k of knobsJson.knobs) {
+      if (k.type === 'fontFamily') continue;
+      expect(value(k.name), k.name).toBeTruthy();
+    }
+    expect(value('--void-radius')).toBe('8 px'); // aurora's radius
+    expect(value('--void-font-size')).toBe('0.875 rem');
+    // A float-noisy slider value is shown rounded; the slider keeps its value.
+    fire(knob('--void-contrast'), 'void-change', { value: 0.30000000000000004 });
+    expect(value('--void-contrast')).toBe('0.3');
+    expect(knob('--void-contrast').value).toBe(Number.parseFloat(store.resolvedTheme().values['--void-contrast']));
+    const width = (document.querySelector('.theme-settings') as HTMLElement).style
+      .getPropertyValue('--theme-settings-value-width');
+    expect(width).toMatch(/^\d+ch$/);
+  });
+
+  it('keeps Undo and Reset in a toolbar above the knob list', () => {
+    const toolbar = document.querySelector('.theme-settings__toolbar')!;
+    expect(toolbar).toBe(document.querySelector('.theme-settings')!.firstElementChild);
+    expect([...toolbar.querySelectorAll('void-button')].map((b) => b.textContent?.trim()))
+      .toEqual(['Undo', 'Reset to fort default']);
+  });
 });
