@@ -733,3 +733,51 @@ void-nav-bar {
   -webkit-user-select: none;
   user-select: none;
 }
+
+/* --- Settings > Theme --- */
+.settings void-dialog-body {
+  min-block-size: 0;
+}
+
+.settings void-tabs-content {
+  padding-block-start: var(--void-space-md);
+}
+
+.theme-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-md);
+}
+
+.theme-settings__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-xs);
+}
+
+.theme-settings__heading {
+  margin: 0;
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text-muted);
+}
+
+.theme-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-sm);
+}
+
+.theme-settings__group void-row-text {
+  flex: 0 0 8.5rem;
+}
+
+.theme-settings void-slider {
+  flex: 1 1 10rem;
+  min-inline-size: 10rem;
+}
+
+.theme-settings__rejected ul {
+  margin: var(--void-space-xs) 0 0;
+  padding-inline-start: 1.25em;
+}

@@ -141,4 +141,20 @@ describe('SettingsDialog', () => {
     dialog.toggleAttribute('open', false);
     expect(isShellBusyForReload()).toBe(false);
   });
+
+  it('splits General and Theme into tabs and builds the Theme tab when shown', () => {
+    mount();
+    const tabs = document.querySelector('void-tabs') as Control;
+    const triggers = [...tabs.querySelectorAll('void-tabs-trigger')].map((t) => [t.getAttribute('value'), t.textContent]);
+    expect(triggers).toEqual([['general', 'General'], ['theme', 'Theme']]);
+    expect(tabs.value).toBe('general');
+    expect(segmented('Theme')).toBeTruthy();
+    expect(document.querySelector('.theme-settings')).toBeNull();
+    // A control's own void-change bubbles through the tabs: not a tab switch.
+    change(segmented('Menu side'), 'left');
+    expect(tabs.value).toBe('general');
+    change(tabs, 'theme');
+    expect(document.querySelector('.theme-settings')).not.toBeNull();
+    expect(document.querySelector('select[aria-label="Preset"]')).not.toBeNull();
+  });
 });

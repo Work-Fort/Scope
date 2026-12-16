@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { setAndroidSystemBarTheme } from '../lib/mobile';
+import { setFontScale } from './theme-knobs';
 
 export type Theme = 'dark' | 'light';
 export type Handedness = 'left' | 'right';
@@ -10,7 +11,6 @@ const TEXT_SCALE_KEY = 'wf-text-scale';
 export const MIN_TEXT_SCALE = 0.8;
 export const MAX_TEXT_SCALE = 1.8;
 export const TEXT_SCALE_STEP = 0.05;
-const BASE_FONT_REM = 0.875;
 
 function getInitialTheme(): Theme {
   if (typeof window === 'undefined') return 'dark';
@@ -91,16 +91,8 @@ export function showTextScaleHud(durationMs = 900): void {
 export function applyTextScale(next: number, persist = true, showHud = false): void {
   const clamped = clampTextScale(next);
   setTextScale(clamped);
-  if (typeof document !== 'undefined') {
-    if (clamped === 1) {
-      document.documentElement.style.removeProperty('--void-font-size');
-    } else {
-      document.documentElement.style.setProperty(
-        '--void-font-size',
-        `${(BASE_FONT_REM * clamped).toFixed(4)}rem`,
-      );
-    }
-  }
+  // Scales the theme's font size (Settings > Theme).
+  setFontScale(clamped);
   if (persist && typeof window !== 'undefined') {
     if (clamped === 1) {
       localStorage.removeItem(TEXT_SCALE_KEY);
