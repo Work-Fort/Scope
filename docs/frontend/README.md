@@ -10,4 +10,5 @@
    - [Vue](./getting-started/vue.md)
    - [Svelte](./getting-started/svelte.md)
    - [Web Components / Vanilla JS](./getting-started/web-components.md)
-6. [Dev Workflow](./dev-workflow.md) — Running in development, troubleshooting
+6. [Provider Sign-In](./provider-sign-in.md) — Starting a ChatGPT sign-in from a service page (desktop app)
+7. [Dev Workflow](./dev-workflow.md) — Running in development, troubleshooting

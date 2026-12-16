@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check that a Go age program can decrypt a provider sign-in"
+set -euo pipefail
+
+cargo test -p workfort a_go_program_can_decrypt_the_delivery -- --ignored --exact \
+  provider_signin::tests::a_go_program_can_decrypt_the_delivery

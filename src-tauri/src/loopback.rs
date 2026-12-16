@@ -6,6 +6,11 @@
 //! confirmation page, emits the full callback URL to the frontend, focuses the
 //! main window, and shuts down. It also stops on timeout, on cancel, or when a
 //! newer login replaces it.
+//!
+//! [`PrivateListener`] is a second, independent listener for provider sign-ins
+//! (`provider_signin.rs`). It picks its own free port, hands the callback to its
+//! Rust caller instead of the frontend, and neither it nor the WorkFort listener
+//! can stop the other.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -139,20 +144,32 @@ async fn read_request_head(stream: &mut TcpStream) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Reads one request, replies, and returns the callback URL if it matched.
+/// A matching callback whose browser tab is still waiting for its page.
+struct Callback {
+    url: String,
+    stream: TcpStream,
+}
+
+async fn write_page(mut stream: TcpStream, response: &[u8]) {
+    let _ = stream.write_all(response).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Reads one request. Returns it unanswered if it is the matching callback;
+/// answers anything else.
 async fn handle_connection(
     mut stream: TcpStream,
     target: &LoopbackTarget,
     expected_state: &str,
-) -> Option<String> {
+) -> Option<Callback> {
     let head = read_request_head(&mut stream).await?;
-    let outcome = classify_request(&head, target, expected_state);
-    let response = match &outcome {
-        Outcome::Complete { .. } => html_response(
-            "200 OK",
-            "Sign-in complete",
-            "You can close this tab and return to WorkFort.",
-        ),
+    let response = match classify_request(&head, target, expected_state) {
+        Outcome::Complete { callback_url } => {
+            return Some(Callback {
+                url: callback_url,
+                stream,
+            })
+        }
         Outcome::BadState => html_response(
             "400 Bad Request",
             "Sign-in link expired",
@@ -160,24 +177,37 @@ async fn handle_connection(
         ),
         Outcome::NotFound => html_response("404 Not Found", "Not found", ""),
     };
-    let _ = stream.write_all(&response).await;
-    let _ = stream.shutdown().await;
-    match outcome {
-        Outcome::Complete { callback_url } => Some(callback_url),
-        _ => None,
-    }
+    write_page(stream, &response).await;
+    None
 }
 
-/// Serves requests until a matching callback arrives; returns its URL.
-///
-/// Each connection runs on its own task, so an idle preconnect socket can
-/// never block the real redirect. All connection tasks are aborted when this
-/// returns (the `JoinSet` is dropped).
+/// Serves requests until a matching callback arrives, confirms it to the
+/// browser, and returns its URL.
 async fn serve_until_callback<L: Accept>(
     listener: L,
     target: LoopbackTarget,
     expected_state: String,
 ) -> Option<String> {
+    let callback = accept_callback(&listener, target, expected_state).await;
+    let page = html_response(
+        "200 OK",
+        "Sign-in complete",
+        "You can close this tab and return to WorkFort.",
+    );
+    write_page(callback.stream, &page).await;
+    Some(callback.url)
+}
+
+/// Serves requests until a matching callback arrives.
+///
+/// Each connection runs on its own task, so an idle preconnect socket can
+/// never block the real redirect. All connection tasks are aborted when this
+/// returns (the `JoinSet` is dropped).
+async fn accept_callback<L: Accept>(
+    listener: &L,
+    target: LoopbackTarget,
+    expected_state: String,
+) -> Callback {
     let target = std::sync::Arc::new(target);
     let expected_state = std::sync::Arc::<str>::from(expected_state);
     let mut conns = tokio::task::JoinSet::new();
@@ -202,8 +232,8 @@ async fn serve_until_callback<L: Accept>(
                 });
             }
             Some(done) = conns.join_next(), if !conns.is_empty() => {
-                if let Ok(Some(callback_url)) = done {
-                    return Some(callback_url);
+                if let Ok(Some(callback)) = done {
+                    return callback;
                 }
             }
         }
@@ -240,7 +270,90 @@ async fn bind_loopback(port: u16) -> std::io::Result<TcpListener> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("bind failed")))
 }
 
-/// Stops any running loopback listener.
+/// Port of the WorkFort sign-in redirect. [`PrivateListener`] never takes it.
+#[cfg(desktop)]
+const WORKFORT_PORT: u16 = 16199;
+
+#[cfg(desktop)]
+const CALLBACK_PATH: &str = "/auth/callback";
+
+/// A one-shot listener on its own free port. It belongs to its owner: dropping
+/// it closes the port.
+#[cfg(desktop)]
+pub struct PrivateListener {
+    listener: TcpListener,
+    port: u16,
+}
+
+#[cfg(desktop)]
+impl PrivateListener {
+    pub async fn bind() -> std::io::Result<Self> {
+        let mut listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        if listener.local_addr()?.port() == WORKFORT_PORT {
+            // Bind again before the first one is dropped, to get another port.
+            listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        }
+        let port = listener.local_addr()?.port();
+        Ok(Self { listener, port })
+    }
+
+    pub fn redirect_uri(&self) -> String {
+        format!("http://127.0.0.1:{}{CALLBACK_PATH}", self.port)
+    }
+
+    /// Waits for the redirect carrying `expected_state`, then closes the port.
+    /// The browser keeps waiting until [`WaitingBrowser::reply`] is called.
+    pub async fn wait(self, expected_state: &str) -> (Url, WaitingBrowser) {
+        let target = LoopbackTarget {
+            port: self.port,
+            path: CALLBACK_PATH.into(),
+        };
+        loop {
+            let callback =
+                accept_callback(&self.listener, target.clone(), expected_state.into()).await;
+            if let Ok(url) = Url::parse(&callback.url) {
+                return (url, WaitingBrowser(callback.stream));
+            }
+        }
+    }
+}
+
+/// The browser tab that delivered a callback and is waiting for its page.
+#[cfg(desktop)]
+pub struct WaitingBrowser(TcpStream);
+
+#[cfg(desktop)]
+impl WaitingBrowser {
+    /// Shows a page with plain text.
+    pub async fn reply(self, title: &str, message: &str) {
+        let page = html_response("200 OK", &escape_html(title), &escape_html(message));
+        write_page(self.0, &page).await;
+    }
+}
+
+#[cfg(desktop)]
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Brings the app back to the front after the browser is done.
+pub fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(desktop)]
+    {
+        use tauri::Manager;
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+}
+
+/// Stops the running WorkFort sign-in listener, if any.
 pub fn cancel() {
     if let Some(handle) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         handle.abort();
@@ -263,8 +376,6 @@ pub async fn start<R: tauri::Runtime>(
     let (bound_tx, bound_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
     let handle = tauri::async_runtime::spawn(async move {
         use tauri::Emitter;
-        #[cfg(desktop)]
-        use tauri::Manager;
         let listener = match bind_loopback(target.port).await {
             Ok(listener) => {
                 let _ = bound_tx.send(Ok(()));
@@ -288,12 +399,7 @@ pub async fn start<R: tauri::Runtime>(
                 if let Err(e) = app.emit(CALLBACK_EVENT, callback_url) {
                     log::warn!("failed to emit OIDC callback: {e}");
                 }
-                #[cfg(desktop)]
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                focus_main_window(&app);
             }
             Ok(None) => log::warn!("OIDC loopback listener stopped without a callback"),
             Err(_) => log::info!("OIDC loopback listener timed out"),
@@ -442,6 +548,22 @@ mod tests {
         assert_eq!(
             url,
             format!("http://127.0.0.1:{port}/auth/callback?code=x&state=s1")
+        );
+    }
+
+    #[tokio::test]
+    async fn private_listener_replies_when_told() {
+        let listener = PrivateListener::bind().await.unwrap();
+        let url = format!("{}?code=x&state=s1", listener.redirect_uri());
+        let get = tokio::spawn(async move { reqwest::get(url).await.unwrap().text().await });
+        let (url, browser) = listener.wait("s1").await;
+        assert_eq!(url.path(), "/auth/callback");
+        assert!(!get.is_finished());
+        browser.reply("Done", "<b>a & b</b>").await;
+        let page = get.await.unwrap().unwrap();
+        assert!(
+            page.contains("<p>&lt;b&gt;a &amp; b&lt;/b&gt;</p>"),
+            "{page}"
         );
     }
 
