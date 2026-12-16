@@ -36,12 +36,16 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
   const [tab, setTab] = createSignal('general');
 
   // The Theme tab's Undo / Reset bar sticks just below the (sticky) tab strip:
-  // track the strip's height, which follows the text size and theme.
+  // track the strip's height, which follows the text size and theme. Use the
+  // fractional border-box size: offsetHeight rounds (32.5px becomes 33px) and
+  // leaves a slit under the strip that the rows scroll through.
   let dialog: HTMLElementTagNameMap['void-dialog'] | undefined;
   function trackTabStrip(list: HTMLElement) {
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() =>
-      dialog?.style.setProperty('--settings-tabs-block-size', `${list.offsetHeight}px`));
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry?.borderBoxSize?.[0]?.blockSize ?? list.offsetHeight;
+      dialog?.style.setProperty('--settings-tabs-block-size', `${height}px`);
+    });
     observer.observe(list);
     onCleanup(() => observer.disconnect());
   }
