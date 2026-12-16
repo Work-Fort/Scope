@@ -114,12 +114,24 @@ export interface WorkFortProviderSignIn {
   cancel(): Promise<void>;
 }
 
+/** An offset that applies from `fromUtcMs` until the next entry. */
+export interface TimeZoneOffset {
+  fromUtcMs: number;
+  /** Local time minus UTC (UTC-6 is -360): the opposite sign to `getTimezoneOffset()`. */
+  offsetMinutes: number;
+}
+
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
     WorkFortAndroid?: WorkFortAndroidBridge;
     __WORKFORT_HOUR_CYCLE__?: 'h23' | 'h12';
     __WORKFORT_TIME_ZONE__?: string;
+    /**
+     * The system's UTC offsets over time, oldest first. Set and cleared together
+     * with `__WORKFORT_TIME_ZONE__`; see `time-zone.ts`.
+     */
+    __WORKFORT_TIME_ZONE_OFFSETS__?: TimeZoneOffset[];
     /**
      * Loopback address for Sharkfin attachments and media in the Tauri app,
      * set before any service UI loads. Undefined on the web and when the
