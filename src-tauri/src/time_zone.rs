@@ -2,12 +2,19 @@
 //!
 //! WebKitGTK/ICU ships its own time-zone rules, which can lag behind the
 //! system tzdata (e.g. America/Edmonton moving to UTC-6 year-round while ICU
-//! still applies MST, UTC-7). When the WebView's current UTC offset disagrees
-//! with the system's, the shell publishes a fixed-offset zone as
-//! `window.__WORKFORT_TIME_ZONE__` / `<html data-time-zone>` so remotes can
-//! pass it to `Intl` as `timeZone` (contract: #scope#4546).
+//! still applies MST, UTC-7). This reads the system's side: its current offset
+//! and every offset change from 2020 to two years ahead. The shell
+//! (`web/shell/src/lib/time-zone.ts`) compares them with the WebView and, when
+//! they disagree, publishes them to remotes (contracts: #scope#4546 and
+//! #sharkfin#894).
 
 use serde::Serialize;
+
+/// 2020-01-01T00:00:00Z, the start of the published range.
+const RANGE_START_SECS: i64 = 1_577_836_800;
+const DAY_SECS: i64 = 24 * 60 * 60;
+/// Two years, counting a leap day.
+const RANGE_AHEAD_SECS: i64 = 731 * DAY_SECS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,30 +23,81 @@ pub struct HostTimeZone {
     pub system_offset_minutes: i32,
     /// System zone name (IANA, e.g. `America/Edmonton`) when known.
     pub system_zone: Option<String>,
-    /// Zone remotes should use, or `None` when the WebView already agrees.
-    pub display_zone: Option<String>,
+    /// The system's current offset as a zone `Intl` accepts.
+    pub fixed_zone: String,
+    /// The system's offsets, oldest first; never empty.
+    pub offsets: Vec<OffsetChange>,
+    /// End of the range that `offsets` covers.
+    pub until_utc_ms: i64,
 }
 
-/// Compares the system's current UTC offset with the WebView's and returns
-/// the display zone the shell should publish.
-///
-/// `webview_offset_minutes` is JavaScript's `new Date().getTimezoneOffset()`
-/// (minutes *west* of UTC, so UTC-6 is `360`). Returns `None` when the system
-/// offset cannot be read.
+/// An offset that applies from `from_utc_ms` until the next entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OffsetChange {
+    pub from_utc_ms: i64,
+    /// Minutes east of UTC (UTC-6 is `-360`).
+    pub offset_minutes: i32,
+}
+
+/// Reads the system's UTC offsets. Returns `None` when they cannot be read.
 #[tauri::command]
-pub fn get_host_time_zone(webview_offset_minutes: i32) -> Option<HostTimeZone> {
-    let system_offset_minutes = system_offset_minutes()?;
+pub fn get_host_time_zone() -> Option<HostTimeZone> {
+    reload_system_zone();
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    )
+    .ok()?;
+    let until = now + RANGE_AHEAD_SECS;
+    let system_offset_minutes = system_offset_minutes_at(now)?;
     Some(HostTimeZone {
         system_offset_minutes,
         system_zone: system_zone_name(),
-        display_zone: display_zone(system_offset_minutes, -webview_offset_minutes),
+        fixed_zone: fixed_offset_zone(system_offset_minutes),
+        offsets: offset_changes(RANGE_START_SECS, until, system_offset_minutes_at)?,
+        until_utc_ms: until * 1000,
     })
 }
 
-/// Returns the zone to publish when the offsets (both minutes east of UTC)
-/// disagree, else `None`.
-fn display_zone(system_east: i32, webview_east: i32) -> Option<String> {
-    (system_east != webview_east).then(|| fixed_offset_zone(system_east))
+/// Lists the offset at `start` and each change up to `end` (Unix seconds).
+///
+/// Looks at one time per day, then bisects to the exact second of a change. An
+/// offset that lasted less than a day could be missed.
+fn offset_changes(
+    start: i64,
+    end: i64,
+    offset_at: impl Fn(i64) -> Option<i32>,
+) -> Option<Vec<OffsetChange>> {
+    let entry = |secs: i64, offset_minutes| OffsetChange {
+        from_utc_ms: secs * 1000,
+        offset_minutes,
+    };
+    let mut offset = offset_at(start)?;
+    let mut changes = vec![entry(start, offset)];
+    let mut day = start;
+    while day < end {
+        let next_day = (day + DAY_SECS).min(end);
+        let next_offset = offset_at(next_day)?;
+        if next_offset != offset {
+            // `before` still has the old offset, `after` no longer does.
+            let (mut before, mut after) = (day, next_day);
+            while after - before > 1 {
+                let middle = before + (after - before) / 2;
+                if offset_at(middle)? == offset {
+                    before = middle;
+                } else {
+                    after = middle;
+                }
+            }
+            changes.push(entry(after, next_offset));
+            offset = next_offset;
+        }
+        day = next_day;
+    }
+    Some(changes)
 }
 
 /// Formats a fixed UTC offset as a zone `Intl` accepts: whole hours as IANA
@@ -69,21 +127,26 @@ unsafe extern "C" {
     fn tzset();
 }
 
-/// The system's current UTC offset (minutes east), from libc `localtime_r`
-/// (`tm_gmtoff`), i.e. the system tzdata.
-#[cfg(unix)]
-fn system_offset_minutes() -> Option<i32> {
-    // SAFETY: `tzset` takes no arguments; `time` with a null pointer only
-    // returns the time; `localtime_r` writes into the zeroed `tm` we own and
-    // returns null on failure.
+/// Picks up `/etc/localtime` / `$TZ` changes made while the app runs:
+/// `localtime_r` is not required to re-read the zone (glibc caches it).
+fn reload_system_zone() {
+    // SAFETY: `tzset` takes no arguments.
+    #[cfg(unix)]
     unsafe {
-        // `localtime_r` is not required to re-read the zone (glibc caches
-        // it); `tzset` picks up `/etc/localtime` / `$TZ` changes made while
-        // the app runs.
-        tzset();
-        let now = libc::time(std::ptr::null_mut());
+        tzset()
+    };
+}
+
+/// The system's UTC offset (minutes east) at a Unix time, from libc
+/// `localtime_r` (`tm_gmtoff`), i.e. the system tzdata.
+#[cfg(unix)]
+fn system_offset_minutes_at(secs: i64) -> Option<i32> {
+    let time = secs as libc::time_t;
+    // SAFETY: `localtime_r` writes into the zeroed `tm` we own and returns null
+    // on failure.
+    unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
+        if libc::localtime_r(&time, &mut tm).is_null() {
             return None;
         }
         i32::try_from(tm.tm_gmtoff / 60).ok()
@@ -91,7 +154,7 @@ fn system_offset_minutes() -> Option<i32> {
 }
 
 #[cfg(not(unix))]
-fn system_offset_minutes() -> Option<i32> {
+fn system_offset_minutes_at(_secs: i64) -> Option<i32> {
     None
 }
 
@@ -120,17 +183,74 @@ fn zone_from_localtime_path(path: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn agreeing_offsets_publish_nothing() {
-        assert_eq!(display_zone(-360, -360), None);
-        assert_eq!(display_zone(0, 0), None);
+    // 2026-03-08T09:00:00Z and 2026-11-01T08:00:00Z, in seconds.
+    const SPRING: i64 = 1_772_960_400;
+    const AUTUMN: i64 = 1_793_520_000;
+
+    fn pairs(changes: Option<Vec<OffsetChange>>) -> Vec<(i64, i32)> {
+        changes
+            .expect("offsets")
+            .iter()
+            .map(|c| (c.from_utc_ms, c.offset_minutes))
+            .collect()
     }
 
-    /// Mocked mismatch: system tzdata says Edmonton is UTC-6 year-round,
-    /// the WebView's ICU still applies MST (UTC-7, getTimezoneOffset 420).
+    /// An Edmonton-style rule change: the clocks go forward and stay there.
     #[test]
-    fn edmonton_icu_mismatch_publishes_fixed_zone() {
-        assert_eq!(display_zone(-360, -420), Some("Etc/GMT+6".to_string()));
+    fn finds_the_exact_second_of_a_rule_change() {
+        let offset_at = |t| Some(if t < SPRING { -420 } else { -360 });
+        let start = SPRING - 100 * DAY_SECS - 12_345;
+        assert_eq!(
+            pairs(offset_changes(start, SPRING + 900 * DAY_SECS, offset_at)),
+            [(start * 1000, -420), (SPRING * 1000, -360)]
+        );
+    }
+
+    #[test]
+    fn finds_half_hour_changes_in_order() {
+        let offset_at = |t| {
+            Some(if (SPRING..AUTUMN).contains(&t) {
+                630
+            } else {
+                660
+            })
+        };
+        assert_eq!(
+            pairs(offset_changes(
+                RANGE_START_SECS,
+                AUTUMN + DAY_SECS,
+                offset_at
+            )),
+            [
+                (RANGE_START_SECS * 1000, 660),
+                (SPRING * 1000, 630),
+                (AUTUMN * 1000, 660)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_zone_without_changes_has_one_entry() {
+        assert_eq!(
+            pairs(offset_changes(RANGE_START_SECS, AUTUMN, |_| Some(330))),
+            [(RANGE_START_SECS * 1000, 330)]
+        );
+    }
+
+    #[test]
+    fn a_change_at_the_end_is_included_and_a_later_one_is_not() {
+        let offset_at = |t| Some(if t < SPRING { 0 } else { 60 });
+        let start = SPRING - 10 * DAY_SECS - 7;
+        assert_eq!(pairs(offset_changes(start, SPRING, offset_at)).len(), 2);
+        assert_eq!(pairs(offset_changes(start, SPRING - 1, offset_at)).len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_offset_gives_no_list() {
+        assert_eq!(
+            offset_changes(RANGE_START_SECS, AUTUMN, |t| (t < SPRING).then_some(0)),
+            None
+        );
     }
 
     #[test]
@@ -159,10 +279,50 @@ mod tests {
         assert_eq!(zone_from_localtime_path("/etc/foo"), None);
     }
 
+    /// Whatever zone this machine uses, the list must match libc on each side
+    /// of every change.
     #[cfg(unix)]
     #[test]
-    fn reads_system_offset() {
-        let offset = system_offset_minutes().expect("localtime_r");
-        assert!((-12 * 60..=14 * 60).contains(&offset));
+    fn reads_system_offsets() {
+        let host = get_host_time_zone().expect("localtime_r");
+        assert!((-12 * 60..=14 * 60).contains(&host.system_offset_minutes));
+        assert_eq!(
+            host.fixed_zone,
+            fixed_offset_zone(host.system_offset_minutes)
+        );
+        assert_eq!(host.offsets[0].from_utc_ms, RANGE_START_SECS * 1000);
+        for pair in host.offsets.windows(2) {
+            let at = pair[1].from_utc_ms / 1000;
+            assert!(pair[0].from_utc_ms < pair[1].from_utc_ms);
+            assert_eq!(
+                system_offset_minutes_at(at - 1),
+                Some(pair[0].offset_minutes)
+            );
+            assert_eq!(system_offset_minutes_at(at), Some(pair[1].offset_minutes));
+        }
+    }
+
+    #[test]
+    fn serializes_the_names_the_shell_reads() {
+        let host = HostTimeZone {
+            system_offset_minutes: -360,
+            system_zone: None,
+            fixed_zone: "Etc/GMT+6".into(),
+            offsets: vec![OffsetChange {
+                from_utc_ms: 1,
+                offset_minutes: -360,
+            }],
+            until_utc_ms: 2,
+        };
+        assert_eq!(
+            serde_json::to_value(host).unwrap(),
+            serde_json::json!({
+                "systemOffsetMinutes": -360,
+                "systemZone": null,
+                "fixedZone": "Etc/GMT+6",
+                "offsets": [{ "fromUtcMs": 1, "offsetMinutes": -360 }],
+                "untilUtcMs": 2,
+            })
+        );
     }
 }

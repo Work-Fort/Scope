@@ -13,12 +13,67 @@ async function load() {
   return import('./time-zone');
 }
 
-function host(displayZone: string | null) {
-  return { systemOffsetMinutes: 0, systemZone: null, displayZone };
+type Offsets = Array<[iso: string, offsetMinutes: number]>;
+
+const list = (offsets: Offsets) =>
+  offsets.map(([iso, offsetMinutes]) => ({ fromUtcMs: Date.parse(iso), offsetMinutes }));
+
+/** The command's reply for a system with these offsets. */
+function host(fixedZone: string, offsets: Offsets, untilUtcMs = Date.parse('2028-12-16T00:00:00Z')) {
+  return { systemOffsetMinutes: 0, systemZone: null, fixedZone, offsets: list(offsets), untilUtcMs };
 }
 
+/** Makes `getTimezoneOffset()` follow these offsets, as the WebView's own rules. */
+function webview(offsets: Offsets) {
+  const entries = list(offsets);
+  vi.spyOn(Date.prototype, 'getTimezoneOffset').mockImplementation(function (this: Date) {
+    const entry = entries.filter((e) => e.fromUtcMs <= this.getTime()).at(-1) ?? entries[0];
+    return -entry.offsetMinutes;
+  });
+}
+
+const START = '2020-01-01T00:00:00Z';
+/** Edmonton-style: the last clock change is in March 2026. */
+const SYSTEM: Offsets = [
+  [START, -420],
+  ['2025-03-09T09:00:00Z', -360],
+  ['2025-11-02T08:00:00Z', -420],
+  ['2026-03-08T09:00:00Z', -360],
+];
+/** The same zone with old rules: back to UTC-7 each winter. */
+const OLD_RULES: Offsets = [
+  ...SYSTEM,
+  ['2026-11-01T08:00:00Z', -420],
+  ['2027-03-14T09:00:00Z', -360],
+  ['2027-11-07T08:00:00Z', -420],
+  ['2028-03-12T09:00:00Z', -360],
+  ['2028-11-05T08:00:00Z', -420],
+];
+
+const CLEARED = [undefined, undefined, undefined];
+
 function published() {
-  return [window.__WORKFORT_TIME_ZONE__, document.documentElement.dataset.timeZone];
+  return [
+    window.__WORKFORT_TIME_ZONE__,
+    document.documentElement.dataset.timeZone,
+    window.__WORKFORT_TIME_ZONE_OFFSETS__,
+  ];
+}
+
+/** Starts detection and waits for the first check. */
+async function start() {
+  const tz = await load();
+  tz.installTimeZone();
+  await tz.timeZoneReady();
+  return tz;
+}
+
+async function refocus() {
+  const calls = invoke.mock.calls.length;
+  window.dispatchEvent(new Event('focus'));
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(calls + 1));
+  // Let the check that awaited the command finish.
+  await new Promise((r) => setTimeout(r));
 }
 
 beforeEach(() => {
@@ -44,65 +99,105 @@ afterEach(() => {
   delete window.__TAURI_INTERNALS__;
   delete window.WorkFortAndroid;
   delete window.__WORKFORT_TIME_ZONE__;
+  delete window.__WORKFORT_TIME_ZONE_OFFSETS__;
   delete document.documentElement.dataset.timeZone;
 });
 
 describe('installTimeZone', () => {
-  it('sends the WebView offset and publishes the zone the host returns', async () => {
-    vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(420);
-    invoke.mockResolvedValue(host('Etc/GMT+6'));
-    const tz = await load();
-    tz.installTimeZone();
-    await tz.timeZoneReady();
+  it('publishes the zone and the offsets when the WebView has old rules', async () => {
+    webview(OLD_RULES);
+    invoke.mockResolvedValue(host('Etc/GMT+6', SYSTEM));
+    await start();
 
-    expect(invoke).toHaveBeenCalledWith('get_host_time_zone', { webviewOffsetMinutes: 420 });
-    expect(published()).toEqual(['Etc/GMT+6', 'Etc/GMT+6']);
-    expect(seen).toEqual([{ timeZone: 'Etc/GMT+6' }]);
+    expect(published()).toEqual(['Etc/GMT+6', 'Etc/GMT+6', list(SYSTEM)]);
+    expect(seen).toEqual([{ timeZone: 'Etc/GMT+6', offsets: list(SYSTEM) }]);
+  });
+
+  it('publishes when they agree today but not in winter', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: Date.parse('2026-07-01T00:00:00Z') });
+    webview(OLD_RULES);
+    expect(new Date().getTimezoneOffset()).toBe(360);
+    invoke.mockResolvedValue(host('Etc/GMT+6', SYSTEM));
+    await start();
+
+    expect(published()).toEqual(['Etc/GMT+6', 'Etc/GMT+6', list(SYSTEM)]);
+  });
+
+  it.each<[string, Offsets, Offsets]>([
+    ['a half-hour zone without changes', [[START, 330]], [[START, 300]]],
+    ['changes that only the WebView has', [[START, 60]], [[START, 60], ['2024-03-11T01:00:00Z', 0], ['2024-04-14T01:00:00Z', 60]]],
+    ['changes that only the system has', [[START, 0], ['2024-03-31T01:00:00Z', 60], ['2024-10-27T01:00:00Z', 0]], [[START, 0]]],
+    ['a change one hour apart', [[START, 630], ['2024-10-05T15:30:00Z', 660]], [[START, 630], ['2024-10-05T16:30:00Z', 660]]],
+    ['a difference only at the end of the range', [[START, 0]], [[START, 0], ['2028-12-16T00:00:00Z', 60]]],
+  ])('finds %s', async (_name, system, view) => {
+    webview(view);
+    invoke.mockResolvedValue(host('Etc/GMT', system));
+    await start();
+
+    expect(published()).toEqual(['Etc/GMT', 'Etc/GMT', list(system)]);
   });
 
   it.each([
-    ['the WebView agrees', host(null)],
-    ['the system offset is unknown', null],
-    ['Intl cannot use the zone', host('Not/AZone')],
-  ])('publishes nothing when %s', async (_name, result) => {
+    ['the WebView agrees throughout', SYSTEM, host('Etc/GMT+6', SYSTEM)],
+    ['neither side has changes', [[START, 0]] as Offsets, host('Etc/GMT', [[START, 0]])],
+    ['the system offset is unknown', OLD_RULES, null],
+    ['Intl cannot use the zone', OLD_RULES, host('Not/AZone', SYSTEM)],
+  ])('publishes nothing when %s', async (_name, view, result) => {
+    webview(view);
     invoke.mockResolvedValue(result);
-    const tz = await load();
-    tz.installTimeZone();
-    await tz.timeZoneReady();
+    await start();
 
-    expect(invoke).toHaveBeenCalled();
-    expect(published()).toEqual([undefined, undefined]);
+    expect(invoke).toHaveBeenCalledWith('get_host_time_zone');
+    expect(published()).toEqual(CLEARED);
     expect(seen).toEqual([]);
   });
 
-  it('re-checks on focus and hourly, dispatching only on change', async () => {
-    invoke.mockResolvedValue(host('Etc/GMT+6'));
-    const tz = await load();
-    tz.installTimeZone();
-    await tz.timeZoneReady();
+  it('sends the event when only the list changes', async () => {
+    webview(OLD_RULES);
+    invoke.mockResolvedValue(host('Etc/GMT+6', SYSTEM));
+    await start();
 
-    window.dispatchEvent(new Event('focus'));
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
-    await Promise.resolve();
+    const changed: Offsets = [...SYSTEM, ['2027-11-07T08:00:00Z', -420]];
+    invoke.mockResolvedValue(host('Etc/GMT+6', changed));
+    await refocus();
+
+    expect(published()).toEqual(['Etc/GMT+6', 'Etc/GMT+6', list(changed)]);
+    expect(seen).toEqual([
+      { timeZone: 'Etc/GMT+6', offsets: list(SYSTEM) },
+      { timeZone: 'Etc/GMT+6', offsets: list(changed) },
+    ]);
+  });
+
+  it('sends no event when only the end of the range moves', async () => {
+    webview(OLD_RULES);
+    const first = host('Etc/GMT+6', SYSTEM);
+    invoke.mockResolvedValue(first);
+    await start();
+
+    invoke.mockResolvedValue(host('Etc/GMT+6', SYSTEM, first.untilUtcMs + 60 * 60 * 1000));
+    await refocus();
     expect(seen).toHaveLength(1);
+  });
 
-    invoke.mockResolvedValue(host('Etc/GMT+7'));
-    window.dispatchEvent(new Event('focus'));
-    await vi.waitFor(() => expect(published()).toEqual(['Etc/GMT+7', 'Etc/GMT+7']));
+  it('re-checks hourly, and clears everything once the WebView agrees', async () => {
+    webview(OLD_RULES);
+    invoke.mockResolvedValue(host('Etc/GMT+6', SYSTEM));
+    await start();
 
-    invoke.mockResolvedValue(host(null));
+    webview(SYSTEM);
     vi.advanceTimersByTime(60 * 60 * 1000);
-    await vi.waitFor(() => expect(published()).toEqual([undefined, undefined]));
-    expect(seen).toEqual([{ timeZone: 'Etc/GMT+6' }, { timeZone: 'Etc/GMT+7' }, {}]);
+    await vi.waitFor(() => expect(published()).toEqual(CLEARED));
+    expect(seen).toEqual([{ timeZone: 'Etc/GMT+6', offsets: list(SYSTEM) }, {}]);
   });
 
   it('keeps the last zone and still resolves when the command fails', async () => {
     invoke.mockRejectedValue(new Error('no such command'));
     const tz = await load();
-    tz.publishTimeZone('Etc/GMT+6');
+    tz.publishTimeZone({ timeZone: 'Etc/GMT+6', offsets: list(SYSTEM) });
     tz.installTimeZone();
     await tz.timeZoneReady();
-    expect(published()).toEqual(['Etc/GMT+6', 'Etc/GMT+6']);
+    expect(published()).toEqual(['Etc/GMT+6', 'Etc/GMT+6', list(SYSTEM)]);
   });
 
   it('does nothing in a browser or on Android', async () => {
