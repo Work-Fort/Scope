@@ -26,8 +26,12 @@ pub struct StreamTimeouts {
     /// Longest pause without progress: while uploading, no part of the body
     /// moved on to the backend; while downloading, no chunk arrived from it.
     pub idle: Duration,
-    /// Longest wait for the response once the request is completely sent.
+    /// Longest wait for the response to a request without a streamed body.
     pub response: Duration,
+    /// Longest wait for the response once a streamed body is completely sent.
+    /// Sharkfin answers only after it has copied the whole file to its storage,
+    /// which takes minutes for a large one.
+    pub upload_response: Duration,
 }
 
 impl Default for StreamTimeouts {
@@ -36,6 +40,7 @@ impl Default for StreamTimeouts {
             connect: Duration::from_secs(10),
             idle: Duration::from_secs(90),
             response: Duration::from_secs(120),
+            upload_response: Duration::from_secs(15 * 60),
         }
     }
 }
@@ -93,7 +98,7 @@ impl Shared {
     fn deadline(&self, t: &StreamTimeouts) -> (Instant, &'static str) {
         let s = self.state.lock().unwrap();
         if s.finished {
-            (s.last_progress + t.response, NO_RESPONSE)
+            (s.last_progress + t.upload_response, NO_RESPONSE)
         } else {
             (s.last_progress + t.idle, "upload stalled")
         }

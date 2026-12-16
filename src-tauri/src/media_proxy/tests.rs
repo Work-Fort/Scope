@@ -533,6 +533,7 @@ async fn slow_upload_survives_and_stalled_upload_fails() {
         connect: Duration::from_secs(2),
         idle: Duration::from_millis(500),
         response: Duration::from_secs(2),
+        upload_response: Duration::from_secs(2),
     };
     let hx = harness_with(&stub.url, ProxyHandler::with_stream_timeouts(limits)).await;
     let post = |body| {

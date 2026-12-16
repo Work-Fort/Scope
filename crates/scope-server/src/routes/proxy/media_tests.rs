@@ -387,6 +387,7 @@ fn short_limits() -> ProxyHandler {
         connect: Duration::from_secs(2),
         idle: Duration::from_millis(500),
         response: Duration::from_secs(2),
+        upload_response: Duration::from_secs(2),
     })
 }
 
