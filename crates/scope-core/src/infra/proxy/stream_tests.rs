@@ -1,5 +1,11 @@
 use super::*;
-use axum::{body::Body, extract::Request, http::StatusCode, routing::post, Router};
+use axum::{
+    body::Body,
+    extract::Request,
+    http::StatusCode,
+    routing::{get, post},
+    Router,
+};
 use bytes::Bytes;
 use futures_util::stream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,12 +15,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const IDLE: Duration = Duration::from_millis(400);
+const RESPONSE: Duration = Duration::from_millis(800);
+const UPLOAD_RESPONSE: Duration = Duration::from_millis(2400);
 
 fn handler() -> ProxyHandler {
     ProxyHandler::with_stream_timeouts(StreamTimeouts {
         connect: Duration::from_secs(2),
         idle: IDLE,
-        response: Duration::from_millis(800),
+        response: RESPONSE,
+        upload_response: UPLOAD_RESPONSE,
     })
 }
 
@@ -103,6 +112,54 @@ async fn backend_that_stops_reading_fails_the_upload() {
 }
 
 #[tokio::test]
+async fn upload_may_be_answered_after_the_limit_for_other_requests() {
+    let app = Router::new().route(
+        "/up",
+        post(|req: Request| async move {
+            let body = axum::body::to_bytes(req.into_body(), 1 << 20).await;
+            tokio::time::sleep(RESPONSE * 3 / 2).await;
+            body.unwrap().len().to_string()
+        }),
+    );
+    let base = serve(app).await;
+    let started = Instant::now();
+    let resp = upload(&handler(), &base, Upload::new(chunks(2, Duration::ZERO)))
+        .await
+        .unwrap();
+    assert!(started.elapsed() > RESPONSE);
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.bytes().await.unwrap(), b"2000");
+}
+
+#[tokio::test]
+async fn get_without_an_answer_fails_at_the_shorter_limit() {
+    let app = Router::new().route("/hang", get(std::future::pending::<()>));
+    let base = serve(app).await;
+    let started = Instant::now();
+    let err = handler()
+        .forward_stream(&base, "GET", "/hang", None, &[], None, None)
+        .await
+        .err()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(matches!(err, StreamError::Timeout(m) if m.contains("response")));
+    assert_eq!(err.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert!(
+        elapsed >= RESPONSE && elapsed < UPLOAD_RESPONSE,
+        "{elapsed:?}"
+    );
+}
+
+#[test]
+fn default_limits() {
+    let t = StreamTimeouts::default();
+    assert_eq!(t.connect, Duration::from_secs(10));
+    assert_eq!(t.idle, Duration::from_secs(90));
+    assert_eq!(t.response, Duration::from_secs(120));
+    assert_eq!(t.upload_response, Duration::from_secs(15 * 60));
+}
+
+#[tokio::test]
 async fn response_wait_is_limited_once_the_body_is_sent() {
     let app = Router::new().route(
         "/up",
@@ -118,7 +175,8 @@ async fn response_wait_is_limited_once_the_body_is_sent() {
         .err()
         .unwrap();
     assert!(matches!(err, StreamError::Timeout(m) if m.contains("response")));
-    assert!(started.elapsed() >= Duration::from_millis(750));
+    assert_eq!(err.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert!(started.elapsed() >= UPLOAD_RESPONSE);
 }
 
 /// A body of `total` bytes that counts how much of it was taken.
