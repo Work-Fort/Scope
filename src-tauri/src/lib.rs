@@ -12,6 +12,8 @@ mod loopback;
 #[cfg(desktop)]
 mod media_download;
 mod media_proxy;
+#[cfg(target_os = "linux")]
+mod media_session;
 #[cfg(desktop)]
 mod provider_signin;
 mod proxy;
@@ -248,6 +250,8 @@ pub fn run() {
     }
 
     let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(media_session::plugin());
     #[cfg(desktop)]
     let builder = builder
         .plugin(
