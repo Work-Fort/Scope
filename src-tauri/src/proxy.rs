@@ -105,6 +105,8 @@ pub struct AppState {
     pub discovery: Arc<ServiceDiscovery>,
     pub api_base: Url,
     pub ws_proxy_port: Arc<AtomicU16>,
+    /// Loopback media proxy port and upload secret, once started.
+    pub media_proxy: Arc<std::sync::OnceLock<crate::media_proxy::MediaProxyInfo>>,
     pub data_dir: std::path::PathBuf,
     pub discovered_services: Arc<Mutex<HashMap<String, Vec<scope_core::domain::TrackedService>>>>,
     pub oidc_refresh_lock: Arc<tokio::sync::Mutex<()>>,
@@ -130,6 +132,7 @@ impl AppState {
             discovery: Arc::new(ServiceDiscovery::new()),
             api_base: Url::parse(api_base_url).expect("Invalid API base URL"),
             ws_proxy_port: Arc::new(AtomicU16::new(0)),
+            media_proxy: Arc::new(std::sync::OnceLock::new()),
             data_dir,
             discovered_services: Arc::new(Mutex::new(HashMap::new())),
             oidc_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -247,6 +250,182 @@ pub fn extract_fort_service_path(path: &str) -> Option<(&str, &str, String)> {
     }
 }
 
+/// A fort service reached directly (OIDC session), bypassing `scope-server`.
+pub struct DirectTarget {
+    pub base_url: String,
+    pub is_sharkfin: bool,
+    pub oidc: Option<scope_core::domain::StoredOidcSession>,
+}
+
+/// Fort services answered locally (see `lib.rs`) rather than proxied directly.
+fn is_local_fort_service(service: &str) -> bool {
+    matches!(service, "services" | "session" | "notifications" | "config")
+}
+
+/// Resolves a fort service to its direct base URL, when one is known.
+pub async fn resolve_direct_target(
+    state: &AppState,
+    fort: &str,
+    service: &str,
+) -> Option<DirectTarget> {
+    if is_local_fort_service(service) {
+        return None;
+    }
+    let oidc = state.store.get_oidc_session(fort).await.ok().flatten();
+    let base_url = state.resolve_service_base_url(fort, service).or_else(|| {
+        if service == "sharkfin" {
+            oidc.as_ref()
+                .map(|o| o.server_url.clone())
+                .filter(|u| !u.is_empty())
+        } else {
+            None
+        }
+    })?;
+    let is_sharkfin = is_sharkfin_service(service, &base_url, oidc.as_ref());
+    Some(DirectTarget {
+        base_url,
+        is_sharkfin,
+        oidc,
+    })
+}
+
+/// Bearer for a direct target: the Sharkfin session token, or the fort's
+/// OIDC access token for other services.
+pub fn direct_bearer(state: &AppState, fort: &str, target: &DirectTarget) -> Option<String> {
+    if target.is_sharkfin {
+        state
+            .tokens
+            .get(fort)
+            .map(|t| t.jwt)
+            .or_else(|| target.oidc.as_ref().and_then(|o| o.session_token.clone()))
+    } else {
+        target
+            .oidc
+            .as_ref()
+            .and_then(|o| o.oidc_token.clone())
+            .filter(|t| !t.is_empty())
+    }
+}
+
+/// True when the request is a signed media GET/HEAD
+/// (`/forts/{fort}/api/{service}/media/{att_id}?exp&sig`). The signature is the
+/// authorization: such requests never get a token.
+pub fn is_signed_media_request(method: &str, path: &str, query: Option<&str>) -> bool {
+    matches!(method, "GET" | "HEAD")
+        && extract_fort_service_path(path).is_some_and(|(_, _, rest)| {
+            scope_core::infra::proxy::is_signed_media_path(&rest, query)
+        })
+}
+
+/// Request headers worth forwarding from the webview: everything end-to-end
+/// (`Range`, `If-Range`, `If-None-Match`, `Accept`, custom `X-*` headers, ...)
+/// except credentials, framing and browser-context headers. The proxy adds its
+/// own bearer token; bodies are re-framed; responses stay identity-encoded.
+pub fn forwardable_request_headers<'a>(
+    headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> Vec<(String, String)> {
+    headers
+        .into_iter()
+        .filter(|(name, _)| {
+            let n = name.to_ascii_lowercase();
+            !(scope_core::infra::proxy::is_hop_by_hop(&n)
+                || n.starts_with("sec-")
+                || matches!(
+                    n.as_str(),
+                    "host"
+                        | "cookie"
+                        | "authorization"
+                        | "origin"
+                        | "referer"
+                        | "content-length"
+                        | "accept-encoding"
+                ))
+        })
+        .filter_map(|(name, value)| {
+            std::str::from_utf8(value)
+                .ok()
+                .map(|v| (name.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// Response headers returned to the webview: every end-to-end header
+/// (`Content-Range`, `Accept-Ranges`, `ETag`, `Content-Disposition`,
+/// `Cache-Control`, CSP, `X-Content-Type-Options`, ...). Hop-by-hop headers,
+/// `Content-Length` (re-framed by the webview) and `Set-Cookie` are dropped.
+pub fn passthrough_response_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            !scope_core::infra::proxy::is_hop_by_hop(k)
+                && !k.eq_ignore_ascii_case("content-length")
+                && !k.eq_ignore_ascii_case("access-control-allow-origin")
+                // Credentials stay in Rust: the webview never held these cookies.
+                && !k.eq_ignore_ascii_case("set-cookie")
+        })
+        .cloned()
+        .collect()
+}
+
+/// A proxied response: status, end-to-end headers and the buffered body.
+pub struct ProxiedResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl ProxiedResponse {
+    pub fn content_type(&self) -> String {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| "application/octet-stream".to_string())
+    }
+
+    fn from_core(resp: scope_core::infra::proxy::ProxyResponse) -> Self {
+        Self {
+            status: resp.status,
+            headers: resp.headers,
+            body: resp.body,
+        }
+    }
+}
+
+/// Signed media through the custom protocol: no token, connect/idle timeouts
+/// instead of the 30s total timeout. The body is still buffered here (the
+/// custom-protocol responder needs it whole); the Sharkfin UI uses the loopback
+/// media proxy (`media_proxy.rs`) instead, which streams.
+async fn forward_signed_media(
+    state: &AppState,
+    base_url: &str,
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    headers: &[(String, String)],
+) -> Result<ProxiedResponse, String> {
+    let resp = state
+        .proxy
+        .forward_stream(base_url, method, path, query, headers, None, None)
+        .await
+        .map_err(|e| format!("Media proxy error: {e}"))?;
+    let status = resp.status().as_u16();
+    let resp_headers = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+        .collect();
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Media proxy read error: {e}"))?;
+    Ok(ProxiedResponse {
+        status,
+        headers: resp_headers,
+        body,
+    })
+}
+
 /// Proxies a request to the direct Sharkfin server when an OIDC fort session is
 /// stored in SQLite, or falls back to `WORKFORT_API_URL` (`scope-server`).
 pub async fn proxy_request(
@@ -255,88 +434,69 @@ pub async fn proxy_request(
     path: &str,
     query: Option<&str>,
     body: Option<Vec<u8>>,
-    content_type: Option<&str>,
-) -> Result<(Vec<u8>, u16, String), String> {
-    let mut headers = Vec::new();
-    if let Some(ct) = content_type {
-        headers.push(("Content-Type".to_string(), ct.to_string()));
-    }
-
+    headers: &[(String, String)],
+) -> Result<ProxiedResponse, String> {
+    let signed_media = is_signed_media_request(method, path, query);
     let fort_name = extract_fort_name(path);
     let in_mem_token = fort_name
         .and_then(|name| state.tokens.get(name))
         .map(|t| t.jwt);
 
     if let Some((fort, service, service_path)) = extract_fort_service_path(path) {
-        if service != "services"
-            && service != "session"
-            && service != "notifications"
-            && service != "config"
-        {
-            let oidc = state.store.get_oidc_session(fort).await.ok().flatten();
-            let target_base = state.resolve_service_base_url(fort, service).or_else(|| {
-                if service == "sharkfin" {
-                    oidc.as_ref()
-                        .map(|o| o.server_url.clone())
-                        .filter(|u| !u.is_empty())
-                } else {
-                    None
-                }
-            });
-            if let Some(base_url) = target_base {
-                let is_sharkfin = is_sharkfin_service(service, &base_url, oidc.as_ref());
-                let bearer = if is_sharkfin {
-                    in_mem_token.or_else(|| oidc.as_ref().and_then(|o| o.session_token.clone()))
-                } else {
-                    oidc.as_ref()
-                        .and_then(|o| o.oidc_token.clone())
-                        .filter(|t| !t.is_empty())
-                };
-                let retry_body = body.clone();
-                let mut resp = state
-                    .proxy
-                    .forward_http(
-                        &base_url,
-                        method,
-                        &service_path,
-                        query,
-                        &headers,
-                        body,
-                        bearer.as_deref(),
-                    )
-                    .await
-                    .map_err(|e| format!("Direct proxy error: {e}"))?;
-
-                if !is_sharkfin && resp.status == 401 {
-                    if let Some(fresh_jwt) = crate::auth::refresh_oidc_token(state, fort).await {
-                        resp = state
-                            .proxy
-                            .forward_http(
-                                &base_url,
-                                method,
-                                &service_path,
-                                query,
-                                &headers,
-                                retry_body,
-                                Some(fresh_jwt.as_str()),
-                            )
-                            .await
-                            .map_err(|e| format!("Direct proxy retry error: {e}"))?;
-                    }
-                }
-
-                let ct = resp
-                    .headers
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-                    .map(|(_, v)| v.clone())
-                    .unwrap_or_else(|| "application/octet-stream".to_string());
-                return Ok((resp.body, resp.status, ct));
+        if let Some(target) = resolve_direct_target(state, fort, service).await {
+            if signed_media {
+                return forward_signed_media(
+                    state,
+                    &target.base_url,
+                    method,
+                    &service_path,
+                    query,
+                    headers,
+                )
+                .await;
             }
+            let bearer = direct_bearer(state, fort, &target);
+            let retry_body = body.clone();
+            let mut resp = state
+                .proxy
+                .forward_http(
+                    &target.base_url,
+                    method,
+                    &service_path,
+                    query,
+                    headers,
+                    body,
+                    bearer.as_deref(),
+                )
+                .await
+                .map_err(|e| format!("Direct proxy error: {e}"))?;
+
+            if !target.is_sharkfin && resp.status == 401 {
+                if let Some(fresh_jwt) = crate::auth::refresh_oidc_token(state, fort).await {
+                    resp = state
+                        .proxy
+                        .forward_http(
+                            &target.base_url,
+                            method,
+                            &service_path,
+                            query,
+                            headers,
+                            retry_body,
+                            Some(fresh_jwt.as_str()),
+                        )
+                        .await
+                        .map_err(|e| format!("Direct proxy retry error: {e}"))?;
+                }
+            }
+
+            return Ok(ProxiedResponse::from_core(resp));
         }
     }
 
     let service_url = state.api_base.as_str().trim_end_matches('/');
+    if signed_media {
+        return forward_signed_media(state, service_url, method, path, query, headers).await;
+    }
     let resp = state
         .proxy
         .forward_http(
@@ -344,21 +504,14 @@ pub async fn proxy_request(
             method,
             path,
             query,
-            &headers,
+            headers,
             body,
             in_mem_token.as_deref(),
         )
         .await
         .map_err(|e| format!("Proxy error: {e}"))?;
 
-    let ct = resp
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-        .map(|(_, v)| v.clone())
-        .unwrap_or_else(|| "application/octet-stream".to_string());
-
-    Ok((resp.body, resp.status, ct))
+    Ok(ProxiedResponse::from_core(resp))
 }
 
 /// Attempts to refresh the JWT for a specific fort using its stored refresh token.
@@ -413,21 +566,23 @@ pub async fn try_refresh(state: &AppState, fort_name: &str) -> bool {
 }
 
 /// Proxy with automatic 401 retry: if the first request returns 401,
-/// attempt a per-fort token refresh and retry once.
+/// attempt a per-fort token refresh and retry once. The body here is buffered,
+/// so replaying it is safe; streamed uploads go through `media_proxy.rs`, which
+/// never replays a body.
 pub async fn proxy_with_refresh(
     state: &AppState,
     method: &str,
     path: &str,
     query: Option<&str>,
     body: Option<Vec<u8>>,
-    content_type: Option<&str>,
-) -> Result<(Vec<u8>, u16, String), String> {
-    let result = proxy_request(state, method, path, query, body.clone(), content_type).await?;
+    headers: &[(String, String)],
+) -> Result<ProxiedResponse, String> {
+    let result = proxy_request(state, method, path, query, body.clone(), headers).await?;
 
-    if result.1 == 401 {
+    if result.status == 401 && !is_signed_media_request(method, path, query) {
         if let Some(fort_name) = extract_fort_name(path) {
             if try_refresh(state, fort_name).await {
-                return proxy_request(state, method, path, query, body, content_type).await;
+                return proxy_request(state, method, path, query, body, headers).await;
             }
         }
     }
@@ -500,50 +655,29 @@ async fn handle_ws_connection(
         None => (full_uri.as_str(), None),
     };
 
-    let (backend_base, target_path, bearer) =
-        if let Some((fort, service, service_path)) = extract_fort_service_path(path) {
-            let in_mem = state.tokens.get(fort).map(|t| t.jwt);
-            let oidc = state.store.get_oidc_session(fort).await.ok().flatten();
-            let resolved_base = state.resolve_service_base_url(fort, service).or_else(|| {
-                if service == "sharkfin" {
-                    oidc.as_ref()
-                        .map(|o| o.server_url.clone())
-                        .filter(|u| !u.is_empty())
-                } else {
-                    None
-                }
-            });
-            if let Some(base_url) = resolved_base {
-                let ws_bearer = if is_sharkfin_service(service, &base_url, oidc.as_ref()) {
-                    in_mem.or_else(|| oidc.and_then(|o| o.session_token))
-                } else {
-                    match oidc
-                        .as_ref()
-                        .and_then(|o| o.oidc_token.clone())
-                        .filter(|t| !t.is_empty())
-                    {
-                        Some(tok) => Some(tok),
-                        None => crate::auth::refresh_oidc_token(&state, fort).await,
-                    }
-                };
-                (to_ws_base(&base_url), service_path, ws_bearer)
-            } else {
-                (
-                    to_ws_base(state.api_base.as_str()),
-                    path.to_string(),
-                    in_mem,
-                )
-            }
-        } else {
-            let in_mem = extract_fort_name(path)
-                .and_then(|name| state.tokens.get(name))
-                .map(|t| t.jwt);
-            (
-                to_ws_base(state.api_base.as_str()),
-                path.to_string(),
-                in_mem,
-            )
+    let direct = match extract_fort_service_path(path) {
+        Some((fort, service, service_path)) => resolve_direct_target(&state, fort, service)
+            .await
+            .map(|t| (fort, service_path, t)),
+        None => None,
+    };
+    let (backend_base, target_path, bearer) = if let Some((fort, service_path, target)) = direct {
+        let ws_bearer = match direct_bearer(&state, fort, &target) {
+            Some(tok) => Some(tok),
+            None if !target.is_sharkfin => crate::auth::refresh_oidc_token(&state, fort).await,
+            None => None,
         };
+        (to_ws_base(&target.base_url), service_path, ws_bearer)
+    } else {
+        let in_mem = extract_fort_name(path)
+            .and_then(|name| state.tokens.get(name))
+            .map(|t| t.jwt);
+        (
+            to_ws_base(state.api_base.as_str()),
+            path.to_string(),
+            in_mem,
+        )
+    };
 
     let mut backend_ws_url = format!("{backend_base}{target_path}");
     if let Some(q) = query.filter(|q| !q.is_empty()) {

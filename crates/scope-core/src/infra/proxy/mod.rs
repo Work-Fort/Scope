@@ -3,8 +3,18 @@ use reqwest::Client;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
+mod stream;
+mod upload_client;
+pub use stream::{discard_body, StreamError, StreamTimeouts, StreamedResponse, Upload};
+
+/// Total timeout for buffered (JSON/API) proxy requests.
+pub const BUFFERED_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct ProxyHandler {
     client: Client,
+    stream_client: Client,
+    /// `None` if the TLS setup is broken (a bad CA file, say).
+    upload_client: Option<upload_client::UploadClient>,
+    stream_timeouts: StreamTimeouts,
 }
 
 pub struct ProxyResponse {
@@ -13,50 +23,135 @@ pub struct ProxyResponse {
     pub body: Vec<u8>,
 }
 
+/// Hop-by-hop headers (RFC 9110 §7.6.1) that a proxy must not forward.
+pub fn is_hop_by_hop(name: &str) -> bool {
+    const HOP: [&str; 9] = [
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    HOP.iter().any(|h| name.eq_ignore_ascii_case(h))
+}
+
+/// True for a signed Sharkfin media request: `/media/{att_id}` (relative to the
+/// service base) with `exp` and `sig` query parameters. The signature is the
+/// authorization, so these requests are forwarded without a token or cookie.
+pub fn is_signed_media_path(service_path: &str, query: Option<&str>) -> bool {
+    let Some(id) = service_path.strip_prefix("/media/") else {
+        return false;
+    };
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return false;
+    }
+    let Some(q) = query else {
+        return false;
+    };
+    let has = |key: &str| {
+        q.split('&')
+            .any(|pair| pair.split('=').next() == Some(key) && pair.len() > key.len() + 1)
+    };
+    has("exp") && has("sig")
+}
+
+/// True for Sharkfin's attachment upload route (relative to the service base):
+/// `/api/v1/channels/{channel}/attachments`. Sharkfin enforces the size limit.
+pub fn is_attachment_upload_path(service_path: &str) -> bool {
+    service_path
+        .strip_prefix("/api/v1/channels/")
+        .and_then(|rest| rest.strip_suffix("/attachments"))
+        .is_some_and(|channel| !channel.is_empty() && !channel.contains('/'))
+}
+
+/// Builds the backend URL. The query string is appended verbatim.
+fn target_url(service_url: &str, path: &str, query: Option<&str>) -> String {
+    let base = service_url.trim_end_matches('/');
+    let path = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    match query {
+        Some(q) if !q.is_empty() => format!("{base}{path}?{q}"),
+        _ => format!("{base}{path}"),
+    }
+}
+
+/// Target URL without its query string, for logs: queries can carry media
+/// signatures and must never be logged.
+fn loggable(target: &str) -> &str {
+    target.split('?').next().unwrap_or(target)
+}
+
 impl ProxyHandler {
     pub fn new() -> Self {
-        let client = crate::infra::tls::build_reqwest_client(Duration::from_secs(30), &[])
-            .unwrap_or_else(|e| {
+        Self::with_stream_timeouts(StreamTimeouts::default())
+    }
+
+    /// Like [`ProxyHandler::new`] with custom time limits for streamed requests
+    /// (tests use short ones).
+    pub fn with_stream_timeouts(stream_timeouts: StreamTimeouts) -> Self {
+        let connect = stream_timeouts.connect;
+        let client =
+            crate::infra::tls::build_reqwest_client(BUFFERED_TIMEOUT, &[]).unwrap_or_else(|e| {
                 log::warn!("falling back to default reqwest client: {e}");
                 Client::builder()
-                    .timeout(Duration::from_secs(30))
+                    .timeout(BUFFERED_TIMEOUT)
                     .build()
                     .expect("failed to build HTTP client")
             });
-        Self { client }
+        let stream_client = crate::infra::tls::build_streaming_reqwest_client(connect, &[])
+            .unwrap_or_else(|e| {
+                log::warn!("falling back to default streaming reqwest client: {e}");
+                Client::builder()
+                    .connect_timeout(connect)
+                    .no_gzip()
+                    .no_brotli()
+                    .no_deflate()
+                    .no_zstd()
+                    .build()
+                    .expect("failed to build streaming HTTP client")
+            });
+        let upload_client = crate::infra::tls::build_rustls_config(&[])
+            .map(|tls| upload_client::build(connect, (*tls).clone()))
+            .map_err(|e| log::warn!("uploads are unavailable: {e}"))
+            .ok();
+        Self {
+            client,
+            stream_client,
+            upload_client,
+            stream_timeouts,
+        }
     }
 
-    /// Forward an HTTP request to a backend service.
-    /// Copies method, path, query, headers, and body.
-    /// Attaches Authorization header if token is provided.
+    /// Builds a proxied request: method, target URL, rewritten headers and
+    /// the optional bearer token.
     #[allow(clippy::too_many_arguments)]
-    pub async fn forward_http(
-        &self,
+    fn build_request(
+        client: &Client,
         service_url: &str,
         method: &str,
         path: &str,
         query: Option<&str>,
         headers: &[(String, String)],
-        body: Option<Vec<u8>>,
         token: Option<&str>,
-    ) -> Result<ProxyResponse, crate::Error> {
-        // Build target URL
-        let base = service_url.trim_end_matches('/');
-        let path = if path.starts_with('/') {
-            path.to_string()
-        } else {
-            format!("/{path}")
-        };
-        let target = match query {
-            Some(q) if !q.is_empty() => format!("{base}{path}?{q}"),
-            _ => format!("{base}{path}"),
-        };
+    ) -> Result<(reqwest::RequestBuilder, String), crate::Error> {
+        let target = target_url(service_url, path, query);
 
         let method = method
             .parse::<reqwest::Method>()
             .map_err(|e| crate::Error::Other(format!("invalid HTTP method: {e}")))?;
 
-        let mut req = self.client.request(method, &target);
+        let mut req = client.request(method, &target);
 
         // Rewrite headers for proxying. The BFF is the trust boundary —
         // backend services see scope-server as the client, not the browser.
@@ -64,6 +159,7 @@ impl ProxyHandler {
         // Host: reqwest sets from target URL.
         // Origin: rewritten to the target service's origin (required by Better Auth CSRF).
         // Referer: stripped (leaks browser URL, not useful for backend).
+        // Hop-by-hop headers: stripped; the outgoing connection owns its framing.
         let target_origin = {
             let u =
                 url::Url::parse(&target).unwrap_or_else(|_| url::Url::parse(service_url).unwrap());
@@ -71,22 +167,13 @@ impl ProxyHandler {
                 + &u.port().map(|p| format!(":{p}")).unwrap_or_default()
         };
 
-        let mut has_origin = false;
         for (name, value) in headers {
             if name.eq_ignore_ascii_case("host")
                 || name.eq_ignore_ascii_case("referer")
-                || name.starts_with("sec-")
+                || name.eq_ignore_ascii_case("origin")
+                || name.to_ascii_lowercase().starts_with("sec-")
+                || is_hop_by_hop(name)
             {
-                continue;
-            }
-            if name.eq_ignore_ascii_case("origin") {
-                log::debug!(
-                    "proxy: rewriting Origin from '{}' to '{}'",
-                    value,
-                    target_origin
-                );
-                has_origin = true;
-                req = req.header("origin", &target_origin);
                 continue;
             }
             // Forward session token cookie but strip session_data (contains origin info
@@ -104,42 +191,55 @@ impl ProxyHandler {
             }
             req = req.header(name.as_str(), value.as_str());
         }
-        // If browser didn't send Origin (e.g. same-origin navigation), add it
-        // for backend services that require it (like Better Auth CSRF).
-        if !has_origin {
-            log::debug!("proxy: adding Origin header: {}", target_origin);
-            req = req.header("origin", &target_origin);
-        }
-
-        // Debug: log all outgoing headers
-        if let Some(built) = req.try_clone() {
-            let built = built.build().ok();
-            if let Some(r) = built {
-                for (k, v) in r.headers() {
-                    log::debug!("proxy outgoing: {} = {}", k, v.to_str().unwrap_or("?"));
-                }
-            }
-        }
+        // Always send the backend's own origin (Better Auth CSRF), whether or
+        // not the browser sent one.
+        req = req.header("origin", &target_origin);
 
         // Attach auth token
         if let Some(tok) = token {
             req = req.header("Authorization", format!("Bearer {tok}"));
         }
 
-        // Attach body
+        Ok((req, target))
+    }
+
+    /// Forward an HTTP request to a backend service and buffer the response.
+    /// Copies method, path, query, headers, and body.
+    /// Attaches Authorization header if token is provided.
+    /// Uses a 30s total timeout: meant for JSON APIs and small assets.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn forward_http(
+        &self,
+        service_url: &str,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        headers: &[(String, String)],
+        body: Option<Vec<u8>>,
+        token: Option<&str>,
+    ) -> Result<ProxyResponse, crate::Error> {
+        let (mut req, target) = Self::build_request(
+            &self.client,
+            service_url,
+            method,
+            path,
+            query,
+            headers,
+            token,
+        )?;
+
         if let Some(b) = body {
             req = req.body(b);
         }
 
-        log::debug!("proxy: sending to {}", target);
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| crate::Error::Other(format!("proxy request failed: {e}")))?;
+        log::debug!("proxy: sending {method} {}", loggable(&target));
+        let resp = req.send().await.map_err(|e| {
+            crate::Error::Other(format!("proxy request failed: {}", e.without_url()))
+        })?;
         log::debug!(
             "proxy: got response status={} from {}",
             resp.status(),
-            target
+            loggable(&target)
         );
 
         let status = resp.status().as_u16();
@@ -151,7 +251,9 @@ impl ProxyHandler {
         let resp_body = resp
             .bytes()
             .await
-            .map_err(|e| crate::Error::Other(format!("proxy response read failed: {e}")))?
+            .map_err(|e| {
+                crate::Error::Other(format!("proxy response read failed: {}", e.without_url()))
+            })?
             .to_vec();
 
         Ok(ProxyResponse {
@@ -159,6 +261,83 @@ impl ProxyHandler {
             headers: resp_headers,
             body: resp_body,
         })
+    }
+
+    /// Forward an HTTP request and stream the response.
+    ///
+    /// The limits are [`StreamTimeouts`]: there is no total timeout, so long
+    /// playback survives. Request headers such as `Range`, `If-Range` and
+    /// `If-None-Match` pass through, as do all end-to-end response headers.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn forward_stream(
+        &self,
+        service_url: &str,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        headers: &[(String, String)],
+        body: Option<bytes::Bytes>,
+        token: Option<&str>,
+    ) -> Result<StreamedResponse, StreamError> {
+        let (mut req, target) = Self::build_request(
+            &self.stream_client,
+            service_url,
+            method,
+            path,
+            query,
+            headers,
+            token,
+        )
+        .map_err(|e| StreamError::Failed(e.to_string()))?;
+        if let Some(b) = body {
+            req = req.body(b);
+        }
+        log::debug!("proxy: streaming {method} {}", loggable(&target));
+        let resp = stream::send_buffered(req, &self.stream_timeouts).await?;
+        log::debug!(
+            "proxy: got streamed response status={} from {}",
+            resp.status(),
+            loggable(&target)
+        );
+        Ok(resp)
+    }
+
+    /// Like [`ProxyHandler::forward_stream`], but streams the request body too.
+    /// A pause only counts while nothing moves, so slow uploads survive. The
+    /// body is sent once, never replayed, and redirects are not followed.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn forward_upload(
+        &self,
+        service_url: &str,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        headers: &[(String, String)],
+        body: Upload,
+        token: Option<&str>,
+    ) -> Result<StreamedResponse, StreamError> {
+        let (req, target) = Self::build_request(
+            &self.stream_client,
+            service_url,
+            method,
+            path,
+            query,
+            headers,
+            token,
+        )
+        .map_err(|e| StreamError::Failed(e.to_string()))?;
+        log::debug!("proxy: uploading {method} {}", loggable(&target));
+        let client = self
+            .upload_client
+            .as_ref()
+            .ok_or_else(|| StreamError::Failed("TLS is not configured".into()))?;
+        let resp = body.send(client, req, &self.stream_timeouts).await?;
+        log::debug!(
+            "proxy: upload answered with status={} by {}",
+            resp.status(),
+            loggable(&target)
+        );
+        Ok(resp)
     }
 }
 
@@ -333,6 +512,91 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         format!("http://{addr}")
+    }
+
+    #[test]
+    fn signed_media_paths() {
+        let q = Some("exp=1765843200&disp=inline&sig=abc");
+        assert!(is_signed_media_path("/media/att_0a1b", q));
+        assert!(!is_signed_media_path("/media/att_0a1b", Some("exp=1")));
+        assert!(!is_signed_media_path("/media/att_0a1b", Some("exp=&sig=")));
+        assert!(!is_signed_media_path("/media/att_0a1b", None));
+        assert!(!is_signed_media_path("/media/", q));
+        assert!(!is_signed_media_path("/media/a/b", q));
+        assert!(!is_signed_media_path("/media/..", q));
+        assert!(!is_signed_media_path("/api/v1/media/att_0a1b", q));
+    }
+
+    #[test]
+    fn attachment_upload_paths() {
+        for ok in ["general", "dm%3A1", "a.b"] {
+            assert!(is_attachment_upload_path(&format!(
+                "/api/v1/channels/{ok}/attachments"
+            )));
+        }
+        for bad in [
+            "/api/v1/channels//attachments",
+            "/api/v1/channels/a/b/attachments",
+            "/api/v1/channels/a/attachments/att_1",
+            "/api/v1/channels/attachments",
+            "/x/api/v1/channels/a/attachments",
+        ] {
+            assert!(!is_attachment_upload_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn logs_never_include_queries() {
+        assert_eq!(
+            loggable("http://h/media/att_1?exp=1&sig=secret"),
+            "http://h/media/att_1"
+        );
+        assert_eq!(
+            target_url("http://h/", "media/x", Some("a=%2B&b=~")),
+            "http://h/media/x?a=%2B&b=~"
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_strips_hop_by_hop_request_headers() {
+        let app = Router::new().route(
+            "/hdr",
+            get(|req: Request| async move {
+                let h = req.headers();
+                format!(
+                    "{}|{}|{}",
+                    h.contains_key("keep-alive"),
+                    h.get("range").and_then(|v| v.to_str().ok()).unwrap_or(""),
+                    h.get("origin").and_then(|v| v.to_str().ok()).unwrap_or("")
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        let resp = ProxyHandler::new()
+            .forward_stream(
+                &base,
+                "GET",
+                "/hdr",
+                None,
+                &[
+                    ("Keep-Alive".into(), "timeout=5".into()),
+                    ("Range".into(), "bytes=0-9".into()),
+                    ("Origin".into(), "tauri://localhost".into()),
+                ],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.bytes().await.unwrap(),
+            format!("false|bytes=0-9|{base}").into_bytes()
+        );
     }
 
     #[tokio::test]
@@ -621,3 +885,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod stream_tests;

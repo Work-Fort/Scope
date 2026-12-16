@@ -4,10 +4,15 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use futures_util::StreamExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::state::AppState;
+
+/// Largest request body passed to a backend, except for attachment uploads: these
+/// are streamed, all others are buffered.
+const MAX_BODY_LEN: usize = 10 * 1024 * 1024;
 
 /// Exchange a session cookie for a JWT via Passport's /v1/token endpoint,
 /// without checking the cache. Used by fort_session to bootstrap Pylon auth.
@@ -167,16 +172,28 @@ pub async fn proxy_handler(
         }
     };
 
+    let query = req.uri().query().map(|q| q.to_string());
+
+    // Signed media (`/media/{att_id}?exp&sig`): the signature is the
+    // authorization. Never attach a token or forward credentials.
+    let signed_media = !is_ws_upgrade
+        && matches!(req.method().as_str(), "GET" | "HEAD")
+        && scope_core::infra::proxy::is_signed_media_path(&service_path, query.as_deref());
+
     // Get or exchange token for this fort
-    let token = get_or_refresh_token(&state, &fort, req.headers()).await;
+    let token = if signed_media {
+        None
+    } else {
+        get_or_refresh_token(&state, &fort, req.headers()).await
+    };
 
     // If this is a WebSocket upgrade, handle it as WS proxy
     if is_ws_upgrade {
-        let query = req.uri().query().map(|q| q.to_string());
         let ws_url = build_ws_url(&base_url, &service_path, query.as_deref());
         let svc_name = service_name.to_string();
 
-        log::info!("WS proxy: {svc_name}{service_path} → {ws_url}");
+        // The query string may carry credentials or signatures: log the path only.
+        log::info!("WS proxy: {svc_name}{service_path}");
 
         // Extract WebSocketUpgrade from the request
         match WebSocketUpgrade::from_request(req, &state).await {
@@ -196,78 +213,102 @@ pub async fn proxy_handler(
         }
     }
 
-    // Extract request details
     let method = req.method().to_string();
-    let query = req.uri().query().map(|q| q.to_string());
     let headers: Vec<(String, String)> = req
         .headers()
         .iter()
+        .filter(|(k, _)| {
+            !(signed_media
+                && (k.as_str().eq_ignore_ascii_case("cookie")
+                    || k.as_str().eq_ignore_ascii_case("authorization")))
+        })
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
-    // Debug: log cookie header for proxy requests
-    for (k, v) in &headers {
-        if k == "cookie" {
-            log::debug!(
-                "proxy {service_name}{service_path}: cookie={}",
-                &v[..v.len().min(60)]
-            );
-        }
-    }
 
-    let body = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024) // 10MB limit
-        .await
-        .ok()
-        .map(|b| b.to_vec());
-
-    // Forward
-    match state
-        .proxy
-        .forward_http(
-            &base_url,
-            &method,
-            &service_path,
-            query.as_deref(),
-            &headers,
-            body,
-            token.as_deref(),
-        )
-        .await
-    {
-        Ok(resp) => {
-            let mut response = Response::builder().status(resp.status);
-            for (key, value) in &resp.headers {
-                // Hop-by-hop headers plus Content-Length / Transfer-Encoding must
-                // not be copied verbatim: the outer HTTP server owns the framing of
-                // the fully-buffered body we're about to return. Setting
-                // Transfer-Encoding: chunked here while also handing axum a
-                // finite-length body panics hyper and kills the response.
-                let k = key.to_ascii_lowercase();
-                if matches!(
-                    k.as_str(),
-                    "transfer-encoding"
-                        | "content-length"
-                        | "connection"
-                        | "keep-alive"
-                        | "proxy-authenticate"
-                        | "proxy-authorization"
-                        | "te"
-                        | "trailer"
-                        | "upgrade"
-                ) {
-                    continue;
-                }
-                response = response.header(key.as_str(), value.as_str());
-            }
-            match response.body(Body::from(resp.body)) {
-                Ok(r) => r.into_response(),
-                Err(e) => (
-                    StatusCode::BAD_GATEWAY,
-                    format!("proxy response build failed: {e}"),
+    let query = query.as_deref();
+    let token = token.as_deref();
+    let result =
+        if method == "POST" && scope_core::infra::proxy::is_attachment_upload_path(&service_path) {
+            // Streamed and without a cap: Sharkfin enforces its limit and answers
+            // 413 itself.
+            let body = scope_core::infra::proxy::Upload::new(req.into_body().into_data_stream());
+            state
+                .proxy
+                .forward_upload(
+                    &base_url,
+                    &method,
+                    &service_path,
+                    query,
+                    &headers,
+                    body,
+                    token,
                 )
-                    .into_response(),
-            }
+                .await
+        } else {
+            let body = match read_body(req).await {
+                Ok(b) => b,
+                Err(resp) => return *resp,
+            };
+            state
+                .proxy
+                .forward_stream(
+                    &base_url,
+                    &method,
+                    &service_path,
+                    query,
+                    &headers,
+                    body,
+                    token,
+                )
+                .await
+        };
+    match result {
+        Ok(resp) => streamed_response(resp),
+        Err(e) => (e.status(), e.to_string()).into_response(),
+    }
+}
+
+/// Buffers a request body of at most [`MAX_BODY_LEN`]; `Err` is the answer to a
+/// larger or broken one.
+async fn read_body(req: Request) -> Result<Option<axum::body::Bytes>, Box<Response>> {
+    let mut stream = req.into_body().into_data_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| {
+            Box::new((StatusCode::BAD_REQUEST, format!("body read failed: {e}")).into_response())
+        })?;
+        if body.len() + chunk.len() > MAX_BODY_LEN {
+            scope_core::infra::proxy::discard_body(stream);
+            return Err(Box::new(
+                (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response(),
+            ));
         }
-        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+        body.extend_from_slice(&chunk);
+    }
+    Ok((!body.is_empty()).then(|| body.into()))
+}
+
+/// Converts a backend response into an axum response without buffering it.
+///
+/// Status (200/206/304/...) and every end-to-end header pass through,
+/// including `Content-Length`, `Content-Range`, `Accept-Ranges`, `ETag`,
+/// `Content-Disposition`, `Cache-Control`, CSP and `X-Content-Type-Options`.
+/// Hop-by-hop headers are dropped: the outer server owns the framing.
+fn streamed_response(resp: scope_core::infra::proxy::StreamedResponse) -> Response {
+    let mut response = Response::builder().status(resp.status().as_u16());
+    for (key, value) in resp.headers() {
+        if scope_core::infra::proxy::is_hop_by_hop(key.as_str()) {
+            continue;
+        }
+        response = response.header(key.as_str(), value.as_bytes());
+    }
+    match response.body(Body::from_stream(resp.bytes_stream())) {
+        Ok(r) => r,
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            format!("proxy response build failed: {e}"),
+        )
+            .into_response(),
     }
 }
 
@@ -383,7 +424,7 @@ async fn handle_ws_pipe(
     token: Option<&str>,
 ) -> Result<(), scope_core::Error> {
     use axum::extract::ws::{CloseFrame, Message as AxumMsg};
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as TungsteniteMsg};
 
     // Build the backend WS request with optional auth
@@ -469,6 +510,9 @@ async fn handle_ws_pipe(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod media_tests;
 
 #[cfg(test)]
 mod tests {

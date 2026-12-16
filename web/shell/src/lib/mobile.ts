@@ -90,12 +90,25 @@ interface WorkFortAndroidBridge {
   downloadWhisperModel?(modelId: string): void;
 }
 
+export interface WorkFortMedia {
+  /** Replaces `/forts/{fort}/api/{service}` in attachment and media URLs. */
+  baseUrl(fort: string, service: string): string;
+  /** Required on uploads (POST) and DELETE; signed media URLs need no header. */
+  readonly uploadHeaders: Readonly<Record<string, string>>;
+}
+
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
     WorkFortAndroid?: WorkFortAndroidBridge;
     __WORKFORT_HOUR_CYCLE__?: 'h23' | 'h12';
     __WORKFORT_TIME_ZONE__?: string;
+    /**
+     * Loopback address for Sharkfin attachments and media in the Tauri app,
+     * set before any service UI loads. Undefined on the web and when the
+     * loopback proxy is not running.
+     */
+    __WORKFORT_MEDIA__?: WorkFortMedia;
     WorkFortVoice?: {
       available: () => boolean;
       start: (options?: {
@@ -397,8 +410,52 @@ export function rewriteWsUrl(
   return `ws://127.0.0.1:${port}${parsed.pathname}${parsed.search}`;
 }
 
-/** Serializes a fetch body to text for `proxy_http`; returns the body's implied content type. */
-async function bodyToText(
+/** Header carrying the loopback media proxy's per-launch secret. */
+export const MEDIA_SECRET_HEADER = 'x-workfort-media-secret';
+
+/** Result of the `get_media_proxy` command. */
+export interface MediaProxyInfo {
+  port: number;
+  secret: string;
+}
+
+export function createWorkFortMedia({ port, secret }: MediaProxyInfo): WorkFortMedia {
+  return Object.freeze({
+    baseUrl: (fort: string, service: string) =>
+      `http://127.0.0.1:${port}/forts/${encodeURIComponent(fort)}/api/${encodeURIComponent(service)}`,
+    uploadHeaders: Object.freeze({ [MEDIA_SECRET_HEADER]: secret }),
+  });
+}
+
+/**
+ * Turns clicks on `target="_blank"` media links into plain navigations: the
+ * webview ignores new windows, while Rust saves the file of a navigation to
+ * the loopback address instead of following it (`media_download.rs`). Listens on
+ * `document` to come before the Tauri opener plugin, which claims such clicks on
+ * `window` to open them in the browser.
+ */
+export function installMediaLinkHandler(
+  media: WorkFortMedia,
+  navigate: (url: string) => void = (url) => window.location.assign(url),
+): void {
+  const origin = new URL(media.baseUrl('', '')).origin;
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    const link = event
+      .composedPath()
+      .find((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement);
+    if (!link || link.target !== '_blank' || !link.href.startsWith(`${origin}/`)) return;
+    event.preventDefault();
+    navigate(link.href);
+  });
+}
+
+/**
+ * Serializes a fetch body for `proxy_http`, which carries text only. Returns
+ * the body's implied content type. Rejects binary bodies instead of corrupting
+ * them: they belong on the loopback address (`window.__WORKFORT_MEDIA__`).
+ */
+export async function bodyToText(
   body: BodyInit,
 ): Promise<{ text: string; impliedContentType: string | null }> {
   if (typeof body === 'string') return { text: body, impliedContentType: null };
@@ -411,12 +468,21 @@ async function bodyToText(
   // FormData / Blob / buffers: let Response encode it and report the
   // content type (multipart boundary, blob type) it chose.
   const res = new Response(body);
-  return { text: await res.text(), impliedContentType: res.headers.get('Content-Type') };
+  const bytes = await res.arrayBuffer();
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return { text, impliedContentType: res.headers.get('Content-Type') };
+  } catch {
+    throw new TypeError(
+      'Binary request bodies are not supported here; upload through window.__WORKFORT_MEDIA__',
+    );
+  }
 }
 
 /**
  * Resolves once the Tauri shims know the WebSocket proxy port (or after a
- * short timeout). Await before the first fort WebSocket connects.
+ * short timeout) and `window.__WORKFORT_MEDIA__` is settled. Await before the
+ * first fort WebSocket connects and before any service UI loads.
  */
 export function tauriShimsReady(): Promise<void> {
   return shimsReady;
@@ -430,6 +496,7 @@ export function tauriShimsReady(): Promise<void> {
  * - Rewrites fort WebSocket URLs on the app origin (`ws://localhost/forts/...`
  *   under `tauri://localhost`, `ws(s)://tauri.localhost/forts/...` on Android)
  *   to the Rust loopback WebSocket proxy (`ws://127.0.0.1:<port>`).
+ * - Publishes the loopback media proxy as `window.__WORKFORT_MEDIA__`.
  */
 export function installTauriShims(): void {
   initDictation();
@@ -441,10 +508,20 @@ export function installTauriShims(): void {
       if (port > 0) wsProxyPort = port;
     })
     .catch(() => {});
-  shimsReady = Promise.race([
+  // No timeout: service UIs read the address once, so it must not come late.
+  const mediaLookup = invokeTauri<MediaProxyInfo>('get_media_proxy')
+    .then((info) => {
+      const media = createWorkFortMedia(info);
+      window.__WORKFORT_MEDIA__ = media;
+      // Android has no Rust side that catches the navigation.
+      if (!isAndroid()) installMediaLinkHandler(media);
+    })
+    .catch((e) => console.error('Media proxy unavailable; attachments will not work:', e));
+  const portOrTimeout = Promise.race([
     portLookup,
     new Promise<void>((resolve) => setTimeout(resolve, 2000)),
   ]);
+  shimsReady = Promise.all([portOrTimeout, mediaLookup]).then(() => {});
 
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -477,8 +554,7 @@ export function installTauriShims(): void {
         body = text;
         contentType = contentType ?? impliedContentType;
       } else if (input instanceof Request) {
-        const cloned = input.clone();
-        const text = await cloned.text();
+        const { text } = await bodyToText(await input.clone().blob());
         body = text.length > 0 ? text : null;
       }
 

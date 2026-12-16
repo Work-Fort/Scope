@@ -536,6 +536,28 @@ pub async fn revoke_sharkfin_session(
     )))
 }
 
+/// Seconds-since-epoch `exp` claim of a JWT, read without verifying it (the
+/// token is ours; this only decides whether to refresh it before use).
+pub fn jwt_exp(token: &str) -> Option<u64> {
+    let payload = token.split('.').nth(1)?;
+    let raw = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    claims.get("exp")?.as_u64()
+}
+
+/// True when `token` is a JWT whose `exp` falls within `within` from now.
+/// Opaque tokens (no readable `exp`) return false.
+pub fn jwt_expires_within(token: &str, within: std::time::Duration) -> bool {
+    let Some(exp) = jwt_exp(token) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    exp <= now.saturating_add(within.as_secs())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -838,5 +860,29 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("401"));
+    }
+
+    #[test]
+    fn jwt_expiry_helpers() {
+        let enc = |v: serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let soon = format!("h.{}.s", enc(serde_json::json!({ "exp": now + 10 })));
+        let later = format!("h.{}.s", enc(serde_json::json!({ "exp": now + 3600 })));
+        assert_eq!(jwt_exp(&later), Some(now + 3600));
+        assert!(jwt_expires_within(
+            &soon,
+            std::time::Duration::from_secs(60)
+        ));
+        assert!(!jwt_expires_within(
+            &later,
+            std::time::Duration::from_secs(60)
+        ));
+        assert!(!jwt_expires_within(
+            "opaque-session-token",
+            std::time::Duration::from_secs(60)
+        ));
     }
 }
