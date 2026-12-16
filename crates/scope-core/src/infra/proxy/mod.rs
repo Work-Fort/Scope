@@ -7,7 +7,7 @@ mod stream;
 mod upload_client;
 pub use stream::{discard_body, StreamError, StreamTimeouts, StreamedResponse, Upload};
 
-/// Total timeout for buffered (JSON/API) proxy requests.
+/// Default total timeout for buffered (JSON/API) proxy requests.
 pub const BUFFERED_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct ProxyHandler {
     client: Client,
@@ -206,10 +206,38 @@ impl ProxyHandler {
     /// Forward an HTTP request to a backend service and buffer the response.
     /// Copies method, path, query, headers, and body.
     /// Attaches Authorization header if token is provided.
-    /// Uses a 30s total timeout: meant for JSON APIs and small assets.
+    /// Uses a 30s total timeout ([`BUFFERED_TIMEOUT`]): meant for JSON APIs and
+    /// small assets.
     #[allow(clippy::too_many_arguments)]
     pub async fn forward_http(
         &self,
+        service_url: &str,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        headers: &[(String, String)],
+        body: Option<Vec<u8>>,
+        token: Option<&str>,
+    ) -> Result<ProxyResponse, crate::Error> {
+        self.forward_http_within(
+            BUFFERED_TIMEOUT,
+            service_url,
+            method,
+            path,
+            query,
+            headers,
+            body,
+            token,
+        )
+        .await
+    }
+
+    /// Like [`ProxyHandler::forward_http`] with another total timeout, which
+    /// covers everything from connecting to the last byte of the response.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn forward_http_within(
+        &self,
+        timeout: Duration,
         service_url: &str,
         method: &str,
         path: &str,
@@ -228,6 +256,7 @@ impl ProxyHandler {
             token,
         )?;
 
+        req = req.timeout(timeout);
         if let Some(b) = body {
             req = req.body(b);
         }
