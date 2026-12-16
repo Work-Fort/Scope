@@ -807,7 +807,9 @@ void-nav-bar {
 
 .theme-settings__toolbar {
   position: sticky;
-  inset-block-start: var(--settings-tabs-block-size, 0px);
+  /* Tucked 1px under the tab strip (which paints above it) so pixel snapping
+     never opens a gap the rows show through as a second divider. */
+  inset-block-start: calc(var(--settings-tabs-block-size, 0px) - 1px);
   z-index: 1;
   padding-block: var(--void-space-sm);
   background: var(--void-float-surface);
