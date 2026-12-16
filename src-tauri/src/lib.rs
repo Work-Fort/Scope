@@ -10,6 +10,8 @@ mod loopback;
 #[cfg(desktop)]
 mod media_download;
 mod media_proxy;
+#[cfg(desktop)]
+mod provider_signin;
 mod proxy;
 mod time_zone;
 
@@ -278,6 +280,10 @@ pub fn run() {
             open_external_url,
             show_desktop_notification,
             cancel_oidc_loopback,
+            #[cfg(desktop)]
+            provider_signin::start_provider_sign_in,
+            #[cfg(desktop)]
+            provider_signin::cancel_provider_sign_in,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();

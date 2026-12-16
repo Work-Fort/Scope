@@ -97,6 +97,23 @@ export interface WorkFortMedia {
   readonly uploadHeaders: Readonly<Record<string, string>>;
 }
 
+export type ProviderSignInResult =
+  | { status: 'delivered' }
+  | { status: 'cancelled' }
+  | { status: 'failed'; reason: string };
+
+/** Documented in `docs/frontend/provider-sign-in.md`. */
+export interface WorkFortProviderSignIn {
+  /** Providers that this version of the app can sign in to. */
+  readonly providers: readonly string[];
+  /**
+   * Signs an account in and delivers the result, encrypted, through Hive.
+   * Never rejects. Starting again cancels a sign-in that is still running.
+   */
+  start(params: { provider: string; account: string }): Promise<ProviderSignInResult>;
+  cancel(): Promise<void>;
+}
+
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
@@ -109,6 +126,11 @@ declare global {
      * loopback proxy is not running.
      */
     __WORKFORT_MEDIA__?: WorkFortMedia;
+    /**
+     * Signs an agent account in to a model provider (ChatGPT). Set before any
+     * service UI loads, and only in the desktop app.
+     */
+    __WORKFORT_PROVIDER_SIGNIN__?: WorkFortProviderSignIn;
     WorkFortVoice?: {
       available: () => boolean;
       start: (options?: {
@@ -428,6 +450,33 @@ export function createWorkFortMedia({ port, secret }: MediaProxyInfo): WorkFortM
 }
 
 /**
+ * Rust does all the work (`provider_signin.rs`): the page passes the account
+ * name and gets a status back, never a token.
+ */
+export function createWorkFortProviderSignIn(
+  location: { pathname: string } = window.location,
+): WorkFortProviderSignIn {
+  return Object.freeze({
+    providers: Object.freeze(['openai-chatgpt']),
+    async start({ provider, account }: { provider: string; account: string }) {
+      // Still URL-encoded, as in the page's own API calls.
+      const fort = /^\/forts\/([^/]+)/.exec(location.pathname)?.[1] ?? '';
+      try {
+        return await invokeTauri<ProviderSignInResult>('start_provider_sign_in', {
+          fort,
+          provider,
+          account,
+        });
+      } catch (e) {
+        console.error('Provider sign-in could not start:', e);
+        return { status: 'failed' as const, reason: "The app couldn't start the sign-in." };
+      }
+    },
+    cancel: () => invokeTauri<void>('cancel_provider_sign_in').catch(() => {}),
+  });
+}
+
+/**
  * Turns clicks on `target="_blank"` media links into plain navigations: the
  * webview ignores new windows, while Rust saves the file of a navigation to
  * the loopback address instead of following it (`media_download.rs`). Listens on
@@ -497,11 +546,16 @@ export function tauriShimsReady(): Promise<void> {
  *   under `tauri://localhost`, `ws(s)://tauri.localhost/forts/...` on Android)
  *   to the Rust loopback WebSocket proxy (`ws://127.0.0.1:<port>`).
  * - Publishes the loopback media proxy as `window.__WORKFORT_MEDIA__`.
+ * - Publishes `window.__WORKFORT_PROVIDER_SIGNIN__` (desktop only).
  */
 export function installTauriShims(): void {
   initDictation();
   if (shimsInstalled || !isTauri()) return;
   shimsInstalled = true;
+
+  if (isTauriDesktop()) {
+    window.__WORKFORT_PROVIDER_SIGNIN__ = createWorkFortProviderSignIn();
+  }
 
   const portLookup = invokeTauri<number>('get_ws_proxy_port')
     .then((port) => {

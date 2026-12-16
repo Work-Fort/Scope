@@ -32,6 +32,14 @@ rand = "0.8"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 percent-encoding = "2"
 tauri-plugin-opener = "2"
+# Provider sign-in (provider_signin.rs): seals the result for its receiver,
+# checks the ID token, and wipes tokens from memory.
+# `legacy` is age's name for plain X25519 keys, which the receiver uses.
+age = { version = "0.13", default-features = false, features = ["legacy"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+zeroize = { version = "1", features = ["derive"] }
+base64 = "0.22"
+jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 
 # Raise desktop toasts directly so a click carries the message route
 # (tauri-plugin-notification's shim does not deliver clicks on freedesktop).
@@ -43,3 +51,8 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+tauri = { version = "2", features = ["test"] }
+axum = { version = "0.8", default-features = false, features = ["form", "json"] }
+sha2 = "0.10"
+# Signs ID tokens for the stand-in OpenAI server.
+rsa = "0.9"
