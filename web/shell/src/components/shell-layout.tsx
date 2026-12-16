@@ -103,7 +103,7 @@ const ShellLayout: Component<{
       <DictationTrigger />
       <Show when={textScaleHudVisible()}>
         <div class="text-scale-hud" role="status" aria-live="polite">
-          Text size {Math.round(textScale() * 100)}%
+          Text zoom {Math.round(textScale() * 100)}%
         </div>
       </Show>
       <void-toast-container placement="top-right">

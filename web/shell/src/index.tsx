@@ -1,12 +1,23 @@
 import 'virtual:uno.css';
 import '@voidable/ui';
 import '@voidable/theme';
+// Every preset and skin, for Settings > Theme (each is under 7 kB).
 import '@voidable/theme/themes/aurora.css';
+import '@voidable/theme/themes/capsule.css';
+import '@voidable/theme/themes/console.css';
+import '@voidable/theme/themes/dune.css';
+import '@voidable/theme/themes/iris.css';
+import '@voidable/theme/themes/orbit.css';
+import '@voidable/theme/themes/paper.css';
+import '@voidable/theme/themes/void.css';
+import '@voidable/theme/skins/loft.css';
+import '@voidable/theme/skins/slab.css';
 import './global.css';
 import { render } from 'solid-js/web';
 import { installDesktopBridge } from './lib/desktop-bridge';
 import { installTauriShims, tauriShimsReady } from './lib/mobile';
 import { installHourCycle } from './lib/hour-cycle';
+import { installTheme } from './stores/theme-knobs';
 import { installNotificationsMuted } from './lib/notifications-muted';
 import { installTimeZone } from './lib/time-zone';
 import { installPinchTextZoom } from './lib/text-zoom';
@@ -16,6 +27,8 @@ import App from './app';
 installTauriShims();
 installDesktopBridge();
 installHourCycle();
+// The fort theme comes from Pylon later (null until then).
+installTheme(null);
 installNotificationsMuted();
 installTimeZone();
 installPinchTextZoom();

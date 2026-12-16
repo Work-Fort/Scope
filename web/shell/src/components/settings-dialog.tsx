@@ -1,4 +1,4 @@
-import { For, Show, type Component } from 'solid-js';
+import { For, Show, createSignal, onCleanup, type Component } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { hasNativeDictation } from '../lib/mobile';
 import {
@@ -27,11 +27,24 @@ import {
   type Handedness,
   type Theme,
 } from '../stores/theme';
+import ThemeSettings from './theme-settings';
 
 const percent = (scale: number) => Math.round(scale * 100);
 
 /** Shell preferences. Every change applies and persists immediately. */
 const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props) => {
+  const [tab, setTab] = createSignal('general');
+
+  // The Theme tab's Undo / Reset bar sticks just below the (sticky) tab strip:
+  // track the strip's height, which follows the text size and theme.
+  let dialog: HTMLElementTagNameMap['void-dialog'] | undefined;
+  function trackTabStrip(list: HTMLElement) {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() =>
+      dialog?.style.setProperty('--settings-tabs-block-size', `${list.offsetHeight}px`));
+    observer.observe(list);
+    onCleanup(() => observer.disconnect());
+  }
   function handleTextSize(e: CustomEvent<{ value: number | null }>) {
     const { value } = e.detail;
     if (value !== null) applyTextScale(snapTextScale(value / 100));
@@ -42,78 +55,98 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
 
   return (
     <Portal>
-      <void-dialog class="settings" open={props.open} on:void-close={() => props.onClose()}>
+      <void-dialog ref={dialog} class="settings" open={props.open} on:void-close={() => props.onClose()}>
         <void-dialog-title>Settings</void-dialog-title>
         <void-dialog-body>
-          <void-rows>
-            <void-row>
-              <void-row-text><span>Theme</span></void-row-text>
-              <void-segmented-control
-                aria-label="Theme"
-                value={theme()}
-                on:void-change={(e: CustomEvent<{ value: string }>) => applyTheme(e.detail.value as Theme)}
-              >
-                <void-segmented-control-item value="light">Light</void-segmented-control-item>
-                <void-segmented-control-item value="dark">Dark</void-segmented-control-item>
-              </void-segmented-control>
-            </void-row>
-            <void-row>
-              <void-row-text><span>Clock</span></void-row-text>
-              <void-segmented-control
-                aria-label="Clock"
-                value={clockPreference()}
-                on:void-change={(e: CustomEvent<{ value: string }>) =>
-                  setClockPreference(e.detail.value as ClockPreference)}
-              >
-                <For each={CLOCK_OPTIONS}>
-                  {(o) => (
-                    <void-segmented-control-item value={o.value}>{o.label}</void-segmented-control-item>
-                  )}
-                </For>
-              </void-segmented-control>
-            </void-row>
-            <void-row>
-              <void-row-text><span>Text size</span></void-row-text>
-              {/* Digits only: keep the floating dictation button away from it. */}
-              <void-number-input
-                label="Text size"
-                unit="%"
-                data-wf-voice="off"
-                min={percent(MIN_TEXT_SCALE)}
-                max={percent(MAX_TEXT_SCALE)}
-                step={percent(TEXT_SCALE_STEP)}
-                value={percent(textScale())}
-                on:void-change={handleTextSize}
-              />
-            </void-row>
-            <void-row>
-              <void-row-text><span>Menu side</span></void-row-text>
-              <void-segmented-control
-                aria-label="Menu side"
-                value={handedness()}
-                on:void-change={(e: CustomEvent<{ value: string }>) =>
-                  applyHandedness(e.detail.value as Handedness)}
-              >
-                <void-segmented-control-item value="left">Left</void-segmented-control-item>
-                <void-segmented-control-item value="right">Right</void-segmented-control-item>
-              </void-segmented-control>
-            </void-row>
-            <Show when={hasNativeDictation()}>
-              <void-row>
-                <void-row-text><span>Voice model</span></void-row-text>
-                <void-select>
-                  <select
-                    aria-label="Voice model"
-                    onChange={(e) => setWhisperModel(e.currentTarget.value as WhisperModelId)}
+          <void-tabs
+            value={tab()}
+            on:void-change={(e: CustomEvent<{ value: string }>) => {
+              // Controls inside the panels fire void-change too, and it bubbles.
+              if (e.target === e.currentTarget) setTab(e.detail.value);
+            }}
+          >
+            <void-tabs-list ref={trackTabStrip}>
+              <void-tabs-trigger value="general">General</void-tabs-trigger>
+              <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
+            </void-tabs-list>
+            <void-tabs-content value="general">
+              <void-rows>
+                <void-row>
+                  <void-row-text><span>Colour scheme</span></void-row-text>
+                  <void-segmented-control
+                    aria-label="Colour scheme"
+                    value={theme()}
+                    on:void-change={(e: CustomEvent<{ value: string }>) => applyTheme(e.detail.value as Theme)}
                   >
-                    <For each={dictationModels()}>
-                      {(id) => <option value={id} selected={id === dictationModel()}>{id}</option>}
+                    <void-segmented-control-item value="light">Light</void-segmented-control-item>
+                    <void-segmented-control-item value="dark">Dark</void-segmented-control-item>
+                  </void-segmented-control>
+                </void-row>
+                <void-row>
+                  <void-row-text><span>Clock</span></void-row-text>
+                  <void-segmented-control
+                    aria-label="Clock"
+                    value={clockPreference()}
+                    on:void-change={(e: CustomEvent<{ value: string }>) =>
+                      setClockPreference(e.detail.value as ClockPreference)}
+                  >
+                    <For each={CLOCK_OPTIONS}>
+                      {(o) => (
+                        <void-segmented-control-item value={o.value}>{o.label}</void-segmented-control-item>
+                      )}
                     </For>
-                  </select>
-                </void-select>
-              </void-row>
-            </Show>
-          </void-rows>
+                  </void-segmented-control>
+                </void-row>
+                <void-row>
+                  <void-row-text><span>Text zoom</span></void-row-text>
+                  {/* Digits only: keep the floating dictation button away from it. */}
+                  <void-number-input
+                    label="Text zoom"
+                    unit="%"
+                    data-wf-voice="off"
+                    min={percent(MIN_TEXT_SCALE)}
+                    max={percent(MAX_TEXT_SCALE)}
+                    step={percent(TEXT_SCALE_STEP)}
+                    value={percent(textScale())}
+                    on:void-change={handleTextSize}
+                  />
+                </void-row>
+                <void-row>
+                  <void-row-text><span>Menu side</span></void-row-text>
+                  <void-segmented-control
+                    aria-label="Menu side"
+                    value={handedness()}
+                    on:void-change={(e: CustomEvent<{ value: string }>) =>
+                      applyHandedness(e.detail.value as Handedness)}
+                  >
+                    <void-segmented-control-item value="left">Left</void-segmented-control-item>
+                    <void-segmented-control-item value="right">Right</void-segmented-control-item>
+                  </void-segmented-control>
+                </void-row>
+                <Show when={hasNativeDictation()}>
+                  <void-row>
+                    <void-row-text><span>Voice model</span></void-row-text>
+                    <void-select>
+                      <select
+                        aria-label="Voice model"
+                        onChange={(e) => setWhisperModel(e.currentTarget.value as WhisperModelId)}
+                      >
+                        <For each={dictationModels()}>
+                          {(id) => <option value={id} selected={id === dictationModel()}>{id}</option>}
+                        </For>
+                      </select>
+                    </void-select>
+                  </void-row>
+                </Show>
+              </void-rows>
+            </void-tabs-content>
+            <void-tabs-content value="theme">
+              {/* Built when first shown: a dozen live controls the General tab does not need. */}
+              <Show when={tab() === 'theme'}>
+                <ThemeSettings />
+              </Show>
+            </void-tabs-content>
+          </void-tabs>
         </void-dialog-body>
       </void-dialog>
     </Portal>

@@ -48,7 +48,7 @@ describe('SettingsDialog', () => {
     applyTextScale(1.35);
     setClockPreference('h23');
     mount();
-    expect(segmented('Theme').value).toBe('light');
+    expect(segmented('Colour scheme').value).toBe('light');
     expect(segmented('Menu side').value).toBe('left');
     expect(segmented('Clock').value).toBe('h23');
     expect(textSize().value).toBe(135);
@@ -56,8 +56,8 @@ describe('SettingsDialog', () => {
 
   it('sets Theme, Clock and Menu side directly and persists them', () => {
     mount();
-    expect(segments('Theme')).toEqual([['light', 'Light'], ['dark', 'Dark']]);
-    change(segmented('Theme'), 'light');
+    expect(segments('Colour scheme')).toEqual([['light', 'Light'], ['dark', 'Dark']]);
+    change(segmented('Colour scheme'), 'light');
     expect(theme()).toBe('light');
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(localStorage.getItem('wf-theme')).toBe('light');
@@ -140,5 +140,28 @@ describe('SettingsDialog', () => {
     expect(isShellBusyForReload()).toBe(true);
     dialog.toggleAttribute('open', false);
     expect(isShellBusyForReload()).toBe(false);
+  });
+
+  it('splits General and Theme into tabs and builds the Theme tab when shown', () => {
+    mount();
+    const tabs = document.querySelector('void-tabs') as Control;
+    const triggers = [...tabs.querySelectorAll('void-tabs-trigger')].map((t) => [t.getAttribute('value'), t.textContent]);
+    expect(triggers).toEqual([['general', 'General'], ['theme', 'Theme']]);
+    expect(tabs.value).toBe('general');
+    expect(segmented('Colour scheme')).toBeTruthy();
+    // Names that do not clash with the Theme tab or its Text size knob.
+    const labels = [...document.querySelectorAll('void-tabs-content[value="general"] void-row-text > span')]
+      .map((s) => s.textContent);
+    expect(labels).toEqual(expect.arrayContaining(['Colour scheme', 'Text zoom']));
+    expect(labels).not.toContain('Theme');
+    expect(labels).not.toContain('Text size');
+    expect(textSize().getAttribute('label') ?? (textSize() as unknown as { label: string }).label).toBe('Text zoom');
+    expect(document.querySelector('.theme-settings')).toBeNull();
+    // A control's own void-change bubbles through the tabs: not a tab switch.
+    change(segmented('Menu side'), 'left');
+    expect(tabs.value).toBe('general');
+    change(tabs, 'theme');
+    expect(document.querySelector('.theme-settings')).not.toBeNull();
+    expect(document.querySelector('select[aria-label="Preset"]')).not.toBeNull();
   });
 });
