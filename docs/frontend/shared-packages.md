@@ -13,10 +13,10 @@ Scope's shell eagerly provides these shared singletons; service MF remotes shoul
 | Package | Version | Role |
 |---|---|---|
 | `solid-js` | `^1.9.0` | Shared reactive runtime for SolidJS remotes |
-| `@voidable/ui` | `^0.28.0` | Custom elements (`void-*`, Light DOM Lit 3) |
+| `@voidable/ui` | `^0.30.0` | Custom elements (`void-*`, Light DOM Lit 3) |
 | `@workfort/auth` | `^0.1.0` | Shared auth client contract |
 
-A remote built against another `@voidable/ui` version still loads and uses the shell's copy. Module Federation only logs a "does not satisfy the requirement" warning, which stops once the remote upgrades. Components newer than the shell's copy are missing, so release the shell before a remote that needs them: the media components (`void-dropzone`, `void-attachment-tray`, `void-file-chip`, `void-image`, `void-player`) need `0.27.0`, and `allow-empty` on `void-compose-input` needs `0.28.0`.
+A remote built against another `@voidable/ui` version still loads and uses the shell's copy. Module Federation only logs a "does not satisfy the requirement" warning, which stops once the remote upgrades. Components newer than the shell's copy are missing, so release the shell before a remote that needs them: the media components (`void-dropzone`, `void-attachment-tray`, `void-file-chip`, `void-image`, `void-player`) need `0.27.0`, `allow-empty` on `void-compose-input` needs `0.28.0`, `progress-text` on `void-file-chip` and `download-src` on `void-image` need `0.29.0`, and the image lightbox's `<void-image-header>` and `<void-image-caption>` (and its `--void-image-scrim` setting) need `0.30.0`.
 
 ---
 
