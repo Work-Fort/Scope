@@ -7,16 +7,13 @@ use reqwest::Client;
 use tokio::sync::RwLock;
 
 use crate::domain::{Fort, TrackedService};
+use crate::infra::wire::{self, commonv1};
 
 enum PylonFetch {
     Services(Vec<TrackedService>),
     AuthRequired(String),
     Expired,
     Error,
-}
-
-fn default_display() -> String {
-    "nav".to_string()
 }
 
 pub struct ServiceDiscovery {
@@ -125,7 +122,8 @@ impl ServiceDiscovery {
             }
         };
 
-        if resp.status().as_u16() == 401 {
+        let status = resp.status();
+        if status.as_u16() == 401 {
             log::info!("pylon token expired for {}", fort.name);
             return PylonFetch::Expired;
         }
@@ -142,13 +140,19 @@ impl ServiceDiscovery {
             return PylonFetch::AuthRequired(passport_url.to_string());
         }
 
-        if let Some(services_val) = body.get("services") {
-            let services: Vec<TrackedService> =
-                serde_json::from_value(services_val.clone()).unwrap_or_default();
-            return PylonFetch::Services(services);
+        if !status.is_success() {
+            log::warn!("pylon services for {} returned {status}", fort.name);
+            return PylonFetch::Error;
         }
 
-        PylonFetch::Error
+        // workfort.pylon.v1.ServiceList; ProtoJSON omits an empty `services`.
+        match wire::decode_service_list(body) {
+            Ok(services) => PylonFetch::Services(services),
+            Err(e) => {
+                log::warn!("pylon services decode failed for {}: {e}", fort.name);
+                PylonFetch::Error
+            }
+        }
     }
 
     /// Probe a single service URL. Returns None if unreachable or unparseable.
@@ -157,48 +161,21 @@ impl ServiceDiscovery {
         let url = format!("{}/ui/health", base);
         let resp = self.client.get(&url).send().await.ok()?;
 
-        #[derive(serde::Deserialize)]
-        struct HealthManifest {
-            #[serde(default)]
-            name: String,
-            #[serde(default)]
-            label: String,
-            #[serde(default)]
-            route: String,
-            #[serde(default)]
-            setup_mode: bool,
-            #[serde(default)]
-            admin_only: bool,
-            #[serde(default = "default_display")]
-            display: String,
-            #[serde(default)]
-            ws_paths: Vec<String>,
-            #[serde(default)]
-            notification_path: Option<String>,
-            #[serde(default)]
-            version: Option<String>,
-            #[serde(default)]
-            ui_hash: Option<String>,
-        }
-
         let status = resp.status();
-        let manifest: HealthManifest = resp.json().await.ok()?;
+        let body = resp.text().await.ok()?;
+        let manifest: commonv1::ServiceManifest = match wire::decode_str(&body) {
+            Ok(m) => m,
+            Err(e) => {
+                log::debug!("unparseable /ui/health from {base}: {e}");
+                return None;
+            }
+        };
 
-        Some(TrackedService {
-            name: manifest.name,
-            label: manifest.label,
-            route: manifest.route,
-            base_url: base.to_string(),
-            ui: status.as_u16() == 200,
-            connected: true,
-            setup_mode: manifest.setup_mode,
-            admin_only: manifest.admin_only,
-            display: manifest.display,
-            ws_paths: manifest.ws_paths,
-            notification_path: manifest.notification_path,
-            version: manifest.version,
-            ui_hash: manifest.ui_hash,
-        })
+        Some(wire::tracked_from_manifest(
+            manifest,
+            base,
+            status.as_u16() == 200,
+        ))
     }
 
     /// Start background polling. Returns a JoinHandle that can be aborted to stop.
