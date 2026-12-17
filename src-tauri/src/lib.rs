@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod android_bridge;
 #[cfg(target_os = "linux")]
 mod atk_guard;
 mod auth;
@@ -5,11 +7,10 @@ mod auth;
 mod bell_routes;
 #[cfg(desktop)]
 mod desktop_notify;
-#[cfg(desktop)]
 mod external_links;
 mod hour_cycle;
 mod loopback;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 mod media_download;
 mod media_proxy;
 #[cfg(target_os = "linux")]
@@ -208,25 +209,15 @@ fn show_desktop_notification(
     }
 }
 
-/// Opens an http(s) URL in the user's default browser (desktop sign-in).
+/// Opens an http(s) URL in the user's default browser (desktop sign-in; on
+/// Android through an `ACTION_VIEW` intent).
 #[tauri::command]
 fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     let parsed = url::Url::parse(url.trim()).map_err(|e| format!("invalid URL: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("only http(s) URLs can be opened".into());
     }
-    #[cfg(desktop)]
-    {
-        use tauri_plugin_opener::OpenerExt;
-        app.opener()
-            .open_url(parsed.as_str(), None::<&str>)
-            .map_err(|e| e.to_string())
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        Err("open_external_url is only available on desktop".into())
-    }
+    external_links::open_external(&app, &parsed)
 }
 
 /// Stops a pending desktop OIDC loopback listener (sign-in cancelled).
@@ -296,6 +287,7 @@ pub fn run() {
             get_preference,
             set_preference,
             open_external_url,
+            external_links::open_link,
             show_desktop_notification,
             cancel_oidc_loopback,
             #[cfg(desktop)]

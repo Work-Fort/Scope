@@ -1,4 +1,4 @@
-//! Decides where links in the desktop app's only window go.
+//! Decides where links in the app's only window go.
 //!
 //! The window shows the app and nothing else. Links that leave it open in the
 //! system browser, whether they navigate the window or ask for a new one
@@ -7,12 +7,19 @@
 //! (`media_download.rs`): their address is signed and must not reach the
 //! browser.
 //!
+//! On desktop the window's own navigation handlers apply these rules
+//! ([`install`]). The Android WebView reports no new-window requests to Rust,
+//! so there the shell catches the clicks and `window.open` calls itself
+//! (`installExternalLinkHandler` in `web/shell/src/lib/mobile.ts`) and hands
+//! each address to [`open_link`], which applies the same rules. Android opens
+//! links with an `ACTION_VIEW` intent (`ExternalLinks.kt`).
+//!
 //! All of this happens in Rust, so the page needs no permission to open URLs.
 
-use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Runtime, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime};
 use url::Url;
 
+#[cfg(any(desktop, target_os = "android"))]
 use crate::media_download;
 use crate::proxy::AppState;
 
@@ -87,7 +94,9 @@ impl LinkPolicy {
         }
     }
 
-    /// A request for a new window. The app never opens a second one.
+    /// A request for a new window. The app never opens a second one. Android
+    /// reports none (see the module docs).
+    #[cfg(any(desktop, test))]
     fn new_window(&self, url: &Url) -> LinkAction {
         if self.is_app(url) {
             LinkAction::Block
@@ -107,19 +116,37 @@ impl LinkPolicy {
     }
 }
 
+impl LinkAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            LinkAction::Allow => "allow",
+            LinkAction::OpenExternal => "open_external",
+            LinkAction::SaveMedia => "save_media",
+            LinkAction::Block => "block",
+        }
+    }
+}
+
+/// The rules for this run of the app. `AppState` must already be managed and
+/// its media proxy started.
+fn policy_for<R: Runtime>(app: &AppHandle<R>) -> LinkPolicy {
+    let dev_url = app.config().build.dev_url.clone();
+    let media_port = app
+        .try_state::<AppState>()
+        .and_then(|state| state.media_proxy.get().map(|m| m.port));
+    LinkPolicy::new(dev_url.filter(|_| tauri::is_dev()), media_port)
+}
+
 /// Makes the window being built follow the rules above. `AppState` must already
 /// be managed and its media proxy started.
+#[cfg(desktop)]
 pub fn install<'a, R: Runtime>(
-    builder: WebviewWindowBuilder<'a, R, AppHandle<R>>,
+    builder: tauri::WebviewWindowBuilder<'a, R, AppHandle<R>>,
     app: &AppHandle<R>,
-) -> WebviewWindowBuilder<'a, R, AppHandle<R>> {
-    let policy = || {
-        let dev_url = app.config().build.dev_url.clone();
-        let media_port = app.state::<AppState>().media_proxy.get().map(|m| m.port);
-        LinkPolicy::new(dev_url.filter(|_| tauri::is_dev()), media_port)
-    };
-    let (nav_policy, nav_app) = (policy(), app.clone());
-    let (window_policy, window_app) = (policy(), app.clone());
+) -> tauri::WebviewWindowBuilder<'a, R, AppHandle<R>> {
+    use tauri::webview::NewWindowResponse;
+    let (nav_policy, nav_app) = (policy_for(app), app.clone());
+    let (window_policy, window_app) = (policy_for(app), app.clone());
     builder
         .on_navigation(move |url| {
             let action = nav_policy.navigation(url);
@@ -132,17 +159,52 @@ pub fn install<'a, R: Runtime>(
         })
 }
 
+/// Follows a link the page caught leaving the app (Android, see the module
+/// docs): opens it in the system browser, saves a media file, or drops it.
+/// Returns what was done (`allow`, `open_external`, `save_media`, `block`);
+/// on `allow` nothing happens and the page may load the address itself.
+#[tauri::command]
+pub fn open_link<R: Runtime>(app: AppHandle<R>, url: String) -> Result<&'static str, String> {
+    let url = Url::parse(url.trim()).map_err(|_| "invalid URL".to_string())?;
+    let action = policy_for(&app).navigation(&url);
+    perform(&app, action, &url);
+    Ok(action.as_str())
+}
+
+/// Opens `url` with the system's handler for it: the default browser for
+/// http(s), the mail app for `mailto:`. Callers check the scheme.
+pub fn open_external<R: Runtime>(app: &AppHandle<R>, url: &Url) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url(url.as_str(), None::<&str>)
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        crate::android_bridge::call_activity(app, "openExternalUrl", vec![url.to_string()])
+    }
+    #[cfg(not(any(desktop, target_os = "android")))]
+    {
+        let _ = (app, url);
+        Err("opening links is not supported on this platform".into())
+    }
+}
+
 /// Logs name only the scheme: addresses may hold secrets.
 fn perform<R: Runtime>(app: &AppHandle<R>, action: LinkAction, url: &Url) {
     match action {
         LinkAction::Allow => {}
         LinkAction::OpenExternal => {
-            use tauri_plugin_opener::OpenerExt;
-            if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
+            if open_external(app, url).is_err() {
                 log::warn!("could not open a {}: link in the browser", url.scheme());
             }
         }
+        #[cfg(any(desktop, target_os = "android"))]
         LinkAction::SaveMedia => media_download::start(app, url),
+        #[cfg(not(any(desktop, target_os = "android")))]
+        LinkAction::SaveMedia => log::warn!("cannot save media files on this platform"),
         LinkAction::Block => log::warn!("blocked a {}: link", url.scheme()),
     }
 }
@@ -262,5 +324,16 @@ mod tests {
         assert_eq!(policy.navigation(&chat), LinkAction::Allow);
         assert_eq!(policy.new_window(&chat), LinkAction::Block);
         assert_eq!(policy.navigation(&other), LinkAction::OpenExternal);
+    }
+
+    #[test]
+    fn links_from_the_page_follow_the_same_rules() {
+        let app = tauri::test::mock_app();
+        let open = |url: &str| open_link(app.handle().clone(), url.to_string());
+        assert_eq!(open("tauri://localhost/chat"), Ok("allow"));
+        assert_eq!(open("javascript:alert(1)"), Ok("block"));
+        assert_eq!(open("file:///etc/passwd"), Ok("block"));
+        assert_eq!(open("data:text/html,x"), Ok("block"));
+        assert!(open("not a url").is_err());
     }
 }

@@ -492,7 +492,8 @@ export function createWorkFortProviderSignIn(
  * Turns clicks on `target="_blank"` media links into plain navigations, so that
  * saving a file doesn't depend on how the webview treats new windows. Rust saves
  * the file behind the loopback address instead of following it, and never opens
- * that address in the browser (`external_links.rs`, `media_download.rs`).
+ * that address in the browser (`external_links.rs`, `media_download.rs`). On
+ * Android `navigate` hands the address to Rust directly ({@link openLink}).
  */
 export function installMediaLinkHandler(
   media: WorkFortMedia,
@@ -508,6 +509,80 @@ export function installMediaLinkHandler(
     event.preventDefault();
     navigate(link.href);
   });
+}
+
+/**
+ * The address a link would leave the app for, or `null` when the page may
+ * follow it itself: the app's own origin, empty frames, the app's own blobs,
+ * and `javascript:` links (they run in the page and never navigate). Rust
+ * decides what happens to the rest (`external_links.rs`).
+ */
+export function linkLeavingApp(
+  href: string,
+  location: { href: string; protocol: string; host: string },
+): URL | null {
+  let url: URL;
+  try {
+    url = new URL(href, location.href);
+  } catch {
+    return null;
+  }
+  switch (url.protocol) {
+    case 'javascript:':
+    case 'about:':
+      return null;
+    case 'blob:':
+      try {
+        return isSameAppOrigin(new URL(url.pathname), location) ? null : url;
+      } catch {
+        return url;
+      }
+    default:
+      return isSameAppOrigin(url, location) ? null : url;
+  }
+}
+
+/** Asks Rust to follow a link that leaves the app (`external_links.rs`). */
+export function openLink(url: string): void {
+  void invokeTauri<string>('open_link', { url }).catch(() => {
+    console.warn('Could not open a link');
+  });
+}
+
+/**
+ * Android: hands every link that leaves the app to `open`, whether it is
+ * clicked (with or without `target="_blank"`, also inside shadow roots and
+ * service UIs) or opened with `window.open`. The Android WebView reports no new
+ * windows, and would otherwise load the address in the app's only window.
+ * Links that a service UI handles itself (`preventDefault`) are left alone.
+ */
+export function installExternalLinkHandler(
+  open: (url: string) => void = openLink,
+  win: Window = window,
+): void {
+  win.document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    const link = event
+      .composedPath()
+      .find(
+        (el): el is HTMLAnchorElement | HTMLAreaElement =>
+          el instanceof HTMLAnchorElement || el instanceof HTMLAreaElement,
+      );
+    if (!link || !link.hasAttribute('href')) return;
+    const leaving = linkLeavingApp(link.href, win.location);
+    if (!leaving) return;
+    event.preventDefault();
+    open(leaving.href);
+  });
+
+  const nativeOpen = win.open.bind(win);
+  win.open = (url?: string | URL, target?: string, features?: string) => {
+    const leaving =
+      url === undefined || url === '' ? null : linkLeavingApp(String(url), win.location);
+    if (!leaving) return nativeOpen(url, target, features);
+    open(leaving.href);
+    return null;
+  };
 }
 
 /**
@@ -558,6 +633,8 @@ export function tauriShimsReady(): Promise<void> {
  *   to the Rust loopback WebSocket proxy (`ws://127.0.0.1:<port>`).
  * - Publishes the loopback media proxy as `window.__WORKFORT_MEDIA__`.
  * - Publishes `window.__WORKFORT_PROVIDER_SIGNIN__` (desktop only).
+ * - Android: sends links that leave the app to the system browser and saves
+ *   media files to Downloads, through Rust's link rules (`external_links.rs`).
  */
 export function installTauriShims(): void {
   initDictation();
@@ -567,6 +644,7 @@ export function installTauriShims(): void {
   if (isTauriDesktop()) {
     window.__WORKFORT_PROVIDER_SIGNIN__ = createWorkFortProviderSignIn();
   }
+  if (isAndroid()) installExternalLinkHandler();
 
   const portLookup = invokeTauri<number>('get_ws_proxy_port')
     .then((port) => {
@@ -578,8 +656,9 @@ export function installTauriShims(): void {
     .then((info) => {
       const media = createWorkFortMedia(info);
       window.__WORKFORT_MEDIA__ = media;
-      // Android has no Rust side that catches the navigation.
-      if (!isAndroid()) installMediaLinkHandler(media);
+      // Android has no Rust side that catches the navigation: hand the file
+      // to Rust, which saves it to Downloads (`media_download.rs`).
+      installMediaLinkHandler(media, isAndroid() ? openLink : undefined);
     })
     .catch((e) => console.error('Media proxy unavailable; attachments will not work:', e));
   const portOrTimeout = Promise.race([
