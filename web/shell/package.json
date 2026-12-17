@@ -21,7 +21,7 @@
     "@voidable/theme": "0.35.0",
     "@voidable/ui": "0.35.0",
     "@workfort/auth": "^0.1.0",
-    "@workfort/proto": "https://github.com/Work-Fort/Proto/releases/download/v0.7.0/workfort-proto-v0.7.0.tgz",
+    "@workfort/proto": "^0.8.1",
     "solid-js": "^2.0.5"
   },
   "devDependencies": {

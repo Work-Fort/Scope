@@ -41,8 +41,8 @@ importers:
         specifier: ^0.1.0
         version: 0.1.1
       '@workfort/proto':
-        specifier: https://github.com/Work-Fort/Proto/releases/download/v0.7.0/workfort-proto-v0.7.0.tgz
-        version: https://github.com/Work-Fort/Proto/releases/download/v0.7.0/workfort-proto-v0.7.0.tgz
+        specifier: ^0.8.1
+        version: 0.8.1
       solid-js:
         specifier: ^2.0.5
         version: 2.0.5
@@ -980,9 +980,8 @@ packages:
   '@workfort/auth@0.1.1':
     resolution: {integrity: sha512-mD65LQj9Jj8Evmt+o50tBy676Qc1oJAwce1ZXQ8Yt/UzVRMQZPlLky/IfQpfeCjefxMjL1JRmDRj3/JzJiWC0g==}
 
-  '@workfort/proto@https://github.com/Work-Fort/Proto/releases/download/v0.7.0/workfort-proto-v0.7.0.tgz':
-    resolution: {integrity: sha512-bX/GnR2JB84Xd3Geao+PjNn4Wuo932Uk0TKOB7I5yywITYzxqzqxyIJ0b0y85AxybsXgxK/uyk3QUPQg/HuFsw==, tarball: https://github.com/Work-Fort/Proto/releases/download/v0.7.0/workfort-proto-v0.7.0.tgz}
-    version: 0.7.0
+  '@workfort/proto@0.8.1':
+    resolution: {integrity: sha512-TrsrxKIJCfeSg1S8CzzFBjiZYZ9lDg7z/jhL06mz8NUUicR0l6CCpaeQYDnu8vxZiiJ/aG8SpFk8819jtqkhqw==}
 
   acorn@8.16.0:
     resolution: {integrity: sha512-UVJyE9MttOsBQIDKw1skb9nAwQuR5wuGD3+82K6JgJlm/Y+KI92oNsMNGZCYdDsVtRHSak0pcV5Dno5+4jh9sw==}
@@ -2574,7 +2573,7 @@ snapshots:
 
   '@workfort/auth@0.1.1': {}
 
-  '@workfort/proto@https://github.com/Work-Fort/Proto/releases/download/v0.7.0/workfort-proto-v0.7.0.tgz':
+  '@workfort/proto@0.8.1':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 
