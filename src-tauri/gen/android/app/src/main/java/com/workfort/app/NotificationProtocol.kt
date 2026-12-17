@@ -1,5 +1,6 @@
 package com.workfort.app
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
@@ -17,16 +18,29 @@ sealed class IncomingFrame {
         val urgency: String,
         val route: String?,
         val sentAt: String?,
+        /** Immutable channel UUID (`workfort.common.v1.Notification.channel_uuid`). */
+        val channelUuid: String? = null,
+        /** Per-channel sequence, from top-level `seq` (legacy) or `metadata.seq` (common.v1). */
+        val seq: Long = 0L,
+        /** Attachment count, from top-level `attachments` (legacy) or `metadata.attachments` (common.v1). */
+        val attachmentCount: Int = 0,
     ) : IncomingFrame()
     data class Dismiss(
         val channel: String,
         val upToId: Long,
+        val channelUuid: String? = null,
     ) : IncomingFrame()
     data object Ignored : IncomingFrame()
 }
 
 /**
  * Pure-Kotlin Sharkfin notification WebSocket URL, frame parser, and backoff helper.
+ *
+ * Frames come in two shapes, both accepted:
+ * - legacy: numeric `id`/`up_to_id`, top-level `seq`/`attachments`;
+ * - `workfort.common.v1.Notification` / `NotificationDismissed` (ProtoJSON): 64-bit
+ *   `id`/`up_to_id` as JSON strings, `channel_uuid`, and `seq`/`attachments` inside
+ *   the `metadata` object.
  */
 object NotificationProtocol {
     const val DEFAULT_PING_INTERVAL_SEC = 60
@@ -72,47 +86,91 @@ object NotificationProtocol {
     fun parseIncomingFrame(rawText: String): IncomingFrame {
         return try {
             val obj = JSONObject(rawText)
-            when (obj.optString("type", "")) {
+            when (optStringOrNull(obj, "type")) {
                 "ping" -> return IncomingFrame.Ping
                 "pong" -> return IncomingFrame.Pong
                 "dismiss" -> {
-                    val channel = obj.optString("channel", "").trim()
-                    val upToId = obj.optLong("up_to_id", 0L)
+                    val channel = optStringOrNull(obj, "channel")?.trim().orEmpty()
+                    val upToId = parseId(obj, "up_to_id")
                     return if (channel.isNotEmpty() && upToId > 0L) {
-                        IncomingFrame.Dismiss(channel = channel, upToId = upToId)
+                        IncomingFrame.Dismiss(
+                            channel = channel,
+                            upToId = upToId,
+                            channelUuid = optStringOrNull(obj, "channel_uuid"),
+                        )
                     } else {
                         IncomingFrame.Ignored
                     }
                 }
             }
-            val title = obj.optString("title", "")
-            if (title.isEmpty()) {
-                return IncomingFrame.Ignored
-            }
-            val body = obj.optString("body", "").ifEmpty { null }
-            val route = obj.optString("route", "").ifEmpty { null }
-            val channel = obj.optString("channel", "").ifEmpty { null }
-            val channelType = obj.optString("channel_type", "").ifEmpty { null }
-            val from = obj.optString("from", "").ifEmpty { null }
-            val fromType = obj.optString("from_type", "").ifEmpty { null }
-            val sentAt = obj.optString("sent_at", "").ifEmpty { null }
-            val urgency = obj.optString("urgency", "passive").ifEmpty { "passive" }
-            val id = obj.optLong("id", 0L)
+            val title = optStringOrNull(obj, "title") ?: return IncomingFrame.Ignored
+            val metadata = if (obj.isNull("metadata")) null else obj.optJSONObject("metadata")
 
             IncomingFrame.Message(
-                id = id,
-                channel = channel,
-                channelType = channelType,
-                from = from,
-                fromType = fromType,
+                id = parseId(obj, "id"),
+                channel = optStringOrNull(obj, "channel"),
+                channelType = optStringOrNull(obj, "channel_type"),
+                from = optStringOrNull(obj, "from"),
+                fromType = optStringOrNull(obj, "from_type"),
                 title = title,
-                body = body,
-                urgency = urgency,
-                route = route,
-                sentAt = sentAt,
+                body = optStringOrNull(obj, "body"),
+                urgency = optStringOrNull(obj, "urgency") ?: "passive",
+                route = optStringOrNull(obj, "route"),
+                sentAt = optStringOrNull(obj, "sent_at"),
+                channelUuid = optStringOrNull(obj, "channel_uuid"),
+                seq = parseId(obj, "seq").takeIf { it > 0L }
+                    ?: metadata?.let { parseId(it, "seq") }
+                    ?: 0L,
+                attachmentCount = attachmentCount(obj)
+                    ?: metadata?.let { attachmentCount(it) }
+                    ?: 0,
             )
         } catch (_: Exception) {
             IncomingFrame.Ignored
+        }
+    }
+
+    /**
+     * Optional string field: missing, explicit JSON `null` and `""` all map to `null`.
+     * AOSP `org.json` returns `"null"` from `optString` for a JSON `null`, so check it first.
+     */
+    internal fun optStringOrNull(obj: JSONObject, key: String): String? =
+        if (obj.isNull(key)) null else obj.optString(key, "").ifEmpty { null }
+
+    /**
+     * A 64-bit ID sent either as a JSON integer (legacy) or a numeric JSON string
+     * (ProtoJSON int64/uint64). Missing, `null`, fractional or invalid values give `0L`.
+     * Avoids `JSONObject.optLong`, which coerces through `Double` and behaves differently
+     * on AOSP vs the JVM reference implementation.
+     */
+    internal fun parseId(obj: JSONObject, key: String): Long {
+        if (obj.isNull(key)) return 0L
+        return when (val v = obj.opt(key)) {
+            is Long -> v
+            is Int -> v.toLong()
+            is Short -> v.toLong()
+            is Byte -> v.toLong()
+            is String -> v.trim().toLongOrNull() ?: 0L
+            is Number -> {
+                // ProtoJSON Struct values are doubles; accept only exact integers.
+                val d = v.toDouble()
+                if (d.isFinite() && d == Math.floor(d) && kotlin.math.abs(d) < 9.007199254740992E15) {
+                    d.toLong()
+                } else {
+                    v.toString().trim().toLongOrNull() ?: 0L
+                }
+            }
+            else -> 0L
+        }
+    }
+
+    /** `attachments` as an array (its length) or a count; `null` when absent. */
+    private fun attachmentCount(obj: JSONObject): Int? {
+        if (obj.isNull("attachments")) return null
+        return when (val v = obj.opt("attachments")) {
+            is JSONArray -> v.length()
+            is Number, is String -> parseId(obj, "attachments").coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            else -> null
         }
     }
 
