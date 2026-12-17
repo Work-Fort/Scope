@@ -36,3 +36,22 @@ jobs:
       - uses: actions/checkout@v6
       - name: Compare aur/srcinfo.sh with makepkg output
         run: bash .mise/tasks/test-aur-srcinfo
+
+  aur-build:
+    name: Build & verify AUR package
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/aur-build/cargo
+            ~/.cache/aur-build/pnpm
+          key: aur-build-${{ hashFiles('Cargo.lock', 'web/pnpm-lock.yaml') }}
+          restore-keys: aur-build-
+      - name: makepkg build, install and check files
+        run: |
+          AUR_CARGO_CACHE="$HOME/.cache/aur-build/cargo" \
+          AUR_PNPM_CACHE="$HOME/.cache/aur-build/pnpm" \
+            ./aur/test-build.sh
