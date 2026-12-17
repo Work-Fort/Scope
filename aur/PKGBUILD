@@ -34,7 +34,29 @@ install=workfort.install
 source=("${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
+# User tool managers (mise) put shims ahead of /usr/bin. Cargo runs rustc from
+# inside git dependency checkouts (~/.cargo/git/checkouts/...), where a mise
+# shim picks up the dependency's own mise config, tries to install another
+# Rust and fails on untrusted config files. Build with the Arch makedepends.
+_use_system_toolchain() {
+    local dir path=/usr/bin
+    local -a dirs
+    IFS=: read -r -a dirs <<< "${PATH}"
+    for dir in "${dirs[@]}"; do
+        case "${dir}" in
+            ''|/usr/bin|*/mise/shims|*/mise/shims/*|*/mise/installs|*/mise/installs/*) ;;
+            *) path="${path}:${dir}" ;;
+        esac
+    done
+    export PATH="${path}"
+    unset RUSTC CARGO
+    case "${RUSTC_WRAPPER:-}" in
+        */mise/*) unset RUSTC_WRAPPER ;;
+    esac
+}
+
 prepare() {
+    _use_system_toolchain
     cd "Scope-${pkgver}"
 
     # Remove mise.toml to avoid tool version conflicts
@@ -45,6 +67,7 @@ prepare() {
 }
 
 build() {
+    _use_system_toolchain
     cd "Scope-${pkgver}"
 
     export RUSTUP_TOOLCHAIN=stable
