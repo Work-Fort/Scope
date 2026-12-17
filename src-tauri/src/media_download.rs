@@ -68,7 +68,13 @@ const ANDROID_STAGING_DIR: &str = "media-downloads";
 async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url) {
     use crate::android_bridge::call_activity;
     let result = match app.path().app_cache_dir() {
-        Ok(cache) => save(&state, &url, &cache.join(ANDROID_STAGING_DIR)).await,
+        Ok(cache) => {
+            // Immediate feedback: large files can take a while to stream.
+            if let Err(e) = call_activity(&app, "showToast", vec!["Downloading…".to_string()]) {
+                log::warn!("failed to show download toast: {e}");
+            }
+            save(&state, &url, &cache.join(ANDROID_STAGING_DIR)).await
+        }
         Err(e) => Err(format!("no cache folder: {e}")),
     };
     let call = match result {

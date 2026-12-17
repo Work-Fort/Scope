@@ -7,6 +7,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import android.webkit.MimeTypeMap
+import androidx.annotation.RequiresApi
 import java.io.File
 import java.io.IOException
 
@@ -19,6 +20,9 @@ object MediaDownloads {
 
     /** Where Rust stages files; must match `ANDROID_STAGING_DIR`. */
     private const val STAGING_DIR = "media-downloads"
+
+    /** 64 KiB: large files (APKs of hundreds of MB) copy with fewer syscalls. */
+    private const val COPY_BUFFER_SIZE = 64 * 1024
 
     /** Publishes [path] and returns the shown name; deletes the staged file either way. */
     @Throws(IOException::class)
@@ -47,6 +51,7 @@ object MediaDownloads {
     }
 
     /** Android 10+: the shared Downloads folder, no permission needed. */
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun publishToMediaStore(context: Context, file: File): String {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
@@ -59,7 +64,7 @@ object MediaDownloads {
             ?: throw IOException("MediaStore refused the file")
         try {
             val out = resolver.openOutputStream(uri) ?: throw IOException("no output stream")
-            out.use { output -> file.inputStream().use { it.copyTo(output) } }
+            out.use { output -> file.inputStream().use { it.copyTo(output, COPY_BUFFER_SIZE) } }
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)

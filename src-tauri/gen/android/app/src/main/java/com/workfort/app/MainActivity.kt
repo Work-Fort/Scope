@@ -133,7 +133,7 @@ class MainActivity : TauriActivity() {
 
     /** Shows a short toast; callable from any thread (and from Rust). */
     fun showToast(text: String) {
-        runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
+        runOnUiThread { Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show() }
     }
 
     fun consumePendingCallbackUrl(): String? {
