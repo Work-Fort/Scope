@@ -15,7 +15,7 @@ pub struct OidcConfig {
     pub scopes: Vec<String>,
 }
 
-fn default_scopes() -> Vec<String> {
+pub(crate) fn default_scopes() -> Vec<String> {
     vec![
         "openid".to_string(),
         "profile".to_string(),
@@ -161,9 +161,11 @@ pub async fn discover_fort(
         )));
     }
 
-    let mut discovery = resp
-        .json::<FortDiscovery>()
+    let body = resp
+        .text()
         .await
+        .map_err(|e| crate::Error::Other(format!("invalid fort discovery JSON: {e}")))?;
+    let mut discovery = crate::infra::wire::decode_fort_discovery(&body)
         .map_err(|e| crate::Error::Other(format!("invalid fort discovery JSON: {e}")))?;
 
     discovery.oidc.issuer_url = discovery.oidc.issuer_url.trim().to_string();
@@ -402,18 +404,15 @@ pub async fn fetch_fort_services_with_bearer(
     fort_url: &str,
     bearer: &str,
 ) -> Result<Option<Vec<crate::domain::TrackedService>>, crate::Error> {
-    #[derive(Deserialize)]
-    struct ServicesPayload {
-        services: Vec<crate::domain::TrackedService>,
-    }
-
     let base = fort_url.trim_end_matches('/');
     let url = format!("{base}/api/services");
     let (status, body) = request_with_bearer(client, reqwest::Method::GET, &url, bearer).await?;
     if (200..300).contains(&status) {
-        let payload = serde_json::from_str::<ServicesPayload>(&body)
+        let services = serde_json::from_str::<serde_json::Value>(&body)
+            .map_err(crate::infra::wire::WireError::from)
+            .and_then(crate::infra::wire::decode_service_list)
             .map_err(|e| crate::Error::Other(format!("invalid Pylon services JSON: {e}")))?;
-        return Ok(Some(payload.services));
+        return Ok(Some(services));
     }
     if status == 401 {
         return Ok(None);

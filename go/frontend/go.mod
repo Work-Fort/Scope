@@ -1,3 +1,8 @@
 module github.com/Work-Fort/Scope/go/frontend
 
-go 1.25.0
+go 1.26
+
+require (
+	github.com/Work-Fort/Proto v0.5.0
+	google.golang.org/protobuf v1.36.12
+)

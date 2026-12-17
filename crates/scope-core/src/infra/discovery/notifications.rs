@@ -69,39 +69,95 @@ pub struct NotificationSubscriber {
     store: Arc<dyn Store>,
 }
 
-/// Wire format for notifications and keepalive frames arriving on `/notifications/subscribe`.
-#[derive(serde::Deserialize)]
+/// A frame arriving on `/notifications/subscribe`: a keepalive (`ping` /
+/// `pong`), a `workfort.common.v1.NotificationDismissed` (`type: "dismiss"`)
+/// or a `workfort.common.v1.Notification`.
+#[derive(Debug, Default)]
 struct IncomingNotification {
-    #[serde(rename = "type", default)]
     msg_type: Option<String>,
-    #[serde(default)]
     id: Option<i64>,
-    #[serde(default)]
     channel: Option<String>,
-    #[serde(default)]
     channel_uuid: Option<String>,
-    #[serde(default)]
     channel_type: Option<String>,
-    #[serde(default)]
     up_to_id: Option<i64>,
-    #[serde(default)]
     from: Option<String>,
-    #[serde(default)]
     from_type: Option<String>,
-    #[serde(default)]
     title: Option<String>,
-    #[serde(default)]
     body: Option<String>,
-    #[serde(default = "default_urgency")]
-    urgency: Urgency,
-    #[serde(default)]
+    urgency: Option<Urgency>,
     route: Option<String>,
-    #[serde(default)]
+    /// The sender's `sent_at`, as sent, when it is a valid timestamp.
     sent_at: Option<String>,
+    sent_at_utc: Option<chrono::DateTime<Utc>>,
 }
 
-fn default_urgency() -> Urgency {
-    Urgency::Passive
+impl IncomingNotification {
+    fn parse(text: &str) -> Result<Self, String> {
+        use crate::infra::wire;
+        use serde_json::Value;
+
+        let raw: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        if !raw.is_object() {
+            return Err("frame is not a JSON object".into());
+        }
+        // Keys a ProtoJSON decoder cannot tell apart from "empty": keep the
+        // sender's presence so `""` and omitted stay distinct for Scope.
+        let present = |key: &str| raw.get(key).is_some_and(|v| !v.is_null());
+        let keep = |key: &str, v: String| present(key).then_some(v);
+        let msg_type = raw.get("type").and_then(Value::as_str).map(str::to_string);
+
+        match msg_type.as_deref() {
+            Some("ping" | "pong") => Ok(Self {
+                msg_type,
+                ..Self::default()
+            }),
+            Some("dismiss") => {
+                let d =
+                    wire::decode_notification_dismissed(raw.clone()).map_err(|e| e.to_string())?;
+                Ok(Self {
+                    msg_type,
+                    up_to_id: parse_id(&d.up_to_id),
+                    channel: keep("channel", d.channel),
+                    channel_uuid: keep("channel_uuid", d.channel_uuid),
+                    ..Self::default()
+                })
+            }
+            _ => {
+                let n = wire::decode_notification(raw.clone()).map_err(|e| e.to_string())?;
+                let urgency = if n.urgency.is_empty() {
+                    Urgency::Passive
+                } else {
+                    serde_json::from_value(Value::String(n.urgency)).map_err(|e| e.to_string())?
+                };
+                let sent_at_utc = n.sent_at.as_ref().and_then(wire::timestamp_to_utc);
+                Ok(Self {
+                    sent_at: sent_at_utc.and(
+                        raw.get("sent_at")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    ),
+                    sent_at_utc,
+                    msg_type,
+                    id: parse_id(&n.id),
+                    channel: keep("channel", n.channel),
+                    channel_uuid: keep("channel_uuid", n.channel_uuid),
+                    channel_type: keep("channel_type", n.channel_type),
+                    from: keep("from", n.from),
+                    from_type: keep("from_type", n.from_type),
+                    title: keep("title", n.title),
+                    body: keep("body", n.body),
+                    urgency: Some(urgency),
+                    route: keep("route", n.route),
+                    up_to_id: None,
+                })
+            }
+        }
+    }
+}
+
+/// Sharkfin message IDs are integers carried in the contract's string fields.
+fn parse_id(id: &str) -> Option<i64> {
+    id.trim().parse().ok()
 }
 
 /// Services whose notifications address the chat (Sharkfin) micro-UI.
@@ -375,7 +431,7 @@ impl NotificationSubscriber {
 
                     match msg {
                         tungstenite::Message::Text(text) => {
-                            let incoming: IncomingNotification = match serde_json::from_str(&text) {
+                            let incoming = match IncomingNotification::parse(&text) {
                                 Ok(n) => n,
                                 Err(e) => {
                                     log::warn!("bad notification JSON from {service_name}: {e}");
@@ -412,19 +468,14 @@ impl NotificationSubscriber {
                                 max_id = Some(max_id.map_or(ext_id, |prev| prev.max(ext_id)));
                             }
 
-                            let created_at = incoming
-                                .sent_at
-                                .as_deref()
-                                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                                .map(|dt| dt.with_timezone(&Utc))
-                                .unwrap_or_else(Utc::now);
+                            let created_at = incoming.sent_at_utc.unwrap_or_else(Utc::now);
 
                             let mut notification = Notification {
                                 id: None,
                                 service: service_name.to_string(),
                                 title,
                                 body: incoming.body,
-                                urgency: incoming.urgency,
+                                urgency: incoming.urgency.unwrap_or(Urgency::Passive),
                                 route: resolve_notification_route(
                                     service_name,
                                     incoming.route.as_deref(),
@@ -567,6 +618,52 @@ mod tests {
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
+
+    #[test]
+    fn incoming_frames_parse_through_the_shared_contract() {
+        let f = IncomingNotification::parse(
+            r#"{"id":12,"channel":"general","channel_uuid":"u-1","title":"Hi","body":"","urgency":"active","sent_at":"2026-12-17T10:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(f.id, Some(12));
+        assert_eq!(f.channel.as_deref(), Some("general"));
+        assert_eq!(f.title.as_deref(), Some("Hi"));
+        // An explicitly empty body stays Some(""), an omitted route stays None.
+        assert_eq!(f.body.as_deref(), Some(""));
+        assert_eq!(f.route, None);
+        assert_eq!(f.urgency, Some(Urgency::Active));
+        assert_eq!(f.sent_at.as_deref(), Some("2026-12-17T10:00:00Z"));
+        assert_eq!(
+            f.sent_at_utc.unwrap().to_rfc3339(),
+            "2026-12-17T10:00:00+00:00"
+        );
+
+        // String IDs (the contract's type) work too; urgency defaults to passive.
+        let f = IncomingNotification::parse(r#"{"id":"13","title":"t","sent_at":"nope"}"#).unwrap();
+        assert_eq!(f.id, Some(13));
+        assert_eq!(f.urgency, Some(Urgency::Passive));
+        assert_eq!(f.sent_at, None);
+        assert_eq!(f.sent_at_utc, None);
+
+        let f =
+            IncomingNotification::parse(r#"{"type":"dismiss","channel":"general","up_to_id":40}"#)
+                .unwrap();
+        assert_eq!(f.msg_type.as_deref(), Some("dismiss"));
+        assert_eq!(f.up_to_id, Some(40));
+        assert_eq!(f.channel_uuid, None);
+
+        let f = IncomingNotification::parse(r#"{"type":"ping"}"#).unwrap();
+        assert_eq!(f.msg_type.as_deref(), Some("ping"));
+
+        // Keepalive-free frames without a title are not notifications.
+        assert!(IncomingNotification::parse(r#"{"type":"hello"}"#)
+            .unwrap()
+            .title
+            .is_none());
+        assert!(IncomingNotification::parse(r#"{"title":"t","urgency":"loud"}"#).is_err());
+        assert!(IncomingNotification::parse("[1]").is_err());
+        assert!(IncomingNotification::parse("not json").is_err());
+    }
 
     async fn ws_handler(ws: WebSocketUpgrade) -> impl IntoResponse {
         ws.on_upgrade(handle_socket)

@@ -1,18 +1,64 @@
 package frontend
 
 import (
-	"encoding/json"
 	"io/fs"
 	"net/http"
 	"strings"
+
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 )
 
 // Manifest describes the frontend module for service-discovery purposes.
+//
+// On the wire it is sent as a workfort.common.v1.ServiceManifest in
+// snake_case ProtoJSON (see [Manifest.Proto]).
 type Manifest struct {
 	Name    string   `json:"name"`
 	Label   string   `json:"label"`
 	Route   string   `json:"route"`
 	WSPaths []string `json:"ws_paths,omitempty"`
+}
+
+// Proto returns m as a workfort.common.v1.ServiceManifest carrying the given
+// health status ("ok" or "unavailable"; empty leaves status unset).
+func (m Manifest) Proto(status string) *commonv1.ServiceManifest {
+	pm := &commonv1.ServiceManifest{
+		Name:    m.Name,
+		Label:   m.Label,
+		Route:   m.Route,
+		WsPaths: append([]string(nil), m.WSPaths...),
+	}
+	if status != "" {
+		pm.Status = proto.String(status)
+	}
+	return pm
+}
+
+// ManifestFromProto converts a workfort.common.v1.ServiceManifest back into
+// a Manifest. Fields Manifest does not carry are dropped.
+func ManifestFromProto(pm *commonv1.ServiceManifest) Manifest {
+	m := Manifest{
+		Name:  pm.GetName(),
+		Label: pm.GetLabel(),
+		Route: pm.GetRoute(),
+	}
+	if ws := pm.GetWsPaths(); len(ws) > 0 {
+		m.WSPaths = append([]string(nil), ws...)
+	}
+	return m
+}
+
+// healthBody encodes the /ui/health body: a ServiceManifest in snake_case
+// ProtoJSON, newline-terminated.
+func healthBody(m Manifest, status string) []byte {
+	b, err := wire.Marshal(m.Proto(status))
+	if err != nil {
+		// Marshalling plain strings cannot fail; keep the probe answering.
+		b = []byte(`{"status":"` + status + `"}`)
+	}
+	return append(b, '\n')
 }
 
 // Handler returns an http.Handler that serves an embedded Vite build
@@ -33,19 +79,17 @@ func Handler(fsys fs.FS, m Manifest) http.Handler {
 
 	mux := http.NewServeMux()
 
-	type healthResponse struct {
-		Status string `json:"status"`
-		Manifest
-	}
+	okBody := healthBody(m, "ok")
+	unavailableBody := healthBody(m, "unavailable")
 
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if hasRemoteEntry {
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(healthResponse{Status: "ok", Manifest: m})
+			_, _ = w.Write(okBody)
 		} else {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(healthResponse{Status: "unavailable", Manifest: m})
+			_, _ = w.Write(unavailableBody)
 		}
 	})
 

@@ -4,8 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"testing/fstest"
+
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Scope/go/frontend"
 )
@@ -30,7 +35,9 @@ func TestHealthProbe_OK(t *testing.T) {
 	}
 
 	body := rec.Body.String()
-	if body != `{"status":"ok","name":"","label":"","route":""}`+"\n" {
+	// snake_case ProtoJSON omits empty strings, so an empty manifest
+	// carries only its status.
+	if body != `{"status":"ok"}`+"\n" {
 		t.Fatalf("unexpected body: %q", body)
 	}
 }
@@ -50,7 +57,7 @@ func TestHealthProbe_Unavailable(t *testing.T) {
 	}
 
 	body := rec.Body.String()
-	if body != `{"status":"unavailable","name":"","label":"","route":""}`+"\n" {
+	if body != `{"status":"unavailable"}`+"\n" {
 		t.Fatalf("unexpected body: %q", body)
 	}
 }
@@ -220,5 +227,84 @@ func TestHealthProbe_Unavailable_IncludesManifest(t *testing.T) {
 	}
 	if resp.Name != "chat" {
 		t.Fatalf("expected name chat, got %q", resp.Name)
+	}
+}
+
+func healthBody(t *testing.T, fsys fstest.MapFS, m frontend.Manifest) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	frontend.Handler(fsys, m).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
+	return rec.Body.String()
+}
+
+// The health body is exactly wire.Marshal(ServiceManifest) plus a newline.
+func TestHealthProbe_WireMatchesServiceManifest(t *testing.T) {
+	fsys := fstest.MapFS{"remoteEntry.js": &fstest.MapFile{Data: []byte("// entry")}}
+	m := frontend.Manifest{Name: "chat", Label: "Chat", Route: "/chat", WSPaths: []string{"/ws/chat", "/ws/presence"}}
+
+	want, err := wire.Marshal(&commonv1.ServiceManifest{
+		Name:    "chat",
+		Label:   "Chat",
+		Route:   "/chat",
+		WsPaths: []string{"/ws/chat", "/ws/presence"},
+		Status:  proto.String("ok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := healthBody(t, fsys, m)
+	if got != string(want)+"\n" {
+		t.Fatalf("body = %q, want %q", got, string(want)+"\n")
+	}
+	if got != `{"name":"chat","label":"Chat","route":"/chat","ws_paths":["/ws/chat","/ws/presence"],"status":"ok"}`+"\n" {
+		t.Fatalf("unexpected wire body: %q", got)
+	}
+}
+
+// Decoding the body as a ServiceManifest and back gives the same Manifest.
+func TestHealthProbe_WireRoundTrip(t *testing.T) {
+	fsys := fstest.MapFS{"remoteEntry.js": &fstest.MapFile{Data: []byte("// entry")}}
+	cases := []frontend.Manifest{
+		{},
+		{Name: "chat", Label: "Chat", Route: "/chat"},
+		{Name: "chat", Label: "Chat", Route: "/chat", WSPaths: []string{"/ws/chat"}},
+	}
+	for _, m := range cases {
+		body := healthBody(t, fsys, m)
+		var pm commonv1.ServiceManifest
+		if err := wire.Unmarshal([]byte(body), &pm); err != nil {
+			t.Fatalf("unmarshal %q: %v", body, err)
+		}
+		if pm.GetStatus() != "ok" {
+			t.Fatalf("status = %q, want ok", pm.GetStatus())
+		}
+		if got := frontend.ManifestFromProto(&pm); !reflect.DeepEqual(got, m) {
+			t.Fatalf("round trip = %#v, want %#v", got, m)
+		}
+		// Re-encoding the decoded manifest is byte-identical.
+		again, err := wire.Marshal(&pm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(again)+"\n" != body {
+			t.Fatalf("re-encoded %q, want %q", again, body)
+		}
+	}
+}
+
+// Legacy encoding/json consumers still read the same values.
+func TestHealthProbe_LegacyDecoderCompatible(t *testing.T) {
+	fsys := fstest.MapFS{"remoteEntry.js": &fstest.MapFile{Data: []byte("// entry")}}
+	m := frontend.Manifest{Name: "chat", Label: "Chat", Route: "/chat", WSPaths: []string{"/ws/chat"}}
+
+	var legacy struct {
+		Status string `json:"status"`
+		frontend.Manifest
+	}
+	if err := json.Unmarshal([]byte(healthBody(t, fsys, m)), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Status != "ok" || !reflect.DeepEqual(legacy.Manifest, m) {
+		t.Fatalf("legacy decode = %#v", legacy)
 	}
 }
