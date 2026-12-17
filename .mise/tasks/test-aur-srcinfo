@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Test aur/srcinfo.sh against a makepkg-generated .SRCINFO"
+#MISE sources=["aur/PKGBUILD", "aur/srcinfo.sh", "aur/testdata/**"]
+set -euo pipefail
+
+# aur/testdata/v0.26.2.SRCINFO is the .SRCINFO makepkg --printsrcinfo
+# produced for the v0.26.2 AUR release. Apply the same PKGBUILD edits as the
+# release workflow and expect byte-identical output.
+version=0.26.2
+sum=96b2a6cda5a1df0dcbfdf85faa9c384e67256c2f938d9a8d7bc036a93d3d8654
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cp aur/PKGBUILD "$work/PKGBUILD"
+sed -i "s/pkgver=.*/pkgver=${version}/" "$work/PKGBUILD"
+sed -i "s/sha256sums=.*/sha256sums=('${sum}')/" "$work/PKGBUILD"
+
+aur/srcinfo.sh "$work/PKGBUILD" > "$work/.SRCINFO"
+diff -u "aur/testdata/v${version}.SRCINFO" "$work/.SRCINFO"
+echo "test-aur-srcinfo: OK"
