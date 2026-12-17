@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { handleShellWsMessage } from './services';
+import { handleShellWsMessage, services } from './services';
 import { addNotification, notifications, unreadCount } from './notifications';
 
 const notif = (id: number) => ({
@@ -50,5 +50,31 @@ describe('handleShellWsMessage', () => {
     handleShellWsMessage('home', { type: 'notifications_read', data: { read_ids: [10] } });
     expect(unreadCount()).toBe(base + 1);
     expect(notifications().find((n) => n.id === 12)?.read).toBe(false);
+  });
+
+  it('decodes services_changed entries as workfort.pylon.v1.ServiceEntry ProtoJSON', () => {
+    handleShellWsMessage('home', {
+      type: 'services_changed',
+      data: [
+        // ProtoJSON omits defaults; legacy peers send nulls.
+        { name: 'hive', label: 'Hive', base_url: 'http://hive', connected: true, ws_paths: null },
+        { name: 'broken', ui: 'yes' },
+      ],
+    });
+    expect(services()).toEqual([
+      {
+        name: 'hive',
+        label: 'Hive',
+        route: '',
+        base_url: 'http://hive',
+        ui: false,
+        connected: true,
+        setup_mode: false,
+        admin_only: false,
+        display: 'nav',
+        ws_paths: [],
+        enabled: true,
+      },
+    ]);
   });
 });

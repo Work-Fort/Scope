@@ -1,6 +1,7 @@
 import { createSignal } from 'solid-js';
-import { fetchServices, fetchFortTheme, checkSession, isAdminRole, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
+import { fetchServices, fetchFortTheme, checkSession, isAdminRole, toServiceInfos, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
 import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
+import { decodeServiceEntries } from '../lib/wire';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast } from './toasts';
 import { setFortTheme } from './theme-knobs';
@@ -121,11 +122,7 @@ function handlePollResult(res: ServicesResponse): void {
     }
   }
 
-  // Map TrackedService fields to ServiceInfo shape
-  const services: ServiceInfo[] = res.services.map((s) => ({
-    ...s,
-    enabled: s.connected || s.ui,
-  }));
+  const services = toServiceInfos(res.services);
 
   registerNewRemotes(res.fort, services);
   handleServiceUpdate(services, res.fort);
@@ -141,10 +138,8 @@ let wsActiveFort: string | null = null;
 export function handleShellWsMessage(fort: string, msg: any): void {
   switch (msg?.type) {
     case 'services_changed': {
-      const services: ServiceInfo[] = (msg.data ?? []).map((s: any) => ({
-        ...s,
-        enabled: s.connected || s.ui,
-      }));
+      // `data` is a list of `workfort.pylon.v1.ServiceEntry` (snake_case ProtoJSON).
+      const services = toServiceInfos(decodeServiceEntries(msg.data));
       registerNewRemotes(fort, services);
       handleServiceUpdate(services);
       break;
