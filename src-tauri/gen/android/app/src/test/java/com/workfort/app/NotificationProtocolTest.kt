@@ -128,4 +128,115 @@ class NotificationProtocolTest {
             NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"scope","up_to_id":0}"""),
         )
     }
+
+    @Test
+    fun parsesCommonV1NotificationFrames() {
+        val msg = NotificationProtocol.parseIncomingFrame(
+            """{"id":"105","channel":"general","channel_uuid":"3f2b8c1e-7d4a-4c9b-9e21-5a6f0d8b1c42","channel_type":"public","from":"alice","from_type":"user","title":"#general: alice","body":"hello","urgency":"active","route":"/chat/general","sent_at":"2026-12-17T10:00:00Z","metadata":{"seq":12,"attachments":2}}""",
+        ) as IncomingFrame.Message
+        assertEquals(105L, msg.id)
+        assertEquals("general", msg.channel)
+        assertEquals("3f2b8c1e-7d4a-4c9b-9e21-5a6f0d8b1c42", msg.channelUuid)
+        assertEquals("public", msg.channelType)
+        assertEquals("hello", msg.body)
+        assertEquals(12L, msg.seq)
+        assertEquals(2, msg.attachmentCount)
+        assertEquals("/chat?channel=general&message_id=105", NotificationProtocol.buildDeepLinkRoute(msg))
+
+        // Struct numbers may arrive as doubles or strings.
+        val doubles = NotificationProtocol.parseIncomingFrame(
+            """{"id":" 7 ","title":"t","metadata":{"seq":4.0,"attachments":[{"name":"a.png"}]}}""",
+        ) as IncomingFrame.Message
+        assertEquals(7L, doubles.id)
+        assertEquals(4L, doubles.seq)
+        assertEquals(1, doubles.attachmentCount)
+    }
+
+    @Test
+    fun parsesCommonV1DismissFrames() {
+        assertEquals(
+            IncomingFrame.Dismiss(channel = "scope", upToId = 450L, channelUuid = "u-1"),
+            NotificationProtocol.parseIncomingFrame(
+                """{"type":"dismiss","channel":"scope","channel_uuid":"u-1","up_to_id":"450"}""",
+            ),
+        )
+        assertEquals(
+            IncomingFrame.Ignored,
+            NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"scope","up_to_id":"abc"}"""),
+        )
+        assertEquals(
+            IncomingFrame.Ignored,
+            NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"scope","up_to_id":null}"""),
+        )
+        assertEquals(
+            IncomingFrame.Ignored,
+            NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":null,"up_to_id":"5"}"""),
+        )
+    }
+
+    @Test
+    fun parsesLegacyFramesWithTopLevelSeqAndAttachments() {
+        val msg = NotificationProtocol.parseIncomingFrame(
+            """{"id":300,"channel":"ops","title":"Msg","seq":9,"attachments":[{"id":"a"},{"id":"b"},{"id":"c"}]}""",
+        ) as IncomingFrame.Message
+        assertEquals(300L, msg.id)
+        assertEquals(9L, msg.seq)
+        assertEquals(3, msg.attachmentCount)
+        assertNull(msg.channelUuid)
+
+        val plain = NotificationProtocol.parseIncomingFrame("""{"id":301,"title":"Msg"}""") as IncomingFrame.Message
+        assertEquals(0L, plain.seq)
+        assertEquals(0, plain.attachmentCount)
+    }
+
+    @Test
+    fun parsesLarge64BitStringIds() {
+        val msg = NotificationProtocol.parseIncomingFrame(
+            """{"id":"9223372036854775807","title":"Big"}""",
+        ) as IncomingFrame.Message
+        assertEquals(Long.MAX_VALUE, msg.id)
+
+        // 2^53 + 1 is not representable as a Double; must not be rounded.
+        val precise = NotificationProtocol.parseIncomingFrame(
+            """{"id":"9007199254740993","title":"Big"}""",
+        ) as IncomingFrame.Message
+        assertEquals(9_007_199_254_740_993L, precise.id)
+
+        assertEquals(
+            IncomingFrame.Dismiss(channel = "scope", upToId = 9_007_199_254_740_993L),
+            NotificationProtocol.parseIncomingFrame(
+                """{"type":"dismiss","channel":"scope","up_to_id":"9007199254740993"}""",
+            ),
+        )
+
+        // Out of range or fractional IDs fall back to 0.
+        val overflow = NotificationProtocol.parseIncomingFrame(
+            """{"id":"9223372036854775808","title":"Big"}""",
+        ) as IncomingFrame.Message
+        assertEquals(0L, overflow.id)
+        val fractional = NotificationProtocol.parseIncomingFrame("""{"id":1.5,"title":"t"}""") as IncomingFrame.Message
+        assertEquals(0L, fractional.id)
+    }
+
+    @Test
+    fun explicitJsonNullOptionalFieldsBecomeNull() {
+        val msg = NotificationProtocol.parseIncomingFrame(
+            """{"id":null,"channel":null,"channel_uuid":null,"channel_type":null,"from":null,"from_type":null,"title":"t","body":null,"urgency":null,"route":null,"sent_at":null,"metadata":null,"seq":null,"attachments":null}""",
+        ) as IncomingFrame.Message
+        assertEquals(0L, msg.id)
+        assertNull(msg.channel)
+        assertNull(msg.channelUuid)
+        assertNull(msg.channelType)
+        assertNull(msg.from)
+        assertNull(msg.fromType)
+        assertNull(msg.body)
+        assertNull(msg.route)
+        assertNull(msg.sentAt)
+        assertEquals("passive", msg.urgency)
+        assertEquals(0L, msg.seq)
+        assertEquals(0, msg.attachmentCount)
+        assertEquals("/chat", NotificationProtocol.buildDeepLinkRoute(msg))
+
+        assertEquals(IncomingFrame.Ignored, NotificationProtocol.parseIncomingFrame("""{"id":1,"title":null}"""))
+    }
 }
