@@ -73,6 +73,21 @@ export async function checkFortServices(fort: string): Promise<ServiceInfo[]> {
   }
 }
 
+/**
+ * The fort-wide theme from Pylon (`GET /api/theme`): the stored JSON as-is,
+ * untrusted (parse it before use). Null when none is set (204), the fort's
+ * Pylon is too old to serve one (404), or on any error. Never throws.
+ */
+export async function fetchFortTheme(fort: string): Promise<unknown> {
+  try {
+    const res = await fetch(`/forts/${encodeURIComponent(fort)}/api/theme`);
+    if (res.status !== 200) return null;
+    return (await res.json()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function checkSession(fort: string): Promise<SessionInfo> {
   try {
     const res = await fetch(`/forts/${fort}/api/session`);
