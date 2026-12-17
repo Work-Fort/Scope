@@ -86,6 +86,7 @@ async fn main() {
             get(routes::api::fort_services),
         )
         .route("/forts/{fort}/api/session", get(routes::api::fort_session))
+        .route("/forts/{fort}/api/theme", get(routes::proxy::fort_theme))
         .route(
             "/forts/{fort}/ws/{*rest}",
             any(routes::proxy::ws_proxy_handler),

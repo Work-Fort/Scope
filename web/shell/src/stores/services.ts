@@ -1,8 +1,9 @@
 import { createSignal } from 'solid-js';
-import { fetchServices, checkSession, isAdminRole, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
+import { fetchServices, fetchFortTheme, checkSession, isAdminRole, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
 import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast } from './toasts';
+import { setFortTheme } from './theme-knobs';
 import { addNotification, applyNotificationsRead, fetchNotifications } from './notifications';
 import {
   checkOidcSession,
@@ -211,9 +212,14 @@ export function startPolling(fort: string, info?: FortInfo): void {
     clearInterval(intervalId);
     intervalId = null;
   }
+  // Known before the reset below: the same fort keeps its info.
+  const pylon = info ? !!info.pylon : activeFort === fort && isPylonFort();
   // If fort changed, reset state.
   if (activeFort !== fort) {
     stopPolling();
+    // Never let the previous fort's theme or info leak into this one.
+    setFortTheme(null);
+    setFortInfo(null);
     prevConnected = new Map();
     prevVersions = new Map();
     setServiceList([]);
@@ -225,6 +231,8 @@ export function startPolling(fort: string, info?: FortInfo): void {
   activeFort = fort;
   if (info) setFortInfo(info);
   const pollInterval = info?.pylon ? PYLON_POLL_INTERVAL : LOCAL_POLL_INTERVAL;
+
+  if (pylon) loadFortTheme(fort);
 
   // Initial HTTP fetch for services + conflicts
   fetchServices(fort).then((res) => {
@@ -290,6 +298,16 @@ export function startPolling(fort: string, info?: FortInfo): void {
   intervalId = setInterval(() => {
     fetchServices(fort).then(handlePollResult).catch(console.error);
   }, pollInterval);
+}
+
+let themeRequest = 0;
+
+/** Fetches the fort's theme and applies it, unless another fort was picked meanwhile. */
+function loadFortTheme(fort: string): void {
+  const request = ++themeRequest;
+  fetchFortTheme(fort).then((theme) => {
+    if (request === themeRequest && activeFort === fort) setFortTheme(theme);
+  });
 }
 
 export function stopPolling(): void {

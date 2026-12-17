@@ -268,6 +268,43 @@ pub async fn proxy_handler(
     }
 }
 
+/// GET /forts/{fort}/api/theme
+///
+/// The fort-wide theme from Pylon's `GET /api/theme`: 200 with the stored JSON
+/// or 204 when none is set, passed through as-is. 404 for a fort without Pylon.
+pub async fn fort_theme(
+    State(state): State<Arc<AppState>>,
+    Path(fort): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let pylon = match state.store.get_fort(&fort).await {
+        Ok(f) => f.pylon.filter(|u| !u.trim().is_empty()),
+        Err(_) => None,
+    };
+    let Some(pylon) = pylon else {
+        return (StatusCode::NOT_FOUND, "fort has no pylon").into_response();
+    };
+    let base = pylon.trim().trim_end_matches('/').to_string();
+    let token = get_or_refresh_token(&state, &fort, &headers).await;
+    let forward = [("accept".to_string(), "application/json".to_string())];
+    match state
+        .proxy
+        .forward_stream(
+            &base,
+            "GET",
+            "/api/theme",
+            None,
+            &forward,
+            None,
+            token.as_deref(),
+        )
+        .await
+    {
+        Ok(resp) => streamed_response(resp),
+        Err(e) => (e.status(), e.to_string()).into_response(),
+    }
+}
+
 /// Buffers a request body of at most [`MAX_BODY_LEN`]; `Err` is the answer to a
 /// larger or broken one.
 async fn read_body(req: Request) -> Result<Option<axum::body::Bytes>, Box<Response>> {
@@ -513,6 +550,9 @@ async fn handle_ws_pipe(
 
 #[cfg(test)]
 mod media_tests;
+
+#[cfg(test)]
+mod theme_tests;
 
 #[cfg(test)]
 mod tests {
