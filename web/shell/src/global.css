@@ -764,8 +764,51 @@ void-nav-bar {
   gap: var(--void-space-sm);
 }
 
+/* Theme rows: the label column starts from a fixed width and takes what is
+   left, its text wrapping inside it, so a row puts its control on the next
+   line only when the row is too narrow for both, never because of the text
+   (the Skin description changes with the choice).
+   Nor because of the skin: a skin can thicken the dialog's border and the
+   controls' borders and change the dialog's padding (Slab does all three),
+   which narrows the row or widens the control by a few pixels. The basis
+   gives back exactly that much, so label + control fits at the same dialog
+   width whichever skin is on, and picking one never wraps or unwraps a row.
+   Zero at Voidable's defaults: 1px borders, 1.25rem padding (tokens.css). */
+.theme-settings {
+  --theme-settings-skin-slack: calc(
+    2 * (1px - var(--void-float-border-width, 1px)) +
+    2 * (1.25rem * var(--void-density, 1) - var(--void-container-padding, 1.25rem))
+  );
+  --theme-settings-control-slack: calc(2 * (1px - var(--void-control-border-width, 1px)));
+}
+
+.theme-settings void-row-text {
+  flex: 1 1 calc(8.5rem + var(--theme-settings-skin-slack) + var(--theme-settings-control-slack));
+}
+
+/* Knob rows: a label column of one width so the sliders line up (with the
+   skin slack; a slider's basis has no border in it). */
 .theme-settings__group void-row-text {
-  flex: 0 0 8.5rem;
+  flex: 0 0 calc(8.5rem + var(--theme-settings-skin-slack));
+}
+
+/* A font knob is a bordered select, as in the rows above. */
+.theme-settings__group void-row:has(> void-select) > void-row-text {
+  flex-basis: calc(8.5rem + var(--theme-settings-skin-slack) + var(--theme-settings-control-slack));
+}
+
+/* The Skin descriptions, stacked in one cell: the chosen one shows. */
+.theme-settings__notes {
+  display: grid;
+}
+
+.theme-settings__notes > small {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+
+.theme-settings__notes > small[data-shown] {
+  visibility: visible;
 }
 
 /* Slider, value and pill switch stay on one line; the row wraps them under
