@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.text.format.DateFormat
 import android.view.View
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -103,6 +104,36 @@ class MainActivity : TauriActivity() {
             controller.isAppearanceLightStatusBars = !isDark
             controller.isAppearanceLightNavigationBars = !isDark
         }
+    }
+
+    /**
+     * Opens a link that leaves the app in the system browser or handler. Called
+     * from Rust (`external_links.rs`) after its link rules allowed it.
+     */
+    fun openExternalUrl(url: String) {
+        runOnUiThread { ExternalLinks.open(this, url) }
+    }
+
+    /**
+     * Moves a media file Rust saved in the cache (`media_download.rs`) to
+     * Downloads, off the UI thread, and tells the user with a toast.
+     */
+    fun publishDownload(path: String) {
+        val context = applicationContext
+        Thread {
+            val message = try {
+                "Saved ${MediaDownloads.publish(context, path)} to Downloads"
+            } catch (e: Exception) {
+                MediaDownloads.logFailure(e)
+                "Download failed"
+            }
+            showToast(message)
+        }.start()
+    }
+
+    /** Shows a short toast; callable from any thread (and from Rust). */
+    fun showToast(text: String) {
+        runOnUiThread { Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show() }
     }
 
     fun consumePendingCallbackUrl(): String? {

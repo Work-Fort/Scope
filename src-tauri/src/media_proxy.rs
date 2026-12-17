@@ -291,7 +291,7 @@ async fn open_media(
 }
 
 /// [`open_media`] for a loopback media URL; `None` if it is not one of ours.
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub async fn open_media_url(
     state: &AppState,
     url: &url::Url,
@@ -303,7 +303,7 @@ pub async fn open_media_url(
 }
 
 /// True for a signed media URL on the running listener.
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub fn is_media_url(state: &AppState, url: &url::Url) -> bool {
     url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")

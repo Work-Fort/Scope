@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# Called from Rust over JNI (src-tauri/src/android_bridge.rs): keep the names.
+-keepclassmembers class com.workfort.app.MainActivity {
+    public void openExternalUrl(java.lang.String);
+    public void publishDownload(java.lang.String);
+    public void showToast(java.lang.String);
+}

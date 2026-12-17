@@ -12,7 +12,7 @@ async function installShims() {
 }
 
 describe('window.__WORKFORT_PROVIDER_SIGNIN__', () => {
-  const { fetch, WebSocket } = window;
+  const { fetch, WebSocket, open } = window;
 
   beforeEach(() => {
     invoke.mockReset().mockResolvedValue({ port: 4567, secret: 's3cret' });
@@ -20,7 +20,7 @@ describe('window.__WORKFORT_PROVIDER_SIGNIN__', () => {
   });
 
   afterEach(() => {
-    Object.assign(window, { fetch, WebSocket });
+    Object.assign(window, { fetch, WebSocket, open });
     delete window.__WORKFORT_PROVIDER_SIGNIN__;
     delete window.__TAURI_INTERNALS__;
     delete window.WorkFortAndroid;

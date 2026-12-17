@@ -1,10 +1,15 @@
-//! Saves Sharkfin files the user clicks in the desktop app.
+//! Saves Sharkfin files the user clicks in the app.
 //!
 //! A click on a signed media link would navigate the app's only window to the
 //! file. `external_links.rs` refuses every navigation to the loopback media
 //! proxy (`media_proxy.rs`) and hands the address to [`start`], which streams
-//! the file to the Downloads folder and raises a desktop notification with the
-//! result.
+//! the file to the Downloads folder.
+//!
+//! On desktop the file goes straight to the Downloads folder and a desktop
+//! notification tells the result. Android apps cannot write there directly:
+//! the file is streamed to the app's cache, and `MainActivity.publishDownload`
+//! (`MediaDownloads.kt`) moves it to Downloads through `MediaStore` and shows a
+//! toast.
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +35,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, url: &url::Url) {
     }
 }
 
+#[cfg(desktop)]
 async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url) {
     let dir = app
         .path()
@@ -51,6 +57,39 @@ async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url)
     };
     if let Err(e) = crate::desktop_notify::show(&app, title, Some(body), None) {
         log::warn!("failed to announce download: {e}");
+    }
+}
+
+/// Folder in the app's cache that holds files until Android publishes them.
+#[cfg(target_os = "android")]
+const ANDROID_STAGING_DIR: &str = "media-downloads";
+
+#[cfg(target_os = "android")]
+async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url) {
+    use crate::android_bridge::call_activity;
+    let result = match app.path().app_cache_dir() {
+        Ok(cache) => {
+            // Immediate feedback: large files can take a while to stream.
+            if let Err(e) = call_activity(&app, "showToast", vec!["Downloading…".to_string()]) {
+                log::warn!("failed to show download toast: {e}");
+            }
+            save(&state, &url, &cache.join(ANDROID_STAGING_DIR)).await
+        }
+        Err(e) => Err(format!("no cache folder: {e}")),
+    };
+    let call = match result {
+        Ok(path) => call_activity(
+            &app,
+            "publishDownload",
+            vec![path.to_string_lossy().into_owned()],
+        ),
+        Err(e) => {
+            log::warn!("media download failed: {e}");
+            call_activity(&app, "showToast", vec!["Download failed".to_string()])
+        }
+    };
+    if let Err(e) = call {
+        log::warn!("failed to publish download: {e}");
     }
 }
 

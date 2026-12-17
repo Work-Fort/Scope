@@ -7828,6 +7828,7 @@ dependencies = [
  "cc",
  "futures-util",
  "jiff",
+ "jni",
  "jsonwebtoken",
  "libc",
  "log",

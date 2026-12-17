@@ -28,9 +28,10 @@ log = "0.4"
 # workspace via scope-server.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 rand = "0.8"
+# Content-Disposition file names of saved media files (media_download.rs).
+percent-encoding = "2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-percent-encoding = "2"
 tauri-plugin-opener = "2"
 # Provider sign-in (provider_signin.rs): seals the result for its receiver,
 # checks the ID token, and wipes tokens from memory.
@@ -47,6 +48,10 @@ jiff = { version = "0.2", default-features = false, features = ["std", "serde"] 
 notify-rust = "4.11"
 # Same version as wry's, to reach the WebKitGTK webview (media_session.rs).
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
+
+# Calls into MainActivity (android_bridge.rs); the version wry uses.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
