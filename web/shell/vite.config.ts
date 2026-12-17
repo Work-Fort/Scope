@@ -2,11 +2,14 @@ import { defineConfig } from 'vite';
 import solid from '@solidjs/vite-plugin';
 import UnoCSS from 'unocss/vite';
 import { federation } from '@module-federation/vite';
+import { buildInfoDefines } from './build-info';
 
 // https://v2.tauri.app/start/frontend/vite/
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
+  // Scope and shell library versions for Settings > About.
+  define: buildInfoDefines(),
   plugins: [
     UnoCSS(),
     solid(),

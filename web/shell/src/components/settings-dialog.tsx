@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup, type Component } from 'solid-js';
+import { For, Show, createEffect, createSignal, onCleanup, type Component } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import { hasNativeDictation } from '../lib/mobile';
 import {
@@ -28,13 +28,24 @@ import {
   type Theme,
 } from '../stores/theme';
 import ThemeSettings from './theme-settings';
+import AboutSettings from './about-settings';
 import { voidOn } from '../lib/void-events';
 
 const percent = (scale: number) => Math.round(scale * 100);
 
+export type SettingsTab = 'general' | 'theme' | 'about';
+
 /** Shell preferences. Every change applies and persists immediately. */
-const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props) => {
-  const [tab, setTab] = createSignal('general');
+const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab?: SettingsTab }> = (props) => {
+  const [tab, setTab] = createSignal<string>(props.initialTab ?? 'general');
+
+  // Opening shows the tab the caller asked for (Settings… or About…).
+  createEffect(
+    () => [props.open, props.initialTab] as const,
+    ([open, initial]) => {
+      if (open) setTab(initial ?? 'general');
+    },
+  );
 
   // The Theme tab's Undo / Reset bar sticks just below the (sticky) tab strip:
   // track the strip's height, which follows the text size and theme. Use the
@@ -81,6 +92,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
             <void-tabs-list ref={trackTabStrip()}>
               <void-tabs-trigger value="general">General</void-tabs-trigger>
               <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
+              <void-tabs-trigger value="about">About</void-tabs-trigger>
             </void-tabs-list>
             <void-tabs-content value="general">
               <void-rows>
@@ -157,6 +169,11 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
               {/* Built when first shown: a dozen live controls the General tab does not need. */}
               <Show when={tab() === 'theme'}>
                 <ThemeSettings />
+              </Show>
+            </void-tabs-content>
+            <void-tabs-content value="about">
+              <Show when={tab() === 'about'}>
+                <AboutSettings />
               </Show>
             </void-tabs-content>
           </void-tabs>

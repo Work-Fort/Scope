@@ -2,6 +2,7 @@ import { init, registerRemotes, loadRemote } from '@module-federation/runtime';
 import { hourCycleReady } from './hour-cycle';
 import { timeZoneReady } from './time-zone';
 import type { ServiceInfo } from './api';
+import { createSyncSignal } from './sync-signal';
 
 // Bootstrap the MF runtime once. Solid is deliberately not shared with remotes
 // (#workfort#1086): each remote bundles its own Solid runtime and mounts into a
@@ -10,6 +11,35 @@ init({ name: 'shell', remotes: [] });
 
 const registeredEntries = new Map<string, string>();
 const loadedNames = new Set<string>();
+
+/** What a remote was registered with: the service's advertised build. */
+export interface RemoteInfo {
+  entry: string;
+  version?: string;
+  ui_hash?: string;
+}
+
+/** `ui_hash`, else `version`: the stamp in a remoteEntry URL's `?v=`. */
+export function remoteStamp(info: { version?: string; ui_hash?: string }): string | undefined {
+  return info.ui_hash?.trim() || info.version?.trim() || undefined;
+}
+
+const registeredInfo = new Map<string, RemoteInfo>();
+const [loadedInfo, setLoadedInfo] = createSyncSignal<ReadonlyMap<string, RemoteInfo>>(new Map());
+
+/**
+ * The build of `serviceName`'s UI loaded in this session (reactive), or
+ * `undefined` before it loads. Compare `remoteStamp()` of it with the service's
+ * advertised one to spot a pending update.
+ */
+export function loadedRemoteInfo(serviceName: string): RemoteInfo | undefined {
+  return loadedInfo().get(serviceName);
+}
+
+/** Forget loaded remote builds (tests). */
+export function resetLoadedRemoteInfo(): void {
+  setLoadedInfo(new Map());
+}
 
 export function isRemoteLoaded(serviceName: string): boolean {
   return loadedNames.has(serviceName);
@@ -21,33 +51,40 @@ export function registeredRemoteEntries(): string[] {
 }
 
 function buildRemoteEntryUrl(fort: string, svc: ServiceInfo): string {
-  const stamp = svc.ui_hash?.trim() || svc.version?.trim();
+  const stamp = remoteStamp(svc);
   const base = `/forts/${fort}/api/${svc.name}/ui/remoteEntry.js`;
   return stamp ? `${base}?v=${encodeURIComponent(stamp)}` : base;
 }
 
 export function registerNewRemotes(fort: string, services: ServiceInfo[]): void {
-  const freshRemotes: Array<{ name: string; entry: string; type: 'module' }> = [];
-  const updatedRemotes: Array<{ name: string; entry: string; type: 'module' }> = [];
+  type Pending = { name: string; entry: string; type: 'module'; info: RemoteInfo };
+  const freshRemotes: Pending[] = [];
+  const updatedRemotes: Pending[] = [];
 
   for (const s of services) {
     if (!s.enabled || !s.ui) continue;
     const entry = buildRemoteEntryUrl(fort, s);
+    const info: RemoteInfo = { entry, version: s.version?.trim() || undefined, ui_hash: s.ui_hash?.trim() || undefined };
     const prev = registeredEntries.get(s.name);
     if (prev === undefined) {
-      freshRemotes.push({ name: s.name, entry, type: 'module' });
+      freshRemotes.push({ name: s.name, entry, type: 'module', info });
     } else if (prev !== entry && !loadedNames.has(s.name)) {
-      updatedRemotes.push({ name: s.name, entry, type: 'module' });
+      updatedRemotes.push({ name: s.name, entry, type: 'module', info });
     }
   }
 
+  const remember = (r: Pending) => {
+    registeredEntries.set(r.name, r.entry);
+    registeredInfo.set(r.name, r.info);
+  };
+  const toRemote = ({ name, entry, type }: Pending) => ({ name, entry, type });
   if (freshRemotes.length > 0) {
-    registerRemotes(freshRemotes);
-    freshRemotes.forEach((r) => registeredEntries.set(r.name, r.entry));
+    registerRemotes(freshRemotes.map(toRemote));
+    freshRemotes.forEach(remember);
   }
   if (updatedRemotes.length > 0) {
-    registerRemotes(updatedRemotes, { force: true });
-    updatedRemotes.forEach((r) => registeredEntries.set(r.name, r.entry));
+    registerRemotes(updatedRemotes.map(toRemote), { force: true });
+    updatedRemotes.forEach(remember);
   }
 }
 
@@ -78,5 +115,10 @@ export async function loadServiceModule(
     );
   }
   loadedNames.add(serviceName);
+  // Snapshot the build that loaded once: later loads hit the MF cache.
+  const info = registeredInfo.get(serviceName);
+  if (info && !loadedInfo().has(serviceName)) {
+    setLoadedInfo((prev) => new Map(prev).set(serviceName, info));
+  }
   return mod;
 }
