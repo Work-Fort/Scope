@@ -1,4 +1,5 @@
 import { createSignal, Show, type Component } from 'solid-js';
+import { voidOn } from '../lib/void-events';
 
 interface SetupFormProps {
   fort: string;
@@ -90,8 +91,8 @@ const SetupForm: Component<SetupFormProps> = (props) => {
             name="email"
             autocomplete="email"
             required
-            value={email()}
-            on:void-input={(e) => setEmail(e.detail.value)}
+            prop:value={email()}
+            ref={voidOn('void-input', 'void-input', (e) => setEmail(e.detail.value))}
           />
         </void-field>
         <void-field label="Username" required>
@@ -100,8 +101,8 @@ const SetupForm: Component<SetupFormProps> = (props) => {
             name="username"
             autocomplete="username"
             required
-            value={username()}
-            on:void-input={(e) => setUsername(e.detail.value)}
+            prop:value={username()}
+            ref={voidOn('void-input', 'void-input', (e) => setUsername(e.detail.value))}
           />
         </void-field>
         <void-field label="Password" required>
@@ -110,8 +111,8 @@ const SetupForm: Component<SetupFormProps> = (props) => {
             name="password"
             autocomplete="new-password"
             required
-            value={password()}
-            on:void-input={(e) => setPassword(e.detail.value)}
+            prop:value={password()}
+            ref={voidOn('void-input', 'void-input', (e) => setPassword(e.detail.value))}
           />
         </void-field>
         <void-field label="Confirm Password" required>
@@ -120,11 +121,11 @@ const SetupForm: Component<SetupFormProps> = (props) => {
             name="confirmPassword"
             autocomplete="new-password"
             required
-            value={confirm()}
-            on:void-input={(e) => setConfirm(e.detail.value)}
+            prop:value={confirm()}
+            ref={voidOn('void-input', 'void-input', (e) => setConfirm(e.detail.value))}
           />
         </void-field>
-        <void-button variant="filled" type="submit" disabled={loading()} style="margin-top: var(--void-space-sm);">
+        <void-button variant="filled" type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
           {loading() ? 'Creating...' : 'Create Account'}
         </void-button>
       </form>

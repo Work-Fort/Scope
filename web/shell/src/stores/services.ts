@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSyncSignal } from '../lib/sync-signal';
 import { fetchServices, fetchFortTheme, checkSession, isAdminRole, toServiceInfos, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
 import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
 import { decodeServiceEntries } from '../lib/wire';
@@ -18,23 +18,23 @@ const LOCAL_POLL_INTERVAL = 30_000;
 const PYLON_POLL_INTERVAL = 120_000;
 const WS_RECONNECT_DELAY = 5_000;
 
-const [serviceList, setServiceList] = createSignal<ServiceInfo[]>([]);
-const [conflictList, setConflictList] = createSignal<Conflict[]>([]);
-const [currentFort, setCurrentFort] = createSignal('');
-const [setupMode, setSetupMode] = createSignal(false);
-const [fortInfo, setFortInfo] = createSignal<FortInfo | null>(null);
-const [passportUrl, setPassportUrl] = createSignal<string | null>(null);
+const [serviceList, setServiceList] = createSyncSignal<ServiceInfo[]>([]);
+const [conflictList, setConflictList] = createSyncSignal<Conflict[]>([]);
+const [currentFort, setCurrentFort] = createSyncSignal('');
+const [setupMode, setSetupMode] = createSyncSignal(false);
+const [fortInfo, setFortInfo] = createSyncSignal<FortInfo | null>(null);
+const [passportUrl, setPassportUrl] = createSyncSignal<string | null>(null);
 export const isPylonFort = () => !!fortInfo()?.pylon;
 export const getPassportUrl = passportUrl;
 
 
 // Auth state: starts true (assume unauthenticated), cleared after
 // successful sign-in or if a BFF-protected probe succeeds.
-const [needsAuth, setNeedsAuth] = createSignal(true);
+const [needsAuth, setNeedsAuth] = createSyncSignal(true);
 
 // Gate: false until initial session check finishes (prevents sign-in form flash).
-const [sessionChecked, setSessionChecked] = createSignal(false);
-const [sessionRole, setSessionRole] = createSignal<string | null>(null);
+const [sessionChecked, setSessionChecked] = createSyncSignal(false);
+const [sessionRole, setSessionRole] = createSyncSignal<string | null>(null);
 
 /** Called by the sign-in/setup forms after successful authentication. */
 export function clearAuthRequired(): void {

@@ -22,6 +22,7 @@ import {
   type Knob,
   type SkinChoice,
 } from '../stores/theme-knobs';
+import { voidOn } from '../lib/void-events';
 
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const CUSTOM_FONT = '__custom';
@@ -56,26 +57,28 @@ const KnobSlider: Component<{ knob: Knob }> = (props) => {
     <div class="theme-settings__control">
       <void-slider
         aria-label={k.label}
-        attr:data-knob={k.name}
-        min={k.min ?? 0}
-        max={k.max ?? 100}
-        step={k.step ?? 1}
-        disabled={isPill()}
-        value={isPill() ? (k.max ?? 0) : raw()}
-        on:void-input={(e: CustomEvent<{ value: number }>) => send(e.detail.value, true)}
-        on:void-change={(e: CustomEvent<{ value: number }>) => send(e.detail.value, false)}
+        data-knob={k.name}
+        prop:min={k.min ?? 0}
+        prop:max={k.max ?? 100}
+        prop:step={k.step ?? 1}
+        prop:disabled={isPill()}
+        prop:value={isPill() ? (k.max ?? 0) : raw()}
+        ref={[
+          voidOn('void-slider', 'void-input', (e) => send(e.detail.value, true)),
+          voidOn('void-slider', 'void-change', (e) => send(e.detail.value, false)),
+        ]}
       />
-      <output class="theme-settings__value" attr:data-knob-value={k.name}>
+      <output class="theme-settings__value" data-knob-value={k.name}>
         {isPill() ? PILL_LABEL : formatKnobValue(k, raw())}
       </output>
       <Show when={k.pill}>
         {(pill) => (
           <void-switch
             size="sm"
-            attr:data-knob-pill={k.name}
-            checked={isPill()}
-            on:void-change={(e: CustomEvent<{ checked: boolean }>) =>
-              send(e.detail.checked ? pill().value : (k.max ?? 0), false)}
+            data-knob-pill={k.name}
+            prop:checked={isPill()}
+            ref={voidOn('void-switch', 'void-change', (e) =>
+              send(e.detail.checked ? pill().value : (k.max ?? 0), false))}
           >
             {PILL_LABEL}
           </void-switch>
@@ -94,7 +97,7 @@ const KnobFont: Component<{ knob: Knob }> = (props) => {
     return stacks.find(([, s]) => s.css === css)?.[0] ?? CUSTOM_FONT;
   };
   return (
-    <void-select attr:data-knob={k.name}>
+    <void-select data-knob={k.name}>
       <select
         aria-label={k.label}
         onChange={(e) => {
@@ -144,10 +147,10 @@ const ThemeSettings: Component = () => {
     <div class="theme-settings" style={{ '--theme-settings-value-width': VALUE_WIDTH }}>
       {/* Stays in view below the tab strip while the knob list scrolls. */}
       <div class="theme-settings__actions theme-settings__toolbar">
-        <void-button size="sm" variant="outline" disabled={!canUndo()} on:void-click={() => undo()}>
+        <void-button size="sm" variant="outline" prop:disabled={!canUndo()} ref={voidOn('void-button', 'void-click', () => undo())}>
           Undo
         </void-button>
-        <void-button size="sm" variant="outline" disabled={!canReset()} on:void-click={() => resetToFortDefault()}>
+        <void-button size="sm" variant="outline" prop:disabled={!canReset()} ref={voidOn('void-button', 'void-click', () => resetToFortDefault())}>
           Reset to fort default
         </void-button>
       </div>
@@ -176,7 +179,7 @@ const ThemeSettings: Component = () => {
                 {(note) => {
                   const shown = () => (resolvedTheme().skin ?? 'none') === note.id;
                   return (
-                    <small data-skin-note={note.id} data-shown={shown() ? '' : undefined} aria-hidden={!shown()}>
+                    <small data-skin-note={note.id} data-shown={shown() ? '' : undefined} aria-hidden={shown() ? 'false' : 'true'}>
                       {note.description}
                     </small>
                   );
@@ -186,8 +189,8 @@ const ThemeSettings: Component = () => {
           </void-row-text>
           <void-segmented-control
             aria-label="Skin"
-            value={resolvedTheme().skin ?? 'none'}
-            on:void-change={(e: CustomEvent<{ value: string }>) => setSkin(e.detail.value as SkinChoice)}
+            prop:value={resolvedTheme().skin ?? 'none'}
+            ref={voidOn('void-segmented-control', 'void-change', (e) => setSkin(e.detail.value as SkinChoice))}
           >
             <void-segmented-control-item value="none">None</void-segmented-control-item>
             <For each={SKINS}>
@@ -221,14 +224,14 @@ const ThemeSettings: Component = () => {
           aria-label="Theme link or JSON"
           placeholder="Paste a https://voidable.dev/theme/ link or theme JSON"
           rows={3}
-          value={importText()}
-          on:void-input={(e: CustomEvent<{ value: string }>) => setImportText(e.detail.value)}
+          prop:value={importText()}
+          ref={voidOn('void-textarea', 'void-input', (e) => setImportText(e.detail.value))}
         />
         <div class="theme-settings__actions">
-          <void-button size="sm" variant="filled" disabled={!importText().trim()} on:void-click={handleImport}>
+          <void-button size="sm" variant="filled" prop:disabled={!importText().trim()} ref={voidOn('void-button', 'void-click', handleImport)}>
             Import
           </void-button>
-          <void-button size="sm" variant="outline" on:void-click={() => void handleCopy()}>
+          <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => void handleCopy())}>
             Copy as JSON
           </void-button>
         </div>

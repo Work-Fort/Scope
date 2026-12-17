@@ -1,5 +1,5 @@
 import { For, Show, createSignal, onCleanup, type Component } from 'solid-js';
-import { Portal } from 'solid-js/web';
+import { Portal } from '@solidjs/web';
 import { hasNativeDictation } from '../lib/mobile';
 import {
   dictationModel,
@@ -28,6 +28,7 @@ import {
   type Theme,
 } from '../stores/theme';
 import ThemeSettings from './theme-settings';
+import { voidOn } from '../lib/void-events';
 
 const percent = (scale: number) => Math.round(scale * 100);
 
@@ -40,14 +41,18 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
   // fractional border-box size: offsetHeight rounds (32.5px becomes 33px) and
   // leaves a slit under the strip that the rows scroll through.
   let dialog: HTMLElementTagNameMap['void-dialog'] | undefined;
-  function trackTabStrip(list: HTMLElement) {
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => {
-      const height = entry?.borderBoxSize?.[0]?.blockSize ?? list.offsetHeight;
-      dialog?.style.setProperty('--settings-tabs-block-size', `${height}px`);
-    });
-    observer.observe(list);
-    onCleanup(() => observer.disconnect());
+  // Ref factory: the cleanup registers while rendering (refs run unowned).
+  function trackTabStrip() {
+    let observer: ResizeObserver | undefined;
+    onCleanup(() => observer?.disconnect());
+    return (list: HTMLElement) => {
+      if (typeof ResizeObserver === 'undefined') return;
+      observer = new ResizeObserver(([entry]) => {
+        const height = entry?.borderBoxSize?.[0]?.blockSize ?? list.offsetHeight;
+        dialog?.style.setProperty('--settings-tabs-block-size', `${height}px`);
+      });
+      observer.observe(list);
+    };
   }
   function handleTextSize(e: CustomEvent<{ value: number | null }>) {
     const { value } = e.detail;
@@ -59,17 +64,21 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
 
   return (
     <Portal>
-      <void-dialog ref={dialog} class="settings" open={props.open} on:void-close={() => props.onClose()}>
+      <void-dialog
+        ref={[(el) => (dialog = el), voidOn('void-dialog', 'void-close', () => props.onClose())]}
+        class="settings"
+        prop:open={props.open}
+      >
         <void-dialog-title>Settings</void-dialog-title>
         <void-dialog-body>
           <void-tabs
-            value={tab()}
-            on:void-change={(e: CustomEvent<{ value: string }>) => {
+            prop:value={tab()}
+            ref={voidOn('void-tabs', 'void-change', (e) => {
               // Controls inside the panels fire void-change too, and it bubbles.
               if (e.target === e.currentTarget) setTab(e.detail.value);
-            }}
+            })}
           >
-            <void-tabs-list ref={trackTabStrip}>
+            <void-tabs-list ref={trackTabStrip()}>
               <void-tabs-trigger value="general">General</void-tabs-trigger>
               <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
             </void-tabs-list>
@@ -79,8 +88,8 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
                   <void-row-text><span>Colour scheme</span></void-row-text>
                   <void-segmented-control
                     aria-label="Colour scheme"
-                    value={theme()}
-                    on:void-change={(e: CustomEvent<{ value: string }>) => applyTheme(e.detail.value as Theme)}
+                    prop:value={theme()}
+                    ref={voidOn('void-segmented-control', 'void-change', (e) => applyTheme(e.detail.value as Theme))}
                   >
                     <void-segmented-control-item value="light">Light</void-segmented-control-item>
                     <void-segmented-control-item value="dark">Dark</void-segmented-control-item>
@@ -90,9 +99,9 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
                   <void-row-text><span>Clock</span></void-row-text>
                   <void-segmented-control
                     aria-label="Clock"
-                    value={clockPreference()}
-                    on:void-change={(e: CustomEvent<{ value: string }>) =>
-                      setClockPreference(e.detail.value as ClockPreference)}
+                    prop:value={clockPreference()}
+                    ref={voidOn('void-segmented-control', 'void-change', (e) =>
+                      setClockPreference(e.detail.value as ClockPreference))}
                   >
                     <For each={CLOCK_OPTIONS}>
                       {(o) => (
@@ -108,20 +117,20 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void }> = (props
                     label="Text zoom"
                     unit="%"
                     data-wf-voice="off"
-                    min={percent(MIN_TEXT_SCALE)}
-                    max={percent(MAX_TEXT_SCALE)}
-                    step={percent(TEXT_SCALE_STEP)}
-                    value={percent(textScale())}
-                    on:void-change={handleTextSize}
+                    prop:min={percent(MIN_TEXT_SCALE)}
+                    prop:max={percent(MAX_TEXT_SCALE)}
+                    prop:step={percent(TEXT_SCALE_STEP)}
+                    prop:value={percent(textScale())}
+                    ref={voidOn('void-number-input', 'void-change', handleTextSize)}
                   />
                 </void-row>
                 <void-row>
                   <void-row-text><span>Menu side</span></void-row-text>
                   <void-segmented-control
                     aria-label="Menu side"
-                    value={handedness()}
-                    on:void-change={(e: CustomEvent<{ value: string }>) =>
-                      applyHandedness(e.detail.value as Handedness)}
+                    prop:value={handedness()}
+                    ref={voidOn('void-segmented-control', 'void-change', (e) =>
+                      applyHandedness(e.detail.value as Handedness))}
                   >
                     <void-segmented-control-item value="left">Left</void-segmented-control-item>
                     <void-segmented-control-item value="right">Right</void-segmented-control-item>

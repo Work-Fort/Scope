@@ -1,4 +1,4 @@
-import { createMemo, createSignal } from 'solid-js';
+import { createSyncSignal } from '../lib/sync-signal';
 import {
   getAndroidNotificationPreferences,
   setAndroidNotificationPreferences,
@@ -96,8 +96,8 @@ function loadInitialPrefs(): NotificationPreferences {
   return normalizePrefs(null);
 }
 
-const [prefsSignal, setPrefsSignal] = createSignal<NotificationPreferences>(loadInitialPrefs());
-const [nowMinutes, setNowMinutes] = createSignal<number>(currentMinutesOfDay());
+const [prefsSignal, setPrefsSignal] = createSyncSignal<NotificationPreferences>(loadInitialPrefs());
+const [nowMinutes, setNowMinutes] = createSyncSignal<number>(currentMinutesOfDay());
 
 if (typeof window !== 'undefined') {
   window.setInterval(() => {
@@ -121,18 +121,16 @@ function saveNotificationPrefs(next: NotificationPreferences): void {
 
 export const notificationPrefs = prefsSignal;
 
-export const notificationSuppressionReason = createMemo<'muted' | 'quiet_hours' | null>(() => {
+export const notificationSuppressionReason = (): 'muted' | 'quiet_hours' | null => {
   const prefs = prefsSignal();
   if (prefs.muted) return 'muted';
   if (prefs.quietHoursEnabled && isWithinQuietHours(nowMinutes(), prefs.quietStart, prefs.quietEnd)) {
     return 'quiet_hours';
   }
   return null;
-});
+};
 
-export const isNotificationsSuppressed = createMemo<boolean>(
-  () => notificationSuppressionReason() !== null,
-);
+export const isNotificationsSuppressed = (): boolean => notificationSuppressionReason() !== null;
 
 export function setNotificationsMuted(muted: boolean): void {
   saveNotificationPrefs({ ...prefsSignal(), muted });
@@ -148,13 +146,13 @@ export function setQuietHours(enabled: boolean, start?: string, end?: string): v
   });
 }
 
-const [bell, setBell] = createSignal<BellState<ShellNotification>>(emptyBellState());
-const [panelOpen, setPanelOpen] = createSignal(false);
+const [bell, setBell] = createSyncSignal<BellState<ShellNotification>>(emptyBellState());
+const [panelOpen, setPanelOpen] = createSyncSignal(false);
 
 export const notificationPanelOpen = panelOpen;
 export function openNotificationPanel(): void { setPanelOpen(true); }
 export function closeNotificationPanel(): void { setPanelOpen(false); }
-export function toggleNotificationPanel(): void { setPanelOpen(!panelOpen()); }
+export function toggleNotificationPanel(): void { setPanelOpen((open) => !open); }
 
 export const notifications = (): ShellNotification[] => bell().list;
 export const unreadCount = (): number => bell().unread;

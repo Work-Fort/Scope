@@ -42,16 +42,14 @@ The shell declares the following shared modules in its `vite.config.ts`:
 ```ts
 // web/shell/vite.config.ts
 shared: {
-  'solid-js': { singleton: true, eager: true },
-  '@workfort/ui': { singleton: true, eager: true },
-  '@workfort/ui-solid': { singleton: true, eager: true },
+  '@voidable/ui': { singleton: true, eager: true },
   '@workfort/auth': { singleton: true, eager: true },
 }
 ```
 
-Remotes that use SolidJS must declare `solid-js`, `@workfort/ui`, `@workfort/ui-solid`, and `@workfort/auth` as shared with `import: false` (consume from shell, do not bundle their own copy).
+Remotes declare `@voidable/ui` and `@workfort/auth` as shared with `import: false` (consume from the shell, do not bundle their own copy).
 
-Remotes that do not use SolidJS should only declare `@workfort/ui` and `@workfort/auth` as shared. Framework adapter libraries are bundled by the remote.
+SolidJS is **not** shared (#workfort#1086): the shell runs Solid 2 (`solid-js` 2, `@solidjs/web`), and each remote bundles its own Solid runtime (1.x or 2.x) and other framework libraries. A remote must not declare `solid-js` as shared with `import: false`, since the shell provides no copy. Remotes mount into a host-provided element, so no reactive state crosses the boundary.
 
 `@solidjs/router` is **not** shared. MF's dev-mode virtual module generator uses `require()` to detect named exports, which fails for ESM-only packages. Remotes receive routing context through props, not through a shared router instance.
 

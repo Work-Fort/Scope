@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSyncSignal } from './sync-signal';
 
 export interface DeepLinkTarget {
   rawRoute: string;
@@ -12,7 +12,7 @@ export interface DeepLinkTarget {
   seq: string | null;
 }
 
-const [pendingDeepLink, setPendingDeepLinkSignal] = createSignal<DeepLinkTarget | null>(null);
+const [pendingDeepLink, setPendingDeepLinkSignal] = createSyncSignal<DeepLinkTarget | null>(null);
 
 export { pendingDeepLink };
 

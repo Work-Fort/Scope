@@ -13,14 +13,14 @@ function bannerFor(service: string) {
 }
 
 describe('update handler', () => {
-  let reload: ReturnType<typeof vi.fn>;
+  let reload: ReturnType<typeof vi.fn<() => void>>;
   let uninstall: () => void;
 
   beforeEach(() => {
     vi.useFakeTimers();
     sessionStorage.clear();
     document.body.innerHTML = '';
-    reload = vi.fn();
+    reload = vi.fn<() => void>();
     uninstall = installUpdateHandler({ reload });
   });
 

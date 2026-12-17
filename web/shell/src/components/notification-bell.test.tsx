@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'solid-js/web';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { renderAtRoute } from '../test-router';
 import NotificationBell from './notification-bell';
 import {
   addNotification,
@@ -11,18 +10,9 @@ import {
 import { clearPendingDeepLink } from '../lib/deep-link';
 
 function mount(path: string) {
-  const history = createMemoryHistory();
-  history.set({ value: path });
   const root = document.createElement('div');
   document.body.appendChild(root);
-  const dispose = render(
-    () => (
-      <MemoryRouter history={history}>
-        <Route path="/forts/:fort/*rest" component={NotificationBell} />
-      </MemoryRouter>
-    ),
-    root,
-  );
+  const { history, dispose } = renderAtRoute(path, NotificationBell, root);
   return { root, history, dispose: () => { dispose(); root.remove(); } };
 }
 

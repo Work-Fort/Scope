@@ -10,8 +10,8 @@ import { isTauriDesktop } from './mobile';
  * clickable. Outside Tauri desktop (browser, Android) it is `undefined`, which
  * Solid omits, so the attribute never renders.
  *
- * On custom elements (`void-*`) write `attr:data-tauri-drag-region`: Solid sets
- * a plain `data-*` there as a DOM property, which Tauri does not see.
+ * Solid 2 renders it as a real attribute on native and custom (`void-*`)
+ * elements alike, which is what Tauri looks for.
  *
  * Needs `core:window:allow-start-dragging` (and
  * `core:window:allow-internal-toggle-maximize` for double-click) in the

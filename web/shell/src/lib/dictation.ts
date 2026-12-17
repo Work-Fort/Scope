@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSyncSignal } from './sync-signal';
 import { addToast } from '../stores/toasts';
 import { hasNativeDictation } from './mobile';
 
@@ -45,16 +45,16 @@ export interface DictationStartOptions {
 const DEFAULT_MODELS: WhisperModelId[] = ['live.en', 'tiny.en', 'base.en', 'small.en'];
 const OPT_OUT_SELECTOR = '[data-wf-voice="custom"], [data-wf-voice="off"]';
 
-const [dictationState, setDictationState] = createSignal<DictationState>('idle');
-const [dictationModel, setDictationModel] = createSignal<WhisperModelId>('live.en');
-const [dictationModels, setDictationModels] = createSignal<WhisperModelId[]>(DEFAULT_MODELS);
-const [dictationModelReady, setDictationModelReady] = createSignal(false);
-const [dictationProgress, setDictationProgress] = createSignal(0);
-const [dictationElapsedMs, setDictationElapsedMs] = createSignal(0);
-const [dictationLevel, setDictationLevel] = createSignal(0);
-const [dictationError, setDictationError] = createSignal<string | null>(null);
-const [dictationPermissionGranted, setDictationPermissionGranted] = createSignal(false);
-const [activeEditableTarget, setActiveEditableTarget] = createSignal<HTMLElement | null>(null);
+const [dictationState, setDictationState] = createSyncSignal<DictationState>('idle');
+const [dictationModel, setDictationModel] = createSyncSignal<WhisperModelId>('live.en');
+const [dictationModels, setDictationModels] = createSyncSignal<WhisperModelId[]>(DEFAULT_MODELS);
+const [dictationModelReady, setDictationModelReady] = createSyncSignal(false);
+const [dictationProgress, setDictationProgress] = createSyncSignal(0);
+const [dictationElapsedMs, setDictationElapsedMs] = createSyncSignal(0);
+const [dictationLevel, setDictationLevel] = createSyncSignal(0);
+const [dictationError, setDictationError] = createSyncSignal<string | null>(null);
+const [dictationPermissionGranted, setDictationPermissionGranted] = createSyncSignal(false);
+const [activeEditableTarget, setActiveEditableTarget] = createSyncSignal<HTMLElement | null>(null);
 
 export {
   dictationState,

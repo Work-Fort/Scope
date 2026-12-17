@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'solid-js/web';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import type { MemoryHistoryAdapter } from '@solidjs/router';
+import { renderAtRoute } from '../test-router';
 import NavBar from './nav-bar';
 import { handleShellWsMessage } from '../stores/services';
 
@@ -21,7 +21,7 @@ const setServices = (data: unknown[]) =>
 
 describe('App switching from the top bar', () => {
   let dispose: () => void;
-  let history: ReturnType<typeof createMemoryHistory>;
+  let history: MemoryHistoryAdapter;
 
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
@@ -32,18 +32,9 @@ describe('App switching from the top bar', () => {
       service('passport', 'Passport', { display: 'menu' }),
       service('headless', 'Headless', { ui: false }),
     ]);
-    history = createMemoryHistory();
-    history.set({ value: '/forts/home/chat/general' });
     const root = document.createElement('div');
     document.body.append(root);
-    dispose = render(
-      () => (
-        <MemoryRouter history={history}>
-          <Route path="/forts/:fort/*rest" component={() => <NavBar />} />
-        </MemoryRouter>
-      ),
-      root,
-    );
+    ({ history, dispose } = renderAtRoute('/forts/home/chat/general', () => <NavBar />, root));
   });
 
   afterEach(() => {

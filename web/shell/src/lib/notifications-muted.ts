@@ -1,4 +1,4 @@
-import { createEffect, createRoot, on } from 'solid-js';
+import { createEffect, createRoot } from 'solid-js';
 import { isNotificationsSuppressed } from '../stores/notifications';
 
 /**
@@ -51,6 +51,6 @@ export function installNotificationsMuted(): void {
   installed = true;
   apply(isNotificationsSuppressed());
   createRoot(() => {
-    createEffect(on(isNotificationsSuppressed, (muted) => apply(muted), { defer: true }));
+    createEffect(isNotificationsSuppressed, (muted) => apply(muted), { defer: true });
   });
 }

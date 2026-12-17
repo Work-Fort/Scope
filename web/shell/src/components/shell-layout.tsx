@@ -1,9 +1,11 @@
-import { type Component, type JSX, Show, For, onCleanup, createEffect } from 'solid-js';
+import { type Component, Show, For, onCleanup, createEffect } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import NavBar from './nav-bar';
 import DictationBar from './dictation-bar';
 import DictationTrigger from './dictation-trigger';
 import { sortedBanners, dismissBanner } from '../stores/banners';
 import { toasts, dismissToast } from '../stores/toasts';
+import { voidOn } from '../lib/void-events';
 import { sidebarOpen, closeSidebar, toggleSidebar, handedness, textScale, textScaleHudVisible } from '../stores/theme';
 
 export interface SidebarMount {
@@ -18,16 +20,18 @@ const ShellLayout: Component<{
   let sidebarRef!: HTMLDivElement;
 
   let prevSidebar: SidebarMount | undefined;
-  createEffect(() => {
-    const sb = props.sidebar;
-    if (prevSidebar && prevSidebar !== sb && sidebarRef) {
-      prevSidebar.unmount(sidebarRef);
-    }
-    if (sb && sidebarRef && sb !== prevSidebar) {
-      sb.mount(sidebarRef);
-    }
-    prevSidebar = sb;
-  });
+  createEffect(
+    () => props.sidebar,
+    (sb) => {
+      if (prevSidebar && prevSidebar !== sb && sidebarRef) {
+        prevSidebar.unmount(sidebarRef);
+      }
+      if (sb && sidebarRef && sb !== prevSidebar) {
+        sb.mount(sidebarRef);
+      }
+      prevSidebar = sb;
+    },
+  );
 
   onCleanup(() => {
     if (prevSidebar && sidebarRef) {
@@ -38,15 +42,14 @@ const ShellLayout: Component<{
 
   return (
     <div
-      class="shell-layout"
-      classList={{ 'shell-layout--no-sidebar': !props.sidebar }}
+      class={['shell-layout', { 'shell-layout--no-sidebar': !props.sidebar }]}
     >
       <div class="shell-banners">
         <For each={sortedBanners()}>
           {(banner) => (
             <void-banner
               color={banner.variant}
-              on:void-close={() => dismissBanner(banner.key)}
+              ref={voidOn('void-banner', 'void-close', () => dismissBanner(banner.key))}
             >
               <Show when={banner.details}>
                 <void-banner-title>{banner.headline}</void-banner-title>
@@ -56,7 +59,7 @@ const ShellLayout: Component<{
               </void-banner-description>
               <Show when={banner.actionLabel && banner.onAction}>
                 <void-banner-actions>
-                  <void-button size="sm" variant="outline" on:void-click={() => banner.onAction?.()}>
+                  <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => banner.onAction?.())}>
                     {banner.actionLabel}
                   </void-button>
                 </void-banner-actions>
@@ -74,12 +77,14 @@ const ShellLayout: Component<{
       </div>
       <Show when={props.sidebar}>
         <aside
-          class="shell-sidebar"
-          classList={{
-            'shell-sidebar--open': sidebarOpen(),
-            'shell-sidebar--left': handedness() === 'right',
-            'shell-sidebar--right': handedness() === 'left',
-          }}
+          class={[
+            'shell-sidebar',
+            {
+              'shell-sidebar--open': sidebarOpen(),
+              'shell-sidebar--left': handedness() === 'right',
+              'shell-sidebar--right': handedness() === 'left',
+            },
+          ]}
           onClick={(e) => {
             if (!sidebarOpen()) return;
             const target = e.target as HTMLElement | null;
@@ -112,7 +117,7 @@ const ShellLayout: Component<{
             <void-toast
               color={toast.variant}
               duration={toast.sticky ? 0 : toast.duration}
-              on:void-close={() => dismissToast(toast.id)}
+              ref={voidOn('void-toast', 'void-close', () => dismissToast(toast.id))}
             >
               <void-toast-description>{toast.message}</void-toast-description>
               <void-toast-close>

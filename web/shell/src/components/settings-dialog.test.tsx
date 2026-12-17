@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'solid-js/web';
+import { flush } from 'solid-js';
+import { render } from '@solidjs/web';
 import SettingsDialog from './settings-dialog';
 import { initDictation } from '../lib/dictation';
 import { clockPreference, setClockPreference } from '../lib/hour-cycle';
@@ -26,6 +27,7 @@ describe('SettingsDialog', () => {
   const change = (el: Control, value: unknown) => {
     el.value = value;
     el.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value } }));
+    flush();
   };
 
   beforeEach(() => {
@@ -99,6 +101,7 @@ describe('SettingsDialog', () => {
   it('follows a change made elsewhere', () => {
     mount();
     applyTextScale(1.2);
+    flush();
     expect(textSize().value).toBe(120);
   });
 
@@ -127,6 +130,7 @@ describe('SettingsDialog', () => {
 
     // The app reports another model: the select follows.
     setWhisperModel('tiny.en');
+    flush();
     expect(voice()!.value).toBe('tiny.en');
   });
 

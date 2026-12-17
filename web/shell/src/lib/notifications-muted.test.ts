@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flush } from 'solid-js';
 
 const EVENT = 'workfort:notifications-muted';
 let seen: Array<{ muted: boolean }> = [];
@@ -48,10 +49,12 @@ describe('notifications muted flag', () => {
   it('follows the mute toggle on and off', async () => {
     const store = await load();
     store.setNotificationsMuted(true);
+    flush();
     expect(published()).toEqual([true, 'true']);
     expect(seen).toEqual([{ muted: true }]);
 
     store.setNotificationsMuted(false);
+    flush();
     expect(published()).toEqual([undefined, undefined]);
     expect(seen).toEqual([{ muted: true }, { muted: false }]);
   });
@@ -59,10 +62,14 @@ describe('notifications muted flag', () => {
   it('does not repeat the event when the value does not change', async () => {
     const store = await load();
     store.setNotificationsMuted(true);
+    flush();
     store.setNotificationsMuted(true);
+    flush();
     // Quiet hours on while already muted: still muted.
     store.setQuietHours(true, '00:00', '23:59');
+    flush();
     store.setNotificationsMuted(false); // still muted by quiet hours
+    flush();
     expect(published()).toEqual([true, 'true']);
     expect(seen).toEqual([{ muted: true }]);
   });
@@ -72,18 +79,22 @@ describe('notifications muted flag', () => {
     vi.setSystemTime(new Date(2026, 11, 16, 21, 59, 0));
     const store = await load();
     store.setQuietHours(true, '22:00', '07:00');
+    flush();
     expect(published()).toEqual([undefined, undefined]);
     expect(seen).toEqual([]);
 
     vi.advanceTimersByTime(60_000); // 22:00
+    flush();
     expect(published()).toEqual([true, 'true']);
     expect(seen).toEqual([{ muted: true }]);
 
     vi.advanceTimersByTime(60_000); // more ticks inside quiet hours
+    flush();
     expect(seen).toEqual([{ muted: true }]);
 
     vi.setSystemTime(new Date(2026, 11, 17, 6, 59, 45));
     vi.advanceTimersByTime(30_000); // 07:00
+    flush();
     expect(published()).toEqual([undefined, undefined]);
     expect(seen).toEqual([{ muted: true }, { muted: false }]);
   });

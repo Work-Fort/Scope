@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite';
-import solid from 'vite-plugin-solid';
+import solid from '@solidjs/vite-plugin';
 import UnoCSS from 'unocss/vite';
 import { federation } from '@module-federation/vite';
 
@@ -14,9 +14,8 @@ export default defineConfig({
       name: 'shell',
       remotes: {},
       shared: {
-        'solid-js': { singleton: true, eager: true },
-        'solid-js/web': { singleton: true, eager: true },
-        'solid-js/store': { singleton: true, eager: true },
+        // solid-js / @solidjs/web are intentionally NOT shared (Solid 2,
+        // #workfort#1086 Option A): each remote bundles its own Solid runtime.
         // @solidjs/router excluded from shared — MF's dev-mode virtual module
         // generator uses require() to detect named exports, which fails for
         // ESM-only packages. Remotes don't need router context (they receive

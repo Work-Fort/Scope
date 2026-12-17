@@ -1,4 +1,4 @@
-import { createSignal, onMount, Show, For, type Component } from 'solid-js';
+import { createSignal, onSettled, Show, For, type Component } from 'solid-js';
 import { useParams } from '@solidjs/router';
 import { services } from '../stores/services';
 import {
@@ -22,6 +22,7 @@ import {
   type MobileServiceStatus,
   type OidcSessionView,
 } from '../lib/mobile';
+import { voidOn } from '../lib/void-events';
 
 const ServiceStatus: Component = () => {
   const params = useParams<{ fort: string }>();
@@ -35,7 +36,7 @@ const ServiceStatus: Component = () => {
     setOidcSession(session);
   }
 
-  onMount(() => {
+  onSettled(() => {
     void refreshMobileState();
   });
 
@@ -122,16 +123,16 @@ const ServiceStatus: Component = () => {
           <void-switch
             block
             size="sm"
-            checked={notificationPrefs().muted}
-            on:void-change={(e: CustomEvent<{ checked: boolean }>) => setNotificationsMuted(e.detail.checked)}
+            prop:checked={notificationPrefs().muted}
+            ref={voidOn('void-switch', 'void-change', (e) => setNotificationsMuted(e.detail.checked))}
           >
             Mute all notifications
           </void-switch>
           <void-switch
             block
             size="sm"
-            checked={notificationPrefs().quietHoursEnabled}
-            on:void-change={(e: CustomEvent<{ checked: boolean }>) => setQuietHours(e.detail.checked)}
+            prop:checked={notificationPrefs().quietHoursEnabled}
+            ref={voidOn('void-switch', 'void-change', (e) => setQuietHours(e.detail.checked))}
           >
             Quiet hours
           </void-switch>
@@ -214,7 +215,7 @@ const ServiceStatus: Component = () => {
                     {st().notificationsGranted ? 'Notifications allowed' : 'Notifications blocked'}
                   </void-badge>
                   <Show when={!st().notificationsGranted}>
-                    <void-button size="sm" variant="filled" on:void-click={() => requestNotificationPermission()}>
+                    <void-button size="sm" variant="filled" ref={voidOn('void-button', 'void-click', () => requestNotificationPermission())}>
                       Allow notifications
                     </void-button>
                   </Show>
@@ -223,7 +224,7 @@ const ServiceStatus: Component = () => {
                     {st().batteryOptimizationIgnored ? 'Battery unrestricted' : 'Battery optimized (Doze may delay)'}
                   </void-badge>
                   <Show when={!st().batteryOptimizationIgnored}>
-                    <void-button size="sm" variant="filled" on:void-click={() => requestBatteryExemption()}>
+                    <void-button size="sm" variant="filled" ref={voidOn('void-button', 'void-click', () => requestBatteryExemption())}>
                       Disable battery optimization
                     </void-button>
                   </Show>
@@ -233,15 +234,15 @@ const ServiceStatus: Component = () => {
           </Show>
 
           <div style="display: flex; flex-wrap: wrap; gap: var(--void-space-sm);">
-            <void-button size="sm" variant="outline" on:void-click={() => void refreshMobileState()}>
+            <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => void refreshMobileState())}>
               Refresh status
             </void-button>
             <Show when={isAndroid()}>
-              <void-button size="sm" variant="outline" on:void-click={() => void handleRestartService()}>
+              <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => void handleRestartService())}>
                 Reconnect background service
               </void-button>
             </Show>
-            <void-button size="sm" color="error" variant="outline" on:void-click={() => void handleSignOut()}>
+            <void-button size="sm" color="error" variant="outline" ref={voidOn('void-button', 'void-click', () => void handleSignOut())}>
               Sign out
             </void-button>
           </div>
