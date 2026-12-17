@@ -789,7 +789,9 @@ void-nav-bar {
   align-items: center;
   gap: var(--void-space-sm);
   flex: 1 1 14rem;
-  min-inline-size: 0;
+  /* Never narrower than its content (the Radius row's slider, value and Pill
+     switch), so a row too narrow for it wraps instead of overflowing. */
+  min-inline-size: min-content;
 }
 
 .theme-settings void-slider {
