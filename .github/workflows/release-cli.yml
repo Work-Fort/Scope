@@ -224,13 +224,12 @@ jobs:
           sed -i "s/sha256sums=.*/sha256sums=('${SRC_SUM}')/" PKGBUILD
 
       - name: Generate .SRCINFO
+        # No archlinux container: Docker Hub pulls from runners are unreliable.
         run: |
-          docker run --rm -v "$PWD/aur:/pkg" archlinux:latest bash -c '
-            pacman -Sy --noconfirm base-devel >/dev/null 2>&1
-            useradd -m builder
-            chown -R builder:builder /pkg
-            su builder -c "cd /pkg && makepkg --printsrcinfo > .SRCINFO"
-          '
+          set -euo pipefail
+          cd aur
+          ./srcinfo.sh PKGBUILD > .SRCINFO
+          cat .SRCINFO
 
       - name: Push to AUR
         env:
