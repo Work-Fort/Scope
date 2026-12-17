@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'solid-js/web';
-import { MemoryRouter, Route, createMemoryHistory } from '@solidjs/router';
+import { flush } from 'solid-js';
+import type { MemoryHistoryAdapter } from '@solidjs/router';
+import { renderAtRoute } from '../test-router';
 import NavBar from './nav-bar';
 import { forceRefresh } from '../lib/force-refresh';
 import { handleShellWsMessage } from '../stores/services';
@@ -17,18 +18,9 @@ describe('NavBar force refresh', () => {
   beforeEach(() => {
     vi.mocked(forceRefresh).mockClear();
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
-    const history = createMemoryHistory();
-    history.set({ value: '/forts/home/status' });
     const root = document.createElement('div');
     document.body.append(root);
-    dispose = render(
-      () => (
-        <MemoryRouter history={history}>
-          <Route path="/forts/:fort/*rest" component={() => <NavBar />} />
-        </MemoryRouter>
-      ),
-      root,
-    );
+    ({ dispose } = renderAtRoute('/forts/home/status', () => <NavBar />, root));
   });
 
   afterEach(() => {
@@ -41,11 +33,16 @@ describe('NavBar force refresh', () => {
   const item = () =>
     document.querySelector('void-dropdown-menu-item[value="force-refresh"]') as HTMLElement;
   const dialog = () => document.querySelector('void-dialog:not(.settings)') as HTMLElement & { open: boolean };
-  const select = () => item().dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
-  const press = (label: string) =>
+  const select = () => {
+    item().dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
+    flush();
+  };
+  const press = (label: string) => {
     [...dialog().querySelectorAll('void-button')]
       .find((b) => b.textContent?.trim() === label)!
       .dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    flush();
+  };
   const markBusy = () => {
     const el = document.createElement('div');
     el.dataset.wfBusy = 'true';
@@ -67,6 +64,7 @@ describe('NavBar force refresh', () => {
 
     select();
     dialog().dispatchEvent(new CustomEvent('void-close'));
+    flush();
     expect(dialog().open).toBe(false);
     expect(forceRefresh).not.toHaveBeenCalled();
   });
@@ -83,7 +81,7 @@ describe('NavBar force refresh', () => {
 
 describe('NavBar layout', () => {
   let dispose: () => void;
-  let history: ReturnType<typeof createMemoryHistory>;
+  let history: MemoryHistoryAdapter;
 
   const service = (name: string, label: string, display: 'nav' | 'menu' = 'nav') => ({
     name, label, route: `/${name}`, ui: true, connected: true, display,
@@ -95,18 +93,9 @@ describe('NavBar layout', () => {
       type: 'services_changed',
       data: [service('chat', 'Chat'), service('chatter', 'Chatter'), service('admin', 'Admin', 'menu')],
     });
-    history = createMemoryHistory();
-    history.set({ value: '/forts/home/chat/general' });
     const root = document.createElement('div');
     document.body.append(root);
-    dispose = render(
-      () => (
-        <MemoryRouter history={history}>
-          <Route path="/forts/:fort/*rest" component={() => <NavBar />} />
-        </MemoryRouter>
-      ),
-      root,
-    );
+    ({ history, dispose } = renderAtRoute('/forts/home/chat/general', () => <NavBar />, root));
   });
 
   afterEach(() => {
@@ -139,8 +128,10 @@ describe('NavBar layout', () => {
     document
       .querySelector('void-dropdown-menu-item[value="settings"]')!
       .dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
+    flush();
     expect(dialog.open).toBe(true);
     dialog.dispatchEvent(new CustomEvent('void-close'));
+    flush();
     expect(dialog.open).toBe(false);
   });
 
@@ -180,6 +171,7 @@ describe('NavBar layout', () => {
     expect(order()).toEqual([...rest, 'void-dropdown-menu']);
     expect(menu.align).toBe('end');
     applyHandedness('left');
+    flush();
     expect(order()).toEqual(['void-dropdown-menu', ...rest]);
     expect(bar().querySelector('void-dropdown-menu')).toBe(menu);
     expect(menu.align).toBe('start');

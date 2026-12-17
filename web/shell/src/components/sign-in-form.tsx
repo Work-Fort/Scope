@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount, Show, type Component } from 'solid-js';
+import { createSignal, onSettled, Show, type Component } from 'solid-js';
 import {
   cancelOidcLoopback,
   completeOidcCallback,
@@ -11,6 +11,7 @@ import {
   startFortLogin,
   startOidcLogin,
 } from '../lib/mobile';
+import { voidOn } from '../lib/void-events';
 
 interface SignInFormProps {
   fort: string;
@@ -70,37 +71,44 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     }
   }
 
-  onMount(async () => {
+  onSettled(() => {
     if (!isTauri()) return;
-    try {
-      const existing = await getOidcSession(props.fort);
-      if (existing) {
-        setFortUrl(existing.pylon_url || existing.server_url);
-        setServerUrl(existing.server_url);
-        setIssuerUrl(existing.issuer_url);
-        setClientId(existing.client_id);
-        setRedirectUri(existing.redirect_uri || defaultRedirect());
-      }
-    } catch {
-      // Ignore initial load error; user can enter config cleanly.
-    }
-
-    const pending = consumePendingCallbackUrl();
-    if (pending) {
-      await finishOidcCallback(pending);
-    }
-
+    let disposed = false;
     const onCallbackEvent = (ev: Event) => {
       const detail = (ev as CustomEvent<string>).detail;
       if (detail) {
         void finishOidcCallback(detail);
       }
     };
-    window.addEventListener('workfort:oidc-callback', onCallbackEvent);
-    onCleanup(() => {
+
+    void (async () => {
+      try {
+        const existing = await getOidcSession(props.fort);
+        if (existing && !disposed) {
+          setFortUrl(existing.pylon_url || existing.server_url);
+          setServerUrl(existing.server_url);
+          setIssuerUrl(existing.issuer_url);
+          setClientId(existing.client_id);
+          setRedirectUri(existing.redirect_uri || defaultRedirect());
+        }
+      } catch {
+        // Ignore initial load error; user can enter config cleanly.
+      }
+      if (disposed) return;
+
+      const pending = consumePendingCallbackUrl();
+      if (pending) {
+        await finishOidcCallback(pending);
+      }
+      if (disposed) return;
+      window.addEventListener('workfort:oidc-callback', onCallbackEvent);
+    })();
+
+    return () => {
+      disposed = true;
       window.removeEventListener('workfort:oidc-callback', onCallbackEvent);
       void cancelOidcLoopback();
-    });
+    };
   });
 
   async function submitFortLogin(targetUrl: string, allowInsecureHttp: boolean) {
@@ -227,8 +235,8 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 name="email"
                 autocomplete="email"
                 required
-                value={email()}
-                on:void-input={(e) => setEmail(e.detail.value)}
+                prop:value={email()}
+                ref={voidOn('void-input', 'void-input', (e) => setEmail(e.detail.value))}
               />
             </void-field>
             <void-field label="Password" required>
@@ -237,11 +245,11 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 name="password"
                 autocomplete="current-password"
                 required
-                value={password()}
-                on:void-input={(e) => setPassword(e.detail.value)}
+                prop:value={password()}
+                ref={voidOn('void-input', 'void-input', (e) => setPassword(e.detail.value))}
               />
             </void-field>
-            <void-button variant="filled" type="submit" disabled={loading()} style="margin-top: var(--void-space-sm);">
+            <void-button variant="filled" type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
               {loading() ? 'Signing in...' : 'Sign In'}
             </void-button>
           </form>
@@ -258,14 +266,14 @@ const SignInForm: Component<SignInFormProps> = (props) => {
               name="fort_url"
               placeholder="fort.example.com"
               required
-              value={fortUrl()}
-              on:void-input={(e) => {
+              prop:value={fortUrl()}
+              ref={voidOn('void-input', 'void-input', (e) => {
                 setFortUrl(e.detail.value);
                 setHttpFallback(null);
-              }}
+              })}
             />
           </void-field>
-          <void-button variant="filled" type="submit" disabled={loading()} style="margin-top: var(--void-space-sm);">
+          <void-button variant="filled" type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
             {loading() ? 'Connecting...' : 'Sign In'}
           </void-button>
         </form>
@@ -281,16 +289,16 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 <void-button
                   size="sm"
                   variant="outline"
-                  disabled={loading()}
-                  on:void-click={() => void submitFortLogin(fb().httpUrl, true)}
+                  prop:disabled={loading()}
+                  ref={voidOn('void-button', 'void-click', () => void submitFortLogin(fb().httpUrl, true))}
                 >
                   Continue over HTTP
                 </void-button>
                 <void-button
                   size="sm"
                   variant="ghost"
-                  disabled={loading()}
-                  on:void-click={() => setHttpFallback(null)}
+                  prop:disabled={loading()}
+                  ref={voidOn('void-button', 'void-click', () => setHttpFallback(null))}
                 >
                   Cancel
                 </void-button>
@@ -311,14 +319,14 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 type="text"
                 name="callback_url"
                 placeholder={`${defaultRedirect()}?code=...&state=...`}
-                value={manualCallbackUrl()}
-                on:void-input={(e) => setManualCallbackUrl(e.detail.value)}
+                prop:value={manualCallbackUrl()}
+                ref={voidOn('void-input', 'void-input', (e) => setManualCallbackUrl(e.detail.value))}
               />
             </void-field>
             <void-button
               variant="outline"
-              disabled={loading() || !manualCallbackUrl().trim()}
-              on:void-click={() => void finishOidcCallback(manualCallbackUrl())}
+              prop:disabled={loading() || !manualCallbackUrl().trim()}
+              ref={voidOn('void-button', 'void-click', () => void finishOidcCallback(manualCallbackUrl()))}
             >
               Complete OIDC Sign-In
             </void-button>
@@ -337,8 +345,8 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                       name="server_url"
                       placeholder="https://chat.example.com"
                       required
-                      value={serverUrl()}
-                      on:void-input={(e) => setServerUrl(e.detail.value)}
+                      prop:value={serverUrl()}
+                      ref={voidOn('void-input', 'void-input', (e) => setServerUrl(e.detail.value))}
                     />
                   </void-field>
                   <void-field label="OIDC Issuer URL" required>
@@ -347,8 +355,8 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                       name="issuer_url"
                       placeholder="https://id.example.com"
                       required
-                      value={issuerUrl()}
-                      on:void-input={(e) => setIssuerUrl(e.detail.value)}
+                      prop:value={issuerUrl()}
+                      ref={voidOn('void-input', 'void-input', (e) => setIssuerUrl(e.detail.value))}
                     />
                   </void-field>
                   <void-field label="OIDC Public Client ID" required>
@@ -357,8 +365,8 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                       name="client_id"
                       placeholder="your-public-client-id"
                       required
-                      value={clientId()}
-                      on:void-input={(e) => setClientId(e.detail.value)}
+                      prop:value={clientId()}
+                      ref={voidOn('void-input', 'void-input', (e) => setClientId(e.detail.value))}
                     />
                   </void-field>
                   <void-field label="Redirect URI" required>
@@ -366,11 +374,11 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                       type="text"
                       name="redirect_uri"
                       required
-                      value={redirectUri()}
-                      on:void-input={(e) => setRedirectUri(e.detail.value)}
+                      prop:value={redirectUri()}
+                      ref={voidOn('void-input', 'void-input', (e) => setRedirectUri(e.detail.value))}
                     />
                   </void-field>
-                  <void-button variant="outline" type="submit" disabled={loading()}>
+                  <void-button variant="outline" type="submit" prop:disabled={loading()}>
                     {loading() ? 'Connecting...' : 'Sign in with Manual OIDC'}
                   </void-button>
                 </form>
@@ -386,8 +394,8 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                       name="legacy_email"
                       autocomplete="email"
                       required
-                      value={email()}
-                      on:void-input={(e) => setEmail(e.detail.value)}
+                      prop:value={email()}
+                      ref={voidOn('void-input', 'void-input', (e) => setEmail(e.detail.value))}
                     />
                   </void-field>
                   <void-field label="Password" required>
@@ -396,11 +404,11 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                       name="legacy_password"
                       autocomplete="current-password"
                       required
-                      value={password()}
-                      on:void-input={(e) => setPassword(e.detail.value)}
+                      prop:value={password()}
+                      ref={voidOn('void-input', 'void-input', (e) => setPassword(e.detail.value))}
                     />
                   </void-field>
-                  <void-button variant="outline" type="submit" disabled={loading()}>
+                  <void-button variant="outline" type="submit" prop:disabled={loading()}>
                     {loading() ? 'Signing in...' : 'Sign In with Password'}
                   </void-button>
                 </form>

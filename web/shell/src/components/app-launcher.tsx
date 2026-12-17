@@ -1,9 +1,10 @@
-import { For, Show, createMemo, createSignal, type Component } from 'solid-js';
+import { For, Show, createMemo, createSignal, onFlush, type Component } from 'solid-js';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import type { ServiceInfo } from '../lib/api';
 import { closeNotificationPanel } from '../stores/notifications';
 import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
 import { closeSidebar } from '../stores/theme';
+import { voidOn } from '../lib/void-events';
 
 function renderAppIcon(svc: ServiceInfo) {
   const key = `${svc.name} ${svc.route}`.toLowerCase();
@@ -77,15 +78,16 @@ const AppLauncher: Component = () => {
     setOpen(false);
   };
 
+  // onFlush: close the popover now instead of holding it with the navigation.
   const handleSelectApp = (svc: ServiceInfo) => {
-    setOpen(false);
+    onFlush(() => setOpen(false));
     if (!isActive(svc)) {
       navigate(`/forts/${params.fort}${svc.route}`);
     }
   };
 
   const handleStatusClick = () => {
-    setOpen(false);
+    onFlush(() => setOpen(false));
     if (!location.pathname.endsWith('/status')) {
       navigate(`/forts/${params.fort}/status`);
     }
@@ -95,9 +97,11 @@ const AppLauncher: Component = () => {
     <void-popover
       side="bottom"
       align="start"
-      open={open()}
-      on:void-open={handleOpen}
-      on:void-close={handleClose}
+      prop:open={open()}
+      ref={[
+        voidOn('void-popover', 'void-open', handleOpen),
+        voidOn('void-popover', 'void-close', handleClose),
+      ]}
     >
       <void-popover-trigger>
         <button
@@ -146,8 +150,7 @@ const AppLauncher: Component = () => {
               {(svc) => (
                 <button
                   type="button"
-                  class="app-launcher__tile"
-                  classList={{ 'app-launcher__tile--active': isActive(svc) }}
+                  class={['app-launcher__tile', { 'app-launcher__tile--active': isActive(svc) }]}
                   aria-current={isActive(svc) ? 'page' : undefined}
                   onClick={() => handleSelectApp(svc)}
                 >

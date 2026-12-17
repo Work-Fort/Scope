@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, onCleanup, type Component } from 'solid-js';
+import { Show, createEffect, createSignal, type Component } from 'solid-js';
 import { activeEditableTarget, dictationState, toggleDictation } from '../lib/dictation';
 import { hasNativeDictation } from '../lib/mobile';
 
@@ -60,35 +60,36 @@ const DictationTrigger: Component = () => {
     setCoords({ top: Math.round(top), left: Math.round(left) });
   };
 
-  createEffect(() => {
-    if (!hasNativeDictation()) return;
+  createEffect(
     // Track reactive dependencies so position updates on focus and state transitions.
-    activeEditableTarget();
-    dictationState();
+    () => [hasNativeDictation(), activeEditableTarget(), dictationState()] as const,
+    ([native]) => {
+      if (!native) return;
 
-    let rafId = 0;
-    const schedule = () => {
-      if (rafId) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = 0;
-        updatePosition();
-      });
-    };
+      let rafId = 0;
+      const schedule = () => {
+        if (rafId) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          updatePosition();
+        });
+      };
 
-    updatePosition();
-    window.addEventListener('resize', schedule);
-    window.addEventListener('scroll', schedule, true);
-    window.visualViewport?.addEventListener('resize', schedule);
-    window.visualViewport?.addEventListener('scroll', schedule);
+      updatePosition();
+      window.addEventListener('resize', schedule);
+      window.addEventListener('scroll', schedule, true);
+      window.visualViewport?.addEventListener('resize', schedule);
+      window.visualViewport?.addEventListener('scroll', schedule);
 
-    onCleanup(() => {
-      if (rafId) window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', schedule);
-      window.removeEventListener('scroll', schedule, true);
-      window.visualViewport?.removeEventListener('resize', schedule);
-      window.visualViewport?.removeEventListener('scroll', schedule);
-    });
-  });
+      return () => {
+        if (rafId) window.cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', schedule);
+        window.removeEventListener('scroll', schedule, true);
+        window.visualViewport?.removeEventListener('resize', schedule);
+        window.visualViewport?.removeEventListener('scroll', schedule);
+      };
+    },
+  );
 
   const visible = () => hasNativeDictation() && coords() !== null;
 
@@ -96,14 +97,16 @@ const DictationTrigger: Component = () => {
     <Show when={visible()}>
       <button
         type="button"
-        class="dictation-fab"
-        classList={{
-          'dictation-fab--active': dictationState() === 'listening',
-          'dictation-fab--busy':
-            dictationState() === 'downloading' ||
-            dictationState() === 'loading' ||
-            dictationState() === 'transcribing',
-        }}
+        class={[
+          'dictation-fab',
+          {
+            'dictation-fab--active': dictationState() === 'listening',
+            'dictation-fab--busy':
+              dictationState() === 'downloading' ||
+              dictationState() === 'loading' ||
+              dictationState() === 'transcribing',
+          },
+        ]}
         style={{
           top: `${coords()!.top}px`,
           left: `${coords()!.left}px`,
@@ -113,7 +116,7 @@ const DictationTrigger: Component = () => {
             ? 'Stop Whisper dictation'
             : 'Dictate with Whisper'
         }
-        aria-pressed={dictationState() === 'listening'}
+        aria-pressed={dictationState() === 'listening' ? 'true' : 'false'}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => toggleDictation({ target: resolveAnchor() })}
       >

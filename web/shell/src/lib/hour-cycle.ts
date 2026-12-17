@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSyncSignal } from './sync-signal';
 import { isAndroid, isTauri, syncAndroidHourCycle } from './mobile';
 
 /**
@@ -32,8 +32,8 @@ function readPreference(): ClockPreference {
   return raw === 'h12' || raw === 'h23' ? raw : 'system';
 }
 
-const [clockPreference, setClockPreferenceSignal] = createSignal<ClockPreference>(readPreference());
-const [systemHourCycle, setSystemHourCycle] = createSignal<HourCycle | undefined>(undefined);
+const [clockPreference, setClockPreferenceSignal] = createSyncSignal<ClockPreference>(readPreference());
+const [systemHourCycle, setSystemHourCycle] = createSyncSignal<HourCycle | undefined>(undefined);
 export { clockPreference, systemHourCycle };
 
 let applied: HourCycle | undefined;

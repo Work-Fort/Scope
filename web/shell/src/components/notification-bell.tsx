@@ -1,4 +1,5 @@
-import { Show, For, type Component, type JSX } from 'solid-js';
+import { Show, For, type Component } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import {
   notifications,
   unreadCount,
@@ -17,6 +18,7 @@ import {
 import { closeSidebar } from '../stores/theme';
 import { notificationRoute, openNotificationTarget } from '../lib/deep-link';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
+import { voidOn } from '../lib/void-events';
 
 const NotificationBell: Component = () => {
   const navigate = useNavigate();
@@ -59,14 +61,16 @@ const NotificationBell: Component = () => {
     <void-popover
       side="bottom"
       align="end"
-      open={notificationPanelOpen()}
-      on:void-open={handleOpen}
-      on:void-close={handleClose}
+      prop:open={notificationPanelOpen()}
+      ref={[
+        voidOn('void-popover', 'void-open', handleOpen),
+        voidOn('void-popover', 'void-close', handleClose),
+      ]}
     >
       <void-popover-trigger>
         <void-button
           variant="ghost"
-          class={`notification-bell${isNotificationsSuppressed() ? ' notification-bell--suppressed' : ''}`}
+          class={['notification-bell', { 'notification-bell--suppressed': isNotificationsSuppressed() }]}
           aria-label={bellLabel()}
         >
           <Show
@@ -109,16 +113,16 @@ const NotificationBell: Component = () => {
           <void-switch
             block
             size="sm"
-            checked={notificationPrefs().muted}
-            on:void-change={(e: CustomEvent<{ checked: boolean }>) => setNotificationsMuted(e.detail.checked)}
+            prop:checked={notificationPrefs().muted}
+            ref={voidOn('void-switch', 'void-change', (e) => setNotificationsMuted(e.detail.checked))}
           >
             Mute all notifications
           </void-switch>
           <void-switch
             block
             size="sm"
-            checked={notificationPrefs().quietHoursEnabled}
-            on:void-change={(e: CustomEvent<{ checked: boolean }>) => setQuietHours(e.detail.checked)}
+            prop:checked={notificationPrefs().quietHoursEnabled}
+            ref={voidOn('void-switch', 'void-change', (e) => setQuietHours(e.detail.checked))}
           >
             Quiet hours
           </void-switch>
@@ -165,8 +169,10 @@ const NotificationBell: Component = () => {
                   when={notificationRoute(n)}
                   fallback={
                     <div
-                      class="notification-item notification-item--static"
-                      classList={{ 'notification-item--unread': !n.read }}
+                      class={[
+                        'notification-item notification-item--static',
+                        { 'notification-item--unread': !n.read },
+                      ]}
                     >
                       {content()}
                     </div>
@@ -174,8 +180,10 @@ const NotificationBell: Component = () => {
                 >
                   <button
                     type="button"
-                    class="notification-item notification-item--link"
-                    classList={{ 'notification-item--unread': !n.read }}
+                    class={[
+                      'notification-item notification-item--link',
+                      { 'notification-item--unread': !n.read },
+                    ]}
                     title="Open"
                     onClick={() => handleClick(n)}
                   >

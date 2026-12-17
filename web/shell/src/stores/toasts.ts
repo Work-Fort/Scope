@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSyncSignal } from '../lib/sync-signal';
 
 export interface ToastEntry {
   id: string;
@@ -9,7 +9,7 @@ export interface ToastEntry {
 }
 
 let nextId = 0;
-const [toasts, setToasts] = createSignal<ToastEntry[]>([]);
+const [toasts, setToasts] = createSyncSignal<ToastEntry[]>([]);
 
 export { toasts };
 

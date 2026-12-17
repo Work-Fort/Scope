@@ -53,7 +53,6 @@ export default defineConfig({
         './index': './src/index.tsx',
       },
       shared: {
-        'solid-js': { singleton: true, import: false },
         '@workfort/ui': { singleton: true, import: false },
         '@workfort/ui-solid': { singleton: true, import: false },
         '@workfort/auth': { singleton: true, import: false },
@@ -72,6 +71,7 @@ Key points:
 - `name: 'my-service'` — must match the service name in your Go backend and fort config
 - `exposes: { './index': './src/index.tsx' }` — exports the entry module
 - `shared` modules declare all WorkFort packages with `singleton: true, import: false` to consume from the shell instead of bundling copies
+- `solid-js` is **not** shared: the shell runs Solid 2 and provides no copy, so the remote bundles its own
 - `filename: 'remoteEntry.js'` — required for the shell's service discovery health check
 
 ---

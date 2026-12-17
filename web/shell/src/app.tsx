@@ -6,9 +6,11 @@ import {
   createMemo,
   createSignal,
   onCleanup,
+  onSettled,
   useContext,
 } from 'solid-js';
-import { Navigate, Route, Router, useLocation, useNavigate, useParams } from '@solidjs/router';
+import type { JSX } from '@solidjs/web';
+import { createRouter, useLocation, useNavigate, useParams } from '@solidjs/router';
 import { services, startPolling, stopPolling, isSetupMode, isAuthRequired, isSessionChecked, clearAuthRequired, clearSetupMode } from './stores/services';
 import { fetchForts } from './lib/api';
 import { consumePendingRoute } from './lib/mobile';
@@ -22,6 +24,7 @@ import SetupForm from './components/setup-form';
 import SignInForm from './components/sign-in-form';
 import type { ServiceModule } from './lib/remotes';
 import ServiceStatus from './components/service-status';
+import Redirect from './components/redirect';
 import type { SidebarMount } from './components/shell-layout';
 
 // Context to pass sidebar setter from FortShell to ServicePage.
@@ -30,19 +33,25 @@ const FortShellContext = createContext<{
 }>({ setSidebarMount: () => {} });
 
 const App: Component = () => {
-  return (
-    <Router explicitLinks>
-      <Route path="/" component={FortPicker} />
-      <Route path="/forts/:fort" component={FortShell}>
-        <Route path="/status" component={ServiceStatus} />
-        <Route path="/:service/*rest" component={ServicePage} />
-        <Route path="/" component={FortIndex} />
-      </Route>
-    </Router>
-  );
+  const Router = createRouter({
+    explicitLinks: true,
+    routes: [
+      { path: '/', component: FortPicker },
+      {
+        path: '/forts/:fort',
+        component: FortShell,
+        children: [
+          { path: '/status', component: ServiceStatus },
+          { path: '/:service/*rest', component: ServicePage },
+          { path: '/', component: FortIndex },
+        ],
+      },
+    ],
+  });
+  return <Router />;
 };
 
-const FortShell: Component = (props: { children?: any }) => {
+const FortShell: Component<{ children?: JSX.Element }> = (props) => {
   const params = useParams<{ fort: string }>();
   const location = useLocation();
   const navigate = useNavigate();
@@ -53,44 +62,41 @@ const FortShell: Component = (props: { children?: any }) => {
     navigateDeepLink(rawRoute, params.fort, location.pathname, navigate);
   };
 
-  createEffect(() => {
-    const fort = params.fort;
-    fetchForts().then((forts) => {
-      const info = forts.find((f) => f.name === fort);
-      startPolling(fort, info);
-    }).catch(() => {
-      startPolling(fort);
-    });
-  });
+  createEffect(
+    () => params.fort,
+    (fort) => {
+      fetchForts().then((forts) => {
+        const info = forts.find((f) => f.name === fort);
+        startPolling(fort, info);
+      }).catch(() => {
+        startPolling(fort);
+      });
+    },
+  );
 
-  createEffect(() => {
-    if (
-      !pendingRouteConsumed &&
-      isSessionChecked() &&
-      !isAuthRequired() &&
-      !isSetupMode() &&
-      services().length > 0
-    ) {
-      pendingRouteConsumed = true;
-      const pending = consumePendingRoute();
-      if (pending && pending.startsWith('/')) {
-        openDeepLinkRoute(pending);
-      }
+  const shellReady = createMemo(
+    () => isSessionChecked() && !isAuthRequired() && !isSetupMode() && services().length > 0,
+  );
+  createEffect(shellReady, (ready) => {
+    if (!ready || pendingRouteConsumed) return;
+    pendingRouteConsumed = true;
+    const pending = consumePendingRoute();
+    if (pending && pending.startsWith('/')) {
+      openDeepLinkRoute(pending);
     }
   });
 
-  createEffect(() => {
-    const stop = listenOpenRoute(
+  onSettled(() =>
+    listenOpenRoute(
       () => ({ fort: params.fort, pathname: location.pathname }),
       navigate,
-    );
-    onCleanup(stop);
-  });
+    ),
+  );
 
   onCleanup(() => stopPolling());
 
   return (
-    <FortShellContext.Provider value={{ setSidebarMount }}>
+    <FortShellContext value={{ setSidebarMount }}>
       <Show when={!isSetupMode()} fallback={
         <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); startPolling(params.fort); }} />
       }>
@@ -104,7 +110,7 @@ const FortShell: Component = (props: { children?: any }) => {
           </Show>
         </Show>
       </Show>
-    </FortShellContext.Provider>
+    </FortShellContext>
   );
 };
 
@@ -138,17 +144,15 @@ const ServicePage: Component = () => {
             <div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--void-color-text-secondary)">Loading…</div>
           }
         >
-          <Navigate href={`/forts/${params.fort}`} />
+          <Redirect href={`/forts/${params.fort}`} />
         </Show>
       }
     >
-      {(service) =>
-        service().ui ? (
+      {(service) => (
+        <Show when={service().ui} fallback={<Unavailable label={service().label} />}>
           <ServiceMount name={service().name} label={service().label} connected={service().connected} onModule={handleModule} />
-        ) : (
-          <Unavailable label={service().label} />
-        )
-      }
+        </Show>
+      )}
     </Show>
   );
 };
@@ -162,7 +166,7 @@ const FortIndex: Component = () => {
 
   return (
     <Show when={firstRoute()} fallback={<div class="shell-unavailable">No services available.</div>}>
-      <Navigate href={firstRoute()!} />
+      {(route) => <Redirect href={route()} />}
     </Show>
   );
 };

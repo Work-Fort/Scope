@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'solid-js/web';
+import { flush } from 'solid-js';
+import { render } from '@solidjs/web';
 import knobsJson from '@voidable/theme/knobs.json';
 
 type Control = HTMLElement & { value: unknown; disabled?: boolean; checked?: boolean };
@@ -30,8 +31,10 @@ describe('ThemeSettings', () => {
   const button = (label: string) =>
     [...document.querySelectorAll('void-button')].find((b) => b.textContent?.trim() === label) as unknown as Control;
   const preset = () => document.querySelector<HTMLSelectElement>('select[aria-label="Preset"]')!;
-  const fire = (el: Element, type: string, detail: unknown) =>
+  const fire = (el: Element, type: string, detail: unknown) => {
     el.dispatchEvent(new CustomEvent(type, { bubbles: true, detail }));
+    flush();
+  };
 
   it('generates one control per knob from knobs.json, grouped', () => {
     for (const k of knobsJson.knobs) {
@@ -58,6 +61,7 @@ describe('ThemeSettings', () => {
     expect(knob('--void-accent-hue').value).toBe(162);
     preset().value = 'dune';
     preset().dispatchEvent(new Event('change', { bubbles: true }));
+    flush();
     expect(knob('--void-accent-hue').value).toBe(40);
     expect(knob('--void-density').value).toBe(1.12);
     expect(knob('--void-radius').value).toBe(10);

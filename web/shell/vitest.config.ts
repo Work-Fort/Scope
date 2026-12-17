@@ -1,5 +1,5 @@
 import { defineConfig } from 'vitest/config';
-import solid from 'vite-plugin-solid';
+import solid from '@solidjs/vite-plugin';
 
 // Separate from vite.config.ts so tests skip module federation and UnoCSS.
 export default defineConfig({

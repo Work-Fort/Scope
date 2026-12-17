@@ -1,14 +1,12 @@
 import { init, registerRemotes, loadRemote } from '@module-federation/runtime';
 import { hourCycleReady } from './hour-cycle';
 import { timeZoneReady } from './time-zone';
-import { createStore } from 'solid-js/store';
 import type { ServiceInfo } from './api';
 
-// Bootstrap MF runtime once and materialize shared solid-js/store eagerly so
-// remotes with a newer patch version share the host singleton instead of loading
-// a duplicate SolidJS reactive runtime.
+// Bootstrap the MF runtime once. Solid is deliberately not shared with remotes
+// (#workfort#1086): each remote bundles its own Solid runtime and mounts into a
+// host-provided element, so no reactive state crosses the boundary.
 init({ name: 'shell', remotes: [] });
-void createStore({});
 
 const registeredEntries = new Map<string, string>();
 const loadedNames = new Set<string>();

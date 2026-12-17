@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSyncSignal } from '../lib/sync-signal';
 
 export interface BannerEntry {
   key: string;
@@ -10,7 +10,7 @@ export interface BannerEntry {
   onAction?: () => void;
 }
 
-const [banners, setBanners] = createSignal<BannerEntry[]>([]);
+const [banners, setBanners] = createSyncSignal<BannerEntry[]>([]);
 const dismissed = new Set<string>();
 
 export { banners };

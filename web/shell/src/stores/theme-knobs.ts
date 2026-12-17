@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSyncSignal } from '../lib/sync-signal';
 import { applyKnobs, parseKnobs, type RejectedKnob } from '@voidable/theme/knobs.js';
 import type { KnobName, SkinName, ThemeName } from '@voidable/theme/names';
 import knobsJson from '@voidable/theme/knobs.json';
@@ -142,10 +142,10 @@ function load(): ThemeOverride | null {
 }
 
 let fortTheme: unknown = null;
-const [userOverride, setUserOverride] = createSignal<ThemeOverride | null>(load());
-const [fortVersion, setFortVersion] = createSignal(0);
-const [history, setHistory] = createSignal<Array<ThemeOverride | null>>([]);
-const [fontScale, setFontScaleSignal] = createSignal(1);
+const [userOverride, setUserOverride] = createSyncSignal<ThemeOverride | null>(load());
+const [fortVersion, setFortVersion] = createSyncSignal(0);
+const [history, setHistory] = createSyncSignal<Array<ThemeOverride | null>>([]);
+const [fontScale, setFontScaleSignal] = createSyncSignal(1);
 /** The override before a live (uncommitted) slider drag started. */
 let dragStart: { value: ThemeOverride | null } | undefined;
 

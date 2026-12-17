@@ -1,5 +1,5 @@
 import { Show, createSignal, type Component } from 'solid-js';
-import { Portal } from 'solid-js/web';
+import { Portal } from '@solidjs/web';
 import { useParams } from '@solidjs/router';
 import { handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
@@ -9,6 +9,7 @@ import NotificationBell from './notification-bell';
 import SettingsDialog from './settings-dialog';
 import { dragRegion } from '../lib/drag-region';
 import { forceRefresh, hasUnsavedWork } from '../lib/force-refresh';
+import { voidOn } from '../lib/void-events';
 
 const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   const params = useParams<{ fort: string }>();
@@ -36,7 +37,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   // One element for both sides: flipping Menu side moves it instead of making a
   // new one, so the open Settings dialog can still return focus to its button.
   const menu = (
-    <void-dropdown-menu align={handedness() === 'left' ? 'start' : 'end'}>
+    <void-dropdown-menu prop:align={handedness() === 'left' ? 'start' : 'end'}>
       <void-dropdown-menu-trigger>
         <void-button variant="ghost" aria-label="Menu">
           <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
@@ -47,14 +48,14 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         </void-button>
       </void-dropdown-menu-trigger>
       <void-dropdown-menu-content>
-        <void-dropdown-menu-item value="settings" on:void-select={() => setSettingsOpen(true)}>
+        <void-dropdown-menu-item value="settings" ref={voidOn('void-dropdown-menu-item', 'void-select', () => setSettingsOpen(true))}>
           Settings…
         </void-dropdown-menu-item>
-        <void-dropdown-menu-item value="force-refresh" on:void-select={handleForceRefresh}>
+        <void-dropdown-menu-item value="force-refresh" ref={voidOn('void-dropdown-menu-item', 'void-select', handleForceRefresh)}>
           Force refresh
         </void-dropdown-menu-item>
         <void-dropdown-menu-separator />
-        <void-dropdown-menu-item value="logout" destructive on:void-select={handleLogout}>
+        <void-dropdown-menu-item value="logout" destructive ref={voidOn('void-dropdown-menu-item', 'void-select', () => void handleLogout())}>
           Sign out
         </void-dropdown-menu-item>
       </void-dropdown-menu-content>
@@ -67,7 +68,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         variant="ghost"
         class="shell-sidebar-toggle"
         aria-label="Toggle sidebar"
-        on:void-click={() => { closeNotificationPanel(); toggleSidebar(); }}
+        ref={voidOn('void-button', 'void-click', () => { closeNotificationPanel(); toggleSidebar(); })}
       >
         <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
           <rect x="1" y="1" width="16" height="16" rx="2" />
@@ -75,15 +76,15 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         </svg>
       </void-button>
     </Show>,
-    <void-brand attr:data-tauri-drag-region={dragRegion}>
+    <void-brand data-tauri-drag-region={dragRegion}>
       <AppLauncher />
     </void-brand>,
-    <void-spacer attr:data-tauri-drag-region={dragRegion} />,
+    <void-spacer data-tauri-drag-region={dragRegion} />,
     <NotificationBell />,
   ];
 
   return (
-    <void-nav-bar class="shell-nav" attr:data-tauri-drag-region={dragRegion}>
+    <void-nav-bar class="shell-nav" data-tauri-drag-region={dragRegion}>
       {handedness() === 'left' ? [menu, ...bar] : [...bar, menu]}
 
       <SettingsDialog open={settingsOpen()} onClose={() => setSettingsOpen(false)} />
@@ -91,8 +92,8 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       <Portal>
         <void-dialog
           size="sm"
-          open={confirmRefreshOpen()}
-          on:void-close={() => setConfirmRefreshOpen(false)}
+          prop:open={confirmRefreshOpen()}
+          ref={voidOn('void-dialog', 'void-close', () => setConfirmRefreshOpen(false))}
         >
           <void-dialog-title>Discard unsaved work?</void-dialog-title>
           <void-dialog-description>
@@ -100,15 +101,15 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
             lost.
           </void-dialog-description>
           <void-dialog-actions>
-            <void-button variant="outline" on:void-click={() => setConfirmRefreshOpen(false)}>
+            <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => setConfirmRefreshOpen(false))}>
               Cancel
             </void-button>
             <void-button
               variant="filled"
-              on:void-click={() => {
+              ref={voidOn('void-button', 'void-click', () => {
                 setConfirmRefreshOpen(false);
                 void forceRefresh();
-              }}
+              })}
             >
               Refresh
             </void-button>

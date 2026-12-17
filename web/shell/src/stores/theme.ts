@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSyncSignal } from '../lib/sync-signal';
 import { setAndroidSystemBarTheme } from '../lib/mobile';
 import { setFontScale } from './theme-knobs';
 
@@ -17,7 +17,7 @@ function getInitialTheme(): Theme {
   return (localStorage.getItem(STORAGE_KEY) as Theme) ?? 'dark';
 }
 
-const [theme, setTheme] = createSignal<Theme>(getInitialTheme());
+const [theme, setTheme] = createSyncSignal<Theme>(getInitialTheme());
 
 export function applyTheme(next: Theme): void {
   setTheme(next);
@@ -30,7 +30,7 @@ export { theme };
 
 // --- Handedness preference ---
 
-const [handedness, setHandedness] = createSignal<Handedness>(
+const [handedness, setHandedness] = createSyncSignal<Handedness>(
   (typeof window !== 'undefined'
     ? (localStorage.getItem(HANDEDNESS_KEY) as Handedness)
     : null) || 'right',
@@ -44,9 +44,9 @@ export function applyHandedness(next: Handedness): void {
 export { handedness };
 
 // --- Mobile sidebar toggle ---
-const [sidebarOpen, setSidebarOpen] = createSignal(false);
+const [sidebarOpen, setSidebarOpen] = createSyncSignal(false);
 export function toggleSidebar(): void {
-  setSidebarOpen(!sidebarOpen());
+  setSidebarOpen((open) => !open);
 }
 export function closeSidebar(): void {
   setSidebarOpen(false);
@@ -72,8 +72,8 @@ function getInitialTextScale(): number {
   return clampTextScale(Number.parseFloat(raw));
 }
 
-const [textScale, setTextScale] = createSignal<number>(getInitialTextScale());
-const [textScaleHudVisible, setTextScaleHudVisible] = createSignal(false);
+const [textScale, setTextScale] = createSyncSignal<number>(getInitialTextScale());
+const [textScaleHudVisible, setTextScaleHudVisible] = createSyncSignal(false);
 let hudTimer: number | undefined;
 
 export function showTextScaleHud(durationMs = 900): void {
