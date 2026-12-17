@@ -111,10 +111,11 @@ describe('NavBar layout', () => {
   const launcher = () => bar().querySelector('button[aria-label="Open app launcher"]')!;
   const name = () => launcher().querySelector('.shell-nav__brand')!.textContent;
 
-  it('has exactly Settings, Force refresh and Sign out in the menu', () => {
+  it('has exactly Settings, About, Force refresh and Sign out in the menu', () => {
     const content = document.querySelector('void-dropdown-menu-content')!;
     expect([...content.children].map((el) => el.textContent!.trim() || el.localName)).toEqual([
       'Settings…',
+      'About…',
       'Force refresh',
       'void-dropdown-menu-separator',
       'Sign out',
@@ -175,5 +176,52 @@ describe('NavBar layout', () => {
     expect(order()).toEqual(['void-dropdown-menu', ...rest]);
     expect(bar().querySelector('void-dropdown-menu')).toBe(menu);
     expect(menu.align).toBe('start');
+  });
+});
+
+describe('NavBar About', () => {
+  let dispose: () => void;
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute('/forts/home/status', () => <NavBar />, root));
+  });
+
+  afterEach(() => {
+    dispose();
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+  });
+
+  const select = (value: string) => {
+    document
+      .querySelector(`void-dropdown-menu-item[value="${value}"]`)!
+      .dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
+    flush();
+  };
+  const settings = () => document.querySelector('void-dialog.settings') as HTMLElement & { open: boolean };
+  const tabs = () => document.querySelector('void-dialog.settings void-tabs') as HTMLElement & { value: string };
+
+  it('lists About… right below Settings…', () => {
+    const items = [...document.querySelectorAll('void-dropdown-menu-item')].map((i) => i.getAttribute('value'));
+    expect(items.slice(0, 2)).toEqual(['settings', 'about']);
+    expect(document.querySelector('void-dropdown-menu-item[value="about"]')?.textContent?.trim()).toBe('About…');
+  });
+
+  it('opens Settings on the About tab, and Settings… on General', () => {
+    select('about');
+    expect(settings().open).toBe(true);
+    expect(tabs().value).toBe('about');
+    expect(document.querySelector('.about-settings')).not.toBeNull();
+
+    settings().dispatchEvent(new CustomEvent('void-close'));
+    flush();
+    expect(settings().open).toBe(false);
+
+    select('settings');
+    expect(settings().open).toBe(true);
+    expect(tabs().value).toBe('general');
   });
 });

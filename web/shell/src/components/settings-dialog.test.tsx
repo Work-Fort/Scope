@@ -12,10 +12,10 @@ type Control = HTMLElement & { value: unknown };
 describe('SettingsDialog', () => {
   let dispose: (() => void) | undefined;
 
-  const mount = () => {
+  const mount = (initialTab?: 'general' | 'theme' | 'about') => {
     const root = document.createElement('div');
     document.body.append(root);
-    dispose = render(() => <SettingsDialog open onClose={() => {}} />, root);
+    dispose = render(() => <SettingsDialog open initialTab={initialTab} onClose={() => {}} />, root);
   };
   const segmented = (label: string) =>
     document.querySelector(`void-segmented-control[aria-label="${label}"]`) as Control;
@@ -150,7 +150,7 @@ describe('SettingsDialog', () => {
     mount();
     const tabs = document.querySelector('void-tabs') as Control;
     const triggers = [...tabs.querySelectorAll('void-tabs-trigger')].map((t) => [t.getAttribute('value'), t.textContent]);
-    expect(triggers).toEqual([['general', 'General'], ['theme', 'Theme']]);
+    expect(triggers).toEqual([['general', 'General'], ['theme', 'Theme'], ['about', 'About']]);
     expect(tabs.value).toBe('general');
     expect(segmented('Colour scheme')).toBeTruthy();
     // Names that do not clash with the Theme tab or its Text size knob.
@@ -167,5 +167,23 @@ describe('SettingsDialog', () => {
     change(tabs, 'theme');
     expect(document.querySelector('.theme-settings')).not.toBeNull();
     expect(document.querySelector('select[aria-label="Preset"]')).not.toBeNull();
+  });
+
+  it('builds the About tab when shown', () => {
+    mount();
+    const tabs = document.querySelector('void-tabs') as Control;
+    expect(document.querySelector('.about-settings')).toBeNull();
+    change(tabs, 'about');
+    expect(tabs.value).toBe('about');
+    expect(document.querySelector('void-tabs-content[value="about"] .about-settings')).not.toBeNull();
+    expect(document.querySelector('[data-about="scope-version"]')?.textContent).toBe('dev');
+  });
+
+  it('opens on the tab it is given', () => {
+    mount('about');
+    flush();
+    const tabs = document.querySelector('void-tabs') as Control;
+    expect(tabs.value).toBe('about');
+    expect(document.querySelector('.about-settings')).not.toBeNull();
   });
 });

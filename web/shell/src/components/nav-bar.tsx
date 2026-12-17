@@ -6,7 +6,7 @@ import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
 import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
-import SettingsDialog from './settings-dialog';
+import SettingsDialog, { type SettingsTab } from './settings-dialog';
 import { dragRegion } from '../lib/drag-region';
 import { forceRefresh, hasUnsavedWork } from '../lib/force-refresh';
 import { voidOn } from '../lib/void-events';
@@ -15,6 +15,11 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   const params = useParams<{ fort: string }>();
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [settingsTab, setSettingsTab] = createSignal<SettingsTab>('general');
+  function openSettings(tab: SettingsTab) {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }
   const [confirmRefreshOpen, setConfirmRefreshOpen] = createSignal(false);
 
   function handleForceRefresh() {
@@ -48,8 +53,11 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         </void-button>
       </void-dropdown-menu-trigger>
       <void-dropdown-menu-content>
-        <void-dropdown-menu-item value="settings" ref={voidOn('void-dropdown-menu-item', 'void-select', () => setSettingsOpen(true))}>
+        <void-dropdown-menu-item value="settings" ref={voidOn('void-dropdown-menu-item', 'void-select', () => openSettings('general'))}>
           Settings…
+        </void-dropdown-menu-item>
+        <void-dropdown-menu-item value="about" ref={voidOn('void-dropdown-menu-item', 'void-select', () => openSettings('about'))}>
+          About…
         </void-dropdown-menu-item>
         <void-dropdown-menu-item value="force-refresh" ref={voidOn('void-dropdown-menu-item', 'void-select', handleForceRefresh)}>
           Force refresh
@@ -87,7 +95,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
     <void-nav-bar class="shell-nav" data-tauri-drag-region={dragRegion}>
       {handedness() === 'left' ? [menu, ...bar] : [...bar, menu]}
 
-      <SettingsDialog open={settingsOpen()} onClose={() => setSettingsOpen(false)} />
+      <SettingsDialog open={settingsOpen()} initialTab={settingsTab()} onClose={() => setSettingsOpen(false)} />
 
       <Portal>
         <void-dialog

@@ -104,6 +104,57 @@ void-nav-bar {
   flex: none;
 }
 
+/* --- Settings > About --- */
+.about-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-md);
+  --void-rows-label-width: 8.5rem;
+}
+
+.about-settings__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-xs);
+  min-inline-size: 0;
+}
+
+.about-settings__heading {
+  margin: 0;
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text-muted);
+}
+
+.about-settings__service {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-xs);
+}
+
+/* Long names and hashes wrap instead of widening the dialog. */
+.about-settings__caption {
+  overflow-wrap: anywhere;
+}
+
+.about-settings__empty {
+  margin: 0;
+  color: var(--void-color-text-muted);
+  font-size: var(--void-text-sm);
+}
+
+.about-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-sm);
+}
+
+.about-settings__feedback {
+  font-size: var(--void-text-sm);
+  color: var(--void-color-text-muted);
+}
+
 /* --- App launcher --- */
 
 .app-launcher__trigger {
