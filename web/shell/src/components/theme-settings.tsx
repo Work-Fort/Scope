@@ -28,6 +28,9 @@ const CUSTOM_FONT = '__custom';
 
 const PILL_LABEL = 'Pill';
 
+/** The description under "Skin" for each choice, `none` first. */
+const SKIN_NOTES = [{ id: 'none', description: 'Plain Voidable structure.' }, ...SKINS];
+
 /**
  * Width of the value column: the longest value any slider knob can show, so
  * the column lines up and never runs past the row.
@@ -165,7 +168,21 @@ const ThemeSettings: Component = () => {
         <void-row>
           <void-row-text>
             <span>Skin</span>
-            <small>{SKINS.find((s) => s.id === resolvedTheme().skin)?.description ?? 'Plain Voidable structure.'}</small>
+            {/* Every description is laid out in one cell and only the chosen
+                one shows, so the text is as tall as the longest one whichever
+                skin is on and picking one never moves the control. */}
+            <span class="theme-settings__notes">
+              <For each={SKIN_NOTES}>
+                {(note) => {
+                  const shown = () => (resolvedTheme().skin ?? 'none') === note.id;
+                  return (
+                    <small data-skin-note={note.id} data-shown={shown() ? '' : undefined} aria-hidden={!shown()}>
+                      {note.description}
+                    </small>
+                  );
+                }}
+              </For>
+            </span>
           </void-row-text>
           <void-segmented-control
             aria-label="Skin"

@@ -99,6 +99,26 @@ describe('ThemeSettings', () => {
     expect(store.resolvedTheme().knobs).toEqual({});
   });
 
+  // jsdom does no layout, so this checks what the layout depends on: the Skin
+  // row holds the same text whichever skin is on (every description, stacked
+  // in one cell by global.css), and only which one shows changes. Its size,
+  // and so where the control sits, cannot change with the choice.
+  it('keeps the Skin row text the same for None, Loft and Slab', () => {
+    const skin = document.querySelector('void-segmented-control[aria-label="Skin"]') as Control;
+    const row = skin.closest('void-row')!;
+    const notes = () => [...row.querySelectorAll('[data-skin-note]')];
+    const shown = () => notes().filter((n) => n.hasAttribute('data-shown')).map((n) => n.getAttribute('data-skin-note'));
+    const text = row.querySelector('void-row-text')!.textContent;
+    expect(notes().map((n) => n.getAttribute('data-skin-note'))).toEqual(['none', ...knobsJson.skins.map((s) => s.id)]);
+    expect(shown()).toEqual(['none']);
+    for (const s of [...knobsJson.skins.map((k) => k.id), 'none']) {
+      fire(skin, 'void-change', { value: s });
+      expect(row.querySelector('void-row-text')!.textContent).toBe(text);
+      expect(shown()).toEqual([s]);
+      for (const n of notes()) expect(n.getAttribute('aria-hidden')).toBe(n.hasAttribute('data-shown') ? 'false' : 'true');
+    }
+  });
+
   it('imports a link and shows what was rejected', () => {
     const area = document.querySelector('void-textarea') as Control;
     fire(area, 'void-input', { value: 'https://voidable.dev/theme/?theme=iris&accent-hue=abc' });
