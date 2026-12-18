@@ -49,6 +49,9 @@ jiff = { version = "0.2", default-features = false, features = ["std", "serde"] 
 # (tauri-plugin-notification's shim does not deliver clicks on freedesktop).
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4.11"
+# Turns off element fullscreen on the main webview (webkit_fullscreen.rs); the
+# version wry uses.
+webkit2gtk = "2"
 
 # System clock format (hour_cycle.rs): the current locale's short time pattern.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -73,3 +76,7 @@ axum = { version = "0.8", default-features = false, features = ["form", "json"] 
 sha2 = "0.10"
 # Signs ID tokens for the stand-in OpenAI server.
 rsa = "0.9"
+
+# webkit_fullscreen.rs tests drive a real WebKitGTK webview; the version wry uses.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gtk = "0.18"

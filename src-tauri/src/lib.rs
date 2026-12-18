@@ -20,6 +20,8 @@ mod proxy;
 mod time_zone;
 #[cfg(target_os = "linux")]
 mod webkit_extension;
+#[cfg(target_os = "linux")]
+mod webkit_fullscreen;
 
 use proxy::{proxy_with_refresh, should_proxy, AppState};
 use scope_core::config;
@@ -383,7 +385,8 @@ pub fn run() {
 /// that isn't built yet, so on desktop Tauri doesn't create it by itself.
 ///
 /// Linux keeps the undecorated window of `tauri.conf.json` (the shell's top bar
-/// is the drag region). macOS and Windows get native decorations, so the
+/// is the drag region), and its webview refuses element fullscreen
+/// (`webkit_fullscreen.rs`). macOS and Windows get native decorations, so the
 /// traffic lights / caption buttons, Windows Snap and the native resize
 /// borders work as users expect.
 #[cfg(desktop)]
@@ -394,7 +397,9 @@ fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
         let builder = builder.decorations(true);
         #[cfg(target_os = "linux")]
         let builder = webkit_extension::install(builder, app.handle());
-        external_links::install(builder, app.handle()).build()?;
+        let _window = external_links::install(builder, app.handle()).build()?;
+        #[cfg(target_os = "linux")]
+        webkit_fullscreen::install(&_window);
     }
     Ok(())
 }
