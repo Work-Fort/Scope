@@ -4,6 +4,7 @@ import { useParams } from '@solidjs/router';
 import { handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
+import { clearFortLocation } from '../lib/last-location';
 import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
 import SettingsDialog, { type SettingsTab } from './settings-dialog';
@@ -32,6 +33,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       stopAndroidNotifications();
       await oidcLogout(params.fort).catch(() => {});
     } else {
+      clearFortLocation(params.fort);
       // Clear the session cookie via the auth proxy.
       await fetch(`/forts/${params.fort}/api/auth/v1/sign-out`, { method: 'POST' }).catch(() => {});
     }

@@ -58,8 +58,8 @@ describe('NotificationBell', () => {
       await Promise.resolve();
       await new Promise((r) => setTimeout(r, 0));
 
-      // The one-shot target is delivered by event, not left in the URL.
-      expect(history.get()).toBe('/forts/home/chat');
+      // The jump is delivered by event; only the shallow channel is in the URL.
+      expect(history.get()).toBe('/forts/home/chat?channel=ops');
       expect(seen).toEqual([{ channel: 'ops', messageId: '99' }]);
       expect(notificationPanelOpen()).toBe(false);
       // Clicking marks that one notification read.
@@ -98,7 +98,7 @@ describe('NotificationBell', () => {
       await Promise.resolve();
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(history.get()).toBe('/forts/home/chat');
+      expect(history.get()).toBe('/forts/home/chat?channel=dev');
       expect(seen).toEqual([{ channel: 'dev', messageId: null, seq: '7' }]);
     } finally {
       window.removeEventListener('workfort:open-channel', listener);

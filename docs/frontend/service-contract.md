@@ -103,3 +103,37 @@ The shell renders each service through `ServiceMount`, which layers four behavio
 4. **`<Dynamic>`** — once the module is loaded and `connected` is `true`, renders `mod().default` with `{ connected }` as props.
 
 The condition for the warning banner is `!(mod() || props.connected)`: the banner shows only when both the module is absent and `connected` is false. Once the module has loaded, it is rendered regardless of `connected` — the component receives the live `connected` value as a prop and handles it internally.
+
+## MFE → host route sync (last location)
+
+The shell remembers each fort's last shallow location (service and top-level
+view) and reopens it on the next launch, also after a crash
+(`web/shell/src/lib/last-location.ts`; `last-location.json` in the Tauri app).
+Micro-UIs take part without any host event or callback:
+
+1. **Keep the URL current with the standard History API.** Write your shallow
+   state under your mount path with `history.pushState` / `history.replaceState`:
+   `/forts/<fort>/<service>/<path>?<query>#<hash>`, for example
+   `/forts/home/chat?channel=scope`, `/forts/home/chat?view=feed`,
+   `/forts/home/combine/repos/scope?tab=pulls` or `/forts/home/nexus#/vms`
+   (hash routing). The shell observes these calls, `popstate` and
+   `hashchange`.
+2. **Follow `popstate`** for back/forward.
+3. **Restore from `props.route`** on mount: it carries the full path, query
+   and hash to open.
+
+Rules:
+
+- **Shallow only.** Put top-level views and selections in the URL (channel,
+  tab, list view), not transient state (scroll position, drafts, open
+  dialogs).
+- **One-shot jumps are not persisted.** `seq`, `message_id`, `messageId` and
+  `install` are stripped before saving, and the shell drops `seq`,
+  `message_id` and `messageId` from the chat URL after delivering them, so a
+  reload or restart never jumps to a message again. Shallow chat parameters
+  (`channel`, `view`) stay in the URL.
+- **Precedence on start:** an explicit `/forts/<fort>/…` URL, then a pending
+  notification route (Android intent, desktop toast), then the saved location
+  (if its service is still enabled, or it is `/status` / `/apps`), then the
+  first enabled service.
+- Signing out of a fort forgets its saved location.

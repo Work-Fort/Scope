@@ -69,9 +69,10 @@ const ServiceMount: Component<{
             });
           });
         } else if (m.manifest.route === '/chat') {
-          // Loaded directly with a one-shot chat target (`?channel=…&seq=…`):
-          // the MFE got it via `route`; drop it from the URL so a later reload
-          // does not jump back to that message.
+          // Loaded directly with a one-shot chat jump (`?channel=…&seq=…`):
+          // the MFE got it via `route`; drop the jump (`seq`, `message_id`)
+          // from the URL so a later reload does not jump back to that
+          // message. Shallow parameters (`channel`, `view`) stay.
           const search = stripOneShotParams(location.search);
           if (search !== null) {
             navigate(`${location.pathname}${search}${location.hash}`, { replace: true, scroll: false });

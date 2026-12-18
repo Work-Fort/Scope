@@ -1,4 +1,5 @@
 import { initDictation } from './dictation';
+import { clearFortLocation } from './last-location';
 
 export interface OidcSessionView {
   fort_name: string;
@@ -250,6 +251,8 @@ export async function checkOidcSession(
 }
 
 export async function oidcLogout(fort: string): Promise<void> {
+  // A signed-out fort opens at its first service next time.
+  clearFortLocation(fort);
   if (!isTauri()) return;
   await invokeTauri('oidc_logout', { fort });
 }
@@ -386,8 +389,36 @@ export function consumePendingCallbackUrl(): string {
   return window.WorkFortAndroid?.consumePendingCallbackUrl() ?? '';
 }
 
+/** A route taken from the Android bridge by {@link peekPendingRoute}, not yet consumed. */
+let peekedRoute = '';
+
+function takeNativePendingRoute(): string {
+  try {
+    return window.WorkFortAndroid?.consumePendingRoute() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Returns the notification route Android launched the app with, without
+ * consuming it (startup restore uses it to skip the saved location). Only
+ * routes starting with `/` count.
+ */
+export function peekPendingRoute(): string {
+  if (!peekedRoute) peekedRoute = takeNativePendingRoute();
+  return peekedRoute.startsWith('/') ? peekedRoute : '';
+}
+
+/**
+ * Takes the notification route Android launched the app with, once: a later
+ * call (a shell reload, Force Refresh) gets an empty string.
+ */
 export function consumePendingRoute(): string {
-  return window.WorkFortAndroid?.consumePendingRoute() ?? '';
+  const peeked = peekedRoute;
+  peekedRoute = '';
+  const native = takeNativePendingRoute();
+  return native || peeked;
 }
 
 export interface ProxyHttpResponse {

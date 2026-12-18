@@ -1,4 +1,5 @@
 import { createSyncSignal } from './sync-signal';
+import { consumePendingRoute } from './mobile';
 
 export interface DeepLinkTarget {
   rawRoute: string;
@@ -121,12 +122,17 @@ export function dispatchDeepLink(target: DeepLinkTarget): void {
 /** Router navigate function (`useNavigate()`), or a test double. */
 export type DeepLinkNavigate = (to: string, options?: { replace?: boolean }) => void;
 
-/** Query parameters that address a one-shot chat target and must not stay in the URL. */
-const ONE_SHOT_CHAT_PARAMS = ['channel', 'seq', 'message_id', 'messageId'];
+/**
+ * Query parameters that address a one-shot jump (a message) and must not stay
+ * in the URL. Shallow parameters (`channel`, `view`, …) are part of the
+ * address and are kept, so reload and restart restore them.
+ */
+const ONE_SHOT_CHAT_PARAMS = ['seq', 'message_id', 'messageId'];
 
 /**
- * Returns `search` without the one-shot chat deep-link parameters (`channel`,
- * `seq`, `message_id`, `messageId`), or null when it has none of them.
+ * Returns `search` without the one-shot jump parameters (`seq`, `message_id`,
+ * `messageId`), or null when it has none of them. Shallow parameters
+ * (`channel`, `view`, …) are kept.
  */
 export function stripOneShotParams(search: string): string | null {
   const params = new URLSearchParams(search);
@@ -136,18 +142,20 @@ export function stripOneShotParams(search: string): string | null {
   return query ? `?${query}` : '';
 }
 
+/** `search` without one-shot jump parameters (unchanged when it has none). */
+function shallowSearch(search: string): string {
+  return stripOneShotParams(search) ?? search;
+}
+
 /**
- * Drops one-shot chat parameters that are in `window.location` but not in the
- * router's location: a `history.replaceState` the router never saw (a micro-UI
- * or other script writing `?channel=…&seq=…`). The router already holds the
- * clean URL, so the address bar is brought back in line with it directly,
- * keeping the history state, other query parameters and the hash.
+ * The shallow chat query for opening `target`: the current shallow query
+ * (`?view=…`) with the target's channel, without one-shot jump parameters.
  */
-function stripStaleWindowQuery(cleanPath: string): void {
-  if (typeof window === 'undefined' || window.location.pathname !== cleanPath) return;
-  const search = stripOneShotParams(window.location.search);
-  if (search === null) return;
-  window.history.replaceState(window.history.state, '', `${cleanPath}${search}${window.location.hash}`);
+function chatSearchFor(target: DeepLinkTarget, currentSearch: string): string {
+  const params = new URLSearchParams(shallowSearch(currentSearch));
+  if (target.channel) params.set('channel', target.channel);
+  const query = params.toString();
+  return query ? `?${query}` : '';
 }
 
 /** Fort named by an explicit `/forts/<fort>/...` route prefix, if any. */
@@ -159,14 +167,18 @@ function explicitFort(rawRoute: string): string | null {
 /**
  * Opens a deep-link target.
  *
- * Chat (`/chat`): the one-shot query (`?channel=…&seq=…`) is never written
- * into the page URL, so a later reload or remount does not replay it:
+ * Chat (`/chat`): only the shallow part of the target (`?channel=…`) is
+ * written into the page URL; the one-shot jump (`seq`, `message_id`) is never
+ * written, so a later reload, remount or restart does not replay it:
  *
- * - Same service already mounted: dispatches the deep-link events right away;
- *   if the URL differs from the clean target path (e.g. stale query params,
- *   also ones only `window.location` has), it is replaced.
- * - Other service: navigates to the clean target path and leaves the target in
- *   {@link pendingDeepLink} for `ServiceMount` to deliver on mount.
+ * - Same service already mounted: dispatches the deep-link events right away.
+ *   The URL is brought to the target channel without one-shot parameters,
+ *   keeping other shallow parameters (`?view=…`). When the page URL is already
+ *   on the chat path (a micro-UI may have written its own query with
+ *   `history.replaceState`), it is corrected in place, keeping
+ *   `history.state`; otherwise the router navigates (replace).
+ * - Other service: navigates to the shallow target URL and leaves the target
+ *   in {@link pendingDeepLink} for `ServiceMount` to deliver on mount.
  *
  * Other services (`/flow`, `/hive`, …): the query (`?project_id=…`) is part of
  * the address and is kept in the URL, so reload and back/forward keep it. A
@@ -193,22 +205,33 @@ export function navigateDeepLink(
       currentPathname.startsWith(`/forts/${fort}${target.serviceRoute}/`));
   const cleanPath = `/forts/${targetFort}${target.path}`;
   const isChat = target.serviceRoute === '/chat';
-  const urlSearch = isChat ? '' : target.search;
   if (sameService) {
     clearPendingDeepLink();
     if (isChat) {
-      if (currentPathname !== cleanPath || currentSearch) {
-        navigate(`${cleanPath}${target.hash}`, { replace: true });
+      const win = typeof window === 'undefined' ? null : window;
+      const windowOnPath = win?.location.pathname === cleanPath;
+      if (win && windowOnPath && currentPathname === cleanPath) {
+        // The page URL is the source of truth here (micro-UIs write their
+        // shallow query behind the router): fix it in place, keep the state.
+        const search = chatSearchFor(target, win.location.search);
+        const hash = target.hash || win.location.hash;
+        if (win.location.search !== search || win.location.hash !== hash) {
+          win.history.replaceState(win.history.state, '', `${cleanPath}${search}${hash}`);
+        }
       } else {
-        stripStaleWindowQuery(cleanPath);
+        const search = chatSearchFor(target, currentPathname === cleanPath ? currentSearch : '');
+        if (currentPathname !== cleanPath || currentSearch !== search) {
+          navigate(`${cleanPath}${search}${target.hash}`, { replace: true });
+        }
       }
-    } else if (currentPathname !== cleanPath || currentSearch !== urlSearch) {
-      navigate(`${cleanPath}${urlSearch}${target.hash}`);
+    } else if (currentPathname !== cleanPath || currentSearch !== target.search) {
+      navigate(`${cleanPath}${target.search}${target.hash}`);
     }
     queueMicrotask(() => dispatchDeepLink(target));
     return;
   }
   setPendingDeepLink(target);
+  const urlSearch = isChat ? shallowSearch(target.search) : target.search;
   navigate(`${cleanPath}${urlSearch}${target.hash}`);
 }
 
@@ -218,7 +241,9 @@ export const OPEN_ROUTE_EVENT = 'workfort:open-route';
 /**
  * Routes `workfort:open-route` window events through {@link navigateDeepLink}.
  * Each event re-dispatches the deep-link events when the service is already
- * mounted, so clicking the same notification twice still reaches chat.
+ * mounted, so clicking the same notification twice still reaches chat. The
+ * Android pending route is consumed, so a later shell reload (MFE auto-reload,
+ * Force Refresh) does not replay it.
  * Returns a cleanup function.
  */
 export function listenOpenRoute(
@@ -228,6 +253,8 @@ export function listenOpenRoute(
   const handler = (ev: Event) => {
     const route = (ev as CustomEvent<unknown>).detail;
     if (typeof route !== 'string' || !route.startsWith('/')) return;
+    // Handled here: Android must not replay it on a later shell reload.
+    consumePendingRoute();
     const { fort, pathname, search } = context();
     navigateDeepLink(route, fort, pathname, navigate, search);
   };

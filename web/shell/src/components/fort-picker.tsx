@@ -1,7 +1,8 @@
 import { createMemo, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import { fetchForts, checkFortServices, type FortInfo } from '../lib/api';
-import { isTauri } from '../lib/mobile';
+import { isTauri, peekPendingRoute } from '../lib/mobile';
+import { getLastLocation } from '../lib/last-location';
 import { voidOn } from '../lib/void-events';
 import Redirect from './redirect';
 
@@ -22,14 +23,34 @@ async function httpWarningsFor(forts: FortInfo[]): Promise<Record<string, boolea
   return warnings;
 }
 
+/**
+ * Where to go from `/` given the saved last location: the last fort (and its
+ * saved sub-route, unless a notification route is pending) when it still
+ * exists, else null.
+ */
+export function restoreTarget(fortNames: readonly string[]): string | null {
+  const saved = getLastLocation();
+  if (!saved?.lastFort || !fortNames.includes(saved.lastFort)) return null;
+  const fort = saved.lastFort;
+  const sub = peekPendingRoute() ? null : saved.perFort[fort];
+  return `/forts/${fort}${sub ?? ''}`;
+}
+
 const FortPicker: Component = () => {
   const navigate = useNavigate();
   const forts = createMemo(() => fetchForts());
   const httpWarnings = createMemo(() => httpWarningsFor(forts()));
+  const restore = createMemo(() => {
+    const names = forts().map((f) => f.name);
+    return restoreTarget(names.length === 0 && isTauri() ? ['default'] : names);
+  });
 
   return (
     <Loading fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
       <Switch fallback={<div class="shell-unavailable">No forts configured.</div>}>
+        <Match when={restore()}>
+          {(href) => <Redirect href={href()} />}
+        </Match>
         <Match when={forts().length > 1}>
           <div class="fort-picker">
             <h2 class="fort-picker__title">Select a Fort</h2>

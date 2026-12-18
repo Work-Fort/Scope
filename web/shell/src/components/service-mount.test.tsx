@@ -116,7 +116,7 @@ describe('ServiceMount', () => {
     }
   });
 
-  it('mounts with a directly loaded chat target, then strips it from the URL', async () => {
+  it('mounts with a directly loaded chat target, then strips the jump from the URL', async () => {
     const mod = fakeModule();
     vi.mocked(loadServiceModule).mockResolvedValue(mod);
     const history = start(undefined, '/forts/home/chat?channel=ops&message_id=9&x=1#top');
@@ -124,10 +124,20 @@ describe('ServiceMount', () => {
     expect(vi.mocked(mod.mount).mock.calls[0][1].route).toBe(
       '/forts/home/chat?channel=ops&message_id=9&x=1#top',
     );
-    await vi.waitFor(() => expect(history.get()).toBe('/forts/home/chat?x=1#top'));
+    // The jump goes; the shallow channel stays for reload and restart.
+    await vi.waitFor(() => expect(history.get()).toBe('/forts/home/chat?channel=ops&x=1#top'));
     // Stripping the URL does not remount the MFE.
     await new Promise((r) => setTimeout(r, 0));
     expect(mod.mount).toHaveBeenCalledTimes(1);
     expect(mod.unmount).not.toHaveBeenCalled();
+  });
+  it('keeps a shallow chat URL (?channel, ?view) untouched on mount', async () => {
+    const mod = fakeModule();
+    vi.mocked(loadServiceModule).mockResolvedValue(mod);
+    const history = start(undefined, '/forts/home/chat?channel=scope&view=feed');
+    await vi.waitFor(() => expect(mod.mount).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(mod.mount).mock.calls[0][1].route).toBe('/forts/home/chat?channel=scope&view=feed');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(history.get()).toBe('/forts/home/chat?channel=scope&view=feed');
   });
 });

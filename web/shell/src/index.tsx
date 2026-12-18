@@ -25,6 +25,7 @@ import { installCommandBridge } from './lib/commands';
 import { installPinchTextZoom } from './lib/text-zoom';
 import { installUpdateHandler } from './lib/updates';
 import { installLocalAppBackend } from './lib/local-apps';
+import { hydrateLastLocation, installLocationPersistence } from './lib/last-location';
 import App from './app';
 
 installTauriShims();
@@ -39,10 +40,13 @@ installCommandBridge();
 installPinchTextZoom();
 installUpdateHandler();
 installLocalAppBackend();
+installLocationPersistence();
 
 if (import.meta.env.DEV) import('@voidable/ui/dev');
 
-// Render once the WebSocket proxy port is known so the first fort socket is rewritten.
-void tauriShimsReady().then(() => {
+// Render once the WebSocket proxy port is known so the first fort socket is
+// rewritten, and once the saved last location is loaded so startup opens it
+// directly (no flash of the first service).
+void Promise.all([tauriShimsReady(), hydrateLastLocation()]).then(() => {
   render(() => <App />, document.getElementById('app')!);
 });

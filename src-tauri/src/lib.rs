@@ -11,6 +11,7 @@ mod external_links;
 mod fort_admin;
 mod fort_theme;
 mod hour_cycle;
+mod last_location;
 #[cfg(target_os = "linux")]
 mod linux_video;
 #[cfg(desktop)]
@@ -234,6 +235,32 @@ fn cancel_oidc_loopback() {
     loopback::cancel();
 }
 
+// ── Last shallow location ───────────────────────────────────────────
+
+fn last_location_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| config::data_dir())
+}
+
+/// Returns the shell's last shallow location (`last-location.json`), if any.
+#[tauri::command]
+fn get_last_location(app: tauri::AppHandle) -> Option<serde_json::Value> {
+    last_location::read(&last_location_dir(&app))
+}
+
+/// Atomically stores the shell's last shallow location (crash-safe).
+#[tauri::command]
+async fn set_last_location(
+    app: tauri::AppHandle,
+    location: serde_json::Value,
+) -> Result<(), String> {
+    let dir = last_location_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || last_location::write(&dir, &location))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 // ── App entry point ─────────────────────────────────────────────────
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -298,6 +325,8 @@ pub fn run() {
             mark_notifications_read,
             get_preference,
             set_preference,
+            get_last_location,
+            set_last_location,
             open_external_url,
             external_links::open_link,
             show_desktop_notification,
