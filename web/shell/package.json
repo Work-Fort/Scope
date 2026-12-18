@@ -19,8 +19,8 @@
     "@module-federation/runtime": "^2.9.7",
     "@solidjs/router": "^2.0.1",
     "@solidjs/web": "^2.0.5",
-    "@voidable/theme": "0.40.0",
-    "@voidable/ui": "0.40.0",
+    "@voidable/theme": "0.43.0",
+    "@voidable/ui": "0.43.0",
     "@workfort/auth": "^0.1.0",
     "@workfort/proto": "^0.10.0",
     "solid-js": "^2.0.5"
