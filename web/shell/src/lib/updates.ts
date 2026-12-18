@@ -47,31 +47,48 @@ export function isElementVisible(el: Element): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
+/** Yields `root` and every open shadow root reachable from it, depth-first. */
+function* openRoots(root: Document | ShadowRoot): Generator<Document | ShadowRoot> {
+  yield root;
+  for (const el of root.querySelectorAll('*')) {
+    if (el.shadowRoot) yield* openRoots(el.shadowRoot);
+  }
+}
+
+const BUSY_SELECTOR = '[data-wf-busy="true"]';
+const OPEN_DIALOG_SELECTOR = 'void-dialog[open], void-drawer[open], dialog[open]';
+
+export interface PendingWorkOptions {
+  /** Also count an open dialog or drawer (`void-dialog`, `void-drawer`, `dialog`). */
+  dialogs?: boolean;
+}
+
+/**
+ * Returns true if the light DOM or any open shadow root (e.g. A2UI card fields
+ * inside `<void-a2ui-surface>`) holds a `[data-wf-busy="true"]` marker, a
+ * visible text control with non-empty text, or (with `dialogs`) an open dialog
+ * or drawer.
+ */
+export function hasPendingWork(doc: Document = document, options: PendingWorkOptions = {}): boolean {
+  const selector = options.dialogs ? `${BUSY_SELECTOR}, ${OPEN_DIALOG_SELECTOR}` : BUSY_SELECTOR;
+  for (const root of openRoots(doc)) {
+    if (root.querySelector(selector)) return true;
+    for (const el of root.querySelectorAll('textarea, input')) {
+      if (isTextControl(el) && isElementVisible(el) && el.value.trim().length > 0) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Returns true if the user is mid-dictation, recently interacted with an input,
- * has an open modal dialog or drawer, or has non-empty unsaved text in a visible input.
+ * has an open modal dialog or drawer, or has non-empty unsaved text in a
+ * visible input. Open shadow roots are searched too.
  */
 export function isShellBusyForReload(): boolean {
   if (dictationState() !== 'idle') return true;
   if (Date.now() - lastUserInputAt < RECENT_INPUT_WINDOW_MS) return true;
-  // Light-DOM query only: it does not pierce shadow roots. MFEs that keep
-  // unsaved state inside shadow DOM (e.g. Sharkfin's compose box, voice) must
-  // set data-wf-busy="true" on their light-DOM root element.
-  if (
-    document.querySelector(
-      '[data-wf-busy="true"], void-dialog[open], void-drawer[open], dialog[open]',
-    )
-  ) {
-    return true;
-  }
-
-  const controls = document.querySelectorAll('textarea, input');
-  for (const el of controls) {
-    if (isTextControl(el) && isElementVisible(el) && el.value.trim().length > 0) {
-      return true;
-    }
-  }
-  return false;
+  return hasPendingWork(document, { dialogs: true });
 }
 
 function readReloadedMap(): Record<string, string> {

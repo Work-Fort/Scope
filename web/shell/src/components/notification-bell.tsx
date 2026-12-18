@@ -30,7 +30,7 @@ const NotificationBell: Component = () => {
       markNotificationRead(n.id);
     }
     closeNotificationPanel();
-    openNotificationTarget(n, params.fort, location.pathname, navigate);
+    openNotificationTarget(n, params.fort, location.pathname, navigate, location.search);
   };
 
   const handleOpen = () => {
