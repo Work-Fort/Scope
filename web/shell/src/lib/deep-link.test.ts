@@ -3,6 +3,7 @@ import {
   clearPendingDeepLink,
   listenOpenRoute,
   navigateDeepLink,
+  stripOneShotParams,
   notificationRoute,
   openNotificationTarget,
   parseDeepLink,
@@ -111,8 +112,58 @@ describe('navigateDeepLink', () => {
   it('navigates to another service and leaves the link pending for its mount', () => {
     const navigate = vi.fn();
     navigateDeepLink('/chat?channel=ops&message_id=5', 'home', '/forts/home/nexus', navigate);
-    expect(navigate).toHaveBeenCalledWith('/forts/home/chat?channel=ops&message_id=5');
+    // The one-shot query stays out of the page URL; ServiceMount delivers it.
+    expect(navigate).toHaveBeenCalledWith('/forts/home/chat');
     expect(pendingDeepLink()?.messageId).toBe('5');
+    expect(pendingDeepLink()?.search).toBe('?channel=ops&message_id=5');
+  });
+
+  it('replaces a stale deep-link query on the same service with the clean path', async () => {
+    const navigate = vi.fn();
+    const seen: unknown[] = [];
+    const listener = (ev: Event) => seen.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:open-channel', listener);
+    navigateDeepLink('/chat?channel=dev&seq=3', 'home', '/forts/home/chat', navigate, '?channel=ops&seq=9');
+    await Promise.resolve();
+    window.removeEventListener('workfort:open-channel', listener);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/forts/home/chat', { replace: true });
+    expect(seen).toEqual([{ channel: 'dev', messageId: null, seq: '3' }]);
+    expect(pendingDeepLink()).toBeNull();
+  });
+
+  it('cleans a stale query that only window.location has (history.replaceState behind the router)', async () => {
+    const navigate = vi.fn();
+    const seen: unknown[] = [];
+    const listener = (ev: Event) => seen.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:open-channel', listener);
+    const before = window.location.href;
+    window.history.replaceState({ router: 'state' }, '', '/forts/home/chat?channel=A&seq=95&view=compact#m');
+    try {
+      // The router still sees the clean path: its `search` is empty.
+      navigateDeepLink('/chat?channel=C&seq=7', 'home', '/forts/home/chat', navigate, '');
+      await Promise.resolve();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(window.location.pathname).toBe('/forts/home/chat');
+      expect(window.location.search).toBe('?view=compact');
+      expect(window.location.hash).toBe('#m');
+      expect(window.history.state).toEqual({ router: 'state' });
+      expect(seen).toEqual([{ channel: 'C', messageId: null, seq: '7' }]);
+    } finally {
+      window.removeEventListener('workfort:open-channel', listener);
+      window.history.replaceState(null, '', before);
+    }
+  });
+
+  it('leaves window.location alone when it is on another path', () => {
+    const navigate = vi.fn();
+    const before = window.location.href;
+    window.history.replaceState(null, '', '/elsewhere?channel=A&seq=95');
+    try {
+      navigateDeepLink('/chat?channel=C&seq=7', 'home', '/forts/home/chat', navigate, '');
+      expect(window.location.pathname + window.location.search).toBe('/elsewhere?channel=A&seq=95');
+    } finally {
+      window.history.replaceState(null, '', before);
+    }
   });
 
   it('dispatches open-channel when chat is already mounted', async () => {
@@ -123,9 +174,19 @@ describe('navigateDeepLink', () => {
     navigateDeepLink('/channels/ops?message_id=5', 'home', '/forts/home/chat', navigate);
     await Promise.resolve();
     window.removeEventListener('workfort:open-channel', listener);
-    expect(navigate).toHaveBeenCalledWith('/forts/home/chat?message_id=5&channel=ops');
+    // Already on the clean chat path: no navigation, events only.
+    expect(navigate).not.toHaveBeenCalled();
     expect(seen).toEqual([{ channel: 'ops', messageId: '5' }]);
     expect(pendingDeepLink()).toBeNull();
+  });
+});
+
+describe('stripOneShotParams', () => {
+  it('drops chat target params and keeps the rest', () => {
+    expect(stripOneShotParams('?channel=ops&seq=4&x=1')).toBe('?x=1');
+    expect(stripOneShotParams('?message_id=5&messageId=6')).toBe('');
+    expect(stripOneShotParams('?x=1')).toBeNull();
+    expect(stripOneShotParams('')).toBeNull();
   });
 });
 
@@ -173,8 +234,8 @@ describe('listenOpenRoute', () => {
     seen.stop();
     stop();
 
-    expect(navigate).toHaveBeenCalledTimes(2);
-    expect(navigate).toHaveBeenLastCalledWith(`/forts/home${route}`);
+    // Already on /chat with a clean URL: the page URL is left alone.
+    expect(navigate).not.toHaveBeenCalled();
     expect(seen.deepLinks).toHaveLength(2);
     expect(seen.deepLinks[0]).toMatchObject({ channel: uuid, seq: '42', messageId: null });
     expect(seen.openChannels).toEqual([
@@ -189,7 +250,7 @@ describe('listenOpenRoute', () => {
     const stop = listenOpenRoute(() => ({ fort: 'home', pathname: '/forts/home/nexus' }), navigate);
     window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: route }));
     stop();
-    expect(navigate).toHaveBeenCalledWith(`/forts/home${route}`);
+    expect(navigate).toHaveBeenCalledWith('/forts/home/chat');
     expect(pendingDeepLink()).toMatchObject({ channel: uuid, seq: '42' });
   });
 

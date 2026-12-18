@@ -122,4 +122,24 @@ describe('hasUnsavedWork', () => {
     document.body.innerHTML = '<div data-wf-busy="true"></div>';
     expect(hasUnsavedWork()).toBe(true);
   });
+
+  it('looks inside open shadow roots, but ignores open dialogs', async () => {
+    const { hasUnsavedWork } = await load();
+    const host = document.createElement('void-a2ui-surface');
+    document.body.append(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<void-dialog open></void-dialog>';
+    expect(hasUnsavedWork()).toBe(false);
+
+    const input = document.createElement('input');
+    input.getBoundingClientRect = () => ({ width: 10, height: 10 }) as DOMRect;
+    input.value = 'draft';
+    shadow.append(input);
+    expect(hasUnsavedWork()).toBe(true);
+
+    input.remove();
+    shadow.innerHTML = '<span data-wf-busy="true"></span>';
+    expect(hasUnsavedWork()).toBe(true);
+  });
 });
+

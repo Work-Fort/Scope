@@ -49,7 +49,7 @@ pub struct KnownAccount {
 
 impl SignInRequest {
     pub fn check_not_expired(&self) -> Result<(), String> {
-        if Timestamp::now() < self.expires_at {
+        if super::now() < self.expires_at {
             Ok(())
         } else {
             Err(EXPIRED.into())

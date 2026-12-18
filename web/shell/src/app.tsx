@@ -59,7 +59,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
   let pendingRouteConsumed = false;
 
   const openDeepLinkRoute = (rawRoute: string) => {
-    navigateDeepLink(rawRoute, params.fort, location.pathname, navigate);
+    navigateDeepLink(rawRoute, params.fort, location.pathname, navigate, location.search);
   };
 
   // Fetches the fort list each time, so a sign-in that just created a direct
@@ -89,7 +89,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
 
   onSettled(() =>
     listenOpenRoute(
-      () => ({ fort: params.fort, pathname: location.pathname }),
+      () => ({ fort: params.fort, pathname: location.pathname, search: location.search }),
       navigate,
     ),
   );
