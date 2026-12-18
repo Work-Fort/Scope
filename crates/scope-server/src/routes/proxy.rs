@@ -310,6 +310,92 @@ pub async fn fort_theme(
     }
 }
 
+/// ANY /forts/{fort}/api/admin/services[/{probe|id}]
+///
+/// Pylon's service-admin API (`/api/admin/services`, Pylon `v0.13.0`), passed
+/// through with the user's bearer: status, JSON body and query (`?wait=true`)
+/// unchanged, so a non-operator's 403 reaches the shell as-is. 400 for an
+/// invalid service id, 405 for a method the route does not take, 404 for a
+/// fort without Pylon.
+pub async fn admin_services(
+    State(state): State<Arc<AppState>>,
+    Path(params): Path<std::collections::HashMap<String, String>>,
+    req: Request,
+) -> Response {
+    let Some(fort) = params.get("fort").cloned() else {
+        return (StatusCode::NOT_FOUND, "no fort").into_response();
+    };
+    let raw_path = req.uri().path().to_string();
+    // The raw (still percent-encoded) path: `%2e%2e` or `%2f` fail the id check.
+    let rest = raw_path
+        .strip_prefix("/forts/")
+        .and_then(|p| p.split_once('/'))
+        .and_then(|(_, p)| p.strip_prefix("api/admin"))
+        .unwrap_or_default();
+    let method = req.method().as_str().to_string();
+    let Some(pylon_path) = scope_core::infra::proxy::pylon_admin_services_path(&method, rest)
+    else {
+        let name = rest
+            .trim_end_matches('/')
+            .strip_prefix("/services/")
+            .unwrap_or_default();
+        if !name.is_empty() && name != "probe" && !scope_core::infra::proxy::is_service_ref(name) {
+            return (StatusCode::BAD_REQUEST, "invalid service id").into_response();
+        }
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    };
+
+    let pylon = match state.store.get_fort(&fort).await {
+        Ok(f) => f.pylon.filter(|u| !u.trim().is_empty()),
+        Err(_) => None,
+    };
+    let Some(pylon) = pylon else {
+        return (StatusCode::NOT_FOUND, "fort has no pylon").into_response();
+    };
+    let base = pylon.trim().trim_end_matches('/').to_string();
+    let token = get_or_refresh_token(&state, &fort, req.headers()).await;
+    let query = req.uri().query().map(str::to_string);
+    let mut forward = vec![("accept".to_string(), "application/json".to_string())];
+    if let Some(ct) = req
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+    {
+        forward.push(("content-type".to_string(), ct.to_string()));
+    }
+    let body = match read_body(req).await {
+        Ok(b) => b,
+        Err(resp) => return *resp,
+    };
+    match state
+        .proxy
+        .forward_stream(
+            &base,
+            &method,
+            &pylon_path,
+            query.as_deref(),
+            &forward,
+            body,
+            token.as_deref(),
+        )
+        .await
+    {
+        Ok(resp) => {
+            // A registered, changed or removed service shows in the shell at
+            // once: refresh discovery from Pylon before answering, and push it.
+            let mutated = method != "GET" && !pylon_path.ends_with("/probe");
+            if mutated && resp.status().is_success() {
+                if let Ok(f) = state.store.get_fort(&fort).await {
+                    state.discovery.fetch_from_pylon(&f, token.as_deref()).await;
+                    let _ = state.services_tx.send(state.discovery.services().await);
+                }
+            }
+            streamed_response(resp)
+        }
+        Err(e) => (e.status(), e.to_string()).into_response(),
+    }
+}
+
 /// Buffers a request body of at most [`MAX_BODY_LEN`]; `Err` is the answer to a
 /// larger or broken one.
 async fn read_body(req: Request) -> Result<Option<axum::body::Bytes>, Box<Response>> {
@@ -558,6 +644,9 @@ mod media_tests;
 
 #[cfg(test)]
 mod theme_tests;
+
+#[cfg(test)]
+mod admin_services_tests;
 
 #[cfg(test)]
 mod tests {

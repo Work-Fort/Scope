@@ -308,6 +308,15 @@ function loadFortTheme(fort: string): void {
   });
 }
 
+/**
+ * Fetches the fort's services now (after the App Store registered, changed or
+ * removed one), so the launcher shows the change without waiting for a poll.
+ */
+export async function refreshServices(fort: string = activeFort ?? currentFort()): Promise<void> {
+  if (!fort) return;
+  handlePollResult(await fetchServices(fort));
+}
+
 export function stopPolling(): void {
   if (intervalId) {
     clearInterval(intervalId);

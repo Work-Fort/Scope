@@ -1,0 +1,410 @@
+/**
+ * The WorkFort App Store catalog: `catalog.json` v1 (frozen contract,
+ * https://docs.workfort.dev/app-store).
+ *
+ * The catalog is fetched by the browser itself (never through `scope-server`,
+ * which so has no SSRF surface) and is untrusted: {@link parseCatalog} checks
+ * every field strictly and drops app entries that break the contract.
+ */
+
+/** Default catalog, published alongside the WorkFort documentation. */
+export const DEFAULT_CATALOG_URL = 'https://docs.workfort.dev/catalog.json';
+
+/** localStorage key of the operator's catalog URL. */
+export const CATALOG_URL_STORAGE_KEY = 'workfort:app-store:catalog-url';
+
+/** A service slug: also Pylon's `ServiceManifest.name`. */
+export const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
+
+/** Default `/ui/health` manifest path. */
+export const DEFAULT_HEALTH_PATH = '/ui/health';
+
+export interface CatalogAuthor {
+  name: string;
+  url?: string;
+}
+
+export interface CatalogVolume {
+  name: string;
+  mount_path: string;
+  kind: 'data' | 'bind';
+  read_only: boolean;
+  /** For `bind` volumes: whether the operator must supply a host path. */
+  required: boolean;
+  description: string;
+}
+
+export interface CatalogEnvVar {
+  name: string;
+  required: boolean;
+  default?: string;
+  secret: boolean;
+  generate?: 'random32';
+  description: string;
+}
+
+export interface CatalogContainer {
+  image: string;
+  platforms: string[];
+  port: number;
+  health_path: string;
+  volumes: CatalogVolume[];
+  env: CatalogEnvVar[];
+}
+
+export interface CatalogApp {
+  id: string;
+  name: string;
+  label: string;
+  version: string;
+  tagline: string;
+  description: string;
+  category: string;
+  author: CatalogAuthor;
+  license: string;
+  repo_url?: string;
+  docs_url?: string;
+  icon_url?: string;
+  min_voidable_ui?: string;
+  min_scope_version?: string;
+  container: CatalogContainer;
+}
+
+export interface Catalog {
+  schema_version: 1;
+  updated_at: string;
+  apps: CatalogApp[];
+}
+
+export interface ParsedCatalog {
+  catalog: Catalog;
+  /** App entries left out, each with why (`apps[2] (my-app): ...`). */
+  warnings: string[];
+}
+
+/** The catalog itself breaks the contract (not one app in it). */
+export class CatalogError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CatalogError';
+  }
+}
+
+type Obj = Record<string, unknown>;
+
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+class Invalid extends Error {}
+
+function str(o: Obj, key: string, path: string): string {
+  const v = o[key];
+  if (typeof v !== 'string' || !v.trim()) throw new Invalid(`${path}.${key} must be a non-empty string`);
+  return v;
+}
+
+function optStr(o: Obj, key: string, path: string): string | undefined {
+  const v = o[key];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new Invalid(`${path}.${key} must be a string`);
+  return v.trim() ? v : undefined;
+}
+
+function optBool(o: Obj, key: string, path: string, fallback: boolean): boolean {
+  const v = o[key];
+  if (v === undefined || v === null) return fallback;
+  if (typeof v !== 'boolean') throw new Invalid(`${path}.${key} must be a boolean`);
+  return v;
+}
+
+/** True for an absolute `http:` or `https:` URL. */
+export function isHttpUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function optUrl(o: Obj, key: string, path: string): string | undefined {
+  const v = optStr(o, key, path);
+  if (v !== undefined && !isHttpUrl(v)) throw new Invalid(`${path}.${key} must be an http(s) URL`);
+  return v;
+}
+
+function optVersion(o: Obj, key: string, path: string): string | undefined {
+  const v = optStr(o, key, path);
+  if (v !== undefined && !parseVersion(v)) throw new Invalid(`${path}.${key} must be a version (e.g. "0.37.0")`);
+  return v;
+}
+
+/** True for an OCI image pinned to a version tag or a digest, never `:latest`. */
+export function isPinnedImage(image: string): boolean {
+  if (/\s/.test(image)) return false;
+  if (/@sha256:[0-9a-f]{64}$/.test(image)) return true;
+  const last = image.slice(image.lastIndexOf('/') + 1);
+  const colon = last.lastIndexOf(':');
+  if (colon <= 0) return false;
+  const tag = last.slice(colon + 1);
+  return /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag) && tag !== 'latest';
+}
+
+function parseVolume(raw: unknown, path: string): CatalogVolume {
+  if (!isObj(raw)) throw new Invalid(`${path} must be an object`);
+  const kind = raw.kind;
+  if (kind !== 'data' && kind !== 'bind') throw new Invalid(`${path}.kind must be "data" or "bind"`);
+  const mount_path = str(raw, 'mount_path', path);
+  if (!mount_path.startsWith('/')) throw new Invalid(`${path}.mount_path must be an absolute path`);
+  return {
+    name: str(raw, 'name', path),
+    mount_path,
+    kind,
+    read_only: optBool(raw, 'read_only', path, false),
+    required: optBool(raw, 'required', path, true),
+    description: str(raw, 'description', path),
+  };
+}
+
+function parseEnv(raw: unknown, path: string): CatalogEnvVar {
+  if (!isObj(raw)) throw new Invalid(`${path} must be an object`);
+  const name = str(raw, 'name', path);
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Invalid(`${path}.name is not a valid variable name`);
+  const generate = raw.generate;
+  if (generate !== undefined && generate !== null && generate !== 'random32') {
+    throw new Invalid(`${path}.generate must be "random32"`);
+  }
+  const def = raw.default;
+  if (def !== undefined && def !== null && typeof def !== 'string') throw new Invalid(`${path}.default must be a string`);
+  const env: CatalogEnvVar = {
+    name,
+    required: optBool(raw, 'required', path, false),
+    secret: optBool(raw, 'secret', path, false),
+    description: str(raw, 'description', path),
+  };
+  if (typeof def === 'string') env.default = def;
+  if (generate === 'random32') env.generate = 'random32';
+  return env;
+}
+
+function parseContainer(raw: unknown, path: string): CatalogContainer {
+  if (!isObj(raw)) throw new Invalid(`${path} must be an object`);
+  const image = str(raw, 'image', path);
+  if (!isPinnedImage(image)) throw new Invalid(`${path}.image must be pinned to a version tag or digest (never :latest)`);
+  const platforms = raw.platforms;
+  if (!Array.isArray(platforms) || platforms.length === 0 || !platforms.every((p) => typeof p === 'string' && p.trim())) {
+    throw new Invalid(`${path}.platforms must be a non-empty list of strings`);
+  }
+  const port = raw.port;
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Invalid(`${path}.port must be an integer from 1 to 65535`);
+  }
+  const health_path = optStr(raw, 'health_path', path) ?? DEFAULT_HEALTH_PATH;
+  if (!health_path.startsWith('/')) throw new Invalid(`${path}.health_path must start with "/"`);
+  const list = (key: string): unknown[] => {
+    const v = raw[key];
+    if (v === undefined || v === null) return [];
+    if (!Array.isArray(v)) throw new Invalid(`${path}.${key} must be a list`);
+    return v;
+  };
+  const volumes = list('volumes').map((v, i) => parseVolume(v, `${path}.volumes[${i}]`));
+  const env = list('env').map((e, i) => parseEnv(e, `${path}.env[${i}]`));
+  const dup = <T extends { name: string }>(items: T[], what: string) => {
+    const seen = new Set<string>();
+    for (const it of items) {
+      if (seen.has(it.name)) throw new Invalid(`${path}.${what} has "${it.name}" twice`);
+      seen.add(it.name);
+    }
+  };
+  dup(volumes, 'volumes');
+  dup(env, 'env');
+  return { image, platforms: platforms as string[], port, health_path, volumes, env };
+}
+
+function parseApp(raw: unknown, path: string): CatalogApp {
+  if (!isObj(raw)) throw new Invalid(`${path} must be an object`);
+  const name = str(raw, 'name', path);
+  if (!SERVICE_NAME_RE.test(name)) throw new Invalid(`${path}.name must match ^[a-z0-9][a-z0-9-]*$`);
+  const author = raw.author;
+  if (!isObj(author)) throw new Invalid(`${path}.author must be an object`);
+  const app: CatalogApp = {
+    id: str(raw, 'id', path),
+    name,
+    label: str(raw, 'label', path),
+    version: str(raw, 'version', path),
+    tagline: str(raw, 'tagline', path),
+    description: str(raw, 'description', path),
+    category: str(raw, 'category', path),
+    author: { name: str(author, 'name', `${path}.author`) },
+    license: str(raw, 'license', path),
+    container: parseContainer(raw.container, `${path}.container`),
+  };
+  const authorUrl = optUrl(author, 'url', `${path}.author`);
+  if (authorUrl) app.author.url = authorUrl;
+  const optional = {
+    repo_url: optUrl(raw, 'repo_url', path),
+    docs_url: optUrl(raw, 'docs_url', path),
+    icon_url: optUrl(raw, 'icon_url', path),
+    min_voidable_ui: optVersion(raw, 'min_voidable_ui', path),
+    min_scope_version: optVersion(raw, 'min_scope_version', path),
+  };
+  for (const [k, v] of Object.entries(optional)) {
+    if (v !== undefined) (app as unknown as Obj)[k] = v;
+  }
+  return app;
+}
+
+/**
+ * Checks an untrusted `catalog.json` against the v1 contract. Throws
+ * {@link CatalogError} when the catalog itself is unusable (not JSON object,
+ * wrong `schema_version`, no `apps` list); app entries that break the contract
+ * (or repeat an `id` or `name`) are left out and reported in `warnings`.
+ */
+export function parseCatalog(raw: unknown): ParsedCatalog {
+  if (!isObj(raw)) throw new CatalogError('The catalog is not a JSON object.');
+  if (raw.schema_version !== 1) {
+    throw new CatalogError(
+      `Unsupported catalog schema_version ${JSON.stringify(raw.schema_version ?? null)}: this Scope reads version 1.`,
+    );
+  }
+  if (typeof raw.updated_at !== 'string' || Number.isNaN(Date.parse(raw.updated_at))) {
+    throw new CatalogError('The catalog has no valid updated_at timestamp.');
+  }
+  if (!Array.isArray(raw.apps)) throw new CatalogError('The catalog has no apps list.');
+
+  const apps: CatalogApp[] = [];
+  const warnings: string[] = [];
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  raw.apps.forEach((entry, i) => {
+    const label = isObj(entry) && typeof entry.name === 'string' ? ` (${entry.name})` : '';
+    try {
+      const app = parseApp(entry, `apps[${i}]`);
+      if (ids.has(app.id)) throw new Invalid(`apps[${i}].id "${app.id}" is used twice`);
+      if (names.has(app.name)) throw new Invalid(`apps[${i}].name "${app.name}" is used twice`);
+      ids.add(app.id);
+      names.add(app.name);
+      apps.push(app);
+    } catch (e) {
+      if (!(e instanceof Invalid)) throw e;
+      warnings.push(`apps[${i}]${label}: ${e.message.replace(/^apps\[\d+\]\.?/, '') || 'invalid'}`);
+    }
+  });
+  return { catalog: { schema_version: 1, updated_at: raw.updated_at, apps }, warnings };
+}
+
+// --- Versions ---
+
+/** `[major, minor, patch, prerelease?]` of a semver-ish version (`v0.37.0`, `0.37.0-rc.1`, `v0.33.0-5-gabc`). */
+export function parseVersion(v: string): [number, number, number, string | null] | null {
+  const m = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(v.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3] ?? 0), m[4] ?? null];
+}
+
+/**
+ * Compares two versions: negative when `a < b`, 0 when equal, positive when
+ * `a > b`, `null` when either does not parse. A prerelease is lower than its
+ * release, except a `git describe` suffix (`-5-gabc123`), which is later.
+ */
+export function compareVersions(a: string, b: string): number | null {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] as number) - (pb[i] as number);
+    if (d !== 0) return d;
+  }
+  const rank = (pre: string | null) => (pre === null ? 0 : /^\d+-g[0-9a-f]+$/.test(pre) ? 1 : -1);
+  return rank(pa[3]) - rank(pb[3]);
+}
+
+export interface CompatibilityIssue {
+  kind: 'scope' | 'voidable-ui';
+  required: string;
+  current: string;
+}
+
+/**
+ * What an app needs that this Scope build lacks. An unknown current version
+ * (`dev` builds) never blocks.
+ */
+export function compatibilityIssues(
+  app: Pick<CatalogApp, 'min_scope_version' | 'min_voidable_ui'>,
+  current: { scope: string; voidableUi?: string },
+): CompatibilityIssue[] {
+  const issues: CompatibilityIssue[] = [];
+  const check = (kind: CompatibilityIssue['kind'], required: string | undefined, have: string | undefined) => {
+    if (!required || !have) return;
+    const cmp = compareVersions(have, required);
+    if (cmp !== null && cmp < 0) issues.push({ kind, required, current: have });
+  };
+  check('scope', app.min_scope_version, current.scope);
+  check('voidable-ui', app.min_voidable_ui, current.voidableUi);
+  return issues;
+}
+
+// --- Catalog URL (persisted) ---
+
+export function getCatalogUrl(): string {
+  try {
+    const saved = localStorage.getItem(CATALOG_URL_STORAGE_KEY);
+    if (saved && isHttpUrl(saved)) return saved;
+  } catch {
+    // Storage unavailable: use the default.
+  }
+  return DEFAULT_CATALOG_URL;
+}
+
+/** Saves the catalog URL; the default (or an empty value) clears it. */
+export function setCatalogUrl(url: string): void {
+  const value = url.trim();
+  try {
+    if (!value || value === DEFAULT_CATALOG_URL) localStorage.removeItem(CATALOG_URL_STORAGE_KEY);
+    else localStorage.setItem(CATALOG_URL_STORAGE_KEY, value);
+  } catch {
+    // Storage unavailable: the URL lasts for this session only.
+  }
+}
+
+// --- Fetching ---
+
+/** The catalog could not be fetched or read; `message` is shown as-is. */
+export class CatalogFetchError extends Error {
+  constructor(
+    message: string,
+    readonly kind: 'offline' | 'http' | 'parse' | 'invalid',
+  ) {
+    super(message);
+    this.name = 'CatalogFetchError';
+  }
+}
+
+/** Fetches and checks the catalog at `url` from the browser. */
+export async function fetchCatalog(url: string, fetchImpl: typeof fetch = fetch): Promise<ParsedCatalog> {
+  if (!isHttpUrl(url)) throw new CatalogFetchError('The catalog URL must start with https:// or http://.', 'invalid');
+  let res: Response;
+  try {
+    res = await fetchImpl(url, { cache: 'no-cache', credentials: 'omit', headers: { accept: 'application/json' } });
+  } catch {
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    throw new CatalogFetchError(
+      offline
+        ? 'You appear to be offline. Connect to the internet to browse the catalog.'
+        : `Could not reach ${url}. Check the address, your connection, or whether the host allows cross-origin requests.`,
+      'offline',
+    );
+  }
+  if (!res.ok) throw new CatalogFetchError(`The catalog server answered ${res.status}.`, 'http');
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch {
+    throw new CatalogFetchError('The catalog is not valid JSON.', 'parse');
+  }
+  try {
+    return parseCatalog(json);
+  } catch (e) {
+    if (e instanceof CatalogError) throw new CatalogFetchError(e.message, 'invalid');
+    throw e;
+  }
+}

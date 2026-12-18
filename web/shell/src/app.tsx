@@ -24,6 +24,7 @@ import SetupForm from './components/setup-form';
 import SignInForm from './components/sign-in-form';
 import type { ServiceModule } from './lib/remotes';
 import ServiceStatus from './components/service-status';
+import AppStore from './components/app-store';
 import Redirect from './components/redirect';
 import type { SidebarMount } from './components/shell-layout';
 
@@ -42,6 +43,7 @@ const App: Component = () => {
         component: FortShell,
         children: [
           { path: '/status', component: ServiceStatus },
+          { path: '/apps', component: AppStore },
           { path: '/:service/*rest', component: ServicePage },
           { path: '/', component: FortIndex },
         ],
