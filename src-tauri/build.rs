@@ -16,6 +16,23 @@ fn main() {
             }
         }
         build.compile("workfort_atk_guard");
+
+        // WebKitGTK web process extension that keeps WorkFort off MPRIS
+        // (csrc/webkit_no_mpris_extension.c, src/webkit_extension.rs). A
+        // shared object of its own, linked against nothing but libc.
+        println!("cargo:rerun-if-changed=csrc/webkit_no_mpris_extension.c");
+        let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap())
+            .join("libworkfort_webkit_no_mpris.so");
+        let status = cc::Build::new()
+            .get_compiler()
+            .to_command()
+            .args(["-shared", "-fPIC", "-fvisibility=hidden", "-O2", "-Wall"])
+            .arg("-o")
+            .arg(&out)
+            .arg("csrc/webkit_no_mpris_extension.c")
+            .status()
+            .expect("run the C compiler for the WebKit extension");
+        assert!(status.success(), "building the WebKit extension failed");
     }
     tauri_build::build()
 }

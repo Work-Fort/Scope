@@ -46,8 +46,6 @@ jiff = { version = "0.2", default-features = false, features = ["std", "serde"] 
 # (tauri-plugin-notification's shim does not deliver clicks on freedesktop).
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4.11"
-# Same version as wry's, to reach the WebKitGTK webview (media_session.rs).
-webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 
 # Calls into MainActivity (android_bridge.rs); the version wry uses.
 [target.'cfg(target_os = "android")'.dependencies]
