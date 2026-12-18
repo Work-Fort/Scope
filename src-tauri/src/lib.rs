@@ -8,6 +8,7 @@ mod bell_routes;
 #[cfg(desktop)]
 mod desktop_notify;
 mod external_links;
+mod fort_theme;
 mod hour_cycle;
 mod loopback;
 #[cfg(any(desktop, target_os = "android"))]
@@ -441,8 +442,24 @@ fn extract_stored_role(identity_json: Option<&str>) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+/// The fort list entry for a direct OIDC session. `pylon` (when the fort has
+/// one) turns on the fort theme; `direct` tells the shell that no `scope-server`
+/// pushes service changes, so it keeps polling at the local interval.
+fn direct_fort_info(stored: &scope_core::domain::StoredOidcSession) -> serde_json::Value {
+    let mut info = serde_json::json!({
+        "name": stored.fort_name,
+        "local": true,
+        "direct": true,
+    });
+    if let Some(pylon) = fort_theme::pylon_base(stored) {
+        info["pylon"] = serde_json::Value::String(pylon);
+    }
+    info
+}
+
 async fn try_handle_direct_oidc_route_parts(
     state: &AppState,
+    method: &str,
     path: &str,
 ) -> Option<(u16, String, String)> {
     if path == "/api/forts" {
@@ -450,22 +467,21 @@ async fn try_handle_direct_oidc_route_parts(
             return Some((
                 200,
                 "application/json".to_string(),
-                serde_json::json!([{
-                    "name": stored.fort_name,
-                    "local": true,
-                }])
-                .to_string(),
+                serde_json::json!([direct_fort_info(&stored)]).to_string(),
             ));
         }
         return None;
     }
 
-    if let Some((fort, service, _rest)) = proxy::extract_fort_service_path(path) {
+    if let Some((fort, service, rest)) = proxy::extract_fort_service_path(path) {
         let Ok(Some(stored)) = state.store.get_oidc_session(fort).await else {
             return None;
         };
 
         match service {
+            "theme" if rest == "/" && method.eq_ignore_ascii_case("GET") => {
+                return Some(fort_theme::fetch(state, fort, &stored).await);
+            }
             "services" => {
                 let role = extract_stored_role(stored.identity_json.as_deref());
                 let cached = scope_core::domain::filter_services_for_role(
@@ -555,8 +571,8 @@ async fn try_handle_local_route_parts(
         return Some(resp);
     }
     #[cfg(not(desktop))]
-    let _ = (method, query, body);
-    try_handle_direct_oidc_route_parts(state, path).await
+    let _ = (query, body);
+    try_handle_direct_oidc_route_parts(state, method, path).await
 }
 
 async fn try_handle_local_route(
@@ -645,6 +661,37 @@ async fn handle_request(state: AppState, request: Request<Vec<u8>>, responder: U
                 .body(format!(r#"{{"error":"{}"}}"#, e).into_bytes())
                 .unwrap();
             responder.respond(resp);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(pylon: Option<&str>) -> scope_core::domain::StoredOidcSession {
+        serde_json::from_value(serde_json::json!({
+            "fort_name": "home", "server_url": "https://chat.example.com",
+            "issuer_url": "https://id.example.com", "client_id": "c",
+            "redirect_uri": "r", "pylon_url": pylon,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn direct_fort_info_names_pylon_when_set() {
+        assert_eq!(
+            direct_fort_info(&session(Some("https://fort.example.com/"))),
+            serde_json::json!({
+                "name": "home", "local": true, "direct": true,
+                "pylon": "https://fort.example.com",
+            })
+        );
+        for pylon in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                direct_fort_info(&session(pylon)),
+                serde_json::json!({ "name": "home", "local": true, "direct": true })
+            );
         }
     }
 }
