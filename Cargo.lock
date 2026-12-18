@@ -8013,6 +8013,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "futures-util",
+ "gtk",
  "jiff",
  "jni",
  "jsonwebtoken",
@@ -8036,6 +8037,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.26.2",
  "url",
+ "webkit2gtk",
  "windows-sys 0.61.2",
  "zeroize",
 ]
