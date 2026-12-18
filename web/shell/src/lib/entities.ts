@@ -63,7 +63,8 @@ function ownerOf(id: unknown): string | null {
   return null;
 }
 
-function activeFort(): string {
+/** The fort named by the shell store, else by a `/forts/<fort>` pathname. */
+export function activeFort(): string {
   const current = fortName();
   if (current) return current;
   if (typeof window === 'undefined') return '';
@@ -76,7 +77,8 @@ function activeFort(): string {
   }
 }
 
-async function fortServices(fort: string): Promise<ServiceInfo[]> {
+/** Services of the given fort: the store's for the active fort, else fetched (empty on error). */
+export async function fortServices(fort: string): Promise<ServiceInfo[]> {
   if (fort === fortName()) return services();
   try {
     return toServiceInfos((await fetchServices(fort)).services);
@@ -103,7 +105,7 @@ export function entityRoute(url: unknown, fort: string): string | null {
   return `/forts/${encoded}${url}`;
 }
 
-function abortError(signal: AbortSignal): unknown {
+export function abortError(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
 }
 

@@ -18,9 +18,46 @@ const LOCAL_POLL_INTERVAL = 30_000;
 const PYLON_POLL_INTERVAL = 120_000;
 const WS_RECONNECT_DELAY = 5_000;
 
-const [serviceList, setServiceList] = createSyncSignal<ServiceInfo[]>([]);
+const serviceListeners = new Set<() => void>();
+
+/** Notifies `subscribeServices` listeners; a throwing listener does not stop the others. */
+function notifyServiceListeners(): void {
+  for (const cb of [...serviceListeners]) {
+    try {
+      cb();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+}
+
+/** Wraps a store setter so every write notifies `subscribeServices` listeners. */
+function notifying<T>(set: (next: T | ((prev: T) => T)) => T): (next: T | ((prev: T) => T)) => T {
+  return (next) => {
+    const value = set(next);
+    notifyServiceListeners();
+    return value;
+  };
+}
+
+/**
+ * Registers a non-reactive listener fired whenever the service list, current
+ * fort or session role is written (fort switch, poll/WebSocket updates, sign-in).
+ * Returns an unsubscribe function.
+ */
+export function subscribeServices(cb: () => void): () => void {
+  if (typeof cb !== 'function') return () => {};
+  serviceListeners.add(cb);
+  return () => {
+    serviceListeners.delete(cb);
+  };
+}
+
+const [serviceList, setServiceListRaw] = createSyncSignal<ServiceInfo[]>([]);
+const setServiceList = notifying(setServiceListRaw);
 const [conflictList, setConflictList] = createSyncSignal<Conflict[]>([]);
-const [currentFort, setCurrentFort] = createSyncSignal('');
+const [currentFort, setCurrentFortRaw] = createSyncSignal('');
+const setCurrentFort = notifying(setCurrentFortRaw);
 const [setupMode, setSetupMode] = createSyncSignal(false);
 const [fortInfo, setFortInfo] = createSyncSignal<FortInfo | null>(null);
 const [passportUrl, setPassportUrl] = createSyncSignal<string | null>(null);
@@ -34,7 +71,8 @@ const [needsAuth, setNeedsAuth] = createSyncSignal(true);
 
 // Gate: false until initial session check finishes (prevents sign-in form flash).
 const [sessionChecked, setSessionChecked] = createSyncSignal(false);
-const [sessionRole, setSessionRole] = createSyncSignal<string | null>(null);
+const [sessionRole, setSessionRoleRaw] = createSyncSignal<string | null>(null);
+const setSessionRole = notifying(setSessionRoleRaw);
 
 /** Called by the sign-in/setup forms after successful authentication. */
 export function clearAuthRequired(): void {
