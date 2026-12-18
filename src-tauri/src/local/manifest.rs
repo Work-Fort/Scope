@@ -102,7 +102,7 @@ impl ServiceSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AdjutantImages {
-    pub openai: ImageRef,
+    pub native: ImageRef,
     pub acp: ImageRef,
     pub tools_updater: ImageRef,
 }
@@ -160,7 +160,7 @@ impl StackManifest {
     pub fn all_images(&self) -> Vec<String> {
         let mut v: Vec<String> = self.services.iter().map(ServiceSpec::reference).collect();
         v.push(self.adjutant.acp.reference());
-        v.push(self.adjutant.openai.reference());
+        v.push(self.adjutant.native.reference());
         v.push(self.adjutant.tools_updater.reference());
         v
     }
@@ -182,8 +182,8 @@ mod tests {
         let img = |n: &str| m.service(n).unwrap().image.clone();
         assert_eq!(img("pylon"), "ghcr.io/work-fort/pylon:v0.12.0");
         assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.86.0");
-        assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.37.0");
-        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.52.0");
+        assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.41.0");
+        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.59.0");
         assert_eq!(img("combine"), "ghcr.io/work-fort/combine:v0.22.0");
         assert_eq!(m.service("pylon").unwrap().owner, "10001:10001");
         assert_eq!(
@@ -192,15 +192,15 @@ mod tests {
         );
         assert_eq!(
             m.adjutant.tools_updater.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.54.0"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.58.0"
         );
         assert_eq!(
             m.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.54.0"
+            "ghcr.io/work-fort/adjutant-acp:v0.58.0"
         );
         assert_eq!(
-            m.adjutant.openai.image,
-            "ghcr.io/work-fort/adjutant-openai:v0.54.0"
+            m.adjutant.native.image,
+            "ghcr.io/work-fort/adjutant-native:v0.58.0"
         );
         assert_eq!(m.all_images().len(), 8);
     }

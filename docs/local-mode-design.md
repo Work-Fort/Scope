@@ -196,7 +196,7 @@ the agent-pool/volume port. Local mode v1 needs only a **Docker/Podman `WorkerLa
    agent CLIs. On the cluster these come from a read-only NFS mount filled by `adjutant-tools-updater`. In local
    mode, the orchestrator creates a **`workfort-tools` named volume**, runs `adjutant-tools-updater` as a one-shot
    at init and on each app update (and on demand from the UI), and Flow mounts it **read-only** into every worker at
-   the same path the cluster uses. Users with no proprietary CLI can use `adjutant-openai` with an API key instead.
+   the same path the cluster uses. Users with no proprietary CLI can use `adjutant-native` with an API key instead.
 7. **Sizing:** uses Flow's existing `domain.WorkerSizing`. The default is **2 cores / 4 GiB per worker** with
    **at most 2 concurrent workers**. Preflight reads the engine VM's resources: below 8 GiB it sets concurrency to 1,
    and below 6 GiB it warns the user to enlarge the Docker/Podman VM.
