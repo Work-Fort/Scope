@@ -47,12 +47,19 @@ object NotificationProtocol {
     const val DEFAULT_PONG_TIMEOUT_SEC = 150
     const val DEFAULT_DELAY_SEC = 45
 
+    /**
+     * Generic client surface hint sent on `/notifications/subscribe` so services can apply
+     * mobile-specific server-side filtering (desktop/server subscribers omit it).
+     */
+    const val DEFAULT_SURFACE = "mobile"
+
     fun buildSubscribeUrl(
         serverUrl: String,
         since: Long?,
         pingIntervalSec: Int = DEFAULT_PING_INTERVAL_SEC,
         pongTimeoutSec: Int = DEFAULT_PONG_TIMEOUT_SEC,
         delaySec: Int? = DEFAULT_DELAY_SEC,
+        surface: String? = DEFAULT_SURFACE,
     ): String {
         val clean = serverUrl.trim().trimEnd('/')
         val wsBase = when {
@@ -72,6 +79,10 @@ object NotificationProtocol {
         }
         if (since != null && since > 0L) {
             params.add("since=$since")
+        }
+        val cleanSurface = surface?.trim()
+        if (!cleanSurface.isNullOrEmpty()) {
+            params.add("surface=${URLEncoder.encode(cleanSurface, "UTF-8")}")
         }
         return "$wsBase/notifications/subscribe?${params.joinToString("&")}"
     }

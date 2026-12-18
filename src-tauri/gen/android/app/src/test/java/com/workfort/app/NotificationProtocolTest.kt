@@ -10,7 +10,7 @@ class NotificationProtocolTest {
     fun buildsSubscribeUrlWithHttpsAndSince() {
         val url = NotificationProtocol.buildSubscribeUrl("https://chat.example.com/", 42L)
         assertEquals(
-            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&delay=45s&since=42",
+            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&delay=45s&since=42&surface=mobile",
             url,
         )
     }
@@ -19,7 +19,7 @@ class NotificationProtocolTest {
     fun omitsSinceWhenZeroOrNull() {
         val url = NotificationProtocol.buildSubscribeUrl("http://localhost:16000", 0L)
         assertEquals(
-            "ws://localhost:16000/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&delay=45s",
+            "ws://localhost:16000/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&delay=45s&surface=mobile",
             url,
         )
     }
@@ -28,8 +28,28 @@ class NotificationProtocolTest {
     fun omitsDelayWhenZero() {
         val url = NotificationProtocol.buildSubscribeUrl("https://chat.example.com", 0L, delaySec = 0)
         assertEquals(
-            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true",
+            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&surface=mobile",
             url,
+        )
+    }
+
+    @Test
+    fun omitsSurfaceWhenNullOrBlank() {
+        val expected =
+            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&delay=45s"
+        assertEquals(expected, NotificationProtocol.buildSubscribeUrl("https://chat.example.com", null, surface = null))
+        assertEquals(expected, NotificationProtocol.buildSubscribeUrl("https://chat.example.com", null, surface = "  "))
+    }
+
+    @Test
+    fun appendsCustomSurfaceTrimmedAndEncoded() {
+        assertEquals(
+            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&delay=45s&surface=tablet",
+            NotificationProtocol.buildSubscribeUrl("https://chat.example.com", null, surface = " tablet "),
+        )
+        assertEquals(
+            "wss://chat.example.com/notifications/subscribe?ping_interval=60s&pong_timeout=150s&full_body=true&delay=45s&surface=car+kit%2F1",
+            NotificationProtocol.buildSubscribeUrl("https://chat.example.com", null, surface = "car kit/1"),
         )
     }
 
