@@ -67,7 +67,8 @@ for (const mode of MODES) {
       await h.openRoute('/chat?channel=A&seq=95');
       await h.waitForChat('A');
       await expect(page.locator('.mock-chat #msg-95')).toHaveClass(/highlighted/);
-      await expect.poll(() => page.evaluate(() => window.location.pathname + window.location.search)).toBe(CHAT_PATH);
+      // Only the shallow channel is in the URL, never the one-shot seq.
+      await expect.poll(() => page.evaluate(() => window.location.pathname + window.location.search)).toBe(`${CHAT_PATH}?channel=A`);
 
       const landed = await h.snapshot();
       expect(landed.mounts).toBe(1);
@@ -89,7 +90,7 @@ for (const mode of MODES) {
       await h.waitForShell();
       await h.waitForChat('A');
       await expect(page.locator('.mock-chat #msg-95')).toHaveClass(/highlighted/);
-      await expect.poll(() => page.evaluate(() => window.location.search)).toBe('');
+      await expect.poll(() => page.evaluate(() => window.location.search)).toBe('?channel=A');
       expect(await page.evaluate(() => window.location.pathname)).toBe(CHAT_PATH);
 
       const landed = await h.snapshot();
@@ -130,7 +131,7 @@ for (const mode of MODES) {
       await h.openRoute('/chat?channel=C&seq=7');
       await h.waitForChat('C');
       await expect(page.locator('.mock-chat #msg-7')).toHaveClass(/highlighted/);
-      await expect.poll(() => page.evaluate(() => window.location.pathname + window.location.search)).toBe(CHAT_PATH);
+      await expect.poll(() => page.evaluate(() => window.location.pathname + window.location.search)).toBe(`${CHAT_PATH}?channel=C`);
 
       const s = await h.snapshot();
       expect(s.mounts).toBe(1);

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
-import App from './app';
+import App, { isRestorableSubRoute } from './app';
+import { LAST_LOCATION_STORAGE_KEY, resetLastLocationForTests } from './lib/last-location';
+import { restoreTarget } from './components/fort-picker';
 
 class FakeSocket extends EventTarget {
   static OPEN = 1;
@@ -32,6 +34,8 @@ describe('App routing', () => {
   };
 
   afterEach(() => {
+    window.localStorage.clear();
+    resetLastLocationForTests();
     dispose?.();
     dispose = undefined;
     document.body.innerHTML = '';
@@ -61,5 +65,72 @@ describe('App routing', () => {
     start('/');
     await vi.waitFor(() => expect(window.location.pathname).toBe('/forts/solo'));
     expect(document.querySelector('.fort-picker')).toBeNull();
+  });
+  const save = (value: object) => {
+    window.localStorage.setItem(LAST_LOCATION_STORAGE_KEY, JSON.stringify(value));
+    resetLastLocationForTests();
+  };
+
+  it('restores the last fort and its shallow location from /', async () => {
+    stubApi([
+      { name: 'alpha', local: true },
+      { name: 'beta', local: false },
+    ]);
+    save({ version: 1, lastFort: 'beta', perFort: { beta: '/chat?channel=scope' } });
+    start('/');
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/forts/beta/chat'));
+    expect(window.location.search).toBe('?channel=scope');
+    expect(document.querySelector('.fort-picker')).toBeNull();
+  });
+
+  it('shows the picker when the saved fort is gone', async () => {
+    stubApi([
+      { name: 'alpha', local: true },
+      { name: 'beta', local: false },
+    ]);
+    save({ version: 1, lastFort: 'gone', perFort: { gone: '/hive' } });
+    start('/');
+    await vi.waitFor(() => expect(document.querySelectorAll('void-list-item')).toHaveLength(2));
+    expect(window.location.pathname).toBe('/');
+  });
+
+  it('honors an explicit URL over the saved location', async () => {
+    stubApi([{ name: 'alpha', local: true }]);
+    save({ version: 1, lastFort: 'alpha', perFort: { alpha: '/hive' } });
+    start('/forts/alpha/flow');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(window.location.pathname).toBe('/forts/alpha/flow');
+  });
+});
+
+describe('startup restore helpers', () => {
+  afterEach(() => {
+    window.localStorage.clear();
+    resetLastLocationForTests();
+    delete window.WorkFortAndroid;
+  });
+
+  it('only restores sub-routes that still open something', () => {
+    const routes = ['/chat', '/hive'];
+    expect(isRestorableSubRoute('/chat?channel=ops', routes)).toBe(true);
+    expect(isRestorableSubRoute('/hive/agents', routes)).toBe(true);
+    expect(isRestorableSubRoute('/status', routes)).toBe(true);
+    expect(isRestorableSubRoute('/apps', routes)).toBe(true);
+    expect(isRestorableSubRoute('/nexus#/vms', routes)).toBe(false);
+    expect(isRestorableSubRoute('/', routes)).toBe(false);
+  });
+
+  it('lets a pending notification route win over the saved sub-route', () => {
+    window.localStorage.setItem(
+      LAST_LOCATION_STORAGE_KEY,
+      JSON.stringify({ version: 1, lastFort: 'home', perFort: { home: '/hive' } }),
+    );
+    resetLastLocationForTests();
+    expect(restoreTarget(['home'])).toBe('/forts/home/hive');
+    window.WorkFortAndroid = {
+      consumePendingRoute: () => '/chat?channel=ops&seq=3',
+    } as unknown as typeof window.WorkFortAndroid;
+    expect(restoreTarget(['home'])).toBe('/forts/home');
+    expect(restoreTarget(['other'])).toBeNull();
   });
 });

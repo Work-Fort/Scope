@@ -90,6 +90,15 @@ function installTauriMock(): void {
           return { authenticated: true, identity: { role: 'user' } };
         case 'proxy_http':
           return { status: 204, content_type: '', body: '' };
+        // Stand-in for the crash-safe `last-location.json`: kept apart from
+        // the shell's own `localStorage` key so specs can drop one of them.
+        case 'get_last_location': {
+          const raw = localStorage.getItem('__mock_last_location_file');
+          return raw ? JSON.parse(raw) : null;
+        }
+        case 'set_last_location':
+          localStorage.setItem('__mock_last_location_file', JSON.stringify(args.location));
+          return null;
         default:
           return null;
       }

@@ -52,7 +52,9 @@ class MainActivity : TauriActivity() {
         }
         ViewCompat.requestApplyInsets(contentView)
 
-        handleIncomingIntent(intent)
+        // Recreated after a configuration change or process death: the launch
+        // intent was already handled by the previous instance.
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         if (SecureSessionStore(this).load() != null && !SharkfinNotificationService.isRunning) {
             SharkfinNotificationService.start(this)
@@ -157,9 +159,18 @@ class MainActivity : TauriActivity() {
         return current
     }
 
+    /**
+     * Handles a `workfort://auth/callback` or `workfort://open?route=…` intent
+     * once. Relaunches from Recents (`FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`)
+     * carry the original launch intent and are ignored, and the consumed data
+     * is cleared, so a crash, process kill or configuration change never
+     * replays an old notification route.
+     */
     private fun handleIncomingIntent(intent: Intent?) {
-        val data = intent?.data ?: return
+        if (intent == null || IncomingIntents.isReplayed(intent.flags)) return
+        val data = intent.data ?: return
         if (data.scheme != "workfort") return
+        intent.data = null
 
         when (data.host) {
             "auth" -> {
@@ -171,6 +182,10 @@ class MainActivity : TauriActivity() {
             }
             "open" -> {
                 val route = data.getQueryParameter("route") ?: return
+                // Kept until the page takes it: a page that isn't loaded yet
+                // misses the event and reads it with consumePendingRoute(). A
+                // mounted shell handles the event and consumes it right away
+                // (listenOpenRoute), so a later shell reload can't replay it.
                 pendingRoute = route
                 dispatchEventToWebView("workfort:open-route", route)
             }

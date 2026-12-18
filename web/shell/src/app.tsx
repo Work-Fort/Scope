@@ -13,7 +13,8 @@ import type { JSX } from '@solidjs/web';
 import { createRouter, useLocation, useNavigate, useParams } from '@solidjs/router';
 import { services, startPolling, stopPolling, isSetupMode, isAuthRequired, isSessionChecked, clearAuthRequired, clearSetupMode } from './stores/services';
 import { fetchForts } from './lib/api';
-import { consumePendingRoute } from './lib/mobile';
+import { consumePendingRoute, peekPendingRoute } from './lib/mobile';
+import { savedSubRoute, setLocationPersistenceEnabled } from './lib/last-location';
 import { listenOpenRoute, navigateDeepLink } from './lib/deep-link';
 import './stores/theme';
 import ShellLayout from './components/shell-layout';
@@ -80,6 +81,9 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
   const shellReady = createMemo(
     () => isSessionChecked() && !isAuthRequired() && !isSetupMode() && services().length > 0,
   );
+  // Record the location only once the fort is usable, so sign-in, setup and
+  // boot redirects never overwrite the saved location before it is restored.
+  createEffect(shellReady, (ready) => setLocationPersistenceEnabled(ready));
   createEffect(shellReady, (ready) => {
     if (!ready || pendingRouteConsumed) return;
     pendingRouteConsumed = true;
@@ -96,7 +100,10 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
     ),
   );
 
-  onCleanup(() => stopPolling());
+  onCleanup(() => {
+    setLocationPersistenceEnabled(false);
+    stopPolling();
+  });
 
   return (
     <FortShellContext value={{ setSidebarMount }}>
@@ -160,16 +167,34 @@ const ServicePage: Component = () => {
   );
 };
 
+/** True when a saved sub-route still opens something: `/status`, `/apps` or an enabled service. */
+export function isRestorableSubRoute(subRoute: string, enabledRoutes: readonly string[]): boolean {
+  const first = /^\/([^/?#]+)/.exec(subRoute)?.[1];
+  if (!first) return false;
+  if (first === 'status' || first === 'apps') return true;
+  return enabledRoutes.includes(`/${first}`);
+}
+
 const FortIndex: Component = () => {
   const params = useParams<{ fort: string }>();
-  const firstRoute = createMemo(() => {
-    const enabled = services().find((s) => s.enabled);
-    return enabled ? `/forts/${params.fort}${enabled.route}` : null;
+  // A notification route (Android) wins over the saved location; FortShell
+  // opens it once the shell is ready.
+  const pendingRoute = peekPendingRoute();
+  const target = createMemo(() => {
+    const enabled = services().filter((s) => s.enabled);
+    if (enabled.length === 0) return null;
+    const saved = savedSubRoute(params.fort);
+    if (saved && isRestorableSubRoute(saved, enabled.map((s) => s.route))) {
+      return `/forts/${params.fort}${saved}`;
+    }
+    return `/forts/${params.fort}${enabled[0].route}`;
   });
 
   return (
-    <Show when={firstRoute()} fallback={<div class="shell-unavailable">No services available.</div>}>
-      {(route) => <Redirect href={route()} />}
+    <Show when={!pendingRoute}>
+      <Show when={target()} fallback={<div class="shell-unavailable">No services available.</div>}>
+        {(route) => <Redirect href={route()} />}
+      </Show>
     </Show>
   );
 };
