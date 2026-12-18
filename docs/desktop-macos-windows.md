@@ -224,12 +224,14 @@ runners; use SignPath or `WINDOWS_SIGN_COMMAND` with a cloud signer instead.
 
 ## 4. CI
 
-- `ci.yml` `desktop-check`: on `macos-15` (`aarch64-apple-darwin`: `cargo test`;
-  `x86_64-apple-darwin`: `cargo check --tests`, cross-compiled) and
+- `ci.yml` `desktop-check`: on a single `macos-15` runner (`aarch64-apple-darwin`:
+  `cargo test`; then `x86_64-apple-darwin`: `cargo check --tests`, cross-compiled) and
   `windows-latest` (`x86_64-pc-windows-msvc`: `cargo test`), after building
   `web/shell` (embedded by `generate_context!`).
 - `release-cli.yml` `build-desktop`: runs after `tag` when a release is cut,
-  in parallel with the Linux CLI build. `release` waits for it but still
+  in parallel with the Linux CLI build. Both macOS DMGs are built in sequence
+  on one `macos-15` runner (one `desktop-macos-<tag>` artifact), so a release
+  waits for only one macOS runner. `release` waits for it but still
   publishes the CLI (and `aur` still runs) if a desktop build fails, with a
   warning in the run.
 

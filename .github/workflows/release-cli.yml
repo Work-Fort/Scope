@@ -144,16 +144,17 @@ jobs:
     strategy:
       matrix:
         include:
-          - name: macos-arm64
+          # One macOS runner builds both architectures in sequence (Intel is
+          # cross-compiled on Apple Silicon), so the release only waits for a
+          # single scarce macOS runner.
+          - name: macos
             runner: macos-15
-            target: aarch64-apple-darwin
-            bundles: dmg
-          - name: macos-x64
-            runner: macos-15
-            target: x86_64-apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: dmg
           - name: windows-x64
             runner: windows-latest
+            targets: x86_64-pc-windows-msvc
+            # Single target used by the Windows-only SignPath steps.
             target: x86_64-pc-windows-msvc
             bundles: nsis,msi
       fail-fast: false
@@ -166,7 +167,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.94.0"
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - uses: pnpm/action-setup@v4
         with:
@@ -292,14 +293,20 @@ jobs:
         if: steps.winsign.outputs.signpath != 'true'
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.targets }}
           BUNDLES: ${{ matrix.bundles }}
         run: |
-          args=(build --target "$TARGET" --bundles "$BUNDLES")
-          if [ -n "${TAURI_SIGNING_CONFIG:-}" ]; then
-            args+=(--config "$TAURI_SIGNING_CONFIG")
-          fi
-          node web/shell/node_modules/@tauri-apps/cli/tauri.js "${args[@]}"
+          set -euo pipefail
+          IFS=',' read -ra targets <<< "$TARGETS"
+          for target in "${targets[@]}"; do
+            echo "::group::tauri build --target $target"
+            args=(build --target "$target" --bundles "$BUNDLES")
+            if [ -n "${TAURI_SIGNING_CONFIG:-}" ]; then
+              args+=(--config "$TAURI_SIGNING_CONFIG")
+            fi
+            node web/shell/node_modules/@tauri-apps/cli/tauri.js "${args[@]}"
+            echo "::endgroup::"
+          done
 
       # SignPath Foundation (docs/desktop-macos-windows.md, CODE_SIGNING.md).
       # The bundler stamps the bundle type into workfort.exe right before it
@@ -432,11 +439,9 @@ jobs:
       - name: Collect installers and checksums
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-          NAME: ${{ matrix.name }}
+          TARGETS: ${{ matrix.targets }}
         run: |
           set -euo pipefail
-          bundle="target/${TARGET}/release/bundle"
           mkdir -p build
           pick() {
             # pick <glob> <asset name>: exactly one built file per asset.
@@ -447,15 +452,26 @@ jobs:
             fi
             cp "${matches[0]}" "build/$2"
           }
-          case "$NAME" in
-            macos-*)
-              pick "$bundle/dmg/*.dmg" "workfort-desktop-${NAME}.dmg"
-              ;;
-            windows-*)
-              pick "$bundle/nsis/*-setup.exe" "workfort-desktop-${NAME}-setup.exe"
-              pick "$bundle/msi/*.msi" "workfort-desktop-${NAME}.msi"
-              ;;
-          esac
+          IFS=',' read -ra targets <<< "$TARGETS"
+          for target in "${targets[@]}"; do
+            bundle="target/${target}/release/bundle"
+            case "$target" in
+              aarch64-apple-darwin)
+                pick "$bundle/dmg/*.dmg" "workfort-desktop-macos-arm64.dmg"
+                ;;
+              x86_64-apple-darwin)
+                pick "$bundle/dmg/*.dmg" "workfort-desktop-macos-x64.dmg"
+                ;;
+              x86_64-pc-windows-msvc)
+                pick "$bundle/nsis/*-setup.exe" "workfort-desktop-windows-x64-setup.exe"
+                pick "$bundle/msi/*.msi" "workfort-desktop-windows-x64.msi"
+                ;;
+              *)
+                echo "no asset mapping for target $target" >&2
+                exit 1
+                ;;
+            esac
+          done
           cd build
           for f in workfort-desktop-*; do
             if command -v sha256sum >/dev/null; then
