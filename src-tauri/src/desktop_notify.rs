@@ -25,7 +25,9 @@ use scope_core::infra::discovery::notifications::{
     NotificationSubscriber, SubscribeOptions, SubscriberEvent,
 };
 use serde::Serialize;
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
+#[cfg(any(target_os = "linux", test))]
+use tauri::Manager;
 
 use crate::proxy::AppState;
 
@@ -37,11 +39,16 @@ pub const NOTIFICATION_EVENT: &str = "workfort://notification";
 pub const NOTIFICATIONS_READ_EVENT: &str = "workfort://notifications-read";
 
 /// Tauri event carrying the route of a clicked desktop toast to the frontend.
+#[cfg(any(target_os = "linux", test))]
 pub const OPEN_ROUTE_EVENT: &str = "workfort://open-route";
 
 /// Freedesktop action key servers invoke when the toast body is clicked.
+#[cfg(any(target_os = "linux", test))]
 pub const DEFAULT_ACTION: &str = "default";
 
+/// Only Linux toasts report clicks (see [`show`]); elsewhere the click
+/// wiring below is compiled for unit tests only.
+#[cfg(any(target_os = "linux", test))]
 const MAIN_WINDOW: &str = "main";
 
 const FORT: &str = "default";
@@ -74,6 +81,7 @@ pub enum BellEvent {
 
 /// What a clicked toast acts on; abstracted so the action wiring is testable
 /// without a running Tauri app.
+#[cfg(any(target_os = "linux", test))]
 pub trait ClickTarget {
     /// Unminimizes, shows and focuses the main window.
     fn focus_main(&self);
@@ -81,6 +89,7 @@ pub trait ClickTarget {
     fn open_route(&self, route: &str);
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl<R: tauri::Runtime> ClickTarget for tauri::AppHandle<R> {
     fn focus_main(&self) {
         if let Some(window) = self.get_webview_window(MAIN_WINDOW) {
@@ -99,6 +108,7 @@ impl<R: tauri::Runtime> ClickTarget for tauri::AppHandle<R> {
 
 /// Handles the action a toast reported. Only a click (`default`) acts:
 /// dismissals and timeouts (`__closed`) do nothing. Returns whether it acted.
+#[cfg(any(target_os = "linux", test))]
 pub fn handle_action(target: &impl ClickTarget, action: &str, route: Option<&str>) -> bool {
     if action != DEFAULT_ACTION {
         return false;
@@ -140,6 +150,11 @@ pub fn show<R: tauri::Runtime>(
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+    // macOS/Windows: the plugin shows the toast but reports no click, so the
+    // route is dropped and a click only brings the app forward (macOS) or does
+    // nothing (Windows). Click routing needs native hooks
+    // (UNUserNotificationCenter delegate / WinRT ToastNotification.Activated
+    // with an AUMID): see docs/desktop-macos-windows.md, "Native toasts".
     #[cfg(not(target_os = "linux"))]
     {
         use tauri_plugin_notification::NotificationExt;

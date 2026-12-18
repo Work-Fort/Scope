@@ -34,5 +34,31 @@ fn main() {
             .expect("run the C compiler for the WebKit extension");
         assert!(status.success(), "building the WebKit extension failed");
     }
-    tauri_build::build()
+    if target_os == "windows" {
+        windows_build();
+    } else {
+        tauri_build::build()
+    }
+}
+
+/// Windows: embed the app manifest (Common Controls v6) with the linker instead
+/// of tauri-build's resource file. tauri-build links its resource with
+/// `cargo:rustc-link-arg-bins`, so `--lib` unit test executables get no
+/// manifest, load comctl32.dll v5 and exit with `0xc0000139`
+/// (STATUS_ENTRYPOINT_NOT_FOUND, `TaskDialogIndirect`; tauri-apps/tauri#13419).
+/// `cargo:rustc-link-arg` reaches the app and the test executables alike, and
+/// leaving the manifest out of the resource file avoids a duplicate manifest
+/// resource (CVT1100) in `tauri build`.
+fn windows_build() {
+    let manifest_dir = std::path::PathBuf::from(
+        std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is not set"),
+    );
+    let manifest = manifest_dir.join("windows-app-manifest.xml");
+    println!("cargo:rerun-if-changed=windows-app-manifest.xml");
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+
+    let attributes = tauri_build::Attributes::new()
+        .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+    tauri_build::try_build(attributes).expect("failed to run tauri-build");
 }

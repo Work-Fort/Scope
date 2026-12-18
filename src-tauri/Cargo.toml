@@ -17,7 +17,10 @@ tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots", "stream"], default-features = false }
+# `rustls-tls-native-roots`: OS trust store (corporate root CAs).
+# `system-proxy`: macOS System Configuration / Windows registry proxy settings
+# on top of the `HTTP(S)_PROXY`/`NO_PROXY` variables reqwest always reads.
+reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots", "stream", "system-proxy"], default-features = false }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
 scope-core = { path = "../crates/scope-core" }
@@ -46,6 +49,15 @@ jiff = { version = "0.2", default-features = false, features = ["std", "serde"] 
 # (tauri-plugin-notification's shim does not deliver clicks on freedesktop).
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4.11"
+
+# System clock format (hour_cycle.rs): the current locale's short time pattern.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+
+# System clock format (hour_cycle.rs) and time zone (time_zone.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Time"] }
 
 # Calls into MainActivity (android_bridge.rs); the version wry uses.
 [target.'cfg(target_os = "android")'.dependencies]

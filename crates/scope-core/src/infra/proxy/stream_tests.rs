@@ -206,7 +206,13 @@ async fn assert_drained(taken: &AtomicU64) {
 /// The backend refuses without reading the body and closes at once, so the
 /// kernel answers further data with a reset. Repeated, since losing the response
 /// would be a race.
+///
+/// Not on Windows: there, a reset throws away a response that has arrived but
+/// not been read yet, so no client can be sure to see it. Real servers (Go's
+/// net/http, nginx) close gently after an early answer; see the desktop app's
+/// `early_413_reaches_a_page_that_is_still_sending`.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "Windows discards unread data on a reset")]
 async fn early_413_survives_a_backend_that_closes() {
     let app = Router::new().route(
         "/up",

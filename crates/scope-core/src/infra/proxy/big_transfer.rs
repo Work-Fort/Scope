@@ -79,7 +79,9 @@ pub async fn check_upload(req: Request, sent: Arc<AtomicU64>) -> String {
 }
 
 /// POSTs `len` bytes like a browser that looks at the response only after it has
-/// sent the whole body, and returns the raw response.
+/// sent the whole body, and returns the response: the head as received and the
+/// body without chunked framing. Fails with what arrived so far when the
+/// response stalls, the connection breaks, or the response is cut short.
 pub async fn post_then_read(addr: &str, path: &str, headers: &str, len: u64) -> String {
     let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
     sock.write_all(
@@ -98,16 +100,83 @@ pub async fn post_then_read(addr: &str, path: &str, headers: &str, len: u64) -> 
         left -= n;
     }
     let mut out = Vec::new();
-    let mut buf = [0u8; 4096];
-    while !String::from_utf8_lossy(&out).contains("END") {
-        let n = tokio::time::timeout(Duration::from_secs(10), sock.read(&mut buf))
-            .await
-            .expect("no response")
-            .expect("connection reset before the response");
+    loop {
+        if let Some(resp) = complete_response(&out) {
+            return resp;
+        }
+        let mut buf = [0u8; 4096];
+        let shown = || String::from_utf8_lossy(&out).into_owned();
+        let n = match tokio::time::timeout(Duration::from_secs(10), sock.read(&mut buf)).await {
+            Err(_) => panic!("response stalled after {:?}", shown()),
+            Ok(Err(e)) => panic!("connection broke ({e}) after {:?}", shown()),
+            Ok(Ok(n)) => n,
+        };
         if n == 0 {
-            break;
+            // Without a length, the body ends with the connection.
+            return match head_end(&out) {
+                Some(end) if body_framing(&out[..end]).is_none() => shown(),
+                _ => panic!("connection closed after {:?}", shown()),
+            };
         }
         out.extend_from_slice(&buf[..n]);
     }
-    String::from_utf8(out).unwrap()
+}
+
+fn head_end(raw: &[u8]) -> Option<usize> {
+    raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+}
+
+enum Framing {
+    Length(usize),
+    Chunked,
+}
+
+/// How the body after `head` ends; `None` if it ends with the connection.
+fn body_framing(head: &[u8]) -> Option<Framing> {
+    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let status: u16 = head.split(' ').nth(1)?.parse().ok()?;
+    if status == 204 || status == 304 || (100..200).contains(&status) {
+        return Some(Framing::Length(0));
+    }
+    for line in head.lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        match (name.trim(), value.trim()) {
+            ("transfer-encoding", v) if v.ends_with("chunked") => return Some(Framing::Chunked),
+            ("content-length", v) => return v.parse().ok().map(Framing::Length),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The response in `raw` with a decoded body, once all of it has arrived.
+fn complete_response(raw: &[u8]) -> Option<String> {
+    let end = head_end(raw)?;
+    let (head, mut rest) = raw.split_at(end);
+    let body = match body_framing(head)? {
+        Framing::Length(n) => rest.get(..n)?.to_vec(),
+        Framing::Chunked => {
+            let mut body = Vec::new();
+            loop {
+                let line = rest.windows(2).position(|w| w == b"\r\n")?;
+                let size = std::str::from_utf8(&rest[..line]).ok()?;
+                let size = size.split(';').next()?.trim();
+                let size = usize::from_str_radix(size, 16)
+                    .unwrap_or_else(|_| panic!("bad chunk size {size:?}"));
+                rest = &rest[line + 2..];
+                if size == 0 {
+                    // No trailers are expected: just the final line break.
+                    rest.get(..2)?;
+                    break body;
+                }
+                body.extend_from_slice(rest.get(..size)?);
+                rest = rest.get(size + 2..)?;
+            }
+        }
+    };
+    let mut out = String::from_utf8_lossy(head).into_owned();
+    out.push_str(&String::from_utf8_lossy(&body));
+    Some(out)
 }
