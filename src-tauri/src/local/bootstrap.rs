@@ -265,8 +265,8 @@ pub fn service_spec(
             );
             env(
                 &mut spec,
-                "FLOW_LOCAL_OPENAI_WORKER_IMAGE",
-                m.adjutant.openai.reference(),
+                "FLOW_LOCAL_NATIVE_WORKER_IMAGE",
+                m.adjutant.native.reference(),
             );
             env(&mut spec, "FLOW_LOCAL_NETWORK", NETWORK.into());
             env(&mut spec, "FLOW_LOCAL_TOOLS_VOLUME", m.tools.volume.clone());
@@ -1193,11 +1193,11 @@ pub mod tests {
         assert_eq!(flow.env_value("XDG_STATE_HOME"), Some("/data"));
         assert_eq!(
             flow.env_value("FLOW_LOCAL_WORKER_IMAGE"),
-            Some("ghcr.io/work-fort/adjutant-acp:v0.54.0")
+            Some("ghcr.io/work-fort/adjutant-acp:v0.58.0")
         );
         assert_eq!(
-            flow.env_value("FLOW_LOCAL_OPENAI_WORKER_IMAGE"),
-            Some("ghcr.io/work-fort/adjutant-openai:v0.54.0")
+            flow.env_value("FLOW_LOCAL_NATIVE_WORKER_IMAGE"),
+            Some("ghcr.io/work-fort/adjutant-native:v0.58.0")
         );
         assert_eq!(flow.env_value("FLOW_LOCAL_MAX_WORKERS"), Some("2"));
         let data: Vec<_> = flow
