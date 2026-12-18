@@ -113,7 +113,9 @@ Updates use the Tauri updater plugin once it is added:
 
 Signing is optional. `build-desktop` only exports a variable when its secret is
 set, so builds are unsigned until the secrets exist, and signed from the next
-release on without workflow changes.
+release on without workflow changes. The project's code signing policy (who
+may sign what, and the privacy statement) is in
+[`CODE_SIGNING.md`](../CODE_SIGNING.md).
 
 ### macOS (GitHub Actions secrets)
 
@@ -135,6 +137,77 @@ Open Anyway.
 
 ### Windows
 
+Windows signing takes the first option that is configured:
+
+1. **SignPath Foundation** (free code signing for open-source projects; see
+   [`CODE_SIGNING.md`](../CODE_SIGNING.md) for the policy) when
+   `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID` are set;
+2. a custom sign command (`WINDOWS_SIGN_COMMAND`);
+3. an Authenticode `.pfx` (`WINDOWS_CERTIFICATE`);
+4. otherwise the build is unsigned.
+
+#### SignPath Foundation
+
+| Secret / variable | Meaning |
+|---|---|
+| `SIGNPATH_API_TOKEN` (secret) | API token of a SignPath user with the *Submitter* role on the project (a CI user) |
+| `SIGNPATH_ORGANIZATION_ID` (variable) | SignPath organization ID (a UUID) |
+| `SIGNPATH_PROJECT_SLUG` (variable) | SignPath project slug; default `workfort-desktop` |
+| `SIGNPATH_SIGNING_POLICY_SLUG` (variable) | signing policy slug; default `release-signing` |
+| `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` (variable, optional) | artifact configuration slug; empty uses the project's default |
+
+The SignPath project needs a GitHub.com trusted build system linked to
+`Work-Fort/Scope`, so SignPath can check that each artifact came from this
+repository's `release-cli.yml` run on a GitHub-hosted runner. `build-desktop`
+grants its token `actions: read` for that.
+
+Tauri's bundler writes the bundle type (`__TAURI_BUNDLE_TYPE_VAR_NSS` or
+`_MSI`, read by the updater) into `workfort.exe` right before it packs each
+installer, which would break a signature made earlier. The SignPath path
+therefore runs on `windows-latest` as follows:
+
+1. `tauri build --no-bundle` compiles `workfort.exe`; the job writes two
+   copies of it, `workfort-nsis.exe` and `workfort-msi.exe`, each already
+   stamped with its bundle type.
+2. Signing request 1: the two copies are uploaded with
+   `actions/upload-artifact@v4` and signed by
+   `signpath/github-action-submit-signing-request@v3`
+   (`wait-for-completion: true`).
+3. `tauri bundle --bundles nsis`, then `--bundles msi`, each from its signed
+   copy. The stamp is already in the file, so the bundler leaves it alone
+   (it logs a `Failed to add bundler type to the binary` warning, which is
+   expected here). The job then checks that the copies are still `Valid` for
+   `Get-AuthenticodeSignature`.
+4. Signing request 2: the NSIS `-setup.exe` and the `.msi` are uploaded and
+   signed the same way, then go through the usual collect step, so the signed
+   files and their hashes are what end up in the release and in `SHA256SUMS`.
+
+Each release therefore needs two signing requests. If the signing policy
+requires manual approval, an approver must approve both; each step waits up
+to one hour (`timeout-minutes: 180` for the job). If SignPath rejects a
+request or the wait times out, the Windows build fails and the release ships
+without Windows installers rather than with unsigned ones. The NSIS
+uninstaller that the installer writes out is not signed.
+
+Artifact configuration for the SignPath project (GitHub artifacts reach
+SignPath as a ZIP; one configuration covers both requests):
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="*.exe" max-matches="unbounded">
+      <authenticode-sign/>
+    </pe-file>
+    <msi-file path="*.msi" min-matches="0" max-matches="unbounded">
+      <authenticode-sign/>
+    </msi-file>
+  </zip-file>
+</artifact-configuration>
+```
+
+#### Sign command or certificate
+
 | Secret / variable | Meaning |
 |---|---|
 | `WINDOWS_CERTIFICATE` (secret) | Authenticode code-signing certificate, `.pfx`, base64 |
@@ -147,7 +220,7 @@ passes `certificateThumbprint`, `digestAlgorithm: sha256` and `timestampUrl` to
 `tauri build --config`. The app binary, the NSIS installer and the MSI are all
 signed. Unsigned builds work and show a SmartScreen warning ("More info" >
 "Run anyway"). EV certificates on hardware tokens can't be used from hosted
-runners; use `WINDOWS_SIGN_COMMAND` with a cloud signer instead.
+runners; use SignPath or `WINDOWS_SIGN_COMMAND` with a cloud signer instead.
 
 ## 4. CI
 

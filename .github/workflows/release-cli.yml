@@ -133,6 +133,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     needs: tag
     if: needs.tag.outputs.should_release == 'true'
+    # SignPath signing requests can wait for a manual approval.
+    timeout-minutes: 180
+    # actions: read lets SignPath fetch the unsigned artifacts of this run
+    # with the job's GITHUB_TOKEN and verify where they were built.
+    permissions:
+      contents: read
+      actions: read
 
     strategy:
       matrix:
@@ -236,17 +243,26 @@ jobs:
             echo "macOS code signing: disabled (unsigned build)"
           fi
 
+      # Windows signing, first match wins: SignPath Foundation (SIGNPATH_*),
+      # a custom sign command, an Authenticode .pfx, else unsigned.
       - name: Configure Windows signing
+        id: winsign
         if: runner.os == 'Windows'
         shell: pwsh
         env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
           WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
           WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
         run: |
           $windows = $null
-          if ($env:WINDOWS_SIGN_COMMAND) {
+          if ($env:SIGNPATH_API_TOKEN -and $env:SIGNPATH_ORGANIZATION_ID) {
+            # The SignPath steps below build, sign and bundle instead.
+            "signpath=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Windows code signing: enabled (SignPath Foundation)"
+          } elseif ($env:WINDOWS_SIGN_COMMAND) {
             # Custom signer (e.g. Azure Trusted Signing, HSM); `%1` is the file.
             $windows = @{ signCommand = $env:WINDOWS_SIGN_COMMAND }
             Write-Host "Windows code signing: enabled (sign command)"
@@ -273,6 +289,7 @@ jobs:
           }
 
       - name: Build desktop installers
+        if: steps.winsign.outputs.signpath != 'true'
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -283,6 +300,134 @@ jobs:
             args+=(--config "$TAURI_SIGNING_CONFIG")
           fi
           node web/shell/node_modules/@tauri-apps/cli/tauri.js "${args[@]}"
+
+      # SignPath Foundation (docs/desktop-macos-windows.md, CODE_SIGNING.md).
+      # The bundler stamps the bundle type into workfort.exe right before it
+      # packs each installer, which would break a signature made earlier. So:
+      # compile once, stamp one copy per installer type, have SignPath sign
+      # both copies, bundle each installer from its signed copy (the stamp is
+      # then already there and the bundler leaves the file alone), and finally
+      # have SignPath sign the installers.
+      - name: Build and stamp workfort.exe for SignPath
+        if: steps.winsign.outputs.signpath == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          node web/shell/node_modules/@tauri-apps/cli/tauri.js build --target "$TARGET" --no-bundle
+          mkdir -p signpath/app
+          node -e '
+            const fs = require("fs");
+            const [src, outDir] = process.argv.slice(1);
+            const token = Buffer.from("__TAURI_BUNDLE_TYPE_VAR_UNK");
+            const data = fs.readFileSync(src);
+            // Same as the bundler: patch the first marker.
+            const at = data.indexOf(token);
+            if (at < 0) throw new Error(`no bundle type marker in ${src}`);
+            for (const [bundle, tag] of [["nsis", "NSS"], ["msi", "MSI"]]) {
+              const copy = Buffer.from(data);
+              copy.write(`__TAURI_BUNDLE_TYPE_VAR_${tag}`, at, "latin1");
+              fs.writeFileSync(`${outDir}/workfort-${bundle}.exe`, copy);
+            }
+          ' "target/${TARGET}/release/workfort.exe" signpath/app
+          ls -l signpath/app
+
+      - name: Upload unsigned workfort.exe for SignPath
+        id: signpath-app-unsigned
+        if: steps.winsign.outputs.signpath == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-app-unsigned-${{ matrix.name }}-${{ needs.tag.outputs.new_tag }}
+          path: signpath/app/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign workfort.exe with SignPath
+        if: steps.winsign.outputs.signpath == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'workfort-desktop' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.signpath-app-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signpath/app-signed
+
+      - name: Bundle installers from the signed workfort.exe
+        if: steps.winsign.outputs.signpath == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          exe="target/${TARGET}/release/workfort.exe"
+          for bundle in nsis msi; do
+            cp "signpath/app-signed/workfort-${bundle}.exe" "$exe"
+            node web/shell/node_modules/@tauri-apps/cli/tauri.js bundle --target "$TARGET" --bundles "$bundle"
+          done
+          bundle="target/${TARGET}/release/bundle"
+          mkdir -p signpath/installers
+          cp "$bundle"/nsis/*-setup.exe "$bundle"/msi/*.msi signpath/installers/
+          ls -l signpath/installers
+
+      - name: Check workfort.exe is still validly signed
+        if: steps.winsign.outputs.signpath == 'true'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          foreach ($bundle in "nsis", "msi") {
+            $sig = Get-AuthenticodeSignature "signpath/app-signed/workfort-$bundle.exe"
+            Write-Host "workfort-$bundle.exe: $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") { throw "workfort-$bundle.exe is not validly signed" }
+          }
+          # The bundler restores its input after each installer; it must not
+          # have touched the signed file.
+          $sig = Get-AuthenticodeSignature "target/$env:TARGET/release/workfort.exe"
+          if ($sig.Status -ne "Valid") { throw "the bundler changed the signed workfort.exe" }
+
+      - name: Upload unsigned installers for SignPath
+        id: signpath-installers-unsigned
+        if: steps.winsign.outputs.signpath == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-installers-unsigned-${{ matrix.name }}-${{ needs.tag.outputs.new_tag }}
+          path: signpath/installers/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign installers with SignPath
+        if: steps.winsign.outputs.signpath == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'workfort-desktop' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.signpath-installers-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signpath/installers-signed
+
+      - name: Use the signed installers
+        if: steps.winsign.outputs.signpath == 'true'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          $bundle = "target/$env:TARGET/release/bundle"
+          foreach ($file in Get-ChildItem "signpath/installers-signed" -File) {
+            $sig = Get-AuthenticodeSignature $file.FullName
+            Write-Host "$($file.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") { throw "$($file.Name) is not validly signed" }
+          }
+          Copy-Item "signpath/installers-signed/*-setup.exe" "$bundle/nsis/" -Force
+          Copy-Item "signpath/installers-signed/*.msi" "$bundle/msi/" -Force
 
       - name: Collect installers and checksums
         shell: bash
@@ -418,8 +563,9 @@ jobs:
           \`workfort-desktop-windows-x64-setup.exe\` installs for the current
           user only (no administrator rights needed);
           \`workfort-desktop-windows-x64.msi\` is for managed (per-machine)
-          deployment. Unsigned builds show a SmartScreen prompt: choose
-          "More info", then "Run anyway".
+          deployment. Signed builds carry a certificate from SignPath
+          Foundation (see CODE_SIGNING.md); unsigned builds show a
+          SmartScreen prompt: choose "More info", then "Run anyway".
 
           ### Arch Linux (AUR)
           The \`workfort\` AUR package installs both the desktop app
