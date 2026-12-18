@@ -279,20 +279,27 @@ pub fn parse_callback_url(
 }
 
 /// Exchange an authorization code + PKCE verifier at the OIDC token endpoint.
+///
+/// `client_secret` authenticates a confidential client with
+/// `client_secret_post` (the secret goes in the form body). Local WorkFort's
+/// Pylon issues one at `local-init`; public clients pass `None` and rely on
+/// PKCE alone.
 pub async fn exchange_code(
     client: &reqwest::Client,
     discovery: &OidcDiscovery,
     config: &OidcConfig,
     verifier: &str,
     code: &str,
+    client_secret: Option<&str>,
 ) -> Result<OidcTokenResponse, crate::Error> {
-    let params = [
+    let mut params = vec![
         ("grant_type", "authorization_code"),
         ("client_id", config.client_id.as_str()),
         ("redirect_uri", config.redirect_uri.as_str()),
         ("code", code),
         ("code_verifier", verifier),
     ];
+    push_client_secret(&mut params, client_secret);
 
     let resp = client
         .post(&discovery.token_endpoint)
@@ -329,18 +336,30 @@ pub fn preferred_oidc_jwt(tokens: &OidcTokenResponse) -> Option<String> {
     id.or(access).map(str::to_string)
 }
 
+/// Adds `client_secret` (`client_secret_post`) when the client has one.
+fn push_client_secret<'a>(params: &mut Vec<(&'static str, &'a str)>, secret: Option<&'a str>) {
+    if let Some(secret) = secret.map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(("client_secret", secret));
+    }
+}
+
 /// Refresh OIDC tokens using an `offline_access` refresh token.
+///
+/// `client_secret` is sent with `client_secret_post` when present (see
+/// [`exchange_code`]).
 pub async fn refresh_tokens(
     client: &reqwest::Client,
     discovery: &OidcDiscovery,
     client_id: &str,
     refresh_token: &str,
+    client_secret: Option<&str>,
 ) -> Result<OidcTokenResponse, crate::Error> {
-    let params = [
+    let mut params = vec![
         ("grant_type", "refresh_token"),
         ("client_id", client_id),
         ("refresh_token", refresh_token),
     ];
+    push_client_secret(&mut params, client_secret);
 
     let resp = client
         .post(&discovery.token_endpoint)
@@ -716,7 +735,7 @@ mod tests {
         assert!(auth_url.contains("code_challenge_method=S256"));
         assert!(auth_url.contains(&pkce.challenge));
 
-        let tokens = exchange_code(&client, &disc, &cfg, &pkce.verifier, "test-code")
+        let tokens = exchange_code(&client, &disc, &cfg, &pkce.verifier, "test-code", None)
             .await
             .unwrap();
         assert_eq!(
@@ -883,5 +902,91 @@ mod tests {
             "opaque-session-token",
             std::time::Duration::from_secs(60)
         ));
+    }
+
+    /// Records every token-endpoint form so the tests can check which
+    /// client-authentication fields were sent.
+    async fn spawn_token_recorder() -> (OidcDiscovery, Arc<Mutex<Vec<HashMap<String, String>>>>) {
+        let forms: Arc<Mutex<Vec<HashMap<String, String>>>> = Arc::default();
+        async fn token_ep(
+            State(forms): State<Arc<Mutex<Vec<HashMap<String, String>>>>>,
+            Form(form): Form<HashMap<String, String>>,
+        ) -> Json<serde_json::Value> {
+            forms.lock().unwrap().push(form);
+            Json(serde_json::json!({
+                "access_token": "at",
+                "id_token": "it",
+                "refresh_token": "rt2",
+                "token_type": "Bearer",
+            }))
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/token", post(token_ep).with_state(forms.clone()));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let disc = OidcDiscovery {
+            authorization_endpoint: format!("{addr}/authorize"),
+            token_endpoint: format!("{addr}/token"),
+            end_session_endpoint: None,
+        };
+        (disc, forms)
+    }
+
+    fn local_cfg() -> OidcConfig {
+        OidcConfig {
+            server_url: "http://127.0.0.1:16180".into(),
+            issuer_url: "http://127.0.0.1:16180".into(),
+            client_id: "workfort-app".into(),
+            redirect_uri: "http://127.0.0.1:16199/auth/callback".into(),
+            scopes: default_scopes(),
+        }
+    }
+
+    #[tokio::test]
+    async fn exchange_code_sends_client_secret_post_only_when_present() {
+        let (disc, forms) = spawn_token_recorder().await;
+        let client = reqwest::Client::new();
+        let cfg = local_cfg();
+
+        exchange_code(&client, &disc, &cfg, "verifier", "code-1", None)
+            .await
+            .unwrap();
+        exchange_code(&client, &disc, &cfg, "verifier", "code-2", Some("s3cret"))
+            .await
+            .unwrap();
+        exchange_code(&client, &disc, &cfg, "verifier", "code-3", Some("  "))
+            .await
+            .unwrap();
+
+        let forms = forms.lock().unwrap();
+        assert_eq!(forms.len(), 3);
+        assert!(!forms[0].contains_key("client_secret"));
+        assert_eq!(forms[0].get("code_verifier").unwrap(), "verifier");
+        assert_eq!(forms[1].get("client_secret").unwrap(), "s3cret");
+        assert_eq!(forms[1].get("client_id").unwrap(), "workfort-app");
+        assert_eq!(forms[1].get("code_verifier").unwrap(), "verifier");
+        assert!(!forms[2].contains_key("client_secret"));
+    }
+
+    #[tokio::test]
+    async fn refresh_tokens_sends_client_secret_post_only_when_present() {
+        let (disc, forms) = spawn_token_recorder().await;
+        let client = reqwest::Client::new();
+
+        let t = refresh_tokens(&client, &disc, "workfort-app", "rt1", None)
+            .await
+            .unwrap();
+        assert_eq!(t.refresh_token.as_deref(), Some("rt2"));
+        refresh_tokens(&client, &disc, "workfort-app", "rt1", Some("s3cret"))
+            .await
+            .unwrap();
+
+        let forms = forms.lock().unwrap();
+        assert_eq!(forms[0].get("grant_type").unwrap(), "refresh_token");
+        assert!(!forms[0].contains_key("client_secret"));
+        assert_eq!(forms[1].get("client_secret").unwrap(), "s3cret");
+        assert_eq!(forms[1].get("refresh_token").unwrap(), "rt1");
     }
 }

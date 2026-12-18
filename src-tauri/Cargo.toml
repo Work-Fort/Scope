@@ -44,6 +44,26 @@ jsonwebtoken = { version = "12", default-features = false, features = ["rust_cry
 zeroize = { version = "1", features = ["derive"] }
 base64 = "0.22"
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
+# Local WorkFort orchestrator (local/): Docker Engine API (also Podman's
+# compatible socket), files read out of containers, and free disk space.
+bollard = "0.19"
+async-trait = "0.1"
+tar = { version = "0.4", default-features = false }
+fs4 = { version = "0.13", features = ["sync"] }
+
+# OS keychain for Local WorkFort secrets (local/secrets.rs); a 0600 file is the
+# fallback where no keychain is available.
+[target.'cfg(target_os = "macos")'.dependencies.keyring]
+version = "3"
+features = ["apple-native"]
+
+[target.'cfg(windows)'.dependencies.keyring]
+version = "3"
+features = ["windows-native"]
+
+[target.'cfg(target_os = "linux")'.dependencies.keyring]
+version = "3"
+features = ["sync-secret-service", "crypto-rust"]
 
 # Raise desktop toasts directly so a click carries the message route
 # (tauri-plugin-notification's shim does not deliver clicks on freedesktop).

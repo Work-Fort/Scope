@@ -1,0 +1,70 @@
+//! Local WorkFort: the WorkFort constellation on the user's own Docker or
+//! Podman (`docs/local-mode-design.md`). Desktop only.
+//!
+//! Nothing here runs at app start (#workfort-product#88): engines, ports and
+//! model servers are only probed by the Tauri commands in [`commands`], when
+//! the user asks.
+
+pub mod bollard_engine;
+pub mod bootstrap;
+pub mod commands;
+pub mod engine;
+pub mod llm_scan;
+pub mod manifest;
+pub mod network;
+pub mod preflight;
+pub mod secrets;
+pub mod signin;
+pub mod state;
+pub mod tools;
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// The services, in start order.
+pub const SERVICES: [&str; 5] = ["pylon", "sharkfin", "hive", "flow", "combine"];
+/// Consumers of `pylon local-init` seeds.
+pub const SEED_CONSUMERS: [&str; 5] = ["sharkfin", "hive", "flow", "combine", "scope"];
+/// On every container, volume and network we create.
+pub const LABEL_LOCAL: &str = "dev.workfort.local";
+pub const LABEL_SERVICE: &str = "dev.workfort.service";
+pub const LABEL_SEED: &str = "dev.workfort.seed";
+pub const NETWORK: &str = "workfort-local";
+
+pub const BOOT_PROGRESS_EVENT: &str = "local://boot-progress";
+pub const SIGNIN_EVENT: &str = "local://signin-event";
+
+static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Records the app config directory (from `setup`).
+pub fn set_config_dir(dir: PathBuf) {
+    let _ = CONFIG_DIR.set(dir);
+}
+
+fn paths() -> state::LocalPaths {
+    let dir = CONFIG_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(scope_core::config::config_dir);
+    state::LocalPaths::new(&dir)
+}
+
+/// The OIDC client secret for a token endpoint of `issuer_url`, if that is the
+/// Local WorkFort's Pylon. Other forts are public PKCE clients.
+pub fn client_secret_for_issuer(issuer_url: &str) -> Option<String> {
+    let p = paths();
+    let fort: state::LocalFortEntry = p.read(&p.fort()).ok()??;
+    if fort.issuer_url.trim_end_matches('/') != issuer_url.trim().trim_end_matches('/') {
+        return None;
+    }
+    match p
+        .secrets()
+        .get(&secrets::oidc_client_secret_key(state::LOCAL_FORT_ID))
+    {
+        Ok(s) => s,
+        Err(e) => {
+            log::warn!("Local WorkFort client secret: {e}");
+            None
+        }
+    }
+}

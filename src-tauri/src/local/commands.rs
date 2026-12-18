@@ -1,0 +1,560 @@
+//! Tauri commands of Local WorkFort (desktop only).
+
+use super::bollard_engine::BollardEngine;
+use super::bootstrap::{BootProgress, LocalStatus, LocalUser, Orchestrator, ReqwestProbe};
+use super::engine::ContainerEngine;
+use super::manifest::{self, StackManifest};
+use super::network::{self, NetworkConfig, NetworkConfigView, PushResult};
+use super::preflight::{self, EngineProbe, HostEnv, Platform, PreflightReport};
+use super::secrets::SecretStore;
+use super::signin::{self, SigninEvent, SigninRequest};
+use super::state::{LocalConfig, LocalFortEntry, LocalPaths, QuitPolicy, LOCAL_FORT_ID};
+use super::tools::{self, ToolsRun, ToolsStatus};
+use super::{llm_scan, BOOT_PROGRESS_EVENT, SIGNIN_EVENT};
+use crate::proxy::AppState;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const ENGINE_INFO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Managed state. Creating it touches nothing outside the config directory.
+pub struct LocalState {
+    pub paths: LocalPaths,
+    client: reqwest::Client,
+    /// One lifecycle operation at a time.
+    op: tokio::sync::Mutex<()>,
+}
+
+impl LocalState {
+    pub fn new(config_dir: &std::path::Path) -> Self {
+        Self {
+            paths: LocalPaths::new(config_dir),
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap_or_default(),
+            op: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn secrets(&self) -> Arc<SecretStore> {
+        Arc::new(self.paths.secrets())
+    }
+
+    fn config(&self) -> Result<Option<LocalConfig>, String> {
+        self.paths.load_config()
+    }
+
+    /// The engine named by the caller, else the one Local WorkFort was set up on.
+    fn engine(&self, endpoint: Option<&str>) -> Result<(String, Arc<BollardEngine>), String> {
+        let endpoint = match endpoint.map(str::trim).filter(|e| !e.is_empty()) {
+            Some(e) => e.to_string(),
+            None => self
+                .config()?
+                .map(|c| c.engine_endpoint)
+                .ok_or("no container engine was chosen; run the preflight check first")?,
+        };
+        let e = BollardEngine::connect(&endpoint).map_err(|e| e.to_string())?;
+        Ok((endpoint, Arc::new(e)))
+    }
+
+    fn orchestrator(&self, app: &AppHandle, engine: Arc<dyn ContainerEngine>) -> Orchestrator {
+        let app = app.clone();
+        Orchestrator {
+            engine,
+            manifest: manifest::embedded().clone(),
+            paths: self.paths.clone(),
+            secrets: self.secrets(),
+            probe: Arc::new(ReqwestProbe(self.client.clone())),
+            progress: Arc::new(move |p: BootProgress| {
+                let _ = app.emit(BOOT_PROGRESS_EVENT, p);
+            }),
+            platform: Platform::current(),
+            health_timeout: Duration::from_secs(180),
+            health_interval: Duration::from_secs(1),
+        }
+    }
+}
+
+fn m() -> &'static StackManifest {
+    manifest::embedded()
+}
+
+// ── Preflight ───────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn local_preflight(
+    local: State<'_, LocalState>,
+    engine_endpoint: Option<String>,
+) -> Result<PreflightReport, String> {
+    let env = HostEnv::current();
+    let mut candidates = Vec::new();
+    if let Some(e) = engine_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        candidates.push(preflight::EndpointCandidate {
+            endpoint: e.to_string(),
+            source: "chosen".into(),
+        });
+    } else if let Some(c) = local.config()? {
+        candidates.push(preflight::EndpointCandidate {
+            endpoint: c.engine_endpoint,
+            source: "Local WorkFort".into(),
+        });
+    }
+    candidates.extend(preflight::candidate_endpoints(Platform::current(), &env));
+
+    let mut tried: Vec<EngineProbe> = Vec::new();
+    let mut found: Option<(String, Arc<BollardEngine>)> = None;
+    for c in candidates {
+        if tried.iter().any(|t| t.endpoint == c.endpoint)
+            || !preflight::endpoint_may_exist(&c.endpoint)
+        {
+            continue;
+        }
+        let result = match BollardEngine::connect(&c.endpoint) {
+            Ok(e) => match tokio::time::timeout(ENGINE_INFO_TIMEOUT, e.info()).await {
+                Ok(Ok(_)) => Ok(e),
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(_) => Err("no answer".into()),
+            },
+            Err(err) => Err(err.to_string()),
+        };
+        match result {
+            Ok(e) => {
+                tried.push(EngineProbe {
+                    endpoint: c.endpoint.clone(),
+                    source: c.source,
+                    ok: true,
+                    error: None,
+                });
+                found = Some((c.endpoint, Arc::new(e)));
+                break;
+            }
+            Err(err) => tried.push(EngineProbe {
+                endpoint: c.endpoint,
+                source: c.source,
+                ok: false,
+                error: Some(err),
+            }),
+        }
+    }
+
+    let cfg = local.config()?;
+    let frozen = cfg.as_ref().map(|c| c.port_base);
+    let initialized = cfg.as_ref().is_some_and(|c| c.initialized);
+    let disk_dir = local
+        .paths
+        .dir
+        .ancestors()
+        .find(|p| p.exists())
+        .map(|p| p.to_path_buf());
+    let disk_free = disk_dir.and_then(|d| fs4::available_space(d).ok());
+    let engine_ref = found
+        .as_ref()
+        .map(|(ep, e)| (e.as_ref() as &dyn ContainerEngine, ep.clone()));
+    Ok(preflight::build_report(
+        engine_ref,
+        tried,
+        &m().port_block,
+        frozen,
+        initialized,
+        preflight::loopback_port_free,
+        disk_free,
+        &env,
+    )
+    .await)
+}
+
+// ── Lifecycle ───────────────────────────────────────────────────────────
+
+fn default_user() -> LocalUser {
+    let name = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "workfort".into());
+    LocalUser {
+        user_name: name,
+        display_name: None,
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn local_init(
+    app: AppHandle,
+    local: State<'_, LocalState>,
+    state: State<'_, AppState>,
+    engine_endpoint: String,
+    port_base: u16,
+    user_name: Option<String>,
+    display_name: Option<String>,
+    max_workers: Option<u32>,
+) -> Result<LocalFortEntry, String> {
+    let _op = local.op.lock().await;
+    let (endpoint, engine) = local.engine(Some(&engine_endpoint))?;
+    let info = tokio::time::timeout(ENGINE_INFO_TIMEOUT, engine.info())
+        .await
+        .map_err(|_| "the container engine did not answer".to_string())?
+        .map_err(|e| e.to_string())?;
+    // The block must still be free right before it is frozen.
+    preflight::select_port_block(
+        &m().port_block,
+        Some(port_base),
+        preflight::loopback_port_free,
+    )?;
+
+    let mut user = default_user();
+    if let Some(u) = user_name
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+    {
+        user.user_name = u;
+    }
+    user.display_name = display_name;
+    let cfg = LocalConfig {
+        engine_endpoint: endpoint,
+        engine_flavor: info.flavor.clone(),
+        port_base,
+        host_alias: preflight::host_alias(&info.flavor).into(),
+        initialized: false,
+        initialized_at: None,
+        max_workers,
+    };
+    let orch = local.orchestrator(&app, engine);
+    let fort = orch.init(cfg, &user, max_workers).await?;
+
+    // Register the fort for sign-in (client_secret_post with the stored secret).
+    crate::auth::save_oidc_config(
+        state,
+        LOCAL_FORT_ID.into(),
+        fort.pylon.clone(),
+        fort.issuer_url.clone(),
+        fort.client_id.clone(),
+        fort.redirect_uri.clone(),
+    )
+    .await?;
+    Ok(fort)
+}
+
+#[tauri::command]
+pub async fn local_start(
+    app: AppHandle,
+    local: State<'_, LocalState>,
+) -> Result<LocalStatus, String> {
+    let _op = local.op.lock().await;
+    let (_, engine) = local.engine(None)?;
+    local.orchestrator(&app, engine).start().await
+}
+
+#[tauri::command]
+pub async fn local_stop(app: AppHandle, local: State<'_, LocalState>) -> Result<(), String> {
+    let _op = local.op.lock().await;
+    let (_, engine) = local.engine(None)?;
+    local.orchestrator(&app, engine).stop().await
+}
+
+#[tauri::command]
+pub async fn local_status(
+    app: AppHandle,
+    local: State<'_, LocalState>,
+) -> Result<LocalStatus, String> {
+    if local.config()?.is_none() {
+        // Not set up: answer without contacting any engine.
+        return Ok(LocalStatus {
+            initialized: false,
+            port_base: None,
+            pylon_url: None,
+            fort: None,
+            services: Vec::new(),
+            others: Vec::new(),
+        });
+    }
+    let (_, engine) = local.engine(None)?;
+    local.orchestrator(&app, engine).status().await
+}
+
+#[tauri::command]
+pub async fn local_logs(
+    app: AppHandle,
+    local: State<'_, LocalState>,
+    service: String,
+    tail: Option<usize>,
+) -> Result<String, String> {
+    let (_, engine) = local.engine(None)?;
+    local
+        .orchestrator(&app, engine)
+        .logs(&service, tail.unwrap_or(500))
+        .await
+}
+
+#[tauri::command]
+pub async fn local_reset(
+    app: AppHandle,
+    local: State<'_, LocalState>,
+    confirm: bool,
+    engine_endpoint: Option<String>,
+) -> Result<(), String> {
+    if !confirm {
+        return Err("resetting Local WorkFort deletes all of its data; confirm to continue".into());
+    }
+    let _op = local.op.lock().await;
+    let (_, engine) = local.engine(engine_endpoint.as_deref())?;
+    local.orchestrator(&app, engine).reset(confirm).await
+}
+
+// ── Network settings ────────────────────────────────────────────────────
+
+/// A fresh OIDC token of the Local WorkFort's user.
+async fn bearer(state: &AppState, fort: &str) -> Result<String, String> {
+    let stored = state
+        .store
+        .get_oidc_session(fort)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("sign in to Local WorkFort first")?;
+    let token = stored
+        .oidc_token
+        .filter(|t| !t.trim().is_empty())
+        .ok_or("sign in to Local WorkFort first")?;
+    if scope_core::infra::oidc::jwt_expires_within(&token, Duration::from_secs(60)) {
+        return crate::auth::refresh_oidc_token(state, fort)
+            .await
+            .ok_or_else(|| "the Local WorkFort sign-in has expired; sign in again".to_string());
+    }
+    Ok(token)
+}
+
+fn service_url(cfg: &LocalConfig, service: &str) -> String {
+    let s = m().service(service).expect("manifest service");
+    super::bootstrap::HostPorts {
+        base: cfg.port_base,
+    }
+    .url(s)
+}
+
+#[tauri::command]
+pub async fn local_get_network_config(
+    local: State<'_, LocalState>,
+) -> Result<NetworkConfigView, String> {
+    Ok(network::load(&local.secrets())?.view())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyNetworkResult {
+    pub config: NetworkConfigView,
+    /// Empty when Local WorkFort isn't initialized yet (applied at the next push).
+    pub pushed: Vec<PushResult>,
+}
+
+#[tauri::command]
+pub async fn local_apply_network_config(
+    local: State<'_, LocalState>,
+    state: State<'_, AppState>,
+    config: NetworkConfig,
+    fort: Option<String>,
+) -> Result<ApplyNetworkResult, String> {
+    let secrets = local.secrets();
+    network::save(&secrets, &config)?;
+    let mut pushed = Vec::new();
+    if let Some(cfg) = local.config()?.filter(|c| c.initialized) {
+        let fort = fort.unwrap_or_else(|| LOCAL_FORT_ID.into());
+        // Always from the keychain copy, never from a service's GET answer.
+        let full = network::load(&secrets)?;
+        match bearer(&state, &fort).await {
+            Ok(token) => {
+                let targets = network::push_targets(
+                    &service_url(&cfg, "flow"),
+                    &service_url(&cfg, "combine"),
+                );
+                pushed = network::push(&local.client, &full, &targets, &token).await;
+            }
+            Err(e) => {
+                pushed = ["flow", "combine"]
+                    .map(|s| PushResult {
+                        service: s.into(),
+                        ok: false,
+                        error: Some(e.clone()),
+                    })
+                    .to_vec()
+            }
+        }
+    }
+    Ok(ApplyNetworkResult {
+        config: config.view(),
+        pushed,
+    })
+}
+
+async fn network_runtime(
+    local: &LocalState,
+    engine: &dyn ContainerEngine,
+) -> Result<network::NetworkRuntime, String> {
+    let cfg = network::load(&local.secrets())?;
+    let image = m().adjutant.tools_updater.reference();
+    if !network::runtime_files(&cfg).is_empty()
+        && !engine
+            .image_exists(&image)
+            .await
+            .map_err(|e| e.to_string())?
+    {
+        engine.pull_image(&image).await.map_err(|e| e.to_string())?;
+    }
+    network::write_runtime(engine, &image, &cfg).await
+}
+
+// ── Vendor CLIs ─────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn local_download_tools(
+    local: State<'_, LocalState>,
+    tools: Option<Vec<String>>,
+    kind: Option<String>,
+    engine_endpoint: Option<String>,
+) -> Result<ToolsRun, String> {
+    // Either explicit tools or a provider kind (`claude`, `antigravity`, `github_copilot`).
+    let mut tools = tools.unwrap_or_default();
+    if let Some(kind) = kind.as_deref() {
+        let for_kind =
+            tools::tools_for_kind(kind).ok_or_else(|| format!("unknown provider kind {kind}"))?;
+        tools.extend(for_kind.iter().map(|t| t.to_string()));
+    }
+    let (_, engine) = local.engine(engine_endpoint.as_deref())?;
+    let net = network_runtime(&local, engine.as_ref()).await?;
+    tools::download(engine.as_ref(), m(), &tools, &net).await
+}
+
+#[tauri::command]
+pub async fn local_tools_status(
+    local: State<'_, LocalState>,
+    engine_endpoint: Option<String>,
+) -> Result<ToolsStatus, String> {
+    let (_, engine) = local.engine(engine_endpoint.as_deref())?;
+    tools::status(engine.as_ref(), m()).await
+}
+
+// ── Subscription sign-in ────────────────────────────────────────────────
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn local_run_signin_helper(
+    app: AppHandle,
+    local: State<'_, LocalState>,
+    state: State<'_, AppState>,
+    provider_id: String,
+    kind: String,
+    volume_name: String,
+    flow_url: Option<String>,
+    fort: Option<String>,
+) -> Result<(), String> {
+    let req = SigninRequest {
+        provider_id,
+        kind,
+        volume_name,
+    };
+    signin::validate(&req)?;
+    let cfg = local
+        .config()?
+        .filter(|c| c.initialized)
+        .ok_or("Local WorkFort is not initialized")?;
+    let flow_base = flow_url.unwrap_or_else(|| service_url(&cfg, "flow"));
+    let token = bearer(&state, fort.as_deref().unwrap_or(LOCAL_FORT_ID)).await?;
+    let (_, engine) = local.engine(None)?;
+    let net = network_runtime(&local, engine.as_ref()).await?;
+    let emitter = app.clone();
+    signin::run(
+        engine.as_ref(),
+        engine.as_ref(),
+        m(),
+        &req,
+        &net,
+        &local.client,
+        &flow_base,
+        &token,
+        Arc::new(move |ev: SigninEvent| {
+            let _ = emitter.emit(SIGNIN_EVENT, ev);
+        }),
+    )
+    .await
+}
+
+// ── Local model servers ─────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn local_scan_llm_servers(
+    local: State<'_, LocalState>,
+    host_alias: Option<String>,
+) -> Result<Vec<llm_scan::FoundServer>, String> {
+    let alias = host_alias
+        .filter(|a| !a.trim().is_empty())
+        .or_else(|| local.config().ok().flatten().map(|c| c.host_alias))
+        .unwrap_or_else(|| "host.docker.internal".into());
+    Ok(llm_scan::scan(
+        &local.client,
+        "127.0.0.1",
+        &llm_scan::DEFAULT_TARGETS,
+        &alias,
+    )
+    .await)
+}
+
+// ── Wizard and quit policy ──────────────────────────────────────────────
+
+#[tauri::command]
+pub fn local_wizard_state_get(
+    local: State<'_, LocalState>,
+) -> Result<Option<serde_json::Value>, String> {
+    local.paths.wizard_get()
+}
+
+#[tauri::command]
+pub fn local_wizard_state_set(
+    local: State<'_, LocalState>,
+    state: serde_json::Value,
+) -> Result<(), String> {
+    local.paths.wizard_set(&state)
+}
+
+#[tauri::command]
+pub fn local_quit_policy_get(local: State<'_, LocalState>) -> Result<QuitPolicy, String> {
+    local.paths.quit_policy_get()
+}
+
+#[tauri::command]
+pub fn local_quit_policy_set(
+    local: State<'_, LocalState>,
+    stop_on_quit: bool,
+) -> Result<(), String> {
+    local.paths.quit_policy_set(QuitPolicy { stop_on_quit })
+}
+
+/// On app exit: stop the containers only if the user asked for that.
+pub fn on_exit(app: &AppHandle) {
+    let Some(local) = app.try_state::<LocalState>() else {
+        return;
+    };
+    let stop = local
+        .paths
+        .quit_policy_get()
+        .map(|p| p.stop_on_quit)
+        .unwrap_or(false);
+    let initialized = local.config().ok().flatten().is_some_and(|c| c.initialized);
+    if !stop || !initialized {
+        return;
+    }
+    let Ok((_, engine)) = local.engine(None) else {
+        return;
+    };
+    let orch = local.orchestrator(app, engine);
+    let result = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(60), orch.stop()).await
+    });
+    match result {
+        Ok(Ok(())) => log::info!("Local WorkFort stopped on quit"),
+        Ok(Err(e)) => log::warn!("stopping Local WorkFort on quit: {e}"),
+        Err(_) => log::warn!("stopping Local WorkFort on quit timed out"),
+    }
+}

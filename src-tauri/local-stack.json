@@ -1,0 +1,87 @@
+{
+  "schema": "workfort.local-stack/v1",
+  "port_block": {
+    "first_base": 16180,
+    "size": 10,
+    "reserved": [16199],
+    "max_candidates": 20
+  },
+  "services": [
+    {
+      "name": "pylon",
+      "image": "ghcr.io/work-fort/pylon:v0.12.0",
+      "digest": null,
+      "owner": "10001:10001",
+      "ports": [{ "name": "http", "container": 18000, "host_offset": 0 }],
+      "health_path": "/v1/health"
+    },
+    {
+      "name": "sharkfin",
+      "image": "ghcr.io/work-fort/sharkfin:v0.86.0",
+      "digest": null,
+      "owner": "0:0",
+      "ports": [{ "name": "http", "container": 16000, "host_offset": 1 }],
+      "health_path": "/ui/health",
+      "peer_path": "/api",
+      "worker_scopes": ["agent-build"]
+    },
+    {
+      "name": "hive",
+      "image": "ghcr.io/work-fort/hive:v0.37.0",
+      "digest": null,
+      "owner": "0:0",
+      "ports": [{ "name": "http", "container": 17000, "host_offset": 2 }],
+      "health_path": "/ui/health",
+      "peer_path": "",
+      "worker_scopes": ["role:read", "memory:read", "memory:write", "task:read", "task:write"]
+    },
+    {
+      "name": "flow",
+      "image": "ghcr.io/work-fort/flow:v0.52.0",
+      "digest": null,
+      "owner": "0:0",
+      "ports": [{ "name": "http", "container": 17200, "host_offset": 3 }],
+      "health_path": "/v1/health"
+    },
+    {
+      "name": "combine",
+      "image": "ghcr.io/work-fort/combine:v0.22.0",
+      "digest": null,
+      "owner": "0:0",
+      "ports": [
+        { "name": "http", "container": 23232, "host_offset": 4 },
+        { "name": "ssh", "container": 23231, "host_offset": 5 }
+      ],
+      "health_path": "/ui/health",
+      "peer_path": "/api",
+      "worker_scopes": ["repo:read", "repo:write", "pr:read", "pr:write", "issue:read", "issue:write"]
+    }
+  ],
+  "adjutant": {
+    "openai": { "image": "ghcr.io/work-fort/adjutant-openai:v0.54.0", "digest": null },
+    "acp": { "image": "ghcr.io/work-fort/adjutant-acp:v0.54.0", "digest": null },
+    "tools_updater": { "image": "ghcr.io/work-fort/adjutant-tools-updater:v0.54.0", "digest": null }
+  },
+  "tools": {
+    "volume": "workfort-tools",
+    "mount": "/opt/workfort/tools",
+    "keep_versions": 2
+  },
+  "signin": {
+    "claude": {
+      "mount": "/state/claude",
+      "env": { "CLAUDE_CONFIG_DIR": "/state/claude" },
+      "command": ["/opt/workfort/tools/bin/claude", "setup-token"]
+    },
+    "antigravity": {
+      "mount": "/state/gemini",
+      "env": { "ADJUTANT_GEMINI_DIR": "/state/gemini", "HOME": "/state/gemini" },
+      "command": ["/opt/workfort/tools/bin/agy", "login"]
+    },
+    "github_copilot": {
+      "mount": "/state/copilot",
+      "env": { "COPILOT_HOME": "/state/copilot" },
+      "command": ["/opt/workfort/tools/bin/copilot", "login"]
+    }
+  }
+}

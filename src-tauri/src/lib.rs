@@ -13,6 +13,8 @@ mod fort_theme;
 mod hour_cycle;
 #[cfg(target_os = "linux")]
 mod linux_video;
+#[cfg(desktop)]
+mod local;
 mod loopback;
 #[cfg(any(desktop, target_os = "android"))]
 mod media_download;
@@ -302,6 +304,40 @@ pub fn run() {
             provider_signin::start_provider_sign_in,
             #[cfg(desktop)]
             provider_signin::cancel_provider_sign_in,
+            #[cfg(desktop)]
+            local::commands::local_preflight,
+            #[cfg(desktop)]
+            local::commands::local_init,
+            #[cfg(desktop)]
+            local::commands::local_start,
+            #[cfg(desktop)]
+            local::commands::local_stop,
+            #[cfg(desktop)]
+            local::commands::local_status,
+            #[cfg(desktop)]
+            local::commands::local_logs,
+            #[cfg(desktop)]
+            local::commands::local_reset,
+            #[cfg(desktop)]
+            local::commands::local_get_network_config,
+            #[cfg(desktop)]
+            local::commands::local_apply_network_config,
+            #[cfg(desktop)]
+            local::commands::local_download_tools,
+            #[cfg(desktop)]
+            local::commands::local_tools_status,
+            #[cfg(desktop)]
+            local::commands::local_run_signin_helper,
+            #[cfg(desktop)]
+            local::commands::local_scan_llm_servers,
+            #[cfg(desktop)]
+            local::commands::local_wizard_state_get,
+            #[cfg(desktop)]
+            local::commands::local_wizard_state_set,
+            #[cfg(desktop)]
+            local::commands::local_quit_policy_get,
+            #[cfg(desktop)]
+            local::commands::local_quit_policy_set,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -371,6 +407,18 @@ pub fn run() {
                 }
             }
 
+            // Local WorkFort: only paths here; nothing is probed until the
+            // user runs a local_* command (#workfort-product#88).
+            #[cfg(desktop)]
+            {
+                let config_dir = app
+                    .path()
+                    .app_config_dir()
+                    .unwrap_or_else(|_| config::config_dir());
+                local::set_config_dir(config_dir.clone());
+                app.manage(local::commands::LocalState::new(&config_dir));
+            }
+
             let refresh_state = state.clone();
             #[cfg(desktop)]
             desktop_notify::start(app.handle().clone(), state.clone());
@@ -383,8 +431,14 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(context)
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = _event {
+                local::commands::on_exit(_app);
+            }
+        });
 }
 
 /// Builds the main window from `tauri.conf.json` with the link rules of
