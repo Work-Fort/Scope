@@ -11,7 +11,8 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p e2e",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.17.0",
@@ -26,9 +27,11 @@
   },
   "devDependencies": {
     "@module-federation/vite": "^1.26.1",
+    "@playwright/test": "^1.66.1",
     "@solidjs/vite-plugin": "^3.0.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/cli": "^2",
+    "@types/node": "^22.20.8",
     "@unocss/preset-wind": "^66.14.0",
     "jsdom": "^26.1.0",
     "typescript": "^5.7.0",
