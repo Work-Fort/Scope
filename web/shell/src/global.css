@@ -1074,6 +1074,30 @@ void-nav-bar {
   font-family: var(--void-font-mono);
   font-size: var(--void-text-xs);
 }
+.app-detail__commands {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-xs);
+}
+.app-detail__command-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-xs) var(--void-space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.app-detail__command {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-xs);
+  min-width: 0;
+  font-size: var(--void-text-sm);
+}
+.app-detail__command-description {
+  color: var(--void-color-text-muted);
+  overflow-wrap: anywhere;
+}
 .app-detail__heading {
   font-size: var(--void-text-md, var(--void-text-sm));
   font-weight: var(--void-weight-semibold);

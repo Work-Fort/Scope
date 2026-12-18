@@ -218,6 +218,7 @@ impl ServiceDiscovery {
                 || a.admin_only != b.admin_only
                 || a.version != b.version
                 || a.ui_hash != b.ui_hash
+                || a.commands_path != b.commands_path
             {
                 return true;
             }
@@ -259,7 +260,8 @@ mod tests {
             "ws_paths": ["/ws"],
             "notification_path": "/notifications/subscribe",
             "version": "v0.40.0",
-            "ui_hash": "6a67c23a63640655"
+            "ui_hash": "6a67c23a63640655",
+            "commands_path": "/v1/commands"
         });
 
         let app = Router::new().route(
@@ -306,6 +308,7 @@ mod tests {
         );
         assert_eq!(svc.version.as_deref(), Some("v0.40.0"));
         assert_eq!(svc.ui_hash.as_deref(), Some("6a67c23a63640655"));
+        assert_eq!(svc.commands_path.as_deref(), Some("/v1/commands"));
         assert_eq!(svc.base_url, format!("http://{}", addr));
     }
 
@@ -344,6 +347,7 @@ mod tests {
                 notification_path: Some("/notifications/subscribe".into()),
                 version: None,
                 ui_hash: None,
+                commands_path: None,
             });
             svcs.push(TrackedService {
                 name: "wiki".into(),
@@ -359,6 +363,7 @@ mod tests {
                 notification_path: None,
                 version: None,
                 ui_hash: None,
+                commands_path: None,
             });
         }
 
@@ -482,6 +487,7 @@ mod tests {
             notification_path: None,
             version: None,
             ui_hash: None,
+            commands_path: None,
         };
 
         // Set initial state
@@ -502,10 +508,18 @@ mod tests {
         }
         assert!(discovery.has_changed_since(&snapshot).await);
 
-        // Change connected status
+        // Change commands_path
         {
             let mut svcs = discovery.services.write().await;
             svcs[0].ui_hash = None;
+            svcs[0].commands_path = Some("/v1/commands".into());
+        }
+        assert!(discovery.has_changed_since(&snapshot).await);
+
+        // Change connected status
+        {
+            let mut svcs = discovery.services.write().await;
+            svcs[0].commands_path = None;
             svcs[0].connected = false;
         }
         assert!(discovery.has_changed_since(&snapshot).await);
@@ -528,6 +542,7 @@ mod tests {
                 notification_path: None,
                 version: None,
                 ui_hash: None,
+                commands_path: None,
             });
         }
         assert!(discovery.has_changed_since(&snapshot).await);

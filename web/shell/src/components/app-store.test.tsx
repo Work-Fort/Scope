@@ -483,6 +483,37 @@ describe('App Store deep links', () => {
     expect(history.get()).toBe('/forts/home/apps?q=pi');
   });
 
+  it('previews the slash commands an app provides', async () => {
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
+      json(
+        catalogOf([
+          exampleApp(),
+          {
+            ...exampleApp(),
+            id: 'beacon-id',
+            name: 'beacon',
+            label: 'Beacon',
+            commands: [
+              { name: 'ping', description: 'Ping a host', usage: '/ping <host>' },
+              { name: 'uptime', description: 'Show uptime' },
+            ],
+          },
+        ]),
+      );
+    await mountAt('/forts/home/apps?install=beacon-id');
+    const pills = [...dialog()!.querySelectorAll<HTMLElement>('[data-app-command]')];
+    expect(pills.map((p) => p.dataset.appCommand)).toEqual(['ping', 'uptime']);
+    expect(pills[0].textContent).toContain('/ping');
+    expect(pills[0].textContent).toContain('Ping a host');
+    expect(pills[0].title).toBe('/ping <host>');
+    expect(pills[1].title).toBe('/uptime');
+  });
+
+  it('shows no commands section for an app without commands', async () => {
+    await mountAt('/forts/home/apps?install=beacon-id');
+    expect(dialog()!.querySelector('[data-app-commands]')).toBeNull();
+  });
+
   it('ignores an unknown ?install= id', async () => {
     await mountAt('/forts/home/apps?install=nope');
     expect(dialog()).toBeNull();

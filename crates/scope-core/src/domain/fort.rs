@@ -47,6 +47,11 @@ pub struct TrackedService {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_hash: Option<String>,
+    /// Service-relative path of the declarative slash-command manifest
+    /// (`workfort.common.v1.ServiceManifest.commands_path`), passed through
+    /// to the shell as-is; the shell validates it before fetching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands_path: Option<String>,
 }
 
 fn default_display() -> String {
@@ -91,6 +96,7 @@ mod tests {
             notification_path: None,
             version: None,
             ui_hash: None,
+            commands_path: None,
         }
     }
 

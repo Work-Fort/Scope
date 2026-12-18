@@ -193,6 +193,22 @@ const AppDetailDialog: Component<Props> = (props) => {
             </Show>
           </dl>
 
+          <Show when={props.app.commands?.length}>
+            <section class="app-detail__commands" data-app-commands aria-label="Slash commands">
+              <h3 class="app-detail__heading">Slash commands</h3>
+              <ul class="app-detail__command-list">
+                <For each={props.app.commands}>
+                  {(cmd) => (
+                    <li class="app-detail__command" data-app-command={cmd.name} title={cmd.usage ?? `/${cmd.name}`}>
+                      <void-badge size="sm" variant="outline" class="app-detail__mono">/{cmd.name}</void-badge>
+                      <span class="app-detail__command-description">{cmd.description}</span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
+          </Show>
+
           <section class="app-detail__section">
             <h3 class="app-detail__heading">1. Configure</h3>
             <Show when={usesOidc()}>

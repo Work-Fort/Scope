@@ -67,6 +67,7 @@ const fullEntry = {
   notification_path: '/notifications/subscribe',
   version: '1.2.3',
   ui_hash: 'abc123',
+  commands_path: '/v1/commands',
 };
 
 describe('workfort.pylon.v1.ServiceEntry', () => {
@@ -116,11 +117,13 @@ describe('workfort.pylon.v1.ServiceEntry', () => {
         connected: true,
         ws_paths: null,
         notification_path: null,
+        commands_path: null,
         display: null,
         some_future_field: { x: 1 },
       },
     ]);
     expect(svc.ws_paths).toEqual([]);
+    expect(svc).not.toHaveProperty('commands_path');
     expect(svc).not.toHaveProperty('notification_path');
     expect(svc).not.toHaveProperty('some_future_field');
     expect(svc.display).toBe('nav');

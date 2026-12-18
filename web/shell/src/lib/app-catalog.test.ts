@@ -10,6 +10,7 @@ import {
   getCatalogUrl,
   isPinnedImage,
   parseCatalog,
+  parseCatalogCommands,
   setCatalogUrl,
 } from './app-catalog';
 import { exampleApp } from './app-catalog.fixture';
@@ -92,6 +93,42 @@ describe('parseCatalog', () => {
     const { catalog: c, warnings } = parseCatalog(catalog([exampleApp(), exampleApp()]));
     expect(c.apps).toHaveLength(1);
     expect(warnings[0]).toMatch(/used twice/);
+  });
+});
+
+describe('catalog commands preview', () => {
+  it('is optional and backwards-compatible', () => {
+    const { catalog: c, warnings } = parseCatalog(catalog([exampleApp(), { ...exampleApp(), id: 'b', name: 'b', commands: 'nope' }]));
+    expect(warnings).toEqual([]);
+    expect(c.apps.map((a) => 'commands' in a)).toEqual([false, false]);
+  });
+
+  it('keeps valid entries, skips invalid ones and caps at 16', () => {
+    const { catalog: c } = parseCatalog(
+      catalog([
+        {
+          ...exampleApp(),
+          commands: [
+            { name: 'ping', description: ' Ping a host ', usage: '/ping <host>' },
+            { name: '/bad', description: 'leading slash' },
+            { name: 'svc:bad', description: 'colon' },
+            { name: 'nodesc' },
+            { name: 'long', description: 'x'.repeat(121) },
+            { name: 'usage', description: 'bad usage', usage: 5 },
+            { name: 'ping', description: 'duplicate' },
+            null,
+            { name: 'status', description: 'Status', usage: null },
+          ],
+        },
+      ]),
+    );
+    expect(c.apps[0].commands).toEqual([
+      { name: 'ping', description: 'Ping a host', usage: '/ping <host>' },
+      { name: 'status', description: 'Status' },
+    ]);
+    const many = Array.from({ length: 20 }, (_, i) => ({ name: `c${i}`, description: `C${i}` }));
+    expect(parseCatalogCommands(many)).toHaveLength(16);
+    expect(parseCatalogCommands(undefined)).toEqual([]);
   });
 });
 

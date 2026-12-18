@@ -97,6 +97,7 @@ impl From<pylonv1::ServiceEntry> for TrackedService {
             notification_path: e.notification_path,
             version: e.version,
             ui_hash: e.ui_hash,
+            commands_path: e.commands_path,
         }
     }
 }
@@ -117,6 +118,7 @@ impl From<&TrackedService> for pylonv1::ServiceEntry {
             notification_path: s.notification_path.clone(),
             version: s.version.clone(),
             ui_hash: s.ui_hash.clone(),
+            commands_path: s.commands_path.clone(),
             metadata: None,
         }
     }
@@ -143,6 +145,7 @@ pub fn tracked_from_manifest(
         notification_path: m.notification_path,
         version: m.version,
         ui_hash: m.ui_hash,
+        commands_path: m.commands_path,
     }
 }
 
@@ -266,7 +269,8 @@ mod tests {
             "ws_paths": ["/ws", "/presence"],
             "notification_path": "/notifications/subscribe",
             "version": "1.2.3",
-            "ui_hash": "abc123"
+            "ui_hash": "abc123",
+            "commands_path": "/v1/commands"
         })
     }
 
@@ -313,6 +317,7 @@ mod tests {
         assert_eq!(svc.notification_path, None);
         assert_eq!(svc.version, None);
         assert_eq!(svc.ui_hash, None);
+        assert_eq!(svc.commands_path, None);
 
         // web/shell still sees every key it expects.
         assert_eq!(
@@ -377,6 +382,7 @@ mod tests {
             "notification_path": "/n",
             "version": "1.0.0",
             "ui_hash": "h",
+            "commands_path": "/ui/commands.json",
             "status": "ok"
         });
         let m: commonv1::ServiceManifest = decode(full.clone()).unwrap();
@@ -398,7 +404,8 @@ mod tests {
                 "ws_paths": ["/ws"],
                 "notification_path": "/n",
                 "version": "1.0.0",
-                "ui_hash": "h"
+                "ui_hash": "h",
+                "commands_path": "/ui/commands.json"
             })
         );
 
