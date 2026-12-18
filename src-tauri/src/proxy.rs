@@ -289,7 +289,7 @@ pub struct DirectTarget {
 }
 
 /// Fort services answered locally (see `lib.rs`) rather than proxied directly.
-fn is_local_fort_service(service: &str) -> bool {
+pub fn is_local_fort_service(service: &str) -> bool {
     matches!(
         service,
         "services" | "session" | "notifications" | "config" | "theme"
