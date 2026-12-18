@@ -58,28 +58,31 @@ jobs:
             ./aur/test-build.sh
 
   desktop-check:
-    name: Desktop check (${{ matrix.target }})
+    name: Desktop check (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            run_tests: true
-          # Intel macOS is cross-compiled on the Apple Silicon runner.
-          - runner: macos-15
-            target: x86_64-apple-darwin
-            run_tests: false
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            run_tests: true
+          # One macOS runner covers both architectures: tests run natively on
+          # Apple Silicon and Intel macOS is cross-compiled (check only), so
+          # the job only waits for a single scarce macOS runner.
+          - name: macos
+            runner: macos-15
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            test_target: aarch64-apple-darwin
+            check_target: x86_64-apple-darwin
+          - name: windows
+            runner: windows-latest
+            targets: x86_64-pc-windows-msvc
+            test_target: x86_64-pc-windows-msvc
+            check_target: ""
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.94.0"
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: web/package.json
@@ -94,22 +97,21 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: desktop-check-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: desktop-check-${{ matrix.target }}-
+          key: desktop-check-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: desktop-check-${{ matrix.name }}-
       # `tauri::generate_context!` embeds web/shell/dist.
       - name: Build web shell
         shell: bash
         run: |
           pnpm --dir web install --frozen-lockfile
           pnpm --dir web/shell build
-      - name: cargo test (src-tauri)
-        if: matrix.run_tests
+      - name: cargo test (src-tauri, ${{ matrix.test_target }})
         shell: bash
-        run: cargo test --locked -p workfort --target "${{ matrix.target }}"
-      - name: cargo check --tests (src-tauri)
-        if: ${{ !matrix.run_tests }}
+        run: cargo test --locked -p workfort --target "${{ matrix.test_target }}"
+      - name: cargo check --tests (src-tauri, ${{ matrix.check_target }})
+        if: matrix.check_target != ''
         shell: bash
-        run: cargo check --locked --tests -p workfort --target "${{ matrix.target }}"
+        run: cargo check --locked --tests -p workfort --target "${{ matrix.check_target }}"
 
   web-shell:
     name: Shell typecheck, unit & real-browser tests
