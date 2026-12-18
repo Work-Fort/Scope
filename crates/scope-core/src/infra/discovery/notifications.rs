@@ -711,7 +711,7 @@ mod tests {
             .await
             .unwrap();
 
-        let captured = received.lock().unwrap();
+        let captured = received.lock().unwrap().clone();
         assert_eq!(captured.len(), 1);
         assert_eq!(captured[0].title, "New message in #general");
         assert_eq!(captured[0].body.as_deref(), Some("@admin mentioned you"));
@@ -820,7 +820,7 @@ mod tests {
         assert_eq!(seen.last_event_id.lock().unwrap().as_deref(), Some("42"));
         assert!(*seen.sent_pong.lock().unwrap());
 
-        let captured = deliveries.lock().unwrap();
+        let captured = deliveries.lock().unwrap().clone();
         assert_eq!(captured.len(), 1);
         assert_eq!(captured[0].external_id, Some(99));
         assert_eq!(captured[0].channel.as_deref(), Some("ops"));
@@ -1042,7 +1042,7 @@ mod tests {
             .await
             .unwrap();
 
-        let events = events.lock().unwrap();
+        let events = events.lock().unwrap().clone();
         let local_ids: Vec<i64> = events
             .iter()
             .filter_map(|e| match e {

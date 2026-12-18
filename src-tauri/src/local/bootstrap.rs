@@ -1315,7 +1315,7 @@ pub mod tests {
         let cfg = h.orch.paths.load_config().unwrap().unwrap();
         assert!(cfg.initialized);
         assert_eq!(cfg.port_base, 16180);
-        let events = h.events.lock().unwrap();
+        let events = h.events.lock().unwrap().clone();
         assert!(events
             .iter()
             .any(|e| e.step == "seed_cleanup" && e.status == "done"));

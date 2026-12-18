@@ -214,12 +214,12 @@ impl SecretStore {
     }
 
     pub fn delete(&self, key: &str) -> Result<(), String> {
-        let k = match &self.keychain {
-            Some(k) => k.delete(key),
-            None => Ok(()),
-        };
-        let f = self.file.delete(key);
-        k.and(f)
+        if let Some(k) = &self.keychain {
+            if let Err(e) = k.delete(key) {
+                log::warn!("{e}; deleting the 0600 secret file copy only");
+            }
+        }
+        self.file.delete(key)
     }
 }
 
@@ -304,8 +304,9 @@ pub mod tests {
             let dmode = std::fs::metadata(&sub).unwrap().permissions().mode() & 0o777;
             assert_eq!(dmode, 0o700);
         }
-        // A broken keychain still lets the file copy be deleted, but reports it.
-        assert!(store.delete(&oidc_client_secret_key("local")).is_err());
+        // A broken keychain must not block deleting the file copy (local_reset).
+        store.delete(&oidc_client_secret_key("local")).unwrap();
         assert!(!path.exists());
+        assert_eq!(store.get(&oidc_client_secret_key("local")).unwrap(), None);
     }
 }

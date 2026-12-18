@@ -88,6 +88,53 @@ pub fn validate(req: &SigninRequest) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the wrapper writes the system + extra CA bundle inside the helper.
+pub const CA_BUNDLE: &str = "/tmp/workfort-ca-bundle.pem";
+/// `$0` of the wrapper script.
+const WRAPPER_ARG0: &str = "workfort-signin";
+
+/// A POSIX `sh` preamble run in the helper before `exec "$@"`-ing the vendor
+/// CLI. The vendor CLIs don't read `ADJUTANT_PROXY_FILE` /
+/// `ADJUTANT_EXTRA_CA_FILE` themselves, so it turns those files into the
+/// usual proxy and CA variables inside the container only: the proxy
+/// credentials never appear in the container's env (`docker inspect`).
+/// Only literal `HTTP_PROXY=`, `HTTPS_PROXY=` and `NO_PROXY=` lines are taken,
+/// without `eval` or word splitting.
+pub fn wrapper_script(ca_bundle: &str, unset_dbus: bool) -> String {
+    let mut s = String::from(
+        r#"set -eu
+if [ -n "${ADJUTANT_PROXY_FILE:-}" ] && [ -r "$ADJUTANT_PROXY_FILE" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%"$(printf '\r')"}
+    case "$line" in
+      HTTP_PROXY=*) v=${line#HTTP_PROXY=}; export HTTP_PROXY="$v" http_proxy="$v" ;;
+      HTTPS_PROXY=*) v=${line#HTTPS_PROXY=}; export HTTPS_PROXY="$v" https_proxy="$v" ;;
+      NO_PROXY=*) v=${line#NO_PROXY=}; export NO_PROXY="$v" no_proxy="$v" ;;
+    esac
+  done < "$ADJUTANT_PROXY_FILE"
+fi
+if [ -n "${ADJUTANT_EXTRA_CA_FILE:-}" ] && [ -r "$ADJUTANT_EXTRA_CA_FILE" ]; then
+  export NODE_EXTRA_CA_CERTS="$ADJUTANT_EXTRA_CA_FILE"
+"#,
+    );
+    s.push_str(&format!("  b='{}'\n", ca_bundle.replace('\'', "'\\''")));
+    s.push_str(
+        r#"  : > "$b"
+  for sys in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+    if [ -r "$sys" ]; then cat "$sys" >> "$b"; break; fi
+  done
+  cat "$ADJUTANT_EXTRA_CA_FILE" >> "$b"
+  export SSL_CERT_FILE="$b" CURL_CA_BUNDLE="$b"
+fi
+"#,
+    );
+    if unset_dbus {
+        s.push_str("unset DBUS_SESSION_BUS_ADDRESS\n");
+    }
+    s.push_str("exec \"$@\"\n");
+    s
+}
+
 pub fn helper_spec(
     m: &StackManifest,
     req: &SigninRequest,
@@ -101,11 +148,9 @@ pub fn helper_spec(
     let mut spec = ContainerSpec::new(container_name(&req.provider_id), m.adjutant.acp.reference());
     spec.labels = labels(&[(LABEL_SERVICE, "signin"), (LABEL_SIGNIN, &req.provider_id)]);
     harden(&mut spec);
-    let mut entry = Vec::new();
-    if req.kind == "github_copilot" {
-        // Without a session bus `@github/copilot` keeps its sign-in in $COPILOT_HOME.
-        entry.extend(["env", "-u", "DBUS_SESSION_BUS_ADDRESS"].map(String::from));
-    }
+    // Without a session bus `@github/copilot` keeps its sign-in in $COPILOT_HOME.
+    let script = wrapper_script(CA_BUNDLE, req.kind == "github_copilot");
+    let mut entry: Vec<String> = vec!["/bin/sh".into(), "-c".into(), script, WRAPPER_ARG0.into()];
     entry.extend(kind.command.iter().cloned());
     spec.entrypoint = Some(entry);
     spec.env = kind
@@ -347,10 +392,172 @@ mod tests {
         }
         let cp = helper_spec(m, &req("github_copilot"), &net).unwrap();
         assert_eq!(cp.env_value("COPILOT_HOME"), Some("/state/copilot"));
-        assert_eq!(
-            &cp.entrypoint.unwrap()[..3],
-            &["env", "-u", "DBUS_SESSION_BUS_ADDRESS"]
+        let entry = cp.entrypoint.unwrap();
+        assert_eq!(&entry[..2], &["/bin/sh", "-c"]);
+        assert!(entry[2].contains("unset DBUS_SESSION_BUS_ADDRESS"));
+        assert!(entry[2].trim_end().ends_with(r#"exec "$@""#));
+        assert_eq!(entry[3], "workfort-signin");
+        assert_eq!(&entry[4..], &["/opt/workfort/tools/bin/copilot", "login"]);
+    }
+
+    #[test]
+    fn wrapper_wraps_every_vendor_cli_without_leaking_secrets_into_env() {
+        let m = manifest::embedded();
+        let net = NetworkRuntime {
+            volume: Some("workfort-network".into()),
+            env: vec![
+                (
+                    "ADJUTANT_PROXY_FILE".into(),
+                    "/run/workfort/network/proxy.env".into(),
+                ),
+                (
+                    "ADJUTANT_EXTRA_CA_FILE".into(),
+                    "/run/workfort/network/extra-ca.pem".into(),
+                ),
+            ],
+        };
+        for (kind, cli) in [
+            (
+                "claude",
+                vec!["/opt/workfort/tools/bin/claude", "setup-token"],
+            ),
+            ("antigravity", vec!["/opt/workfort/tools/bin/agy", "login"]),
+        ] {
+            let s = helper_spec(m, &req(kind), &net).unwrap();
+            let entry = s.entrypoint.clone().unwrap();
+            assert_eq!(&entry[..2], &["/bin/sh", "-c"]);
+            assert!(!entry[2].contains("DBUS_SESSION_BUS_ADDRESS"));
+            assert!(!entry[2].contains("eval"));
+            assert_eq!(&entry[4..], cli.as_slice());
+            // Only the file paths are in the env; no proxy URLs or CA vars.
+            for k in [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "NO_PROXY",
+                "NODE_EXTRA_CA_CERTS",
+                "SSL_CERT_FILE",
+                "CURL_CA_BUNDLE",
+                "ADJUTANT_CLAUDE_CREDENTIALS_FILE",
+                "ADJUTANT_GEMINI_TOKEN_FILE",
+            ] {
+                assert_eq!(s.env_value(k), None, "{kind}: {k}");
+            }
+            assert_eq!(
+                s.env_value("ADJUTANT_PROXY_FILE"),
+                Some("/run/workfort/network/proxy.env")
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    fn run_wrapper(
+        dir: &std::path::Path,
+        unset_dbus: bool,
+        env: &[(&str, String)],
+    ) -> std::collections::HashMap<String, String> {
+        let bundle = dir.join("bundle.pem");
+        let script = wrapper_script(bundle.to_str().unwrap(), unset_dbus);
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", &script, "workfort-signin", "env"]);
+        cmd.env_remove("HTTP_PROXY")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("https_proxy")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .env_remove("NODE_EXTRA_CA_CERTS")
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("CURL_CA_BUNDLE")
+            .env_remove("ADJUTANT_PROXY_FILE")
+            .env_remove("ADJUTANT_EXTRA_CA_FILE")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/bus");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
         );
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapper_exports_proxy_and_ca_from_files_literally() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = dir.path().join("proxy.env");
+        std::fs::write(
+            &proxy,
+            "HTTP_PROXY=http://kaz:p%40ss@proxy.corp:3128\n\
+             HTTPS_PROXY=http://kaz:p%40ss@proxy.corp:3128 $(touch pwned) *\r\n\
+             NO_PROXY=localhost,127.0.0.1\n\
+             EVIL=$(touch pwned)\n\
+             PATH=/nowhere",
+        )
+        .unwrap();
+        let ca = dir.path().join("extra-ca.pem");
+        std::fs::write(
+            &ca,
+            "-----BEGIN CERTIFICATE-----\nCORP\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let env = run_wrapper(
+            dir.path(),
+            true,
+            &[
+                ("ADJUTANT_PROXY_FILE", proxy.to_str().unwrap().into()),
+                ("ADJUTANT_EXTRA_CA_FILE", ca.to_str().unwrap().into()),
+            ],
+        );
+        let http = "http://kaz:p%40ss@proxy.corp:3128";
+        let https = "http://kaz:p%40ss@proxy.corp:3128 $(touch pwned) *";
+        assert_eq!(env["HTTP_PROXY"], http);
+        assert_eq!(env["http_proxy"], http);
+        assert_eq!(env["HTTPS_PROXY"], https);
+        assert_eq!(env["https_proxy"], https);
+        assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1");
+        assert_eq!(env["no_proxy"], "localhost,127.0.0.1");
+        assert!(!env.contains_key("EVIL"));
+        assert_ne!(env.get("PATH").map(String::as_str), Some("/nowhere"));
+        assert!(!dir.path().join("pwned").exists());
+        assert!(!std::path::Path::new("pwned").exists());
+        assert!(!env.contains_key("DBUS_SESSION_BUS_ADDRESS"));
+
+        let bundle = dir.path().join("bundle.pem");
+        assert_eq!(env["NODE_EXTRA_CA_CERTS"], ca.to_str().unwrap());
+        assert_eq!(env["SSL_CERT_FILE"], bundle.to_str().unwrap());
+        assert_eq!(env["CURL_CA_BUNDLE"], bundle.to_str().unwrap());
+        let pem = std::fs::read_to_string(&bundle).unwrap();
+        assert!(pem.trim_end().ends_with("CORP\n-----END CERTIFICATE-----"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapper_is_a_no_op_without_network_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = run_wrapper(dir.path(), false, &[]);
+        for k in [
+            "HTTP_PROXY",
+            "https_proxy",
+            "NO_PROXY",
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_FILE",
+            "CURL_CA_BUNDLE",
+        ] {
+            assert!(!env.contains_key(k), "{k}");
+        }
+        // DBUS is only unset for github_copilot.
+        assert_eq!(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/bus");
+        assert!(!dir.path().join("bundle.pem").exists());
     }
 
     #[test]
@@ -385,7 +592,8 @@ mod tests {
 
     #[tokio::test]
     async fn successful_helper_calls_flow_signed_in() {
-        let hits: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+        type Hits = Arc<Mutex<Vec<(String, Option<String>)>>>;
+        let hits: Hits = Arc::default();
         let h2 = hits.clone();
         let app = Router::new().route(
             "/v1/agent-providers/{id}/signed-in",

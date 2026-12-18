@@ -906,10 +906,12 @@ mod tests {
 
     /// Records every token-endpoint form so the tests can check which
     /// client-authentication fields were sent.
-    async fn spawn_token_recorder() -> (OidcDiscovery, Arc<Mutex<Vec<HashMap<String, String>>>>) {
-        let forms: Arc<Mutex<Vec<HashMap<String, String>>>> = Arc::default();
+    type Forms = Arc<Mutex<Vec<HashMap<String, String>>>>;
+
+    async fn spawn_token_recorder() -> (OidcDiscovery, Forms) {
+        let forms: Forms = Arc::default();
         async fn token_ep(
-            State(forms): State<Arc<Mutex<Vec<HashMap<String, String>>>>>,
+            State(forms): State<Forms>,
             Form(form): Form<HashMap<String, String>>,
         ) -> Json<serde_json::Value> {
             forms.lock().unwrap().push(form);

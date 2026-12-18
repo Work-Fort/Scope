@@ -294,6 +294,7 @@ pub async fn local_logs(
 #[tauri::command]
 pub async fn local_reset(
     app: AppHandle,
+    state: State<'_, AppState>,
     local: State<'_, LocalState>,
     confirm: bool,
     engine_endpoint: Option<String>,
@@ -303,7 +304,20 @@ pub async fn local_reset(
     }
     let _op = local.op.lock().await;
     let (_, engine) = local.engine(engine_endpoint.as_deref())?;
-    local.orchestrator(&app, engine).reset(confirm).await
+    local.orchestrator(&app, engine).reset(confirm).await?;
+    clear_local_session(&state).await;
+    Ok(())
+}
+
+/// Forget the Local WorkFort's sign-in: its tokens were signed by the Pylon
+/// that `local_reset` just deleted, so a re-init on the same port must not
+/// reuse them.
+pub(crate) async fn clear_local_session(state: &AppState) {
+    if let Err(e) = state.store.delete_oidc_session(LOCAL_FORT_ID).await {
+        log::warn!("clearing the Local WorkFort OIDC session: {e}");
+    }
+    state.tokens.remove(LOCAL_FORT_ID);
+    state.clear_discovered_services(LOCAL_FORT_ID);
 }
 
 // ── Network settings ────────────────────────────────────────────────────
@@ -556,5 +570,67 @@ pub fn on_exit(app: &AppHandle) {
         Ok(Ok(())) => log::info!("Local WorkFort stopped on quit"),
         Ok(Err(e)) => log::warn!("stopping Local WorkFort on quit: {e}"),
         Err(_) => log::warn!("stopping Local WorkFort on quit timed out"),
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+    use scope_core::domain::{FortTokens, StoredOidcSession};
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn reset_forgets_the_local_fort_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = scope_core::open_store(":memory:").await.unwrap();
+        let state = AppState::new("http://127.0.0.1:9", store, dir.path().to_path_buf());
+        let stored: StoredOidcSession = serde_json::from_value(serde_json::json!({
+            "fort_name": LOCAL_FORT_ID, "server_url": "http://127.0.0.1:16180",
+            "issuer_url": "http://127.0.0.1:16180", "client_id": "c",
+            "redirect_uri": "r", "oidc_token": "old", "oidc_refresh_token": "r1"
+        }))
+        .unwrap();
+        state.store.upsert_oidc_session(&stored).await.unwrap();
+        state.tokens.set(
+            LOCAL_FORT_ID,
+            FortTokens {
+                jwt: "old".into(),
+                refresh_token: "r1".into(),
+                expiry: Instant::now(),
+                auth_url: "http://127.0.0.1:16180".into(),
+            },
+        );
+        state
+            .discovered_services
+            .lock()
+            .unwrap()
+            .insert(LOCAL_FORT_ID.into(), Vec::new());
+        state
+            .services_last_refreshed
+            .lock()
+            .unwrap()
+            .insert(LOCAL_FORT_ID.into(), Instant::now());
+
+        clear_local_session(&state).await;
+
+        assert!(state
+            .store
+            .get_oidc_session(LOCAL_FORT_ID)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(state.tokens.get(LOCAL_FORT_ID).is_none());
+        assert!(!state
+            .discovered_services
+            .lock()
+            .unwrap()
+            .contains_key(LOCAL_FORT_ID));
+        assert!(!state
+            .services_last_refreshed
+            .lock()
+            .unwrap()
+            .contains_key(LOCAL_FORT_ID));
+        // Idempotent: nothing stored is fine.
+        clear_local_session(&state).await;
     }
 }
