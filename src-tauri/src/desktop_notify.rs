@@ -140,6 +140,11 @@ pub fn show<R: tauri::Runtime>(
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+    // macOS/Windows: the plugin shows the toast but reports no click, so the
+    // route is dropped and a click only brings the app forward (macOS) or does
+    // nothing (Windows). Click routing needs native hooks
+    // (UNUserNotificationCenter delegate / WinRT ToastNotification.Activated
+    // with an AUMID): see docs/desktop-macos-windows.md, "Native toasts".
     #[cfg(not(target_os = "linux"))]
     {
         use tauri_plugin_notification::NotificationExt;

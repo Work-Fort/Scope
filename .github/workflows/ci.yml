@@ -55,3 +55,57 @@ jobs:
           AUR_CARGO_CACHE="$HOME/.cache/aur-build/cargo" \
           AUR_PNPM_CACHE="$HOME/.cache/aur-build/pnpm" \
             ./aur/test-build.sh
+
+  desktop-check:
+    name: Desktop check (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            target: aarch64-apple-darwin
+            run_tests: true
+          # Intel macOS is cross-compiled on the Apple Silicon runner.
+          - runner: macos-14
+            target: x86_64-apple-darwin
+            run_tests: false
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            run_tests: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+          targets: ${{ matrix.target }}
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: desktop-check-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: desktop-check-${{ matrix.target }}-
+      # `tauri::generate_context!` embeds web/shell/dist.
+      - name: Build web shell
+        shell: bash
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web/shell build
+      - name: cargo test (src-tauri)
+        if: matrix.run_tests
+        shell: bash
+        run: cargo test --locked -p workfort --target "${{ matrix.target }}"
+      - name: cargo check --tests (src-tauri)
+        if: ${{ !matrix.run_tests }}
+        shell: bash
+        run: cargo check --locked --tests -p workfort --target "${{ matrix.target }}"
