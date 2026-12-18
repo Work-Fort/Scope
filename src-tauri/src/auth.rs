@@ -649,6 +649,21 @@ pub async fn start_oidc_login(
     })
 }
 
+/// The confidential-client secret of a Local WorkFort (`client_secret_post`),
+/// loaded from the OS keychain (or its `0600` file fallback). Other forts are
+/// public PKCE clients and get `None`.
+fn local_client_secret(issuer_url: &str) -> Option<String> {
+    #[cfg(desktop)]
+    {
+        crate::local::client_secret_for_issuer(issuer_url)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = issuer_url;
+        None
+    }
+}
+
 /// Tauri command: finish OIDC PKCE callback, exchange code for tokens, and exchange for a Sharkfin session.
 #[tauri::command]
 pub async fn complete_oidc_callback(
@@ -663,12 +678,14 @@ pub async fn complete_oidc_callback(
     let code =
         oidc::parse_callback_url(&callback_url, &pending.pkce.state).map_err(|e| e.to_string())?;
 
+    let client_secret = local_client_secret(&pending.config.issuer_url);
     let oidc_tokens = oidc::exchange_code(
         &state.client,
         &pending.discovery,
         &pending.config,
         &pending.pkce.verifier,
         &code,
+        client_secret.as_deref(),
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -902,11 +919,13 @@ pub async fn refresh_oidc_token(state: &AppState, fort: &str) -> Option<String> 
         }
     };
 
+    let client_secret = local_client_secret(&stored.issuer_url);
     let refreshed = match oidc::refresh_tokens(
         &state.client,
         &discovery,
         &stored.client_id,
         &refresh_tok,
+        client_secret.as_deref(),
     )
     .await
     {

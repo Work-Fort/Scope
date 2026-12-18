@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn loads_empty_or_valid_pem_file() {
         let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        writeln!(tmp, "").unwrap();
+        writeln!(tmp).unwrap();
         build_rustls_config(&[tmp.path().to_path_buf()]).unwrap();
     }
 }

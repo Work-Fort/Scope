@@ -1,0 +1,1497 @@
+//! Local WorkFort lifecycle: `local_init`, `local_start`, `local_stop`,
+//! `local_status`, `local_logs`, `local_reset`.
+
+use super::engine::{
+    ContainerEngine, ContainerSpec, ContainerSummary, EngineError, MountSpec, NetworkAttach,
+    PortPublish,
+};
+use super::manifest::{ServiceSpec, StackManifest};
+use super::preflight::{engine_socket_bind_source, Platform};
+use super::secrets::{oidc_client_secret_key, SecretStore};
+use super::state::{LocalConfig, LocalFortEntry, LocalPaths, LOCAL_FORT_ID};
+use super::{LABEL_LOCAL, LABEL_SEED, LABEL_SERVICE, NETWORK, SEED_CONSUMERS, SERVICES};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Where Flow finds the engine socket (Flow's `--local-engine-socket` default).
+pub const FLOW_ENGINE_SOCKET: &str = "/run/workfort/engine.sock";
+/// The schema every seed file carries.
+pub const SEED_SCHEMA: &str = "workfort.local-seed/v1";
+const LOCAL_INIT_CONTAINER: &str = "workfort-pylon-init";
+const LOG_TAIL_ON_ERROR: usize = 40;
+
+pub fn container_name(service: &str) -> String {
+    format!("workfort-{service}")
+}
+
+pub fn data_volume(service: &str) -> String {
+    format!("workfort-{service}-data")
+}
+
+pub fn seed_volume(consumer: &str) -> String {
+    format!("workfort-seed-{consumer}")
+}
+
+/// `dev.workfort.local=1` plus `extra`.
+pub fn labels(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::from([(LABEL_LOCAL.to_string(), "1".to_string())]);
+    for (k, v) in extra {
+        m.insert((*k).to_string(), (*v).to_string());
+    }
+    m
+}
+
+/// Parses a numeric `<uid>:<gid>`.
+pub fn parse_owner(s: &str) -> Result<(u32, u32), String> {
+    let (u, g) = s
+        .split_once(':')
+        .ok_or_else(|| format!("owner {s} is not <uid>:<gid>"))?;
+    Ok((
+        u.parse().map_err(|_| format!("owner {s}: bad uid"))?,
+        g.parse().map_err(|_| format!("owner {s}: bad gid"))?,
+    ))
+}
+
+/// Host ports of the frozen block.
+#[derive(Debug, Clone, Copy)]
+pub struct HostPorts {
+    pub base: u16,
+}
+
+impl HostPorts {
+    pub fn host(&self, svc: &ServiceSpec, port: &str) -> u16 {
+        let p = svc.port(port).unwrap_or_else(|| svc.http());
+        self.base + p.host_offset
+    }
+
+    pub fn http(&self, svc: &ServiceSpec) -> u16 {
+        self.base + svc.http().host_offset
+    }
+
+    pub fn url(&self, svc: &ServiceSpec) -> String {
+        format!("http://127.0.0.1:{}", self.http(svc))
+    }
+}
+
+fn svc<'a>(m: &'a StackManifest, name: &str) -> &'a ServiceSpec {
+    m.service(name)
+        .unwrap_or_else(|| panic!("manifest validated: {name}"))
+}
+
+/// Pylon's loopback URL, which is also the token issuer.
+pub fn pylon_url(m: &StackManifest, ports: HostPorts) -> String {
+    ports.url(svc(m, "pylon"))
+}
+
+/// Who the local user is (`local-init --user-name` / `--user-display-name`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalUser {
+    pub user_name: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+/// The one-shot `pylon local-init` container.
+pub fn local_init_spec(m: &StackManifest, ports: HostPorts, user: &LocalUser) -> ContainerSpec {
+    let pylon = svc(m, "pylon");
+    let services: Vec<&str> = SERVICES.iter().copied().filter(|s| *s != "pylon").collect();
+    let mut cmd: Vec<String> = vec![
+        "local-init".into(),
+        "--db".into(),
+        "/data/pylon.db".into(),
+        "--seed-out".into(),
+        "/seed/".into(),
+        "--issuer".into(),
+        pylon_url(m, ports),
+        "--jwks-url".into(),
+        format!(
+            "http://pylon:{}/.well-known/jwks.json",
+            pylon.http().container
+        ),
+        "--user-name".into(),
+        user.user_name.clone(),
+    ];
+    if let Some(d) = user
+        .display_name
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+    {
+        cmd.push("--user-display-name".into());
+        cmd.push(d.to_string());
+    }
+    cmd.push("--services".into());
+    cmd.push(services.join(","));
+
+    let mut flag = |name: &str, value: String| {
+        cmd.push(name.into());
+        cmd.push(value);
+    };
+    flag("--owner", format!("pylon={}", pylon.owner));
+    // Scope reads its seed through the Engine API, as root.
+    flag("--owner", "scope=0:0".into());
+    for name in &services {
+        let s = svc(m, name);
+        flag("--owner", format!("{name}={}", s.owner));
+    }
+    for name in &services {
+        flag(
+            "--service-url",
+            format!("{name}={}", ports.url(svc(m, name))),
+        );
+    }
+    for name in &services {
+        let s = svc(m, name);
+        flag(
+            "--probe-url",
+            format!("{name}=http://{name}:{}", s.http().container),
+        );
+    }
+    for name in services.iter().filter(|n| **n != "flow") {
+        let s = svc(m, name);
+        let path = s.peer_path.as_deref().unwrap_or("");
+        flag(
+            "--peer-url",
+            format!("{name}=http://{name}:{}{path}", s.http().container),
+        );
+    }
+    for name in services.iter().filter(|n| **n != "flow") {
+        let s = svc(m, name);
+        flag(
+            "--worker-scopes",
+            format!("{name}={}", s.worker_scopes.join(",")),
+        );
+    }
+
+    let mut spec = ContainerSpec::new(LOCAL_INIT_CONTAINER, pylon.reference());
+    spec.cmd = cmd;
+    spec.user = Some("0:0".into());
+    spec.labels = labels(&[(LABEL_SERVICE, "pylon-init")]);
+    spec.mounts
+        .push(MountSpec::volume(data_volume("pylon"), "/data", false));
+    for c in SEED_CONSUMERS {
+        spec.mounts.push(MountSpec::volume(
+            seed_volume(c),
+            format!("/seed/{c}"),
+            false,
+        ));
+    }
+    spec
+}
+
+/// How a service container is started.
+#[derive(Debug, Clone)]
+pub struct ServiceOptions {
+    /// Mount the service's seed read-only at `/seed` (first start only).
+    pub with_seed: bool,
+    /// Host side of the engine socket Flow spawns workers with.
+    pub engine_socket: Option<String>,
+    pub max_workers: Option<u32>,
+}
+
+/// The long-running container of `service`.
+pub fn service_spec(
+    m: &StackManifest,
+    service: &str,
+    ports: HostPorts,
+    opts: &ServiceOptions,
+) -> ContainerSpec {
+    let s = svc(m, service);
+    let mut spec = ContainerSpec::new(container_name(service), s.reference());
+    spec.labels = labels(&[(LABEL_SERVICE, service)]);
+    spec.network = NetworkAttach::Named {
+        name: NETWORK.into(),
+        aliases: vec![service.into()],
+    };
+    spec.restart_policy = Some("unless-stopped".into());
+    for p in &s.ports {
+        spec.ports.push(PortPublish {
+            container_port: p.container,
+            host_ip: "127.0.0.1".into(),
+            host_port: ports.host(s, &p.name),
+        });
+    }
+    let seed = |spec: &mut ContainerSpec| {
+        if opts.with_seed {
+            spec.mounts
+                .push(MountSpec::volume(seed_volume(service), "/seed", true));
+        }
+    };
+    let env = |spec: &mut ContainerSpec, k: &str, v: String| spec.env.push((k.into(), v));
+    let http = s.http().container;
+
+    match service {
+        "pylon" => {
+            spec.cmd = [
+                "daemon",
+                "--local-auth",
+                "--db",
+                "/data/pylon.db",
+                "--bind",
+                "0.0.0.0",
+            ]
+            .map(String::from)
+            .to_vec();
+            spec.mounts
+                .push(MountSpec::volume(data_volume("pylon"), "/data", false));
+        }
+        "sharkfin" => {
+            env(&mut spec, "SHARKFIN_LOCAL_MODE", "true".into());
+            env(&mut spec, "SHARKFIN_DAEMON", format!("0.0.0.0:{http}"));
+            env(&mut spec, "XDG_STATE_HOME", "/data".into());
+            env(&mut spec, "SHARKFIN_MEDIA_MAX_UPLOAD", "500MiB".into());
+            spec.mounts
+                .push(MountSpec::volume(data_volume("sharkfin"), "/data", false));
+            seed(&mut spec);
+        }
+        "hive" => {
+            env(&mut spec, "HIVE_LOCAL_MODE", "true".into());
+            env(&mut spec, "HIVE_BIND", "0.0.0.0".into());
+            env(&mut spec, "HIVE_DB", "/data/hive.db".into());
+            spec.mounts
+                .push(MountSpec::volume(data_volume("hive"), "/data", false));
+            seed(&mut spec);
+        }
+        "flow" => {
+            env(&mut spec, "FLOW_WORKER_RUNTIME", "local".into());
+            env(&mut spec, "FLOW_BIND", "0.0.0.0".into());
+            env(&mut spec, "XDG_STATE_HOME", "/data".into());
+            env(
+                &mut spec,
+                "FLOW_LOCAL_WORKER_IMAGE",
+                m.adjutant.acp.reference(),
+            );
+            env(
+                &mut spec,
+                "FLOW_LOCAL_OPENAI_WORKER_IMAGE",
+                m.adjutant.openai.reference(),
+            );
+            env(&mut spec, "FLOW_LOCAL_NETWORK", NETWORK.into());
+            env(&mut spec, "FLOW_LOCAL_TOOLS_VOLUME", m.tools.volume.clone());
+            env(&mut spec, "FLOW_LOCAL_TOOLS_MOUNT", m.tools.mount.clone());
+            env(
+                &mut spec,
+                "FLOW_LOCAL_FLOW_URL",
+                format!("http://flow:{http}"),
+            );
+            env(
+                &mut spec,
+                "FLOW_LOCAL_ENGINE_SOCKET",
+                FLOW_ENGINE_SOCKET.into(),
+            );
+            if let Some(n) = opts.max_workers {
+                env(&mut spec, "FLOW_LOCAL_MAX_WORKERS", n.to_string());
+            }
+            spec.mounts
+                .push(MountSpec::volume(data_volume("flow"), "/data", false));
+            seed(&mut spec);
+            if let Some(sock) = &opts.engine_socket {
+                spec.mounts
+                    .push(MountSpec::bind(sock.clone(), FLOW_ENGINE_SOCKET, false));
+            }
+        }
+        "combine" => {
+            spec.cmd = vec!["serve".into(), "--local-mode".into()];
+            env(
+                &mut spec,
+                "COMBINE_HTTP_PUBLIC_URL",
+                format!("http://127.0.0.1:{}", ports.http(s)),
+            );
+            env(
+                &mut spec,
+                "COMBINE_HTTP_INTERNAL_URLS",
+                format!("http://combine:{http}"),
+            );
+            spec.mounts.push(MountSpec::volume(
+                data_volume("combine"),
+                "/combine-data",
+                false,
+            ));
+            seed(&mut spec);
+        }
+        _ => {}
+    }
+    spec
+}
+
+/// What Scope keeps from `/seed/scope/seed.json`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScopeSeed {
+    pub schema: String,
+    pub service: String,
+    pub oidc: ScopeSeedOidc,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ScopeSeedOidc {
+    pub issuer: String,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    pub client_secret: String,
+}
+
+impl std::fmt::Debug for ScopeSeedOidc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScopeSeedOidc")
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[redacted]")
+            .finish()
+    }
+}
+
+pub fn parse_scope_seed(bytes: &[u8], expected_issuer: &str) -> Result<ScopeSeed, String> {
+    let seed: ScopeSeed =
+        serde_json::from_slice(bytes).map_err(|e| format!("invalid scope seed: {e}"))?;
+    if seed.schema != SEED_SCHEMA {
+        return Err(format!("unsupported seed schema {}", seed.schema));
+    }
+    if seed.service != "scope" {
+        return Err(format!("seed is for {}, not scope", seed.service));
+    }
+    if seed.oidc.client_secret.trim().is_empty() {
+        return Err("the scope seed has no oidc.client_secret".into());
+    }
+    if seed.oidc.issuer.trim_end_matches('/') != expected_issuer.trim_end_matches('/') {
+        return Err(format!(
+            "the seed's issuer {} is not {expected_issuer}",
+            seed.oidc.issuer
+        ));
+    }
+    Ok(seed)
+}
+
+/// HTTP health checks of the published ports.
+#[async_trait]
+pub trait HttpProbe: Send + Sync {
+    async fn healthy(&self, url: &str) -> bool;
+}
+
+pub struct ReqwestProbe(pub reqwest::Client);
+
+#[async_trait]
+impl HttpProbe for ReqwestProbe {
+    async fn healthy(&self, url: &str) -> bool {
+        matches!(
+            self.0.get(url).timeout(Duration::from_secs(3)).send().await,
+            Ok(r) if r.status().is_success()
+        )
+    }
+}
+
+/// One `local://boot-progress` event.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BootProgress {
+    /// `pull`, `network`, `volumes`, `local_init`, `seed`, `start`, `health`,
+    /// `seed_cleanup`, `register`, `stop`, `reset`, `done`.
+    pub step: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// `running`, `done` or `error`.
+    pub status: String,
+    pub message: String,
+}
+
+pub type ProgressFn = Arc<dyn Fn(BootProgress) + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceStatus {
+    pub name: String,
+    pub container: String,
+    /// Engine state (`running`, `exited`, …) or `missing`.
+    pub state: String,
+    pub healthy: bool,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalStatus {
+    pub initialized: bool,
+    pub port_base: Option<u16>,
+    pub pylon_url: Option<String>,
+    pub fort: Option<LocalFortEntry>,
+    pub services: Vec<ServiceStatus>,
+    /// Other Local WorkFort containers (agent workers, helpers).
+    pub others: Vec<ContainerSummary>,
+}
+
+pub struct Orchestrator {
+    pub engine: Arc<dyn ContainerEngine>,
+    pub manifest: StackManifest,
+    pub paths: LocalPaths,
+    pub secrets: Arc<SecretStore>,
+    pub probe: Arc<dyn HttpProbe>,
+    pub progress: ProgressFn,
+    pub platform: Platform,
+    pub health_timeout: Duration,
+    pub health_interval: Duration,
+}
+
+fn ignore_missing(r: Result<(), EngineError>) -> Result<(), String> {
+    match r {
+        Ok(()) | Err(EngineError::NotFound(_)) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+impl Orchestrator {
+    fn emit(&self, step: &str, service: Option<&str>, status: &str, message: impl Into<String>) {
+        (self.progress)(BootProgress {
+            step: step.into(),
+            service: service.map(str::to_string),
+            status: status.into(),
+            message: message.into(),
+        });
+    }
+
+    fn fail(&self, step: &str, service: Option<&str>, e: impl std::fmt::Display) -> String {
+        let msg = e.to_string();
+        self.emit(step, service, "error", msg.clone());
+        msg
+    }
+
+    fn require_config(&self) -> Result<LocalConfig, String> {
+        match self.paths.load_config()? {
+            Some(c) if c.initialized => Ok(c),
+            _ => Err("Local WorkFort is not initialized".into()),
+        }
+    }
+
+    fn service_options(
+        &self,
+        cfg: &LocalConfig,
+        with_seed: bool,
+        max_workers: Option<u32>,
+    ) -> ServiceOptions {
+        ServiceOptions {
+            with_seed,
+            engine_socket: engine_socket_bind_source(
+                self.platform,
+                &cfg.engine_flavor,
+                &cfg.engine_endpoint,
+            ),
+            max_workers,
+        }
+    }
+
+    /// Initializes a new Local WorkFort with the port block chosen by preflight.
+    pub async fn init(
+        &self,
+        cfg: LocalConfig,
+        user: &LocalUser,
+        max_workers: Option<u32>,
+    ) -> Result<LocalFortEntry, String> {
+        if let Some(existing) = self.paths.load_config()? {
+            if existing.initialized {
+                return Err(
+                    "Local WorkFort is already initialized; start it, or reset it first".into(),
+                );
+            }
+        }
+        // A failed earlier attempt may have left a half-initialized Pylon
+        // database, which `local-init` would not seed again.
+        self.remove_resources().await?;
+
+        let cfg = LocalConfig {
+            initialized: false,
+            initialized_at: None,
+            max_workers,
+            ..cfg
+        };
+        // Freeze the port block before the issuer is baked into tokens.
+        self.paths.save_config(&cfg)?;
+        let ports = HostPorts {
+            base: cfg.port_base,
+        };
+        let m = &self.manifest;
+
+        for image in &m.all_images() {
+            self.emit("pull", None, "running", format!("Downloading {image}"));
+            self.engine
+                .pull_image(image)
+                .await
+                .map_err(|e| self.fail("pull", None, e))?;
+        }
+        self.emit("pull", None, "done", "Images downloaded");
+
+        if !self
+            .engine
+            .network_exists(NETWORK)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            self.engine
+                .create_network(NETWORK, &labels(&[]))
+                .await
+                .map_err(|e| self.fail("network", None, e))?;
+        }
+        self.emit("network", None, "done", format!("Network {NETWORK} ready"));
+
+        for s in SERVICES {
+            self.engine
+                .create_volume(&data_volume(s), &labels(&[(LABEL_SERVICE, s)]))
+                .await
+                .map_err(|e| self.fail("volumes", Some(s), e))?;
+        }
+        self.engine
+            .create_volume(&m.tools.volume, &labels(&[(LABEL_SERVICE, "tools")]))
+            .await
+            .map_err(|e| self.fail("volumes", None, e))?;
+        for c in SEED_CONSUMERS {
+            self.engine
+                .create_volume(&seed_volume(c), &labels(&[(LABEL_SEED, "1")]))
+                .await
+                .map_err(|e| self.fail("volumes", Some(c), e))?;
+        }
+        self.emit("volumes", None, "done", "Volumes created");
+
+        // One-shot `pylon local-init`.
+        self.emit(
+            "local_init",
+            Some("pylon"),
+            "running",
+            "Creating keys and the local user",
+        );
+        let init = local_init_spec(m, ports, user);
+        self.engine
+            .create_container(&init)
+            .await
+            .map_err(|e| self.fail("local_init", Some("pylon"), e))?;
+        self.engine
+            .start_container(&init.name)
+            .await
+            .map_err(|e| self.fail("local_init", Some("pylon"), e))?;
+        let code = self
+            .engine
+            .wait_container(&init.name)
+            .await
+            .map_err(|e| self.fail("local_init", Some("pylon"), e))?;
+        if code != 0 {
+            let logs = self
+                .engine
+                .logs(&init.name, LOG_TAIL_ON_ERROR)
+                .await
+                .unwrap_or_default();
+            let _ = self.engine.remove_container(&init.name).await;
+            return Err(self.fail(
+                "local_init",
+                Some("pylon"),
+                format!("pylon local-init exited with {code}: {}", logs.trim()),
+            ));
+        }
+
+        // Keep the app's OIDC client secret; nothing else leaves the seed volumes.
+        let read = self
+            .engine
+            .read_file(&init.name, "/seed/scope/seed.json")
+            .await;
+        let _ = self.engine.remove_container(&init.name).await;
+        let bytes = read.map_err(|e| self.fail("seed", None, e))?;
+        let seed = parse_scope_seed(&bytes, &pylon_url(m, ports))
+            .map_err(|e| self.fail("seed", None, e))?;
+        self.secrets
+            .set(
+                &oidc_client_secret_key(LOCAL_FORT_ID),
+                &seed.oidc.client_secret,
+            )
+            .map_err(|e| self.fail("seed", None, e))?;
+        self.emit(
+            "local_init",
+            Some("pylon"),
+            "done",
+            "Keys and local user created",
+        );
+
+        // First start, with seeds.
+        let opts = self.service_options(&cfg, true, max_workers);
+        for s in SERVICES {
+            self.create_and_start(&service_spec(m, s, ports, &opts))
+                .await?;
+        }
+        self.wait_healthy(ports).await?;
+
+        // Restart without the seed mounts so the seed volumes can go.
+        let opts = self.service_options(&cfg, false, max_workers);
+        for s in SERVICES.iter().filter(|s| **s != "pylon") {
+            self.recreate(&service_spec(m, s, ports, &opts)).await?;
+        }
+        self.wait_healthy(ports).await?;
+        self.remove_seed_volumes().await?;
+
+        let fort = LocalFortEntry::new(&pylon_url(m, ports));
+        self.paths.write(&self.paths.fort(), &fort)?;
+        let cfg = LocalConfig {
+            initialized: true,
+            initialized_at: Some(jiff::Timestamp::now().to_string()),
+            ..cfg
+        };
+        self.paths.save_config(&cfg)?;
+        self.emit("register", None, "done", format!("{} is ready", fort.name));
+        self.emit("done", None, "done", "Local WorkFort is running");
+        Ok(fort)
+    }
+
+    async fn create_and_start(&self, spec: &ContainerSpec) -> Result<(), String> {
+        let service = spec.labels.get(LABEL_SERVICE).cloned();
+        let service = service.as_deref();
+        self.emit(
+            "start",
+            service,
+            "running",
+            format!("Starting {}", spec.name),
+        );
+        self.engine
+            .create_container(spec)
+            .await
+            .map_err(|e| self.fail("start", service, e))?;
+        self.engine
+            .start_container(&spec.name)
+            .await
+            .map_err(|e| self.fail("start", service, e))?;
+        Ok(())
+    }
+
+    async fn recreate(&self, spec: &ContainerSpec) -> Result<(), String> {
+        let _ = self.engine.stop_container(&spec.name).await;
+        ignore_missing(self.engine.remove_container(&spec.name).await)?;
+        self.create_and_start(spec).await
+    }
+
+    /// Waits until every service answers its health check.
+    pub async fn wait_healthy(&self, ports: HostPorts) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + self.health_timeout;
+        for name in SERVICES {
+            let s = svc(&self.manifest, name);
+            let url = format!("{}{}", ports.url(s), s.health_path);
+            self.emit(
+                "health",
+                Some(name),
+                "running",
+                format!("Waiting for {name}"),
+            );
+            loop {
+                if self.probe.healthy(&url).await {
+                    self.emit("health", Some(name), "done", format!("{name} is healthy"));
+                    break;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    let logs = self
+                        .engine
+                        .logs(&container_name(name), LOG_TAIL_ON_ERROR)
+                        .await
+                        .unwrap_or_default();
+                    return Err(self.fail(
+                        "health",
+                        Some(name),
+                        format!("{name} did not become healthy: {}", logs.trim()),
+                    ));
+                }
+                tokio::time::sleep(self.health_interval).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes every seed volume (the whole volume) and checks that it is gone.
+    pub async fn remove_seed_volumes(&self) -> Result<(), String> {
+        let mut names: Vec<String> = SEED_CONSUMERS.iter().map(|c| seed_volume(c)).collect();
+        for v in self
+            .engine
+            .list_volumes(LABEL_SEED, "1")
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            if !names.contains(&v) {
+                names.push(v);
+            }
+        }
+        for v in &names {
+            ignore_missing(self.engine.remove_volume(v).await)
+                .map_err(|e| self.fail("seed_cleanup", None, e))?;
+        }
+        for v in &names {
+            if self
+                .engine
+                .volume_exists(v)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                return Err(self.fail(
+                    "seed_cleanup",
+                    None,
+                    format!("seed volume {v} could not be removed"),
+                ));
+            }
+        }
+        self.emit("seed_cleanup", None, "done", "Seed volumes removed");
+        Ok(())
+    }
+
+    /// Starts an initialized Local WorkFort, recreating containers whose image
+    /// changed with an app update (volumes stay).
+    pub async fn start(&self) -> Result<LocalStatus, String> {
+        let cfg = self.require_config()?;
+        let max_workers = cfg.max_workers;
+        let ports = HostPorts {
+            base: cfg.port_base,
+        };
+        if !self
+            .engine
+            .network_exists(NETWORK)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            self.engine
+                .create_network(NETWORK, &labels(&[]))
+                .await
+                .map_err(|e| self.fail("network", None, e))?;
+        }
+        let existing = self.containers_by_name().await?;
+        let opts = self.service_options(&cfg, false, max_workers);
+        for name in SERVICES {
+            let spec = service_spec(&self.manifest, name, ports, &opts);
+            match existing.get(&spec.name) {
+                Some(c) if c.image == spec.image => {
+                    if c.state != "running" {
+                        self.emit("start", Some(name), "running", format!("Starting {name}"));
+                        self.engine
+                            .start_container(&spec.name)
+                            .await
+                            .map_err(|e| self.fail("start", Some(name), e))?;
+                    }
+                }
+                Some(_) => {
+                    if !self
+                        .engine
+                        .image_exists(&spec.image)
+                        .await
+                        .map_err(|e| e.to_string())?
+                    {
+                        self.engine
+                            .pull_image(&spec.image)
+                            .await
+                            .map_err(|e| self.fail("pull", Some(name), e))?;
+                    }
+                    self.recreate(&spec).await?;
+                }
+                None => {
+                    if !self
+                        .engine
+                        .image_exists(&spec.image)
+                        .await
+                        .map_err(|e| e.to_string())?
+                    {
+                        self.engine
+                            .pull_image(&spec.image)
+                            .await
+                            .map_err(|e| self.fail("pull", Some(name), e))?;
+                    }
+                    self.create_and_start(&spec).await?;
+                }
+            }
+        }
+        self.wait_healthy(ports).await?;
+        self.emit("done", None, "done", "Local WorkFort is running");
+        self.status().await
+    }
+
+    async fn containers_by_name(&self) -> Result<BTreeMap<String, ContainerSummary>, String> {
+        Ok(self
+            .engine
+            .list_containers(LABEL_LOCAL, "1")
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|c| (c.name.clone(), c))
+            .collect())
+    }
+
+    /// Stops every Local WorkFort container: agent workers first, then the services.
+    pub async fn stop(&self) -> Result<(), String> {
+        let all = self.containers_by_name().await?;
+        let service_names: Vec<String> = SERVICES.iter().map(|s| container_name(s)).collect();
+        let mut order: Vec<&ContainerSummary> = all
+            .values()
+            .filter(|c| !service_names.contains(&c.name))
+            .collect();
+        for name in service_names.iter().rev() {
+            if let Some(c) = all.get(name) {
+                order.push(c);
+            }
+        }
+        for c in order {
+            if c.state == "running" || c.state == "restarting" || c.state == "paused" {
+                self.emit("stop", None, "running", format!("Stopping {}", c.name));
+                ignore_missing(self.engine.stop_container(&c.name).await)
+                    .map_err(|e| self.fail("stop", None, e))?;
+            }
+        }
+        self.emit("stop", None, "done", "Local WorkFort stopped");
+        Ok(())
+    }
+
+    pub async fn status(&self) -> Result<LocalStatus, String> {
+        let cfg = self.paths.load_config()?;
+        let fort = self.paths.read::<LocalFortEntry>(&self.paths.fort())?;
+        let all = self.containers_by_name().await?;
+        let ports = cfg.as_ref().map(|c| HostPorts { base: c.port_base });
+        let mut services = Vec::new();
+        for name in SERVICES {
+            let s = svc(&self.manifest, name);
+            let cname = container_name(name);
+            let state = all
+                .get(&cname)
+                .map(|c| c.state.clone())
+                .unwrap_or_else(|| "missing".into());
+            let url = ports.map(|p| p.url(s));
+            let healthy = match (&url, state.as_str()) {
+                (Some(u), "running") => self.probe.healthy(&format!("{u}{}", s.health_path)).await,
+                _ => false,
+            };
+            services.push(ServiceStatus {
+                name: name.into(),
+                container: cname,
+                state,
+                healthy,
+                url,
+            });
+        }
+        let service_names: Vec<String> = SERVICES.iter().map(|s| container_name(s)).collect();
+        let others = all
+            .into_values()
+            .filter(|c| !service_names.contains(&c.name))
+            .collect();
+        Ok(LocalStatus {
+            initialized: cfg.as_ref().is_some_and(|c| c.initialized),
+            port_base: cfg.as_ref().map(|c| c.port_base),
+            pylon_url: ports.map(|p| pylon_url(&self.manifest, p)),
+            fort,
+            services,
+            others,
+        })
+    }
+
+    /// The last `tail` log lines of a service (`pylon`, …) or another Local
+    /// WorkFort container (`workfort-…`).
+    pub async fn logs(&self, service: &str, tail: usize) -> Result<String, String> {
+        let name = if SERVICES.contains(&service) {
+            container_name(service)
+        } else {
+            let all = self.containers_by_name().await?;
+            if !all.contains_key(service) {
+                return Err(format!("{service} is not a Local WorkFort container"));
+            }
+            service.to_string()
+        };
+        self.engine
+            .logs(&name, tail.clamp(1, 10_000))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Removes every `dev.workfort.local=1` container and volume, and the network.
+    async fn remove_resources(&self) -> Result<(), String> {
+        for c in self
+            .engine
+            .list_containers(LABEL_LOCAL, "1")
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            self.emit("reset", None, "running", format!("Removing {}", c.name));
+            ignore_missing(self.engine.remove_container(&c.name).await)?;
+        }
+        for v in self
+            .engine
+            .list_volumes(LABEL_LOCAL, "1")
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            ignore_missing(self.engine.remove_volume(&v).await)?;
+        }
+        if self
+            .engine
+            .network_exists(NETWORK)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            ignore_missing(self.engine.remove_network(NETWORK).await)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the Local WorkFort: containers, volumes, network, local state
+    /// and the stored client secret. Needs `confirm`.
+    pub async fn reset(&self, confirm: bool) -> Result<(), String> {
+        if !confirm {
+            return Err(
+                "resetting Local WorkFort deletes all of its data; confirm to continue".into(),
+            );
+        }
+        self.remove_resources()
+            .await
+            .map_err(|e| self.fail("reset", None, e))?;
+        self.paths.remove(&self.paths.config())?;
+        self.paths.remove(&self.paths.fort())?;
+        self.paths.remove(&self.paths.wizard())?;
+        self.secrets
+            .delete(&oidc_client_secret_key(LOCAL_FORT_ID))
+            .map_err(|e| self.fail("reset", None, e))?;
+        self.emit("reset", None, "done", "Local WorkFort was removed");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::local::engine::mock::MockEngine;
+    use crate::local::engine::MountKind;
+    use crate::local::manifest;
+    use std::sync::Mutex;
+
+    pub struct AlwaysHealthy;
+
+    #[async_trait]
+    impl HttpProbe for AlwaysHealthy {
+        async fn healthy(&self, _url: &str) -> bool {
+            true
+        }
+    }
+
+    struct NeverHealthy;
+
+    #[async_trait]
+    impl HttpProbe for NeverHealthy {
+        async fn healthy(&self, _url: &str) -> bool {
+            false
+        }
+    }
+
+    pub fn test_config() -> LocalConfig {
+        LocalConfig {
+            engine_endpoint: "unix:///var/run/docker.sock".into(),
+            engine_flavor: "docker".into(),
+            port_base: 16180,
+            host_alias: "host.docker.internal".into(),
+            initialized: false,
+            initialized_at: None,
+            max_workers: None,
+        }
+    }
+
+    pub fn scope_seed_json() -> Vec<u8> {
+        serde_json::json!({
+            "schema": SEED_SCHEMA,
+            "service": "scope",
+            "oidc": {
+                "issuer": "http://127.0.0.1:16180",
+                "jwks_url": "http://pylon:18000/.well-known/jwks.json",
+                "audience": "workfort-local",
+                "client_id": "workfort-app",
+                "client_secret": "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3I"
+            },
+            "human": {"sub": "u", "username": "kaz", "display_name": "Kaz", "role": "super_admin"}
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    pub struct Harness {
+        pub engine: Arc<MockEngine>,
+        pub orch: Orchestrator,
+        pub events: Arc<Mutex<Vec<BootProgress>>>,
+        pub _dir: tempfile::TempDir,
+    }
+
+    pub fn harness(probe: Arc<dyn HttpProbe>) -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(MockEngine::new());
+        engine.with(|s| {
+            s.files.insert(
+                (LOCAL_INIT_CONTAINER.into(), "/seed/scope/seed.json".into()),
+                scope_seed_json(),
+            );
+        });
+        let events: Arc<Mutex<Vec<BootProgress>>> = Arc::default();
+        let ev = events.clone();
+        let paths = LocalPaths::new(dir.path());
+        let orch = Orchestrator {
+            engine: engine.clone(),
+            manifest: manifest::embedded().clone(),
+            secrets: Arc::new(SecretStore::file_only(&paths.secrets_dir())),
+            paths,
+            probe,
+            progress: Arc::new(move |p| ev.lock().unwrap().push(p)),
+            platform: Platform::Linux,
+            health_timeout: Duration::from_millis(50),
+            health_interval: Duration::from_millis(5),
+        };
+        Harness {
+            engine,
+            orch,
+            events,
+            _dir: dir,
+        }
+    }
+
+    fn user() -> LocalUser {
+        LocalUser {
+            user_name: "kaz".into(),
+            display_name: Some("Kaz W".into()),
+        }
+    }
+
+    fn flag_values(cmd: &[String], flag: &str) -> Vec<String> {
+        cmd.windows(2)
+            .filter(|w| w[0] == flag)
+            .map(|w| w[1].clone())
+            .collect()
+    }
+
+    #[test]
+    fn local_init_command_owners_and_urls() {
+        let m = manifest::embedded();
+        let spec = local_init_spec(m, HostPorts { base: 16180 }, &user());
+        assert_eq!(spec.image, "ghcr.io/work-fort/pylon:v0.12.0");
+        assert_eq!(spec.user.as_deref(), Some("0:0"));
+        assert_eq!(spec.cmd[0], "local-init");
+        let one = |f: &str| flag_values(&spec.cmd, f)[0].clone();
+        assert_eq!(one("--seed-out"), "/seed/");
+        assert_eq!(one("--db"), "/data/pylon.db");
+        assert_eq!(one("--issuer"), "http://127.0.0.1:16180");
+        assert_eq!(
+            one("--jwks-url"),
+            "http://pylon:18000/.well-known/jwks.json"
+        );
+        assert_eq!(one("--user-name"), "kaz");
+        assert_eq!(one("--user-display-name"), "Kaz W");
+        assert_eq!(one("--services"), "sharkfin,hive,flow,combine");
+        let owners = flag_values(&spec.cmd, "--owner");
+        for o in [
+            "pylon=10001:10001",
+            "scope=0:0",
+            "sharkfin=0:0",
+            "hive=0:0",
+            "flow=0:0",
+            "combine=0:0",
+        ] {
+            assert!(owners.contains(&o.to_string()), "missing owner {o}");
+        }
+        assert_eq!(
+            flag_values(&spec.cmd, "--service-url"),
+            vec![
+                "sharkfin=http://127.0.0.1:16181",
+                "hive=http://127.0.0.1:16182",
+                "flow=http://127.0.0.1:16183",
+                "combine=http://127.0.0.1:16184",
+            ]
+        );
+        assert_eq!(
+            flag_values(&spec.cmd, "--probe-url"),
+            vec![
+                "sharkfin=http://sharkfin:16000",
+                "hive=http://hive:17000",
+                "flow=http://flow:17200",
+                "combine=http://combine:23232",
+            ]
+        );
+        assert_eq!(
+            flag_values(&spec.cmd, "--peer-url"),
+            vec![
+                "sharkfin=http://sharkfin:16000/api",
+                "hive=http://hive:17000",
+                "combine=http://combine:23232/api",
+            ]
+        );
+        let scopes = flag_values(&spec.cmd, "--worker-scopes");
+        assert!(scopes.contains(&"sharkfin=agent-build".to_string()));
+        assert!(scopes.contains(
+            &"combine=repo:read,repo:write,pr:read,pr:write,issue:read,issue:write".to_string()
+        ));
+        // Pylon's data plus one seed volume per consumer.
+        assert!(spec
+            .mounts
+            .contains(&MountSpec::volume("workfort-pylon-data", "/data", false)));
+        for c in SEED_CONSUMERS {
+            assert!(spec.mounts.contains(&MountSpec::volume(
+                format!("workfort-seed-{c}"),
+                format!("/seed/{c}"),
+                false
+            )));
+        }
+        assert_eq!(spec.labels.get(LABEL_LOCAL).map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn service_wiring_env_volumes_and_loopback_ports() {
+        let m = manifest::embedded();
+        let ports = HostPorts { base: 16200 };
+        let opts = ServiceOptions {
+            with_seed: true,
+            engine_socket: Some("/var/run/docker.sock".into()),
+            max_workers: Some(2),
+        };
+        for name in SERVICES {
+            let s = service_spec(m, name, ports, &opts);
+            assert_eq!(s.name, format!("workfort-{name}"));
+            assert_eq!(s.labels.get(LABEL_LOCAL).map(String::as_str), Some("1"));
+            assert!(!s.ports.is_empty());
+            assert!(s.ports.iter().all(|p| p.host_ip == "127.0.0.1"));
+            assert_eq!(
+                s.network,
+                NetworkAttach::Named {
+                    name: "workfort-local".into(),
+                    aliases: vec![name.to_string()]
+                }
+            );
+            // No tmpfs or other mounts on /tmp.
+            assert!(s.mounts.iter().all(|mnt| mnt.target != "/tmp"));
+            let seed = s.mounts.iter().find(|mnt| mnt.target == "/seed");
+            if name == "pylon" {
+                assert!(seed.is_none());
+            } else {
+                let seed = seed.unwrap();
+                assert!(seed.read_only);
+                assert_eq!(seed.source, format!("workfort-seed-{name}"));
+            }
+        }
+
+        let pylon = service_spec(m, "pylon", ports, &opts);
+        assert_eq!(
+            pylon.cmd,
+            vec![
+                "daemon",
+                "--local-auth",
+                "--db",
+                "/data/pylon.db",
+                "--bind",
+                "0.0.0.0"
+            ]
+        );
+        assert_eq!(pylon.ports[0].host_port, 16200);
+        assert_eq!(pylon.ports[0].container_port, 18000);
+
+        let sf = service_spec(m, "sharkfin", ports, &opts);
+        assert_eq!(sf.env_value("SHARKFIN_LOCAL_MODE"), Some("true"));
+        assert_eq!(sf.env_value("SHARKFIN_DAEMON"), Some("0.0.0.0:16000"));
+        assert_eq!(sf.env_value("XDG_STATE_HOME"), Some("/data"));
+        assert_eq!(sf.env_value("SHARKFIN_MEDIA_MAX_UPLOAD"), Some("500MiB"));
+        assert!(sf
+            .mounts
+            .contains(&MountSpec::volume("workfort-sharkfin-data", "/data", false)));
+
+        let hive = service_spec(m, "hive", ports, &opts);
+        assert_eq!(hive.env_value("HIVE_LOCAL_MODE"), Some("true"));
+        assert_eq!(hive.env_value("HIVE_BIND"), Some("0.0.0.0"));
+        assert_eq!(hive.env_value("HIVE_DB"), Some("/data/hive.db"));
+
+        let flow = service_spec(m, "flow", ports, &opts);
+        assert_eq!(flow.env_value("FLOW_WORKER_RUNTIME"), Some("local"));
+        assert_eq!(flow.env_value("FLOW_BIND"), Some("0.0.0.0"));
+        assert_eq!(flow.env_value("XDG_STATE_HOME"), Some("/data"));
+        assert_eq!(
+            flow.env_value("FLOW_LOCAL_WORKER_IMAGE"),
+            Some("ghcr.io/work-fort/adjutant-acp:v0.54.0")
+        );
+        assert_eq!(
+            flow.env_value("FLOW_LOCAL_OPENAI_WORKER_IMAGE"),
+            Some("ghcr.io/work-fort/adjutant-openai:v0.54.0")
+        );
+        assert_eq!(flow.env_value("FLOW_LOCAL_MAX_WORKERS"), Some("2"));
+        let data: Vec<_> = flow
+            .mounts
+            .iter()
+            .filter(|mnt| mnt.source == "workfort-flow-data")
+            .collect();
+        assert_eq!(data.len(), 1, "Flow's data volume is mounted once");
+        assert_eq!(data[0].target, "/data");
+        let sock = flow
+            .mounts
+            .iter()
+            .find(|mnt| mnt.target == FLOW_ENGINE_SOCKET)
+            .unwrap();
+        assert_eq!(sock.kind, MountKind::Bind);
+        assert_eq!(sock.source, "/var/run/docker.sock");
+
+        let combine = service_spec(m, "combine", ports, &opts);
+        assert_eq!(combine.cmd, vec!["serve", "--local-mode"]);
+        assert_eq!(
+            combine.env_value("COMBINE_HTTP_PUBLIC_URL"),
+            Some("http://127.0.0.1:16204")
+        );
+        assert_eq!(
+            combine.env_value("COMBINE_HTTP_INTERNAL_URLS"),
+            Some("http://combine:23232")
+        );
+        assert!(combine.mounts.contains(&MountSpec::volume(
+            "workfort-combine-data",
+            "/combine-data",
+            false
+        )));
+        let ssh = combine
+            .ports
+            .iter()
+            .find(|p| p.container_port == 23231)
+            .unwrap();
+        assert_eq!(ssh.host_port, 16205);
+
+        let no_seed = service_spec(
+            m,
+            "hive",
+            ports,
+            &ServiceOptions {
+                with_seed: false,
+                ..opts
+            },
+        );
+        assert!(no_seed.mounts.iter().all(|mnt| mnt.target != "/seed"));
+    }
+
+    #[test]
+    fn scope_seed_parsing() {
+        let s = parse_scope_seed(&scope_seed_json(), "http://127.0.0.1:16180").unwrap();
+        assert_eq!(s.oidc.client_id.as_deref(), Some("workfort-app"));
+        assert!(!format!("{s:?}").contains("c2VjcmV0"));
+        assert!(parse_scope_seed(&scope_seed_json(), "http://127.0.0.1:16200").is_err());
+        let mut v: serde_json::Value = serde_json::from_slice(&scope_seed_json()).unwrap();
+        v["schema"] = "workfort.local-seed/v2".into();
+        assert!(parse_scope_seed(v.to_string().as_bytes(), "http://127.0.0.1:16180").is_err());
+        let mut v: serde_json::Value = serde_json::from_slice(&scope_seed_json()).unwrap();
+        v["service"] = "flow".into();
+        assert!(parse_scope_seed(v.to_string().as_bytes(), "http://127.0.0.1:16180").is_err());
+    }
+
+    #[tokio::test]
+    async fn init_extracts_the_secret_starts_services_and_removes_seed_volumes() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        let fort = h.orch.init(test_config(), &user(), Some(2)).await.unwrap();
+        assert_eq!(fort.name, "Local WorkFort");
+        assert_eq!(fort.pylon, "http://127.0.0.1:16180");
+
+        // Client secret saved; init container gone.
+        assert_eq!(
+            h.orch
+                .secrets
+                .get(&oidc_client_secret_key("local"))
+                .unwrap()
+                .as_deref(),
+            Some("c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3I")
+        );
+        h.engine.with(|s| {
+            assert!(!s.containers.contains_key(LOCAL_INIT_CONTAINER));
+            // Every seed volume is deleted; the data volumes stay.
+            for c in SEED_CONSUMERS {
+                assert!(!s.volumes.contains_key(&seed_volume(c)));
+            }
+            for svc in SERVICES {
+                assert!(s.volumes.contains_key(&data_volume(svc)));
+                let c = &s.containers[&container_name(svc)];
+                assert!(c.running);
+                // The running containers no longer mount a seed.
+                assert!(c
+                    .spec
+                    .as_ref()
+                    .unwrap()
+                    .mounts
+                    .iter()
+                    .all(|m| m.target != "/seed"));
+            }
+            assert!(s.volumes.contains_key("workfort-tools"));
+            assert!(s.networks.contains_key("workfort-local"));
+            assert_eq!(s.networks["workfort-local"].get(LABEL_LOCAL).unwrap(), "1");
+        });
+        // The first start had the seeds.
+        let first_hive = h.engine.with(|s| {
+            s.created
+                .iter()
+                .find(|c| c.name == "workfort-hive")
+                .cloned()
+                .unwrap()
+        });
+        assert!(first_hive.mounts.iter().any(|m| m.target == "/seed"));
+
+        let cfg = h.orch.paths.load_config().unwrap().unwrap();
+        assert!(cfg.initialized);
+        assert_eq!(cfg.port_base, 16180);
+        let events = h.events.lock().unwrap().clone();
+        assert!(events
+            .iter()
+            .any(|e| e.step == "seed_cleanup" && e.status == "done"));
+        assert_eq!(events.last().unwrap().step, "done");
+        // No event carries the secret.
+        assert!(events
+            .iter()
+            .all(|e| !e.message.contains("c2VjcmV0LXNlY3JldC")));
+        drop(events);
+
+        // A second init is refused.
+        assert!(h.orch.init(test_config(), &user(), None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn init_fails_when_seed_volumes_cannot_be_removed() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        h.engine.with(|s| {
+            s.sticky_volumes.insert(seed_volume("flow"));
+        });
+        let err = h.orch.init(test_config(), &user(), None).await.unwrap_err();
+        assert!(err.contains("workfort-seed-flow"));
+        assert!(!h.orch.paths.load_config().unwrap().unwrap().initialized);
+    }
+
+    #[tokio::test]
+    async fn init_reports_a_failed_local_init_and_unhealthy_services() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        h.engine.with(|s| {
+            s.exit_codes.insert(LOCAL_INIT_CONTAINER.into(), 1);
+            s.logs.insert(
+                LOCAL_INIT_CONTAINER.into(),
+                vec!["--issuer must be http".into()],
+            );
+        });
+        let err = h.orch.init(test_config(), &user(), None).await.unwrap_err();
+        assert!(err.contains("exited with 1"));
+        assert!(err.contains("--issuer must be http"));
+
+        let h = harness(Arc::new(NeverHealthy));
+        let err = h.orch.init(test_config(), &user(), None).await.unwrap_err();
+        assert!(err.contains("pylon did not become healthy"));
+        assert!(h
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.status == "error" && e.step == "health"));
+    }
+
+    #[tokio::test]
+    async fn init_retry_cleans_up_a_failed_attempt() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        h.engine.with(|s| {
+            s.sticky_volumes.insert(seed_volume("flow"));
+        });
+        assert!(h.orch.init(test_config(), &user(), None).await.is_err());
+        h.engine.with(|s| {
+            s.sticky_volumes.clear();
+        });
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_start_status_and_logs() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        // A Flow worker carries the label too.
+        let mut worker = ContainerSpec::new("workfort-adjutant-wi_1", "acp");
+        worker.labels = labels(&[("dev.workfort.wi", "wi_1")]);
+        h.engine.create_container(&worker).await.unwrap();
+        h.engine.start_container(&worker.name).await.unwrap();
+
+        h.orch.stop().await.unwrap();
+        let st = h.orch.status().await.unwrap();
+        assert!(st
+            .services
+            .iter()
+            .all(|s| s.state == "exited" && !s.healthy));
+        assert_eq!(st.others.len(), 1);
+        assert_eq!(st.others[0].state, "exited");
+        // Workers stop before the services.
+        let calls = h.engine.calls();
+        let w = calls
+            .iter()
+            .position(|c| c == "stop workfort-adjutant-wi_1")
+            .unwrap();
+        let p = calls
+            .iter()
+            .position(|c| c == "stop workfort-pylon")
+            .unwrap();
+        assert!(w < p);
+
+        let st = h.orch.start().await.unwrap();
+        assert!(st.initialized);
+        assert!(st
+            .services
+            .iter()
+            .all(|s| s.state == "running" && s.healthy));
+        assert_eq!(st.pylon_url.as_deref(), Some("http://127.0.0.1:16180"));
+
+        h.engine.with(|s| {
+            s.logs.insert(
+                "workfort-hive".into(),
+                vec!["a".into(), "b".into(), "c".into()],
+            )
+        });
+        assert_eq!(h.orch.logs("hive", 2).await.unwrap(), "b\nc");
+        assert!(h.orch.logs("workfort-adjutant-wi_1", 5).await.is_ok());
+        assert!(h.orch.logs("someone-elses-container", 5).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn start_recreates_containers_whose_image_changed() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        let mut m = h.orch.manifest.clone();
+        m.services
+            .iter_mut()
+            .find(|s| s.name == "hive")
+            .unwrap()
+            .image = "ghcr.io/work-fort/hive:v0.38.0".into();
+        let orch = Orchestrator {
+            manifest: m,
+            ..h.orch
+        };
+        orch.start().await.unwrap();
+        let calls = h.engine.calls();
+        assert!(calls.contains(&"pull ghcr.io/work-fort/hive:v0.38.0".to_string()));
+        assert_eq!(
+            h.engine.created("workfort-hive").image,
+            "ghcr.io/work-fort/hive:v0.38.0"
+        );
+    }
+
+    #[tokio::test]
+    async fn start_needs_init() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        assert!(h.orch.start().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn reset_needs_confirmation_and_only_touches_labelled_resources() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        // Someone else's container and volume.
+        h.engine
+            .create_container(&ContainerSpec::new("postgres", "postgres"))
+            .await
+            .unwrap();
+        h.engine
+            .create_volume("pgdata", &BTreeMap::new())
+            .await
+            .unwrap();
+        h.orch
+            .paths
+            .wizard_set(&serde_json::json!({"step": 3}))
+            .unwrap();
+
+        assert!(h.orch.reset(false).await.is_err());
+        assert!(h.orch.paths.load_config().unwrap().is_some());
+
+        h.orch.reset(true).await.unwrap();
+        h.engine.with(|s| {
+            assert_eq!(s.containers.keys().collect::<Vec<_>>(), vec!["postgres"]);
+            assert_eq!(s.volumes.keys().collect::<Vec<_>>(), vec!["pgdata"]);
+            assert!(s.networks.is_empty());
+        });
+        assert!(h.orch.paths.load_config().unwrap().is_none());
+        assert!(h.orch.paths.wizard_get().unwrap().is_none());
+        assert_eq!(
+            h.orch
+                .secrets
+                .get(&oidc_client_secret_key("local"))
+                .unwrap(),
+            None
+        );
+    }
+}

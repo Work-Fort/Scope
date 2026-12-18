@@ -1,0 +1,607 @@
+//! [`ContainerEngine`] over the Docker Engine API (`bollard`). Podman serves the
+//! same API on its compatible socket, so this covers Docker Desktop, OrbStack,
+//! Colima, Podman Desktop and native Linux engines.
+
+use super::engine::{
+    ContainerEngine, ContainerSpec, ContainerSummary, EngineError, EngineInfo, EngineResult,
+    LogFollow, LogSink, MountKind, NetworkAttach, UploadFile,
+};
+use async_trait::async_trait;
+use bollard::models::{
+    ContainerCreateBody, EndpointSettings, HostConfig, Mount, MountTypeEnum, NetworkCreateRequest,
+    NetworkingConfig, PortBinding, RestartPolicy, RestartPolicyNameEnum, VolumeCreateOptions,
+};
+use bollard::query_parameters::{
+    CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions,
+    ListContainersOptions, ListVolumesOptions, LogsOptions, RemoveContainerOptions,
+    RemoveVolumeOptions, StopContainerOptions, UploadToContainerOptions, WaitContainerOptions,
+};
+use bollard::Docker;
+use futures_util::StreamExt;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
+
+/// Seconds an Engine API request may take (pulls stream, so this is per read).
+const API_TIMEOUT_SECS: u64 = 120;
+
+pub struct BollardEngine {
+    docker: Docker,
+}
+
+impl BollardEngine {
+    /// Connects to `endpoint`: `unix:///path`, `npipe:////./pipe/name`, or
+    /// `tcp://host:port` / `http://host:port`.
+    pub fn connect(endpoint: &str) -> EngineResult<Self> {
+        let v = bollard::API_DEFAULT_VERSION;
+        let docker = if endpoint.starts_with("tcp://") || endpoint.starts_with("http://") {
+            let addr = endpoint.replacen("tcp://", "http://", 1);
+            Docker::connect_with_http(&addr, API_TIMEOUT_SECS, v)
+        } else if endpoint.starts_with("npipe://") {
+            #[cfg(windows)]
+            {
+                Docker::connect_with_named_pipe(endpoint, API_TIMEOUT_SECS, v)
+            }
+            #[cfg(not(windows))]
+            {
+                return Err(EngineError::Other(
+                    "named pipes exist only on Windows".into(),
+                ));
+            }
+        } else {
+            #[cfg(unix)]
+            {
+                Docker::connect_with_unix(endpoint, API_TIMEOUT_SECS, v)
+            }
+            #[cfg(not(unix))]
+            {
+                return Err(EngineError::Other(format!(
+                    "unsupported engine endpoint {endpoint}"
+                )));
+            }
+        }
+        .map_err(map_err)?;
+        Ok(Self { docker })
+    }
+}
+
+fn map_err(e: bollard::errors::Error) -> EngineError {
+    match e {
+        bollard::errors::Error::DockerResponseServerError {
+            status_code: 404,
+            message,
+        } => EngineError::NotFound(message),
+        bollard::errors::Error::DockerResponseServerError {
+            status_code: 409,
+            message,
+        } => EngineError::Conflict(message),
+        other => EngineError::Other(other.to_string()),
+    }
+}
+
+fn label_filter(label: &str, value: &str) -> HashMap<String, Vec<String>> {
+    HashMap::from([("label".to_string(), vec![format!("{label}={value}")])])
+}
+
+fn hashmap(m: &BTreeMap<String, String>) -> HashMap<String, String> {
+    m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// `x86_64` → `amd64`, `aarch64` → `arm64` (Docker and Podman report either).
+pub fn normalize_arch(arch: &str) -> String {
+    match arch {
+        "x86_64" | "amd64" => "amd64".into(),
+        "aarch64" | "arm64" => "arm64".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Builds the Engine API body for `spec`.
+pub(crate) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
+    let mounts = spec
+        .mounts
+        .iter()
+        .map(|m| Mount {
+            target: Some(m.target.clone()),
+            source: Some(m.source.clone()),
+            typ: Some(match m.kind {
+                MountKind::Volume => MountTypeEnum::VOLUME,
+                MountKind::Bind => MountTypeEnum::BIND,
+            }),
+            read_only: Some(m.read_only),
+            ..Default::default()
+        })
+        .collect();
+
+    let mut exposed: HashMap<String, HashMap<(), ()>> = HashMap::new();
+    let mut bindings: HashMap<String, Option<Vec<PortBinding>>> = HashMap::new();
+    for p in &spec.ports {
+        let key = format!("{}/tcp", p.container_port);
+        exposed.insert(key.clone(), HashMap::new());
+        bindings.insert(
+            key,
+            Some(vec![PortBinding {
+                host_ip: Some(p.host_ip.clone()),
+                host_port: Some(p.host_port.to_string()),
+            }]),
+        );
+    }
+
+    let (network_mode, networking_config) = match &spec.network {
+        NetworkAttach::Default => (None, None),
+        NetworkAttach::Named { name, aliases } => (
+            Some(name.clone()),
+            Some(NetworkingConfig {
+                endpoints_config: Some(HashMap::from([(
+                    name.clone(),
+                    EndpointSettings {
+                        aliases: Some(aliases.clone()),
+                        ..Default::default()
+                    },
+                )])),
+            }),
+        ),
+    };
+
+    let restart_policy = spec.restart_policy.as_deref().map(|p| RestartPolicy {
+        name: Some(match p {
+            "always" => RestartPolicyNameEnum::ALWAYS,
+            "unless-stopped" => RestartPolicyNameEnum::UNLESS_STOPPED,
+            "on-failure" => RestartPolicyNameEnum::ON_FAILURE,
+            _ => RestartPolicyNameEnum::NO,
+        }),
+        maximum_retry_count: None,
+    });
+
+    ContainerCreateBody {
+        image: Some(spec.image.clone()),
+        entrypoint: spec.entrypoint.clone(),
+        cmd: (!spec.cmd.is_empty()).then(|| spec.cmd.clone()),
+        env: Some(spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect()),
+        user: spec.user.clone(),
+        labels: Some(hashmap(&spec.labels)),
+        exposed_ports: (!exposed.is_empty()).then_some(exposed),
+        host_config: Some(HostConfig {
+            mounts: Some(mounts),
+            port_bindings: (!bindings.is_empty()).then_some(bindings),
+            network_mode,
+            cap_drop: (!spec.cap_drop.is_empty()).then(|| spec.cap_drop.clone()),
+            security_opt: (!spec.security_opt.is_empty()).then(|| spec.security_opt.clone()),
+            restart_policy,
+            extra_hosts: (!spec.extra_hosts.is_empty()).then(|| spec.extra_hosts.clone()),
+            ..Default::default()
+        }),
+        networking_config,
+        ..Default::default()
+    }
+}
+
+#[async_trait]
+impl ContainerEngine for BollardEngine {
+    async fn info(&self) -> EngineResult<EngineInfo> {
+        let version = self.docker.version().await.map_err(map_err)?;
+        let info = self.docker.info().await.map_err(map_err)?;
+        let podman = version
+            .components
+            .as_ref()
+            .is_some_and(|c| c.iter().any(|c| c.name.to_lowercase().contains("podman")));
+        Ok(EngineInfo {
+            flavor: if podman { "podman" } else { "docker" }.into(),
+            version: version.version.unwrap_or_default(),
+            api_version: version.api_version.unwrap_or_default(),
+            os: version.os.or(info.os_type).unwrap_or_default(),
+            arch: normalize_arch(&version.arch.or(info.architecture).unwrap_or_default()),
+            mem_total: info.mem_total.unwrap_or(0).max(0) as u64,
+            cpus: info.ncpu.unwrap_or(0).max(0) as u32,
+        })
+    }
+
+    async fn pull_image(&self, image: &str) -> EngineResult<()> {
+        let opts = CreateImageOptions {
+            from_image: Some(image.to_string()),
+            ..Default::default()
+        };
+        let mut stream = self.docker.create_image(Some(opts), None, None);
+        while let Some(item) = stream.next().await {
+            let info = item.map_err(map_err)?;
+            if let Some(err) = info.error_detail.and_then(|d| d.message) {
+                return Err(EngineError::Other(format!("pull {image}: {err}")));
+            }
+        }
+        Ok(())
+    }
+
+    async fn image_exists(&self, image: &str) -> EngineResult<bool> {
+        match self.docker.inspect_image(image).await {
+            Ok(_) => Ok(true),
+            Err(e) => match map_err(e) {
+                EngineError::NotFound(_) => Ok(false),
+                other => Err(other),
+            },
+        }
+    }
+
+    async fn create_network(
+        &self,
+        name: &str,
+        labels: &BTreeMap<String, String>,
+    ) -> EngineResult<()> {
+        self.docker
+            .create_network(NetworkCreateRequest {
+                name: name.to_string(),
+                driver: Some("bridge".into()),
+                labels: Some(hashmap(labels)),
+                ..Default::default()
+            })
+            .await
+            .map(|_| ())
+            .map_err(map_err)
+    }
+
+    async fn network_exists(&self, name: &str) -> EngineResult<bool> {
+        match self
+            .docker
+            .inspect_network(
+                name,
+                None::<bollard::query_parameters::InspectNetworkOptions>,
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(e) => match map_err(e) {
+                EngineError::NotFound(_) => Ok(false),
+                other => Err(other),
+            },
+        }
+    }
+
+    async fn remove_network(&self, name: &str) -> EngineResult<()> {
+        self.docker.remove_network(name).await.map_err(map_err)
+    }
+
+    async fn create_volume(
+        &self,
+        name: &str,
+        labels: &BTreeMap<String, String>,
+    ) -> EngineResult<()> {
+        self.docker
+            .create_volume(VolumeCreateOptions {
+                name: Some(name.to_string()),
+                labels: Some(hashmap(labels)),
+                ..Default::default()
+            })
+            .await
+            .map(|_| ())
+            .map_err(map_err)
+    }
+
+    async fn volume_exists(&self, name: &str) -> EngineResult<bool> {
+        match self.docker.inspect_volume(name).await {
+            Ok(_) => Ok(true),
+            Err(e) => match map_err(e) {
+                EngineError::NotFound(_) => Ok(false),
+                other => Err(other),
+            },
+        }
+    }
+
+    async fn remove_volume(&self, name: &str) -> EngineResult<()> {
+        self.docker
+            .remove_volume(name, None::<RemoveVolumeOptions>)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn list_volumes(&self, label: &str, value: &str) -> EngineResult<Vec<String>> {
+        let resp = self
+            .docker
+            .list_volumes(Some(ListVolumesOptions {
+                filters: Some(label_filter(label, value)),
+            }))
+            .await
+            .map_err(map_err)?;
+        Ok(resp
+            .volumes
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| v.name)
+            .collect())
+    }
+
+    async fn create_container(&self, spec: &ContainerSpec) -> EngineResult<()> {
+        self.docker
+            .create_container(
+                Some(CreateContainerOptions {
+                    name: Some(spec.name.clone()),
+                    ..Default::default()
+                }),
+                create_body(spec),
+            )
+            .await
+            .map(|_| ())
+            .map_err(map_err)
+    }
+
+    async fn start_container(&self, name: &str) -> EngineResult<()> {
+        self.docker
+            .start_container(
+                name,
+                None::<bollard::query_parameters::StartContainerOptions>,
+            )
+            .await
+            .map_err(map_err)
+    }
+
+    async fn stop_container(&self, name: &str) -> EngineResult<()> {
+        match self
+            .docker
+            .stop_container(
+                name,
+                Some(StopContainerOptions {
+                    t: Some(20),
+                    ..Default::default()
+                }),
+            )
+            .await
+        {
+            Ok(()) => Ok(()),
+            // 304: already stopped.
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 304, ..
+            }) => Ok(()),
+            Err(e) => Err(map_err(e)),
+        }
+    }
+
+    async fn remove_container(&self, name: &str) -> EngineResult<()> {
+        self.docker
+            .remove_container(
+                name,
+                Some(RemoveContainerOptions {
+                    force: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .map_err(map_err)
+    }
+
+    async fn wait_container(&self, name: &str) -> EngineResult<i64> {
+        let mut stream = self
+            .docker
+            .wait_container(name, None::<WaitContainerOptions>);
+        let mut code = 0;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(r) => code = r.status_code,
+                // bollard reports a non-zero exit as an error carrying the code.
+                Err(bollard::errors::Error::DockerContainerWaitError { code: c, .. }) => code = c,
+                Err(e) => return Err(map_err(e)),
+            }
+        }
+        Ok(code)
+    }
+
+    async fn list_containers(
+        &self,
+        label: &str,
+        value: &str,
+    ) -> EngineResult<Vec<ContainerSummary>> {
+        let list = self
+            .docker
+            .list_containers(Some(ListContainersOptions {
+                all: true,
+                filters: Some(label_filter(label, value)),
+                ..Default::default()
+            }))
+            .await
+            .map_err(map_err)?;
+        Ok(list
+            .into_iter()
+            .map(|c| ContainerSummary {
+                name: c
+                    .names
+                    .unwrap_or_default()
+                    .first()
+                    .map(|n| n.trim_start_matches('/').to_string())
+                    .unwrap_or_default(),
+                image: c.image.unwrap_or_default(),
+                state: c.state.map(|s| s.to_string()).unwrap_or_default(),
+                status: c.status.unwrap_or_default(),
+                labels: c.labels.unwrap_or_default().into_iter().collect(),
+            })
+            .collect())
+    }
+
+    async fn logs(&self, name: &str, tail: usize) -> EngineResult<String> {
+        let mut stream = self.docker.logs(
+            name,
+            Some(LogsOptions {
+                stdout: true,
+                stderr: true,
+                tail: tail.to_string(),
+                ..Default::default()
+            }),
+        );
+        let mut out = String::new();
+        while let Some(item) = stream.next().await {
+            out.push_str(&item.map_err(map_err)?.to_string());
+        }
+        Ok(out)
+    }
+
+    async fn read_file(&self, container: &str, path: &str) -> EngineResult<Vec<u8>> {
+        let mut stream = self.docker.download_from_container(
+            container,
+            Some(DownloadFromContainerOptions {
+                path: path.to_string(),
+            }),
+        );
+        let mut archive = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            archive.extend_from_slice(&chunk.map_err(map_err)?);
+        }
+        first_file_in_tar(&archive)
+    }
+
+    async fn upload_files(
+        &self,
+        container: &str,
+        dir: &str,
+        files: &[UploadFile],
+    ) -> EngineResult<()> {
+        let archive = tar_of(files)?;
+        self.docker
+            .upload_to_container(
+                container,
+                Some(UploadToContainerOptions {
+                    path: dir.to_string(),
+                    // Keep the owner and mode written in the archive.
+                    copy_uidgid: Some("1".into()),
+                    ..Default::default()
+                }),
+                bollard::body_full(archive.into()),
+            )
+            .await
+            .map_err(map_err)
+    }
+}
+
+/// A tar archive of `files` with their owner and mode.
+pub(crate) fn tar_of(files: &[UploadFile]) -> EngineResult<Vec<u8>> {
+    let mut b = tar::Builder::new(Vec::new());
+    for f in files {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(f.data.len() as u64);
+        h.set_mode(f.mode);
+        h.set_uid(f.uid);
+        h.set_gid(f.gid);
+        h.set_mtime(0);
+        h.set_cksum();
+        b.append_data(&mut h, &f.name, f.data.as_slice())
+            .map_err(|e| EngineError::Other(format!("archive: {e}")))?;
+    }
+    b.into_inner()
+        .map_err(|e| EngineError::Other(format!("archive: {e}")))
+}
+
+/// The contents of the first regular file in a tar archive (the Engine API
+/// wraps `GET /containers/{id}/archive` in one).
+pub(crate) fn first_file_in_tar(archive: &[u8]) -> EngineResult<Vec<u8>> {
+    let mut tar = tar::Archive::new(archive);
+    let entries = tar
+        .entries()
+        .map_err(|e| EngineError::Other(format!("invalid archive: {e}")))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|e| EngineError::Other(format!("invalid archive: {e}")))?;
+        if entry.header().entry_type().is_file() {
+            let mut buf = Vec::new();
+            entry
+                .read_to_end(&mut buf)
+                .map_err(|e| EngineError::Other(format!("invalid archive: {e}")))?;
+            return Ok(buf);
+        }
+    }
+    Err(EngineError::NotFound("no file in archive".into()))
+}
+
+#[async_trait]
+impl LogFollow for BollardEngine {
+    async fn follow_logs(&self, name: &str, mut sink: LogSink) -> EngineResult<()> {
+        let mut stream = self.docker.logs(
+            name,
+            Some(LogsOptions {
+                follow: true,
+                stdout: true,
+                stderr: true,
+                tail: "all".into(),
+                ..Default::default()
+            }),
+        );
+        let mut pending = String::new();
+        while let Some(item) = stream.next().await {
+            pending.push_str(&item.map_err(map_err)?.to_string());
+            while let Some(i) = pending.find('\n') {
+                let line: String = pending.drain(..=i).collect();
+                sink(line.trim_end_matches(['\r', '\n']).to_string());
+            }
+        }
+        if !pending.is_empty() {
+            sink(pending);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::engine::{MountSpec, PortPublish};
+
+    #[test]
+    fn create_body_binds_loopback_and_attaches_the_network() {
+        let mut spec = ContainerSpec::new("workfort-pylon", "img");
+        spec.ports.push(PortPublish {
+            container_port: 18000,
+            host_ip: "127.0.0.1".into(),
+            host_port: 16180,
+        });
+        spec.mounts
+            .push(MountSpec::volume("workfort-pylon-data", "/data", false));
+        spec.network = NetworkAttach::Named {
+            name: "workfort-local".into(),
+            aliases: vec!["pylon".into()],
+        };
+        spec.cap_drop = vec!["NET_RAW".into()];
+        let body = create_body(&spec);
+        let hc = body.host_config.unwrap();
+        let b = &hc.port_bindings.unwrap()["18000/tcp"].clone().unwrap()[0];
+        assert_eq!(b.host_ip.as_deref(), Some("127.0.0.1"));
+        assert_eq!(b.host_port.as_deref(), Some("16180"));
+        assert_eq!(hc.network_mode.as_deref(), Some("workfort-local"));
+        assert_eq!(hc.cap_drop.unwrap(), vec!["NET_RAW"]);
+        let m = &hc.mounts.unwrap()[0];
+        assert_eq!(m.typ, Some(MountTypeEnum::VOLUME));
+        let eps = body.networking_config.unwrap().endpoints_config.unwrap();
+        assert_eq!(
+            eps["workfort-local"].aliases.clone().unwrap(),
+            vec!["pylon"]
+        );
+    }
+
+    #[test]
+    fn reads_the_file_out_of_an_engine_archive() {
+        let mut b = tar::Builder::new(Vec::new());
+        let data = br#"{"schema":"x"}"#;
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o400);
+        h.set_cksum();
+        b.append_data(&mut h, "seed.json", &data[..]).unwrap();
+        let archive = b.into_inner().unwrap();
+        assert_eq!(first_file_in_tar(&archive).unwrap(), data);
+    }
+
+    #[test]
+    fn upload_archive_keeps_owner_and_mode() {
+        let archive = tar_of(&[UploadFile {
+            name: "proxy.env".into(),
+            data: b"HTTPS_PROXY=http://p:3128\n".to_vec(),
+            mode: 0o400,
+            uid: 1000,
+            gid: 1000,
+        }])
+        .unwrap();
+        let mut a = tar::Archive::new(archive.as_slice());
+        let e = a.entries().unwrap().next().unwrap().unwrap();
+        assert_eq!(e.header().uid().unwrap(), 1000);
+        assert_eq!(e.header().mode().unwrap(), 0o400);
+        assert_eq!(e.path().unwrap().to_str(), Some("proxy.env"));
+    }
+
+    #[test]
+    fn normalizes_architectures() {
+        assert_eq!(normalize_arch("x86_64"), "amd64");
+        assert_eq!(normalize_arch("aarch64"), "arm64");
+        assert_eq!(normalize_arch("arm64"), "arm64");
+    }
+}
