@@ -1,8 +1,8 @@
 /**
  * Remote deploy helper for catalog apps: generates a `docker-compose.yml` and
- * its `.env` for a fort that runs the app on another host (Phase A). Local
- * container launch on desktop forts (Phase B) plugs in through
- * {@link AppLauncherBackend}.
+ * its `.env` for a fort that runs the app on another host (Phase A). On the
+ * desktop app's Local WorkFort (fort `local`), catalog apps are installed and
+ * managed as local containers (Phase B) through {@link AppLauncherBackend}.
  */
 import type { CatalogApp, CatalogEnvVar } from './app-catalog';
 
@@ -46,11 +46,24 @@ export function hasPlaceholder(value: string): boolean {
   return /\$\{WORKFORT_[A-Z_]+\}/.test(value);
 }
 
+export interface DeployOptions {
+  /**
+   * The backend generates `random32` values itself (Local WorkFort): they
+   * start empty, are not required here, and never reach the page.
+   */
+  backendGenerates?: boolean;
+}
+
 /** The starting install values: generated secrets and interpolated defaults. */
-export function initialDeployInputs(app: CatalogApp, ctx: Partial<FortOidcContext> = {}): DeployInputs {
+export function initialDeployInputs(
+  app: CatalogApp,
+  ctx: Partial<FortOidcContext> = {},
+  opts: DeployOptions = {},
+): DeployInputs {
   const env: Record<string, string> = {};
   for (const e of app.container.env) {
-    env[e.name] = e.generate === 'random32' ? random32() : interpolatePlaceholders(e.default ?? '', ctx);
+    if (e.generate === 'random32') env[e.name] = opts.backendGenerates ? '' : random32();
+    else env[e.name] = interpolatePlaceholders(e.default ?? '', ctx);
   }
   const binds: Record<string, string> = {};
   for (const v of app.container.volumes) if (v.kind === 'bind') binds[v.name] = '';
@@ -67,11 +80,16 @@ export function applyOidcContext(app: CatalogApp, inputs: DeployInputs, ctx: Par
 }
 
 /** Problems that keep the configuration from being usable, by field. */
-export function validateDeployInputs(app: CatalogApp, inputs: DeployInputs): Record<string, string> {
+export function validateDeployInputs(
+  app: CatalogApp,
+  inputs: DeployInputs,
+  opts: DeployOptions = {},
+): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const e of app.container.env) {
     const v = (inputs.env[e.name] ?? '').trim();
-    if (e.required && !v) errors[`env:${e.name}`] = 'Required';
+    const generatedLater = opts.backendGenerates && e.generate === 'random32';
+    if (e.required && !v && !generatedLater) errors[`env:${e.name}`] = 'Required';
     else if (hasPlaceholder(v)) errors[`env:${e.name}`] = 'Fill in the fort value for this placeholder';
   }
   for (const vol of app.container.volumes) {
@@ -167,14 +185,48 @@ export function generateDeploy(app: CatalogApp, inputs: DeployInputs): Generated
   };
 }
 
+/** Fort ID of the desktop app's Local WorkFort. */
+export const LOCAL_FORT_ID = 'local';
+
+/** Container state of a locally installed app. */
+export type LocalAppState = 'running' | 'starting' | 'unhealthy' | 'stopped' | 'missing';
+
+/** A catalog app installed on Local WorkFort (`local_app_list`). */
+export interface LocalAppStatus {
+  name: string;
+  label: string;
+  version: string;
+  image: string;
+  /** The URL Pylon reaches the app on; absent for a container without record. */
+  url?: string | null;
+  container: string;
+  state: LocalAppState;
+  /** The engine's status text (`Up 3 minutes`). */
+  detail: string;
+}
+
 /**
- * Phase B hook: a backend that can run a catalog app's container on this
- * machine (desktop local forts). Phase A has none; the App Store then offers
- * the Compose download and the "register running instance" step only.
+ * Phase B: a backend that runs catalog apps as containers on this machine
+ * (the desktop app's Local WorkFort). Without one, the App Store offers the
+ * Compose download and the "register running instance" step only.
  */
 export interface AppLauncherBackend {
-  /** Starts the container and resolves to the URL Pylon should register. */
+  /**
+   * Installs and starts the container, waits for its health path and resolves
+   * to the URL Pylon should register. Empty `secret` values are generated
+   * (`random32`) or kept from the last install by the backend, never returned.
+   */
   launch(app: CatalogApp, inputs: DeployInputs): Promise<{ url: string }>;
+  /** The fort's own `${WORKFORT_OIDC_*}` values. */
+  oidcContext(): Promise<FortOidcContext>;
+  /** A native folder picker; `null` when cancelled. */
+  pickDirectory(title?: string): Promise<string | null>;
+  list(): Promise<LocalAppStatus[]>;
+  start(name: string): Promise<void>;
+  stop(name: string): Promise<void>;
+  logs(name: string, tail?: number): Promise<string>;
+  /** Removes the container and its stored secrets; with `removeData` its data volumes too. */
+  uninstall(name: string, removeData: boolean): Promise<void>;
 }
 
 let launcherBackend: AppLauncherBackend | null = null;
@@ -184,6 +236,10 @@ export function setAppLauncherBackend(backend: AppLauncherBackend | null): void 
   launcherBackend = backend;
 }
 
-export function appLauncherBackend(): AppLauncherBackend | null {
-  return launcherBackend;
+/**
+ * The local container backend for `fort`: only the Local WorkFort has one.
+ * Remote forts keep the Phase A Compose + register flow.
+ */
+export function appLauncherBackend(fort: string): AppLauncherBackend | null {
+  return fort === LOCAL_FORT_ID ? launcherBackend : null;
 }

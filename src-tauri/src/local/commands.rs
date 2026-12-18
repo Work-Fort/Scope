@@ -1,5 +1,9 @@
 //! Tauri commands of Local WorkFort (desktop only).
 
+use super::apps::{
+    self, AppInstallInputs, AppInstallSpec, AppManager, AppStatus, InstallResult, OidcContext,
+    PylonProbe,
+};
 use super::bollard_engine::BollardEngine;
 use super::bootstrap::{BootProgress, LocalStatus, LocalUser, Orchestrator, ReqwestProbe};
 use super::engine::ContainerEngine;
@@ -513,6 +517,153 @@ pub async fn local_scan_llm_servers(
         &alias,
     )
     .await)
+}
+
+// ── App Store apps (Phase B) ────────────────────────────────────────────
+
+impl LocalState {
+    fn apps(&self, engine: Arc<dyn ContainerEngine>) -> AppManager {
+        AppManager {
+            engine,
+            paths: self.paths.clone(),
+            secrets: self.secrets(),
+            ready_timeout: Duration::from_secs(180),
+            ready_interval: Duration::from_secs(2),
+        }
+    }
+
+    fn initialized(&self) -> Result<LocalConfig, String> {
+        self.config()?
+            .filter(|c| c.initialized)
+            .ok_or_else(|| "Local WorkFort is not initialized".to_string())
+    }
+
+    fn oidc_context(&self) -> Result<OidcContext, String> {
+        self.initialized()?;
+        let fort: LocalFortEntry = self
+            .paths
+            .read(&self.paths.fort())?
+            .ok_or("Local WorkFort is not initialized")?;
+        let pylon = m().service("pylon").ok_or("no pylon in the manifest")?;
+        Ok(apps::oidc_context(&fort, pylon.http().container))
+    }
+}
+
+#[tauri::command]
+pub async fn local_app_oidc_context(local: State<'_, LocalState>) -> Result<OidcContext, String> {
+    local.oidc_context()
+}
+
+/// Installs (or reinstalls) a catalog app and waits until Local Pylon can
+/// reach its health path. Returns the URL to register with Pylon.
+#[tauri::command]
+pub async fn local_app_install(
+    local: State<'_, LocalState>,
+    state: State<'_, AppState>,
+    spec: AppInstallSpec,
+    inputs: AppInstallInputs,
+) -> Result<InstallResult, String> {
+    apps::validate_spec(&spec)?;
+    let cfg = local.initialized()?;
+    let ctx = local.oidc_context()?;
+    // Readiness is probed by Pylon on the container network, as the user.
+    let probe = PylonProbe {
+        client: local.client.clone(),
+        pylon_url: service_url(&cfg, "pylon"),
+        token: bearer(&state, LOCAL_FORT_ID).await?,
+    };
+    let _op = local.op.lock().await;
+    let (_, engine) = local.engine(None)?;
+    local
+        .apps(engine)
+        .install(&spec, &inputs, &ctx, &probe)
+        .await
+}
+
+#[tauri::command]
+pub async fn local_app_list(local: State<'_, LocalState>) -> Result<Vec<AppStatus>, String> {
+    if local.config()?.is_none() {
+        return Ok(Vec::new());
+    }
+    let (_, engine) = local.engine(None)?;
+    local.apps(engine).list().await
+}
+
+#[tauri::command]
+pub async fn local_app_status(
+    local: State<'_, LocalState>,
+    name: String,
+) -> Result<AppStatus, String> {
+    let (_, engine) = local.engine(None)?;
+    local.apps(engine).status(&name).await
+}
+
+#[tauri::command]
+pub async fn local_app_start(
+    local: State<'_, LocalState>,
+    name: String,
+) -> Result<AppStatus, String> {
+    let _op = local.op.lock().await;
+    let (_, engine) = local.engine(None)?;
+    local.apps(engine).start(&name).await
+}
+
+#[tauri::command]
+pub async fn local_app_stop(
+    local: State<'_, LocalState>,
+    name: String,
+) -> Result<AppStatus, String> {
+    let _op = local.op.lock().await;
+    let (_, engine) = local.engine(None)?;
+    local.apps(engine).stop(&name).await
+}
+
+#[tauri::command]
+pub async fn local_app_logs(
+    local: State<'_, LocalState>,
+    name: String,
+    tail: Option<usize>,
+) -> Result<String, String> {
+    let (_, engine) = local.engine(None)?;
+    local.apps(engine).logs(&name, tail.unwrap_or(500)).await
+}
+
+#[tauri::command]
+pub async fn local_app_uninstall(
+    local: State<'_, LocalState>,
+    name: String,
+    remove_data: bool,
+) -> Result<(), String> {
+    let _op = local.op.lock().await;
+    let (_, engine) = local.engine(None)?;
+    local.apps(engine).uninstall(&name, remove_data).await
+}
+
+/// A native folder picker; `None` when the user cancels.
+#[tauri::command]
+pub async fn local_pick_directory(
+    app: AppHandle,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file();
+    if let Some(t) = title.filter(|t| !t.trim().is_empty()) {
+        dialog = dialog.set_title(t);
+    }
+    dialog.pick_folder(move |path| {
+        let _ = tx.send(path);
+    });
+    let picked = rx
+        .await
+        .map_err(|_| "the folder picker closed".to_string())?;
+    match picked {
+        None => Ok(None),
+        Some(p) => p
+            .into_path()
+            .map(|p| Some(p.to_string_lossy().into_owned()))
+            .map_err(|e| format!("folder picker: {e}")),
+    }
 }
 
 // ── Wizard and quit policy ──────────────────────────────────────────────

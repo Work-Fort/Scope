@@ -4,8 +4,11 @@ import {
   AdminApiError,
   deleteService,
   listAdminServices,
+  registerService,
+  updateService,
   type ServiceRecord,
 } from '../lib/admin-services';
+import { appLauncherBackend, type LocalAppState, type LocalAppStatus } from '../lib/app-deploy';
 import {
   CatalogFetchError,
   DEFAULT_CATALOG_URL,
@@ -29,6 +32,24 @@ import CustomAppDialog, { type CustomAppInitial } from './custom-app-dialog';
 type Tab = 'catalog' | 'installed';
 
 const currentVersions = () => ({ scope: SCOPE_VERSION, voidableUi: SHELL_LIBRARIES['@voidable/ui'] });
+
+const STATE_VIEW: Record<LocalAppState, { label: string; color: 'success' | 'info' | 'warning' | 'error' | 'default' }> = {
+  running: { label: 'Running', color: 'success' },
+  starting: { label: 'Starting', color: 'info' },
+  unhealthy: { label: 'Unhealthy', color: 'warning' },
+  stopped: { label: 'Stopped', color: 'default' },
+  missing: { label: 'No container', color: 'error' },
+};
+
+const errorText = (e: unknown, fallback: string) =>
+  e instanceof AdminApiError || e instanceof Error ? e.message || fallback : fallback;
+
+/** A Local WorkFort app pending uninstall, with its Pylon record if registered. */
+interface PendingUninstall {
+  name: string;
+  label: string;
+  record?: ServiceRecord;
+}
 
 /**
  * The App Store (`/forts/:fort/apps`): the `catalog.json` v1 browser, the
@@ -61,6 +82,34 @@ const AppStore: Component = () => {
   const [deleting, setDeleting] = createSignal(false);
 
   const canManage = () => recordsLoaded() && !forbidden();
+
+  // --- Local WorkFort containers (desktop app, Phase B) ---
+  const localBackend = () => (canManage() ? appLauncherBackend(params.fort) : null);
+  const [localApps, setLocalApps] = createSignal<LocalAppStatus[]>([]);
+  const [localError, setLocalError] = createSignal('');
+  const [busy, setBusy] = createSignal<string | null>(null);
+  const [pendingUninstall, setPendingUninstall] = createSignal<PendingUninstall | null>(null);
+  const [removeData, setRemoveData] = createSignal(false);
+  const [uninstalling, setUninstalling] = createSignal(false);
+  const [logs, setLogs] = createSignal<{ name: string; label: string; text: string; loading: boolean } | null>(null);
+  const localByName = createMemo(() => new Map(localApps().map((a) => [a.name, a])));
+  /** Local containers Pylon has no record of (a failed or partial install). */
+  const unregisteredLocal = createMemo(() => {
+    const names = new Set(records().map((r) => r.name));
+    return localApps().filter((a) => !names.has(a.name));
+  });
+  const installedCount = () => records().length + unregisteredLocal().length;
+
+  async function loadLocalApps() {
+    const backend = appLauncherBackend(params.fort);
+    if (!backend || forbidden()) return;
+    try {
+      setLocalApps(await backend.list());
+      setLocalError('');
+    } catch (e) {
+      setLocalError(errorText(e, 'Could not read the Local WorkFort containers.'));
+    }
+  }
 
   let catalogRequest = 0;
   // Solid applies signal writes on flush: callers pass the URL they just set.
@@ -99,7 +148,7 @@ const AppStore: Component = () => {
 
   onSettled(() => {
     void loadCatalog();
-    void loadRecords();
+    void loadRecords().then(loadLocalApps);
   });
 
   const applyCatalogUrl = () => {
@@ -138,8 +187,81 @@ const AppStore: Component = () => {
   // --- Mutations ---
 
   async function afterChange() {
-    await Promise.all([loadRecords(), refreshServices(params.fort).catch(() => {})]);
+    await Promise.all([loadRecords(), refreshServices(params.fort).catch(() => {}), loadLocalApps()]);
   }
+
+  /** Local WorkFort: registers (or re-points) the installed container with Pylon. */
+  async function installedLocally(app: CatalogApp, url: string) {
+    const spec = {
+      name: app.name,
+      label: app.label,
+      url,
+      health_path: app.container.health_path === DEFAULT_HEALTH_PATH ? '' : app.container.health_path,
+    };
+    const existing = records().find((r) => r.name === app.name);
+    if (existing) await updateService(params.fort, existing.id, { ...existing, ...spec });
+    else await registerService(params.fort, spec);
+    addToast('success', `${app.label} installed on Local WorkFort`);
+    setDetail(null);
+    await afterChange();
+    setTab('installed');
+  }
+
+  async function lifecycle(name: string, action: 'start' | 'stop') {
+    const backend = localBackend();
+    if (!backend) return;
+    setBusy(name);
+    try {
+      await backend[action](name);
+      await loadLocalApps();
+      await refreshServices(params.fort).catch(() => {});
+    } catch (e) {
+      addToast('error', errorText(e, `Could not ${action} ${name}`));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openLogs(name: string, label: string) {
+    const backend = localBackend();
+    if (!backend) return;
+    setLogs({ name, label, text: '', loading: true });
+    try {
+      const text = await backend.logs(name, 500);
+      setLogs((cur) => (cur?.name === name ? { ...cur, text, loading: false } : cur));
+    } catch (e) {
+      setLogs((cur) => (cur?.name === name ? { ...cur, text: errorText(e, 'Could not read the logs'), loading: false } : cur));
+    }
+  }
+
+  async function confirmUninstall() {
+    const pending = pendingUninstall();
+    const backend = localBackend();
+    if (!pending || !backend) return;
+    setUninstalling(true);
+    try {
+      if (pending.record) {
+        try {
+          await deleteService(params.fort, pending.record.id);
+        } catch (e) {
+          if (!(e instanceof AdminApiError && e.status === 404)) throw e;
+        }
+      }
+      await backend.uninstall(pending.name, removeData());
+      addToast('success', `${pending.label} uninstalled`);
+      setPendingUninstall(null);
+      await afterChange();
+    } catch (e) {
+      addToast('error', errorText(e, `Could not uninstall ${pending.label}`));
+    } finally {
+      setUninstalling(false);
+    }
+  }
+
+  const askUninstall = (name: string, label: string, record?: ServiceRecord) => {
+    setRemoveData(false);
+    setPendingUninstall({ name, label, record });
+  };
 
   async function handleSaved(record: ServiceRecord) {
     const editing = !!customApp()?.record;
@@ -177,6 +299,36 @@ const AppStore: Component = () => {
     });
   };
 
+  /** Container status and Start / Stop / Logs / Uninstall of a Local WorkFort app. */
+  const LocalControls: Component<{ app: LocalAppStatus; label: string; record?: ServiceRecord }> = (p) => {
+    const view = () => STATE_VIEW[p.app.state] ?? STATE_VIEW.stopped;
+    const up = () => p.app.state === 'running' || p.app.state === 'starting' || p.app.state === 'unhealthy';
+    const disabled = () => busy() === p.app.name;
+    return (
+      <>
+        <void-state color={view().color} title={p.app.detail || undefined} data-local-state={p.app.state}>{view().label}</void-state>
+        <Show
+          when={up()}
+          fallback={
+            <void-button size="sm" variant="ghost" prop:disabled={disabled() || p.app.state === 'missing'} ref={voidOn('void-button', 'void-click', () => void lifecycle(p.app.name, 'start'))} data-action="start">
+              Start
+            </void-button>
+          }
+        >
+          <void-button size="sm" variant="ghost" prop:disabled={disabled()} ref={voidOn('void-button', 'void-click', () => void lifecycle(p.app.name, 'stop'))} data-action="stop">
+            Stop
+          </void-button>
+        </Show>
+        <void-button size="sm" variant="ghost" prop:disabled={p.app.state === 'missing'} ref={voidOn('void-button', 'void-click', () => void openLogs(p.app.name, p.label))} data-action="logs">
+          Logs
+        </void-button>
+        <void-button size="sm" variant="ghost" color="error" prop:disabled={disabled()} ref={voidOn('void-button', 'void-click', () => askUninstall(p.app.name, p.label, p.record))} data-action="uninstall">
+          Uninstall
+        </void-button>
+      </>
+    );
+  };
+
   const tabs = voidOn('void-tabs', 'void-change', (e) => {
     if (e.target === e.currentTarget) setTab(e.detail.value as Tab);
   });
@@ -207,8 +359,8 @@ const AppStore: Component = () => {
           <void-tabs-trigger value="catalog">Catalog</void-tabs-trigger>
           <void-tabs-trigger value="installed">
             Installed
-            <Show when={canManage() && records().length > 0}>
-              <span class="app-store__count">{records().length}</span>
+            <Show when={canManage() && installedCount() > 0}>
+              <span class="app-store__count">{installedCount()}</span>
             </Show>
           </void-tabs-trigger>
         </void-tabs-list>
@@ -361,8 +513,13 @@ const AppStore: Component = () => {
               </Show>
             }
           >
+            <Show when={localError()}>
+              <void-alert color="warning" class="app-store__banner" data-local-error>
+                <void-alert-description>{localError()}</void-alert-description>
+              </void-alert>
+            </Show>
             <Show
-              when={records().length > 0}
+              when={installedCount() > 0}
               fallback={
                 <void-empty bordered data-installed-empty>
                   <h3>No apps registered</h3>
@@ -372,20 +529,46 @@ const AppStore: Component = () => {
             >
               <void-rows class="app-store__installed">
                 <For each={records()} keyed={(r) => r.id}>
-                  {(rec) => (
-                    <void-row data-installed={rec().id}>
+                  {(rec) => {
+                    const local = () => localByName().get(rec().name ?? '');
+                    const label = () => rec().label || rec().name || rec().id;
+                    return (
+                      <void-row data-installed={rec().id}>
+                        <void-row-text>
+                          <span>{label()}</span>
+                          <span data-void-type="caption" class="app-store__row-meta">{[rec().name, rec().url].filter(Boolean).join(' · ')}</span>
+                        </void-row-text>
+                        <void-actions>
+                          <Show
+                            when={local()}
+                            fallback={
+                              <>
+                                <void-state color={connected(rec().name) ? 'success' : 'default'}>{connected(rec().name) ? 'Online' : 'Offline'}</void-state>
+                                <void-button size="sm" variant="ghost" ref={voidOn('void-button', 'void-click', () => setCustomApp({ record: rec() }))} data-action="edit">
+                                  Edit
+                                </void-button>
+                                <void-button size="sm" variant="ghost" color="error" ref={voidOn('void-button', 'void-click', () => setPendingDelete(rec()))} data-action="delete">
+                                  Remove
+                                </void-button>
+                              </>
+                            }
+                          >
+                            {(app) => <LocalControls app={app()} label={label()} record={rec()} />}
+                          </Show>
+                        </void-actions>
+                      </void-row>
+                    );
+                  }}
+                </For>
+                <For each={unregisteredLocal()} keyed={(a) => a.name}>
+                  {(app) => (
+                    <void-row data-local-app={app().name}>
                       <void-row-text>
-                        <span>{rec().label || rec().name || rec().id}</span>
-                        <span data-void-type="caption" class="app-store__row-meta">{[rec().name, rec().url].filter(Boolean).join(' · ')}</span>
+                        <span>{app().label || app().name}</span>
+                        <span data-void-type="caption" class="app-store__row-meta">{app().name} · not registered with the fort</span>
                       </void-row-text>
                       <void-actions>
-                        <void-state color={connected(rec().name) ? 'success' : 'default'}>{connected(rec().name) ? 'Online' : 'Offline'}</void-state>
-                        <void-button size="sm" variant="ghost" ref={voidOn('void-button', 'void-click', () => setCustomApp({ record: rec() }))} data-action="edit">
-                          Edit
-                        </void-button>
-                        <void-button size="sm" variant="ghost" color="error" ref={voidOn('void-button', 'void-click', () => setPendingDelete(rec()))} data-action="delete">
-                          Remove
-                        </void-button>
+                        <LocalControls app={app()} label={app().label || app().name} />
                       </void-actions>
                     </void-row>
                   )}
@@ -407,6 +590,7 @@ const AppStore: Component = () => {
             canManage={canManage()}
             onClose={() => setDetail(null)}
             onRegister={registerFromCatalog}
+            onLocalInstalled={installedLocally}
           />
         )}
       </Show>
@@ -438,6 +622,61 @@ const AppStore: Component = () => {
           <void-button variant="filled" color="error" prop:disabled={deleting()} ref={voidOn('void-button', 'void-click', () => void confirmDelete())} data-action="confirm-delete">
             {deleting() ? 'Removing…' : 'Remove'}
           </void-button>
+        </void-dialog-actions>
+      </void-dialog>
+
+      <void-dialog
+        size="sm"
+        prop:open={!!pendingUninstall()}
+        ref={voidOn('void-dialog', 'void-close', () => !uninstalling() && setPendingUninstall(null))}
+        data-uninstall-dialog
+      >
+        <void-dialog-title>Uninstall {pendingUninstall()?.label}?</void-dialog-title>
+        <void-dialog-description>
+          Removes the app from the launcher, deletes its container and the secrets stored for it on this computer.
+        </void-dialog-description>
+        <void-dialog-body>
+          <void-switch
+            block
+            size="sm"
+            prop:checked={removeData()}
+            ref={voidOn('void-switch', 'void-change', (e) => setRemoveData(e.detail.checked))}
+            data-remove-data
+          >
+            Also delete app data volumes
+          </void-switch>
+          <p class="app-detail__hint">
+            {removeData() ? 'The app\'s data is deleted for good.' : 'Data volumes are kept for a later reinstall.'}
+          </p>
+        </void-dialog-body>
+        <void-dialog-actions>
+          <void-button variant="outline" prop:disabled={uninstalling()} ref={voidOn('void-button', 'void-click', () => setPendingUninstall(null))}>Cancel</void-button>
+          <void-button variant="filled" color="error" prop:disabled={uninstalling()} ref={voidOn('void-button', 'void-click', () => void confirmUninstall())} data-action="confirm-uninstall">
+            {uninstalling() ? 'Uninstalling…' : 'Uninstall'}
+          </void-button>
+        </void-dialog-actions>
+      </void-dialog>
+
+      <void-dialog
+        size="lg"
+        prop:open={!!logs()}
+        ref={voidOn('void-dialog', 'void-close', () => setLogs(null))}
+        data-logs-dialog
+      >
+        <void-dialog-title>{logs()?.label} logs</void-dialog-title>
+        <void-dialog-description>The last 500 lines of the container output. Stored secrets are hidden.</void-dialog-description>
+        <void-dialog-body>
+          <Show when={!logs()?.loading} fallback={<div class="app-store__loading"><void-spinner label="Loading the logs" /></div>}>
+            <void-code class="app-store__logs" data-logs>
+              <void-code-title>{logs()?.name}</void-code-title>
+              <void-code-copy><button type="button" /></void-code-copy>
+              <pre><code>{logs()?.text || 'No output yet.'}</code></pre>
+            </void-code>
+          </Show>
+        </void-dialog-body>
+        <void-dialog-actions>
+          <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => { const l = logs(); if (l) void openLogs(l.name, l.label); })} data-action="refresh-logs">Refresh</void-button>
+          <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setLogs(null))}>Close</void-button>
         </void-dialog-actions>
       </void-dialog>
     </div>
