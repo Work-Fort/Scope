@@ -3,8 +3,10 @@ use reqwest::Client;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
+mod admin_services;
 mod stream;
 mod upload_client;
+pub use admin_services::{is_service_ref, pylon_admin_services_path, MAX_SERVICE_REF_LEN};
 pub use stream::{discard_body, StreamError, StreamTimeouts, StreamedResponse, Upload};
 
 /// Default total timeout for buffered (JSON/API) proxy requests.

@@ -8,6 +8,7 @@ mod bell_routes;
 #[cfg(desktop)]
 mod desktop_notify;
 mod external_links;
+mod fort_admin;
 mod fort_theme;
 mod hour_cycle;
 #[cfg(target_os = "linux")]
@@ -479,6 +480,8 @@ async fn try_handle_direct_oidc_route_parts(
     state: &AppState,
     method: &str,
     path: &str,
+    query: Option<&str>,
+    body: Option<&[u8]>,
 ) -> Option<(u16, String, String)> {
     if path == "/api/forts" {
         if let Ok(Some(stored)) = state.store.get_oidc_session("default").await {
@@ -499,6 +502,10 @@ async fn try_handle_direct_oidc_route_parts(
         match service {
             "theme" if rest == "/" && method.eq_ignore_ascii_case("GET") => {
                 return Some(fort_theme::fetch(state, fort, &stored).await);
+            }
+            "admin" => {
+                // The raw path: `..%2F` or `%2e%2e` fail the service-name check.
+                return fort_admin::handle(state, fort, &stored, method, &rest, query, body).await;
             }
             "services" => {
                 let role = extract_stored_role(stored.identity_json.as_deref());
@@ -588,9 +595,7 @@ async fn try_handle_local_route_parts(
     if let Some(resp) = bell_routes::handle(state.store.as_ref(), method, path, query, body).await {
         return Some(resp);
     }
-    #[cfg(not(desktop))]
-    let _ = (query, body);
-    try_handle_direct_oidc_route_parts(state, method, path).await
+    try_handle_direct_oidc_route_parts(state, method, path, query, body).await
 }
 
 async fn try_handle_local_route(

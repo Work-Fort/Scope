@@ -23,6 +23,12 @@ export default defineConfig({
     url: `http://localhost:${PORT}/`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
+    // CI's shallow checkout has no tags, so `git describe` yields a bare SHA
+    // that parses as no version; pin one so version-gated UI is deterministic.
+    env: {
+      ...process.env,
+      SCOPE_VERSION: process.env.SCOPE_VERSION?.trim() || 'v0.37.0',
+    },
   },
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },

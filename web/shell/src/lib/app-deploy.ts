@@ -1,0 +1,189 @@
+/**
+ * Remote deploy helper for catalog apps: generates a `docker-compose.yml` and
+ * its `.env` for a fort that runs the app on another host (Phase A). Local
+ * container launch on desktop forts (Phase B) plugs in through
+ * {@link AppLauncherBackend}.
+ */
+import type { CatalogApp, CatalogEnvVar } from './app-catalog';
+
+/** Values for the standard WorkFort placeholders in `env[].default`. */
+export interface FortOidcContext {
+  issuer: string;
+  audience: string;
+  jwksUrl: string;
+}
+
+const PLACEHOLDERS: Record<string, keyof FortOidcContext> = {
+  WORKFORT_OIDC_ISSUER: 'issuer',
+  WORKFORT_OIDC_AUDIENCE: 'audience',
+  WORKFORT_OIDC_JWKS_URL: 'jwksUrl',
+};
+
+/** Operator-supplied install values: env values and bind host paths, by name. */
+export interface DeployInputs {
+  env: Record<string, string>;
+  binds: Record<string, string>;
+}
+
+/** 32 random bytes from Web Crypto, as 64 lowercase hex characters. */
+export function random32(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Replaces the standard `${WORKFORT_OIDC_*}` placeholders that have a value. */
+export function interpolatePlaceholders(value: string, ctx: Partial<FortOidcContext>): string {
+  return value.replace(/\$\{(WORKFORT_OIDC_[A-Z_]+)\}/g, (whole, name: string) => {
+    const key = PLACEHOLDERS[name];
+    const v = key ? ctx[key]?.trim() : undefined;
+    return v ? v : whole;
+  });
+}
+
+/** True when a value still holds an unresolved `${WORKFORT_...}` placeholder. */
+export function hasPlaceholder(value: string): boolean {
+  return /\$\{WORKFORT_[A-Z_]+\}/.test(value);
+}
+
+/** The starting install values: generated secrets and interpolated defaults. */
+export function initialDeployInputs(app: CatalogApp, ctx: Partial<FortOidcContext> = {}): DeployInputs {
+  const env: Record<string, string> = {};
+  for (const e of app.container.env) {
+    env[e.name] = e.generate === 'random32' ? random32() : interpolatePlaceholders(e.default ?? '', ctx);
+  }
+  const binds: Record<string, string> = {};
+  for (const v of app.container.volumes) if (v.kind === 'bind') binds[v.name] = '';
+  return { env, binds };
+}
+
+/** Re-applies the OIDC context to env values still holding the catalog default. */
+export function applyOidcContext(app: CatalogApp, inputs: DeployInputs, ctx: Partial<FortOidcContext>): DeployInputs {
+  const env = { ...inputs.env };
+  for (const e of app.container.env) {
+    if (e.default && hasPlaceholder(e.default)) env[e.name] = interpolatePlaceholders(e.default, ctx);
+  }
+  return { ...inputs, env };
+}
+
+/** Problems that keep the configuration from being usable, by field. */
+export function validateDeployInputs(app: CatalogApp, inputs: DeployInputs): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const e of app.container.env) {
+    const v = (inputs.env[e.name] ?? '').trim();
+    if (e.required && !v) errors[`env:${e.name}`] = 'Required';
+    else if (hasPlaceholder(v)) errors[`env:${e.name}`] = 'Fill in the fort value for this placeholder';
+  }
+  for (const vol of app.container.volumes) {
+    if (vol.kind !== 'bind') continue;
+    const p = (inputs.binds[vol.name] ?? '').trim();
+    if (!p) {
+      if (vol.required) errors[`bind:${vol.name}`] = 'Choose a host path';
+    } else if (!p.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(p)) {
+      errors[`bind:${vol.name}`] = 'Use an absolute host path';
+    }
+  }
+  return errors;
+}
+
+/** A YAML double-quoted scalar (JSON strings are valid YAML). */
+const q = (s: string) => JSON.stringify(s);
+
+/**
+ * Catalog text for a `#` comment on one line: line breaks (and other control
+ * characters) become spaces, so an untrusted catalog cannot start a new
+ * `.env` key or YAML node.
+ */
+const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
+
+/**
+ * One `.env` line; values with spaces, quotes, `#`, `$` or line breaks are
+ * double-quoted, with line breaks escaped as `\n` / `\r`, so a value never
+ * spans lines.
+ */
+export function envLine(e: CatalogEnvVar, value: string): string {
+  const safe = /^[A-Za-z0-9_./:@+,=-]*$/.test(value);
+  const v = safe
+    ? value
+    : `"${value
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\$/g, '\\$')
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')}"`;
+  return `${e.name}=${v}`;
+}
+
+export interface GeneratedDeploy {
+  compose: string;
+  env: string;
+}
+
+/**
+ * The `docker-compose.yml` and `.env` for `app`. Env values go to `.env`
+ * (referenced by `env_file`), so secrets never appear in the Compose file.
+ */
+export function generateDeploy(app: CatalogApp, inputs: DeployInputs): GeneratedDeploy {
+  const c = app.container;
+  const svc = app.name;
+  const lines: string[] = [
+    `# ${oneLine(app.label)} ${oneLine(app.version)} (${app.name}) from the WorkFort App Store.`,
+    `# Start it with \`docker compose up -d\`, then register it with your fort:`,
+    `# App Store > Add custom app, URL http://<this-host>:${c.port}`,
+    'services:',
+    `  ${svc}:`,
+    `    image: ${q(c.image)}`,
+    '    restart: unless-stopped',
+  ];
+  if (c.env.length > 0) lines.push('    env_file: .env');
+  lines.push('    ports:', `      - ${q(`${c.port}:${c.port}`)}`);
+
+  const dataVolumes: string[] = [];
+  const mounts: string[] = [];
+  for (const v of c.volumes) {
+    const ro = v.read_only ? ':ro' : '';
+    if (v.kind === 'data') {
+      const vol = `${svc}-${v.name}`;
+      dataVolumes.push(vol);
+      mounts.push(`      - ${q(`${vol}:${v.mount_path}${ro}`)}`);
+    } else {
+      const host = (inputs.binds[v.name] ?? '').trim();
+      if (host) mounts.push(`      - ${q(`${host}:${v.mount_path}${ro}`)}`);
+    }
+  }
+  if (mounts.length > 0) lines.push('    volumes:', ...mounts);
+  if (dataVolumes.length > 0) {
+    lines.push('volumes:', ...dataVolumes.map((v) => `  ${v}: {}`));
+  }
+
+  const env = c.env.map((e) => {
+    const comment = `# ${oneLine(e.description)}${e.required ? ' (required)' : ''}`;
+    return `${comment}\n${envLine(e, inputs.env[e.name] ?? '')}`;
+  });
+
+  return {
+    compose: `${lines.join('\n')}\n`,
+    env: env.length > 0 ? `${env.join('\n')}\n` : '',
+  };
+}
+
+/**
+ * Phase B hook: a backend that can run a catalog app's container on this
+ * machine (desktop local forts). Phase A has none; the App Store then offers
+ * the Compose download and the "register running instance" step only.
+ */
+export interface AppLauncherBackend {
+  /** Starts the container and resolves to the URL Pylon should register. */
+  launch(app: CatalogApp, inputs: DeployInputs): Promise<{ url: string }>;
+}
+
+let launcherBackend: AppLauncherBackend | null = null;
+
+/** Installs (or with `null` removes) the local container backend. */
+export function setAppLauncherBackend(backend: AppLauncherBackend | null): void {
+  launcherBackend = backend;
+}
+
+export function appLauncherBackend(): AppLauncherBackend | null {
+  return launcherBackend;
+}
