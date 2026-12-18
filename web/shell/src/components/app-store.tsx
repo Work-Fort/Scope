@@ -1,5 +1,5 @@
-import { For, Show, createMemo, createSignal, onSettled, type Component } from 'solid-js';
-import { useParams } from '@solidjs/router';
+import { For, Show, createEffect, createMemo, createSignal, onSettled, type Component } from 'solid-js';
+import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import {
   AdminApiError,
   deleteService,
@@ -58,6 +58,8 @@ interface PendingUninstall {
  */
 const AppStore: Component = () => {
   const params = useParams<{ fort: string }>();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [tab, setTab] = createSignal<Tab>('catalog');
 
   // --- Catalog ---
@@ -182,6 +184,39 @@ const AppStore: Component = () => {
     );
   });
   const installedNames = createMemo(() => new Set(records().map((r) => r.name).filter(Boolean)));
+
+  // --- Deep links: `?q=<query>` pre-fills the search, `?install=<id>` opens the app ---
+  const searchParam = (key: string) => new URLSearchParams(location.search).get(key)?.trim() ?? '';
+
+  createEffect(
+    () => searchParam('q'),
+    (q) => {
+      if (!q) return;
+      setTab('catalog');
+      setQuery(q);
+    },
+  );
+
+  createEffect(
+    () => [searchParam('install'), catalog()] as const,
+    ([id, parsed]) => {
+      if (!id || !parsed) return;
+      const app = parsed.catalog.apps.find((a) => a.id === id) ?? parsed.catalog.apps.find((a) => a.name === id);
+      if (!app) return;
+      setTab('catalog');
+      setDetail(app);
+    },
+  );
+
+  /** Closes the detail dialog and drops `?install=` so a refresh does not reopen it. */
+  const closeDetail = () => {
+    setDetail(null);
+    const search = new URLSearchParams(location.search);
+    if (!search.has('install')) return;
+    search.delete('install');
+    const rest = search.toString();
+    navigate(`${location.pathname}${rest ? `?${rest}` : ''}`, { replace: true });
+  };
   const connected = (name: string) => services().find((s) => s.name === name)?.connected;
 
   // --- Mutations ---
@@ -202,7 +237,7 @@ const AppStore: Component = () => {
     if (existing) await updateService(params.fort, existing.id, { ...existing, ...spec });
     else await registerService(params.fort, spec);
     addToast('success', `${app.label} installed on Local WorkFort`);
-    setDetail(null);
+    closeDetail();
     await afterChange();
     setTab('installed');
   }
@@ -266,7 +301,7 @@ const AppStore: Component = () => {
   async function handleSaved(record: ServiceRecord) {
     const editing = !!customApp()?.record;
     setCustomApp(null);
-    setDetail(null);
+    closeDetail();
     addToast('success', `${record.label || record.name || 'App'} ${editing ? 'updated' : 'registered'}`);
     await afterChange();
     setTab('installed');
@@ -588,7 +623,7 @@ const AppStore: Component = () => {
             issues={compatibilityIssues(app(), currentVersions())}
             installed={installedNames().has(app().name)}
             canManage={canManage()}
-            onClose={() => setDetail(null)}
+            onClose={closeDetail}
             onRegister={registerFromCatalog}
             onLocalInstalled={installedLocally}
           />

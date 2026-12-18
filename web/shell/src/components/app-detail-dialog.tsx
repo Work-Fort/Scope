@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, onSettled, untrack, type Component } from 'solid-js';
-import { type CatalogApp, type CompatibilityIssue } from '../lib/app-catalog';
+import { compatibilityIssueText, type CatalogApp, type CompatibilityIssue } from '../lib/app-catalog';
 import {
   appLauncherBackend,
   applyOidcContext,
@@ -53,9 +53,7 @@ function saveOidc(fort: string, ctx: Partial<FortOidcContext>): void {
 }
 
 export function issueText(issue: CompatibilityIssue): string {
-  return issue.kind === 'scope'
-    ? `Needs Scope ${issue.required} or later (this is ${issue.current}). Upgrade WorkFort to use it.`
-    : `Needs @voidable/ui ${issue.required} or later (this Scope ships ${issue.current}). Upgrade WorkFort to use it.`;
+  return compatibilityIssueText(issue);
 }
 
 /**

@@ -23,7 +23,12 @@ vi.mock('./entities', async (importOriginal) => {
   return { ...actual, navigateEntity: navigate };
 });
 
+vi.mock('./version', () => ({ SCOPE_VERSION: 'v0.40.0', SHELL_LIBRARIES: { '@voidable/ui': '0.40.0' } }));
+
+import { DEFAULT_CATALOG_URL } from './app-catalog';
+import { catalogOf, exampleApp } from './app-catalog.fixture';
 import {
+  ARMORY_CATALOG_TTL_MS,
   clearCommandCaches,
   completeCommand,
   executeCommand,
@@ -119,9 +124,9 @@ describe('installCommandBridge', () => {
 });
 
 describe('list', () => {
-  it('lists help, quotas (allot without UI) and workitem (flow with UI)', async () => {
+  it('lists help, quotas (allot without UI), the flow portals (flow with UI) and armory', async () => {
     const list = await listCommands();
-    expect(list.map((c) => c.name)).toEqual(['help', 'quotas', 'workitem']);
+    expect(list.map((c) => c.name)).toEqual(['help', 'quotas', 'workitem', 'milestone', 'armory']);
     expect(list[1]).toEqual({
       name: 'quotas',
       description: 'Show subscription pool quotas and pacing',
@@ -141,12 +146,12 @@ describe('list', () => {
 
   it('hides commands whose service is disconnected or disabled', async () => {
     state.services = [svc('allot', { connected: false }), svc('flow', { enabled: false })];
-    expect(await names()).toEqual(['help']);
+    expect(await names()).toEqual(['help', 'armory']);
   });
 
   it('requires flow to have a UI', async () => {
     state.services = [svc('allot', { ui: false }), svc('flow', { ui: false })];
-    expect(await names()).toEqual(['help', 'quotas']);
+    expect(await names()).toEqual(['help', 'quotas', 'armory']);
   });
 
   it('returns copies callers cannot use to mutate the registry', async () => {
@@ -159,7 +164,7 @@ describe('list', () => {
   it('fetches the services of another fort', async () => {
     routes['/forts/other/api/services'] = () =>
       json({ fort: 'other', services: [{ name: 'allot', label: 'Allot', route: '/allot', ui: false, connected: true }] });
-    expect(await names({ fort: 'other' })).toEqual(['help', 'quotas']);
+    expect(await names({ fort: 'other' })).toEqual(['help', 'quotas', 'armory']);
   });
 });
 
@@ -398,5 +403,367 @@ describe('/workitem', () => {
 describe('unknown commands', () => {
   it('returns not_found', async () => {
     expect(await executeCommand('/nope', '')).toMatchObject({ ok: false, code: 'not_found' });
+  });
+});
+
+describe('/armory', () => {
+  const ADMIN = '/forts/home/api/admin/services';
+  const notes = { ...exampleApp(), id: 'notes-app', name: 'notes', label: 'Notes', category: 'productivity', tagline: 'Write things', icon_url: 'https://example.org/notes.png' };
+  const beacon = { ...exampleApp(), id: 'beacon', name: 'beacon', label: 'Beacon', category: 'operations', tagline: 'Pings hosts' };
+  const future = { ...exampleApp(), id: 'future', name: 'future', label: 'Future', category: 'ai', min_scope_version: '9.0.0' };
+  const headless = { ...exampleApp(), id: 'worker', name: 'worker', label: 'Worker', category: 'operations' };
+
+  beforeEach(() => {
+    state.services = [svc('notes', { route: '/notes' }), svc('worker', { ui: false })];
+    routes[DEFAULT_CATALOG_URL] = () => json(catalogOf([notes, beacon, future, headless]));
+    routes[ADMIN] = () => json({ error: 'operator role required' }, 403);
+  });
+
+  type Armory = Extract<Awaited<ReturnType<typeof executeCommand>>, { kind: 'armory' }>;
+  const run = async (args = '') => (await executeCommand('armory', args)) as Armory;
+
+  it('is listed without any services and has no completions', async () => {
+    state.services = [];
+    const list = await listCommands();
+    expect(list.find((c) => c.name === 'armory')).toEqual({
+      name: 'armory',
+      description: 'Browse the Armory app catalog',
+      usage: '/armory [query]',
+      argPlaceholder: '[query]',
+      service: 'scope',
+    });
+    expect(await completeCommand('armory', '')).toEqual([]);
+  });
+
+  it('returns the catalog with installed state, compatibility and routes', async () => {
+    const res = await run();
+    expect(res).toMatchObject({ ok: true, kind: 'armory', query: '', storeRoute: '/forts/home/apps' });
+    expect(res.categories).toEqual(['ai', 'operations', 'productivity']);
+    expect(res.apps.map((a) => a.id)).toEqual(['notes-app', 'beacon', 'future', 'worker']);
+    expect(res.apps[0]).toEqual({
+      id: 'notes-app',
+      name: 'notes',
+      label: 'Notes',
+      version: '0.1.0',
+      tagline: 'Write things',
+      category: 'productivity',
+      author: 'Example Org',
+      license: 'Apache-2.0',
+      iconUrl: 'https://example.org/notes.png',
+      status: 'installed',
+      compatible: true,
+      openRoute: '/forts/home/notes',
+      installRoute: '/forts/home/apps?install=notes-app',
+    });
+    expect(res.apps[1]).toMatchObject({ status: 'available', compatible: true });
+    expect('openRoute' in res.apps[1]).toBe(false);
+    expect('incompatibleReason' in res.apps[1]).toBe(false);
+    expect(res.apps[2]).toMatchObject({ compatible: false, status: 'available' });
+    expect(res.apps[2].incompatibleReason).toContain('Needs Scope 9.0.0 or later');
+    // Installed but headless: no open route.
+    expect(res.apps[3]).toMatchObject({ status: 'installed' });
+    expect('openRoute' in res.apps[3]).toBe(false);
+    expect(res.markdown).toContain('**Notes** — Write things (v0.1.0 · installed)');
+    expect(res.markdown).toContain('**Future**');
+    expect(res.markdown).toContain('upgrade required');
+    expect(res.markdown).toContain('/forts/home/apps');
+  });
+
+  it('marks apps registered in Pylon admin (but not in services) as installed', async () => {
+    routes[ADMIN] = () => json({ services: [{ id: 'svc_1', name: 'beacon', url: 'http://beacon' }] });
+    const res = await run();
+    expect(res.apps.find((a) => a.id === 'beacon')).toMatchObject({ status: 'installed' });
+    expect('openRoute' in res.apps.find((a) => a.id === 'beacon')!).toBe(false);
+  });
+
+  it('filters by query and links the store search', async () => {
+    const res = await run('  pings ');
+    expect(res.query).toBe('pings');
+    expect(res.storeRoute).toBe('/forts/home/apps?q=pings');
+    expect(res.apps.map((a) => a.id)).toEqual(['beacon']);
+    expect(res.categories).toEqual(['ai', 'operations', 'productivity']);
+    expect(res.markdown).toContain('matching “pings”');
+    const none = await run('zzz zz');
+    expect(none.apps).toEqual([]);
+    expect(none.storeRoute).toBe('/forts/home/apps?q=zzz%20zz');
+    expect(none.markdown).toContain('No apps match.');
+  });
+
+  it('caches the catalog briefly but reads installed state live', async () => {
+    await run();
+    state.services = [];
+    const res = await run();
+    expect(urls().filter((u) => u === DEFAULT_CATALOG_URL)).toHaveLength(1);
+    expect(res.apps[0].status).toBe('available');
+
+    const now = Date.now();
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(now + ARMORY_CATALOG_TTL_MS + 1);
+    await run();
+    spy.mockRestore();
+    expect(urls().filter((u) => u === DEFAULT_CATALOG_URL)).toHaveLength(2);
+  });
+
+  it('reports an unavailable catalog and does not cache the failure', async () => {
+    routes[DEFAULT_CATALOG_URL] = () => new Response('x', { status: 500 });
+    expect(await executeCommand('armory', '')).toMatchObject({ ok: false, code: 'unavailable' });
+    routes[DEFAULT_CATALOG_URL] = () => json(catalogOf([beacon]));
+    expect((await run()).apps).toHaveLength(1);
+  });
+
+  it('encodes the fort in routes', async () => {
+    routes['/forts/my%20fort/api/services'] = () => json({ fort: 'my fort', services: [] });
+    const res = (await executeCommand('armory', 'Pings', { fort: 'my fort' })) as Armory;
+    expect(res.storeRoute).toBe('/forts/my%20fort/apps?q=Pings');
+    expect(res.apps[0].installRoute).toBe('/forts/my%20fort/apps?install=beacon');
+  });
+
+  it('propagates aborts', async () => {
+    const ctrl = new AbortController();
+    routes[ADMIN] = () => {
+      ctrl.abort();
+      throw new DOMException('aborted', 'AbortError');
+    };
+    await expect(executeCommand('armory', '', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
+describe('constellation portals', () => {
+  beforeEach(() => {
+    state.services = [svc('flow'), svc('hive'), svc('combine'), svc('nexus')];
+  });
+
+  it('lists every portal when its service is connected with a UI', async () => {
+    expect(await names()).toEqual(['help', 'workitem', 'milestone', 'doc', 'agent', 'repo', 'pr', 'job', 'vm', 'armory']);
+    const list = await listCommands();
+    expect(list.find((c) => c.name === 'milestone')).toMatchObject({ aliases: ['ms'], hasCompletions: true, service: 'flow' });
+    expect(list.find((c) => c.name === 'doc')).toMatchObject({ aliases: ['memory'], hasCompletions: true, service: 'hive' });
+  });
+
+  it.each([
+    ['flow', ['workitem', 'milestone']],
+    ['hive', ['doc', 'agent']],
+    ['combine', ['repo', 'pr']],
+    ['nexus', ['job', 'vm']],
+  ])('gates the %s portals on connected && ui', async (service, cmds) => {
+    for (const opts of [{ connected: false }, { ui: false }]) {
+      state.services = [svc(service, opts)];
+      const listed = await names();
+      for (const c of cmds) {
+        expect(listed).not.toContain(c);
+        expect(await completeCommand(c, '')).toEqual([]);
+        expect(await executeCommand(c, 'x')).toMatchObject({ ok: false, code: 'unavailable' });
+      }
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe('/milestone', () => {
+    const URL = '/forts/home/api/flow/v1/milestones';
+    beforeEach(() => {
+      routes[URL] = () =>
+        json([
+          { id: 'ms_1', name: 'GA launch', status: 'active' },
+          { id: 'ms_2', name: 'Beta', status: 'planned' },
+          { id: 'ms_3', name: 'Alpha', status: 'completed' },
+        ]);
+    });
+
+    it('filters on name and id, keeping server order', async () => {
+      expect(await completeCommand('ms', '')).toHaveLength(3);
+      expect(await completeCommand('ms', 'beta')).toEqual([{ id: 'ms_2', label: 'Beta', subtitle: 'ms_2', badge: 'planned' }]);
+      expect((await completeCommand('milestone', 'MS_3')).map((c) => c.id)).toEqual(['ms_3']);
+    });
+
+    it('caps completions at 15', async () => {
+      routes[URL] = () => json({ milestones: Array.from({ length: 30 }, (_, i) => ({ id: `ms_${i}`, name: `M${i}` })) });
+      expect(await completeCommand('ms', '')).toHaveLength(15);
+    });
+
+    it('navigates by name or id and falls back like /workitem', async () => {
+      expect(await executeCommand('ms', 'ga')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/milestones/ms_1' });
+      expect(navigate).toHaveBeenLastCalledWith('/forts/home/flow/milestones/ms_1');
+      expect(await executeCommand('ms', 'ms_3')).toMatchObject({ route: '/forts/home/flow/milestones/ms_3' });
+      expect(await executeCommand('ms', '  ')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(await executeCommand('ms', 'nope')).toMatchObject({ ok: false, code: 'not_found' });
+    });
+
+    it('navigates to a completed item from the cache', async () => {
+      await completeCommand('ms', 'beta');
+      fetchMock.mockClear();
+      expect(await executeCommand('ms', 'ms_2')).toMatchObject({ route: '/forts/home/flow/milestones/ms_2' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('/doc', () => {
+    const docs = (q: string, limit: number) => `/forts/home/api/hive/v1/documents?q=${encodeURIComponent(q)}&limit=${limit}`;
+    const DOC = { id: 'doc_a1', kind: 'memory', title: 'Policy', subtitle: 'team memory', status: 'active', tone: 'info', url: '/hive/documents/doc_a1', updated_at: '2026-12-18T00:00:00Z' };
+
+    it('maps server search results', async () => {
+      routes[docs('pol', 15)] = () => json({ items: [DOC] });
+      expect(await completeCommand('memory', ' pol ')).toEqual([
+        { id: 'doc_a1', label: 'Policy', subtitle: 'team memory', badge: 'active', tone: 'info' },
+      ]);
+      fetchMock.mockClear();
+      expect(await executeCommand('doc', 'doc_a1')).toMatchObject({ route: '/forts/home/hive/documents/doc_a1' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('resolves a doc_ ID through POST /v1/refs before searching', async () => {
+      routes['/forts/home/api/hive/v1/refs'] = (_u, init) => {
+        expect(JSON.parse(String(init.body))).toEqual({ ids: ['doc_zz'] });
+        return json({ refs: { doc_zz: { kind: 'doc', title: 'Z', url: '/hive/documents/doc_zz' } } });
+      };
+      expect(await executeCommand('doc', 'doc_zz')).toMatchObject({ route: '/forts/home/hive/documents/doc_zz' });
+      expect(urls()).toEqual(['/forts/home/api/hive/v1/refs']);
+    });
+
+    it('falls back to search when refs miss, and searches free text with limit=1', async () => {
+      routes['/forts/home/api/hive/v1/refs'] = () => json({ refs: {} });
+      routes[docs('doc_a1', 1)] = () => json({ items: [DOC] });
+      expect(await executeCommand('doc', 'doc_a1')).toMatchObject({ route: '/forts/home/hive/documents/doc_a1' });
+      routes[docs('policy', 1)] = () => json({ items: [{ id: 'doc_b2', title: 'Policy' }] });
+      expect(await executeCommand('doc', 'policy')).toMatchObject({ route: '/forts/home/hive/documents/doc_b2' });
+      routes[docs('none', 1)] = () => json({ items: [] });
+      expect(await executeCommand('doc', 'none')).toMatchObject({ ok: false, code: 'not_found' });
+    });
+  });
+
+  describe('/agent', () => {
+    beforeEach(() => {
+      routes['/forts/home/api/hive/v1/agents'] = () =>
+        json({
+          agents: [
+            { id: 'agt_1', name: 'scope-dev', role: 'developer', project: 'scope', status: 'online' },
+            { id: 'agt_2', name: 'flow-lead', role: 'lead', project: 'flow', status: 'offline' },
+          ],
+        });
+    });
+
+    it('filters on name, id, role, project and status', async () => {
+      expect(await completeCommand('agent', 'lead')).toEqual([
+        { id: 'agt_2', label: 'flow-lead', subtitle: 'agt_2 · lead · flow', badge: 'offline' },
+      ]);
+      expect((await completeCommand('agent', 'ONLINE')).map((c) => c.id)).toEqual(['agt_1']);
+      expect((await completeCommand('agent', 'scope')).map((c) => c.id)).toEqual(['agt_1']);
+      expect(await executeCommand('agent', 'scope-dev')).toMatchObject({ route: '/forts/home/hive/agents/agt_1' });
+    });
+  });
+
+  describe('/repo', () => {
+    beforeEach(() => {
+      routes['/forts/home/api/combine/api/v1/repos'] = () =>
+        json([
+          { name: 'work-fort/scope', description: 'App shell', project_name: 'scope', default_branch: 'master' },
+          { name: 'flow', description: '', project_name: 'Flow project', default_branch: 'main' },
+        ]);
+    });
+
+    it('filters and maps repositories', async () => {
+      expect(await completeCommand('repo', 'shell')).toEqual([
+        { id: 'work-fort/scope', label: 'work-fort/scope', subtitle: 'App shell', badge: 'master' },
+      ]);
+      expect(await completeCommand('repo', 'flow project')).toEqual([
+        { id: 'flow', label: 'flow', subtitle: 'Flow project', badge: 'main' },
+      ]);
+    });
+
+    it('encodes the repo per / segment', async () => {
+      expect(await executeCommand('repo', 'work-fort/scope')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/combine/repos/work-fort/scope' });
+      routes['/forts/home/api/combine/api/v1/repos'] = () => json({ repos: [{ name: 'a b/c?d' }] });
+      clearCommandCaches();
+      expect(await executeCommand('repo', 'a b')).toMatchObject({ route: '/forts/home/combine/repos/a%20b/c%3Fd' });
+    });
+  });
+
+  describe('/pr', () => {
+    const LIST = '/forts/home/api/combine/api/v1/pulls?status=open&limit=50';
+    const PR = { repo: 'work-fort/scope', number: 42, title: 'Add armory', source_branch: 'feat/a', target_branch: 'master', author: 'scope-dev', status: 'open' };
+
+    it('filters on repo, #number, title, branches and author', async () => {
+      routes[LIST] = () => json({ pulls: [PR, { ...PR, repo: 'flow', number: 7, title: 'Other', author: 'flow-dev', source_branch: 'fix/b' }] });
+      expect(await completeCommand('pr', '#42')).toEqual([
+        { id: 'work-fort/scope#42', label: '#42 Add armory', subtitle: 'work-fort/scope · feat/a → master', badge: 'open' },
+      ]);
+      expect((await completeCommand('pr', 'fix/b')).map((c) => c.id)).toEqual(['flow#7']);
+      expect((await completeCommand('pr', 'flow-dev')).map((c) => c.id)).toEqual(['flow#7']);
+      fetchMock.mockClear();
+      expect(await executeCommand('pr', 'flow#7')).toMatchObject({ route: '/forts/home/combine/repos/flow/pulls/7' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('looks up <repo>#<number> directly (closed PRs too)', async () => {
+      routes['/forts/home/api/combine/api/v1/repos/work-fort/scope/pulls/3'] = () => json({ ...PR, number: 3, status: 'merged' });
+      expect(await executeCommand('pr', 'work-fort/scope#3')).toEqual({
+        ok: true,
+        kind: 'navigate',
+        route: '/forts/home/combine/repos/work-fort/scope/pulls/3',
+      });
+      expect(urls()).toEqual(['/forts/home/api/combine/api/v1/repos/work-fort/scope/pulls/3']);
+    });
+
+    it('falls back to the open list when the direct lookup misses', async () => {
+      routes[LIST] = () => json([]);
+      expect(await executeCommand('pr', 'nope#9')).toMatchObject({ ok: false, code: 'not_found' });
+      expect(urls()).toEqual(['/forts/home/api/combine/api/v1/repos/nope/pulls/9', LIST]);
+    });
+  });
+
+  describe('/job', () => {
+    const LIST = '/forts/home/api/nexus/v1/jobs?limit=50';
+    const JOB = { id: 'job_1', owner: 'showrunner', state: 'running', kind: 'render', labels: { gpu: 'a100' } };
+
+    it('filters on id, owner, state, kind, lane and labels', async () => {
+      routes[LIST] = () => json({ jobs: [JOB, { id: 'job_2', owner: 'ci', state: 'done', lane: 'build', server: 'n1' }] });
+      expect(await completeCommand('job', 'a100')).toEqual([{ id: 'job_1', label: 'job_1', subtitle: 'showrunner · render', badge: 'running' }]);
+      expect(await completeCommand('job', 'build')).toEqual([{ id: 'job_2', label: 'job_2', subtitle: 'ci · build', badge: 'done' }]);
+    });
+
+    it('looks up an ID directly, then falls back to the list', async () => {
+      routes['/forts/home/api/nexus/v1/jobs/job_9'] = () => json({ job: { id: 'job_9' } });
+      expect(await executeCommand('job', 'job_9')).toMatchObject({ route: '/forts/home/nexus/jobs/job_9' });
+      routes[LIST] = () => json({ jobs: [JOB] });
+      expect(await executeCommand('job', 'showrunner')).toMatchObject({ route: '/forts/home/nexus/jobs/job_1' });
+      expect(urls()).toContain('/forts/home/api/nexus/v1/jobs/showrunner');
+      expect(await executeCommand('job', 'running render')).toMatchObject({ ok: false, code: 'not_found' });
+    });
+  });
+
+  describe('/vm', () => {
+    const LIST = '/forts/home/api/nexus/v1/vms';
+    const VM = { id: 'vm_1', name: 'builder', node_id: 'node-a', ip: '10.0.0.5', owner: 'ci', tags: ['gpu'], state: 'running', draining: false };
+
+    it('filters on name, id, node_id, owner and tags', async () => {
+      routes[LIST] = () => json([VM, { id: 'vm_2', node_id: 'node-b', runtime: 'firecracker', state: 'running', draining: true }]);
+      expect(await completeCommand('vm', 'gpu')).toEqual([{ id: 'vm_1', label: 'builder', subtitle: 'node-a · 10.0.0.5 · ci', badge: 'running' }]);
+      expect(await completeCommand('vm', 'node-b')).toEqual([{ id: 'vm_2', label: 'vm_2', subtitle: 'node-b · firecracker', badge: 'draining' }]);
+    });
+
+    it('looks up an ID or name directly and routes by the returned id', async () => {
+      routes['/forts/home/api/nexus/v1/vms/builder'] = () => json(VM);
+      expect(await executeCommand('vm', 'builder')).toMatchObject({ route: '/forts/home/nexus/vms/vm_1' });
+      expect(urls()).toEqual(['/forts/home/api/nexus/v1/vms/builder']);
+    });
+  });
+
+  it('propagates aborts from portal complete and execute', async () => {
+    const ctrl = new AbortController();
+    routes['/forts/home/api/nexus/v1/vms'] = () => {
+      ctrl.abort();
+      throw new DOMException('aborted', 'AbortError');
+    };
+    await expect(completeCommand('vm', 'x', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
+
+    const mid = new AbortController();
+    routes['/forts/home/api/nexus/v1/jobs/job_x'] = () => {
+      mid.abort();
+      throw new DOMException('aborted', 'AbortError');
+    };
+    await expect(executeCommand('job', 'job_x', { signal: mid.signal })).rejects.toMatchObject({ name: 'AbortError' });
+
+    const pre = new AbortController();
+    pre.abort();
+    await expect(executeCommand('pr', 'a#1', { signal: pre.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(navigate).not.toHaveBeenCalled();
   });
 });
