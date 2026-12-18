@@ -7,7 +7,18 @@ import {
   navigateEntity,
   resolveEntities,
 } from './entities';
-import { subscribeServices } from '../stores/services';
+import { fortName, services, subscribeServices } from '../stores/services';
+import {
+  ENDPOINT_MAX_BYTES,
+  MANIFEST_MAX_BYTES,
+  isSafeCommandsPath,
+  isSafeServicePath,
+  joinUnder,
+  parseCommandManifest,
+  readLimitedJson,
+  substituteArg,
+  type ManifestCommand,
+} from './command-manifests';
 import {
   compatibilityIssueText,
   compatibilityIssues,
@@ -25,13 +36,21 @@ import { SCOPE_VERSION, SHELL_LIBRARIES } from './version';
  * its owning service being connected in the fort; results are typed so the
  * caller renders them (quota card, markdown, navigation).
  *
+ * Besides the built-in commands, services can declare their own in a
+ * manifest (`commands_path`, see `command-manifests.ts`). Every service
+ * command is invocable as `/<service>:<name>`; the bare `/<name>` only when no
+ * core command and no other service claims it.
+ *
  * Installed at startup, before remotes mount, on desktop, Android and the web.
  */
 export interface SlashCommandDescriptor {
+  /** What to invoke: a bare name (`quotas`) or `<service>:<name>` when the bare name collides. */
   name: string;
   description: string;
   usage?: string;
   service: string;
+  /** Display label of the owning service, when it has one. */
+  serviceLabel?: string;
   aliases?: string[];
   argPlaceholder?: string;
   hasCompletions?: boolean;
@@ -62,10 +81,11 @@ export type SlashCommandResult =
       fetchedAt: string;
       data: unknown;
       markdown?: string;
+      shareable?: boolean;
     }
   | ArmoryResult
-  | { ok: true; kind: 'markdown'; title?: string; body: string }
-  | { ok: true; kind: 'navigate'; route: string }
+  | { ok: true; kind: 'markdown'; title?: string; body: string; shareable?: boolean }
+  | { ok: true; kind: 'navigate'; route: string; shareable?: boolean }
   | { ok: false; code: SlashCommandErrorCode; message: string };
 
 /** One Armory (App Store) catalog app as `/armory` reports it. */
@@ -87,6 +107,8 @@ export interface ArmoryApp {
   openRoute?: string;
   /** App Store route that opens the app's install dialog. */
   installRoute: string;
+  /** Slash commands the catalog says the app provides (preview). */
+  commands?: Array<{ name: string; description: string; usage?: string }>;
 }
 
 export interface ArmoryResult {
@@ -97,6 +119,7 @@ export interface ArmoryResult {
   storeRoute: string;
   apps: ArmoryApp[];
   markdown: string;
+  shareable?: boolean;
 }
 
 export interface WorkFortCommandBridge {
@@ -245,6 +268,7 @@ const quotas: CommandDef = {
       fetchedAt: (isObject(data) ? isoUtc(data.at) : undefined) ?? new Date().toISOString(),
       data,
       markdown: quotasMarkdown(data),
+      shareable: true,
     };
     const svc = connected(list, 'allot');
     if (svc?.ui === true) {
@@ -286,7 +310,7 @@ function itemsUrl(fort: string, query: string, limit: number): string {
 
 function go(route: string): SlashCommandResult {
   navigateEntity(route);
-  return { ok: true, kind: 'navigate', route };
+  return { ok: true, kind: 'navigate', route, shareable: false };
 }
 
 const workitem: CommandDef = {
@@ -765,6 +789,7 @@ const armory: CommandDef = {
       };
       if (app.icon_url) out.iconUrl = app.icon_url;
       if (issues.length) out.incompatibleReason = issues.map(compatibilityIssueText).join(' ');
+      if (app.commands?.length) out.commands = app.commands.map((c) => ({ ...c }));
       if (installed && svc?.ui === true) {
         const route = entityRoute(svc.route || `/${app.name}`, fort);
         if (route) out.openRoute = route;
@@ -773,7 +798,16 @@ const armory: CommandDef = {
     }
     const storeRoute = query ? `${storeBase}?q=${enc(query)}` : storeBase;
     const categories = [...new Set(allApps.map((a) => a.category))].sort();
-    return { ok: true, kind: 'armory', query, categories, storeRoute, apps, markdown: armoryMarkdown({ query, apps, storeRoute }) };
+    return {
+      ok: true,
+      kind: 'armory',
+      query,
+      categories,
+      storeRoute,
+      apps,
+      markdown: armoryMarkdown({ query, apps, storeRoute }),
+      shareable: false,
+    };
   },
 };
 
@@ -796,10 +830,239 @@ const help: CommandDef = {
     service: 'scope',
   },
   available: () => true,
-  async execute(_args, _fort, list) {
-    return { ok: true, kind: 'markdown', title: 'WorkFort commands', body: helpBody(listedFor(list)) };
+  async execute(_args, fort, list) {
+    const listed = resolveTable(fort, list).listed.map((r) => r.descriptor);
+    return { ok: true, kind: 'markdown', title: 'WorkFort commands', body: helpBody(listed), shareable: true };
   },
 };
+
+// --- Service manifests (declarative commands, v1) ---------------------------
+
+/** How long a manifest fetch may take. */
+const MANIFEST_TIMEOUT_MS = 10_000;
+/** A failed manifest fetch is retried after this long (or when the service changes). */
+export const MANIFEST_RETRY_MS = 60_000;
+
+interface ManifestEntry {
+  key: string;
+  status: 'loading' | 'ready' | 'error';
+  commands: ManifestCommand[];
+  errors: string[];
+  at: number;
+  promise: Promise<void>;
+}
+
+/** fort -> service name -> manifest. */
+const manifestCache = new Map<string, Map<string, ManifestEntry>>();
+const manifestListeners = new Set<() => void>();
+
+function notifyManifestListeners(): void {
+  for (const cb of [...manifestListeners]) {
+    try {
+      cb();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+}
+
+/** A connected, enabled service advertising a valid `commands_path`. */
+function advertisesManifest(s: ServiceInfo): boolean {
+  return s.enabled !== false && s.connected === true && isSafeCommandsPath(s.commands_path);
+}
+
+function manifestKey(fort: string, s: ServiceInfo): string {
+  return JSON.stringify([fort, s.name, s.commands_path ?? '', s.ui_hash || s.version || '']);
+}
+
+/** Drops cached manifests of services that disconnected, stopped advertising or changed. */
+function pruneManifests(fort: string, list: ServiceInfo[]): void {
+  const byService = manifestCache.get(fort);
+  if (!byService) return;
+  for (const [name, entry] of byService) {
+    const s = list.find((x) => x.name === name);
+    if (!s || !advertisesManifest(s) || manifestKey(fort, s) !== entry.key) byService.delete(name);
+  }
+  if (byService.size === 0) manifestCache.delete(fort);
+}
+
+async function loadManifest(fort: string, s: ServiceInfo, entry: ManifestEntry): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MANIFEST_TIMEOUT_MS);
+  try {
+    const res = await window.fetch(`/forts/${enc(fort)}/api/${enc(s.name)}${s.commands_path}`, {
+      signal: controller.signal,
+      headers: { accept: 'application/json' },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const parsed = parseCommandManifest(await readLimitedJson(res, MANIFEST_MAX_BYTES));
+    entry.commands = parsed.commands;
+    entry.errors = parsed.errors;
+    entry.status = 'ready';
+  } catch (err) {
+    entry.commands = [];
+    entry.errors = [err instanceof Error ? err.message : String(err)];
+    entry.status = 'error';
+  } finally {
+    clearTimeout(timer);
+    entry.at = Date.now();
+  }
+  if (manifestCache.get(fort)?.get(s.name) === entry) notifyManifestListeners();
+}
+
+/**
+ * Starts fetching the manifests the fort's services advertise and not yet
+ * cached; resolves when every pending fetch has settled. Never rejects.
+ */
+function ensureManifests(fort: string, list: ServiceInfo[]): Promise<void> {
+  pruneManifests(fort, list);
+  const pending: Promise<void>[] = [];
+  for (const s of list) {
+    if (!advertisesManifest(s)) continue;
+    const key = manifestKey(fort, s);
+    const current = manifestCache.get(fort)?.get(s.name);
+    if (current && current.key === key && (current.status !== 'error' || Date.now() - current.at < MANIFEST_RETRY_MS)) {
+      if (current.status === 'loading') pending.push(current.promise);
+      continue;
+    }
+    const entry: ManifestEntry = { key, status: 'loading', commands: [], errors: [], at: Date.now(), promise: Promise.resolve() };
+    let byService = manifestCache.get(fort);
+    if (!byService) manifestCache.set(fort, (byService = new Map()));
+    byService.set(s.name, entry);
+    entry.promise = loadManifest(fort, s, entry);
+    pending.push(entry.promise);
+  }
+  return Promise.all(pending).then(() => undefined);
+}
+
+/** Waits for `promise`, rejecting with the abort reason when `signal` aborts first. */
+function untilSettled(promise: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return promise;
+  throwIfAborted(signal);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      },
+    );
+  });
+}
+
+/** Service changes (connect, disconnect, new `ui_hash`/`commands_path`) refresh the active fort's manifests. */
+function refreshActiveManifests(): void {
+  const fort = fortName();
+  if (fort) void ensureManifests(fort, services());
+}
+
+function usageOf(cmd: ManifestCommand): string {
+  return cmd.usage ?? `/${cmd.name}${cmd.argPlaceholder ? ` <${cmd.argPlaceholder}>` : ''}`;
+}
+
+/** Full Scope route prefix of a service's UI, or null when its route is unsafe. */
+function serviceRoutePrefix(fort: string, s: ServiceInfo): string | null {
+  const route = s.route || `/${s.name}`;
+  if (route === '/' || !isSafeServicePath(route)) return null;
+  return `/forts/${enc(fort)}${route.replace(/\/$/, '')}`;
+}
+
+function endpointFailure(status: number, label: string): Failure {
+  if (status === 401 || status === 403) return fail('forbidden', `You do not have access to ${label}.`);
+  if (status === 404) return fail('not_found', `${label} has nothing for that command.`);
+  if (status === 400 || status === 422) return fail('invalid', `${label} rejected the command arguments.`);
+  return fail('failed', `${label} request failed (HTTP ${status}).`);
+}
+
+async function runMarkdownEndpoint(
+  cmd: ManifestCommand,
+  endpoint: string,
+  title: string | undefined,
+  arg: string,
+  fort: string,
+  s: ServiceInfo,
+  signal: AbortSignal | undefined,
+): Promise<SlashCommandResult> {
+  const label = s.label || s.name;
+  const path = substituteArg(endpoint, arg);
+  const url = path ? joinUnder(`/forts/${enc(fort)}/api/${enc(s.name)}`, path) : null;
+  if (!url) return fail('invalid', `Usage: ${usageOf(cmd)}`);
+  let res: Response;
+  try {
+    res = await window.fetch(url, { signal, headers: { accept: 'application/json' } });
+  } catch (err) {
+    if (signal?.aborted) throw abortError(signal);
+    return fail('failed', `${label} request failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!res.ok) return endpointFailure(res.status, label);
+  let body: unknown;
+  try {
+    body = await readLimitedJson(res, ENDPOINT_MAX_BYTES);
+  } catch {
+    if (signal?.aborted) throw abortError(signal);
+    return fail('failed', `${label} returned an invalid response.`);
+  }
+  if (!isObject(body) || typeof body.body !== 'string') return fail('failed', `${label} returned an invalid response.`);
+  const out: SlashCommandResult = {
+    ok: true,
+    kind: 'markdown',
+    body: body.body,
+    // Monotonic: either side saying "not shareable" wins.
+    shareable: cmd.shareable && (typeof body.shareable === 'boolean' ? body.shareable : true),
+  };
+  const resTitle = typeof body.title === 'string' && body.title.trim() && body.title.length <= 120 ? body.title.trim() : undefined;
+  const finalTitle = resTitle ?? title;
+  if (finalTitle) out.title = finalTitle;
+  return out;
+}
+
+/** A command declared in a service manifest. */
+function manifestDef(svc: ServiceInfo, cmd: ManifestCommand): CommandDef {
+  const descriptor: SlashCommandDescriptor = {
+    name: cmd.name,
+    description: cmd.description,
+    service: svc.name,
+    hasCompletions: false,
+  };
+  if (cmd.usage) descriptor.usage = cmd.usage;
+  if (cmd.aliases.length) descriptor.aliases = [...cmd.aliases];
+  if (cmd.argPlaceholder) descriptor.argPlaceholder = cmd.argPlaceholder;
+  return {
+    descriptor,
+    available(list) {
+      const s = connected(list, svc.name);
+      return !!s && (cmd.action.kind !== 'navigate' || s.ui === true);
+    },
+    async execute(args, fort, list, signal) {
+      const arg = args.trim();
+      if (cmd.requiresArg && !arg) return fail('invalid', `Usage: ${usageOf(cmd)}`);
+      const s = connected(list, svc.name) ?? svc;
+      const action = cmd.action;
+      if (action.kind === 'navigate') {
+        let path: string | null;
+        if (!action.route.includes('{arg}')) path = action.route;
+        else if (arg) path = substituteArg(action.route, arg);
+        else if (action.emptyRoute) path = action.emptyRoute;
+        else return fail('invalid', `Usage: ${usageOf(cmd)}`);
+        const prefix = serviceRoutePrefix(fort, s);
+        const route = prefix && path ? joinUnder(prefix, path) : null;
+        if (!route) return fail('invalid', `Usage: ${usageOf(cmd)}`);
+        return go(route);
+      }
+      if ('body' in action) {
+        const out: SlashCommandResult = { ok: true, kind: 'markdown', body: action.body, shareable: cmd.shareable };
+        if (action.title) out.title = action.title;
+        return out;
+      }
+      return runMarkdownEndpoint(cmd, action.endpoint, action.title, arg, fort, s, signal);
+    },
+  };
+}
 
 // --- Registry -------------------------------------------------------------
 
@@ -817,29 +1080,144 @@ const COMMANDS: readonly CommandDef[] = Object.freeze([
   armory,
 ]);
 
+/** Core commands (`service: 'scope'`) are reserved: never shadowed, never prefixed. */
+const isCore = (c: CommandDef) => c.descriptor.service === 'scope';
+
+interface Resolved {
+  def: CommandDef;
+  descriptor: SlashCommandDescriptor;
+}
+
+interface CommandTable {
+  listed: Resolved[];
+  /** Invocation (`name`, `alias`, `service:name`, `service:alias`) -> command. */
+  lookup: Map<string, Resolved>;
+  /** Bare names claimed by several services -> their canonical invocations. */
+  ambiguous: Map<string, string[]>;
+}
+
 function copyDescriptor(d: SlashCommandDescriptor): SlashCommandDescriptor {
   return d.aliases ? { ...d, aliases: [...d.aliases] } : { ...d };
 }
 
-function listedFor(list: ServiceInfo[]): SlashCommandDescriptor[] {
-  return COMMANDS.filter((c) => c.available(list)).map((c) => copyDescriptor(c.descriptor));
+/** Rewrites `/name …` in a usage line to the name actually invocable. */
+function rewriteUsage(usage: string | undefined, name: string, invocable: string): string | undefined {
+  if (!usage || name === invocable) return usage;
+  const prefix = `/${name}`;
+  if (usage === prefix || usage.startsWith(`${prefix} `)) return `/${invocable}${usage.slice(prefix.length)}`;
+  return usage;
+}
+
+/**
+ * The commands available for `list`, with deterministic names: core commands
+ * keep theirs; a service command keeps its bare name only when no core
+ * command and no other service claims it (otherwise every claimant falls back
+ * to `/<service>:<name>`); colliding aliases are dropped.
+ */
+function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
+  const core = COMMANDS.filter((c) => isCore(c) && c.available(list));
+  const builtins = COMMANDS.filter((c) => !isCore(c) && c.available(list));
+  const builtinKeys = new Set(builtins.map((c) => `${c.descriptor.service}:${c.descriptor.name}`));
+
+  const declared: CommandDef[] = [];
+  const byService = fort ? manifestCache.get(fort) : undefined;
+  if (byService) {
+    for (const s of [...list].sort((a, b) => a.name.localeCompare(b.name))) {
+      const entry = byService.get(s.name);
+      if (!entry || entry.status !== 'ready' || !advertisesManifest(s) || entry.key !== manifestKey(fort, s)) continue;
+      for (const cmd of entry.commands) {
+        // A built-in the service also declares stays the built-in (it has completions).
+        if (builtinKeys.has(`${s.name}:${cmd.name}`)) continue;
+        const def = manifestDef(s, cmd);
+        if (def.available(list)) declared.push(def);
+      }
+    }
+  }
+
+  const coreNames = new Set(core.flatMap((c) => [c.descriptor.name, ...(c.descriptor.aliases ?? [])]));
+  const serviceCmds = [...builtins, ...declared];
+  const owners = new Map<string, Set<string>>();
+  const aliasClaims = new Map<string, number>();
+  for (const c of serviceCmds) {
+    const set = owners.get(c.descriptor.name) ?? new Set<string>();
+    set.add(c.descriptor.service);
+    owners.set(c.descriptor.name, set);
+    for (const a of c.descriptor.aliases ?? []) aliasClaims.set(a, (aliasClaims.get(a) ?? 0) + 1);
+  }
+
+  const lookup = new Map<string, Resolved>();
+  const ambiguous = new Map<string, string[]>();
+  const claim = (key: string, r: Resolved) => {
+    if (!lookup.has(key)) lookup.set(key, r);
+  };
+
+  const coreResolved: Resolved[] = core.map((def) => ({ def, descriptor: copyDescriptor(def.descriptor) }));
+  for (const r of coreResolved) {
+    claim(r.def.descriptor.name, r);
+    for (const a of r.def.descriptor.aliases ?? []) claim(a, r);
+    claim(`scope:${r.def.descriptor.name}`, r);
+  }
+
+  const serviceResolved: { r: Resolved; bare: boolean; aliases: string[] }[] = [];
+  for (const def of serviceCmds) {
+    const { name, service } = def.descriptor;
+    const canonical = `${service}:${name}`;
+    const bare = !coreNames.has(name) && owners.get(name)?.size === 1;
+    const aliases = (def.descriptor.aliases ?? []).filter(
+      (a) => !coreNames.has(a) && !owners.has(a) && aliasClaims.get(a) === 1,
+    );
+    const descriptor: SlashCommandDescriptor = { ...def.descriptor, name: bare ? name : canonical };
+    delete descriptor.aliases;
+    if (aliases.length) descriptor.aliases = aliases;
+    const usage = rewriteUsage(def.descriptor.usage, name, descriptor.name);
+    if (usage) descriptor.usage = usage;
+    const label = connected(list, service)?.label;
+    if (label) descriptor.serviceLabel = label;
+    if (!bare && !coreNames.has(name)) ambiguous.set(name, [...(ambiguous.get(name) ?? []), canonical]);
+    serviceResolved.push({ r: { def, descriptor }, bare, aliases });
+  }
+  // Canonical names first, so a `service:alias` never shadows a `service:name`.
+  for (const { r } of serviceResolved) claim(`${r.def.descriptor.service}:${r.def.descriptor.name}`, r);
+  for (const { r, bare } of serviceResolved) if (bare) claim(r.def.descriptor.name, r);
+  for (const { r, aliases } of serviceResolved) for (const a of aliases) claim(a, r);
+  for (const { r } of serviceResolved) {
+    for (const a of r.def.descriptor.aliases ?? []) claim(`${r.def.descriptor.service}:${a}`, r);
+  }
+
+  // Listed in registry order, then declared commands by service.
+  const order = new Map(COMMANDS.map((c, i) => [c, i]));
+  const listed = [...coreResolved, ...serviceResolved.map((x) => x.r)].sort(
+    (a, b) => (order.get(a.def) ?? COMMANDS.length) - (order.get(b.def) ?? COMMANDS.length),
+  );
+  return { listed, lookup, ambiguous };
 }
 
 function normalizeName(name: unknown): string {
   return typeof name === 'string' ? name.trim().replace(/^\/+/, '').toLowerCase() : '';
 }
 
-function findCommand(name: unknown): CommandDef | undefined {
-  const key = normalizeName(name);
-  if (!key) return undefined;
-  return COMMANDS.find((c) => c.descriptor.name === key || c.descriptor.aliases?.includes(key));
+/** A built-in by name, alias or `service:name`, regardless of availability. */
+function findBuiltin(key: string): CommandDef | undefined {
+  return COMMANDS.find((c) => {
+    const { name, service, aliases } = c.descriptor;
+    return name === key || aliases?.includes(key) || `${service}:${name}` === key || !!aliases?.some((a) => `${service}:${a}` === key);
+  });
 }
 
-/** Commands available in the given/active fort. */
+/** Services and command table of a fort, after its pending manifest fetches settle. */
+async function tableFor(fort: string, signal: AbortSignal | undefined): Promise<{ list: ServiceInfo[]; table: CommandTable }> {
+  const list = fort ? await fortServices(fort) : [];
+  throwIfAborted(signal);
+  if (fort) await untilSettled(ensureManifests(fort, list), signal);
+  return { list, table: resolveTable(fort, list) };
+}
+
+/** Commands available in the given/active fort. Manifests still loading appear once they settle (see `subscribe`). */
 export async function listCommands(opts?: { fort?: string }): Promise<SlashCommandDescriptor[]> {
   const fort = resolveFort(opts?.fort);
   const list = fort ? await fortServices(fort) : [];
-  return listedFor(list);
+  if (fort) void ensureManifests(fort, list);
+  return resolveTable(fort, list).listed.map((r) => copyDescriptor(r.descriptor));
 }
 
 export async function completeCommand(
@@ -849,13 +1227,13 @@ export async function completeCommand(
 ): Promise<SlashCommandCompletion[]> {
   const signal = ctx?.signal;
   throwIfAborted(signal);
-  const cmd = findCommand(name);
-  if (!cmd?.complete) return [];
+  const key = normalizeName(name);
+  if (!key) return [];
   const fort = resolveFort(ctx?.fort);
   if (!fort) return [];
-  const list = await fortServices(fort);
-  throwIfAborted(signal);
-  if (!cmd.available(list)) return [];
+  const { table } = await tableFor(fort, signal);
+  const cmd = table.lookup.get(key)?.def;
+  if (!cmd?.complete) return [];
   const out = await cmd.complete(typeof query === 'string' ? query : '', fort, signal);
   throwIfAborted(signal);
   return out;
@@ -868,16 +1246,25 @@ export async function executeCommand(
 ): Promise<SlashCommandResult> {
   const signal = ctx?.signal;
   throwIfAborted(signal);
-  const cmd = findCommand(name);
-  if (!cmd) return fail('not_found', `Unknown command /${normalizeName(name)}. Try /help.`);
+  const key = normalizeName(name);
+  if (!key) return fail('not_found', 'Unknown command /. Try /help.');
   const fort = resolveFort(ctx?.fort);
-  const list = fort ? await fortServices(fort) : [];
-  throwIfAborted(signal);
-  if (!cmd.available(list)) {
-    return fail('unavailable', `/${cmd.descriptor.name} is unavailable: ${cmd.descriptor.service} is not connected in this fort.`);
+  const { list, table } = await tableFor(fort, signal);
+  const found = table.lookup.get(key);
+  if (!found) {
+    const claimants = table.ambiguous.get(key);
+    if (claimants) {
+      return fail('invalid', `/${key} is provided by several services; use ${claimants.map((c) => `/${c}`).join(' or ')}.`);
+    }
+    const builtin = findBuiltin(key);
+    // An available built-in missing from the table lost this name to a collision.
+    if (builtin && !builtin.available(list)) {
+      return fail('unavailable', `/${builtin.descriptor.name} is unavailable: ${builtin.descriptor.service} is not connected in this fort.`);
+    }
+    return fail('not_found', `Unknown command /${key}. Try /help.`);
   }
   try {
-    const result = await cmd.execute(typeof args === 'string' ? args : '', fort, list, signal);
+    const result = await found.def.execute(typeof args === 'string' ? args : '', fort, list, signal);
     throwIfAborted(signal);
     return result;
   } catch (err) {
@@ -886,14 +1273,27 @@ export async function executeCommand(
   }
 }
 
+/** Fires when services change or a service's command manifest finishes loading. */
 export function subscribeCommands(cb: () => void): () => void {
-  return subscribeServices(cb);
+  if (typeof cb !== 'function') return () => {};
+  const unsubscribe = subscribeServices(() => {
+    refreshActiveManifests();
+    cb();
+  });
+  // A wrapper per subscription, so subscribing the same callback twice is undone one at a time.
+  const onManifest = () => cb();
+  manifestListeners.add(onManifest);
+  return () => {
+    unsubscribe();
+    manifestListeners.delete(onManifest);
+  };
 }
 
-/** Test hook: clears the completion route cache and the Armory catalog cache. */
+/** Test hook: clears the completion route cache, the Armory catalog cache and the manifest cache. */
 export function clearCommandCaches(): void {
   routeCache.clear();
   catalogCache = null;
+  manifestCache.clear();
 }
 
 let installed = false;

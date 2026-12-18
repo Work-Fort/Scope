@@ -52,6 +52,19 @@ export interface CatalogContainer {
   env: CatalogEnvVar[];
 }
 
+/** A slash command an app provides, previewed in the App Store (not executed from the catalog). */
+export interface CatalogCommand {
+  name: string;
+  description: string;
+  usage?: string;
+}
+
+/** At most this many `commands` are kept per app. */
+export const CATALOG_COMMANDS_MAX = 16;
+
+/** A slash-command name, without the leading `/` (same rule as service command manifests). */
+export const CATALOG_COMMAND_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
 export interface CatalogApp {
   id: string;
   name: string;
@@ -67,6 +80,8 @@ export interface CatalogApp {
   icon_url?: string;
   min_voidable_ui?: string;
   min_scope_version?: string;
+  /** Slash commands the app provides (preview only; optional). */
+  commands?: CatalogCommand[];
   container: CatalogContainer;
 }
 
@@ -225,6 +240,34 @@ function parseContainer(raw: unknown, path: string): CatalogContainer {
   return { image, platforms: platforms as string[], port, health_path, volumes, env };
 }
 
+/**
+ * The optional `commands` preview: forgiving, so a bad entry (or a bad list)
+ * never drops the app. Entries that break the rules are skipped, and at most
+ * {@link CATALOG_COMMANDS_MAX} are kept.
+ */
+export function parseCatalogCommands(raw: unknown): CatalogCommand[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CatalogCommand[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (out.length >= CATALOG_COMMANDS_MAX) break;
+    if (!isObj(entry)) continue;
+    const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+    if (!CATALOG_COMMAND_NAME_RE.test(name) || seen.has(name)) continue;
+    const description = typeof entry.description === 'string' ? entry.description.trim() : '';
+    if (!description || description.length > 120) continue;
+    const cmd: CatalogCommand = { name, description };
+    if (entry.usage !== undefined && entry.usage !== null) {
+      if (typeof entry.usage !== 'string' || entry.usage.length > 120) continue;
+      const usage = entry.usage.trim();
+      if (usage) cmd.usage = usage;
+    }
+    seen.add(name);
+    out.push(cmd);
+  }
+  return out;
+}
+
 function parseApp(raw: unknown, path: string): CatalogApp {
   if (!isObj(raw)) throw new Invalid(`${path} must be an object`);
   const name = str(raw, 'name', path);
@@ -255,6 +298,8 @@ function parseApp(raw: unknown, path: string): CatalogApp {
   for (const [k, v] of Object.entries(optional)) {
     if (v !== undefined) (app as unknown as Obj)[k] = v;
   }
+  const commands = parseCatalogCommands(raw.commands);
+  if (commands.length) app.commands = commands;
   return app;
 }
 

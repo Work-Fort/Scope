@@ -70,6 +70,8 @@ export interface ServiceEntryWire {
   notification_path?: string;
   version?: string;
   ui_hash?: string;
+  /** Service-relative path of the declarative slash-command manifest (untrusted; validated before use). */
+  commands_path?: string;
 }
 
 /** `workfort.common.v1.ThemePayload` as snake_case ProtoJSON. */
@@ -128,6 +130,7 @@ export function serviceEntryToWire(e: ServiceEntry): ServiceEntryWire {
   if (e.notificationPath !== undefined) out.notification_path = e.notificationPath;
   if (e.version !== undefined) out.version = e.version;
   if (e.uiHash !== undefined) out.ui_hash = e.uiHash;
+  if (e.commandsPath !== undefined) out.commands_path = e.commandsPath;
   return out;
 }
 
@@ -147,6 +150,7 @@ export function serviceEntryFromWire(s: ServiceEntryWire): ServiceEntry {
     notificationPath: s.notification_path,
     version: s.version,
     uiHash: s.ui_hash,
+    commandsPath: s.commands_path,
   });
 }
 

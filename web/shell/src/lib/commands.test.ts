@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-type Svc = { name: string; connected: boolean; enabled: boolean; ui: boolean; route?: string };
+type Svc = {
+  name: string;
+  connected: boolean;
+  enabled: boolean;
+  ui: boolean;
+  route?: string;
+  label?: string;
+  commands_path?: string;
+  ui_hash?: string;
+  version?: string;
+};
 
 const state = vi.hoisted(() => ({
   fort: 'home',
@@ -313,7 +323,7 @@ describe('/workitem', () => {
     expect(await completeCommand('/WorkItem', 'fix')).toHaveLength(1);
     fetchMock.mockClear();
     const res = await executeCommand('wi', ' wi_abc ');
-    expect(res).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/work-items/wi_abc?project_id=p1' });
+    expect(res).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/work-items/wi_abc?project_id=p1', shareable: false });
     expect(navigate).toHaveBeenCalledWith('/forts/home/flow/work-items/wi_abc?project_id=p1');
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -347,7 +357,7 @@ describe('/workitem', () => {
       return json({ refs: { wi_zzz: { kind: 'work_item', title: 'Z', url: '/flow/work-items/wi_zzz?project_id=p2' } } });
     };
     const res = await executeCommand('workitem', 'wi_zzz');
-    expect(res).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/work-items/wi_zzz?project_id=p2' });
+    expect(res).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/work-items/wi_zzz?project_id=p2', shareable: false });
     expect(navigate).toHaveBeenCalledOnce();
     expect(urls()).toEqual(['/forts/home/api/flow/v1/refs']);
   });
@@ -361,7 +371,7 @@ describe('/workitem', () => {
   it('searches free text with limit=1', async () => {
     routes[items('the thing', 1)] = () => json({ items: [{ id: 'wi_q', title: 'The thing' }] });
     const res = await executeCommand('wi', 'the thing');
-    expect(res).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/work-items/wi_q' });
+    expect(res).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/work-items/wi_q', shareable: false });
     expect(urls()).toEqual([items('the thing', 1)]);
   });
 
@@ -580,7 +590,7 @@ describe('constellation portals', () => {
     });
 
     it('navigates by name or id and falls back like /workitem', async () => {
-      expect(await executeCommand('ms', 'ga')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/milestones/ms_1' });
+      expect(await executeCommand('ms', 'ga')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/milestones/ms_1', shareable: false });
       expect(navigate).toHaveBeenLastCalledWith('/forts/home/flow/milestones/ms_1');
       expect(await executeCommand('ms', 'ms_3')).toMatchObject({ route: '/forts/home/flow/milestones/ms_3' });
       expect(await executeCommand('ms', '  ')).toMatchObject({ ok: false, code: 'invalid' });
@@ -669,7 +679,7 @@ describe('constellation portals', () => {
     });
 
     it('encodes the repo per / segment', async () => {
-      expect(await executeCommand('repo', 'work-fort/scope')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/combine/repos/work-fort/scope' });
+      expect(await executeCommand('repo', 'work-fort/scope')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/combine/repos/work-fort/scope', shareable: false });
       routes['/forts/home/api/combine/api/v1/repos'] = () => json({ repos: [{ name: 'a b/c?d' }] });
       clearCommandCaches();
       expect(await executeCommand('repo', 'a b')).toMatchObject({ route: '/forts/home/combine/repos/a%20b/c%3Fd' });
@@ -698,6 +708,7 @@ describe('constellation portals', () => {
         ok: true,
         kind: 'navigate',
         route: '/forts/home/combine/repos/work-fort/scope/pulls/3',
+        shareable: false,
       });
       expect(urls()).toEqual(['/forts/home/api/combine/api/v1/repos/work-fort/scope/pulls/3']);
     });
@@ -765,5 +776,391 @@ describe('constellation portals', () => {
     pre.abort();
     await expect(executeCommand('pr', 'a#1', { signal: pre.signal })).rejects.toMatchObject({ name: 'AbortError' });
     expect(navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe('service command manifests', () => {
+  const MANIFEST = '/forts/home/api/beacon/v1/commands';
+  const beacon = (opts: Partial<Svc> = {}) => svc('beacon', { label: 'Beacon', commands_path: '/v1/commands', ui_hash: 'h1', ...opts });
+  const manifest = (commands: unknown[]) => () => json({ version: 1, commands });
+  const status = {
+    name: 'status',
+    description: 'Show Beacon status',
+    usage: '/status [host]',
+    action: { kind: 'markdown', title: 'Beacon', body: 'All hosts up' },
+  };
+
+  /** Lists, waits for pending manifest fetches, lists again. */
+  async function settledList(opts?: { fort?: string }) {
+    await listCommands(opts);
+    await executeCommand('help', '', opts); // awaits pending manifests
+    return listCommands(opts);
+  }
+
+  beforeEach(() => {
+    state.services = [beacon()];
+    routes[MANIFEST] = manifest([status]);
+  });
+
+  it('fetches only advertised, valid commands_path of connected, enabled services', async () => {
+    state.services = [
+      beacon(),
+      svc('quiet'),
+      svc('off', { commands_path: '/v1/commands', connected: false }),
+      svc('disabled', { commands_path: '/v1/commands', enabled: false }),
+      svc('evil', { commands_path: '/v1/../admin' }),
+      svc('evil2', { commands_path: '/v1/%2e%2e/admin' }),
+      svc('evil3', { commands_path: '//evil.example/x' }),
+      svc('evil4', { commands_path: '/v1/commands?x=1' }),
+    ];
+    await settledList();
+    expect(urls()).toEqual([MANIFEST]);
+  });
+
+  it('lists declared commands with serviceLabel and no completions, after the fetch settles', async () => {
+    installCommandBridge();
+    const cb = vi.fn();
+    const off = window.__WORKFORT_COMMANDS__!.subscribe(cb);
+    expect(await names()).not.toContain('status');
+    await vi.waitFor(() => expect(cb).toHaveBeenCalled());
+    off();
+    const list = await listCommands();
+    expect(list.find((c) => c.service === 'beacon')).toEqual({
+      name: 'status',
+      description: 'Show Beacon status',
+      usage: '/status [host]',
+      service: 'beacon',
+      serviceLabel: 'Beacon',
+      hasCompletions: false,
+    });
+    expect(await completeCommand('status', '')).toEqual([]);
+  });
+
+  it('caches per (fort, service, commands_path, ui_hash || version)', async () => {
+    await settledList();
+    await settledList();
+    expect(urls()).toEqual([MANIFEST]);
+
+    state.services = [beacon({ ui_hash: 'h2' })];
+    await settledList();
+    expect(urls()).toHaveLength(2);
+
+    state.services = [beacon({ ui_hash: undefined, version: 'v1' })];
+    await settledList();
+    state.services = [beacon({ ui_hash: undefined, version: 'v1' })];
+    await settledList();
+    expect(urls()).toHaveLength(3);
+
+    routes['/forts/home/api/beacon/ui/commands.json'] = manifest([status]);
+    state.services = [beacon({ ui_hash: undefined, version: 'v1', commands_path: '/ui/commands.json' })];
+    await settledList();
+    expect(urls().at(-1)).toBe('/forts/home/api/beacon/ui/commands.json');
+
+    expect(urls()).toHaveLength(4);
+
+    // Another fort has its own cache entry.
+    routes['/forts/other/api/services'] = () =>
+      json({ services: [{ name: 'beacon', label: 'Beacon', route: '/beacon', ui: true, connected: true, commands_path: '/v1/commands', ui_hash: 'h1' }] });
+    routes['/forts/other/api/beacon/v1/commands'] = manifest([status]);
+    const other = await settledList({ fort: 'other' });
+    expect(other.map((c) => c.name)).toContain('status');
+    expect(urls().filter((u) => u === '/forts/other/api/beacon/v1/commands')).toHaveLength(1);
+  });
+
+  it('invalidates on services_changed and disconnect', async () => {
+    installCommandBridge();
+    const off = window.__WORKFORT_COMMANDS__!.subscribe(() => {});
+    await settledList();
+    expect(await names()).toContain('status');
+
+    state.services = [beacon({ connected: false })];
+    for (const l of state.listeners) l();
+    expect(await names()).not.toContain('status');
+
+    // Reconnecting refetches (the entry was dropped).
+    state.services = [beacon()];
+    for (const l of state.listeners) l();
+    await vi.waitFor(() => expect(urls()).toHaveLength(2));
+    off();
+  });
+
+  it('isolates errors per service and retries a failed fetch later', async () => {
+    state.services = [beacon(), svc('broken', { label: 'Broken', commands_path: '/v1/commands' })];
+    routes['/forts/home/api/broken/v1/commands'] = () => new Response('boom', { status: 500 });
+    await settledList();
+    expect(await names()).toContain('status');
+    await settledList();
+    expect(urls().filter((u) => u.includes('broken'))).toHaveLength(1);
+  });
+
+  it.each([
+    ['too large', () => new Response(JSON.stringify({ version: 1, commands: [status], pad: 'x'.repeat(64 * 1024) }))],
+    ['not JSON', () => new Response('nope')],
+    ['wrong version', () => json({ version: 2, commands: [status] })],
+    ['404', () => new Response('', { status: 404 })],
+  ])('ignores a manifest that is %s', async (_label, handler) => {
+    routes[MANIFEST] = handler;
+    await settledList();
+    expect(await names()).not.toContain('status');
+  });
+
+  it('runs static markdown with manifest shareability', async () => {
+    routes[MANIFEST] = manifest([status, { ...status, name: 'secret', shareable: false }]);
+    await settledList();
+    expect(await executeCommand('status', '')).toEqual({ ok: true, kind: 'markdown', title: 'Beacon', body: 'All hosts up', shareable: true });
+    expect(await executeCommand('/beacon:secret', '')).toMatchObject({ ok: true, shareable: false });
+  });
+
+  describe('markdown endpoint', () => {
+    const note = (extra: Record<string, unknown> = {}) => ({
+      name: 'note',
+      description: 'Show a note',
+      action: { kind: 'markdown', endpoint: '/v1/notes/{arg}', title: 'Note' },
+      ...extra,
+    });
+
+    it('fetches under /forts/<fort>/api/<service> with the encoded arg', async () => {
+      routes[MANIFEST] = manifest([note()]);
+      routes['/forts/home/api/beacon/v1/notes/a%20b'] = () => json({ title: 'A B', body: 'hello' });
+      await settledList();
+      expect(await executeCommand('note', ' a b ')).toEqual({ ok: true, kind: 'markdown', title: 'A B', body: 'hello', shareable: true });
+    });
+
+    it('falls back to the manifest title and applies monotonic shareable', async () => {
+      routes[MANIFEST] = manifest([note(), note({ name: 'private', shareable: false })]);
+      routes['/forts/home/api/beacon/v1/notes/x'] = () => json({ body: 'b', shareable: false });
+      routes['/forts/home/api/beacon/v1/notes/y'] = () => json({ body: 'b', shareable: true });
+      await settledList();
+      expect(await executeCommand('note', 'x')).toEqual({ ok: true, kind: 'markdown', title: 'Note', body: 'b', shareable: false });
+      expect(await executeCommand('note', 'y')).toMatchObject({ shareable: true });
+      expect(await executeCommand('private', 'y')).toMatchObject({ shareable: false });
+    });
+
+    it.each([
+      [401, 'forbidden'],
+      [403, 'forbidden'],
+      [404, 'not_found'],
+      [400, 'invalid'],
+      [422, 'invalid'],
+      [500, 'failed'],
+      [503, 'failed'],
+    ])('maps HTTP %i to %s', async (status, code) => {
+      routes[MANIFEST] = manifest([note()]);
+      routes['/forts/home/api/beacon/v1/notes/x'] = () => json({ error: 'e' }, status);
+      await settledList();
+      expect(await executeCommand('note', 'x')).toMatchObject({ ok: false, code });
+    });
+
+    it('fails on oversized, non-JSON or malformed responses', async () => {
+      routes[MANIFEST] = manifest([note()]);
+      routes['/forts/home/api/beacon/v1/notes/big'] = () => json({ body: 'x'.repeat(32 * 1024) });
+      routes['/forts/home/api/beacon/v1/notes/text'] = () => new Response('nope');
+      routes['/forts/home/api/beacon/v1/notes/bad'] = () => json({ text: 'x' });
+      await settledList();
+      for (const arg of ['big', 'text', 'bad']) {
+        expect(await executeCommand('note', arg)).toMatchObject({ ok: false, code: 'failed' });
+      }
+    });
+
+    it('rejects . and .. arguments without fetching', async () => {
+      routes[MANIFEST] = manifest([note()]);
+      await settledList();
+      const before = urls().length;
+      expect(await executeCommand('note', '..')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(await executeCommand('note', '.')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(await executeCommand('note', '../../admin')).toMatchObject({ ok: false, code: 'not_found' });
+      // The slash is encoded into the segment, never a traversal.
+      expect(urls().slice(before)).toEqual(['/forts/home/api/beacon/v1/notes/..%2F..%2Fadmin']);
+    });
+
+    it('short-circuits requires_arg before fetching', async () => {
+      routes[MANIFEST] = manifest([note({ requires_arg: true, usage: '/note <id>' })]);
+      await settledList();
+      const before = urls().length;
+      expect(await executeCommand('note', '   ')).toEqual({ ok: false, code: 'invalid', message: 'Usage: /note <id>' });
+      expect(urls()).toHaveLength(before);
+    });
+
+    it('propagates aborts', async () => {
+      routes[MANIFEST] = manifest([note()]);
+      await settledList();
+      const ctrl = new AbortController();
+      routes['/forts/home/api/beacon/v1/notes/x'] = () => {
+        ctrl.abort();
+        throw new DOMException('aborted', 'AbortError');
+      };
+      await expect(executeCommand('note', 'x', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    });
+  });
+
+  describe('navigate', () => {
+    const board = (extra: Record<string, unknown> = {}) => ({
+      name: 'board',
+      description: 'Open a board',
+      shareable: true,
+      action: { kind: 'navigate', route: '/boards/{arg}', empty_route: '/boards' },
+      ...extra,
+    });
+
+    it('resolves under /forts/<fort><service.route> and is never shareable', async () => {
+      state.services = [beacon({ route: '/beacon-ui' })];
+      routes[MANIFEST] = manifest([board()]);
+      await settledList();
+      expect(await executeCommand('board', 'q 1')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/beacon-ui/boards/q%201', shareable: false });
+      expect(navigate).toHaveBeenLastCalledWith('/forts/home/beacon-ui/boards/q%201');
+      expect(await executeCommand('board', '')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/beacon-ui/boards', shareable: false });
+    });
+
+    it('is invalid with empty args and no empty_route, or when requires_arg', async () => {
+      routes[MANIFEST] = manifest([
+        board({ action: { kind: 'navigate', route: '/boards/{arg}' } }),
+        board({ name: 'must', requires_arg: true }),
+      ]);
+      await settledList();
+      expect(await executeCommand('board', '')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(await executeCommand('must', '')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('rejects . and .. segments from the arg', async () => {
+      routes[MANIFEST] = manifest([board()]);
+      await settledList();
+      expect(await executeCommand('board', '..')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(await executeCommand('board', '.')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(await executeCommand('board', '%2e%2e')).toMatchObject({ ok: true, route: '/forts/home/beacon/boards/%252e%252e' });
+      expect(navigate).toHaveBeenCalledTimes(1);
+    });
+
+    it('is only exposed when the service has a UI', async () => {
+      state.services = [beacon({ ui: false })];
+      routes[MANIFEST] = manifest([board(), status]);
+      await settledList();
+      expect(await names()).toEqual(expect.arrayContaining(['status']));
+      expect(await names()).not.toContain('board');
+      expect(await executeCommand('board', 'x')).toMatchObject({ ok: false, code: 'not_found' });
+    });
+
+    it('rejects an unsafe service route', async () => {
+      state.services = [beacon({ route: '/x/../admin' })];
+      routes[MANIFEST] = manifest([board()]);
+      await settledList();
+      expect(await executeCommand('board', 'x')).toMatchObject({ ok: false, code: 'invalid' });
+    });
+  });
+
+  describe('collisions', () => {
+    it('accepts the canonical /<service>:<name> and aliases', async () => {
+      routes[MANIFEST] = manifest([{ ...status, aliases: ['st'] }]);
+      await settledList();
+      for (const name of ['status', '/beacon:status', 'BEACON:STATUS', 'st', 'beacon:st']) {
+        expect(await executeCommand(name, '')).toMatchObject({ ok: true, kind: 'markdown' });
+      }
+    });
+
+    it('never shadows core commands', async () => {
+      routes[MANIFEST] = manifest([
+        { ...status, name: 'help', description: 'Beacon help' },
+        { ...status, name: 'armory', description: 'Beacon armory', aliases: ['help'] },
+      ]);
+      await settledList();
+      const list = await listCommands();
+      expect(list.filter((c) => c.name === 'help')).toHaveLength(1);
+      expect(list.find((c) => c.name === 'help')?.service).toBe('scope');
+      expect(list.map((c) => c.name)).toEqual(expect.arrayContaining(['beacon:help', 'beacon:armory']));
+      expect(list.find((c) => c.name === 'beacon:armory')?.aliases).toBeUndefined();
+      expect(await executeCommand('help', '')).toMatchObject({ title: 'WorkFort commands' });
+      expect(await executeCommand('beacon:help', '')).toMatchObject({ body: 'All hosts up' });
+    });
+
+    it('prefixes every service on a bare-name collision, regardless of order', async () => {
+      const relay = (opts: Partial<Svc> = {}) => svc('relay', { commands_path: '/v1/commands', ...opts });
+      routes['/forts/home/api/relay/v1/commands'] = manifest([{ ...status, description: 'Relay status', usage: '/status' }]);
+
+      state.services = [beacon(), relay()];
+      await settledList();
+      const a = (await listCommands()).filter((c) => c.description.endsWith('status')).map((c) => c.name).sort();
+
+      clearCommandCaches();
+      state.services = [relay(), beacon()];
+      await settledList();
+      const b = (await listCommands()).filter((c) => c.description.endsWith('status')).map((c) => c.name).sort();
+
+      expect(a).toEqual(['beacon:status', 'relay:status']);
+      expect(b).toEqual(a);
+      const relayDesc = (await listCommands()).find((c) => c.name === 'relay:status');
+      expect(relayDesc?.usage).toBe('/relay:status');
+      expect((await listCommands()).find((c) => c.name === 'beacon:status')?.usage).toBe('/beacon:status [host]');
+      expect(await executeCommand('status', '')).toMatchObject({ ok: false, code: 'invalid', message: expect.stringContaining('/beacon:status or /relay:status') });
+      expect(await executeCommand('relay:status', '')).toMatchObject({ ok: true });
+    });
+
+    it('prefixes built-ins too when a service claims their name', async () => {
+      state.services = [beacon(), svc('flow')];
+      routes[MANIFEST] = manifest([{ ...status, name: 'workitem', description: 'Beacon workitem' }]);
+      await settledList();
+      const listed = await names();
+      expect(listed).toEqual(expect.arrayContaining(['flow:workitem', 'beacon:workitem']));
+      expect(listed).not.toContain('workitem');
+      // The built-in keeps its unique alias and completions.
+      expect((await listCommands()).find((c) => c.name === 'flow:workitem')).toMatchObject({ aliases: ['wi'], usage: '/flow:workitem <id or query>' });
+      routes['/forts/home/api/flow/v1/items?q=&limit=15'] = () => json({ items: [{ id: 'wi_1', title: 'One' }] });
+      expect(await completeCommand('flow:workitem', '')).toHaveLength(1);
+    });
+
+    it('drops colliding aliases silently', async () => {
+      const relay = svc('relay', { commands_path: '/v1/commands' });
+      state.services = [beacon(), relay, svc('flow')];
+      routes[MANIFEST] = manifest([{ ...status, aliases: ['s', 'wi', 'help', 'ping'] }]);
+      routes['/forts/home/api/relay/v1/commands'] = manifest([
+        { ...status, name: 'relay-status', aliases: ['s'] },
+        { ...status, name: 'ping' },
+      ]);
+      await settledList();
+      const list = await listCommands();
+      expect(list.find((c) => c.name === 'status')?.aliases).toBeUndefined();
+      expect(list.find((c) => c.name === 'relay-status')?.aliases).toBeUndefined();
+      // Both claimants of `wi` lose it, built-in or not.
+      expect(list.find((c) => c.name === 'workitem')?.aliases).toBeUndefined();
+      expect(await executeCommand('wi', 'x')).toMatchObject({ ok: false, code: 'not_found' });
+      expect(list.find((c) => c.name === 'ping')?.service).toBe('relay');
+      expect(await executeCommand('s', '')).toMatchObject({ ok: false, code: 'not_found' });
+      expect(await executeCommand('beacon:s', '')).toMatchObject({ ok: true });
+    });
+
+    it('de-duplicates a built-in its own service also declares', async () => {
+      state.services = [svc('flow', { label: 'Flow', commands_path: '/v1/commands' })];
+      routes['/forts/home/api/flow/v1/commands'] = manifest([{ ...status, name: 'workitem', description: 'Declared workitem' }]);
+      await settledList();
+      const list = await listCommands();
+      const items = list.filter((c) => c.name.endsWith('workitem'));
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({ name: 'workitem', description: 'Jump to a Flow work item', serviceLabel: 'Flow', hasCompletions: true });
+    });
+  });
+
+  it('lists declared commands in /help', async () => {
+    await settledList();
+    const res = (await executeCommand('help', '')) as { body: string; shareable?: boolean };
+    expect(res.body).toContain('`/status [host]` — Show Beacon status');
+    expect(res.shareable).toBe(true);
+  });
+});
+
+describe('result shareability', () => {
+  it('marks quotas shareable and armory not', async () => {
+    routes['/forts/home/api/allot/v1/pools'] = () => json(POOLS);
+    expect(await executeCommand('quotas', '')).toMatchObject({ shareable: true });
+    state.services = [];
+    routes[DEFAULT_CATALOG_URL] = () => json(catalogOf([]));
+    expect(await executeCommand('armory', '')).toMatchObject({ kind: 'armory', shareable: false });
+  });
+
+  it('exposes catalog commands on /armory apps', async () => {
+    state.services = [];
+    const app = { ...exampleApp(), commands: [{ name: 'ping', description: 'Ping a host', usage: '/ping <host>' }] };
+    routes[DEFAULT_CATALOG_URL] = () => json(catalogOf([app, { ...exampleApp(), id: 'plain', name: 'plain' }]));
+    const res = (await executeCommand('armory', '')) as Extract<Awaited<ReturnType<typeof executeCommand>>, { kind: 'armory' }>;
+    expect(res.apps[0].commands).toEqual([{ name: 'ping', description: 'Ping a host', usage: '/ping <host>' }]);
+    expect('commands' in res.apps[1]).toBe(false);
   });
 });
