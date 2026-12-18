@@ -14,12 +14,12 @@ mod loopback;
 #[cfg(any(desktop, target_os = "android"))]
 mod media_download;
 mod media_proxy;
-#[cfg(target_os = "linux")]
-mod media_session;
 #[cfg(desktop)]
 mod provider_signin;
 mod proxy;
 mod time_zone;
+#[cfg(target_os = "linux")]
+mod webkit_extension;
 
 use proxy::{proxy_with_refresh, should_proxy, AppState};
 use scope_core::config;
@@ -242,8 +242,6 @@ pub fn run() {
     }
 
     let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
-    #[cfg(target_os = "linux")]
-    let builder = builder.plugin(media_session::plugin());
     #[cfg(desktop)]
     let builder = builder
         .plugin(
@@ -394,6 +392,8 @@ fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
         let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
         #[cfg(not(target_os = "linux"))]
         let builder = builder.decorations(true);
+        #[cfg(target_os = "linux")]
+        let builder = webkit_extension::install(builder, app.handle());
         external_links::install(builder, app.handle()).build()?;
     }
     Ok(())

@@ -110,4 +110,37 @@ describe('update handler', () => {
     vi.advanceTimersByTime(10000);
     expect(reload).toHaveBeenCalledTimes(1);
   });
+
+  it('defers while an input inside an open shadow root holds text', () => {
+    const host = document.createElement('void-a2ui-surface');
+    document.body.append(host);
+    const inner = document.createElement('div');
+    host.attachShadow({ mode: 'open' }).append(inner);
+    const nested = inner.attachShadow({ mode: 'open' });
+    const field = document.createElement('textarea');
+    field.getBoundingClientRect = () => ({ width: 10, height: 10 }) as DOMRect;
+    field.value = 'half an answer';
+    nested.append(field);
+    expect(isShellBusyForReload()).toBe(true);
+
+    announce('sharkfin', 'h1');
+    vi.advanceTimersByTime(6000);
+    expect(reload).not.toHaveBeenCalled();
+
+    field.value = '';
+    vi.advanceTimersByTime(2000);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('sees busy markers and open dialogs inside open shadow roots', () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<div data-wf-busy="true"></div>';
+    expect(isShellBusyForReload()).toBe(true);
+    shadow.innerHTML = '<void-dialog open></void-dialog>';
+    expect(isShellBusyForReload()).toBe(true);
+    shadow.innerHTML = '<div data-wf-busy="false"></div>';
+    expect(isShellBusyForReload()).toBe(false);
+  });
 });

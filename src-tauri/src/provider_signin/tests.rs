@@ -1,6 +1,7 @@
 //! Whole sign-ins against stand-ins for OpenAI and Hive on loopback addresses.
 
 use std::io::Read;
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, LazyLock, Once};
 
 use axum::{
@@ -20,6 +21,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use url::Url;
 
 use super::*;
@@ -109,6 +111,8 @@ struct Setup {
     token_status: u16,
     /// Time OpenAI takes for the exchange.
     token_delay: Duration,
+    /// How far the app's clock jumps while OpenAI exchanges the code.
+    clock_jump: Duration,
 }
 
 impl Default for Setup {
@@ -125,6 +129,7 @@ impl Default for Setup {
             wrong_signature: false,
             token_status: 200,
             token_delay: Duration::ZERO,
+            clock_jump: Duration::ZERO,
         }
     }
 }
@@ -156,8 +161,18 @@ struct Seen {
     page: String,
 }
 
+/// Shared with the stand-ins, for tests that act on what they see.
+#[derive(Clone, Default)]
+struct Hooks {
+    /// The app's clock offset (see [`TEST_CLOCK`]), in seconds.
+    clock: Arc<AtomicI64>,
+    /// Told when OpenAI receives a code to exchange.
+    exchanging: Arc<Notify>,
+}
+
 struct World {
     state: AppState,
+    hooks: Hooks,
     openai: OpenAi,
     identity: age::x25519::Identity,
     setup: Setup,
@@ -172,10 +187,13 @@ async fn serve(app: Router) -> String {
     url
 }
 
-fn openai_app(setup: Setup, seen: Arc<Mutex<Seen>>) -> Router {
+fn openai_app(setup: Setup, seen: Arc<Mutex<Seen>>, hooks: Hooks) -> Router {
     let token = move |req: axum::http::HeaderMap, Form(form): Form<HashMap<String, String>>| {
-        let (setup, seen) = (setup.clone(), seen.clone());
+        let (setup, seen, hooks) = (setup.clone(), seen.clone(), hooks.clone());
         async move {
+            let jump = i64::try_from(setup.clock_jump.as_secs()).unwrap();
+            hooks.clock.fetch_add(jump, Ordering::SeqCst);
+            hooks.exchanging.notify_one();
             let issuer = format!("http://{}", req["host"].to_str().unwrap());
             let (nonce, challenge) = {
                 let mut seen = seen.lock().unwrap();
@@ -284,7 +302,8 @@ async fn world(setup: Setup) -> World {
         &setup.request,
     );
     let hive = serve(hive_app(setup.clone(), request, seen.clone())).await;
-    let openai = serve(openai_app(setup.clone(), seen.clone())).await;
+    let hooks = Hooks::default();
+    let openai = serve(openai_app(setup.clone(), seen.clone(), hooks.clone())).await;
 
     let dir = tempfile::tempdir().unwrap();
     let store = scope_core::open_store(":memory:").await.unwrap();
@@ -314,6 +333,7 @@ async fn world(setup: Setup) -> World {
     state.set_discovered_services("default", vec![service]);
     World {
         state,
+        hooks,
         openai: OpenAi::stand_in(&openai),
         identity,
         setup,
@@ -369,8 +389,8 @@ impl World {
 
     async fn run_until(&self, cancelled: oneshot::Receiver<()>, limit: Duration) -> SignInResult {
         let hive = self.hive();
-        let (result, came_back) =
-            sign_in(&hive, &self.openai, self.browser(), limit, cancelled).await;
+        let run = sign_in(&hive, &self.openai, self.browser(), limit, cancelled);
+        let (result, came_back) = TEST_CLOCK.scope(self.hooks.clock.clone(), run).await;
         if came_back {
             for _ in 0..200 {
                 if !self.seen.lock().unwrap().page.is_empty() {
@@ -780,11 +800,13 @@ async fn reports_a_refused_delivery() {
 
 #[tokio::test]
 async fn does_not_deliver_after_the_request_expired() {
-    let expires = Timestamp::now() + Duration::from_secs(2);
+    // The request runs out while OpenAI exchanges the code: the clock jumps
+    // past it then, so a slow machine can't make it run out sooner.
+    let expires = Timestamp::now() + Duration::from_secs(3600);
     let world = fails(
         Setup {
             request: json!({ "expires_at": expires }),
-            token_delay: Duration::from_millis(2500),
+            clock_jump: Duration::from_secs(2 * 3600),
             ..Default::default()
         },
         "has expired",
@@ -828,8 +850,9 @@ async fn can_be_cancelled_during_the_exchange() {
     })
     .await;
     let (cancel, cancelled) = oneshot::channel::<()>();
+    let exchanging = world.hooks.exchanging.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        exchanging.notified().await;
         drop(cancel);
     });
     let result = world.run_until(cancelled, Duration::from_secs(20)).await;

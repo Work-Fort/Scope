@@ -2,6 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderAtRoute } from '../test-router';
 import ServiceMount from './service-mount';
 import { loadServiceModule, type ServiceModule } from '../lib/remotes';
+import { createSignal, flush } from 'solid-js';
+import {
+  clearPendingDeepLink,
+  parseDeepLink,
+  pendingDeepLink,
+  setPendingDeepLink,
+} from '../lib/deep-link';
 
 vi.mock('../lib/remotes', () => ({ loadServiceModule: vi.fn() }));
 
@@ -16,17 +23,20 @@ function fakeModule(): ServiceModule {
 describe('ServiceMount', () => {
   let dispose: (() => void) | undefined;
 
-  const start = (onModule?: (mod: ServiceModule | null) => void) => {
+  const start = (onModule?: (mod: ServiceModule | null) => void, path = '/forts/home/chat/general?x=1') => {
     const root = document.createElement('div');
     document.body.append(root);
-    ({ dispose } = renderAtRoute(
-      '/forts/home/chat/general?x=1',
+    let history;
+    ({ dispose, history } = renderAtRoute(
+      path,
       () => <ServiceMount name="chat" label="Chat" connected onModule={onModule} />,
       root,
     ));
+    return history;
   };
 
   afterEach(() => {
+    clearPendingDeepLink();
     dispose?.();
     dispose = undefined;
     document.body.innerHTML = '';
@@ -60,5 +70,64 @@ describe('ServiceMount', () => {
     vi.mocked(loadServiceModule).mockRejectedValue(new Error('offline'));
     start();
     await vi.waitFor(() => expect(document.querySelector('void-error-fallback')).not.toBeNull());
+  });
+
+  it('does not reload or remount when the service object is replaced with the same name', async () => {
+    const mod = fakeModule();
+    vi.mocked(loadServiceModule).mockResolvedValue(mod);
+    const [svc, setSvc] = createSignal({ name: 'chat', label: 'Chat', connected: true });
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute(
+      '/forts/home/chat',
+      () => <ServiceMount name={svc().name} label={svc().label} connected={svc().connected} />,
+      root,
+    ));
+    await vi.waitFor(() => expect(mod.mount).toHaveBeenCalledTimes(1));
+
+    // Service polls hand out a fresh object each time.
+    for (let i = 0; i < 3; i++) {
+      setSvc({ name: 'chat', label: 'Chat', connected: i % 2 === 0 });
+      flush();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    expect(loadServiceModule).toHaveBeenCalledTimes(1);
+    expect(mod.mount).toHaveBeenCalledTimes(1);
+    expect(mod.unmount).not.toHaveBeenCalled();
+  });
+
+  it('delivers a pending deep link on mount without putting it in the URL', async () => {
+    const mod = fakeModule();
+    vi.mocked(loadServiceModule).mockResolvedValue(mod);
+    setPendingDeepLink(parseDeepLink('/chat?channel=ops&seq=4'));
+    const seen: unknown[] = [];
+    const listener = (ev: Event) => seen.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:open-channel', listener);
+    try {
+      const history = start(undefined, '/forts/home/chat');
+      await vi.waitFor(() => expect(mod.mount).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(mod.mount).mock.calls[0][1].route).toBe('/forts/home/chat?channel=ops&seq=4');
+      await vi.waitFor(() => expect(seen).toEqual([{ channel: 'ops', messageId: null, seq: '4' }]));
+      expect(pendingDeepLink()).toBeNull();
+      expect(history.get()).toBe('/forts/home/chat');
+    } finally {
+      window.removeEventListener('workfort:open-channel', listener);
+    }
+  });
+
+  it('mounts with a directly loaded chat target, then strips it from the URL', async () => {
+    const mod = fakeModule();
+    vi.mocked(loadServiceModule).mockResolvedValue(mod);
+    const history = start(undefined, '/forts/home/chat?channel=ops&message_id=9&x=1#top');
+    await vi.waitFor(() => expect(mod.mount).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(mod.mount).mock.calls[0][1].route).toBe(
+      '/forts/home/chat?channel=ops&message_id=9&x=1#top',
+    );
+    await vi.waitFor(() => expect(history.get()).toBe('/forts/home/chat?x=1#top'));
+    // Stripping the URL does not remount the MFE.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mod.mount).toHaveBeenCalledTimes(1);
+    expect(mod.unmount).not.toHaveBeenCalled();
   });
 });
