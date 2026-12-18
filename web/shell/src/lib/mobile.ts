@@ -89,6 +89,11 @@ interface WorkFortAndroidBridge {
   getDictationStatus?(): string;
   setWhisperModel?(modelId: string): void;
   downloadWhisperModel?(modelId: string): void;
+  /**
+   * While on, Android Back is sent to the page as `workfort:android-back`
+   * instead of navigating the WebView (`mobile-back.ts`).
+   */
+  setBackInterceptEnabled?(enabled: boolean): void;
 }
 
 export interface WorkFortMedia {

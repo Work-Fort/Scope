@@ -8,6 +8,7 @@ import android.text.format.DateFormat
 import android.view.View
 import android.webkit.WebView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -18,6 +19,8 @@ import org.json.JSONObject
 class MainActivity : TauriActivity() {
     private var webView: WebView? = null
     private var fullscreenVideo: FullscreenVideoHelper? = null
+    private var shellBack: ShellBackController? = null
+    private var shellBackCallback: OnBackPressedCallback? = null
     private var isDarkSystemBars = true
     @Volatile private var pendingCallbackUrl: String? = null
     @Volatile private var pendingRoute: String? = null
@@ -88,6 +91,10 @@ class MainActivity : TauriActivity() {
     override fun onDestroy() {
         fullscreenVideo?.destroy()
         fullscreenVideo = null
+        shellBack?.destroy()
+        shellBack = null
+        shellBackCallback?.remove()
+        shellBackCallback = null
         whisperDictation.shutdown()
         super.onDestroy()
     }
@@ -99,10 +106,41 @@ class MainActivity : TauriActivity() {
         webView.settings.builtInZoomControls = false
         webView.settings.displayZoomControls = false
         webView.addJavascriptInterface(WorkFortJsBridge(this), "WorkFortAndroid")
+        // OnBackPressedDispatcher runs the most recently added enabled callback
+        // first: wry's (added in `super`) is lowest, the shell's overlays and
+        // sidebar come next, and fullscreen video (added below) wins.
+        if (shellBack == null) installShellBack()
         if (fullscreenVideo == null) {
             fullscreenVideo = FullscreenVideoHelper(this) { applySystemBarTheme(isDarkSystemBars) }
         }
         fullscreenVideo?.install(webView)
+    }
+
+    private fun installShellBack() {
+        val callback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                shellBack?.onBackPressed()
+            }
+        }
+        shellBackCallback = callback
+        shellBack = ShellBackController(object : ShellBackController.Host {
+            override fun setBackHandlerEnabled(enabled: Boolean) {
+                callback.isEnabled = enabled
+            }
+
+            override fun dispatchBackToPage() {
+                // Never `webView.goBack()`: the page closes its top overlay.
+                val wv = webView ?: return
+                val js = "window.dispatchEvent(new CustomEvent('${ShellBackController.BACK_EVENT}'));"
+                wv.post { wv.evaluateJavascript(js, null) }
+            }
+        })
+        onBackPressedDispatcher.addCallback(this, callback)
+    }
+
+    /** Called from the page (any thread) while an overlay or the sidebar is open. */
+    fun setBackInterceptEnabled(enabled: Boolean) {
+        runOnUiThread { shellBack?.setInterceptEnabled(enabled) }
     }
 
     fun applySystemBarTheme(isDark: Boolean) {

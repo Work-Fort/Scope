@@ -177,4 +177,13 @@ class WorkFortJsBridge(private val activity: MainActivity) {
     fun downloadWhisperModel(modelId: String) {
         activity.whisperDictation.downloadModel(modelId)
     }
+
+    /**
+     * The page turns this on while a shell overlay or the mobile sidebar is
+     * open, so Back closes it (`workfort:android-back`) instead of navigating.
+     */
+    @JavascriptInterface
+    fun setBackInterceptEnabled(enabled: Boolean) {
+        activity.setBackInterceptEnabled(enabled)
+    }
 }

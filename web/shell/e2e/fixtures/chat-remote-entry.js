@@ -102,7 +102,24 @@ function unmount() {
   teardown = null;
 }
 
-const exposed = { mount, unmount, manifest };
+// A channel sidebar, only for specs that set `window.__mockChatSidebar` (the
+// others keep the shell's no-sidebar layout).
+function mountSidebar(el) {
+  const nav = document.createElement('nav');
+  nav.className = 'mock-chat-sidebar';
+  nav.innerHTML = ['general', 'A', 'B']
+    .map((c) => `<div class="mock-sidebar-channel" style="padding:12px">#${c}</div>`)
+    .join('');
+  el.append(nav);
+}
+
+function unmountSidebar(el) {
+  el.querySelector('.mock-chat-sidebar')?.remove();
+}
+
+const exposed = globalThis.__mockChatSidebar
+  ? { mount, unmount, mountSidebar, unmountSidebar, manifest }
+  : { mount, unmount, manifest };
 
 export async function init() {}
 
