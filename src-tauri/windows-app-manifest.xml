@@ -1,0 +1,25 @@
+<!--
+  Windows application manifest, embedded by the MSVC linker into every
+  binary that links this crate (the app and its `cargo test` executables)
+  via `/MANIFEST:EMBED /MANIFESTINPUT:` from build.rs.
+
+  Same content as tauri-build's default manifest (tauri-build 2.x,
+  src/windows-app-manifest.xml): Common Controls v6, without which
+  comctl32.dll v5 is loaded and TaskDialogIndirect cannot be resolved
+  (STATUS_ENTRYPOINT_NOT_FOUND, tauri-apps/tauri#13419). The linker merges in
+  its default UAC <trustInfo> (requestedExecutionLevel asInvoker).
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+</assembly>

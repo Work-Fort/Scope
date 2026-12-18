@@ -128,19 +128,237 @@ jobs:
             build/workfort-linux-${{ matrix.arch }}.sha256
           retention-days: 7
 
+  build-desktop:
+    name: Build desktop (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    needs: tag
+    if: needs.tag.outputs.should_release == 'true'
+
+    strategy:
+      matrix:
+        include:
+          - name: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            bundles: dmg
+          - name: macos-x64
+            runner: macos-15
+            target: x86_64-apple-darwin
+            bundles: dmg
+          - name: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+      fail-fast: false
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+          targets: ${{ matrix.target }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Stamp release version
+        shell: bash
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+        run: |
+          VERSION="${TAG#v}"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          node -e '
+            const fs = require("fs");
+            const version = process.argv[1];
+            const conf = "src-tauri/tauri.conf.json";
+            const json = JSON.parse(fs.readFileSync(conf, "utf8"));
+            json.version = version;
+            fs.writeFileSync(conf, JSON.stringify(json, null, 2) + "\n");
+            // The first `version = ` line is the [package] version.
+            const cargo = "src-tauri/Cargo.toml";
+            fs.writeFileSync(
+              cargo,
+              fs.readFileSync(cargo, "utf8").replace(/^version = "[^"]*"/m, `version = "${version}"`),
+            );
+          ' "$VERSION"
+          grep -m1 '^version = ' src-tauri/Cargo.toml
+          grep '"version"' src-tauri/tauri.conf.json
+
+      - name: Install web dependencies
+        shell: bash
+        run: pnpm --dir web install --frozen-lockfile
+
+      # Signing is optional: each variable is only exported when its secret is
+      # set, so unsigned builds work and signed ones start once secrets exist.
+      - name: Configure macOS signing and notarization
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            {
+              echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE"
+              echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
+              echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
+            } >> "$GITHUB_ENV"
+            echo "macOS code signing: enabled"
+            if [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_PRIVATE_KEY" ]; then
+              key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+              printf '%s' "$APPLE_API_PRIVATE_KEY" > "$key_path"
+              chmod 600 "$key_path"
+              {
+                echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+                echo "APPLE_API_KEY=$APPLE_API_KEY"
+                echo "APPLE_API_KEY_PATH=$key_path"
+              } >> "$GITHUB_ENV"
+              echo "macOS notarization: enabled"
+            else
+              echo "macOS notarization: disabled (APPLE_API_* secrets not set)"
+            fi
+          else
+            echo "macOS code signing: disabled (unsigned build)"
+          fi
+
+      - name: Configure Windows signing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $windows = $null
+          if ($env:WINDOWS_SIGN_COMMAND) {
+            # Custom signer (e.g. Azure Trusted Signing, HSM); `%1` is the file.
+            $windows = @{ signCommand = $env:WINDOWS_SIGN_COMMAND }
+            Write-Host "Windows code signing: enabled (sign command)"
+          } elseif ($env:WINDOWS_CERTIFICATE) {
+            $pfx = Join-Path $env:RUNNER_TEMP "authenticode.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            $password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+            Remove-Item $pfx
+            $timestamp = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
+            $windows = @{
+              certificateThumbprint = $cert.Thumbprint
+              digestAlgorithm = "sha256"
+              timestampUrl = $timestamp
+            }
+            Write-Host "Windows code signing: enabled (Authenticode certificate)"
+          } else {
+            Write-Host "Windows code signing: disabled (unsigned build)"
+          }
+          if ($windows) {
+            $config = Join-Path $env:RUNNER_TEMP "tauri.signing.json"
+            @{ bundle = @{ windows = $windows } } | ConvertTo-Json -Depth 5 | Set-Content -Path $config -Encoding utf8
+            "TAURI_SIGNING_CONFIG=$config" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      - name: Build desktop installers
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          args=(build --target "$TARGET" --bundles "$BUNDLES")
+          if [ -n "${TAURI_SIGNING_CONFIG:-}" ]; then
+            args+=(--config "$TAURI_SIGNING_CONFIG")
+          fi
+          node web/shell/node_modules/@tauri-apps/cli/tauri.js "${args[@]}"
+
+      - name: Collect installers and checksums
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          bundle="target/${TARGET}/release/bundle"
+          mkdir -p build
+          pick() {
+            # pick <glob> <asset name>: exactly one built file per asset.
+            local matches=($1)
+            if [ "${#matches[@]}" -ne 1 ] || [ ! -f "${matches[0]}" ]; then
+              echo "expected one file for $1, got: ${matches[*]}" >&2
+              exit 1
+            fi
+            cp "${matches[0]}" "build/$2"
+          }
+          case "$NAME" in
+            macos-*)
+              pick "$bundle/dmg/*.dmg" "workfort-desktop-${NAME}.dmg"
+              ;;
+            windows-*)
+              pick "$bundle/nsis/*-setup.exe" "workfort-desktop-${NAME}-setup.exe"
+              pick "$bundle/msi/*.msi" "workfort-desktop-${NAME}.msi"
+              ;;
+          esac
+          cd build
+          for f in workfort-desktop-*; do
+            if command -v sha256sum >/dev/null; then
+              sha256sum "$f" > "$f.sha256"
+            else
+              shasum -a 256 "$f" > "$f.sha256"
+            fi
+          done
+          ls -l
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.name }}-${{ needs.tag.outputs.new_tag }}
+          path: build/workfort-desktop-*
+          retention-days: 7
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [tag, build]
-    if: needs.tag.outputs.should_release == 'true'
+    needs: [tag, build, build-desktop]
+    # A failed desktop build must not hold back the CLI release and AUR push:
+    # the release then ships without the missing installers.
+    if: >-
+      always() &&
+      needs.tag.outputs.should_release == 'true' &&
+      needs.build.result == 'success'
 
     steps:
-      - name: Download all artifacts
+      - name: Download CLI artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
           pattern: cli-*-${{ needs.tag.outputs.new_tag }}
           merge-multiple: true
+
+      - name: Download desktop artifacts
+        # No desktop artifacts when every desktop build failed.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          pattern: desktop-*-${{ needs.tag.outputs.new_tag }}
+          merge-multiple: true
+
+      - name: Report missing desktop installers
+        if: needs.build-desktop.result != 'success'
+        run: echo "::warning::build-desktop result is '${{ needs.build-desktop.result }}'; the release ships without some desktop installers."
 
       - name: Create checksums file
         run: |
@@ -189,6 +407,20 @@ jobs:
           sudo mv workfort-linux-arm64 /usr/local/bin/workfort-server
           \`\`\`
 
+          ### macOS (Apple Silicon / Intel)
+          Download \`workfort-desktop-macos-arm64.dmg\` (Apple Silicon) or
+          \`workfort-desktop-macos-x64.dmg\` (Intel), open it and drag WorkFort
+          to Applications. Builds made without a Developer ID are only
+          ad-hoc signed: the first time, open WorkFort, then allow it under
+          System Settings > Privacy & Security > "Open Anyway".
+
+          ### Windows (x64)
+          \`workfort-desktop-windows-x64-setup.exe\` installs for the current
+          user only (no administrator rights needed);
+          \`workfort-desktop-windows-x64.msi\` is for managed (per-machine)
+          deployment. Unsigned builds show a SmartScreen prompt: choose
+          "More info", then "Run anyway".
+
           ### Arch Linux (AUR)
           The \`workfort\` AUR package installs both the desktop app
           (\`/usr/bin/workfort\`) and the headless service shell/proxy
@@ -216,6 +448,7 @@ jobs:
           files: |
             release-artifacts/workfort-linux-amd64.xz
             release-artifacts/workfort-linux-arm64.xz
+            release-artifacts/workfort-desktop-*
             release-artifacts/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -224,7 +457,8 @@ jobs:
     name: Publish to AUR
     runs-on: ubuntu-latest
     needs: [tag, release]
-    if: needs.tag.outputs.should_release == 'true'
+    # always(): `release` may run after a failed desktop build (see above).
+    if: always() && needs.tag.outputs.should_release == 'true' && needs.release.result == 'success'
 
     steps:
       - uses: actions/checkout@v6

@@ -415,8 +415,28 @@ function shouldProxyPath(pathname: string): boolean {
 }
 
 /**
+ * True when the fetch shim sends a request through Rust's `proxy_http`: a
+ * non-GET/HEAD call to a fort API path on the app origin (`tauri://localhost`
+ * on Linux/macOS, `http(s)://tauri.localhost` on Windows/Android).
+ */
+export function shouldProxyFetch(
+  url: URL,
+  method: string,
+  location: { protocol: string; host: string },
+): boolean {
+  const upper = method.toUpperCase();
+  return (
+    isSameAppOrigin(url, location) &&
+    shouldProxyPath(url.pathname) &&
+    upper !== 'GET' &&
+    upper !== 'HEAD'
+  );
+}
+
+/**
  * True when `location` is a Tauri app origin: `tauri://localhost` (Linux
- * WebKitGTK, macOS) or `http(s)://tauri.localhost` (Android, Windows).
+ * WebKitGTK, macOS WKWebView) or `http(s)://tauri.localhost` (Windows WebView2,
+ * Android; `https` only with `useHttpsScheme`).
  */
 export function isTauriOrigin(location: { protocol: string; hostname: string }): boolean {
   return location.protocol === 'tauri:' || location.hostname === 'tauri.localhost';
@@ -692,12 +712,7 @@ export function installTauriShims(): void {
       init?.method ?? (input instanceof Request ? input.method : 'GET')
     ).toUpperCase();
 
-    if (
-      isSameAppOrigin(parsed, window.location) &&
-      shouldProxyPath(parsed.pathname) &&
-      method !== 'GET' &&
-      method !== 'HEAD'
-    ) {
+    if (shouldProxyFetch(parsed, method, window.location)) {
       const headers = new Headers(
         init?.headers ?? (input instanceof Request ? input.headers : undefined),
       );

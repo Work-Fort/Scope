@@ -7,8 +7,16 @@
 //! (`web/shell/src/lib/time-zone.ts`) compares them with the WebView and, when
 //! they disagree, publishes them to remotes (contracts: #scope#4546 and
 //! #sharkfin#894).
+//!
+//! Unix (Linux, macOS): libc `localtime_r` over the system tzdata. Windows: the
+//! active dynamic time zone (`GetDynamicTimeZoneInformation` +
+//! `SystemTimeToTzSpecificLocalTimeEx`), i.e. the rules Windows Update ships.
 
 use serde::Serialize;
+
+#[cfg(windows)]
+mod windows;
+mod windows_zones;
 
 /// 2020-01-01T00:00:00Z, the start of the published range.
 const RANGE_START_SECS: i64 = 1_577_836_800;
@@ -52,12 +60,13 @@ pub fn get_host_time_zone() -> Option<HostTimeZone> {
     )
     .ok()?;
     let until = now + RANGE_AHEAD_SECS;
-    let system_offset_minutes = system_offset_minutes_at(now)?;
+    let offset_at = system_offsets()?;
+    let system_offset_minutes = offset_at(now)?;
     Some(HostTimeZone {
         system_offset_minutes,
         system_zone: system_zone_name(),
         fixed_zone: fixed_offset_zone(system_offset_minutes),
-        offsets: offset_changes(RANGE_START_SECS, until, system_offset_minutes_at)?,
+        offsets: offset_changes(RANGE_START_SECS, until, offset_at)?,
         until_utc_ms: until * 1000,
     })
 }
@@ -153,13 +162,29 @@ fn system_offset_minutes_at(secs: i64) -> Option<i32> {
     }
 }
 
-#[cfg(not(unix))]
-fn system_offset_minutes_at(_secs: i64) -> Option<i32> {
+/// Reads the system's UTC offset (minutes east) at a Unix time.
+#[cfg(unix)]
+fn system_offsets() -> Option<impl Fn(i64) -> Option<i32>> {
+    Some(system_offset_minutes_at)
+}
+
+/// Reads the system's UTC offset (minutes east) at a Unix time, under the zone
+/// active now (read once, so a whole range uses the same rules).
+#[cfg(windows)]
+fn system_offsets() -> Option<impl Fn(i64) -> Option<i32>> {
+    let zone = windows::DynamicZone::current()?;
+    Some(move |secs| zone.offset_minutes_at(secs))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn system_offsets() -> Option<fn(i64) -> Option<i32>> {
     None
 }
 
 /// The system zone name: `$TZ` (a zone name, not a POSIX rule), else the
-/// `/etc/localtime` symlink target below `zoneinfo/`.
+/// `/etc/localtime` symlink target below `zoneinfo/` (Linux, and macOS's
+/// `/var/db/timezone/zoneinfo/...`), else on Windows the active zone's key
+/// name mapped to IANA.
 fn system_zone_name() -> Option<String> {
     if let Ok(tz) = std::env::var("TZ") {
         let tz = tz.trim_start_matches(':');
@@ -167,10 +192,20 @@ fn system_zone_name() -> Option<String> {
             return Some(tz.to_string());
         }
     }
-    let target = std::fs::read_link("/etc/localtime").ok()?;
-    zone_from_localtime_path(&target.to_string_lossy())
+    #[cfg(windows)]
+    {
+        windows::DynamicZone::current()
+            .and_then(|zone| windows_zones::windows_to_iana(&zone.key_name()))
+            .map(str::to_string)
+    }
+    #[cfg(not(windows))]
+    {
+        let target = std::fs::read_link("/etc/localtime").ok()?;
+        zone_from_localtime_path(&target.to_string_lossy())
+    }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn zone_from_localtime_path(path: &str) -> Option<String> {
     let (_, zone) = path.split_once("zoneinfo/")?;
     let zone = zone
@@ -279,12 +314,48 @@ mod tests {
         assert_eq!(zone_from_localtime_path("/etc/foo"), None);
     }
 
-    /// Whatever zone this machine uses, the list must match libc on each side
-    /// of every change.
-    #[cfg(unix)]
+    #[test]
+    fn macos_localtime_symlink_zone() {
+        assert_eq!(
+            zone_from_localtime_path("/var/db/timezone/zoneinfo/America/Edmonton"),
+            Some("America/Edmonton".to_string())
+        );
+    }
+
+    #[test]
+    fn windows_key_names_map_to_iana() {
+        use windows_zones::windows_to_iana;
+        assert_eq!(
+            windows_to_iana("Mountain Standard Time"),
+            Some("America/Denver")
+        );
+        assert_eq!(
+            windows_to_iana("mountain standard time"),
+            Some("America/Denver")
+        );
+        assert_eq!(
+            windows_to_iana("Pacific Standard Time"),
+            Some("America/Los_Angeles")
+        );
+        assert_eq!(
+            windows_to_iana("W. Europe Standard Time"),
+            Some("Europe/Berlin")
+        );
+        assert_eq!(
+            windows_to_iana("India Standard Time"),
+            Some("Asia/Calcutta")
+        );
+        assert_eq!(windows_to_iana("UTC"), Some("Etc/UTC"));
+        assert_eq!(windows_to_iana("Nowhere Standard Time"), None);
+    }
+
+    /// Whatever zone this machine uses, the list must match the system on each
+    /// side of every change.
+    #[cfg(any(unix, windows))]
     #[test]
     fn reads_system_offsets() {
-        let host = get_host_time_zone().expect("localtime_r");
+        let offset_at = system_offsets().expect("system offsets");
+        let host = get_host_time_zone().expect("system offsets");
         assert!((-12 * 60..=14 * 60).contains(&host.system_offset_minutes));
         assert_eq!(
             host.fixed_zone,
@@ -294,11 +365,8 @@ mod tests {
         for pair in host.offsets.windows(2) {
             let at = pair[1].from_utc_ms / 1000;
             assert!(pair[0].from_utc_ms < pair[1].from_utc_ms);
-            assert_eq!(
-                system_offset_minutes_at(at - 1),
-                Some(pair[0].offset_minutes)
-            );
-            assert_eq!(system_offset_minutes_at(at), Some(pair[1].offset_minutes));
+            assert_eq!(offset_at(at - 1), Some(pair[0].offset_minutes));
+            assert_eq!(offset_at(at), Some(pair[1].offset_minutes));
         }
     }
 

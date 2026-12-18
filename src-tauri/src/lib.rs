@@ -383,10 +383,17 @@ pub fn run() {
 /// Builds the main window from `tauri.conf.json` with the link rules of
 /// `external_links.rs`. Those need `AppState` and can only be set on a window
 /// that isn't built yet, so on desktop Tauri doesn't create it by itself.
+///
+/// Linux keeps the undecorated window of `tauri.conf.json` (the shell's top bar
+/// is the drag region). macOS and Windows get native decorations, so the
+/// traffic lights / caption buttons, Windows Snap and the native resize
+/// borders work as users expect.
 #[cfg(desktop)]
 fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
     for config in &app.config().app.windows {
         let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
+        #[cfg(not(target_os = "linux"))]
+        let builder = builder.decorations(true);
         external_links::install(builder, app.handle()).build()?;
     }
     Ok(())
