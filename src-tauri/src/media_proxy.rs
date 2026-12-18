@@ -300,15 +300,23 @@ async fn open_media(
 }
 
 /// [`open_media`] for a loopback media URL; `None` if it is not one of ours.
+/// `headers` may only carry [`MEDIA_REQUEST_HEADERS`] (`Range`, `If-Range`,
+/// ...); others are dropped, so no credential can be added here.
 #[cfg(any(desktop, target_os = "android"))]
 pub async fn open_media_url(
     state: &AppState,
     url: &url::Url,
+    headers: &[(String, String)],
 ) -> Option<Result<StreamedResponse, StreamError>> {
     if !is_media_url(state, url) {
         return None;
     }
-    Some(open_media(state, "GET", url.path(), url.query(), &[]).await)
+    let headers: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| MEDIA_REQUEST_HEADERS.contains(&k.to_ascii_lowercase().as_str()))
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+        .collect();
+    Some(open_media(state, "GET", url.path(), url.query(), &headers).await)
 }
 
 /// True for a signed media URL on the running listener.

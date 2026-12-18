@@ -443,6 +443,9 @@ pub fn run() {
             #[cfg(desktop)]
             desktop_notify::start(app.handle().clone(), state.clone());
             app.manage(state);
+            // No download runs yet: `.part` files are leftovers of a killed run.
+            #[cfg(target_os = "android")]
+            media_download::android::sweep(app.handle());
             #[cfg(desktop)]
             create_main_window(app)?;
 

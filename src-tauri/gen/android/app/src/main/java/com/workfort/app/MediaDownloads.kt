@@ -2,12 +2,14 @@ package com.workfort.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
 
@@ -16,6 +18,9 @@ import java.io.IOException
  * the app's cache to the Downloads folder.
  */
 object MediaDownloads {
+    /** A file in Downloads: shown name, shareable `content://` address, MIME type. */
+    data class Published(val name: String, val uri: Uri, val mimeType: String)
+
     private const val TAG = "MediaDownloads"
 
     /** Where Rust stages files; must match `ANDROID_STAGING_DIR`. */
@@ -24,9 +29,12 @@ object MediaDownloads {
     /** 64 KiB: large files (APKs of hundreds of MB) copy with fewer syscalls. */
     private const val COPY_BUFFER_SIZE = 64 * 1024
 
-    /** Publishes [path] and returns the shown name; deletes the staged file either way. */
+    /**
+     * Publishes [path]; [serverType] is the server's `Content-Type` (may be
+     * empty). Deletes the staged file either way.
+     */
     @Throws(IOException::class)
-    fun publish(context: Context, path: String): String {
+    fun publish(context: Context, path: String, serverType: String?): Published {
         val staging = File(context.cacheDir, STAGING_DIR).canonicalFile
         val file = File(path).canonicalFile
         // Only files Rust staged; never other app data.
@@ -34,29 +42,30 @@ object MediaDownloads {
             throw IOException("not a staged download")
         }
         try {
+            val mime = mimeType(file.name, serverType)
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                publishToMediaStore(context, file)
+                publishToMediaStore(context, file, mime)
             } else {
-                publishToAppDownloads(context, file)
+                publishToAppDownloads(context, file, mime)
             }
         } finally {
             file.delete()
         }
     }
 
-    private fun mimeType(name: String): String {
-        val ext = name.substringAfterLast('.', "").lowercase()
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            ?: "application/octet-stream"
-    }
+    private fun mimeType(name: String, serverType: String?): String =
+        DownloadFormat.resolveMime(name, serverType) { ext ->
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        }
+
 
     /** Android 10+: the shared Downloads folder, no permission needed. */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun publishToMediaStore(context: Context, file: File): String {
+    private fun publishToMediaStore(context: Context, file: File, mime: String): Published {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-            put(MediaStore.Downloads.MIME_TYPE, mimeType(file.name))
+            put(MediaStore.Downloads.MIME_TYPE, mime)
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -72,20 +81,26 @@ object MediaDownloads {
             resolver.delete(uri, null, null)
             throw IOException("could not write the file", e)
         }
-        return file.name
+        // MediaStore may have renamed it ("a (1).apk") to avoid a clash.
+        val shown = resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            ?: file.name
+        return Published(shown, uri, mime)
     }
 
     /**
      * Android 7–9: writing the shared Downloads folder needs a storage
      * permission, so the file goes to the app's own Downloads folder.
      */
-    private fun publishToAppDownloads(context: Context, file: File): String {
+    private fun publishToAppDownloads(context: Context, file: File, mime: String): Published {
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: throw IOException("no Downloads folder")
         dir.mkdirs()
         val target = uniqueFile(dir, file.name)
         file.copyTo(target)
-        return target.name
+        // `file_paths.xml`: external-files-path "downloads".
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+        return Published(target.name, uri, mime)
     }
 
     private fun uniqueFile(dir: File, name: String): File {
