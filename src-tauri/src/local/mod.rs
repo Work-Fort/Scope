@@ -5,6 +5,7 @@
 //! model servers are only probed by the Tauri commands in [`commands`], when
 //! the user asks.
 
+pub mod apps;
 pub mod bollard_engine;
 pub mod bootstrap;
 pub mod commands;

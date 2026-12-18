@@ -262,6 +262,8 @@ pub fn run() {
                 .open_js_links_on_click(false)
                 .build(),
         )
+        // Native folder picker for App Store bind volumes (`local_pick_directory`).
+        .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
             // Closing the main window quits Scope Desktop outright: no tray icon,
             // no background daemon, and the mTLS kill-switch guarantee holds.
@@ -338,6 +340,24 @@ pub fn run() {
             local::commands::local_quit_policy_get,
             #[cfg(desktop)]
             local::commands::local_quit_policy_set,
+            #[cfg(desktop)]
+            local::commands::local_app_install,
+            #[cfg(desktop)]
+            local::commands::local_app_start,
+            #[cfg(desktop)]
+            local::commands::local_app_stop,
+            #[cfg(desktop)]
+            local::commands::local_app_list,
+            #[cfg(desktop)]
+            local::commands::local_app_status,
+            #[cfg(desktop)]
+            local::commands::local_app_logs,
+            #[cfg(desktop)]
+            local::commands::local_app_uninstall,
+            #[cfg(desktop)]
+            local::commands::local_app_oidc_context,
+            #[cfg(desktop)]
+            local::commands::local_pick_directory,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();

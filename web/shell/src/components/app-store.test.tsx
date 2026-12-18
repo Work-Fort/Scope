@@ -5,6 +5,7 @@ import AppStore from './app-store';
 import { services, stopPolling } from '../stores/services';
 import { DEFAULT_CATALOG_URL } from '../lib/app-catalog';
 import { catalogOf, exampleApp } from '../lib/app-catalog.fixture';
+import { setAppLauncherBackend, type LocalAppStatus } from '../lib/app-deploy';
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -261,38 +262,176 @@ describe('App Store', () => {
   });
 });
 
-describe('App Store Phase B hook', () => {
-  it('offers a local launch only when a backend is installed, then registers its URL', async () => {
-    const { setAppLauncherBackend } = await import('../lib/app-deploy');
+describe('App Store on Local WorkFort (Phase B)', () => {
+  let dispose: (() => void) | undefined;
+  const localRecord = { id: 'svc_10ca', name: 'example-app', url: 'http://workfort-app-example-app:8080', label: 'Example App' };
+
+  const backendMock = (apps: LocalAppStatus[] = []) => ({
+    launch: vi.fn(async () => ({ url: 'http://workfort-app-example-app:8080' })),
+    oidcContext: vi.fn(async () => ({
+      issuer: 'http://127.0.0.1:16180',
+      audience: 'workfort-local',
+      jwksUrl: 'http://pylon:18000/.well-known/jwks.json',
+    })),
+    pickDirectory: vi.fn(async () => '/home/me/library'),
+    list: vi.fn(async () => apps),
+    start: vi.fn(async () => {}),
+    stop: vi.fn(async () => {}),
+    logs: vi.fn(async () => 'listening on :8080\nready'),
+    uninstall: vi.fn(async () => {}),
+  });
+
+  const status = (state: LocalAppStatus['state'], name = 'example-app'): LocalAppStatus => ({
+    name,
+    label: 'Example App',
+    version: '0.1.0',
+    image: 'ghcr.io/example-org/example-app:0.1.0',
+    url: `http://workfort-app-${name}:8080`,
+    container: `workfort-app-${name}`,
+    state,
+    detail: 'Up 2 minutes',
+  });
+
+  beforeEach(() => {
     calls = [];
     registered = [];
     routes = {
       [`GET ${DEFAULT_CATALOG_URL}`]: () => json(catalogOf([exampleApp()])),
+      'GET /forts/local/api/admin/services': () => json({ services: [] }),
       'GET /forts/home/api/admin/services': () => json({ services: [] }),
     };
     stubFetch();
-    const launch = vi.fn(async () => ({ url: 'http://127.0.0.1:41234' }));
-    setAppLauncherBackend({ launch });
+  });
+
+  afterEach(() => {
+    setAppLauncherBackend(null);
+    dispose?.();
+    dispose = undefined;
+    stopPolling();
+    document.body.innerHTML = '';
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  const mountAt = async (fort: string) => {
     const root = document.createElement('div');
     document.body.append(root);
-    const { dispose } = renderAtRoute('/forts/home/apps', () => <AppStore />, root);
+    ({ dispose } = renderAtRoute(`/forts/${fort}/apps`, () => <AppStore />, root));
     await settle();
-    try {
-      ($('[data-catalog-app="example-app"] void-card-title button') as HTMLButtonElement).click();
-      flush();
-      for (const [k, v] of [['issuer', 'https://id'], ['audience', 'a'], ['jwksUrl', 'http://j']]) type(`[data-oidc="${k}"]`, v);
-      type('[data-bind="library"]', '/srv/library');
-      click('[data-action="launch-local"]');
-      await settle();
-      expect(launch).toHaveBeenCalledOnce();
-      expect($<HTMLElement & { value: string }>('[data-field="url"]')!.value).toBe('http://127.0.0.1:41234');
-    } finally {
-      setAppLauncherBackend(null);
-      dispose();
-      stopPolling();
-      document.body.innerHTML = '';
-      localStorage.clear();
-      vi.unstubAllGlobals();
-    }
+  };
+
+  const openDetail = async () => {
+    ($('[data-catalog-app="example-app"] void-card-title button') as HTMLButtonElement).click();
+    flush();
+    await settle();
+  };
+
+  it('keeps remote forts on the Phase A Compose + register flow', async () => {
+    const backend = backendMock();
+    setAppLauncherBackend(backend);
+    await mountAt('home');
+    await openDetail();
+    expect($('[data-action="install-local"]')).toBeNull();
+    expect($('[data-action="browse"]')).toBeNull();
+    expect($('[data-action="register-instance"]')).not.toBeNull();
+    expect(backend.oidcContext).not.toHaveBeenCalled();
+    expect(backend.list).not.toHaveBeenCalled();
+  });
+
+  it('installs with one click: prefilled OIDC, masked generated secret, folder picker, Pylon registration', async () => {
+    const backend = backendMock();
+    setAppLauncherBackend(backend);
+    routes['POST /forts/local/api/admin/services?wait=true'] = (_u, init) =>
+      json({ id: 'svc_10ca', ...JSON.parse(init.body as string) }, 201);
+    await mountAt('local');
+    await openDetail();
+
+    expect(backend.oidcContext).toHaveBeenCalledOnce();
+    expect($<HTMLElement & { value: string }>('[data-oidc="issuer"]')!.value).toBe('http://127.0.0.1:16180');
+    expect($<HTMLElement & { value: string }>('[data-env="OIDC_JWKS_URL"]')!.value).toBe('http://pylon:18000/.well-known/jwks.json');
+    const secret = $<HTMLElement & { value: string }>('[data-env="MEDIA_SIGNING_KEY"]')!;
+    expect(secret.getAttribute('type')).toBe('password');
+    expect(secret.value).toBe('');
+    expect(secret.getAttribute('placeholder')).toBe('Generated on install');
+    // Compose files only on request.
+    expect($('[data-compose]')).toBeNull();
+    expect($('[data-action="register-instance"]')).toBeNull();
+
+    click('[data-browse="library"]');
+    await settle();
+    expect(backend.pickDirectory).toHaveBeenCalledOnce();
+    expect($<HTMLElement & { value: string }>('[data-bind="library"]')!.value).toBe('/home/me/library');
+
+    click('[data-action="install-local"]');
+    await settle();
+    expect(backend.launch).toHaveBeenCalledOnce();
+    const [app, inputs] = backend.launch.mock.calls[0] as unknown as [{ name: string }, { env: Record<string, string>; binds: Record<string, string> }];
+    expect(app.name).toBe('example-app');
+    expect(inputs.env.MEDIA_SIGNING_KEY).toBe('');
+    expect(inputs.env.OIDC_AUDIENCE).toBe('workfort-local');
+    expect(inputs.binds.library).toBe('/home/me/library');
+
+    const post = calls.find((c) => c.method === 'POST' && c.url === '/forts/local/api/admin/services?wait=true');
+    expect(post?.body).toEqual({ name: 'example-app', label: 'Example App', url: 'http://workfort-app-example-app:8080' });
+    expect(backend.list).toHaveBeenCalled();
+  });
+
+  it('shows an install failure in the dialog without registering', async () => {
+    const backend = backendMock();
+    backend.launch.mockRejectedValueOnce(new Error('this app is built for linux/amd64; your container engine runs linux/arm64'));
+    setAppLauncherBackend(backend);
+    await mountAt('local');
+    await openDetail();
+    type('[data-bind="library"]', '/srv/library');
+    click('[data-action="install-local"]');
+    await settle();
+    expect($('[data-install-error]')?.textContent).toContain('linux/arm64');
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it('shows container status and Start/Stop/Logs/Uninstall on the Installed tab', async () => {
+    const backend = backendMock([status('running'), status('stopped', 'orphan')]);
+    setAppLauncherBackend(backend);
+    routes['GET /forts/local/api/admin/services'] = () => json({ services: [localRecord] });
+    routes['DELETE /forts/local/api/admin/services/svc_10ca'] = () => new Response(null, { status: 204 });
+    await mountAt('local');
+
+    const row = '[data-installed="svc_10ca"]';
+    expect($(`${row} [data-local-state]`)?.textContent).toBe('Running');
+    expect($(`${row} [data-action="start"]`)).toBeNull();
+    expect($(`${row} [data-action="delete"]`)).toBeNull();
+    expect($('[data-local-app="orphan"]')?.textContent).toContain('not registered');
+    expect($('[data-local-app="orphan"] [data-local-state]')?.textContent).toBe('Stopped');
+
+    click(`${row} [data-action="stop"]`);
+    await settle();
+    expect(backend.stop).toHaveBeenCalledWith('example-app');
+
+    click('[data-local-app="orphan"] [data-action="start"]');
+    await settle();
+    expect(backend.start).toHaveBeenCalledWith('orphan');
+
+    click(`${row} [data-action="logs"]`);
+    await settle();
+    expect(backend.logs).toHaveBeenCalledWith('example-app', 500);
+    expect($('[data-logs]')?.textContent).toContain('listening on :8080');
+
+    click(`${row} [data-action="uninstall"]`);
+    expect(backend.uninstall).not.toHaveBeenCalled();
+    $('[data-remove-data]')!.dispatchEvent(new CustomEvent('void-change', { detail: { checked: true } }));
+    flush();
+    click('[data-action="confirm-uninstall"]');
+    await settle();
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/forts/local/api/admin/services/svc_10ca')).toBe(true);
+    expect(backend.uninstall).toHaveBeenCalledWith('example-app', true);
+  });
+
+  it('shows Phase A rows for apps that are not local containers', async () => {
+    const backend = backendMock([]);
+    setAppLauncherBackend(backend);
+    routes['GET /forts/local/api/admin/services'] = () => json({ services: [record] });
+    await mountAt('local');
+    expect($('[data-installed="svc_0a1b"] [data-action="delete"]')).not.toBeNull();
+    expect($('[data-installed="svc_0a1b"] [data-local-state]')).toBeNull();
   });
 });

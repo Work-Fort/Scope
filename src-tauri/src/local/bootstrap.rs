@@ -938,6 +938,9 @@ impl Orchestrator {
         self.secrets
             .delete(&oidc_client_secret_key(LOCAL_FORT_ID))
             .map_err(|e| self.fail("reset", None, e))?;
+        // App Store apps: their containers and volumes went with the sweep.
+        super::apps::forget_all(&self.paths, &self.secrets)
+            .map_err(|e| self.fail("reset", None, e))?;
         self.emit("reset", None, "done", "Local WorkFort was removed");
         Ok(())
     }

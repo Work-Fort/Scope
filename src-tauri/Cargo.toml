@@ -36,6 +36,8 @@ percent-encoding = "2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-opener = "2"
+# Folder picker for App Store bind volumes (local/commands.rs).
+tauri-plugin-dialog = "2"
 # Provider sign-in (provider_signin.rs): seals the result for its receiver,
 # checks the ID token, and wipes tokens from memory.
 # `legacy` is age's name for plain X25519 keys, which the receiver uses.

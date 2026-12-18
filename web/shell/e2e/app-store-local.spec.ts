@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * App Store Phase B in a real browser: the desktop app's Local WorkFort fort
+ * (`local`) installs catalog apps as local containers through the
+ * `local_app_*` Tauri commands (stubbed here) and manages them on the
+ * Installed tab, in both colour schemes.
+ * Set `APP_STORE_SCREENSHOTS=<dir>` to save review screenshots.
+ */
+import { expect, test, type Page } from '@playwright/test';
+
+const FORT = 'local';
+const CATALOG = 'https://docs.workfort.dev/catalog.json';
+const SHOTS = process.env.APP_STORE_SCREENSHOTS;
+
+const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="8" fill="#5b7cfa"/><path d="M12 28V12h6l4 8 4-8h2v16h-4v-8l-3 6h-2l-3-6v8z" fill="#fff"/></svg>`;
+
+const APP = {
+  id: 'example-app',
+  name: 'example-app',
+  label: 'Example App',
+  version: '0.1.0',
+  tagline: 'Sample third-party WorkFort MFE app',
+  description: 'Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.',
+  category: 'productivity',
+  author: { name: 'Example Org', url: 'https://example.org' },
+  license: 'Apache-2.0',
+  icon_url: 'https://apps.example.org/icon.svg',
+  min_voidable_ui: '0.37.0',
+  container: {
+    image: 'ghcr.io/example-org/example-app:0.1.0',
+    platforms: ['linux/amd64', 'linux/arm64'],
+    port: 8080,
+    volumes: [
+      { name: 'data', mount_path: '/data', kind: 'data', description: 'Persistent application state' },
+      { name: 'library', mount_path: '/library', kind: 'bind', read_only: true, description: 'Host directory containing read-only source files' },
+    ],
+    env: [
+      { name: 'OIDC_ISSUER', required: true, default: '${WORKFORT_OIDC_ISSUER}', description: 'Fort OIDC issuer URL' },
+      { name: 'OIDC_AUDIENCE', required: true, default: '${WORKFORT_OIDC_AUDIENCE}', description: 'Expected JWT audience' },
+      { name: 'OIDC_JWKS_URL', required: true, default: '${WORKFORT_OIDC_JWKS_URL}', description: 'OIDC JWKS endpoint URL' },
+      { name: 'MEDIA_SIGNING_KEY', required: true, secret: true, generate: 'random32', description: 'HMAC key for signed media URLs' },
+      { name: 'SMTP_PASSWORD', secret: true, description: 'Password of the outgoing mail account' },
+    ],
+  },
+};
+
+/** Tauri v2 IPC with the Local WorkFort app commands; state on `window.__local`. */
+function installTauriMock(): void {
+  const w = window as any;
+  let next = 1;
+  // The shell sends non-GET fort API calls through Rust's `proxy_http`.
+  const nativeFetch = window.fetch.bind(window);
+  const callbacks = new Map<number, (data: unknown) => unknown>();
+  const status = (name: string, label: string, state: string, detail: string) => ({
+    name,
+    label,
+    version: '0.1.0',
+    image: `ghcr.io/example-org/${name}:0.1.0`,
+    url: `http://workfort-app-${name}:8080`,
+    container: `workfort-app-${name}`,
+    state,
+    detail,
+  });
+  w.__local = {
+    calls: [] as { cmd: string; args: unknown }[],
+    apps: [status('beacon', 'Beacon', 'stopped', 'Exited (0) 3 minutes ago')],
+  };
+  w.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
+    transformCallback(cb: (data: unknown) => unknown) {
+      const id = next++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    unregisterCallback(id: number) {
+      callbacks.delete(id);
+    },
+    convertFileSrc: (path: string) => path,
+    async invoke(cmd: string, args: any) {
+      const local = w.__local;
+      if (cmd.startsWith('local_')) local.calls.push({ cmd, args });
+      switch (cmd) {
+        case 'plugin:event|listen':
+          return next++;
+        case 'get_ws_proxy_port':
+          return 0;
+        case 'get_media_proxy':
+          return { port: 9, secret: 'test' };
+        case 'check_oidc_session':
+          return { authenticated: true, identity: { role: 'admin' } };
+        case 'proxy_http': {
+          const res = await nativeFetch(args.path + (args.query ? `?${args.query}` : ''), {
+            method: args.method,
+            body: args.body,
+            headers: args.contentType ? { 'content-type': args.contentType } : {},
+          });
+          return { status: res.status, content_type: res.headers.get('content-type') ?? '', body: await res.text() };
+        }
+        case 'local_app_oidc_context':
+          return { issuer: 'http://127.0.0.1:16180', audience: 'workfort-local', jwksUrl: 'http://pylon:18000/.well-known/jwks.json' };
+        case 'local_pick_directory':
+          return '/home/kaz/Media/library';
+        case 'local_app_install': {
+          await new Promise((r) => setTimeout(r, 300));
+          local.apps = [...local.apps.filter((a: any) => a.name !== args.spec.name), status(args.spec.name, args.spec.label, 'running', 'Up 4 seconds')];
+          return { url: `http://workfort-app-${args.spec.name}:${args.spec.container.port}` };
+        }
+        case 'local_app_list':
+          return local.apps;
+        case 'local_app_stop':
+        case 'local_app_start':
+          local.apps = local.apps.map((a: any) =>
+            a.name === args.name ? { ...a, state: cmd === 'local_app_stop' ? 'stopped' : 'running' } : a,
+          );
+          return null;
+        case 'local_app_logs':
+          return '2026-12-18T13:40:02Z INFO example-app 0.1.0 starting\n2026-12-18T13:40:02Z INFO data dir /data\n2026-12-18T13:40:03Z INFO validating tokens for issuer http://127.0.0.1:16180\n2026-12-18T13:40:03Z INFO listening on :8080';
+        case 'local_app_uninstall':
+          local.apps = local.apps.filter((a: any) => a.name !== args.name);
+          return null;
+        default:
+          return null;
+      }
+    },
+  };
+  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+}
+
+interface Fort {
+  records: { id: string; name: string; url: string; label: string }[];
+  posts: { url: string; body: any }[];
+  deletes: string[];
+}
+
+async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
+  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+  await page.addInitScript(installTauriMock);
+  await page.routeWebSocket(/\/ws\/shell$/, () => {});
+  await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true }] }));
+  await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
+  await page.route(CATALOG, (r) =>
+    r.fulfill({ json: { schema_version: 1, updated_at: '2026-12-18T06:20:00Z', apps: [APP] }, headers: { 'access-control-allow-origin': '*' } }),
+  );
+  await page.route('https://apps.example.org/icon.svg', (r) => r.fulfill({ body: ICON, contentType: 'image/svg+xml' }));
+  await page.route(
+    (u) => u.pathname.startsWith(`/forts/${FORT}/api/`),
+    async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const path = url.pathname.slice(`/forts/${FORT}/api`.length);
+      if (path === '/services') {
+        return route.fulfill({
+          json: {
+            fort: FORT,
+            services: fort.records.map((r) => ({ name: r.name, label: r.label, route: `/${r.name}`, connected: true, ui: true, display: 'nav' })),
+            conflicts: [],
+          },
+        });
+      }
+      if (path === '/session') return route.fulfill({ json: { authenticated: true, role: 'admin' } });
+      if (path === '/theme') return route.fulfill({ status: 204 });
+      if (path === '/admin/services' && req.method() === 'GET') return route.fulfill({ json: { services: fort.records } });
+      if (path === '/admin/services' && req.method() === 'POST') {
+        const body = req.postDataJSON();
+        fort.posts.push({ url: url.pathname + url.search, body });
+        const rec = { id: `svc_${fort.records.length + 1}`, ...body };
+        fort.records.push(rec);
+        return route.fulfill({ status: 201, json: rec });
+      }
+      if (path.startsWith('/admin/services/') && req.method() === 'DELETE') {
+        const id = path.slice('/admin/services/'.length);
+        fort.deletes.push(id);
+        fort.records = fort.records.filter((r) => r.id !== id);
+        return route.fulfill({ status: 204 });
+      }
+      return route.fulfill({ status: 404, body: 'not found' });
+    },
+  );
+}
+
+/** Saves a review screenshot (resting state: no focus ring). */
+const shot = async (page: Page, name: string) => {
+  if (!SHOTS) return;
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${SHOTS}/${name}.png` });
+};
+
+const localCalls = (page: Page) => page.evaluate(() => (window as any).__local.calls as { cmd: string; args: any }[]);
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`${theme}: install, lifecycle and uninstall on Local WorkFort`, async ({ page }) => {
+    const fort: Fort = { records: [], posts: [], deletes: [] };
+    await stub(page, fort, theme);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/forts/${FORT}/apps`);
+
+    await page.locator('[data-catalog-app="example-app"] void-card-title button').click();
+    await expect(page.locator('[data-oidc="issuer"] input')).toHaveValue('http://127.0.0.1:16180');
+    await expect(page.locator('[data-env="MEDIA_SIGNING_KEY"] input')).toHaveAttribute('type', 'password');
+    await expect(page.locator('[data-env="SMTP_PASSWORD"] input')).toHaveAttribute('type', 'password');
+    await page.locator('[data-env="SMTP_PASSWORD"] input').fill('correct-horse');
+    await page.locator('[data-browse="library"]').click();
+    await expect(page.locator('[data-bind="library"] input')).toHaveValue('/home/kaz/Media/library');
+    await expect(page.locator('[data-compose]')).toHaveCount(0);
+    await page.locator('[data-env="MEDIA_SIGNING_KEY"]').scrollIntoViewIfNeeded();
+    await shot(page, `${theme}-local-install`);
+
+    await page.locator('[data-action="install-local"]').click();
+    await expect(page.locator('[data-installed="svc_1"]')).toBeVisible();
+    expect(fort.posts[0]).toEqual({
+      url: `/forts/${FORT}/api/admin/services?wait=true`,
+      body: { name: 'example-app', label: 'Example App', url: 'http://workfort-app-example-app:8080' },
+    });
+    const install = (await localCalls(page)).find((c) => c.cmd === 'local_app_install');
+    expect(install?.args.inputs.env.SMTP_PASSWORD).toBe('correct-horse');
+    expect(install?.args.inputs.env.MEDIA_SIGNING_KEY).toBeUndefined();
+    expect(install?.args.inputs.binds).toEqual({ library: '/home/kaz/Media/library' });
+
+    await expect(page.locator('[data-installed="svc_1"] [data-local-state]')).toHaveText('Running');
+    await expect(page.locator('[data-local-app="beacon"] [data-local-state]')).toHaveText('Stopped');
+    await shot(page, `${theme}-local-installed`);
+
+    await page.locator('[data-installed="svc_1"] [data-action="logs"]').click();
+    await expect(page.locator('[data-logs]')).toContainText('listening on :8080');
+    await shot(page, `${theme}-local-logs`);
+    await page.keyboard.press('Escape');
+
+    await page.locator('[data-installed="svc_1"] [data-action="stop"]').click();
+    await expect(page.locator('[data-installed="svc_1"] [data-local-state]')).toHaveText('Stopped');
+    await expect(page.locator('[data-installed="svc_1"] [data-action="start"]')).toBeVisible();
+
+    await page.locator('[data-installed="svc_1"] [data-action="uninstall"]').click();
+    await page.locator('[data-remove-data]').click();
+    await shot(page, `${theme}-local-uninstall`);
+    await page.locator('[data-action="confirm-uninstall"]').click();
+    await expect(page.locator('[data-installed="svc_1"]')).toHaveCount(0);
+    expect(fort.deletes).toEqual(['svc_1']);
+    const un = (await localCalls(page)).find((c) => c.cmd === 'local_app_uninstall');
+    expect(un?.args).toEqual({ name: 'example-app', removeData: true });
+  });
+}

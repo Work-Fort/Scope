@@ -23,6 +23,7 @@ import { installTimeZone } from './lib/time-zone';
 import { installEntityBridge } from './lib/entities';
 import { installPinchTextZoom } from './lib/text-zoom';
 import { installUpdateHandler } from './lib/updates';
+import { installLocalAppBackend } from './lib/local-apps';
 import App from './app';
 
 installTauriShims();
@@ -35,6 +36,7 @@ installTimeZone();
 installEntityBridge();
 installPinchTextZoom();
 installUpdateHandler();
+installLocalAppBackend();
 
 if (import.meta.env.DEV) import('@voidable/ui/dev');
 

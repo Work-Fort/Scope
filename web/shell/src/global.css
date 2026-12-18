@@ -1090,6 +1090,18 @@ void-nav-bar {
   flex: 1;
   min-width: 0;
 }
+.app-detail__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-md);
+  flex-wrap: wrap;
+}
+.app-store__logs pre {
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 @media (max-width: 640px) {
   .app-store {
