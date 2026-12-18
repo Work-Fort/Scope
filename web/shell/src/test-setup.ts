@@ -15,3 +15,12 @@ Object.defineProperty(globalThis, 'localStorage', { value: memoryStorage, config
 
 // jsdom does not implement scrolling; the router calls it after navigation.
 window.scrollTo = () => {};
+
+// jsdom's ElementInternals has no form-association methods; Voidable form
+// controls (registered once a module imports `@voidable/ui`) call them.
+if (typeof ElementInternals !== 'undefined') {
+  const proto = ElementInternals.prototype as unknown as Record<string, unknown>;
+  for (const method of ['setFormValue', 'setValidity'] as const) {
+    if (typeof proto[method] !== 'function') proto[method] = () => {};
+  }
+}

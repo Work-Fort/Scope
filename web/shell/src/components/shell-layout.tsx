@@ -6,7 +6,14 @@ import DictationTrigger from './dictation-trigger';
 import { sortedBanners, dismissBanner } from '../stores/banners';
 import { toasts, dismissToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
-import { sidebarOpen, closeSidebar, toggleSidebar, handedness, textScale, textScaleHudVisible } from '../stores/theme';
+import { sidebarOpen, closeSidebar, handedness, textScale, textScaleHudVisible } from '../stores/theme';
+import { createSyncSignal } from '../lib/sync-signal';
+import {
+  MOBILE_SIDEBAR_QUERY,
+  createShellBack,
+  sidebarSwipe,
+  watchMediaQuery,
+} from '../lib/mobile-back';
 
 export interface SidebarMount {
   mount(el: HTMLElement): void;
@@ -32,6 +39,20 @@ const ShellLayout: Component<{
       prevSidebar = sb;
     },
   );
+
+  // Phone-sized viewport: the sidebar is an overlay (global.css), so Back and
+  // a swipe close it. Never on the docked desktop sidebar.
+  const media = watchMediaQuery(MOBILE_SIDEBAR_QUERY, (mobile) => setIsMobile(mobile));
+  const [isMobile, setIsMobile] = createSyncSignal(media.matches);
+  const sidebarOverlayOpen = () => Boolean(props.sidebar) && isMobile() && sidebarOpen();
+
+  const back = createShellBack({ closeSidebar });
+  createEffect(sidebarOverlayOpen, (open) => back.setSidebarOpen(open));
+
+  onCleanup(() => {
+    media.dispose();
+    back.dispose();
+  });
 
   onCleanup(() => {
     if (prevSidebar && sidebarRef) {
@@ -77,6 +98,11 @@ const ShellLayout: Component<{
       </div>
       <Show when={props.sidebar}>
         <aside
+          ref={sidebarSwipe({
+            handedness,
+            enabled: sidebarOverlayOpen,
+            onDismiss: closeSidebar,
+          })}
           class={[
             'shell-sidebar',
             {
