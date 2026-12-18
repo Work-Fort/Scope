@@ -17,6 +17,8 @@ import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
     private var webView: WebView? = null
+    private var fullscreenVideo: FullscreenVideoHelper? = null
+    private var isDarkSystemBars = true
     @Volatile private var pendingCallbackUrl: String? = null
     @Volatile private var pendingRoute: String? = null
     lateinit var whisperDictation: WhisperDictationManager
@@ -82,6 +84,8 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        fullscreenVideo?.destroy()
+        fullscreenVideo = null
         whisperDictation.shutdown()
         super.onDestroy()
     }
@@ -93,10 +97,15 @@ class MainActivity : TauriActivity() {
         webView.settings.builtInZoomControls = false
         webView.settings.displayZoomControls = false
         webView.addJavascriptInterface(WorkFortJsBridge(this), "WorkFortAndroid")
+        if (fullscreenVideo == null) {
+            fullscreenVideo = FullscreenVideoHelper(this) { applySystemBarTheme(isDarkSystemBars) }
+        }
+        fullscreenVideo?.install(webView)
     }
 
     fun applySystemBarTheme(isDark: Boolean) {
         runOnUiThread {
+            isDarkSystemBars = isDark
             val bgColor = if (isDark) Color.BLACK else Color.WHITE
             window.decorView.setBackgroundColor(bgColor)
             findViewById<View>(android.R.id.content)?.setBackgroundColor(bgColor)
