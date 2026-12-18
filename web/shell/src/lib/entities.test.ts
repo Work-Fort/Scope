@@ -1,0 +1,223 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const state = vi.hoisted(() => ({
+  fort: 'home',
+  services: [] as Array<{ name: string; connected: boolean; enabled: boolean; ui?: boolean }>,
+}));
+
+vi.mock('../stores/services', () => ({
+  fortName: () => state.fort,
+  services: () => state.services,
+}));
+
+import { entityRoute, installEntityBridge, navigateEntity, resolveEntities } from './entities';
+
+type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
+
+const svc = (name: string, connected = true) => ({ name, connected, enabled: true, ui: true });
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+/** Echo handler: returns a ref for every requested ID. */
+function echo(service: string): Handler {
+  return (_url, init) => {
+    const { ids } = JSON.parse(String(init.body)) as { ids: string[] };
+    const refs: Record<string, unknown> = {};
+    for (const id of ids) refs[id] = { id, kind: service, title: `T ${id}`, url: `/${service}/x/${id}` };
+    return json({ refs });
+  };
+}
+
+let fetchMock: ReturnType<typeof vi.fn>;
+let routes: Record<string, Handler>;
+
+beforeEach(() => {
+  state.fort = 'home';
+  state.services = [svc('flow'), svc('hive')];
+  routes = {};
+  fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
+    if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    const handler = routes[url];
+    if (!handler) return new Response('not found', { status: 404 });
+    return handler(url, init);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const calls = () => fetchMock.mock.calls.map(([url, init]) => [url, init && JSON.parse(String(init.body ?? 'null'))]);
+
+describe('installEntityBridge', () => {
+  it('publishes window.__WORKFORT_ENTITIES__', () => {
+    installEntityBridge();
+    const bridge = window.__WORKFORT_ENTITIES__!;
+    expect(bridge.prefixes).toEqual(['wi_', 'doc_', 'stp_', 'trn_']);
+    expect(Object.isFrozen(bridge.prefixes)).toBe(true);
+    expect(typeof bridge.resolve).toBe('function');
+    expect(typeof bridge.navigate).toBe('function');
+  });
+});
+
+describe('resolveEntities', () => {
+  it('batches by owning service, dedupes and ignores unknown IDs', async () => {
+    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
+    routes['/forts/home/api/hive/v1/refs'] = echo('hive');
+    const out = await resolveEntities([
+      'wi_1', 'stp_2', 'trn_3', 'doc_4', 'wi_1', 'zz_5', 'wi_', '', 42 as unknown as string,
+    ]);
+    expect(Object.keys(out).sort()).toEqual(['doc_4', 'stp_2', 'trn_3', 'wi_1']);
+    expect(out.wi_1).toEqual({ id: 'wi_1', kind: 'flow', title: 'T wi_1', route: '/forts/home/flow/x/wi_1' });
+    expect(out.doc_4.route).toBe('/forts/home/hive/x/doc_4');
+    expect(calls()).toEqual(
+      expect.arrayContaining([
+        ['/forts/home/api/flow/v1/refs', { ids: ['wi_1', 'stp_2', 'trn_3'] }],
+        ['/forts/home/api/hive/v1/refs', { ids: ['doc_4'] }],
+      ]),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe('POST');
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
+  });
+
+  it('makes no request when no ID has a known prefix', async () => {
+    expect(await resolveEntities(['x_1', 'wi_', 'doc_'])).toEqual({});
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('chunks more than 100 IDs per service', async () => {
+    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
+    const ids = Array.from({ length: 205 }, (_, i) => `wi_${i}`);
+    const out = await resolveEntities(ids);
+    expect(Object.keys(out)).toHaveLength(205);
+    expect(calls().map(([, body]) => body.ids.length)).toEqual([100, 100, 5]);
+  });
+
+  it('skips missing and disconnected services without fetching', async () => {
+    state.services = [svc('flow'), svc('hive', false)];
+    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
+    const out = await resolveEntities(['wi_1', 'doc_1']);
+    expect(Object.keys(out)).toEqual(['wi_1']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    state.services = [svc('hive')];
+    fetchMock.mockClear();
+    expect(await resolveEntities(['wi_1'])).toEqual({});
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('isolates per-service failures', async () => {
+    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
+    for (const status of [500, 404, 403, 401]) {
+      routes['/forts/home/api/hive/v1/refs'] = () => json({ error: 'x' }, status);
+      const out = await resolveEntities(['wi_1', 'doc_1']);
+      expect(Object.keys(out)).toEqual(['wi_1']);
+    }
+    routes['/forts/home/api/hive/v1/refs'] = () => new Response('not json', { status: 200 });
+    expect(Object.keys(await resolveEntities(['wi_1', 'doc_1']))).toEqual(['wi_1']);
+    routes['/forts/home/api/hive/v1/refs'] = () => Promise.reject(new TypeError('network'));
+    expect(Object.keys(await resolveEntities(['wi_1', 'doc_1']))).toEqual(['wi_1']);
+  });
+
+  it('omits IDs the service leaves out (e.g. forbidden) and keeps optional fields', async () => {
+    routes['/forts/home/api/flow/v1/refs'] = () =>
+      json({
+        refs: {
+          wi_1: { kind: 'work_item', title: 'One', url: '/flow/work-items/wi_1?project_id=prj_1', status: 'open', subtitle: 'Sub', tone: 'info' },
+          wi_9: { kind: 'work_item', title: 'Not asked', url: '/flow/x' },
+        },
+      });
+    const out = await resolveEntities(['wi_1', 'wi_2']);
+    expect(out).toEqual({
+      wi_1: {
+        id: 'wi_1',
+        kind: 'work_item',
+        title: 'One',
+        route: '/forts/home/flow/work-items/wi_1?project_id=prj_1',
+        status: 'open',
+        subtitle: 'Sub',
+        tone: 'info',
+      },
+    });
+  });
+
+  it('drops refs with unsafe URLs', async () => {
+    routes['/forts/home/api/flow/v1/refs'] = () =>
+      json({
+        refs: {
+          wi_1: { kind: 'k', title: 't', url: 'https://evil.com/x' },
+          wi_2: { kind: 'k', title: 't', url: 'javascript:alert(1)' },
+          wi_3: { kind: 'k', title: 't', url: '//evil.com' },
+          wi_4: { kind: 'k', title: 't', url: '/forts/home/flow/a' },
+        },
+      });
+    const out = await resolveEntities(['wi_1', 'wi_2', 'wi_3', 'wi_4']);
+    expect(out).toEqual({ wi_4: { id: 'wi_4', kind: 'k', title: 't', route: '/forts/home/flow/a' } });
+  });
+
+  it('propagates an abort', async () => {
+    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
+    const ctrl = new AbortController();
+    ctrl.abort();
+    await expect(resolveEntities(['wi_1'], { signal: ctrl.signal })).rejects.toBeDefined();
+
+    const late = new AbortController();
+    routes['/forts/home/api/flow/v1/refs'] = () => {
+      late.abort();
+      throw new DOMException('aborted', 'AbortError');
+    };
+    await expect(resolveEntities(['wi_1'], { signal: late.signal })).rejects.toBeDefined();
+  });
+
+  it('resolves in an explicit other fort through its service list', async () => {
+    state.services = [];
+    routes['/forts/other/api/services'] = () =>
+      json({ fort: 'other', services: [{ name: 'flow', connected: true, ui: true }] });
+    routes['/forts/other/api/flow/v1/refs'] = echo('flow');
+    const out = await resolveEntities(['wi_1'], { fort: ' other ' });
+    expect(out.wi_1.route).toBe('/forts/other/flow/x/wi_1');
+  });
+
+  it('fails closed when the other fort service list errors', async () => {
+    const out = await resolveEntities(['wi_1'], { fort: 'gone' });
+    expect(out).toEqual({});
+  });
+
+  it('returns nothing without a fort', async () => {
+    state.fort = '';
+    expect(await resolveEntities(['wi_1'])).toEqual({});
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('entityRoute', () => {
+  it('prefixes the fort without doubling it', () => {
+    expect(entityRoute('/flow/a', 'home')).toBe('/forts/home/flow/a');
+    expect(entityRoute('/forts/home/flow/a', 'home')).toBe('/forts/home/flow/a');
+    expect(entityRoute('/forts/my%20fort/flow/a', 'my fort')).toBe('/forts/my%20fort/flow/a');
+    expect(entityRoute('/flow/a', 'my fort')).toBe('/forts/my%20fort/flow/a');
+    expect(entityRoute('https://x', 'home')).toBeNull();
+    expect(entityRoute('//x', 'home')).toBeNull();
+    expect(entityRoute(undefined, 'home')).toBeNull();
+  });
+});
+
+describe('navigateEntity', () => {
+  it('dispatches workfort:open-route for relative routes only', () => {
+    const seen: unknown[] = [];
+    const listener = (ev: Event) => seen.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:open-route', listener);
+    navigateEntity('/forts/home/flow/work-items/wi_1?project_id=prj_1');
+    navigateEntity('https://evil.com');
+    navigateEntity('//evil.com');
+    navigateEntity('javascript:alert(1)');
+    navigateEntity(42 as unknown as string);
+    window.removeEventListener('workfort:open-route', listener);
+    expect(seen).toEqual(['/forts/home/flow/work-items/wi_1?project_id=prj_1']);
+  });
+});

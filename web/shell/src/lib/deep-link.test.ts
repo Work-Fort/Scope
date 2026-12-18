@@ -181,6 +181,63 @@ describe('navigateDeepLink', () => {
   });
 });
 
+describe('navigateDeepLink (non-chat query params)', () => {
+  afterEach(() => clearPendingDeepLink());
+
+  it('keeps ?project_id on cross-service navigation', () => {
+    const navigate = vi.fn();
+    navigateDeepLink('/flow/work-items/wi_abc12345?project_id=prj_1', 'home', '/forts/home/chat', navigate);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/forts/home/flow/work-items/wi_abc12345?project_id=prj_1');
+    expect(pendingDeepLink()?.search).toBe('?project_id=prj_1');
+  });
+
+  it('keeps ?project_id for a /forts/<fort>/ prefixed route', () => {
+    const navigate = vi.fn();
+    navigateDeepLink('/forts/home/flow/work-items/wi_abc12345?project_id=prj_1', 'home', '/forts/home/hive', navigate);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/forts/home/flow/work-items/wi_abc12345?project_id=prj_1');
+  });
+
+  it('pushes history on same-service item-to-item navigation and dispatches deep-link', async () => {
+    const navigate = vi.fn();
+    const seen: unknown[] = [];
+    const listener = (ev: Event) => seen.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:deep-link', listener);
+    navigateDeepLink(
+      '/forts/home/flow/work-items/wi_abc12345?project_id=prj_1',
+      'home',
+      '/forts/home/flow/work-items/wi_old',
+      navigate,
+      '?project_id=prj_1',
+    );
+    await Promise.resolve();
+    window.removeEventListener('workfort:deep-link', listener);
+    // No `replace`: browser Back returns to the previous item.
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/forts/home/flow/work-items/wi_abc12345?project_id=prj_1');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ serviceRoute: '/flow', search: '?project_id=prj_1' });
+    expect(pendingDeepLink()).toBeNull();
+  });
+
+  it('pushes history when only the query differs on the same service', () => {
+    const navigate = vi.fn();
+    navigateDeepLink('/hive?doc=doc_2', 'home', '/forts/home/hive', navigate, '?doc=doc_1');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/forts/home/hive?doc=doc_2');
+  });
+
+  it('does not navigate when already on the same path and query', () => {
+    const navigate = vi.fn();
+    navigateDeepLink('/flow/work-items/wi_1?project_id=prj_1', 'home', '/forts/home/flow/work-items/wi_1', navigate, '?project_id=prj_1');
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('opens an explicit other fort as cross-service navigation', () => {
+    const navigate = vi.fn();
+    navigateDeepLink('/forts/other/flow/work-items/wi_1', 'home', '/forts/home/flow/work-items/wi_0', navigate);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/forts/other/flow/work-items/wi_1');
+    expect(pendingDeepLink()?.path).toBe('/flow/work-items/wi_1');
+  });
+});
+
 describe('stripOneShotParams', () => {
   it('drops chat target params and keeps the rest', () => {
     expect(stripOneShotParams('?channel=ops&seq=4&x=1')).toBe('?x=1');
