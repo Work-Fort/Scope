@@ -33,6 +33,23 @@ const PROVIDER: &str = "openai-chatgpt";
 /// How long the user has to finish in the browser.
 const BROWSER_LIMIT: Duration = Duration::from_secs(10 * 60);
 
+/// The current time. Tests can move it forward with [`TEST_CLOCK`]; that offset
+/// only applies inside the task that sets it, so tests running in parallel
+/// don't see each other's clock.
+fn now() -> Timestamp {
+    #[cfg(test)]
+    if let Ok(ahead) = TEST_CLOCK.try_with(|ahead| ahead.load(Ordering::SeqCst)) {
+        return Timestamp::now() + jiff::SignedDuration::from_secs(ahead);
+    }
+    Timestamp::now()
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Seconds by which [`now`] runs ahead of the real clock.
+    static TEST_CLOCK: std::sync::Arc<std::sync::atomic::AtomicI64>;
+}
+
 const EXPIRED: &str =
     "Hive's request for this sign-in has expired. Wait for a new one, then try again.";
 
@@ -181,8 +198,7 @@ async fn obtain(
     browser: &mut Option<WaitingBrowser>,
 ) -> Result<(String, String), String> {
     let request = hive.open_request().await?;
-    let left = Duration::try_from(Timestamp::now().duration_until(request.expires_at))
-        .map_err(|_| EXPIRED)?;
+    let left = Duration::try_from(now().duration_until(request.expires_at)).map_err(|_| EXPIRED)?;
 
     let listener = PrivateListener::bind().await.map_err(|e| {
         log::warn!("provider sign-in: cannot listen on 127.0.0.1: {e}");
