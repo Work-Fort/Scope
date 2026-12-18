@@ -20,6 +20,7 @@ import { installHourCycle } from './lib/hour-cycle';
 import { installTheme } from './stores/theme-knobs';
 import { installNotificationsMuted } from './lib/notifications-muted';
 import { installTimeZone } from './lib/time-zone';
+import { installEntityBridge } from './lib/entities';
 import { installPinchTextZoom } from './lib/text-zoom';
 import { installUpdateHandler } from './lib/updates';
 import App from './app';
@@ -31,6 +32,7 @@ installHourCycle();
 installTheme(null);
 installNotificationsMuted();
 installTimeZone();
+installEntityBridge();
 installPinchTextZoom();
 installUpdateHandler();
 

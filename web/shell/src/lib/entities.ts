@@ -1,0 +1,214 @@
+import { fetchServices, toServiceInfos, type ServiceInfo } from './api';
+import { OPEN_ROUTE_EVENT } from './deep-link';
+import { fortName, services } from '../stores/services';
+
+/**
+ * Host entity bridge exposed to service remotes as `window.__WORKFORT_ENTITIES__`.
+ *
+ * Remotes render entity pills (`wi_…`, `doc_…`, `stp_…`, `trn_…`) by asking
+ * Scope to resolve IDs: Scope maps each prefix to its owning service, checks
+ * the service is connected in the fort, and batches `POST /v1/refs` calls
+ * through the fort's API proxy. Unknown, disconnected or forbidden IDs are
+ * silently left out of the result.
+ *
+ * Installed at startup, before remotes mount, on desktop, Android and the web.
+ */
+export interface ResolvedEntity {
+  id: string;
+  kind: string;
+  title: string;
+  /** Full Scope path, e.g. `/forts/<fort>/flow/work-items/<id>?project_id=…`. */
+  route: string;
+  status?: string;
+  subtitle?: string;
+  tone?: string;
+}
+
+export interface WorkFortEntityBridge {
+  /** Prefix allowlist advertised by Scope. */
+  readonly prefixes: readonly string[];
+  /** Batch-resolve IDs in the given/active fort. Omit unknown, disconnected, or 403 IDs silently. */
+  resolve(
+    ids: string[],
+    opts?: { fort?: string; signal?: AbortSignal },
+  ): Promise<Record<string, ResolvedEntity>>;
+  /** SPA navigation within Scope for unmodified primary clicks. */
+  navigate(route: string): void;
+}
+
+declare global {
+  interface Window {
+    __WORKFORT_ENTITIES__?: WorkFortEntityBridge;
+  }
+}
+
+/** GA prefix → owning service registry. */
+const PREFIX_SERVICES: Readonly<Record<string, string>> = Object.freeze({
+  wi_: 'flow',
+  doc_: 'hive',
+  stp_: 'flow',
+  trn_: 'flow',
+});
+
+export const ENTITY_PREFIXES: readonly string[] = Object.freeze(Object.keys(PREFIX_SERVICES));
+
+/** Maximum IDs per `POST /v1/refs` request. */
+export const REFS_BATCH_SIZE = 100;
+
+function ownerOf(id: unknown): string | null {
+  if (typeof id !== 'string' || !id) return null;
+  for (const prefix of ENTITY_PREFIXES) {
+    if (id.startsWith(prefix) && id.length > prefix.length) return PREFIX_SERVICES[prefix];
+  }
+  return null;
+}
+
+function activeFort(): string {
+  const current = fortName();
+  if (current) return current;
+  if (typeof window === 'undefined') return '';
+  const match = window.location.pathname.match(/^\/forts\/([^/]+)/);
+  if (!match?.[1]) return '';
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+async function fortServices(fort: string): Promise<ServiceInfo[]> {
+  if (fort === fortName()) return services();
+  try {
+    return toServiceInfos((await fetchServices(fort)).services);
+  } catch {
+    return [];
+  }
+}
+
+/** True for a same-origin relative path (`/x`), not `//host` or `/\host`. */
+function isRelativePath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.startsWith('/') &&
+    !value.startsWith('//') &&
+    !value.startsWith('/\\')
+  );
+}
+
+/** Turns a service-relative `url` into a full Scope route, or null when unsafe. */
+export function entityRoute(url: unknown, fort: string): string | null {
+  if (!isRelativePath(url)) return null;
+  const encoded = encodeURIComponent(fort);
+  if (url.startsWith(`/forts/${fort}/`) || url.startsWith(`/forts/${encoded}/`)) return url;
+  return `/forts/${encoded}${url}`;
+}
+
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+}
+
+const optionalString = (value: unknown): string | undefined =>
+  typeof value === 'string' && value ? value : undefined;
+
+async function fetchRefs(
+  fort: string,
+  service: string,
+  ids: string[],
+  signal: AbortSignal | undefined,
+): Promise<Record<string, ResolvedEntity>> {
+  const out: Record<string, ResolvedEntity> = {};
+  let body: unknown;
+  try {
+    const res = await window.fetch(
+      `/forts/${encodeURIComponent(fort)}/api/${encodeURIComponent(service)}/v1/refs`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+        signal,
+      },
+    );
+    if (!res.ok) return out;
+    body = await res.json();
+  } catch {
+    if (signal?.aborted) throw abortError(signal);
+    return out;
+  }
+  const refs = (body as { refs?: unknown } | null)?.refs;
+  if (!refs || typeof refs !== 'object') return out;
+  for (const id of ids) {
+    const ref = (refs as Record<string, unknown>)[id];
+    if (!ref || typeof ref !== 'object') continue;
+    const { kind, title, url, status, subtitle, tone } = ref as Record<string, unknown>;
+    if (typeof kind !== 'string' || typeof title !== 'string') continue;
+    const route = entityRoute(url, fort);
+    if (!route) continue;
+    const entity: ResolvedEntity = { id, kind, title, route };
+    const s = optionalString(status);
+    if (s) entity.status = s;
+    const sub = optionalString(subtitle);
+    if (sub) entity.subtitle = sub;
+    const t = optionalString(tone);
+    if (t) entity.tone = t;
+    out[id] = entity;
+  }
+  return out;
+}
+
+/** Resolves entity IDs through their owning services' `POST /v1/refs`. */
+export async function resolveEntities(
+  ids: string[],
+  opts?: { fort?: string; signal?: AbortSignal },
+): Promise<Record<string, ResolvedEntity>> {
+  const signal = opts?.signal;
+  if (signal?.aborted) throw abortError(signal);
+
+  const byService = new Map<string, string[]>();
+  const seen = new Set<string>();
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const owner = ownerOf(id);
+    if (!owner || seen.has(id)) continue;
+    seen.add(id);
+    const list = byService.get(owner);
+    if (list) list.push(id);
+    else byService.set(owner, [id]);
+  }
+  if (byService.size === 0) return {};
+
+  const fort = (typeof opts?.fort === 'string' ? opts.fort.trim() : '') || activeFort();
+  if (!fort) return {};
+
+  const list = await fortServices(fort);
+  if (signal?.aborted) throw abortError(signal);
+
+  const requests: Promise<Record<string, ResolvedEntity>>[] = [];
+  for (const [name, serviceIds] of byService) {
+    const svc = list.find((s) => s.name === name);
+    if (!svc || svc.enabled === false || svc.connected !== true) continue;
+    for (let i = 0; i < serviceIds.length; i += REFS_BATCH_SIZE) {
+      requests.push(fetchRefs(fort, name, serviceIds.slice(i, i + REFS_BATCH_SIZE), signal));
+    }
+  }
+  const results = await Promise.all(requests);
+  return Object.assign({}, ...results);
+}
+
+/** Opens a Scope route through the shell's deep-link handling. */
+export function navigateEntity(route: string): void {
+  if (!isRelativePath(route)) return;
+  window.dispatchEvent(new CustomEvent(OPEN_ROUTE_EVENT, { detail: route }));
+}
+
+let installed = false;
+
+/** Publishes `window.__WORKFORT_ENTITIES__`. Call once at startup, before remotes mount. */
+export function installEntityBridge(): void {
+  if (installed || typeof window === 'undefined') return;
+  installed = true;
+  const bridge: WorkFortEntityBridge = Object.freeze({
+    prefixes: ENTITY_PREFIXES,
+    resolve: resolveEntities,
+    navigate: navigateEntity,
+  });
+  window.__WORKFORT_ENTITIES__ = bridge;
+}

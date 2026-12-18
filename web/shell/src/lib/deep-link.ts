@@ -150,15 +150,29 @@ function stripStaleWindowQuery(cleanPath: string): void {
   window.history.replaceState(window.history.state, '', `${cleanPath}${search}${window.location.hash}`);
 }
 
+/** Fort named by an explicit `/forts/<fort>/...` route prefix, if any. */
+function explicitFort(rawRoute: string): string | null {
+  const match = rawRoute.trim().match(/^\/?forts\/([^/?#]+)(?:[/?#]|$)/);
+  return match?.[1] || null;
+}
+
 /**
- * Opens a deep-link target. The one-shot query (`?channel=…&seq=…`) is never
- * written into the page URL, so a later reload or remount does not replay it:
+ * Opens a deep-link target.
+ *
+ * Chat (`/chat`): the one-shot query (`?channel=…&seq=…`) is never written
+ * into the page URL, so a later reload or remount does not replay it:
  *
  * - Same service already mounted: dispatches the deep-link events right away;
  *   if the URL differs from the clean target path (e.g. stale query params,
  *   also ones only `window.location` has), it is replaced.
  * - Other service: navigates to the clean target path and leaves the target in
  *   {@link pendingDeepLink} for `ServiceMount` to deliver on mount.
+ *
+ * Other services (`/flow`, `/hive`, …): the query (`?project_id=…`) is part of
+ * the address and is kept in the URL, so reload and back/forward keep it. A
+ * same-service navigation to a different path or query pushes a history entry.
+ *
+ * A route with an explicit `/forts/<name>/` prefix opens in that fort.
  */
 export function navigateDeepLink(
   rawRoute: string,
@@ -172,22 +186,30 @@ export function navigateDeepLink(
     navigate(`/forts/${fort}${rawRoute.startsWith('/') ? rawRoute : `/${rawRoute}`}`);
     return;
   }
+  const targetFort = explicitFort(rawRoute) ?? fort;
   const sameService =
-    currentPathname === `/forts/${fort}${target.serviceRoute}` ||
-    currentPathname.startsWith(`/forts/${fort}${target.serviceRoute}/`);
-  const cleanPath = `/forts/${fort}${target.path}`;
+    targetFort === fort &&
+    (currentPathname === `/forts/${fort}${target.serviceRoute}` ||
+      currentPathname.startsWith(`/forts/${fort}${target.serviceRoute}/`));
+  const cleanPath = `/forts/${targetFort}${target.path}`;
+  const isChat = target.serviceRoute === '/chat';
+  const urlSearch = isChat ? '' : target.search;
   if (sameService) {
     clearPendingDeepLink();
-    if (currentPathname !== cleanPath || currentSearch) {
-      navigate(`${cleanPath}${target.hash}`, { replace: true });
-    } else {
-      stripStaleWindowQuery(cleanPath);
+    if (isChat) {
+      if (currentPathname !== cleanPath || currentSearch) {
+        navigate(`${cleanPath}${target.hash}`, { replace: true });
+      } else {
+        stripStaleWindowQuery(cleanPath);
+      }
+    } else if (currentPathname !== cleanPath || currentSearch !== urlSearch) {
+      navigate(`${cleanPath}${urlSearch}${target.hash}`);
     }
     queueMicrotask(() => dispatchDeepLink(target));
     return;
   }
   setPendingDeepLink(target);
-  navigate(`${cleanPath}${target.hash}`);
+  navigate(`${cleanPath}${urlSearch}${target.hash}`);
 }
 
 /** Window event carrying a route to open (Android `MainActivity`, desktop toast clicks). */
