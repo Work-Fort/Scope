@@ -1132,6 +1132,22 @@ async fn download(
     RangeLog,
     tempfile::TempDir,
 ) {
+    download_with(mode, cancel, |_| {}).await
+}
+
+/// Like [`download`], but calls `hook` with every event as it arrives (before
+/// it is recorded), so a test can react to the transfer's progress.
+#[cfg(desktop)]
+async fn download_with(
+    mode: &str,
+    cancel: crate::media_download::Cancel,
+    mut hook: impl FnMut(&crate::media_download::Event) + Send,
+) -> (
+    Result<crate::media_download::Saved, crate::media_download::SaveError>,
+    Vec<crate::media_download::Event>,
+    RangeLog,
+    tempfile::TempDir,
+) {
     use crate::media_download::{save_with, Options, Retry};
     let (backend, log) = download_stub().await;
     let hx = harness(&backend).await;
@@ -1143,7 +1159,10 @@ async fn download(
     .parse()
     .unwrap();
     let mut events = Vec::new();
-    let mut on_event = |e| events.push(e);
+    let mut on_event = |e: crate::media_download::Event| {
+        hook(&e);
+        events.push(e);
+    };
     let opts = Options {
         cancel,
         retry: Retry {
@@ -1245,15 +1264,18 @@ async fn expired_link_fails_at_once_and_cleans_up() {
 #[cfg(desktop)]
 #[tokio::test]
 async fn cancel_stops_the_transfer_and_removes_the_part_file() {
-    use crate::media_download::{Cancel, SaveError};
+    use crate::media_download::{Cancel, Event, SaveError};
     let cancel = Cancel::default();
     let c = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        c.cancel();
-    });
+    // Cancel once the first bytes arrived rather than after a fixed delay:
+    // the harness setup alone can outlast a wall-clock sleep on slow runners.
     let started = Instant::now();
-    let (result, events, _, dir) = download("stall", cancel).await;
+    let (result, events, _, dir) = download_with("stall", cancel, move |e| {
+        if matches!(e, Event::Progress(_)) {
+            c.cancel();
+        }
+    })
+    .await;
     assert_eq!(result.unwrap_err(), SaveError::Cancelled);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!events.is_empty(), "progress was reported before the stall");
