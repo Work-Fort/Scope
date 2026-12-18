@@ -10,6 +10,8 @@ mod desktop_notify;
 mod external_links;
 mod fort_theme;
 mod hour_cycle;
+#[cfg(target_os = "linux")]
+mod linux_video;
 mod loopback;
 #[cfg(any(desktop, target_os = "android"))]
 mod media_download;
@@ -233,6 +235,10 @@ fn cancel_oidc_loopback() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything spawns threads or a webview (the web process inherits
+    // the environment): no solid green <video> frames (#scope#1025).
+    #[cfg(target_os = "linux")]
+    linux_video::configure();
     #[cfg(target_os = "linux")]
     atk_guard::install();
 
