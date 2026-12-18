@@ -68,6 +68,13 @@ pub async fn handle(
             result = call(Some(fresh)).await;
         }
     }
+    if let Ok((status, _, _)) = &result {
+        if (200..300).contains(status) && invalidates_discovery(method, &pylon_path) {
+            // The shell refreshes its service list right after a change; drop
+            // the throttle so that refresh asks Pylon instead of the cache.
+            state.services_last_refreshed.lock().unwrap().remove(fort);
+        }
+    }
     Some(match result {
         Ok(r) => r,
         Err(e) => {
@@ -107,6 +114,14 @@ async fn send(
         .to_string();
     let body = resp.text().await?;
     Ok((status, ct, body))
+}
+
+/// Whether a successful call changed the fort's services: any mutation but a
+/// probe.
+fn invalidates_discovery(method: &str, pylon_path: &str) -> bool {
+    !method.eq_ignore_ascii_case("GET")
+        && !method.eq_ignore_ascii_case("HEAD")
+        && !pylon_path.ends_with("/probe")
 }
 
 fn text(status: u16, msg: &str) -> (u16, String, String) {
@@ -266,6 +281,87 @@ mod tests {
         assert_eq!(json_of(&r)["query"], "wait=true");
 
         assert_eq!(h("DELETE", "/services/svc_0a1b", None, None).await.0, 204);
+    }
+
+    #[tokio::test]
+    async fn successful_mutations_invalidate_the_discovery_cache() {
+        let pylon = stub().await;
+        let (state, stored, _dir) = harness(Some(&pylon), "good").await;
+        let mark = || {
+            state
+                .services_last_refreshed
+                .lock()
+                .unwrap()
+                .insert("default".into(), std::time::Instant::now());
+        };
+        let cached = || {
+            state
+                .services_last_refreshed
+                .lock()
+                .unwrap()
+                .contains_key("default")
+        };
+        let call = |m: &'static str, rest: &'static str, b: Option<&'static [u8]>| {
+            handle(&state, "default", &stored, m, rest, None, b)
+        };
+
+        mark();
+        assert_eq!(call("GET", "/services", None).await.unwrap().0, 200);
+        assert!(cached(), "GET keeps the cache");
+        assert_eq!(
+            call("GET", "/services/svc_0a1b", None).await.unwrap().0,
+            200
+        );
+        assert!(cached(), "GET one keeps the cache");
+        let probe = call("POST", "/services/probe", Some(b"{}")).await.unwrap();
+        assert_eq!(probe.0, 200);
+        assert!(cached(), "probe keeps the cache");
+
+        assert_eq!(call("POST", "/services", Some(b"{}")).await.unwrap().0, 201);
+        assert!(!cached(), "POST invalidates");
+        mark();
+        assert_eq!(
+            call("PUT", "/services/svc_0a1b", Some(b"{}"))
+                .await
+                .unwrap()
+                .0,
+            200
+        );
+        assert!(!cached(), "PUT invalidates");
+        mark();
+        assert_eq!(
+            call("DELETE", "/services/svc_0a1b", None).await.unwrap().0,
+            204
+        );
+        assert!(!cached(), "DELETE invalidates");
+    }
+
+    #[tokio::test]
+    async fn refused_mutations_keep_the_discovery_cache() {
+        let pylon = stub().await;
+        let (state, stored, _dir) = harness(Some(&pylon), "member").await;
+        state
+            .services_last_refreshed
+            .lock()
+            .unwrap()
+            .insert("default".into(), std::time::Instant::now());
+        let r = handle(
+            &state,
+            "default",
+            &stored,
+            "POST",
+            "/services",
+            None,
+            Some(b"{}"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.0, 403);
+        assert!(state
+            .services_last_refreshed
+            .lock()
+            .unwrap()
+            .contains_key("default"));
     }
 
     #[tokio::test]

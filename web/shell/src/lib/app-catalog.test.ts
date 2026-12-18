@@ -61,6 +61,10 @@ describe('parseCatalog', () => {
     ['an unpinned image', (a: any) => (a.container.image = 'ghcr.io/x/y:latest')],
     ['an untagged image', (a: any) => (a.container.image = 'ghcr.io/x/y')],
     ['a bad volume kind', (a: any) => (a.container.volumes[0].kind = 'tmpfs')],
+    ['a YAML-breaking volume name', (a: any) => (a.container.volumes[0].name = 'x: {}\nevil')],
+    ['a volume name with a colon', (a: any) => (a.container.volumes[0].name = 'data:rw')],
+    ['an uppercase volume name', (a: any) => (a.container.volumes[0].name = 'Data')],
+    ['a volume name starting with a dash', (a: any) => (a.container.volumes[0].name = '-data')],
     ['a relative mount path', (a: any) => (a.container.volumes[0].mount_path = 'data')],
     ['an unknown generator', (a: any) => (a.container.env[3].generate = 'uuid')],
     ['a non-boolean secret', (a: any) => (a.container.env[3].secret = 'yes')],
@@ -76,6 +80,12 @@ describe('parseCatalog', () => {
     expect(c.apps.map((a) => a.name)).toEqual(['other']);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/^apps\[0\]/);
+  });
+
+  it('accepts volume names with underscores and dashes', () => {
+    const raw = exampleApp();
+    raw.container.volumes[0].name = 'app_data-2';
+    expect(parseCatalog(catalog([raw])).catalog.apps[0].container.volumes[0].name).toBe('app_data-2');
   });
 
   it('skips repeated ids and names', () => {

@@ -149,14 +149,19 @@ export function isPinnedImage(image: string): boolean {
   return /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag) && tag !== 'latest';
 }
 
+/** Volume names become YAML keys (`<app>-<name>`) in the generated Compose file. */
+export const VOLUME_NAME = /^[a-z0-9][a-z0-9_-]*$/;
+
 function parseVolume(raw: unknown, path: string): CatalogVolume {
   if (!isObj(raw)) throw new Invalid(`${path} must be an object`);
   const kind = raw.kind;
   if (kind !== 'data' && kind !== 'bind') throw new Invalid(`${path}.kind must be "data" or "bind"`);
   const mount_path = str(raw, 'mount_path', path);
   if (!mount_path.startsWith('/')) throw new Invalid(`${path}.mount_path must be an absolute path`);
+  const name = str(raw, 'name', path);
+  if (!VOLUME_NAME.test(name)) throw new Invalid(`${path}.name must match ${VOLUME_NAME.source}`);
   return {
-    name: str(raw, 'name', path),
+    name,
     mount_path,
     kind,
     read_only: optBool(raw, 'read_only', path, false),

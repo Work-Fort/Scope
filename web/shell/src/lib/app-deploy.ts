@@ -89,10 +89,28 @@ export function validateDeployInputs(app: CatalogApp, inputs: DeployInputs): Rec
 /** A YAML double-quoted scalar (JSON strings are valid YAML). */
 const q = (s: string) => JSON.stringify(s);
 
-/** One `.env` line; values with spaces, quotes, `#` or `$` are quoted. */
-function envLine(e: CatalogEnvVar, value: string): string {
+/**
+ * Catalog text for a `#` comment on one line: line breaks (and other control
+ * characters) become spaces, so an untrusted catalog cannot start a new
+ * `.env` key or YAML node.
+ */
+const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
+
+/**
+ * One `.env` line; values with spaces, quotes, `#`, `$` or line breaks are
+ * double-quoted, with line breaks escaped as `\n` / `\r`, so a value never
+ * spans lines.
+ */
+export function envLine(e: CatalogEnvVar, value: string): string {
   const safe = /^[A-Za-z0-9_./:@+,=-]*$/.test(value);
-  const v = safe ? value : `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$')}"`;
+  const v = safe
+    ? value
+    : `"${value
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\$/g, '\\$')
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')}"`;
   return `${e.name}=${v}`;
 }
 
@@ -109,7 +127,7 @@ export function generateDeploy(app: CatalogApp, inputs: DeployInputs): Generated
   const c = app.container;
   const svc = app.name;
   const lines: string[] = [
-    `# ${app.label} ${app.version} (${app.name}) from the WorkFort App Store.`,
+    `# ${oneLine(app.label)} ${oneLine(app.version)} (${app.name}) from the WorkFort App Store.`,
     `# Start it with \`docker compose up -d\`, then register it with your fort:`,
     `# App Store > Add custom app, URL http://<this-host>:${c.port}`,
     'services:',
@@ -139,7 +157,7 @@ export function generateDeploy(app: CatalogApp, inputs: DeployInputs): Generated
   }
 
   const env = c.env.map((e) => {
-    const comment = `# ${e.description}${e.required ? ' (required)' : ''}`;
+    const comment = `# ${oneLine(e.description)}${e.required ? ' (required)' : ''}`;
     return `${comment}\n${envLine(e, inputs.env[e.name] ?? '')}`;
   });
 

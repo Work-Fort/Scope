@@ -3,6 +3,7 @@ import { parseCatalog } from './app-catalog';
 import { exampleApp } from './app-catalog.fixture';
 import {
   applyOidcContext,
+  envLine,
   generateDeploy,
   initialDeployInputs,
   interpolatePlaceholders,
@@ -81,5 +82,26 @@ describe('generateDeploy', () => {
     const { compose, env } = generateDeploy(a, inputs);
     expect(env).toContain('OIDC_AUDIENCE="has space \\"and\\" \\$dollar"');
     expect(compose).not.toContain(':/library');
+  });
+
+  it('keeps untrusted catalog descriptions on their comment line', () => {
+    const a = app();
+    a.label = 'Example\nservices:\n  evil:';
+    a.container.env[0].description = 'Issuer\nEVIL=1\r\nOTHER=2';
+    const { compose, env } = generateDeploy(a, initialDeployInputs(a, ctx));
+    expect(env).toContain('# Issuer EVIL=1 OTHER=2 (required)\n');
+    expect(env).not.toMatch(/^(EVIL|OTHER)=/m);
+    expect(compose).not.toMatch(/^ {2}evil:/m);
+    expect(compose.match(/^services:$/gm)).toHaveLength(1);
+  });
+
+  it('escapes line breaks in .env values so they cannot add keys', () => {
+    const a = app();
+    const inputs = initialDeployInputs(a, ctx);
+    inputs.env.OIDC_AUDIENCE = 'aud\nEVIL=1\r\nOTHER=2';
+    const { env } = generateDeploy(a, inputs);
+    expect(env).toContain('OIDC_AUDIENCE="aud\\nEVIL=1\\r\\nOTHER=2"\n');
+    expect(env).not.toMatch(/^(EVIL|OTHER)=/m);
+    expect(envLine({ name: 'K' } as never, 'a\nb')).toBe('K="a\\nb"');
   });
 });
