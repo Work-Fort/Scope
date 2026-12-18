@@ -207,8 +207,6 @@ export function startPolling(fort: string, info?: FortInfo): void {
     clearInterval(intervalId);
     intervalId = null;
   }
-  // Known before the reset below: the same fort keeps its info.
-  const pylon = info ? !!info.pylon : activeFort === fort && isPylonFort();
   // If fort changed, reset state.
   if (activeFort !== fort) {
     stopPolling();
@@ -225,9 +223,12 @@ export function startPolling(fort: string, info?: FortInfo): void {
   }
   activeFort = fort;
   if (info) setFortInfo(info);
+  // After the reset above, the same fort keeps its info when none is given.
+  const current = info ?? fortInfo();
+  const pylon = !!current?.pylon;
   // Pylon forts poll slowly as `/ws/shell` pushes their service changes; a
   // direct fort (Tauri OIDC session) has no such push and keeps the fast poll.
-  const pollInterval = info?.pylon && !info.direct ? PYLON_POLL_INTERVAL : LOCAL_POLL_INTERVAL;
+  const pollInterval = current?.pylon && !current.direct ? PYLON_POLL_INTERVAL : LOCAL_POLL_INTERVAL;
 
   if (pylon) loadFortTheme(fort);
 

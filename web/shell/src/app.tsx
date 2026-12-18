@@ -62,17 +62,18 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
     navigateDeepLink(rawRoute, params.fort, location.pathname, navigate);
   };
 
-  createEffect(
-    () => params.fort,
-    (fort) => {
-      fetchForts().then((forts) => {
-        const info = forts.find((f) => f.name === fort);
-        startPolling(fort, info);
-      }).catch(() => {
-        startPolling(fort);
-      });
-    },
-  );
+  // Fetches the fort list each time, so a sign-in that just created a direct
+  // OIDC session (Tauri) picks up the fort's info (pylon, direct) and theme.
+  const pollFort = (fort: string) => {
+    fetchForts().then((forts) => {
+      const info = forts.find((f) => f.name === fort);
+      startPolling(fort, info);
+    }).catch(() => {
+      startPolling(fort);
+    });
+  };
+
+  createEffect(() => params.fort, (fort) => pollFort(fort));
 
   const shellReady = createMemo(
     () => isSessionChecked() && !isAuthRequired() && !isSetupMode() && services().length > 0,
@@ -98,13 +99,13 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
   return (
     <FortShellContext value={{ setSidebarMount }}>
       <Show when={!isSetupMode()} fallback={
-        <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); startPolling(params.fort); }} />
+        <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); pollFort(params.fort); }} />
       }>
         <Show when={isSessionChecked()} fallback={
           <div style="display:flex;align-items:center;justify-content:center;height:100vh;color:var(--void-color-text-secondary)">Loading…</div>
         }>
           <Show when={!isAuthRequired()} fallback={
-            <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); startPolling(params.fort); }} />
+            <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); pollFort(params.fort); }} />
           }>
             <ShellLayout sidebar={sidebarMount()}>{props.children}</ShellLayout>
           </Show>

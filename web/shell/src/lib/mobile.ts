@@ -390,10 +390,20 @@ export function consumePendingRoute(): string {
   return window.WorkFortAndroid?.consumePendingRoute() ?? '';
 }
 
-interface ProxyHttpResponse {
+export interface ProxyHttpResponse {
   status: number;
   content_type: string;
   body: string;
+}
+
+/** Builds the fetch `Response` for a `proxy_http` answer. */
+export function proxyResponse(res: ProxyHttpResponse): Response {
+  // Fetch rejects a body, even "", on the null-body statuses.
+  const nullBody = res.status === 204 || res.status === 205 || res.status === 304;
+  return new Response(nullBody ? null : res.body, {
+    status: res.status,
+    headers: { 'Content-Type': res.content_type || 'application/octet-stream' },
+  });
 }
 
 let shimsInstalled = false;
@@ -711,10 +721,7 @@ export function installTauriShims(): void {
         contentType,
       });
 
-      return new Response(res.body, {
-        status: res.status,
-        headers: { 'Content-Type': res.content_type || 'application/octet-stream' },
-      });
+      return proxyResponse(res);
     }
 
     return nativeFetch(input, init);

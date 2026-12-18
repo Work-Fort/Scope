@@ -143,4 +143,28 @@ describe('direct forts (Tauri OIDC session)', () => {
     startPolling('alpha', pylon('alpha'));
     expect(setIntervalSpy).toHaveBeenLastCalledWith(expect.any(Function), 120_000);
   });
+
+  it('applies the fort theme once the fort info arrives after sign-in', async () => {
+    api.fetchFortTheme.mockResolvedValue({ theme: 'dune' });
+    // Fresh launch: no session yet, so `/api/forts` has no entry for the fort.
+    startPolling('home');
+    await flush();
+    expect(api.fetchFortTheme).not.toHaveBeenCalled();
+    // After sign-in the shell refetches `/api/forts` and passes the info.
+    startPolling('home', direct);
+    await flush();
+    expect(api.fetchFortTheme).toHaveBeenCalledWith('home');
+    expect(resolvedTheme().theme).toBe('dune');
+  });
+
+  it('keeps the poll interval of the fort info when restarted without it', () => {
+    api.fetchFortTheme.mockResolvedValue(null);
+    startPolling('home', direct);
+    startPolling('home');
+    expect(setIntervalSpy).toHaveBeenLastCalledWith(expect.any(Function), 30_000);
+    expect(api.fetchFortTheme).toHaveBeenCalledTimes(2);
+    startPolling('alpha', pylon('alpha'));
+    startPolling('alpha');
+    expect(setIntervalSpy).toHaveBeenLastCalledWith(expect.any(Function), 120_000);
+  });
 });
