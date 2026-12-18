@@ -137,12 +137,26 @@ export function stripOneShotParams(search: string): string | null {
 }
 
 /**
+ * Drops one-shot chat parameters that are in `window.location` but not in the
+ * router's location: a `history.replaceState` the router never saw (a micro-UI
+ * or other script writing `?channel=…&seq=…`). The router already holds the
+ * clean URL, so the address bar is brought back in line with it directly,
+ * keeping the history state, other query parameters and the hash.
+ */
+function stripStaleWindowQuery(cleanPath: string): void {
+  if (typeof window === 'undefined' || window.location.pathname !== cleanPath) return;
+  const search = stripOneShotParams(window.location.search);
+  if (search === null) return;
+  window.history.replaceState(window.history.state, '', `${cleanPath}${search}${window.location.hash}`);
+}
+
+/**
  * Opens a deep-link target. The one-shot query (`?channel=…&seq=…`) is never
  * written into the page URL, so a later reload or remount does not replay it:
  *
  * - Same service already mounted: dispatches the deep-link events right away;
- *   if the URL differs from the clean target path (e.g. stale query params), it
- *   is replaced.
+ *   if the URL differs from the clean target path (e.g. stale query params,
+ *   also ones only `window.location` has), it is replaced.
  * - Other service: navigates to the clean target path and leaves the target in
  *   {@link pendingDeepLink} for `ServiceMount` to deliver on mount.
  */
@@ -166,6 +180,8 @@ export function navigateDeepLink(
     clearPendingDeepLink();
     if (currentPathname !== cleanPath || currentSearch) {
       navigate(`${cleanPath}${target.hash}`, { replace: true });
+    } else {
+      stripStaleWindowQuery(cleanPath);
     }
     queueMicrotask(() => dispatchDeepLink(target));
     return;

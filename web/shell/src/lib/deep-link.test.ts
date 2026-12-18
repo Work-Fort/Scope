@@ -131,6 +131,41 @@ describe('navigateDeepLink', () => {
     expect(pendingDeepLink()).toBeNull();
   });
 
+  it('cleans a stale query that only window.location has (history.replaceState behind the router)', async () => {
+    const navigate = vi.fn();
+    const seen: unknown[] = [];
+    const listener = (ev: Event) => seen.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:open-channel', listener);
+    const before = window.location.href;
+    window.history.replaceState({ router: 'state' }, '', '/forts/home/chat?channel=A&seq=95&view=compact#m');
+    try {
+      // The router still sees the clean path: its `search` is empty.
+      navigateDeepLink('/chat?channel=C&seq=7', 'home', '/forts/home/chat', navigate, '');
+      await Promise.resolve();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(window.location.pathname).toBe('/forts/home/chat');
+      expect(window.location.search).toBe('?view=compact');
+      expect(window.location.hash).toBe('#m');
+      expect(window.history.state).toEqual({ router: 'state' });
+      expect(seen).toEqual([{ channel: 'C', messageId: null, seq: '7' }]);
+    } finally {
+      window.removeEventListener('workfort:open-channel', listener);
+      window.history.replaceState(null, '', before);
+    }
+  });
+
+  it('leaves window.location alone when it is on another path', () => {
+    const navigate = vi.fn();
+    const before = window.location.href;
+    window.history.replaceState(null, '', '/elsewhere?channel=A&seq=95');
+    try {
+      navigateDeepLink('/chat?channel=C&seq=7', 'home', '/forts/home/chat', navigate, '');
+      expect(window.location.pathname + window.location.search).toBe('/elsewhere?channel=A&seq=95');
+    } finally {
+      window.history.replaceState(null, '', before);
+    }
+  });
+
   it('dispatches open-channel when chat is already mounted', async () => {
     const navigate = vi.fn();
     const seen: unknown[] = [];

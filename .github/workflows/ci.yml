@@ -55,3 +55,41 @@ jobs:
           AUR_CARGO_CACHE="$HOME/.cache/aur-build/cargo" \
           AUR_PNPM_CACHE="$HOME/.cache/aur-build/pnpm" \
             ./aur/test-build.sh
+
+  web-shell:
+    name: Shell typecheck, unit & real-browser tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm --filter @workfort/shell typecheck
+      - name: Unit tests
+        run: pnpm --filter @workfort/shell test
+      - name: Install Playwright browsers
+        working-directory: web/shell
+        run: pnpm exec playwright install --with-deps chromium webkit
+      - name: Playwright real-browser tests (chromium + webkit)
+        working-directory: web/shell
+        run: pnpm exec playwright test --project chromium --project webkit
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            web/shell/playwright-report
+            web/shell/test-results
+          retention-days: 7
