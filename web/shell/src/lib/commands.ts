@@ -8,6 +8,14 @@ import {
   resolveEntities,
 } from './entities';
 import { subscribeServices } from '../stores/services';
+import {
+  compatibilityIssueText,
+  compatibilityIssues,
+  fetchCatalog,
+  getCatalogUrl,
+  type ParsedCatalog,
+} from './app-catalog';
+import { SCOPE_VERSION, SHELL_LIBRARIES } from './version';
 
 /**
  * Host slash-command bridge exposed to service remotes as `window.__WORKFORT_COMMANDS__`.
@@ -55,9 +63,41 @@ export type SlashCommandResult =
       data: unknown;
       markdown?: string;
     }
+  | ArmoryResult
   | { ok: true; kind: 'markdown'; title?: string; body: string }
   | { ok: true; kind: 'navigate'; route: string }
   | { ok: false; code: SlashCommandErrorCode; message: string };
+
+/** One Armory (App Store) catalog app as `/armory` reports it. */
+export interface ArmoryApp {
+  id: string;
+  name: string;
+  label: string;
+  version: string;
+  tagline: string;
+  category: string;
+  author: string;
+  license: string;
+  iconUrl?: string;
+  status: 'installed' | 'available';
+  compatible: boolean;
+  /** Why the app cannot run on this Scope build; only when `compatible` is false. */
+  incompatibleReason?: string;
+  /** Full Scope route of the installed app's UI; only for installed apps with a UI. */
+  openRoute?: string;
+  /** App Store route that opens the app's install dialog. */
+  installRoute: string;
+}
+
+export interface ArmoryResult {
+  ok: true;
+  kind: 'armory';
+  query: string;
+  categories: string[];
+  storeRoute: string;
+  apps: ArmoryApp[];
+  markdown: string;
+}
 
 export interface WorkFortCommandBridge {
   /** Commands available in the given/active fort. */
@@ -278,7 +318,7 @@ const workitem: CommandDef = {
       if (tone) completion.tone = tone;
       out.push(completion);
       const route = itemRoute(item, fort);
-      if (route) cacheRoute(`${fort}:${id}`, route);
+      if (route) cacheRoute(`workitem:${fort}:${id}`, route);
     }
     return out;
   },
@@ -286,7 +326,7 @@ const workitem: CommandDef = {
     const query = args.trim();
     if (!query) return fail('invalid', 'Usage: /workitem <id or query>');
 
-    const cached = routeCache.get(`${fort}:${query}`);
+    const cached = routeCache.get(`workitem:${fort}:${query}`);
     if (cached) return go(cached);
 
     if (WORK_ITEM_ID.test(query)) {
@@ -302,6 +342,438 @@ const workitem: CommandDef = {
     const route = item ? itemRoute(item, fort) : null;
     if (!route) return fail('not_found', `No work item matches "${query}".`);
     return go(route);
+  },
+};
+
+// --- Constellation portals ----------------------------------------------
+
+type Item = Record<string, unknown>;
+
+/** Object entries of `body`: the array itself, or the first array under one of `keys`. */
+function listOf(body: unknown, ...keys: string[]): Item[] {
+  let raw: unknown[] = [];
+  if (Array.isArray(body)) raw = body;
+  else if (isObject(body)) {
+    for (const key of keys) {
+      if (Array.isArray(body[key])) {
+        raw = body[key] as unknown[];
+        break;
+      }
+    }
+  }
+  return raw.filter(isObject);
+}
+
+/** `body` itself, or the object under one of `keys` (single-entity GETs). */
+function entityOf(body: unknown, ...keys: string[]): Item | undefined {
+  if (!isObject(body)) return undefined;
+  for (const key of keys) if (isObject(body[key])) return body[key] as Item;
+  return body;
+}
+
+/** Searchable text of a field: strings, numbers, arrays and `{k: v}` maps (labels, tags). */
+function fieldText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (Array.isArray(value)) return value.map(fieldText).join(' ');
+  if (isObject(value)) return Object.entries(value).map(([k, v]) => `${k}=${fieldText(v)}`).join(' ');
+  return '';
+}
+
+const PORTAL_LIMIT = 15;
+
+/** A service portal: completes entities of a service and navigates to them. */
+interface PortalSpec {
+  descriptor: SlashCommandDescriptor;
+  /** Lists candidates; `query` is passed for server-side search. */
+  fetchItems(fort: string, query: string, limit: number, signal: AbortSignal | undefined): Promise<{ ok: true; items: Item[] } | Failure>;
+  /** Fields matched client-side; omit when the server already searched. */
+  fields?(item: Item): unknown[];
+  /** Stable key of an item (what completions return as `id`). */
+  key(item: Item): string | undefined;
+  completion(item: Item, key: string): SlashCommandCompletion;
+  /** Service-relative route, or a full route, of an item. */
+  route(item: Item, key: string): string;
+  /** Direct lookup for an exact reference; returns a full route or null to fall back to search. */
+  direct?(query: string, fort: string, signal: AbortSignal | undefined): Promise<string | null>;
+}
+
+const cacheKey = (cmd: string, fort: string, id: string) => `${cmd}:${fort}:${id}`;
+
+function matching(spec: PortalSpec, items: Item[], query: string): { item: Item; key: string }[] {
+  const q = query.toLowerCase();
+  const out: { item: Item; key: string }[] = [];
+  for (const item of items) {
+    const key = spec.key(item);
+    if (!key) continue;
+    if (q && spec.fields && !spec.fields(item).some((f) => fieldText(f).toLowerCase().includes(q))) continue;
+    out.push({ item, key });
+  }
+  return out;
+}
+
+function withOptional(c: SlashCommandCompletion, extra: { subtitle?: unknown; badge?: unknown; tone?: unknown }): SlashCommandCompletion {
+  const subtitle = str(extra.subtitle);
+  if (subtitle) c.subtitle = subtitle;
+  const badge = str(extra.badge);
+  if (badge) c.badge = badge;
+  const tone = str(extra.tone);
+  if (tone) c.tone = tone;
+  return c;
+}
+
+function portal(spec: PortalSpec): CommandDef {
+  const name = spec.descriptor.name;
+  const noun = spec.descriptor.description.replace(/^Jump to an? /, '');
+  return {
+    descriptor: spec.descriptor,
+    available: (list) => connected(list, spec.descriptor.service)?.ui === true,
+    async complete(query, fort, signal) {
+      const q = query.trim();
+      const res = await spec.fetchItems(fort, q, PORTAL_LIMIT, signal);
+      if (!res.ok) return [];
+      const out: SlashCommandCompletion[] = [];
+      for (const { item, key } of matching(spec, res.items, q).slice(0, PORTAL_LIMIT)) {
+        out.push(spec.completion(item, key));
+        const route = entityRoute(spec.route(item, key), fort);
+        if (route) cacheRoute(cacheKey(name, fort, key), route);
+      }
+      return out;
+    },
+    async execute(args, fort, _list, signal) {
+      const query = args.trim();
+      if (!query) return fail('invalid', `Usage: ${spec.descriptor.usage ?? `/${name}`}`);
+
+      const cached = routeCache.get(cacheKey(name, fort, query));
+      if (cached) return go(cached);
+
+      if (spec.direct) {
+        const route = await spec.direct(query, fort, signal);
+        throwIfAborted(signal);
+        if (route) return go(route);
+      }
+
+      const res = await spec.fetchItems(fort, query, 1, signal);
+      if (!res.ok) return res;
+      const found = matching(spec, res.items, query);
+      const lower = query.toLowerCase();
+      const pick = found.find(({ key }) => key.toLowerCase() === lower) ?? found[0];
+      const route = pick ? entityRoute(spec.route(pick.item, pick.key), fort) : null;
+      if (!route) return fail('not_found', `No ${noun} matches "${query}".`);
+      return go(route);
+    },
+  };
+}
+
+/** GETs a list for a portal. */
+async function fetchList(
+  url: string,
+  label: string,
+  signal: AbortSignal | undefined,
+  keys: string[],
+): Promise<{ ok: true; items: Item[] } | Failure> {
+  const res = await getJson(url, label, signal);
+  if (!res.ok) return res;
+  return { ok: true, items: listOf(res.body, ...keys) };
+}
+
+/** GETs one entity; undefined on any failure (the caller falls back to search). */
+async function fetchEntity(url: string, label: string, signal: AbortSignal | undefined, keys: string[]): Promise<Item | undefined> {
+  const res = await getJson(url, label, signal);
+  return res.ok ? entityOf(res.body, ...keys) : undefined;
+}
+
+const enc = encodeURIComponent;
+/** Encodes a repository path per `/` segment so `org/repo` keeps its slash. */
+const encodeRepo = (repo: string) => repo.split('/').map(enc).join('/');
+const combineBase = (fort: string) => `/forts/${enc(fort)}/api/combine/api/v1`;
+const SINGLE_TOKEN = /^\S+$/;
+
+const milestone = portal({
+  descriptor: {
+    name: 'milestone',
+    aliases: ['ms'],
+    description: 'Jump to a Flow milestone',
+    usage: '/milestone <id or name>',
+    argPlaceholder: 'name or id',
+    hasCompletions: true,
+    service: 'flow',
+  },
+  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'flow')}/milestones`, 'Flow', signal, ['milestones', 'items']),
+  fields: (m) => [m.name, m.id],
+  key: (m) => str(m.id),
+  completion: (m, id) => withOptional({ id, label: str(m.name) ?? id }, { subtitle: id, badge: m.status ?? m.state, tone: m.tone }),
+  route: (m, id) => str(m.url) ?? `/flow/milestones/${enc(id)}`,
+});
+
+const DOC_ID = /^doc_[A-Za-z0-9_-]+$/;
+
+const doc = portal({
+  descriptor: {
+    name: 'doc',
+    aliases: ['memory'],
+    description: 'Jump to a Hive document',
+    usage: '/doc <id or query>',
+    argPlaceholder: 'doc_… or title',
+    hasCompletions: true,
+    service: 'hive',
+  },
+  fetchItems: (fort, q, limit, signal) =>
+    fetchList(`${apiBase(fort, 'hive')}/documents?q=${enc(q)}&limit=${limit}`, 'Hive', signal, ['items', 'documents']),
+  key: (d) => str(d.id),
+  completion: (d, id) => withOptional({ id, label: str(d.title) ?? id }, { subtitle: d.subtitle, badge: d.status, tone: d.tone }),
+  route: (d, id) => str(d.url) ?? `/hive/documents/${enc(id)}`,
+  async direct(query, fort, signal) {
+    if (!DOC_ID.test(query)) return null;
+    return (await resolveEntities([query], { fort, signal }))[query]?.route ?? null;
+  },
+});
+
+const agent = portal({
+  descriptor: {
+    name: 'agent',
+    description: 'Jump to a Hive agent',
+    usage: '/agent <name or id>',
+    argPlaceholder: 'name or id',
+    hasCompletions: true,
+    service: 'hive',
+  },
+  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'hive')}/agents`, 'Hive', signal, ['agents', 'items']),
+  fields: (a) => [a.name, a.id, a.role, a.project, a.status],
+  key: (a) => str(a.id),
+  completion: (a, id) =>
+    withOptional(
+      { id, label: str(a.name) ?? id },
+      { subtitle: [id, str(a.role), str(a.project)].filter(Boolean).join(' · '), badge: a.status },
+    ),
+  route: (a, id) => `/hive/agents/${enc(id)}`,
+});
+
+const repo = portal({
+  descriptor: {
+    name: 'repo',
+    description: 'Jump to a Combine repository',
+    usage: '/repo <name>',
+    argPlaceholder: 'repository',
+    hasCompletions: true,
+    service: 'combine',
+  },
+  fetchItems: (fort, _q, _limit, signal) => fetchList(`${combineBase(fort)}/repos`, 'Combine', signal, ['repos', 'items']),
+  fields: (r) => [r.name, r.description, r.project_name],
+  key: (r) => str(r.name),
+  completion: (r, name) =>
+    withOptional({ id: name, label: name }, { subtitle: str(r.description) ?? r.project_name, badge: r.default_branch }),
+  route: (_r, name) => `/combine/repos/${encodeRepo(name)}`,
+});
+
+const PR_REF = /^(.+)#(\d+)$/;
+const prKey = (p: Item): string | undefined => {
+  const repoName = str(p.repo);
+  const number = typeof p.number === 'number' || (typeof p.number === 'string' && /^\d+$/.test(p.number)) ? String(p.number) : undefined;
+  return repoName && number ? `${repoName}#${number}` : undefined;
+};
+const prRoute = (key: string) => {
+  const [, repoName, number] = PR_REF.exec(key) ?? [];
+  return `/combine/repos/${encodeRepo(repoName ?? '')}/pulls/${enc(number ?? '')}`;
+};
+
+const pr = portal({
+  descriptor: {
+    name: 'pr',
+    description: 'Jump to a Combine pull request',
+    usage: '/pr <repo#number or query>',
+    argPlaceholder: 'repo#123 or title',
+    hasCompletions: true,
+    service: 'combine',
+  },
+  fetchItems: (fort, _q, _limit, signal) =>
+    fetchList(`${combineBase(fort)}/pulls?status=open&limit=50`, 'Combine', signal, ['pulls', 'items']),
+  fields: (p) => [p.repo, `#${fieldText(p.number)}`, p.title, p.source_branch, p.target_branch, p.author],
+  key: prKey,
+  completion: (p, key) =>
+    withOptional(
+      { id: key, label: `#${fieldText(p.number)} ${str(p.title) ?? ''}`.trim() },
+      {
+        subtitle: `${str(p.repo)} · ${str(p.source_branch) ?? '?'} → ${str(p.target_branch) ?? '?'}`,
+        badge: p.status,
+      },
+    ),
+  route: (_p, key) => prRoute(key),
+  async direct(query, fort, signal) {
+    const m = PR_REF.exec(query);
+    if (!m || /\s/.test(m[1])) return null;
+    const found = await fetchEntity(`${combineBase(fort)}/repos/${encodeRepo(m[1])}/pulls/${m[2]}`, 'Combine', signal, ['pull']);
+    if (!found) return null;
+    return entityRoute(prRoute(prKey(found) ?? `${m[1]}#${m[2]}`), fort);
+  },
+});
+
+const job = portal({
+  descriptor: {
+    name: 'job',
+    description: 'Jump to a Nexus job',
+    usage: '/job <id or query>',
+    argPlaceholder: 'job id, owner or state',
+    hasCompletions: true,
+    service: 'nexus',
+  },
+  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'nexus')}/jobs?limit=50`, 'Nexus', signal, ['jobs', 'items']),
+  fields: (j) => [j.id, j.owner, j.state, j.kind, j.lane, j.labels],
+  key: (j) => str(j.id),
+  completion: (j, id) =>
+    withOptional(
+      { id, label: id },
+      { subtitle: [str(j.owner), str(j.kind) ?? str(j.lane) ?? str(j.server)].filter(Boolean).join(' · '), badge: j.state },
+    ),
+  route: (_j, id) => `/nexus/jobs/${enc(id)}`,
+  async direct(query, fort, signal) {
+    if (!SINGLE_TOKEN.test(query)) return null;
+    const found = await fetchEntity(`${apiBase(fort, 'nexus')}/jobs/${enc(query)}`, 'Nexus', signal, ['job']);
+    const id = found && str(found.id);
+    return id ? entityRoute(`/nexus/jobs/${enc(id)}`, fort) : null;
+  },
+});
+
+const vm = portal({
+  descriptor: {
+    name: 'vm',
+    description: 'Jump to a Nexus VM',
+    usage: '/vm <name or id>',
+    argPlaceholder: 'name, id or node',
+    hasCompletions: true,
+    service: 'nexus',
+  },
+  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'nexus')}/vms`, 'Nexus', signal, ['vms', 'items']),
+  fields: (v) => [v.name, v.id, v.node_id, v.owner, v.tags],
+  key: (v) => str(v.id),
+  completion: (v, id) =>
+    withOptional(
+      { id, label: str(v.name) ?? id },
+      {
+        subtitle: [str(v.node_id), str(v.ip) ?? str(v.runtime), str(v.owner)].filter(Boolean).join(' · '),
+        badge: v.draining === true ? 'draining' : v.state,
+      },
+    ),
+  route: (_v, id) => `/nexus/vms/${enc(id)}`,
+  async direct(query, fort, signal) {
+    if (!SINGLE_TOKEN.test(query)) return null;
+    const found = await fetchEntity(`${apiBase(fort, 'nexus')}/vms/${enc(query)}`, 'Nexus', signal, ['vm']);
+    const id = found && str(found.id);
+    return id ? entityRoute(`/nexus/vms/${enc(id)}`, fort) : null;
+  },
+});
+
+// --- /armory -------------------------------------------------------------
+
+/** How long a fetched catalog is reused; installed state is always read live. */
+export const ARMORY_CATALOG_TTL_MS = 60_000;
+
+let catalogCache: { url: string; at: number; promise: Promise<ParsedCatalog> } | null = null;
+
+function loadArmoryCatalog(): Promise<ParsedCatalog> {
+  const url = getCatalogUrl();
+  const now = Date.now();
+  if (catalogCache && catalogCache.url === url && now - catalogCache.at < ARMORY_CATALOG_TTL_MS) return catalogCache.promise;
+  const entry = { url, at: now, promise: fetchCatalog(url) };
+  catalogCache = entry;
+  // A failed fetch is not cached.
+  entry.promise.catch(() => {
+    if (catalogCache === entry) catalogCache = null;
+  });
+  return entry.promise;
+}
+
+/** Names Pylon's admin API has registered (operators only; empty otherwise). */
+async function adminServiceNames(fort: string, signal: AbortSignal | undefined): Promise<Set<string>> {
+  const res = await getJson(`/forts/${enc(fort)}/api/admin/services`, 'Pylon', signal);
+  const names = new Set<string>();
+  if (!res.ok) return names;
+  for (const rec of listOf(res.body, 'services')) {
+    const n = str(rec.name);
+    if (n) names.add(n);
+  }
+  return names;
+}
+
+function mdEscape(text: string): string {
+  return text.replace(/([\\`*_[\]<>|])/g, '\\$1');
+}
+
+/** Markdown fallback of an `/armory` result for readers without the card. */
+export function armoryMarkdown(result: Pick<ArmoryResult, 'query' | 'apps' | 'storeRoute'>): string {
+  const head = result.query ? `**Armory** — apps matching “${mdEscape(result.query)}”` : '**Armory** — WorkFort apps';
+  const lines = [head, ''];
+  if (result.apps.length === 0) {
+    lines.push(result.query ? 'No apps match.' : 'The catalog has no apps yet.');
+  }
+  for (const app of result.apps) {
+    const parts = [`v${mdEscape(app.version)}`, app.status === 'installed' ? 'installed' : 'available'];
+    if (!app.compatible) parts.push('upgrade required');
+    lines.push(`- **${mdEscape(app.label)}** — ${mdEscape(app.tagline)} (${parts.join(' · ')})`);
+  }
+  lines.push('', `Open the App Store: ${result.storeRoute}`);
+  return lines.join('\n');
+}
+
+const armory: CommandDef = {
+  descriptor: {
+    name: 'armory',
+    description: 'Browse the Armory app catalog',
+    usage: '/armory [query]',
+    argPlaceholder: '[query]',
+    service: 'scope',
+  },
+  available: () => true,
+  async execute(args, fort, list, signal) {
+    if (!fort) return fail('unavailable', 'Open a fort to browse the Armory.');
+    const query = args.trim();
+    const [catalog, adminNames] = await Promise.all([
+      loadArmoryCatalog().then(
+        (c) => ({ ok: true as const, catalog: c }),
+        (err: unknown) => fail('unavailable', `The Armory catalog could not be loaded: ${err instanceof Error ? err.message : String(err)}`),
+      ),
+      adminServiceNames(fort, signal),
+    ]);
+    throwIfAborted(signal);
+    if (!catalog.ok) return catalog;
+
+    const encodedFort = enc(fort);
+    const storeBase = `/forts/${encodedFort}/apps`;
+    const versions = { scope: SCOPE_VERSION, voidableUi: SHELL_LIBRARIES['@voidable/ui'] };
+    const allApps = catalog.catalog.catalog.apps;
+    const q = query.toLowerCase();
+    const apps: ArmoryApp[] = [];
+    for (const app of allApps) {
+      if (q && ![app.label, app.name, app.tagline, app.description, app.category, app.author.name].some((s) => s.toLowerCase().includes(q))) {
+        continue;
+      }
+      const svc = list.find((s) => s.name === app.name);
+      const installed = !!svc || adminNames.has(app.name);
+      const issues = compatibilityIssues(app, versions);
+      const out: ArmoryApp = {
+        id: app.id,
+        name: app.name,
+        label: app.label,
+        version: app.version,
+        tagline: app.tagline,
+        category: app.category,
+        author: app.author.name,
+        license: app.license,
+        status: installed ? 'installed' : 'available',
+        compatible: issues.length === 0,
+        installRoute: `${storeBase}?install=${enc(app.id)}`,
+      };
+      if (app.icon_url) out.iconUrl = app.icon_url;
+      if (issues.length) out.incompatibleReason = issues.map(compatibilityIssueText).join(' ');
+      if (installed && svc?.ui === true) {
+        const route = entityRoute(svc.route || `/${app.name}`, fort);
+        if (route) out.openRoute = route;
+      }
+      apps.push(out);
+    }
+    const storeRoute = query ? `${storeBase}?q=${enc(query)}` : storeBase;
+    const categories = [...new Set(allApps.map((a) => a.category))].sort();
+    return { ok: true, kind: 'armory', query, categories, storeRoute, apps, markdown: armoryMarkdown({ query, apps, storeRoute }) };
   },
 };
 
@@ -331,7 +803,19 @@ const help: CommandDef = {
 
 // --- Registry -------------------------------------------------------------
 
-const COMMANDS: readonly CommandDef[] = Object.freeze([help, quotas, workitem]);
+const COMMANDS: readonly CommandDef[] = Object.freeze([
+  help,
+  quotas,
+  workitem,
+  milestone,
+  doc,
+  agent,
+  repo,
+  pr,
+  job,
+  vm,
+  armory,
+]);
 
 function copyDescriptor(d: SlashCommandDescriptor): SlashCommandDescriptor {
   return d.aliases ? { ...d, aliases: [...d.aliases] } : { ...d };
@@ -406,9 +890,10 @@ export function subscribeCommands(cb: () => void): () => void {
   return subscribeServices(cb);
 }
 
-/** Test hook: clears the work item completion route cache. */
+/** Test hook: clears the completion route cache and the Armory catalog cache. */
 export function clearCommandCaches(): void {
   routeCache.clear();
+  catalogCache = null;
 }
 
 let installed = false;

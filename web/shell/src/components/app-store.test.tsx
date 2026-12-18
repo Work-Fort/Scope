@@ -435,3 +435,72 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     expect($('[data-installed="svc_0a1b"] [data-local-state]')).toBeNull();
   });
 });
+
+describe('App Store deep links', () => {
+  let dispose: () => void;
+  let history: ReturnType<typeof renderAtRoute>['history'];
+
+  beforeEach(() => {
+    calls = [];
+    registered = [];
+    routes = {
+      [`GET ${DEFAULT_CATALOG_URL}`]: () =>
+        json(catalogOf([exampleApp(), { ...exampleApp(), id: 'beacon-id', name: 'beacon', label: 'Beacon', category: 'operations', tagline: 'Pings' }])),
+      'GET /forts/home/api/admin/services': () => json({ services: [record] }),
+    };
+    stubFetch();
+  });
+
+  afterEach(() => {
+    dispose?.();
+    stopPolling();
+    document.body.innerHTML = '';
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  const mountAt = async (path: string) => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose, history } = renderAtRoute(path, () => <AppStore />, root));
+    await settle();
+  };
+  const dialog = () => document.querySelector<HTMLElement & { open: boolean }>('.app-store-dialog');
+
+  it('opens the detail dialog for ?install=<id> once the catalog loads', async () => {
+    await mountAt('/forts/home/apps?install=beacon-id');
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.open).toBe(true);
+    expect(dialog()!.textContent).toContain('Beacon');
+  });
+
+  it('drops ?install= when the dialog closes so a refresh does not reopen it', async () => {
+    await mountAt('/forts/home/apps?install=beacon-id&q=pi');
+    dialog()!.dispatchEvent(new CustomEvent('void-close', { detail: {} }));
+    flush();
+    await settle();
+    expect(dialog()).toBeNull();
+    expect(history.get()).toBe('/forts/home/apps?q=pi');
+  });
+
+  it('ignores an unknown ?install= id', async () => {
+    await mountAt('/forts/home/apps?install=nope');
+    expect(dialog()).toBeNull();
+    expect(document.querySelectorAll('[data-catalog-app]')).toHaveLength(2);
+  });
+
+  it('pre-fills the search from ?q=', async () => {
+    await mountAt('/forts/home/apps?q=Pings');
+    expect($<HTMLElement & { value: string }>('[data-catalog-search]')!.value).toBe('Pings');
+    expect([...document.querySelectorAll('[data-catalog-app]')].map((e) => e.getAttribute('data-catalog-app'))).toEqual(['beacon']);
+  });
+
+  it('follows a deep-link navigation while mounted', async () => {
+    await mountAt('/forts/home/apps');
+    expect(dialog()).toBeNull();
+    history.set({ value: '/forts/home/apps?install=example-app' });
+    flush();
+    await settle();
+    expect(dialog()?.textContent).toContain('Example App');
+  });
+});
