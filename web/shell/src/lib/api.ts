@@ -4,6 +4,11 @@ export interface FortInfo {
   name: string;
   local: boolean;
   pylon?: string;
+  /**
+   * Set by the Tauri app for a fort reached directly (OIDC session): no
+   * `scope-server` pushes service changes, so polling stays at the local interval.
+   */
+  direct?: boolean;
 }
 
 /**

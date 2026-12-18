@@ -113,3 +113,34 @@ describe('fort theme', () => {
     expect(resolvedTheme()).toMatchObject({ theme: 'aurora', knobs: {} });
   });
 });
+
+describe('direct forts (Tauri OIDC session)', () => {
+  const direct = { ...pylon('home'), local: true, direct: true };
+  let setIntervalSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    api.fetchFortTheme.mockReset();
+    resetToFortDefault();
+    setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+  });
+  afterEach(() => {
+    stopPolling();
+    setIntervalSpy.mockRestore();
+  });
+
+  it('applies the fort theme', async () => {
+    api.fetchFortTheme.mockResolvedValue({ theme: 'dune' });
+    startPolling('home', direct);
+    await flush();
+    expect(api.fetchFortTheme).toHaveBeenCalledWith('home');
+    expect(resolvedTheme().theme).toBe('dune');
+  });
+
+  it('keeps the local poll interval, as nothing pushes service changes', () => {
+    api.fetchFortTheme.mockResolvedValue(null);
+    startPolling('home', direct);
+    expect(setIntervalSpy).toHaveBeenLastCalledWith(expect.any(Function), 30_000);
+    startPolling('alpha', pylon('alpha'));
+    expect(setIntervalSpy).toHaveBeenLastCalledWith(expect.any(Function), 120_000);
+  });
+});

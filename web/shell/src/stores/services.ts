@@ -225,7 +225,9 @@ export function startPolling(fort: string, info?: FortInfo): void {
   }
   activeFort = fort;
   if (info) setFortInfo(info);
-  const pollInterval = info?.pylon ? PYLON_POLL_INTERVAL : LOCAL_POLL_INTERVAL;
+  // Pylon forts poll slowly as `/ws/shell` pushes their service changes; a
+  // direct fort (Tauri OIDC session) has no such push and keeps the fast poll.
+  const pollInterval = info?.pylon && !info.direct ? PYLON_POLL_INTERVAL : LOCAL_POLL_INTERVAL;
 
   if (pylon) loadFortTheme(fort);
 
