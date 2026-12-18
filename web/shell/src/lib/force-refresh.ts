@@ -1,5 +1,5 @@
 import { registeredRemoteEntries } from './remotes';
-import { isElementVisible, isTextControl } from './updates';
+import { hasPendingWork } from './updates';
 
 const REFETCH_TIMEOUT_MS = 3000;
 const RETRY_AFTER_MS = 5000;
@@ -13,14 +13,12 @@ let running = false;
 
 /**
  * Returns true if a reload would lose work: an MFE marked itself busy, or a
- * visible text field has text. Unlike `isShellBusyForReload()`, recent typing
- * alone does not count, because the user asked for this reload.
+ * visible text field (also inside open shadow roots) has text. Unlike
+ * `isShellBusyForReload()`, recent typing or an open dialog alone does not
+ * count, because the user asked for this reload.
  */
 export function hasUnsavedWork(): boolean {
-  if (document.querySelector('[data-wf-busy="true"]')) return true;
-  return [...document.querySelectorAll('textarea, input')].some(
-    (el) => isTextControl(el) && isElementVisible(el) && el.value.trim().length > 0,
-  );
+  return hasPendingWork(document);
 }
 
 /** Overwrites the HTTP cache entry for `url`. */

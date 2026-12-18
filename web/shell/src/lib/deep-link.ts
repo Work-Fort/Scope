@@ -118,11 +118,40 @@ export function dispatchDeepLink(target: DeepLinkTarget): void {
   }
 }
 
+/** Router navigate function (`useNavigate()`), or a test double. */
+export type DeepLinkNavigate = (to: string, options?: { replace?: boolean }) => void;
+
+/** Query parameters that address a one-shot chat target and must not stay in the URL. */
+const ONE_SHOT_CHAT_PARAMS = ['channel', 'seq', 'message_id', 'messageId'];
+
+/**
+ * Returns `search` without the one-shot chat deep-link parameters (`channel`,
+ * `seq`, `message_id`, `messageId`), or null when it has none of them.
+ */
+export function stripOneShotParams(search: string): string | null {
+  const params = new URLSearchParams(search);
+  if (!ONE_SHOT_CHAT_PARAMS.some((key) => params.has(key))) return null;
+  for (const key of ONE_SHOT_CHAT_PARAMS) params.delete(key);
+  const query = params.toString();
+  return query ? `?${query}` : '';
+}
+
+/**
+ * Opens a deep-link target. The one-shot query (`?channel=…&seq=…`) is never
+ * written into the page URL, so a later reload or remount does not replay it:
+ *
+ * - Same service already mounted: dispatches the deep-link events right away;
+ *   if the URL differs from the clean target path (e.g. stale query params), it
+ *   is replaced.
+ * - Other service: navigates to the clean target path and leaves the target in
+ *   {@link pendingDeepLink} for `ServiceMount` to deliver on mount.
+ */
 export function navigateDeepLink(
   rawRoute: string,
   fort: string,
   currentPathname: string,
-  navigate: (to: string) => void,
+  navigate: DeepLinkNavigate,
+  currentSearch = '',
 ): void {
   const target = parseDeepLink(rawRoute);
   if (!target) {
@@ -132,14 +161,17 @@ export function navigateDeepLink(
   const sameService =
     currentPathname === `/forts/${fort}${target.serviceRoute}` ||
     currentPathname.startsWith(`/forts/${fort}${target.serviceRoute}/`);
-  setPendingDeepLink(target);
-  navigate(`/forts/${fort}${target.path}${target.search}${target.hash}`);
+  const cleanPath = `/forts/${fort}${target.path}`;
   if (sameService) {
-    queueMicrotask(() => {
-      dispatchDeepLink(target);
-      clearPendingDeepLink();
-    });
+    clearPendingDeepLink();
+    if (currentPathname !== cleanPath || currentSearch) {
+      navigate(`${cleanPath}${target.hash}`, { replace: true });
+    }
+    queueMicrotask(() => dispatchDeepLink(target));
+    return;
   }
+  setPendingDeepLink(target);
+  navigate(`${cleanPath}${target.hash}`);
 }
 
 /** Window event carrying a route to open (Android `MainActivity`, desktop toast clicks). */
@@ -152,14 +184,14 @@ export const OPEN_ROUTE_EVENT = 'workfort:open-route';
  * Returns a cleanup function.
  */
 export function listenOpenRoute(
-  context: () => { fort: string; pathname: string },
-  navigate: (to: string) => void,
+  context: () => { fort: string; pathname: string; search?: string },
+  navigate: DeepLinkNavigate,
 ): () => void {
   const handler = (ev: Event) => {
     const route = (ev as CustomEvent<unknown>).detail;
     if (typeof route !== 'string' || !route.startsWith('/')) return;
-    const { fort, pathname } = context();
-    navigateDeepLink(route, fort, pathname, navigate);
+    const { fort, pathname, search } = context();
+    navigateDeepLink(route, fort, pathname, navigate, search);
   };
   window.addEventListener(OPEN_ROUTE_EVENT, handler);
   return () => window.removeEventListener(OPEN_ROUTE_EVENT, handler);
@@ -201,10 +233,11 @@ export function openNotificationTarget(
   n: NotificationLinkFields,
   fort: string | undefined,
   currentPathname: string,
-  navigate: (to: string) => void,
+  navigate: DeepLinkNavigate,
+  currentSearch = '',
 ): boolean {
   const route = notificationRoute(n);
   if (!route || !fort) return false;
-  navigateDeepLink(route, fort, currentPathname, navigate);
+  navigateDeepLink(route, fort, currentPathname, navigate, currentSearch);
   return true;
 }

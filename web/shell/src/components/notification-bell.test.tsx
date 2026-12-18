@@ -58,12 +58,48 @@ describe('NotificationBell', () => {
       await Promise.resolve();
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(history.get()).toBe('/forts/home/chat?channel=ops&message_id=99');
+      // The one-shot target is delivered by event, not left in the URL.
+      expect(history.get()).toBe('/forts/home/chat');
       expect(seen).toEqual([{ channel: 'ops', messageId: '99' }]);
       expect(notificationPanelOpen()).toBe(false);
       // Clicking marks that one notification read.
       expect(notifications().find((n) => n.id === 2)?.read).toBe(true);
       expect(fetchMock).toHaveBeenCalledWith('/api/notifications/2/read', { method: 'POST' });
+    } finally {
+      window.removeEventListener('workfort:open-channel', listener);
+      dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears a stale deep-link query when opening another message on chat', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
+    addNotification({
+      id: 3,
+      service: 'sharkfin',
+      title: '#dev: bob',
+      urgency: 'passive',
+      route: '/chat?channel=dev&seq=7',
+      read: false,
+      created_at: '2026-12-14T00:00:00Z',
+    });
+    openNotificationPanel();
+
+    const seen: unknown[] = [];
+    const listener = (ev: Event) => seen.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:open-channel', listener);
+
+    const { root, history, dispose } = mount('/forts/home/chat?channel=ops&message_id=99');
+    try {
+      const link = [...root.querySelectorAll('button.notification-item--link')].find((b) =>
+        b.textContent?.includes('#dev'),
+      ) as HTMLButtonElement;
+      link.click();
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(history.get()).toBe('/forts/home/chat');
+      expect(seen).toEqual([{ channel: 'dev', messageId: null, seq: '7' }]);
     } finally {
       window.removeEventListener('workfort:open-channel', listener);
       dispose();

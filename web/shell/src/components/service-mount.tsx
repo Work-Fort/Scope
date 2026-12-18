@@ -1,7 +1,12 @@
 import { createMemo, Loading, Errored, Show, onCleanup, createEffect, type Component } from 'solid-js';
-import { useLocation, useParams } from '@solidjs/router';
+import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { loadServiceModule, type ServiceModule } from '../lib/remotes';
-import { clearPendingDeepLink, dispatchDeepLink, pendingDeepLink } from '../lib/deep-link';
+import {
+  clearPendingDeepLink,
+  dispatchDeepLink,
+  pendingDeepLink,
+  stripOneShotParams,
+} from '../lib/deep-link';
 import Unavailable from './unavailable';
 
 const ServiceMount: Component<{
@@ -12,26 +17,23 @@ const ServiceMount: Component<{
 }> = (props) => {
   const params = useParams<{ fort: string }>();
   const location = useLocation();
+  const navigate = useNavigate();
   let containerRef!: HTMLDivElement;
 
-  const mod = createMemo(() => loadServiceModule(props.name));
+  // The parent passes `service().name` from a service object that is replaced
+  // on every service poll; narrow it so only a real name change reloads.
+  const serviceName = createMemo(() => props.name);
+  const mod = createMemo(() => loadServiceModule(serviceName()));
 
   let currentMod: ServiceModule | null = null;
 
-  // Mount/unmount when the module changes (triggered by props.name changing).
-  // Unmounts the previous service before mounting the new one. Only a module
-  // change (re)mounts; the other inputs are read when the module mounts.
+  // Mount/unmount when the module changes (triggered by the service name
+  // changing). Only the module is tracked: the other inputs are read when the
+  // module mounts, so service polls and navigation never remount the MFE.
   createEffect(
-    () => ({
-      m: mod(),
-      connected: props.connected,
-      fort: params.fort,
-      name: props.name,
-      route: `${location.pathname}${location.search}${location.hash}`,
-      link: pendingDeepLink(),
-    }),
+    () => mod(),
     {
-      effect: ({ m, connected, fort, name, route, link }) => {
+      effect: (m) => {
         if (currentMod === m) return;
         props.onModule?.(m);
 
@@ -42,22 +44,37 @@ const ServiceMount: Component<{
           currentMod = null;
         }
 
+        if (!containerRef) return;
+        const fort = params.fort;
+        const link = pendingDeepLink();
+        const deliver = link && link.serviceRoute === m.manifest.route ? link : null;
+        const route = deliver
+          ? `/forts/${fort}${deliver.path}${deliver.search}${deliver.hash}`
+          : `${location.pathname}${location.search}${location.hash}`;
+
         // Mount new
-        if (containerRef) {
-          m.mount(containerRef, {
-            fort,
-            apiBase: `/forts/${fort}/api/${name}`,
-            connected,
-            route,
-          });
-          currentMod = m;
-          if (link && link.serviceRoute === m.manifest.route) {
-            queueMicrotask(() => {
-              window.requestAnimationFrame(() => {
-                dispatchDeepLink(link);
-                clearPendingDeepLink();
-              });
+        m.mount(containerRef, {
+          fort,
+          apiBase: `/forts/${fort}/api/${props.name}`,
+          connected: props.connected,
+          route,
+        });
+        currentMod = m;
+
+        if (deliver) {
+          queueMicrotask(() => {
+            window.requestAnimationFrame(() => {
+              dispatchDeepLink(deliver);
+              clearPendingDeepLink();
             });
+          });
+        } else if (m.manifest.route === '/chat') {
+          // Loaded directly with a one-shot chat target (`?channel=…&seq=…`):
+          // the MFE got it via `route`; drop it from the URL so a later reload
+          // does not jump back to that message.
+          const search = stripOneShotParams(location.search);
+          if (search !== null) {
+            navigate(`${location.pathname}${search}${location.hash}`, { replace: true, scroll: false });
           }
         }
       },
