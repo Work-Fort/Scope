@@ -509,13 +509,56 @@ async fn download_of_500_mib_streams_with_bounded_memory() {
     assert!(in_flight < MAX_IN_FLIGHT, "{in_flight} bytes in flight");
 }
 
+/// A backend that refuses every request at once and then closes the way Go's
+/// net/http and nginx do: it sends its end of the connection and discards the
+/// rest of the body for a while before letting go.
+///
+/// A bare hyper server closes abruptly instead, so the kernel resets the
+/// connection, and Windows throws away a response that has arrived but not
+/// been read yet when the reset comes: the 413 is lost before the proxy can
+/// see it, whatever the proxy does. That case is covered on Linux by
+/// `early_413_survives_a_backend_that_closes` in scope-core.
+async fn refusing_backend() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let body = "file too large END";
+                let resp = format!(
+                    "HTTP/1.1 413 Payload Too Large\r\ncontent-type: text/plain\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                if sock.write_all(resp.as_bytes()).await.is_err() {
+                    return;
+                }
+                let _ = sock.shutdown().await;
+                let linger = Duration::from_secs(5);
+                while let Ok(Ok(n)) = tokio::time::timeout(linger, sock.read(&mut buf)).await {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
 /// Sharkfin refuses at once and closes; the webview is still sending.
 #[tokio::test(flavor = "multi_thread")]
 async fn early_413_reaches_a_page_that_is_still_sending() {
-    let app = Router::new().fallback(any(|| async {
-        (StatusCode::PAYLOAD_TOO_LARGE, "file too large END")
-    }));
-    let hx = harness(&serve(app).await).await;
+    let hx = harness(&refusing_backend().await).await;
     let addr = format!("127.0.0.1:{}", hx.port);
     let headers = format!("Origin: {ORIGIN}\r\n{SECRET_HEADER}: {}\r\n", hx.secret);
     for _ in 0..10 {
