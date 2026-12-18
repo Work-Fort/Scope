@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { handleShellWsMessage, services } from './services';
+import { describe, expect, it, vi } from 'vitest';
+import { handleShellWsMessage, services, subscribeServices } from './services';
 import { addNotification, notifications, unreadCount } from './notifications';
 
 const notif = (id: number) => ({
@@ -76,5 +76,31 @@ describe('handleShellWsMessage', () => {
         enabled: true,
       },
     ]);
+  });
+});
+
+describe('subscribeServices', () => {
+  it('fires on service list updates until unsubscribed', () => {
+    const cb = vi.fn();
+    const off = subscribeServices(cb);
+    handleShellWsMessage('home', { type: 'services_changed', data: [] });
+    expect(cb).toHaveBeenCalled();
+    const count = cb.mock.calls.length;
+    off();
+    handleShellWsMessage('home', { type: 'services_changed', data: [] });
+    expect(cb).toHaveBeenCalledTimes(count);
+  });
+
+  it('keeps notifying other listeners when one throws', () => {
+    const bad = vi.fn(() => {
+      throw new Error('boom');
+    });
+    const good = vi.fn();
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const offs = [subscribeServices(bad), subscribeServices(good)];
+    handleShellWsMessage('home', { type: 'services_changed', data: [] });
+    expect(good).toHaveBeenCalled();
+    offs.forEach((off) => off());
+    spy.mockRestore();
   });
 });
