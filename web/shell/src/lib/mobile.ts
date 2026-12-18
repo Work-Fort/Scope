@@ -93,7 +93,7 @@ interface WorkFortAndroidBridge {
 export interface WorkFortMedia {
   /** Replaces `/forts/{fort}/api/{service}` in attachment and media URLs. */
   baseUrl(fort: string, service: string): string;
-  /** Required on uploads (POST) and DELETE; signed media URLs need no header. */
+  /** Required on uploads (POST, PUT, PATCH) and DELETE; signed media URLs need no header. */
   readonly uploadHeaders: Readonly<Record<string, string>>;
 }
 

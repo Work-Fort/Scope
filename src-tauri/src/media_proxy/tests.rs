@@ -199,46 +199,52 @@ const UPLOAD_PATH: &str = "/forts/default/api/sharkfin/api/v1/channels/general/a
 const DELETE_PATH: &str =
     "/forts/default/api/sharkfin/api/v1/channels/general/attachments/att_0a1b";
 const ORIGIN: &str = "tauri://localhost";
+const WR_MEDIA_PATH: &str = "/forts/default/api/writersroom/media/takes/t1";
+const WR_UPLOAD_PATH: &str = "/forts/default/api/writersroom/v1/takes";
+
+fn signed(path: &str, query: Option<&str>) -> Option<bool> {
+    classify(path, query).map(|r| r.signed)
+}
 
 #[test]
 fn classifies_only_the_agreed_routes() {
     let q = Some("exp=1&sig=x");
-    assert_eq!(classify(MEDIA_PATH, q), Some(Kind::Media));
-    assert_eq!(classify(MEDIA_PATH, Some("exp=1")), None);
-    assert_eq!(classify(UPLOAD_PATH, None), Some(Kind::Upload));
-    assert_eq!(classify(DELETE_PATH, None), Some(Kind::Delete));
+    assert_eq!(signed(MEDIA_PATH, q), Some(true));
+    assert_eq!(signed(MEDIA_PATH, Some("exp=1")), Some(false));
+    assert_eq!(signed(UPLOAD_PATH, None), Some(false));
+    assert_eq!(signed(DELETE_PATH, None), Some(false));
+    // Any discovered fort service, with media paths of several segments.
+    assert_eq!(signed(WR_MEDIA_PATH, q), Some(true));
+    assert_eq!(
+        signed("/forts/default/api/nexus/media/att_0a1b", q),
+        Some(true)
+    );
+    assert_eq!(signed(WR_UPLOAD_PATH, None), Some(false));
     for bad in [
-        // Only Sharkfin is reachable.
-        "/forts/default/api/nexus/media/att_0a1b",
-        "/forts/default/api/nexus/api/v1/channels/a/attachments",
+        // Answered locally, never through the loopback.
+        "/forts/default/api/services/media/att_0a1b",
+        "/forts/default/api/session/media/att_0a1b",
+        "/forts/default/api/notifications/x",
+        "/forts/default/api/config/media/att_0a1b",
+        "/forts/default/api/theme",
         "/forts/default/api/sharkfin/api/v1/channels/a/attachments/",
-        "/forts/default/api/sharkfin/api/v1/channels/a/attachments/b/c",
         "/forts/default/api/sharkfin/api/v1/channels/a/attachments/..",
         "/forts/default/api/sharkfin/api/v1/channels/a/attachments/%2e%2e",
         "/forts/default/api/sharkfin/api/v1/channels/../attachments",
         "/forts/%2e%2e/api/sharkfin/media/att_0a1b",
-        "/forts/default/api/sharkfin/api/v1/media/config",
+        "/forts/default/api/writersroom/media/takes/../t1",
+        "/forts/default/api/writersroom/media//t1",
+        "/forts/default/api//media/t1",
+        "/api/forts",
     ] {
         assert_eq!(classify(bad, q), None, "{bad}");
     }
     assert_eq!(
-        classify("/forts/default/api/sharkfin/api/v1/channels", None),
-        None
-    );
-    assert_eq!(
-        classify(
-            "/forts/default/api/sharkfin/api/v1/channels/a/b/attachments",
-            None
-        ),
-        None
-    );
-    assert_eq!(
-        classify("/forts/default/api/sharkfin/api/v1/whoami", None),
-        None
-    );
-    assert_eq!(classify("/api/forts", None), None);
-    assert_eq!(
         classify("/forts/default/api/sharkfin/media/..%2Fx", q),
+        None
+    );
+    assert_eq!(
+        classify("/forts/default/api/writersroom/media/takes%2ft1", q),
         None
     );
     assert_eq!(
@@ -248,6 +254,25 @@ fn classifies_only_the_agreed_routes() {
         ),
         None
     );
+}
+
+#[test]
+fn methods_map_to_kinds() {
+    use axum::http::Method as M;
+    assert_eq!(Kind::of(&M::GET, true), Ok(Kind::Media));
+    assert_eq!(Kind::of(&M::HEAD, true), Ok(Kind::Media));
+    assert_eq!(Kind::of(&M::GET, false), Err(StatusCode::NOT_FOUND));
+    assert_eq!(Kind::of(&M::HEAD, false), Err(StatusCode::NOT_FOUND));
+    for signed in [true, false] {
+        for m in [M::POST, M::PUT, M::PATCH] {
+            assert_eq!(Kind::of(&m, signed), Ok(Kind::Upload));
+        }
+        assert_eq!(Kind::of(&M::DELETE, signed), Ok(Kind::Delete));
+        assert_eq!(
+            Kind::of(&M::TRACE, signed),
+            Err(StatusCode::METHOD_NOT_ALLOWED)
+        );
+    }
 }
 
 #[test]
@@ -329,13 +354,16 @@ async fn rejects_non_media_paths_and_wrong_methods() {
     for (method, path, status) in [
         ("GET", "/forts/default/api/sharkfin/api/v1/whoami", 404),
         ("GET", &format!("{MEDIA_PATH}?exp=1"), 404),
+        ("HEAD", &format!("{WR_MEDIA_PATH}?sig=x"), 404),
+        ("GET", WR_UPLOAD_PATH, 404),
+        ("GET", UPLOAD_PATH, 404),
         ("GET", "/api/forts", 404),
         ("GET", "/", 404),
-        ("POST", &signed, 405),
-        ("DELETE", &signed, 405),
-        ("GET", UPLOAD_PATH, 405),
-        ("DELETE", UPLOAD_PATH, 405),
-        ("POST", DELETE_PATH, 405),
+        ("POST", "/forts/default/api/services/x", 404),
+        ("PUT", "/forts/default/api/session", 404),
+        ("DELETE", "/forts/default/api/theme/x", 404),
+        ("TRACE", &signed, 405),
+        ("TRACE", WR_UPLOAD_PATH, 405),
     ] {
         let resp = client()
             .request(method.parse().unwrap(), format!("{}{path}", hx.base))
@@ -359,7 +387,14 @@ async fn upload_and_delete_require_the_secret() {
     let stub = stub().await;
     let hx = harness(&stub.url).await;
     for secret in [None, Some("wrong"), Some("")] {
-        for (method, path) in [("POST", UPLOAD_PATH), ("DELETE", DELETE_PATH)] {
+        for (method, path) in [
+            ("POST", UPLOAD_PATH),
+            ("DELETE", DELETE_PATH),
+            ("POST", WR_UPLOAD_PATH),
+            ("PUT", WR_UPLOAD_PATH),
+            ("PATCH", WR_UPLOAD_PATH),
+            ("DELETE", WR_MEDIA_PATH),
+        ] {
             let mut req = client()
                 .request(method.parse().unwrap(), format!("{}{path}", hx.base))
                 .header("origin", ORIGIN);
@@ -720,7 +755,10 @@ async fn preflight_only_for_the_app_origin() {
         resp.headers()["access-control-allow-origin"],
         "http://tauri.localhost"
     );
-    assert_eq!(resp.headers()["access-control-allow-methods"], "POST");
+    assert_eq!(
+        resp.headers()["access-control-allow-methods"],
+        "POST, PUT, PATCH, DELETE"
+    );
     assert_eq!(
         resp.headers()["access-control-allow-headers"],
         "content-type, x-workfort-media-secret, x-filename"
@@ -737,7 +775,10 @@ async fn preflight_only_for_the_app_origin() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 204);
-    assert_eq!(resp.headers()["access-control-allow-methods"], "DELETE");
+    assert_eq!(
+        resp.headers()["access-control-allow-methods"],
+        "POST, PUT, PATCH, DELETE"
+    );
     assert_eq!(
         resp.headers()["access-control-allow-headers"],
         SECRET_HEADER
@@ -816,4 +857,175 @@ async fn custom_protocol_path_forwards_headers_and_skips_token_for_signed_media(
         stub.seen.lock().unwrap().authorization.as_deref(),
         Some("Bearer sharkfin-session")
     );
+}
+
+/// App state with a direct `writersroom` service (not Sharkfin) at `backend`
+/// and an OIDC session whose access token it gets.
+async fn writersroom_harness(backend: &str) -> Harness {
+    let hx = harness("http://127.0.0.1:9").await;
+    let svc: scope_core::domain::TrackedService = serde_json::from_value(serde_json::json!({
+        "name": "writersroom", "label": "Writers Room", "route": "/writersroom",
+        "base_url": backend, "ui": true, "connected": true
+    }))
+    .unwrap();
+    hx.state.set_discovered_services("default", vec![svc]);
+    hx.state
+        .store
+        .upsert_oidc_session(&scope_core::domain::StoredOidcSession {
+            fort_name: "default".into(),
+            server_url: "http://127.0.0.1:9".into(),
+            issuer_url: String::new(),
+            client_id: String::new(),
+            redirect_uri: String::new(),
+            session_token: Some("sharkfin-session".into()),
+            expires_at: None,
+            identity_json: None,
+            last_notification_id: 0,
+            pylon_url: None,
+            oidc_token: Some("wr-oidc".into()),
+            oidc_refresh_token: None,
+        })
+        .await
+        .unwrap();
+    hx
+}
+
+#[tokio::test]
+async fn other_service_signed_media_streams_206_without_credentials() {
+    let stub = stub().await;
+    let hx = writersroom_harness(&stub.url).await;
+    let resp = client()
+        .get(format!("{}{WR_MEDIA_PATH}?{SIGNED_QUERY}", hx.base))
+        .header("range", "bytes=10-19")
+        .header("cookie", "better-auth.session_token=leak")
+        .header("authorization", "Bearer leak")
+        .header(SECRET_HEADER, &hx.secret)
+        .header("origin", ORIGIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 206);
+    assert_eq!(
+        resp.headers()["content-range"],
+        format!("bytes 10-19/{MEDIA_LEN}")
+    );
+    assert_readable_by_app(&resp);
+    assert_eq!(&resp.bytes().await.unwrap()[..], &media_bytes()[10..20]);
+    let seen = stub.seen.lock().unwrap().clone();
+    assert_eq!(seen.path, "/media/takes/t1");
+    assert_eq!(seen.query.as_deref(), Some(SIGNED_QUERY));
+    assert_eq!(
+        seen.authorization, None,
+        "signed media must not get a token"
+    );
+    assert_eq!(seen.cookie, None);
+    assert_eq!(seen.secret, None);
+
+    // Downloads of a clicked link work for any service too.
+    let url: url::Url = format!("{}{WR_MEDIA_PATH}?{SIGNED_QUERY}", hx.base)
+        .parse()
+        .unwrap();
+    assert!(is_media_url(&hx.state, &url));
+    let unsigned: url::Url = format!("{}{WR_MEDIA_PATH}", hx.base).parse().unwrap();
+    assert!(!is_media_url(&hx.state, &unsigned));
+}
+
+#[tokio::test]
+async fn other_service_uploads_stream_with_the_token() {
+    let stub = stub().await;
+    let hx = writersroom_harness(&stub.url).await;
+    for method in ["POST", "PUT", "PATCH"] {
+        let resp = client()
+            .request(
+                method.parse().unwrap(),
+                format!(
+                    "{}/forts/default/api/writersroom/v1/takes/attachments?x=1",
+                    hx.base
+                ),
+            )
+            .header(SECRET_HEADER, &hx.secret)
+            .header("origin", ORIGIN)
+            .header("content-type", "multipart/form-data; boundary=b")
+            .header("cookie", "a=b")
+            .body(vec![7u8; 4321])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 201, "{method}");
+        assert_readable_by_app(&resp);
+        let seen = stub.seen.lock().unwrap().clone();
+        assert_eq!(seen.method, method);
+        assert_eq!(seen.path, "/v1/takes/attachments");
+        assert_eq!(seen.query.as_deref(), Some("x=1"));
+        assert_eq!(seen.body_len, 4321);
+        assert_eq!(seen.content_length.as_deref(), Some("4321"));
+        assert_eq!(seen.authorization.as_deref(), Some("Bearer wr-oidc"));
+        assert_eq!(seen.secret, None, "the secret must not leak upstream");
+        assert_eq!(seen.cookie, None);
+    }
+    assert_eq!(stub.hits.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn other_service_delete_gets_the_token() {
+    let stub = stub().await;
+    let hx = writersroom_harness(&stub.url).await;
+    let resp = client()
+        .delete(format!(
+            "{}/forts/default/api/writersroom/v1/takes/attachments/t1",
+            hx.base
+        ))
+        .header(SECRET_HEADER, &hx.secret)
+        .header("origin", ORIGIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204);
+    let seen = stub.seen.lock().unwrap().clone();
+    assert_eq!(seen.method, "DELETE");
+    assert_eq!(seen.authorization.as_deref(), Some("Bearer wr-oidc"));
+}
+
+#[tokio::test]
+async fn other_service_requests_without_the_secret_are_refused() {
+    let stub = stub().await;
+    let hx = writersroom_harness(&stub.url).await;
+    for secret in [None, Some("wrong")] {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            let mut req = client()
+                .request(
+                    method.parse().unwrap(),
+                    format!("{}{WR_UPLOAD_PATH}", hx.base),
+                )
+                .header("origin", ORIGIN)
+                .body(vec![1u8; 10]);
+            if let Some(s) = secret {
+                req = req.header(SECRET_HEADER, s);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status(), 403, "{method} {secret:?}");
+            assert_readable_by_app(&resp);
+        }
+    }
+    // Unsigned reads are refused even with the secret.
+    let resp = client()
+        .get(format!("{}{WR_MEDIA_PATH}", hx.base))
+        .header(SECRET_HEADER, &hx.secret)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+    assert_eq!(stub.hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_service_early_413_reaches_a_page_that_is_still_sending() {
+    let hx = writersroom_harness(&refusing_backend().await).await;
+    let addr = format!("127.0.0.1:{}", hx.port);
+    let headers = format!("Origin: {ORIGIN}\r\n{SECRET_HEADER}: {}\r\n", hx.secret);
+    for _ in 0..3 {
+        let resp = post_then_read(&addr, WR_UPLOAD_PATH, &headers, 64 * 1024 * 1024).await;
+        assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
+        assert!(resp.ends_with("file too large END"), "{resp}");
+    }
 }

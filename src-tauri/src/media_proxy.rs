@@ -1,19 +1,20 @@
-//! Loopback HTTP proxy for Sharkfin media (`http://127.0.0.1:<port>`).
+//! Loopback HTTP proxy for fort service media (`http://127.0.0.1:<port>`).
 //!
 //! The custom `tauri://` protocol hands whole bodies to and from the webview in
 //! memory, so files of several hundred MiB go through this listener instead,
 //! which streams them (same pattern as the WebSocket proxy in `proxy.rs`). The
-//! shell tells the Sharkfin UI about it in `window.__WORKFORT_MEDIA__`.
+//! shell tells service UIs about it in `window.__WORKFORT_MEDIA__`.
 //!
 //! It is reachable by every local program and every web page, so it is not an
-//! open proxy and never adds credentials to arbitrary requests. Below
-//! `/forts/{fort}/api/sharkfin` it serves only:
-//! - Signed `GET`/`HEAD /media/{id}?exp&sig`, forwarded **without** a token or
-//!   cookie: the signature is the authorization.
-//! - `POST /api/v1/channels/{channel}/attachments` (upload) and
-//!   `DELETE /api/v1/channels/{channel}/attachments/{id}`. Both need the
-//!   per-launch secret in [`SECRET_HEADER`]; only then is the fort token added.
-//!   The body is streamed once and never replayed.
+//! open proxy and never adds credentials to unauthenticated requests. Below
+//! `/forts/{fort}/api/{service}`, for any discovered fort service that is not
+//! answered locally (`services`, `session`, ...), it serves only:
+//! - Signed `GET`/`HEAD /media/{seg}[/{seg}...]?exp&sig`, forwarded
+//!   **without** a token or cookie: the signature is the authorization.
+//!   Unsigned `GET`/`HEAD` requests are refused.
+//! - `POST`/`PUT`/`PATCH` (streamed upload) and `DELETE` on any service path.
+//!   These need the per-launch secret in [`SECRET_HEADER`]; only then is the
+//!   fort token added. The body is streamed once and never replayed.
 //!
 //! Every other path is 404. The `Host` header must name this listener
 //! (DNS-rebinding guard), and a request carrying an `Origin` must come from the
@@ -33,12 +34,9 @@ use axum::{
 use scope_core::infra::proxy::{StreamError, StreamedResponse, Upload};
 
 use crate::proxy::{
-    direct_bearer, extract_fort_service_path, forwardable_request_headers, resolve_direct_target,
-    AppState, DirectTarget,
+    direct_bearer, extract_fort_service_path, forwardable_request_headers, is_local_fort_service,
+    resolve_direct_target, AppState, DirectTarget,
 };
-
-/// The only fort service reachable through the loopback.
-const SERVICE: &str = "sharkfin";
 
 /// Header carrying the per-launch secret for uploads and deletes.
 pub const SECRET_HEADER: &str = "x-workfort-media-secret";
@@ -125,20 +123,26 @@ enum Kind {
 }
 
 impl Kind {
-    fn allows(self, method: &Method) -> bool {
-        match self {
-            Kind::Media => matches!(*method, Method::GET | Method::HEAD),
-            Kind::Upload => method == Method::POST,
-            Kind::Delete => method == Method::DELETE,
+    /// The kind of a request on a service path, or the status refusing it.
+    /// `signed` is whether the path and query are signed media.
+    fn of(method: &Method, signed: bool) -> Result<Kind, StatusCode> {
+        match *method {
+            Method::GET | Method::HEAD if signed => Ok(Kind::Media),
+            // Unsigned reads would be an open, credential-less proxy at best.
+            Method::GET | Method::HEAD => Err(StatusCode::NOT_FOUND),
+            Method::POST | Method::PUT | Method::PATCH => Ok(Kind::Upload),
+            Method::DELETE => Ok(Kind::Delete),
+            _ => Err(StatusCode::METHOD_NOT_ALLOWED),
         }
     }
+}
 
-    fn methods(self) -> &'static str {
-        match self {
-            Kind::Media => "GET, HEAD",
-            Kind::Upload => "POST",
-            Kind::Delete => "DELETE",
-        }
+/// Methods a preflight may allow on a path.
+fn allowed_methods(signed: bool) -> &'static str {
+    if signed {
+        "GET, HEAD, POST, PUT, PATCH, DELETE"
+    } else {
+        "POST, PUT, PATCH, DELETE"
     }
 }
 
@@ -154,21 +158,26 @@ fn safe_segment(seg: &str) -> bool {
         && !lower.contains("%2e")
 }
 
+/// A path the loopback serves: a non-local fort service with safe segments.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+struct Route {
+    /// Signed media (`/media/...?exp&sig`), readable without credentials.
+    signed: bool,
+}
+
 /// Classifies the raw path (method checked by the caller).
-fn classify(path: &str, query: Option<&str>) -> Option<Kind> {
-    use scope_core::infra::proxy::{is_attachment_upload_path, is_signed_media_path};
+fn classify(path: &str, query: Option<&str>) -> Option<Route> {
+    use scope_core::infra::proxy::is_signed_media_path;
     let (_fort, service, rest) = extract_fort_service_path(path)?;
-    if service != SERVICE || !path.trim_start_matches('/').split('/').all(safe_segment) {
+    if service.is_empty()
+        || is_local_fort_service(service)
+        || !path.trim_start_matches('/').split('/').all(safe_segment)
+    {
         return None;
     }
-    if is_signed_media_path(&rest, query) {
-        return Some(Kind::Media);
-    }
-    if is_attachment_upload_path(&rest) {
-        return Some(Kind::Upload);
-    }
-    let (collection, _id) = rest.rsplit_once('/')?;
-    is_attachment_upload_path(collection).then_some(Kind::Delete)
+    Some(Route {
+        signed: is_signed_media_path(&rest, query),
+    })
 }
 
 fn origin_allowed(origin: &str) -> bool {
@@ -205,12 +214,12 @@ fn add_cors(resp: &mut Response, origin: Option<&str>) {
     );
 }
 
-fn preflight(kind: Kind, headers: &HeaderMap) -> Response {
+fn preflight(route: Route, headers: &HeaderMap) -> Response {
     let mut resp = StatusCode::NO_CONTENT.into_response();
     let h = resp.headers_mut();
     h.insert(
         "access-control-allow-methods",
-        HeaderValue::from_static(kind.methods()),
+        HeaderValue::from_static(allowed_methods(route.signed)),
     );
     if let Some(req_headers) = headers
         .get("access-control-request-headers")
@@ -270,8 +279,8 @@ async fn upload_bearer(
     }
 }
 
-/// Streams a signed `/media` path (`/forts/{fort}/api/sharkfin/media/{id}`)
-/// from Sharkfin, without any credentials.
+/// Streams a signed `/media` path (`/forts/{fort}/api/{service}/media/...`)
+/// from its fort service, without any credentials.
 async fn open_media(
     state: &AppState,
     method: &str,
@@ -309,10 +318,10 @@ pub fn is_media_url(state: &AppState, url: &url::Url) -> bool {
         && url.host_str() == Some("127.0.0.1")
         && url.port().is_some()
         && url.port() == state.media_proxy.get().map(|info| info.port)
-        && classify(url.path(), url.query()) == Some(Kind::Media)
+        && classify(url.path(), url.query()).is_some_and(|r| r.signed)
 }
 
-/// Base URL and path for a request: Sharkfin itself when it is reached directly,
+/// Base URL and path for a request: the service itself when it is reached directly,
 /// else scope-server with the unchanged path.
 fn upstream<'a>(
     state: &AppState,
@@ -355,18 +364,20 @@ fn check(ctx: &Ctx, req: &Parts, has_origin: bool) -> Result<Kind, Box<Response>
     if !host_allowed(&req.headers, ctx.info.port) {
         return refuse(StatusCode::MISDIRECTED_REQUEST, "unexpected host");
     }
-    let Some(kind) = classify(req.uri.path(), req.uri.query()) else {
+    let Some(route) = classify(req.uri.path(), req.uri.query()) else {
         return refuse(StatusCode::NOT_FOUND, "not found");
     };
     if req.method == Method::OPTIONS {
         if !has_origin {
             return refuse(StatusCode::FORBIDDEN, "origin required");
         }
-        return Err(Box::new(preflight(kind, &req.headers)));
+        return Err(Box::new(preflight(route, &req.headers)));
     }
-    if !kind.allows(&req.method) {
-        return refuse(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
-    }
+    let kind = match Kind::of(&req.method, route.signed) {
+        Ok(kind) => kind,
+        Err(status) if status == StatusCode::NOT_FOUND => return refuse(status, "not found"),
+        Err(status) => return refuse(status, "method not allowed"),
+    };
     let secret_ok = || {
         req.headers
             .get(SECRET_HEADER)
@@ -413,7 +424,7 @@ async fn forward(state: &AppState, kind: Kind, req: &Parts, body: Body) -> Respo
         if scope_core::infra::proxy::is_hop_by_hop(name)
             || name.starts_with("access-control-")
             // The page is on another origin than this listener, so a
-            // same-origin policy from Sharkfin would block <img> and <video>.
+            // same-origin policy from the service would block <img> and <video>.
             || name == "cross-origin-resource-policy"
             || name == "set-cookie"
         {
@@ -446,7 +457,7 @@ async fn forward_authorized(
             .map(|(k, v)| (k.as_str(), v.as_bytes())),
     );
     if upload.is_some() {
-        // Keep the declared length so Sharkfin can refuse a large file at once.
+        // Keep the declared length so the service can refuse a large body at once.
         if let Some(len) = req
             .headers
             .get("content-length")

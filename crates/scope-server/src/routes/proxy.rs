@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use crate::state::AppState;
 
-/// Largest request body passed to a backend, except for attachment uploads: these
-/// are streamed, all others are buffered.
-const MAX_BODY_LEN: usize = 10 * 1024 * 1024;
+/// Largest buffered request body passed to a backend. Streaming uploads (see
+/// [`scope_core::infra::proxy::is_streaming_upload_request`]) have no cap here.
+const MAX_BODY_LEN: usize = scope_core::infra::proxy::MAX_BUFFERED_BODY_LEN;
 
 /// Exchange a session cookie for a JWT via Passport's /v1/token endpoint,
 /// without checking the cache. Used by fort_session to bootstrap Pylon auth.
@@ -174,8 +174,8 @@ pub async fn proxy_handler(
 
     let query = req.uri().query().map(|q| q.to_string());
 
-    // Signed media (`/media/{att_id}?exp&sig`): the signature is the
-    // authorization. Never attach a token or forward credentials.
+    // Signed media of any service (`/media/{seg}[/...]?exp&sig`): the
+    // signature is the authorization. Never attach a token or forward credentials.
     let signed_media = !is_ws_upgrade
         && matches!(req.method().as_str(), "GET" | "HEAD")
         && scope_core::infra::proxy::is_signed_media_path(&service_path, query.as_deref());
@@ -227,41 +227,46 @@ pub async fn proxy_handler(
 
     let query = query.as_deref();
     let token = token.as_deref();
-    let result =
-        if method == "POST" && scope_core::infra::proxy::is_attachment_upload_path(&service_path) {
-            // Streamed and without a cap: Sharkfin enforces its limit and answers
-            // 413 itself.
-            let body = scope_core::infra::proxy::Upload::new(req.into_body().into_data_stream());
-            state
-                .proxy
-                .forward_upload(
-                    &base_url,
-                    &method,
-                    &service_path,
-                    query,
-                    &headers,
-                    body,
-                    token,
-                )
-                .await
-        } else {
-            let body = match read_body(req).await {
-                Ok(b) => b,
-                Err(resp) => return *resp,
-            };
-            state
-                .proxy
-                .forward_stream(
-                    &base_url,
-                    &method,
-                    &service_path,
-                    query,
-                    &headers,
-                    body,
-                    token,
-                )
-                .await
+    let streaming_upload = scope_core::infra::proxy::is_streaming_upload_request(
+        &method,
+        &service_path,
+        headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    );
+    let result = if streaming_upload {
+        // Streamed and without a cap, for any fort service: the backend
+        // enforces its own limit and answers 413 itself. `Content-Length`
+        // is forwarded so it can refuse a large body at once.
+        let body = scope_core::infra::proxy::Upload::new(req.into_body().into_data_stream());
+        state
+            .proxy
+            .forward_upload(
+                &base_url,
+                &method,
+                &service_path,
+                query,
+                &headers,
+                body,
+                token,
+            )
+            .await
+    } else {
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(resp) => return *resp,
         };
+        state
+            .proxy
+            .forward_stream(
+                &base_url,
+                &method,
+                &service_path,
+                query,
+                &headers,
+                body,
+                token,
+            )
+            .await
+    };
     match result {
         Ok(resp) => streamed_response(resp),
         Err(e) => (e.status(), e.to_string()).into_response(),

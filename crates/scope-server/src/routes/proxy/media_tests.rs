@@ -1,5 +1,6 @@
 //! End-to-end tests of the `/forts/{fort}/api/{*rest}` proxy against a stub
-//! backend that behaves like Sharkfin's signed `/media` and upload routes.
+//! backend that behaves like Sharkfin's signed `/media` and upload routes, and
+//! like another fort service (`writersroom`) with nested media and uploads.
 
 #[path = "../../../../scope-core/src/infra/proxy/big_transfer.rs"]
 mod big_transfer;
@@ -122,12 +123,18 @@ async fn upload_handler(req: Request) -> impl IntoResponse {
 async fn proxy_app(backend: &str, proxy: ProxyHandler) -> String {
     let store = scope_core::open_store(":memory:").await.unwrap();
     let discovery = Arc::new(scope_core::infra::discovery::ServiceDiscovery::new());
-    let svc: scope_core::domain::TrackedService = serde_json::from_value(serde_json::json!({
-        "name": "sharkfin", "label": "Sharkfin", "route": "/chat",
-        "base_url": backend, "ui": true, "connected": true
-    }))
+    let svcs: Vec<scope_core::domain::TrackedService> = serde_json::from_value(serde_json::json!([
+        {
+            "name": "sharkfin", "label": "Sharkfin", "route": "/chat",
+            "base_url": backend, "ui": true, "connected": true
+        },
+        {
+            "name": "writersroom", "label": "Writers Room", "route": "/writersroom",
+            "base_url": backend, "ui": true, "connected": true
+        }
+    ]))
     .unwrap();
-    discovery.set_services(vec![svc]).await;
+    discovery.set_services(svcs).await;
     let mut tokens = HashMap::new();
     tokens.insert(
         "default".to_string(),
@@ -160,11 +167,25 @@ async fn media_backend() -> (String, Arc<Mutex<Seen>>) {
     let app = Router::new()
         .route(
             "/media/{id}",
+            get({
+                let s = s.clone();
+                move |req: Request| media_handler(s.clone(), req)
+            }),
+        )
+        .route(
+            "/media/clips/{id}",
             get(move |req: Request| media_handler(s.clone(), req)),
         )
         .route(
             "/api/v1/channels/{channel}/attachments",
             post(upload_handler),
+        )
+        .route(
+            "/v1/takes",
+            post(upload_handler)
+                .put(upload_handler)
+                .patch(upload_handler)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
             "/api/v1/whoami",
@@ -370,16 +391,145 @@ async fn other_routes_keep_the_body_cap() {
     let path = "/forts/default/api/sharkfin/api/v1/import";
     let ok = client()
         .post(format!("{proxy}{path}"))
+        .header("content-type", "application/json")
         .body(vec![0; super::MAX_BODY_LEN])
         .send()
         .await
         .unwrap();
     assert_eq!(ok.text().await.unwrap(), super::MAX_BODY_LEN.to_string());
-    // Refused, and the client that is still sending sees why.
+    // A JSON body without a declared length is buffered and refused past the
+    // cap, and the client that is still sending sees why.
+    let chunks =
+        futures_util::stream::iter(0..12).map(|_| Ok::<_, std::io::Error>(vec![0u8; 1024 * 1024]));
+    let resp = client()
+        .post(format!("{proxy}{path}"))
+        .header("content-type", "application/json")
+        .body(reqwest::Body::wrap_stream(chunks))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 413);
+}
+
+const WR_MEDIA: &str = "/forts/default/api/writersroom/media/clips/clip_1";
+const WR_UPLOAD: &str = "/forts/default/api/writersroom/v1/takes";
+
+#[tokio::test]
+async fn other_service_signed_media_range_206_without_credentials() {
+    let (backend, seen) = media_backend().await;
+    let proxy = proxy_app(&backend, Default::default()).await;
+    let url = format!("{proxy}{WR_MEDIA}?{SIGNED_QUERY}");
+    let resp = client()
+        .get(&url)
+        .header("range", "bytes=0-99")
+        .header("cookie", "better-auth.session_token=secret")
+        .header("authorization", "Bearer page")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 206);
+    assert_eq!(
+        resp.headers()["content-range"],
+        format!("bytes 0-99/{MEDIA_LEN}")
+    );
+    assert_eq!(&resp.bytes().await.unwrap()[..], &media_bytes()[..100]);
+    let s = seen.lock().await.clone();
+    assert_eq!(s.query.as_deref(), Some(SIGNED_QUERY));
+    assert_eq!(s.authorization, None, "signed /media must not get a token");
+    assert_eq!(s.cookie, None, "signed /media must not get cookies");
+
+    let resp = client()
+        .head(&url)
+        .header("range", "bytes=10-19")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 206);
+    assert_eq!(
+        resp.headers()["content-range"],
+        format!("bytes 10-19/{MEDIA_LEN}")
+    );
+    assert_eq!(seen.lock().await.authorization, None);
+
+    // Unsigned: a normal API request that gets the fort token.
+    let _ = client()
+        .get(format!("{proxy}{WR_MEDIA}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock().await.authorization.as_deref(),
+        Some("Bearer fort-jwt")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_service_multipart_uploads_over_the_cap_are_streamed() {
+    let (backend, _seen) = media_backend().await;
+    let proxy = proxy_app(&backend, Default::default()).await;
+    let len = super::MAX_BODY_LEN + 1024 * 1024;
+    for method in [reqwest::Method::POST, reqwest::Method::PUT] {
+        let text = client()
+            .request(method.clone(), format!("{proxy}{WR_UPLOAD}?kind=take"))
+            .header("content-type", "multipart/form-data; boundary=x")
+            .body(vec![1u8; len])
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(
+            text,
+            format!("{len} {len} kind=take Bearer fort-jwt"),
+            "{method}"
+        );
+    }
+    // Chunked (no declared length) multipart is streamed too.
+    let chunks =
+        futures_util::stream::iter(0..12).map(|_| Ok::<_, std::io::Error>(vec![0u8; 1024 * 1024]));
+    let text = client()
+        .patch(format!("{proxy}{WR_UPLOAD}"))
+        .header("content-type", "audio/ogg")
+        .body(reqwest::Body::wrap_stream(chunks))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        text.starts_with(&format!("{} ", 12 * 1024 * 1024)),
+        "{text}"
+    );
+    // Declared length over the cap streams whatever the type.
+    let text = client()
+        .post(format!("{proxy}{WR_UPLOAD}"))
+        .header("content-type", "application/json")
+        .body(vec![b' '; len])
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(text.starts_with(&format!("{len} {len} ")), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_service_early_413_reaches_a_client_that_is_still_sending() {
+    let app = Router::new().route(
+        "/v1/takes",
+        post(|| async { (StatusCode::PAYLOAD_TOO_LARGE, "file too large END") }),
+    );
+    let proxy = proxy_app(&serve(app).await, Default::default()).await;
     let addr = proxy.trim_start_matches("http://");
-    let headers = "X-Marker: 1\r\nConnection: close\r\n";
-    let resp = post_then_read(addr, path, headers, 64 * 1024 * 1024).await;
-    assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
+    let headers = "Content-Type: multipart/form-data; boundary=x\r\n";
+    for _ in 0..5 {
+        let resp = post_then_read(addr, WR_UPLOAD, headers, 64 * 1024 * 1024).await;
+        assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
+        assert!(resp.ends_with("file too large END"), "{resp}");
+    }
 }
 
 fn short_limits() -> ProxyHandler {

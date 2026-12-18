@@ -39,18 +39,30 @@ pub fn is_hop_by_hop(name: &str) -> bool {
     HOP.iter().any(|h| name.eq_ignore_ascii_case(h))
 }
 
-/// True for a signed Sharkfin media request: `/media/{att_id}` (relative to the
-/// service base) with `exp` and `sig` query parameters. The signature is the
+/// Largest request body the proxies buffer; bigger declared bodies are
+/// streamed (see [`is_streaming_upload_request`]).
+pub const MAX_BUFFERED_BODY_LEN: usize = 10 * 1024 * 1024;
+
+/// A media path segment: `[A-Za-z0-9._-]`, not `.` or `..`. Excludes empty
+/// segments, backslashes and percent-encoded separators or dots.
+fn is_safe_media_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// True for a signed media request of any fort service: `/media/{seg}[/{seg}...]`
+/// (relative to the service base, e.g. `/media/att_1`, `/media/clips/clip_1`)
+/// with non-empty `exp` and `sig` query parameters. The signature is the
 /// authorization, so these requests are forwarded without a token or cookie.
 pub fn is_signed_media_path(service_path: &str, query: Option<&str>) -> bool {
-    let Some(id) = service_path.strip_prefix("/media/") else {
+    let Some(rest) = service_path.strip_prefix("/media/") else {
         return false;
     };
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
+    if rest.is_empty() || !rest.split('/').all(is_safe_media_segment) {
         return false;
     }
     let Some(q) = query else {
@@ -61,6 +73,46 @@ pub fn is_signed_media_path(service_path: &str, query: Option<&str>) -> bool {
             .any(|pair| pair.split('=').next() == Some(key) && pair.len() > key.len() + 1)
     };
     has("exp") && has("sig")
+}
+
+/// True when a request body should be streamed to the backend without a size
+/// cap instead of buffered: a `POST`, `PUT` or `PATCH` that is a Sharkfin
+/// attachment upload, carries a binary or multipart media type
+/// (`multipart/*`, `application/octet-stream`, `audio/*`, `video/*`,
+/// `image/*`), or declares a `Content-Length` above [`MAX_BUFFERED_BODY_LEN`].
+/// The backend enforces its own size limit.
+pub fn is_streaming_upload_request<'a, I>(method: &str, service_path: &str, headers: I) -> bool
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    if !matches!(method, "POST" | "PUT" | "PATCH") {
+        return false;
+    }
+    if is_attachment_upload_path(service_path) {
+        return true;
+    }
+    headers.into_iter().any(|(name, value)| {
+        if name.eq_ignore_ascii_case("content-type") {
+            let mime = value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            mime.starts_with("multipart/")
+                || mime == "application/octet-stream"
+                || mime.starts_with("audio/")
+                || mime.starts_with("video/")
+                || mime.starts_with("image/")
+        } else if name.eq_ignore_ascii_case("content-length") {
+            value
+                .trim()
+                .parse::<u64>()
+                .is_ok_and(|n| n > MAX_BUFFERED_BODY_LEN as u64)
+        } else {
+            false
+        }
+    })
 }
 
 /// True for Sharkfin's attachment upload route (relative to the service base):
@@ -551,9 +603,108 @@ mod tests {
         assert!(!is_signed_media_path("/media/att_0a1b", Some("exp=&sig=")));
         assert!(!is_signed_media_path("/media/att_0a1b", None));
         assert!(!is_signed_media_path("/media/", q));
-        assert!(!is_signed_media_path("/media/a/b", q));
         assert!(!is_signed_media_path("/media/..", q));
         assert!(!is_signed_media_path("/api/v1/media/att_0a1b", q));
+    }
+
+    #[test]
+    fn signed_media_paths_with_several_segments() {
+        let q = Some("exp=1765843200&sig=abc");
+        for ok in [
+            "/media/a/b",
+            "/media/clips/clip_1",
+            "/media/takes/t1",
+            "/media/takes/t1/audio.v2.ogg",
+        ] {
+            assert!(is_signed_media_path(ok, q), "{ok}");
+        }
+        for bad in [
+            "/media",
+            "/media/",
+            "/media//x",
+            "/media/clips/",
+            "/media/clips//t1",
+            "/media/.",
+            "/media/clips/..",
+            "/media/../admin",
+            "/media/clips/./t1",
+            "/media/a\\b",
+            "/media/..%2fadmin",
+            "/media/a%2Fb",
+            "/media/a%5cb",
+            "/media/a%5Cb",
+            "/media/%2e%2e/x",
+            "/media/%2E%2E",
+            "/media/a b",
+            "/media/a?b",
+            "/media/clips/t1#x",
+        ] {
+            assert!(!is_signed_media_path(bad, q), "{bad}");
+        }
+        assert!(!is_signed_media_path("/media/clips/clip_1", Some("sig=x")));
+        assert!(!is_signed_media_path("/media/clips/clip_1", None));
+    }
+
+    #[test]
+    fn streaming_upload_requests() {
+        let none: [(&str, &str); 0] = [];
+        let ct = |v: &'static str| [("Content-Type", v)];
+        // Sharkfin attachments stream whatever their type.
+        assert!(is_streaming_upload_request(
+            "POST",
+            "/api/v1/channels/general/attachments",
+            none
+        ));
+        for method in ["POST", "PUT", "PATCH"] {
+            for mime in [
+                "multipart/form-data; boundary=x",
+                "MULTIPART/mixed",
+                "application/octet-stream",
+                "Application/Octet-Stream; foo=bar",
+                "audio/ogg",
+                "video/mp4",
+                "image/png",
+            ] {
+                assert!(
+                    is_streaming_upload_request(method, "/v1/takes", ct(mime)),
+                    "{method} {mime}"
+                );
+            }
+        }
+        for mime in [
+            "application/json",
+            "text/plain",
+            "application/x-www-form-urlencoded",
+        ] {
+            assert!(!is_streaming_upload_request("POST", "/v1/takes", ct(mime)));
+        }
+        // Declared length above the buffered cap.
+        let big = (MAX_BUFFERED_BODY_LEN + 1).to_string();
+        let exact = MAX_BUFFERED_BODY_LEN.to_string();
+        assert!(is_streaming_upload_request(
+            "PUT",
+            "/v1/import",
+            [("content-length", big.as_str())]
+        ));
+        assert!(!is_streaming_upload_request(
+            "PUT",
+            "/v1/import",
+            [("content-length", exact.as_str())]
+        ));
+        assert!(!is_streaming_upload_request(
+            "PUT",
+            "/v1/import",
+            [("content-length", "nope")]
+        ));
+        // Other methods never stream their body.
+        for method in ["GET", "HEAD", "DELETE", "OPTIONS"] {
+            assert!(!is_streaming_upload_request(
+                method,
+                "/api/v1/channels/general/attachments",
+                ct("video/mp4")
+            ));
+        }
+        assert!(!is_streaming_upload_request("POST", "/v1/takes", none));
     }
 
     #[test]
