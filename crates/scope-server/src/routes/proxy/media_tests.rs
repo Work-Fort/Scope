@@ -156,6 +156,7 @@ async fn proxy_app(backend: &str, proxy: ProxyHandler) -> String {
         proxy,
         tokens: Mutex::new(tokens),
         passport_urls: Mutex::new(HashMap::new()),
+        metrics: Default::default(),
     });
     let app = Router::new()
         .route("/forts/{fort}/api/{*rest}", any(proxy_handler))

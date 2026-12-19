@@ -127,6 +127,14 @@ fn build_ws_url(base_url: &str, service_path: &str, query: Option<&str>) -> Stri
     }
 }
 
+/// A response the proxy produced because the backend could not be resolved or
+/// reached, tagged so `/metrics` counts it as `status_class="error"`.
+fn proxy_failure(status: StatusCode, body: impl IntoResponse) -> Response {
+    let mut resp = (status, body).into_response();
+    resp.extensions_mut().insert(crate::metrics::ProxyFailure);
+    resp
+}
+
 /// ANY /forts/{fort}/api/{*rest}
 /// Handles both HTTP requests and WebSocket upgrades.
 pub async fn proxy_handler(
@@ -159,16 +167,15 @@ pub async fn proxy_handler(
             match state.passport_urls.lock().await.get(&fort).cloned() {
                 Some(url) => url,
                 None => {
-                    return (StatusCode::BAD_GATEWAY, "auth service not available").into_response()
+                    return proxy_failure(StatusCode::BAD_GATEWAY, "auth service not available")
                 }
             }
         }
         None => {
-            return (
+            return proxy_failure(
                 StatusCode::BAD_GATEWAY,
                 format!("service not found: {service_name}"),
             )
-                .into_response()
         }
     };
 
@@ -269,7 +276,7 @@ pub async fn proxy_handler(
     };
     match result {
         Ok(resp) => streamed_response(resp),
-        Err(e) => (e.status(), e.to_string()).into_response(),
+        Err(e) => proxy_failure(e.status(), e.to_string()),
     }
 }
 
@@ -306,7 +313,7 @@ pub async fn fort_theme(
         .await
     {
         Ok(resp) => streamed_response(resp),
-        Err(e) => (e.status(), e.to_string()).into_response(),
+        Err(e) => proxy_failure(e.status(), e.to_string()),
     }
 }
 
@@ -392,7 +399,7 @@ pub async fn admin_services(
             }
             streamed_response(resp)
         }
-        Err(e) => (e.status(), e.to_string()).into_response(),
+        Err(e) => proxy_failure(e.status(), e.to_string()),
     }
 }
 

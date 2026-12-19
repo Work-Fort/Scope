@@ -160,6 +160,7 @@ async fn setup() -> (String, Arc<Mutex<Seen>>) {
         proxy: ProxyHandler::new(),
         tokens: Mutex::new(tokens),
         passport_urls: Mutex::new(HashMap::new()),
+        metrics: Default::default(),
     });
     let app = Router::new()
         .route("/forts/{fort}/api/{*rest}", any(proxy_handler))

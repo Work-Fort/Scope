@@ -66,6 +66,7 @@ async fn scope_with_token(pylon: Option<String>, jwt: &str) -> String {
         proxy: ProxyHandler::new(),
         tokens: Mutex::new(tokens),
         passport_urls: Mutex::new(HashMap::new()),
+        metrics: Default::default(),
     });
     let app = Router::new()
         .route("/forts/{fort}/api/admin/services", any(admin_services))

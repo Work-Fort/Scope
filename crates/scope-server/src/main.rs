@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
+    middleware::from_fn_with_state,
     routing::{any, get, post},
     Router,
 };
 use tokio::sync::{broadcast, Mutex};
 use tower_http::services::{ServeDir, ServeFile};
 
+mod metrics;
 mod notifications;
 mod routes;
 mod state;
@@ -60,56 +62,32 @@ async fn main() {
         proxy,
         tokens: Mutex::new(HashMap::new()),
         passport_urls: Mutex::new(HashMap::new()),
+        metrics: Default::default(),
     });
+    state.metrics.set_store_up(state.store.ping().await.is_ok());
 
-    // SPA fallback: serve static files, fall back to index.html for client-side routing
-    let spa = ServeDir::new("web/shell/dist")
-        .not_found_service(ServeFile::new("web/shell/dist/index.html"));
+    let app = build_app(Arc::clone(&state), "web/shell/dist");
 
-    // Build router
-    let app = Router::new()
-        .route("/ws/shell", get(routes::shell_ws::shell_ws_handler))
-        .route("/api/forts", get(routes::api::list_forts))
-        .route("/api/session", get(routes::api::session))
-        .route("/api/services", get(routes::api::list_services))
-        .route("/api/notifications", get(routes::api::list_notifications))
-        .route("/api/notifications/read", post(routes::api::mark_read))
-        .route(
-            "/api/notifications/{id}/read",
-            post(routes::api::mark_one_read),
-        )
-        .route(
-            "/api/preferences/{service}",
-            get(routes::api::get_preference).put(routes::api::set_preference),
-        )
-        // Fort-scoped scope-server endpoints (must be before proxy catch-all)
-        .route(
-            "/forts/{fort}/api/services",
-            get(routes::api::fort_services),
-        )
-        .route("/forts/{fort}/api/session", get(routes::api::fort_session))
-        .route("/forts/{fort}/api/theme", get(routes::proxy::fort_theme))
-        .route(
-            "/forts/{fort}/api/admin/services",
-            any(routes::proxy::admin_services),
-        )
-        .route(
-            "/forts/{fort}/api/admin/services/{*rest}",
-            any(routes::proxy::admin_services),
-        )
-        .route(
-            "/forts/{fort}/ws/{*rest}",
-            any(routes::proxy::ws_proxy_handler),
-        )
-        // HTTP proxy (catch-all for everything else under /forts)
-        // WS upgrades are detected inside the handler
-        .route(
-            "/forts/{fort}/api/{*rest}",
-            any(routes::proxy::proxy_handler),
-        )
-        // SPA fallback (must be last)
-        .fallback_service(spa)
-        .with_state(Arc::clone(&state));
+    // Optional Prometheus listener, off unless configured.
+    let metrics_addr = metrics::metrics_listen_addr(
+        std::env::args().skip(1),
+        std::env::var(metrics::METRICS_ENV).ok(),
+    );
+    if let Some(addr) = metrics_addr {
+        let listener = tokio::net::TcpListener::bind(&addr)
+            .await
+            .unwrap_or_else(|e| {
+                log::error!("Failed to bind metrics listener {addr}: {e}");
+                std::process::exit(1);
+            });
+        log::info!("scope-server metrics listening on {addr}");
+        let router = metrics::metrics_router(Arc::clone(&state));
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, router).await {
+                log::error!("metrics listener failed: {e}");
+            }
+        });
+    }
 
     // Start discovery polling
     {
@@ -221,3 +199,62 @@ async fn main() {
         });
     axum::serve(listener, app).await.unwrap();
 }
+
+/// The main HTTP router. `/v1/health` and the API routes are mounted before
+/// the SPA fallback (static files from `spa_dir`, `index.html` otherwise).
+fn build_app(state: Arc<AppState>, spa_dir: &str) -> Router {
+    let spa =
+        ServeDir::new(spa_dir).not_found_service(ServeFile::new(format!("{spa_dir}/index.html")));
+    let track = || from_fn_with_state(Arc::clone(&state), metrics::track_proxy);
+
+    Router::new()
+        .route("/v1/health", get(metrics::health))
+        .route("/ws/shell", get(routes::shell_ws::shell_ws_handler))
+        .route("/api/forts", get(routes::api::list_forts))
+        .route("/api/session", get(routes::api::session))
+        .route("/api/services", get(routes::api::list_services))
+        .route("/api/notifications", get(routes::api::list_notifications))
+        .route("/api/notifications/read", post(routes::api::mark_read))
+        .route(
+            "/api/notifications/{id}/read",
+            post(routes::api::mark_one_read),
+        )
+        .route(
+            "/api/preferences/{service}",
+            get(routes::api::get_preference).put(routes::api::set_preference),
+        )
+        // Fort-scoped scope-server endpoints (must be before proxy catch-all)
+        .route(
+            "/forts/{fort}/api/services",
+            get(routes::api::fort_services),
+        )
+        .route("/forts/{fort}/api/session", get(routes::api::fort_session))
+        .route(
+            "/forts/{fort}/api/theme",
+            get(routes::proxy::fort_theme).layer(track()),
+        )
+        .route(
+            "/forts/{fort}/api/admin/services",
+            any(routes::proxy::admin_services).layer(track()),
+        )
+        .route(
+            "/forts/{fort}/api/admin/services/{*rest}",
+            any(routes::proxy::admin_services).layer(track()),
+        )
+        .route(
+            "/forts/{fort}/ws/{*rest}",
+            any(routes::proxy::ws_proxy_handler),
+        )
+        // HTTP proxy (catch-all for everything else under /forts)
+        // WS upgrades are detected inside the handler
+        .route(
+            "/forts/{fort}/api/{*rest}",
+            any(routes::proxy::proxy_handler).layer(track()),
+        )
+        // SPA fallback (must be last)
+        .fallback_service(spa)
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod app_tests;

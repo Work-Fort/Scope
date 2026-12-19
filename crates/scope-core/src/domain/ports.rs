@@ -15,6 +15,12 @@ pub type Result<T> = std::result::Result<T, crate::Error>;
 
 #[async_trait]
 pub trait Store: Send + Sync {
+    /// Liveness check: succeeds when the backing database answers a trivial
+    /// query. Used by the server's `/v1/health` endpoint.
+    async fn ping(&self) -> Result<()> {
+        self.get_active_fort().await.map(|_| ())
+    }
+
     // Fort config
     async fn list_forts(&self) -> Result<Vec<Fort>>;
     async fn get_fort(&self, name: &str) -> Result<Fort>;

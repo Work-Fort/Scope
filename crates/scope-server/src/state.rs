@@ -22,6 +22,8 @@ pub struct AppState {
     pub tokens: Mutex<HashMap<String, FortTokens>>,
     /// Passport URL per fort, set when Pylon returns a passport_url redirect.
     pub passport_urls: Mutex<HashMap<String, String>>,
+    /// Prometheus counters and gauges (`/metrics`).
+    pub metrics: Arc<crate::metrics::Metrics>,
 }
 
 /// Per-service open-action counts; a sync mutex so the (sync) subscriber
