@@ -204,6 +204,60 @@ export async function setCloseToTray(closeToTray: boolean): Promise<void> {
   await invokeTauri<void>('desktop_prefs_set', { closeToTray });
 }
 
+/** A Nexus lease on a bridged device (`device_bridge`). */
+export interface DeviceBridgeLease {
+  lease_id: string;
+  lessee: string;
+  vm_id?: string;
+  job_id?: string;
+  leased_at?: string;
+}
+
+/** One USB device the desktop device bridge sees. */
+export interface DeviceBridgeDevice {
+  local_id: string;
+  kind: string;
+  serial: string;
+  label: string;
+  /** Nexus device id (`rdev_...`) once registered. */
+  device_id: string | null;
+  lease: DeviceBridgeLease | null;
+  /** A stream to the device is open. */
+  streaming: boolean;
+}
+
+export type DeviceBridgeConnection =
+  | 'disabled'
+  | 'no_session'
+  | 'no_nexus'
+  | 'connecting'
+  | 'connected'
+  | 'offline';
+
+/** Desktop device bridge status (`get_device_bridge_status`). */
+export interface DeviceBridgeStatus {
+  enabled: boolean;
+  connection: DeviceBridgeConnection;
+  error: string | null;
+  devices: DeviceBridgeDevice[];
+  /** Address of the single-host TCP bridge, when it listens. */
+  local_listen: string | null;
+}
+
+/** Emitted whenever the device bridge status changes. */
+export const DEVICE_BRIDGE_STATUS_EVENT = 'workfort://device-bridge-status';
+
+export async function getDeviceBridgeStatus(): Promise<DeviceBridgeStatus | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<DeviceBridgeStatus>('get_device_bridge_status');
+}
+
+/** The device bridge kill-switch; resolves to the new status. */
+export async function setDeviceBridgeEnabled(enabled: boolean): Promise<DeviceBridgeStatus | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<DeviceBridgeStatus>('set_device_bridge_enabled', { enabled });
+}
+
 export async function getOidcSession(fort: string): Promise<OidcSessionView | null> {
   if (!isTauri()) return null;
   return invokeTauri<OidcSessionView | null>('get_oidc_session', { fort });
