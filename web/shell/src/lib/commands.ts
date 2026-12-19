@@ -201,11 +201,17 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
 
 /** A valid timestamp as ISO 8601 UTC (`…Z`), else undefined. */
+/**
+ * Normalize a timestamp to ISO 8601 UTC. Empty strings, non-finite or
+ * non-positive numbers, and anything at or before the Unix epoch are treated as
+ * absent: idle Allot windows report `resetsAt: 0`, which is "no reset", not 1970.
+ */
 function isoUtc(value: unknown): string | undefined {
   if (typeof value !== 'string' && typeof value !== 'number') return undefined;
   if (typeof value === 'string' && !value.trim()) return undefined;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+  if (typeof value === 'number' && (!Number.isFinite(value) || value <= 0)) return undefined;
+  const time = new Date(value).getTime();
+  return Number.isNaN(time) || time <= 0 ? undefined : new Date(time).toISOString();
 }
 
 // --- /quotas -------------------------------------------------------------
