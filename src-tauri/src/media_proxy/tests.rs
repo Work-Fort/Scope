@@ -282,6 +282,45 @@ fn secret_is_random_per_launch() {
     assert_ne!(a, b);
 }
 
+/// Several inline `<video>` players read the same and different ranges at
+/// once (#sharkfin#2112): every response is a whole, correct 206.
+#[tokio::test]
+async fn concurrent_signed_range_requests_stay_whole() {
+    let stub = stub().await;
+    let hx = harness(&stub.url).await;
+    let ranges: Vec<(usize, usize)> = (0..24)
+        .map(|i| {
+            let start = (i * 4_099) % (MEDIA_LEN - 10_000);
+            (start, start + 1_000 + i * 337)
+        })
+        .collect();
+    let tasks = ranges.iter().map(|&(start, end)| {
+        let url = format!("{}{MEDIA_PATH}?{SIGNED_QUERY}", hx.base);
+        async move {
+            let resp = client()
+                .get(url)
+                .header("range", format!("bytes={start}-{end}"))
+                .header("origin", "tauri://localhost")
+                .send()
+                .await
+                .unwrap();
+            let status = resp.status();
+            let range = resp.headers()["content-range"]
+                .to_str()
+                .unwrap()
+                .to_string();
+            (status, range, resp.bytes().await.unwrap())
+        }
+    });
+    let results = futures_util::future::join_all(tasks).await;
+    let data = media_bytes();
+    for ((start, end), (status, range, body)) in ranges.into_iter().zip(results) {
+        assert_eq!(status, 206);
+        assert_eq!(range, format!("bytes {start}-{end}/{MEDIA_LEN}"));
+        assert_eq!(&body[..], &data[start..=end], "bytes {start}-{end}");
+    }
+}
+
 #[tokio::test]
 async fn signed_media_streams_206_without_credentials() {
     let stub = stub().await;
