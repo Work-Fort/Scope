@@ -62,6 +62,7 @@ pub async fn shell_ws_handler(
 }
 
 async fn handle_shell_ws(mut socket: WebSocket, state: Arc<AppState>, headers: HeaderMap) {
+    let _connection = state.metrics.shell_ws_connection();
     let mut notify_rx = state.notify_tx.subscribe();
     let mut read_rx = state.read_tx.subscribe();
     let mut services_rx = state.services_tx.subscribe();
@@ -294,6 +295,7 @@ mod tests {
             proxy: scope_core::infra::proxy::ProxyHandler::new(),
             tokens: Mutex::new(HashMap::new()),
             passport_urls: Mutex::new(HashMap::new()),
+            metrics: Default::default(),
         });
         let app = axum::Router::new()
             .route("/ws/shell", get(shell_ws_handler))

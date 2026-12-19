@@ -372,6 +372,7 @@ mod tests {
             proxy: scope_core::infra::proxy::ProxyHandler::new(),
             tokens: Mutex::new(HashMap::new()),
             passport_urls: Mutex::new(HashMap::new()),
+            metrics: Default::default(),
         }
     }
 

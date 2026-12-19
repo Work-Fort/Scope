@@ -13,6 +13,12 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// Closes the connection pool; every later query fails. Lets tests
+    /// simulate an unreachable store.
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
     pub async fn open(path: &str) -> Result<Self, Error> {
         let path = path
             .strip_prefix("sqlite://")
@@ -163,6 +169,11 @@ fn str_to_level(s: &str) -> NotificationLevel {
 
 #[async_trait]
 impl Store for SqliteStore {
+    async fn ping(&self) -> crate::domain::ports::Result<()> {
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
     async fn list_forts(&self) -> crate::domain::ports::Result<Vec<Fort>> {
         let rows = sqlx::query("SELECT name, local, pylon, active FROM forts")
             .fetch_all(&self.pool)

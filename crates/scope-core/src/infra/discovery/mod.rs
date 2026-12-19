@@ -1,5 +1,6 @@
 pub mod notifications;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +20,8 @@ enum PylonFetch {
 pub struct ServiceDiscovery {
     client: Client,
     services: Arc<RwLock<Vec<TrackedService>>>,
+    /// Failed Pylon catalog refreshes (network, status or decode errors).
+    errors: AtomicU64,
 }
 
 impl Default for ServiceDiscovery {
@@ -40,7 +43,13 @@ impl ServiceDiscovery {
         Self {
             client,
             services: Arc::new(RwLock::new(Vec::new())),
+            errors: AtomicU64::new(0),
         }
+    }
+
+    /// Total failed Pylon discovery refreshes since start.
+    pub fn errors_total(&self) -> u64 {
+        self.errors.load(Ordering::Relaxed)
     }
 
     /// Probe all service URLs in a fort, parse /ui/health manifests.
@@ -103,6 +112,14 @@ impl ServiceDiscovery {
     }
 
     async fn request_pylon_services(&self, fort: &Fort, token: Option<&str>) -> PylonFetch {
+        let result = self.request_pylon_services_inner(fort, token).await;
+        if matches!(result, PylonFetch::Error) && fort.pylon.is_some() {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+        }
+        result
+    }
+
+    async fn request_pylon_services_inner(&self, fort: &Fort, token: Option<&str>) -> PylonFetch {
         let Some(pylon_url) = fort.pylon.as_deref() else {
             return PylonFetch::Error;
         };
@@ -326,6 +343,54 @@ mod tests {
         let discovery = ServiceDiscovery::new();
         discovery.probe_all(&fort).await;
         assert!(discovery.services().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn counts_failed_pylon_refreshes_only() {
+        use axum::http::StatusCode;
+        let app = Router::new()
+            .route(
+                "/broken/api/services",
+                get(|| async {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({})),
+                    )
+                }),
+            )
+            .route(
+                "/expired/api/services",
+                get(|| async { StatusCode::UNAUTHORIZED }),
+            )
+            .route(
+                "/ok/api/services",
+                get(|| async { Json(serde_json::json!({})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let fort = |path: &str| Fort {
+            name: "test".into(),
+            local: false,
+            pylon: Some(format!("http://{addr}/{path}")),
+            services: vec![],
+        };
+
+        let discovery = ServiceDiscovery::new();
+        assert_eq!(discovery.errors_total(), 0);
+        discovery.fetch_from_pylon(&fort("ok"), None).await;
+        discovery.fetch_from_pylon(&fort("expired"), None).await;
+        assert_eq!(discovery.errors_total(), 0);
+        discovery.fetch_from_pylon(&fort("broken"), None).await;
+        discovery.probe_and_merge_pylon(&fort("broken"), None).await;
+        assert_eq!(discovery.errors_total(), 2);
+        // A fort without a Pylon URL is not a refresh failure.
+        let mut no_pylon = fort("ok");
+        no_pylon.pylon = None;
+        discovery.fetch_from_pylon(&no_pylon, None).await;
+        assert_eq!(discovery.errors_total(), 2);
     }
 
     #[tokio::test]
