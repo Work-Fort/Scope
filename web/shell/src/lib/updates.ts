@@ -1,4 +1,3 @@
-import { dictationState } from './dictation';
 import { addBanner, removeBanner } from '../stores/banners';
 
 export interface UpdateAvailableDetail {
@@ -81,12 +80,11 @@ export function hasPendingWork(doc: Document = document, options: PendingWorkOpt
 }
 
 /**
- * Returns true if the user is mid-dictation, recently interacted with an input,
- * has an open modal dialog or drawer, or has non-empty unsaved text in a
+ * Returns true if the user recently interacted with an input, has an open
+ * modal dialog or drawer, or has non-empty unsaved text in a
  * visible input. Open shadow roots are searched too.
  */
 export function isShellBusyForReload(): boolean {
-  if (dictationState() !== 'idle') return true;
   if (Date.now() - lastUserInputAt < RECENT_INPUT_WINDOW_MS) return true;
   return hasPendingWork(document, { dialogs: true });
 }

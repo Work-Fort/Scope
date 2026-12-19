@@ -1,12 +1,5 @@
 import { For, Show, createEffect, createSignal, onCleanup, type Component } from 'solid-js';
 import { Portal } from '@solidjs/web';
-import { hasNativeDictation } from '../lib/mobile';
-import {
-  dictationModel,
-  dictationModels,
-  setWhisperModel,
-  type WhisperModelId,
-} from '../lib/dictation';
 import {
   CLOCK_OPTIONS,
   clockPreference,
@@ -126,11 +119,9 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                 </void-row>
                 <void-row>
                   <void-row-text><span>Text zoom</span></void-row-text>
-                  {/* Digits only: keep the floating dictation button away from it. */}
                   <void-number-input
                     label="Text zoom"
                     unit="%"
-                    data-wf-voice="off"
                     prop:min={percent(MIN_TEXT_SCALE)}
                     prop:max={percent(MAX_TEXT_SCALE)}
                     prop:step={percent(TEXT_SCALE_STEP)}
@@ -150,21 +141,6 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                     <void-segmented-control-item value="right">Right</void-segmented-control-item>
                   </void-segmented-control>
                 </void-row>
-                <Show when={hasNativeDictation()}>
-                  <void-row>
-                    <void-row-text><span>Voice model</span></void-row-text>
-                    <void-select>
-                      <select
-                        aria-label="Voice model"
-                        onChange={(e) => setWhisperModel(e.currentTarget.value as WhisperModelId)}
-                      >
-                        <For each={dictationModels()}>
-                          {(id) => <option value={id} selected={id === dictationModel()}>{id}</option>}
-                        </For>
-                      </select>
-                    </void-select>
-                  </void-row>
-                </Show>
               </void-rows>
             </void-tabs-content>
             <void-tabs-content value="notifications">

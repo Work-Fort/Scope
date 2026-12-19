@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import SettingsDialog from './settings-dialog';
-import { initDictation } from '../lib/dictation';
 import { clockPreference, setClockPreference } from '../lib/hour-cycle';
 import { isShellBusyForReload } from '../lib/updates';
 import { applyHandedness, applyTextScale, applyTheme, handedness, textScale, theme } from '../stores/theme';
@@ -22,7 +21,6 @@ describe('SettingsDialog', () => {
   const segments = (label: string) =>
     [...segmented(label).children].map((el) => [(el as Control).value ?? el.getAttribute('value'), el.textContent]);
   const textSize = () => document.querySelector('void-number-input') as Control;
-  const voice = () => document.querySelector<HTMLSelectElement>('select[aria-label="Voice model"]');
   /** What the component does when the user changes it. */
   const change = (el: Control, value: unknown) => {
     el.value = value;
@@ -103,35 +101,6 @@ describe('SettingsDialog', () => {
     applyTextScale(1.2);
     flush();
     expect(textSize().value).toBe(120);
-  });
-
-  it('hides Voice model without native dictation', () => {
-    mount();
-    expect(voice()).toBeNull();
-  });
-
-  it('lists every voice model, shows the current one and sets it directly', () => {
-    const setWhisperModel = vi.fn((model: string) => {
-      window.dispatchEvent(new CustomEvent('workfort:dictation-state', { detail: { model } }));
-    });
-    window.WorkFortAndroid = {
-      startDictation: () => {},
-      setWhisperModel,
-    } as unknown as typeof window.WorkFortAndroid;
-    initDictation();
-    mount();
-    expect([...voice()!.options].map((o) => o.value)).toEqual(['live.en', 'tiny.en', 'base.en', 'small.en']);
-    expect(voice()!.value).toBe('live.en');
-
-    voice()!.value = 'base.en';
-    voice()!.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(setWhisperModel).toHaveBeenCalledWith('base.en');
-    expect(voice()!.value).toBe('base.en');
-
-    // The app reports another model: the select follows.
-    setWhisperModel('tiny.en');
-    flush();
-    expect(voice()!.value).toBe('tiny.en');
   });
 
   it('holds back an MFE auto-reload while open', () => {

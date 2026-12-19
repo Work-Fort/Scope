@@ -1,8 +1,6 @@
 import { type Component, Show, For, onCleanup, createEffect } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import NavBar from './nav-bar';
-import DictationBar from './dictation-bar';
-import DictationTrigger from './dictation-trigger';
 import { sortedBanners, dismissBanner } from '../stores/banners';
 import { toasts, dismissToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
@@ -94,9 +92,6 @@ const ShellLayout: Component<{
         </For>
       </div>
       <NavBar hasSidebar={Boolean(props.sidebar)} />
-      <div class="shell-dictation">
-        <DictationBar />
-      </div>
       <Show when={props.sidebar}>
         <aside
           ref={sidebarSwipe({
@@ -132,7 +127,6 @@ const ShellLayout: Component<{
       <main class="shell-content">
         {props.children}
       </main>
-      <DictationTrigger />
       <Show when={textScaleHudVisible()}>
         <div class="text-scale-hud" role="status" aria-live="polite">
           Text zoom {Math.round(textScale() * 100)}%

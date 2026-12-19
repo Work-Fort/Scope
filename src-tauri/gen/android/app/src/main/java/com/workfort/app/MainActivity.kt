@@ -1,7 +1,6 @@
 package com.workfort.app
 
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
 import android.text.format.DateFormat
@@ -25,14 +24,9 @@ class MainActivity : TauriActivity() {
     private var isDarkSystemBars = true
     @Volatile private var pendingCallbackUrl: String? = null
     @Volatile private var pendingRoute: String? = null
-    lateinit var whisperDictation: WhisperDictationManager
-        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         UserCaExporter.exportUserCasToEnv(this)
-        whisperDictation = WhisperDictationManager(this) { eventName, jsonPayload ->
-            dispatchJsonEventToWebView(eventName, jsonPayload)
-        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -60,6 +54,8 @@ class MainActivity : TauriActivity() {
         // intent was already handled by the previous instance.
         if (savedInstanceState == null) handleIncomingIntent(intent)
 
+        LegacyDictationCleanup.run(this)
+
         if (SecureSessionStore(this).load() != null && !SharkfinNotificationService.isRunning) {
             SharkfinNotificationService.start(this)
         }
@@ -76,19 +72,6 @@ class MainActivity : TauriActivity() {
         dispatchHourCycleToWebView()
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray,
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_RECORD_AUDIO) {
-            val granted = grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
-            whisperDictation.onPermissionResult(granted)
-        }
-    }
-
     override fun onDestroy() {
         if (current?.get() === this) current = null
         fullscreenVideo?.destroy()
@@ -97,7 +80,6 @@ class MainActivity : TauriActivity() {
         shellBack = null
         shellBackCallback?.remove()
         shellBackCallback = null
-        whisperDictation.shutdown()
         super.onDestroy()
     }
 
@@ -253,15 +235,8 @@ class MainActivity : TauriActivity() {
         wv.post { wv.evaluateJavascript(js, null) }
     }
 
-    private fun dispatchJsonEventToWebView(eventName: String, jsonPayload: String) {
-        val wv = webView ?: return
-        val js = "window.dispatchEvent(new CustomEvent('$eventName', { detail: $jsonPayload }));"
-        wv.post { wv.evaluateJavascript(js, null) }
-    }
-
     companion object {
         const val REQ_POST_NOTIFICATIONS = 1001
-        const val REQ_RECORD_AUDIO = 1002
 
         /** Window event asking the shell to hand a refreshed OIDC token to the notification service. */
         const val NOTIFICATION_AUTH_EVENT = "workfort:android-notification-auth"

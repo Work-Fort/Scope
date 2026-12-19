@@ -31,12 +31,11 @@
 
 .shell-layout {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: 240px minmax(0, 1fr);
   grid-template-areas:
-    "nav       nav"
-    "dictation dictation"
-    "sidebar   content";
+    "nav     nav"
+    "sidebar content";
   height: 100%;
   width: 100%;
   max-width: 100%;
@@ -47,14 +46,13 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
     "nav"
-    "dictation"
     "content";
 }
 
 /* Shell banners (update ready, service disconnected, conflicts) float as
    cards over the top of the screen instead of taking a grid row, so showing
    or dismissing one never moves the nav bar or the app below it (#scope#1270).
-   Above the mobile sidebar (105), the dictation button (115) and the text zoom
+   Above the mobile sidebar (105) and the text zoom
    HUD (120); below Voidable modals (300) and toasts (400). Only the cards take
    pointer events: the space around them stays usable. */
 .shell-banners {
@@ -139,12 +137,6 @@
 .shell-nav,
 void-nav-bar {
   grid-area: nav;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.shell-dictation {
-  grid-area: dictation;
   min-width: 0;
   max-width: 100%;
 }
@@ -644,7 +636,6 @@ void-nav-bar {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
       "nav"
-      "dictation"
       "content";
   }
 
@@ -768,119 +759,6 @@ void-nav-bar {
   font-weight: var(--void-weight-semibold);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   white-space: nowrap;
-}
-
-/* --- On-device Whisper dictation --- */
-.dictation-fab {
-  position: fixed;
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  z-index: 115;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--void-color-bg-elevated);
-  border: 1px solid var(--void-color-border);
-  border-radius: 999px;
-  color: var(--void-color-text);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
-  cursor: pointer;
-  transition: color 0.15s, background 0.15s, border-color 0.15s, transform 0.15s;
-}
-
-.dictation-fab:hover {
-  background: var(--void-color-bg-hover);
-}
-
-.dictation-fab--active {
-  color: var(--void-color-error);
-  background: var(--void-color-bg-active);
-  border-color: var(--void-color-error);
-  transform: scale(1.06);
-}
-
-.dictation-fab--busy {
-  color: var(--void-color-primary);
-  background: var(--void-color-bg-elevated);
-  border-color: var(--void-color-primary);
-}
-
-.dictation-bar {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--void-space-sm);
-  padding: var(--void-space-xs) var(--void-space-md);
-  background: var(--void-color-bg-elevated);
-  border-bottom: 1px solid var(--void-color-border);
-  font-size: var(--void-text-sm);
-  color: var(--void-color-text);
-}
-
-.dictation-bar__status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--void-space-sm);
-  min-width: 0;
-}
-
-.dictation-bar__pulse {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--void-color-error);
-  transition: transform 0.12s ease-out;
-  flex-shrink: 0;
-}
-
-.dictation-bar__label {
-  font-weight: var(--void-weight-medium);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dictation-bar__progress {
-  flex: 1 1 80px;
-  max-width: 180px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--void-color-bg);
-  overflow: hidden;
-}
-
-.dictation-bar__progress-fill {
-  height: 100%;
-  background: var(--void-color-primary);
-  transition: width 0.15s ease-out;
-}
-
-.dictation-bar__actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--void-space-xs);
-  margin-left: auto;
-}
-
-.dictation-bar__btn {
-  padding: var(--void-space-xs) var(--void-space-sm);
-  border: 1px solid var(--void-color-border);
-  border-radius: var(--void-radius-sm);
-  background: transparent;
-  color: var(--void-color-text-secondary);
-  font-family: inherit;
-  font-size: var(--void-text-xs);
-  font-weight: var(--void-weight-medium);
-  cursor: pointer;
-}
-
-.dictation-bar__btn--primary {
-  background: var(--void-color-primary);
-  border-color: var(--void-color-primary);
-  color: var(--void-white);
 }
 
 /* Undecorated Tauri desktop window: the top bar is the drag handle
