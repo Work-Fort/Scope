@@ -1,4 +1,3 @@
-import { initDictation } from './dictation';
 import { clearFortLocation } from './last-location';
 
 export interface OidcSessionView {
@@ -95,12 +94,6 @@ interface WorkFortAndroidBridge {
   is24HourFormat?(): boolean;
   consumePendingCallbackUrl(): string;
   consumePendingRoute(): string;
-  startDictation?(): void;
-  stopDictation?(): void;
-  cancelDictation?(): void;
-  getDictationStatus?(): string;
-  setWhisperModel?(modelId: string): void;
-  downloadWhisperModel?(modelId: string): void;
   /**
    * While on, Android Back is sent to the page as `workfort:android-back`
    * instead of navigating the WebView (`mobile-back.ts`).
@@ -161,25 +154,6 @@ declare global {
      * service UI loads, and only in the desktop app.
      */
     __WORKFORT_PROVIDER_SIGNIN__?: WorkFortProviderSignIn;
-    WorkFortVoice?: {
-      available: () => boolean;
-      start: (options?: {
-        target?: HTMLElement | null;
-        onPartial?: (text: string) => void;
-        onResult?: (text: string, detail: unknown) => void;
-      }) => void;
-      toggle: (options?: {
-        target?: HTMLElement | null;
-        onPartial?: (text: string) => void;
-        onResult?: (text: string, detail: unknown) => void;
-      }) => void;
-      stop: () => void;
-      cancel: () => void;
-      getStatus: () => unknown;
-      subscribe: (listener: (status: unknown) => void) => () => void;
-      setModel: (modelId: 'live.en' | 'tiny.en' | 'base.en' | 'small.en') => void;
-      downloadModel: (modelId: 'live.en' | 'tiny.en' | 'base.en' | 'small.en') => void;
-    };
   }
 }
 
@@ -194,10 +168,6 @@ export function isAndroid(): boolean {
 /** Tauri on a desktop OS (Linux/macOS/Windows), not the Android app. */
 export function isTauriDesktop(): boolean {
   return isTauri() && !isAndroid();
-}
-
-export function hasNativeDictation(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid?.startDictation);
 }
 
 async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -770,7 +740,6 @@ export function tauriShimsReady(): Promise<void> {
  *   media files to Downloads, through Rust's link rules (`external_links.rs`).
  */
 export function installTauriShims(): void {
-  initDictation();
   if (shimsInstalled || !isTauri()) return;
   shimsInstalled = true;
 
