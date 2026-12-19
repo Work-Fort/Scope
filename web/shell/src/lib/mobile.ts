@@ -181,6 +181,29 @@ export async function getServiceBadges(): Promise<Record<string, number> | null>
   return invokeTauri<Record<string, number>>('get_service_badges');
 }
 
+/** Desktop tray preferences (`tray.rs`). */
+export interface DesktopPrefs {
+  /** Closing the window hides it to the tray instead of quitting. */
+  close_to_tray: boolean;
+  /** Started with `--background` (e.g. by `workfort.service`): closing always hides. */
+  background: boolean;
+  /** The tray icon exists; without one closing always quits. */
+  tray: boolean;
+}
+
+/** Emitted when the tray menu's "Open Settings…" is chosen. */
+export const DESKTOP_OPEN_SETTINGS_EVENT = 'workfort://open-settings';
+
+export async function getDesktopPrefs(): Promise<DesktopPrefs | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<DesktopPrefs>('desktop_prefs_get');
+}
+
+export async function setCloseToTray(closeToTray: boolean): Promise<void> {
+  if (!isTauriDesktop()) return;
+  await invokeTauri<void>('desktop_prefs_set', { closeToTray });
+}
+
 export async function getOidcSession(fort: string): Promise<OidcSessionView | null> {
   if (!isTauri()) return null;
   return invokeTauri<OidcSessionView | null>('get_oidc_session', { fort });

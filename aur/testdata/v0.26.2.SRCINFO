@@ -26,6 +26,7 @@ pkgbase = workfort
 	depends = gst-plugins-base
 	depends = gst-plugins-good
 	depends = gst-libav
+	depends = libayatana-appindicator
 	optdepends = xdg-utils: open sign-in in the default browser
 	optdepends = libnotify: desktop notification daemon client
 	options = !lto

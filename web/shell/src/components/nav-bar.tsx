@@ -1,10 +1,17 @@
-import { Show, createSignal, type Component } from 'solid-js';
+import { Show, createSignal, onSettled, type Component } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import { useParams } from '@solidjs/router';
 import { clearServiceBadges } from '../stores/service-badges';
 import { handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
-import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
+import {
+  DESKTOP_OPEN_SETTINGS_EVENT,
+  isTauri,
+  isTauriDesktop,
+  listenTauri,
+  oidcLogout,
+  stopAndroidNotifications,
+} from '../lib/mobile';
 import { clearPreferencesSession } from '../lib/preferences';
 import { clearFortLocation } from '../lib/last-location';
 import AppLauncher from './app-launcher';
@@ -24,6 +31,21 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
     setSettingsOpen(true);
   }
   const [confirmRefreshOpen, setConfirmRefreshOpen] = createSignal(false);
+
+  // The tray menu's "Open Settings…" (desktop; Rust shows the window first).
+  onSettled(() => {
+    if (!isTauriDesktop()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listenTauri<null>(DESKTOP_OPEN_SETTINGS_EVENT, () => openSettings('general')).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  });
 
   function handleForceRefresh() {
     if (hasUnsavedWork()) setConfirmRefreshOpen(true);

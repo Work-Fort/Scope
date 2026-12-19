@@ -23,6 +23,7 @@ import {
 import ThemeSettings from './theme-settings';
 import AboutSettings from './about-settings';
 import NotificationSoundSettings from './notification-sound-settings';
+import TraySettings from './tray-settings';
 import { voidOn } from '../lib/void-events';
 
 const percent = (scale: number) => Math.round(scale * 100);
@@ -141,6 +142,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                     <void-segmented-control-item value="right">Right</void-segmented-control-item>
                   </void-segmented-control>
                 </void-row>
+                <TraySettings />
               </void-rows>
             </void-tabs-content>
             <void-tabs-content value="notifications">
