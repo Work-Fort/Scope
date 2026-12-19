@@ -16,6 +16,8 @@ import {
   isAndroid,
   isTauri,
   startAndroidNotifications,
+  setAndroidNotificationAuth,
+  installAndroidNotificationAuthRefresh,
 } from '../lib/mobile';
 
 const LOCAL_POLL_INTERVAL = 30_000;
@@ -339,6 +341,8 @@ export function startPolling(fort: string, info?: FortInfo): void {
               const creds = await getMobileServiceCredentials(fort).catch(() => null);
               if (creds) {
                 startAndroidNotifications(creds.server_url, creds.session_token, creds.fort_name);
+                setAndroidNotificationAuth(creds);
+                installAndroidNotificationAuthRefresh(fort);
               }
             }
           } else {

@@ -58,6 +58,22 @@ class WorkFortJsBridge(private val activity: MainActivity) {
         }
     }
 
+    /**
+     * Hands the fort's OIDC access token and the services advertising a
+     * `notification_path` (JSON array of `{name, base_url, notification_path}`) to the
+     * notification service, which keeps one stream per service besides Sharkfin's.
+     * The shell calls it after `startNotificationService` and whenever the service
+     * asks for a refreshed token (`workfort:android-notification-auth`).
+     */
+    @JavascriptInterface
+    fun setNotificationAuth(oidcToken: String, servicesJson: String) {
+        val store = SecureSessionStore(activity)
+        if (store.load() == null) return
+        val services = FortNotificationStreams.parseServices(servicesJson)
+        store.saveNotificationAuth(oidcToken, FortNotificationStreams.servicesToJson(services))
+        SharkfinNotificationService.updateAuth(activity)
+    }
+
     @JavascriptInterface
     fun stopNotificationService() {
         SecureSessionStore(activity).clearToken()
@@ -90,6 +106,12 @@ class WorkFortJsBridge(private val activity: MainActivity) {
             put("connected", SharkfinNotificationService.isConnected)
             put("lastNotificationId", store.getLastNotificationId())
             put("lastError", SharkfinNotificationService.lastError ?: JSONObject.NULL)
+            put(
+                "streams",
+                JSONObject().apply {
+                    SharkfinNotificationService.streamStatus.forEach { (name, connected) -> put(name, connected) }
+                },
+            )
             put("batteryOptimizationIgnored", batteryIgnored)
             put("notificationsGranted", notificationsGranted)
             put("muted", currentPrefs.muted)

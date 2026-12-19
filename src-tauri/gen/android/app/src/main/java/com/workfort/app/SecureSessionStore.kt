@@ -18,7 +18,8 @@ data class SavedMobileSession(
 )
 
 /**
- * Persists the Sharkfin session token and replay cursor encrypted with an
+ * Persists the Sharkfin session token and replay cursor (plus the fort's OIDC
+ * access token, notification services and their cursors) with tokens encrypted by an
  * AndroidKeyStore AES-256-GCM key so the foreground service can start on boot.
  */
 class SecureSessionStore(context: Context) {
@@ -37,7 +38,12 @@ class SecureSessionStore(context: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         val encrypted = cipher.doFinal(sessionToken.toByteArray(Charsets.UTF_8))
 
-        prefs.edit()
+        val editor = prefs.edit()
+        if (existing == null || existing.serverUrl != cleanUrl) {
+            // Another fort: its services' replay cursors do not apply.
+            prefs.all.keys.filter { it.startsWith(KEY_SERVICE_CURSOR_PREFIX) }.forEach { editor.remove(it) }
+        }
+        editor
             .putString(KEY_SERVER_URL, cleanUrl)
             .putString(KEY_FORT_NAME, fortName)
             .putString(KEY_TOKEN_ENC, Base64.encodeToString(encrypted, Base64.NO_WRAP))
@@ -84,7 +90,69 @@ class SecureSessionStore(context: Context) {
         prefs.edit()
             .remove(KEY_TOKEN_ENC)
             .remove(KEY_TOKEN_IV)
+            .remove(KEY_OIDC_ENC)
+            .remove(KEY_OIDC_IV)
             .apply()
+    }
+
+    /**
+     * Stores the fort's OIDC access token (encrypted) used by the non-Sharkfin
+     * notification streams, and the services advertising a `notification_path`
+     * (JSON, see [FortNotificationStreams.parseServices]). A blank token is dropped.
+     * The refresh token stays with Scope's Rust store, which refreshes on request.
+     */
+    fun saveNotificationAuth(oidcToken: String?, servicesJson: String?) {
+        val editor = prefs.edit()
+        val token = oidcToken?.trim().orEmpty()
+        if (token.isEmpty()) {
+            editor.remove(KEY_OIDC_ENC).remove(KEY_OIDC_IV)
+        } else {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val encrypted = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
+            editor
+                .putString(KEY_OIDC_ENC, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .putString(KEY_OIDC_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+        }
+        if (servicesJson != null) {
+            editor.putString(KEY_SERVICES, servicesJson)
+        }
+        editor.apply()
+    }
+
+    fun loadOidcToken(): String? {
+        val encB64 = prefs.getString(KEY_OIDC_ENC, null) ?: return null
+        val ivB64 = prefs.getString(KEY_OIDC_IV, null) ?: return null
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                getOrCreateKey(),
+                GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)),
+            )
+            String(cipher.doFinal(Base64.decode(encB64, Base64.NO_WRAP)), Charsets.UTF_8).ifEmpty { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun loadNotificationServices(): List<NotificationServiceEndpoint> =
+        FortNotificationStreams.parseServices(prefs.getString(KEY_SERVICES, null))
+
+    /** Replay cursor of a non-Sharkfin service's notification stream. */
+    fun getServiceCursor(service: String): Long = prefs.getLong(KEY_SERVICE_CURSOR_PREFIX + service, 0L)
+
+    fun updateServiceCursor(service: String, id: Long): Long {
+        if (id <= 0L) return getServiceCursor(service)
+        synchronized(this) {
+            val key = KEY_SERVICE_CURSOR_PREFIX + service
+            val current = prefs.getLong(key, 0L)
+            if (id > current) {
+                prefs.edit().putLong(key, id).apply()
+                return id
+            }
+            return current
+        }
     }
 
     private fun getOrCreateKey(): SecretKey {
@@ -115,5 +183,9 @@ class SecureSessionStore(context: Context) {
         private const val KEY_TOKEN_ENC = "token_enc"
         private const val KEY_TOKEN_IV = "token_iv"
         private const val KEY_LAST_ID = "last_notification_id"
+        private const val KEY_OIDC_ENC = "oidc_token_enc"
+        private const val KEY_OIDC_IV = "oidc_token_iv"
+        private const val KEY_SERVICES = "notification_services"
+        private const val KEY_SERVICE_CURSOR_PREFIX = "service_cursor."
     }
 }

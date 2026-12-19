@@ -68,7 +68,29 @@ object NotificationProtocol {
             clean.startsWith("wss://") || clean.startsWith("ws://") -> clean
             else -> "wss://$clean"
         }
+        return buildStreamUrl(
+            endpointUrl = "$wsBase/notifications/subscribe",
+            since = since,
+            pingIntervalSec = pingIntervalSec,
+            pongTimeoutSec = pongTimeoutSec,
+            delaySec = delaySec,
+            surface = surface,
+        )
+    }
 
+    /**
+     * Adds the subscribe query (keepalive, `full_body`, `delay`, replay `since`,
+     * `surface`) to a notification WebSocket endpoint, e.g. a non-Sharkfin service's
+     * advertised `notification_path` ([FortNotificationStreams.serviceEndpointUrl]).
+     */
+    fun buildStreamUrl(
+        endpointUrl: String,
+        since: Long?,
+        pingIntervalSec: Int = DEFAULT_PING_INTERVAL_SEC,
+        pongTimeoutSec: Int = DEFAULT_PONG_TIMEOUT_SEC,
+        delaySec: Int? = DEFAULT_DELAY_SEC,
+        surface: String? = DEFAULT_SURFACE,
+    ): String {
         val params = mutableListOf(
             "ping_interval=${pingIntervalSec}s",
             "pong_timeout=${pongTimeoutSec}s",
@@ -84,7 +106,8 @@ object NotificationProtocol {
         if (!cleanSurface.isNullOrEmpty()) {
             params.add("surface=${URLEncoder.encode(cleanSurface, "UTF-8")}")
         }
-        return "$wsBase/notifications/subscribe?${params.joinToString("&")}"
+        val sep = if (endpointUrl.contains('?')) "&" else "?"
+        return "$endpointUrl$sep${params.joinToString("&")}"
     }
 
     fun isUrgent(frame: IncomingFrame.Message): Boolean {

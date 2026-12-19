@@ -44,6 +44,53 @@ pub struct MobileServiceCredentials {
     pub server_url: String,
     pub session_token: String,
     pub last_notification_id: i64,
+    /// The fort's OIDC access token, for the non-Sharkfin notification streams
+    /// (refreshed first when it is about to expire or `force_refresh` asked).
+    /// The refresh token never leaves this store.
+    #[serde(default)]
+    pub oidc_token: Option<String>,
+    /// Other services advertising a `notification_path` (Flow, ...).
+    #[serde(default)]
+    pub notification_services: Vec<MobileNotificationService>,
+}
+
+/// A fort service the Android notification service keeps a stream open to.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct MobileNotificationService {
+    pub name: String,
+    pub base_url: String,
+    pub notification_path: String,
+}
+
+/// Refresh the mobile OIDC token when it expires within this margin.
+const MOBILE_TOKEN_EXPIRY_MARGIN: Duration = Duration::from_secs(120);
+
+/// The connected services, other than Sharkfin (by name), that advertise a
+/// `notification_path`; Android keeps Sharkfin's stream on its session token.
+fn mobile_notification_services(
+    services: &[scope_core::domain::TrackedService],
+) -> Vec<MobileNotificationService> {
+    services
+        .iter()
+        .filter(|s| s.connected && s.name != scope_core::domain::SHARKFIN_SERVICE)
+        .filter_map(|s| {
+            let path = s.notification_path.as_deref()?.trim();
+            let base_url = s.base_url.trim().trim_end_matches('/');
+            (!path.is_empty() && !base_url.is_empty()).then(|| MobileNotificationService {
+                name: s.name.clone(),
+                base_url: base_url.to_string(),
+                notification_path: path.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Whether the mobile OIDC token must be refreshed before it is handed out.
+fn mobile_token_needs_refresh(token: Option<&str>, force: bool) -> bool {
+    force
+        || token.is_none_or(|t| {
+            t.trim().is_empty() || oidc::jwt_expires_within(t, MOBILE_TOKEN_EXPIRY_MARGIN)
+        })
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -338,6 +385,7 @@ pub async fn get_oidc_session(
 pub async fn get_mobile_service_credentials(
     state: State<'_, AppState>,
     fort: String,
+    force_refresh: Option<bool>,
 ) -> Result<Option<MobileServiceCredentials>, String> {
     let Some(row) = state
         .store
@@ -348,8 +396,27 @@ pub async fn get_mobile_service_credentials(
         return Ok(None);
     };
 
-    let Some(token) = row.session_token.filter(|t| !t.is_empty()) else {
+    let Some(token) = row.session_token.clone().filter(|t| !t.is_empty()) else {
         return Ok(None);
+    };
+
+    let mut oidc_token = row.oidc_token.clone().filter(|t| !t.trim().is_empty());
+    let has_refresh = row
+        .oidc_refresh_token
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty());
+    if has_refresh
+        && mobile_token_needs_refresh(oidc_token.as_deref(), force_refresh.unwrap_or(false))
+    {
+        if let Some(fresh) = refresh_oidc_token(&state, &fort).await {
+            oidc_token = Some(fresh);
+        }
+    }
+
+    let notification_services = if row.pylon_url.is_some() {
+        mobile_notification_services(&refresh_fort_services(&state, &fort).await)
+    } else {
+        Vec::new()
     };
 
     Ok(Some(MobileServiceCredentials {
@@ -357,6 +424,8 @@ pub async fn get_mobile_service_credentials(
         server_url: row.server_url,
         session_token: token,
         last_notification_id: row.last_notification_id,
+        oidc_token,
+        notification_services,
     }))
 }
 
@@ -1060,6 +1129,47 @@ pub async fn update_notification_cursor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_notification_services_skip_sharkfin_disconnected_and_pathless() {
+        let mut offline = service(
+            "hive",
+            "https://hive.example",
+            Some("/notifications/subscribe"),
+        );
+        offline.connected = false;
+        let services = vec![
+            service(
+                "sharkfin",
+                "https://sf.example",
+                Some("/notifications/subscribe"),
+            ),
+            service(
+                "flow",
+                "https://flow.example/",
+                Some(" /notifications/subscribe "),
+            ),
+            service("nexus", "https://nexus.example", None),
+            offline,
+        ];
+        assert_eq!(
+            mobile_notification_services(&services),
+            vec![MobileNotificationService {
+                name: "flow".into(),
+                base_url: "https://flow.example".into(),
+                notification_path: "/notifications/subscribe".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn mobile_token_refreshes_when_missing_or_forced() {
+        assert!(mobile_token_needs_refresh(None, false));
+        assert!(mobile_token_needs_refresh(Some("  "), false));
+        // Not a JWT: no expiry to check, so kept unless forced.
+        assert!(!mobile_token_needs_refresh(Some("opaque"), false));
+        assert!(mobile_token_needs_refresh(Some("opaque"), true));
+    }
 
     fn service(
         name: &str,

@@ -35,14 +35,32 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground service that maintains a persistent Sharkfin `/notifications/subscribe`
- * WebSocket across Android Doze and high-latency/intermittent VPN+Starlink links.
+ * WebSocket across Android Doze and high-latency/intermittent VPN+Starlink links,
+ * plus one stream per other discovered fort service that advertises a
+ * `notification_path` (Flow, ...). Those streams authenticate with the fort's OIDC
+ * access token and resume from their own replay cursors; on an auth failure the
+ * service asks Scope's shell for a refreshed token (`workfort:android-notification-auth`).
  */
 class SharkfinNotificationService : Service() {
     private data class PostedNotification(
         val notifId: Int,
+        val service: String,
         val channel: String,
         val messageId: Long,
     )
+
+    /** One notification WebSocket: Sharkfin's (session token) or another service's (OIDC token). */
+    private inner class Stream(val service: String, var endpointUrl: String?) {
+        val isSharkfin: Boolean get() = endpointUrl == null
+        @Volatile var webSocket: WebSocket? = null
+        var reconnectAttempt = 0
+        var lastRxElapsedMs = 0L
+        var reconnectRunnable: Runnable? = null
+        var connected = false
+        /** The service rejected the OIDC token; waiting for the shell to hand a fresh one. */
+        var awaitingAuth = false
+        var closed = false
+    }
 
     private lateinit var sessionStore: SecureSessionStore
     private lateinit var prefsStore: NotificationPreferencesStore
@@ -65,11 +83,10 @@ class SharkfinNotificationService : Service() {
             .build()
     }
 
-    private var webSocket: WebSocket? = null
-    private var reconnectAttempt = 0
-    private var lastRxElapsedMs = 0L
+    /** Main-thread only. Sharkfin's stream is keyed [FortNotificationStreams.SHARKFIN]. */
+    private val streams = LinkedHashMap<String, Stream>()
     private var stoppedByAuthFailure = false
-    private var reconnectRunnable: Runnable? = null
+    private var lastAuthRefreshRequestMs = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
@@ -114,10 +131,34 @@ class SharkfinNotificationService : Service() {
                 }
                 return START_STICKY
             }
+            ACTION_UPDATE_AUTH -> {
+                if (stoppedByAuthFailure) return START_STICKY
+                reconcileServiceStreams()
+                // A fresh OIDC token: retry the streams that were rejected right away.
+                for (stream in streams.values.toList()) {
+                    if (!stream.isSharkfin && (stream.awaitingAuth || stream.webSocket == null)) {
+                        stream.awaitingAuth = false
+                        stream.reconnectAttempt = 0
+                        connectIfNeeded(stream, forceReconnect = true)
+                    }
+                }
+                return START_STICKY
+            }
             else -> {
                 stoppedByAuthFailure = false
                 lastError = null
-                connectIfNeeded(forceReconnect = true)
+                val sharkfin = streams.getOrPut(FortNotificationStreams.SHARKFIN) {
+                    Stream(FortNotificationStreams.SHARKFIN, null)
+                }
+                connectIfNeeded(sharkfin, forceReconnect = true)
+                reconcileServiceStreams()
+                for (stream in streams.values.toList()) {
+                    if (!stream.isSharkfin && stream.webSocket == null) {
+                        stream.awaitingAuth = false
+                        stream.reconnectAttempt = 0
+                        connectIfNeeded(stream, forceReconnect = true)
+                    }
+                }
                 scheduleNextHeartbeat()
                 return START_STICKY
             }
@@ -129,9 +170,7 @@ class SharkfinNotificationService : Service() {
         isConnected = false
         cancelHeartbeat()
         unregisterNetworkObserver()
-        cancelReconnect()
-        webSocket?.close(1000, "service stopped")
-        webSocket = null
+        closeAllStreams("service stopped")
         super.onDestroy()
     }
 
@@ -146,142 +185,267 @@ class SharkfinNotificationService : Service() {
 
     private fun stopForegroundServiceCleanly() {
         cancelHeartbeat()
-        cancelReconnect()
-        webSocket?.close(1000, "signed out")
-        webSocket = null
+        closeAllStreams("signed out")
         isConnected = false
         isRunning = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    private fun connectIfNeeded(forceReconnect: Boolean = false) {
+    private fun closeStream(stream: Stream, reason: String) {
+        stream.closed = true
+        cancelReconnect(stream)
+        stream.webSocket?.close(1000, reason)
+        stream.webSocket = null
+        stream.connected = false
+    }
+
+    private fun closeAllStreams(reason: String) {
+        for (stream in streams.values) closeStream(stream, reason)
+        streams.clear()
+        publishStreamStatus()
+    }
+
+    /**
+     * Opens, keeps or closes the non-Sharkfin streams so there is exactly one per
+     * discovered service advertising a `notification_path` (see [FortNotificationStreams]).
+     */
+    private fun reconcileServiceStreams() {
         if (stoppedByAuthFailure) return
+        val session = sessionStore.load() ?: return
+        val wanted = FortNotificationStreams.wantedStreams(
+            sessionStore.loadNotificationServices(),
+            session.serverUrl,
+        )
+        val running = streams.values
+            .filter { !it.isSharkfin }
+            .associate { it.service to it.endpointUrl.orEmpty() }
+        val plan = FortNotificationStreams.reconcile(running, wanted)
+        for (name in plan.stop) {
+            streams.remove(name)?.let { closeStream(it, "service removed") }
+        }
+        for ((name, url) in plan.start) {
+            val stream = Stream(name, url)
+            streams[name] = stream
+            connectIfNeeded(stream, forceReconnect = true)
+        }
+        if (plan.stop.isNotEmpty() || plan.start.isNotEmpty()) {
+            Log.i(TAG, "Notification streams: ${streams.keys.joinToString()}")
+        }
+        publishStreamStatus()
+    }
+
+    private fun connectIfNeeded(stream: Stream, forceReconnect: Boolean = false) {
+        if (stoppedByAuthFailure || stream.closed) return
         val session = sessionStore.load() ?: run {
             stopForegroundServiceCleanly()
             return
         }
 
-        if (webSocket != null && !forceReconnect) return
+        if (stream.webSocket != null && !forceReconnect) return
 
-        cancelReconnect()
-        val previous = webSocket
-        webSocket = null
-        isConnected = false
+        cancelReconnect(stream)
+        val previous = stream.webSocket
+        stream.webSocket = null
+        stream.connected = false
+        if (stream.isSharkfin) isConnected = false
         previous?.cancel()
 
-        val lastId = session.lastNotificationId
-        val wsUrl = NotificationProtocol.buildSubscribeUrl(
-            serverUrl = session.serverUrl,
-            since = if (lastId > 0L) lastId else null,
-        )
+        val bearer: String
+        val lastId: Long
+        val wsUrl: String
+        if (stream.isSharkfin) {
+            bearer = session.sessionToken
+            lastId = session.lastNotificationId
+            wsUrl = NotificationProtocol.buildSubscribeUrl(
+                serverUrl = session.serverUrl,
+                since = if (lastId > 0L) lastId else null,
+            )
+        } else {
+            val token = sessionStore.loadOidcToken()
+            if (token == null) {
+                stream.awaitingAuth = true
+                requestAuthRefresh(stream.service)
+                scheduleReconnect(stream, delayOverrideMs = AUTH_RETRY_MS)
+                return
+            }
+            bearer = token
+            lastId = sessionStore.getServiceCursor(stream.service)
+            wsUrl = NotificationProtocol.buildStreamUrl(
+                endpointUrl = stream.endpointUrl.orEmpty(),
+                since = if (lastId > 0L) lastId else null,
+            )
+        }
 
-        val requestBuilder = Request.Builder()
-            .url(wsUrl)
-            .header("Authorization", "Bearer ${session.sessionToken}")
+        val requestBuilder = try {
+            Request.Builder()
+                .url(wsUrl)
+                .header("Authorization", "Bearer $bearer")
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Invalid notification URL for ${stream.service}: ${e.message}")
+            return
+        }
         if (lastId > 0L) {
             requestBuilder.header("Last-Event-ID", lastId.toString())
         }
 
-        lastRxElapsedMs = SystemClock.elapsedRealtime()
-        updateServiceNotification("Connecting…")
+        stream.lastRxElapsedMs = SystemClock.elapsedRealtime()
+        if (stream.isSharkfin) updateServiceNotification("Connecting…")
 
-        webSocket = client.newWebSocket(requestBuilder.build(), object : WebSocketListener() {
+        stream.webSocket = client.newWebSocket(requestBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (this@SharkfinNotificationService.webSocket !== webSocket) return
-                cancelReconnect()
-                reconnectAttempt = 0
-                lastRxElapsedMs = SystemClock.elapsedRealtime()
-                isConnected = true
-                lastError = null
-                Log.i(TAG, "Notification WebSocket connected")
-                updateServiceNotification(connectedStatusText())
+                mainHandler.post {
+                    if (stream.webSocket !== webSocket) return@post
+                    cancelReconnect(stream)
+                    stream.reconnectAttempt = 0
+                    stream.lastRxElapsedMs = SystemClock.elapsedRealtime()
+                    stream.connected = true
+                    stream.awaitingAuth = false
+                    if (stream.isSharkfin) {
+                        isConnected = true
+                        lastError = null
+                        updateServiceNotification(connectedStatusText())
+                    }
+                    Log.i(TAG, "Notification WebSocket connected (${stream.service})")
+                    publishStreamStatus()
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (this@SharkfinNotificationService.webSocket !== webSocket) return
-                lastRxElapsedMs = SystemClock.elapsedRealtime()
+                if (stream.webSocket !== webSocket) return
+                stream.lastRxElapsedMs = SystemClock.elapsedRealtime()
                 when (val frame = NotificationProtocol.parseIncomingFrame(text)) {
                     IncomingFrame.Ping -> {
                         webSocket.send("""{"type":"pong"}""")
                     }
                     IncomingFrame.Pong -> {}
                     IncomingFrame.Ignored -> {
-                        Log.d(TAG, "Ignored non-notification frame")
+                        Log.d(TAG, "Ignored non-notification frame (${stream.service})")
                     }
                     is IncomingFrame.Dismiss -> {
-                        cancelNotificationsForChannel(frame.channel, frame.upToId)
+                        cancelNotificationsForChannel(stream.service, frame.channel, frame.upToId)
                     }
-                    is IncomingFrame.Message -> {
-                        val prevId = sessionStore.getLastNotificationId()
-                        if (frame.id > 0L && frame.id <= prevId) {
-                            Log.d(TAG, "Skipping duplicate notification id=${frame.id} <= $prevId")
-                            return
-                        }
-                        if (frame.id > 0L) {
-                            sessionStore.updateLastNotificationId(frame.id)
-                        }
-                        val suppressionReason = prefsStore.suppressionReasonNow()
-                        if (suppressionReason != null) {
-                            Log.i(TAG, "Suppressed notification id=${frame.id} channel=${frame.channel ?: "-"} reason=$suppressionReason")
-                            return
-                        }
-                        Log.i(TAG, "Notification received id=${frame.id} channel=${frame.channel ?: "-"} urgency=${frame.urgency}")
-                        postIncomingNotification(frame)
-                    }
+                    is IncomingFrame.Message -> handleMessage(stream, frame)
                 }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                if (this@SharkfinNotificationService.webSocket !== webSocket) return
+                if (stream.webSocket !== webSocket) return
                 webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (this@SharkfinNotificationService.webSocket !== webSocket) return
-                this@SharkfinNotificationService.webSocket = null
-                isConnected = false
-                scheduleReconnect("Disconnected ($code)")
+                mainHandler.post {
+                    if (stream.webSocket !== webSocket) return@post
+                    stream.webSocket = null
+                    stream.connected = false
+                    if (stream.isSharkfin) isConnected = false
+                    publishStreamStatus()
+                    scheduleReconnect(stream, statusText = "Disconnected ($code)")
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (this@SharkfinNotificationService.webSocket !== webSocket) return
-                this@SharkfinNotificationService.webSocket = null
-                isConnected = false
                 val code = response?.code
-                if (code == 401) {
-                    stoppedByAuthFailure = true
-                    lastError = "Session expired (401)"
-                    sessionStore.clearToken()
-                    updateServiceNotification("Session expired. Tap to sign in.")
-                    postSessionExpiredNotification()
-                    return
+                mainHandler.post {
+                    if (stream.webSocket !== webSocket) return@post
+                    stream.webSocket = null
+                    stream.connected = false
+                    if (stream.isSharkfin) isConnected = false
+                    publishStreamStatus()
+                    if (stream.isSharkfin && code == 401) {
+                        handleSharkfinSessionExpired()
+                        return@post
+                    }
+                    if (!stream.isSharkfin && (code == 401 || code == 403)) {
+                        // The OIDC access token expired or was rejected: ask the shell for a
+                        // refreshed one, and retry slowly in case no shell is running.
+                        Log.w(TAG, "Notification stream ${stream.service} rejected the OIDC token ($code)")
+                        stream.awaitingAuth = true
+                        requestAuthRefresh(stream.service)
+                        scheduleReconnect(stream, delayOverrideMs = AUTH_RETRY_MS)
+                        return@post
+                    }
+                    val msg = t.message ?: "HTTP ${code ?: "error"}"
+                    if (stream.isSharkfin) lastError = msg
+                    Log.w(TAG, "WebSocket failure (${stream.service}): $msg")
+                    scheduleReconnect(stream, statusText = "Reconnecting…")
                 }
-                val msg = t.message ?: "HTTP ${code ?: "error"}"
-                lastError = msg
-                Log.w(TAG, "WebSocket failure: $msg")
-                scheduleReconnect("Reconnecting…")
             }
         })
     }
 
-    private fun scheduleReconnect(statusText: String) {
-        if (stoppedByAuthFailure) return
-        isConnected = false
-        updateServiceNotification(statusText)
-        cancelReconnect()
-        val delayMs = NotificationProtocol.computeBackoffMs(reconnectAttempt)
-        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(10)
-        val task = Runnable {
-            connectIfNeeded(forceReconnect = true)
+    private fun handleMessage(stream: Stream, frame: IncomingFrame.Message) {
+        if (frame.id > 0L) {
+            val prevId = if (stream.isSharkfin) {
+                sessionStore.getLastNotificationId()
+            } else {
+                sessionStore.getServiceCursor(stream.service)
+            }
+            if (frame.id <= prevId) {
+                Log.d(TAG, "Skipping duplicate notification ${stream.service} id=${frame.id} <= $prevId")
+                return
+            }
+            if (stream.isSharkfin) {
+                sessionStore.updateLastNotificationId(frame.id)
+            } else {
+                sessionStore.updateServiceCursor(stream.service, frame.id)
+            }
         }
-        reconnectRunnable = task
+        val suppressionReason = prefsStore.suppressionReasonNow()
+        if (suppressionReason != null) {
+            Log.i(TAG, "Suppressed notification ${stream.service} id=${frame.id} channel=${frame.channel ?: "-"} reason=$suppressionReason")
+            return
+        }
+        Log.i(TAG, "Notification received ${stream.service} id=${frame.id} channel=${frame.channel ?: "-"} urgency=${frame.urgency}")
+        postIncomingNotification(stream.service, frame)
+    }
+
+    private fun handleSharkfinSessionExpired() {
+        stoppedByAuthFailure = true
+        lastError = "Session expired (401)"
+        sessionStore.clearToken()
+        for (stream in streams.values) {
+            cancelReconnect(stream)
+            stream.webSocket?.cancel()
+            stream.webSocket = null
+            stream.connected = false
+        }
+        publishStreamStatus()
+        updateServiceNotification("Session expired. Tap to sign in.")
+        postSessionExpiredNotification()
+    }
+
+    /** Asks the shell (when its WebView is alive) for a refreshed OIDC token, at most every 30 s. */
+    private fun requestAuthRefresh(service: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (lastAuthRefreshRequestMs != 0L && now - lastAuthRefreshRequestMs < AUTH_REFRESH_MIN_INTERVAL_MS) return
+        lastAuthRefreshRequestMs = now
+        val delivered = MainActivity.requestNotificationAuthRefresh(service)
+        Log.i(TAG, "Requested OIDC token refresh for $service (shell ${if (delivered) "notified" else "not running"})")
+    }
+
+    private fun scheduleReconnect(stream: Stream, statusText: String? = null, delayOverrideMs: Long? = null) {
+        if (stoppedByAuthFailure || stream.closed) return
+        stream.connected = false
+        if (stream.isSharkfin) {
+            isConnected = false
+            statusText?.let { updateServiceNotification(it) }
+        }
+        cancelReconnect(stream)
+        val delayMs = delayOverrideMs ?: NotificationProtocol.computeBackoffMs(stream.reconnectAttempt)
+        stream.reconnectAttempt = (stream.reconnectAttempt + 1).coerceAtMost(10)
+        val task = Runnable {
+            stream.reconnectRunnable = null
+            connectIfNeeded(stream, forceReconnect = true)
+        }
+        stream.reconnectRunnable = task
         mainHandler.postDelayed(task, delayMs)
     }
 
-    private fun cancelReconnect() {
-        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
-        reconnectRunnable = null
+    private fun cancelReconnect(stream: Stream) {
+        stream.reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        stream.reconnectRunnable = null
     }
 
     private fun handleDozeHeartbeat() {
@@ -290,15 +454,23 @@ class SharkfinNotificationService : Service() {
         val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "workfort:ws_heartbeat")
         wakeLock.acquire(5_000L)
         try {
-            val ws = webSocket
-            val elapsedSinceRx = SystemClock.elapsedRealtime() - lastRxElapsedMs
-            if (ws == null || elapsedSinceRx > PONG_TIMEOUT_MS) {
-                connectIfNeeded(forceReconnect = true)
-            } else {
-                if (isConnected) {
-                    updateServiceNotification(connectedStatusText())
+            if (streams.isEmpty()) {
+                streams[FortNotificationStreams.SHARKFIN] = Stream(FortNotificationStreams.SHARKFIN, null)
+                reconcileServiceStreams()
+            }
+            for (stream in streams.values.toList()) {
+                // A rejected stream retries on its own (slow) timer or a fresh token.
+                if (stream.awaitingAuth) continue
+                val ws = stream.webSocket
+                val elapsedSinceRx = SystemClock.elapsedRealtime() - stream.lastRxElapsedMs
+                if (ws == null || elapsedSinceRx > PONG_TIMEOUT_MS) {
+                    connectIfNeeded(stream, forceReconnect = true)
+                } else {
+                    ws.send("""{"type":"ping"}""")
                 }
-                ws.send("""{"type":"ping"}""")
+            }
+            if (isConnected) {
+                updateServiceNotification(connectedStatusText())
             }
         } finally {
             scheduleNextHeartbeat()
@@ -306,6 +478,12 @@ class SharkfinNotificationService : Service() {
                 wakeLock.release()
             }
         }
+    }
+
+    private fun publishStreamStatus() {
+        streamStatus = streams.values
+            .filter { !it.isSharkfin }
+            .associate { it.service to it.connected }
     }
 
     private fun scheduleNextHeartbeat() {
@@ -338,9 +516,12 @@ class SharkfinNotificationService : Service() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 mainHandler.post {
-                    if (webSocket == null && !stoppedByAuthFailure) {
-                        reconnectAttempt = 0
-                        connectIfNeeded(forceReconnect = false)
+                    if (stoppedByAuthFailure) return@post
+                    for (stream in streams.values.toList()) {
+                        if (stream.webSocket == null && !stream.awaitingAuth) {
+                            stream.reconnectAttempt = 0
+                            connectIfNeeded(stream, forceReconnect = false)
+                        }
                     }
                 }
             }
@@ -433,14 +614,20 @@ class SharkfinNotificationService : Service() {
         NotificationManagerCompat.from(this).notify(NOTIF_ID_SERVICE, buildServiceNotification(status))
     }
 
-    private fun postIncomingNotification(msg: IncomingFrame.Message) {
+    private fun postIncomingNotification(streamService: String, msg: IncomingFrame.Message) {
         if (!canPostNotifications()) return
         val isActive = NotificationProtocol.isUrgent(msg)
-        val service = SERVICE_NAMES.firstOrNull { soundStore.hasService(it) } ?: SERVICE_NAMES.first()
+        // Per-app sound channels: Sharkfin may be listed under either catalog name.
+        val service = if (streamService == FortNotificationStreams.SHARKFIN) {
+            SERVICE_NAMES.firstOrNull { soundStore.hasService(it) } ?: SERVICE_NAMES.first()
+        } else {
+            streamService
+        }
         val channelId = soundStore.channelFor(service, isActive)
             ?: if (isActive) CHANNEL_URGENT else CHANNEL_PASSIVE
-        val route = NotificationProtocol.buildDeepLinkRoute(msg)
-        val notifId = if (msg.id > 0L) (msg.id % 1_000_000L).toInt() + 10_000 else notificationIdGen.incrementAndGet()
+        val route = FortNotificationStreams.routeFor(streamService, msg)
+        val notifId = FortNotificationStreams.notificationId(streamService, msg.id)
+            ?: notificationIdGen.incrementAndGet()
         val openIntent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             data = Uri.parse("workfort://open?route=${Uri.encode(route)}")
@@ -484,28 +671,28 @@ class SharkfinNotificationService : Service() {
         }
 
         if (!msg.channel.isNullOrEmpty() && msg.id > 0L) {
-            recordPostedNotification(notifId, msg.channel, msg.id)
+            recordPostedNotification(notifId, streamService, msg.channel, msg.id)
         }
         NotificationManagerCompat.from(this).notify(notifId, builder.build())
     }
 
-    private fun recordPostedNotification(notifId: Int, channel: String, messageId: Long) {
+    private fun recordPostedNotification(notifId: Int, service: String, channel: String, messageId: Long) {
         synchronized(postedLock) {
             postedNotifications.removeAll { it.notifId == notifId }
-            postedNotifications.addLast(PostedNotification(notifId, channel, messageId))
+            postedNotifications.addLast(PostedNotification(notifId, service, channel, messageId))
             while (postedNotifications.size > MAX_TRACKED_NOTIFICATIONS) {
                 postedNotifications.removeFirst()
             }
         }
     }
 
-    private fun cancelNotificationsForChannel(channel: String, upToId: Long) {
+    private fun cancelNotificationsForChannel(service: String, channel: String, upToId: Long) {
         val toCancel = mutableListOf<Int>()
         synchronized(postedLock) {
             val iter = postedNotifications.iterator()
             while (iter.hasNext()) {
                 val entry = iter.next()
-                if (entry.channel == channel && entry.messageId <= upToId) {
+                if (entry.service == service && entry.channel == channel && entry.messageId <= upToId) {
                     toCancel.add(entry.notifId)
                     iter.remove()
                 }
@@ -516,7 +703,7 @@ class SharkfinNotificationService : Service() {
         for (id in toCancel) {
             nm.cancel(id)
         }
-        Log.i(TAG, "Dismissed ${toCancel.size} notification(s) for channel=$channel up_to_id=$upToId")
+        Log.i(TAG, "Dismissed ${toCancel.size} notification(s) for $service channel=$channel up_to_id=$upToId")
     }
 
     private fun postSessionExpiredNotification() {
@@ -557,6 +744,9 @@ class SharkfinNotificationService : Service() {
         private const val PONG_TIMEOUT_MS = 150_000L
         private const val MAX_TRACKED_NOTIFICATIONS = 200
         private const val SOUND_COOLDOWN_MS = 1_500L
+        /** Retry delay of a stream whose OIDC token was rejected (until a fresh token arrives). */
+        private const val AUTH_RETRY_MS = 5 * 60_000L
+        private const val AUTH_REFRESH_MIN_INTERVAL_MS = 30_000L
         /** Catalog names this socket's app may be listed under (per-app sound channels). */
         private val SERVICE_NAMES = listOf("sharkfin", "chat")
 
@@ -564,12 +754,16 @@ class SharkfinNotificationService : Service() {
         const val ACTION_STOP = "com.workfort.app.action.STOP_NOTIFICATIONS"
         const val ACTION_HEARTBEAT = "com.workfort.app.action.HEARTBEAT"
         const val ACTION_REFRESH_STATUS = "com.workfort.app.action.REFRESH_STATUS"
+        const val ACTION_UPDATE_AUTH = "com.workfort.app.action.UPDATE_NOTIFICATION_AUTH"
 
         @Volatile var isRunning: Boolean = false
             private set
         @Volatile var isConnected: Boolean = false
             private set
         @Volatile var lastError: String? = null
+            private set
+        /** Non-Sharkfin notification streams by service name, and whether each is connected. */
+        @Volatile var streamStatus: Map<String, Boolean> = emptyMap()
             private set
 
         fun start(context: Context) {
@@ -582,6 +776,15 @@ class SharkfinNotificationService : Service() {
         fun stop(context: Context) {
             val intent = Intent(context, SharkfinNotificationService::class.java).apply {
                 action = ACTION_STOP
+            }
+            context.startService(intent)
+        }
+
+        /** The OIDC token or the notification services changed: reconcile and retry rejected streams. */
+        fun updateAuth(context: Context) {
+            if (!isRunning) return
+            val intent = Intent(context, SharkfinNotificationService::class.java).apply {
+                action = ACTION_UPDATE_AUTH
             }
             context.startService(intent)
         }

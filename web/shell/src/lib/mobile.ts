@@ -21,11 +21,21 @@ export interface OidcSessionView {
   last_notification_id: number;
 }
 
+/** A fort service Android keeps a notification stream open to (besides Sharkfin). */
+export interface MobileNotificationService {
+  name: string;
+  base_url: string;
+  notification_path: string;
+}
+
 export interface MobileServiceCredentials {
   fort_name: string;
   server_url: string;
   session_token: string;
   last_notification_id: number;
+  /** The fort's OIDC access token for the non-Sharkfin notification streams. */
+  oidc_token?: string | null;
+  notification_services?: MobileNotificationService[];
 }
 
 export interface CompleteOidcResponse {
@@ -73,6 +83,8 @@ export interface NotificationPreferences {
 interface WorkFortAndroidBridge {
   openCustomTab(url: string): void;
   startNotificationService(serverUrl: string, sessionToken: string, fortName: string): void;
+  /** OIDC access token + JSON array of {@link MobileNotificationService} for the other streams. */
+  setNotificationAuth?(oidcToken: string, servicesJson: string): void;
   stopNotificationService(): void;
   getServiceStatus(): string;
   getNotificationPreferences?(): string;
@@ -204,9 +216,12 @@ export async function getOidcSession(fort: string): Promise<OidcSessionView | nu
   return invokeTauri<OidcSessionView | null>('get_oidc_session', { fort });
 }
 
-export async function getMobileServiceCredentials(fort: string): Promise<MobileServiceCredentials | null> {
+export async function getMobileServiceCredentials(
+  fort: string,
+  forceRefresh = false,
+): Promise<MobileServiceCredentials | null> {
   if (!isTauri()) return null;
-  return invokeTauri<MobileServiceCredentials | null>('get_mobile_service_credentials', { fort });
+  return invokeTauri<MobileServiceCredentials | null>('get_mobile_service_credentials', { fort, forceRefresh });
 }
 
 export async function discoverFort(fortUrl: string): Promise<FortDiscovery> {
@@ -342,6 +357,45 @@ export async function listenTauri<T>(event: string, handler: (payload: T) => voi
 
 export function startAndroidNotifications(serverUrl: string, sessionToken: string, fortName: string): void {
   window.WorkFortAndroid?.startNotificationService(serverUrl, sessionToken, fortName);
+}
+
+/**
+ * Hands the OIDC access token and the services advertising a `notification_path`
+ * to Android's notification service (one stream per service besides Sharkfin's).
+ */
+export function setAndroidNotificationAuth(creds: MobileServiceCredentials): void {
+  window.WorkFortAndroid?.setNotificationAuth?.(
+    creds.oidc_token ?? '',
+    JSON.stringify(creds.notification_services ?? []),
+  );
+}
+
+/** Window event Android dispatches when a notification stream's OIDC token was rejected. */
+export const ANDROID_NOTIFICATION_AUTH_EVENT = 'workfort:android-notification-auth';
+
+let notificationAuthFort: string | null = null;
+let notificationAuthInstalled = false;
+
+/**
+ * Answers Android's {@link ANDROID_NOTIFICATION_AUTH_EVENT} for `fort` with
+ * freshly refreshed credentials. Installs one listener; later calls switch the fort.
+ */
+export function installAndroidNotificationAuthRefresh(
+  fort: string,
+  fetchCreds: (fort: string, forceRefresh: boolean) => Promise<MobileServiceCredentials | null> = getMobileServiceCredentials,
+): void {
+  notificationAuthFort = fort;
+  if (notificationAuthInstalled || typeof window === 'undefined') return;
+  notificationAuthInstalled = true;
+  window.addEventListener(ANDROID_NOTIFICATION_AUTH_EVENT, () => {
+    const current = notificationAuthFort;
+    if (!current) return;
+    fetchCreds(current, true)
+      .then((creds) => {
+        if (creds) setAndroidNotificationAuth(creds);
+      })
+      .catch(() => {});
+  });
 }
 
 export function stopAndroidNotifications(): void {
