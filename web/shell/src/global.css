@@ -234,6 +234,28 @@ void-nav-bar {
   min-inline-size: 0;
 }
 
+/* --- Settings > Local WorkFort --- */
+.local-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-md);
+  --void-rows-label-width: 10rem;
+}
+
+.local-stack__versions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--void-space-xs);
+  min-inline-size: 0;
+}
+
+.local-stack__arrow,
+.local-stack__not-started {
+  color: var(--void-color-text-muted);
+}
+
 /* --- App launcher --- */
 
 .app-launcher__trigger {

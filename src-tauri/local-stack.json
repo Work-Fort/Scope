@@ -1,5 +1,6 @@
 {
   "schema": "workfort.local-stack/v1",
+  "update_channel": null,
   "port_block": {
     "first_base": 16180,
     "size": 10,

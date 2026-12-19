@@ -36,6 +36,10 @@ impl LocalPaths {
     pub fn quit_policy(&self) -> PathBuf {
         self.dir.join("quit-policy.json")
     }
+    /// The update channel document applied by the last stack update.
+    pub fn stack_channel(&self) -> PathBuf {
+        self.dir.join("stack-channel.json")
+    }
     pub fn secrets_dir(&self) -> PathBuf {
         self.dir.join("secrets")
     }

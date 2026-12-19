@@ -44,6 +44,26 @@ in place of Nexus.
 - **Stack manifest:** each app release embeds `local-stack.json`, listing every service image **pinned by digest**,
   with its env, volumes and ports. Upgrading means a new app release: pull the new digests and recreate the
   containers while keeping the volumes. Each service runs its own migrations on start.
+- **Stack and runtime updates** (#scope#1356): Scope is the version authority for the Local WorkFort. The
+  Tauri command `get_local_stack_updates` compares each service container (image reference, local image ID and a
+  settings fingerprint label `dev.workfort.spec`), the worker runtime images Flow starts agents from
+  (`adjutant-acp`, `adjutant-native`) and the `workfort-tools` volume (last `adjutant-tools-updater` result)
+  with the target manifest, and reports current vs target version/digest per component. Nothing is recreated
+  behind the user's back: `apply_local_stack_updates` runs when the user clicks **Update containers** (the
+  floating card or Settings › Local WorkFort) and emits `local://update-progress` events for each step:
+  `check`, `workers` (running agent workers, labelled `dev.workfort.wi`, need the user's confirmation or a
+  wait), `pull`, `tools` (one updater run with `TOOLS_KEEP_VERSIONS=2`), `recreate` (changed services only, in
+  start order, named volumes kept), `health`, `prune` (superseded images of the stack's repositories that no
+  container uses, and dangling images).
+  - **Update channel (optional):** `local-stack.json`'s `update_channel` may name an HTTPS document
+    (`workfort.local-stack-channel/v1`, images by component ID). An entry replaces a pin only when it is the
+    same repository, pinned by a `sha256` digest, and a newer release of the same `major.minor` line. The
+    channel applied by the last update is kept in `<config>/local/stack-channel.json` and re-checked against
+    each app release's pins. `null` (the default) keeps the pinned versions.
+  - **Release hygiene:** when cutting a GA release, bump the tags in `src-tauri/local-stack.json` and run
+    `mise run stack:pin`: it resolves each tag's multi-arch index digest on GHCR (it must contain
+    `linux/amd64` and `linux/arm64`) and writes the `digest` values. `mise run stack:pin -- --check` fails on
+    an unpinned or stale image.
 - **Lifecycle commands** (Tauri): `local_preflight`, `local_init`, `local_start`, `local_stop`, `local_status`,
   `local_logs(service)`, `local_reset` (destructive and confirmed: deletes the volumes and rotates every key).
 - **Default on app quit:** the containers **keep running**, so agents keep working. A setting

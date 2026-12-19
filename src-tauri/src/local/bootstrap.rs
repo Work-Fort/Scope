@@ -9,7 +9,10 @@ use super::manifest::{ServiceSpec, StackManifest};
 use super::preflight::{engine_socket_bind_source, Platform};
 use super::secrets::{oidc_client_secret_key, SecretStore};
 use super::state::{LocalConfig, LocalFortEntry, LocalPaths, LOCAL_FORT_ID};
-use super::{LABEL_LOCAL, LABEL_SEED, LABEL_SERVICE, NETWORK, SEED_CONSUMERS, SERVICES};
+use super::{
+    LABEL_LOCAL, LABEL_SEED, LABEL_SERVICE, LABEL_SPEC, LABEL_VERSION, NETWORK, SEED_CONSUMERS,
+    SERVICES,
+};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -313,7 +316,48 @@ pub fn service_spec(
         }
         _ => {}
     }
+    spec.labels
+        .insert(LABEL_SPEC.into(), spec_fingerprint(&spec));
+    if let Some(v) = image_version(&s.image) {
+        spec.labels.insert(LABEL_VERSION.into(), v.to_string());
+    }
     spec
+}
+
+/// The tag of an image reference (`ghcr.io/work-fort/pylon:v0.12.0` → `v0.12.0`).
+pub fn image_version(image: &str) -> Option<&str> {
+    let no_digest = image.split('@').next().unwrap_or(image);
+    let repo = super::engine::image_repo(no_digest);
+    no_digest
+        .get(repo.len()..)
+        .and_then(|t| t.strip_prefix(':'))
+        .filter(|t| !t.is_empty())
+}
+
+/// A stable fingerprint of everything in `spec` but its labels (FNV-1a, 64 bit;
+/// change detection only, not a security boundary).
+pub fn spec_fingerprint(spec: &ContainerSpec) -> String {
+    let mut unlabelled = spec.clone();
+    unlabelled.labels.clear();
+    let bytes = serde_json::to_vec(&unlabelled).unwrap_or_default();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Whether the container `c` must be recreated to run `spec`: another image, or
+/// other settings (containers from before the fingerprint label only compare images).
+pub fn needs_recreate(c: &ContainerSummary, spec: &ContainerSpec) -> bool {
+    if c.image != spec.image {
+        return true;
+    }
+    match (c.labels.get(LABEL_SPEC), spec.labels.get(LABEL_SPEC)) {
+        (Some(have), Some(want)) => have != want,
+        _ => false,
+    }
 }
 
 /// What Scope keeps from `/seed/scope/seed.json`.
@@ -437,7 +481,13 @@ fn ignore_missing(r: Result<(), EngineError>) -> Result<(), String> {
 }
 
 impl Orchestrator {
-    fn emit(&self, step: &str, service: Option<&str>, status: &str, message: impl Into<String>) {
+    pub(crate) fn emit(
+        &self,
+        step: &str,
+        service: Option<&str>,
+        status: &str,
+        message: impl Into<String>,
+    ) {
         (self.progress)(BootProgress {
             step: step.into(),
             service: service.map(str::to_string),
@@ -446,20 +496,25 @@ impl Orchestrator {
         });
     }
 
-    fn fail(&self, step: &str, service: Option<&str>, e: impl std::fmt::Display) -> String {
+    pub(crate) fn fail(
+        &self,
+        step: &str,
+        service: Option<&str>,
+        e: impl std::fmt::Display,
+    ) -> String {
         let msg = e.to_string();
         self.emit(step, service, "error", msg.clone());
         msg
     }
 
-    fn require_config(&self) -> Result<LocalConfig, String> {
+    pub(crate) fn require_config(&self) -> Result<LocalConfig, String> {
         match self.paths.load_config()? {
             Some(c) if c.initialized => Ok(c),
             _ => Err("Local WorkFort is not initialized".into()),
         }
     }
 
-    fn service_options(
+    pub(crate) fn service_options(
         &self,
         cfg: &LocalConfig,
         with_seed: bool,
@@ -653,7 +708,7 @@ impl Orchestrator {
         Ok(())
     }
 
-    async fn recreate(&self, spec: &ContainerSpec) -> Result<(), String> {
+    pub(crate) async fn recreate(&self, spec: &ContainerSpec) -> Result<(), String> {
         let _ = self.engine.stop_container(&spec.name).await;
         ignore_missing(self.engine.remove_container(&spec.name).await)?;
         self.create_and_start(spec).await
@@ -753,7 +808,7 @@ impl Orchestrator {
         for name in SERVICES {
             let spec = service_spec(&self.manifest, name, ports, &opts);
             match existing.get(&spec.name) {
-                Some(c) if c.image == spec.image => {
+                Some(c) if !needs_recreate(c, &spec) => {
                     if c.state != "running" {
                         self.emit("start", Some(name), "running", format!("Starting {name}"));
                         self.engine
@@ -797,7 +852,9 @@ impl Orchestrator {
         self.status().await
     }
 
-    async fn containers_by_name(&self) -> Result<BTreeMap<String, ContainerSummary>, String> {
+    pub(crate) async fn containers_by_name(
+        &self,
+    ) -> Result<BTreeMap<String, ContainerSummary>, String> {
         Ok(self
             .engine
             .list_containers(LABEL_LOCAL, "1")
@@ -935,6 +992,7 @@ impl Orchestrator {
         self.paths.remove(&self.paths.config())?;
         self.paths.remove(&self.paths.fort())?;
         self.paths.remove(&self.paths.wizard())?;
+        self.paths.remove(&self.paths.stack_channel())?;
         self.secrets
             .delete(&oidc_client_secret_key(LOCAL_FORT_ID))
             .map_err(|e| self.fail("reset", None, e))?;

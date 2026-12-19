@@ -18,6 +18,11 @@ pub struct StackManifest {
     pub adjutant: AdjutantImages,
     pub tools: ToolsSpec,
     pub signin: BTreeMap<String, SigninSpec>,
+    /// HTTPS URL of an optional verified update channel
+    /// (`workfort.local-stack-channel/v1`): newer compatible digest-pinned
+    /// images than this release pins. `null` keeps the pinned versions.
+    #[serde(default)]
+    pub update_channel: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -135,6 +140,25 @@ impl StackManifest {
         if self.schema != "workfort.local-stack/v1" {
             return Err(format!("unsupported stack manifest schema {}", self.schema));
         }
+        let pins = self
+            .services
+            .iter()
+            .map(|s| (s.image.as_str(), s.digest.as_deref()))
+            .chain(
+                [
+                    &self.adjutant.acp,
+                    &self.adjutant.native,
+                    &self.adjutant.tools_updater,
+                ]
+                .map(|r| (r.image.as_str(), r.digest.as_deref())),
+            );
+        for (image, digest) in pins {
+            if let Some(d) = digest.filter(|d| !d.trim().is_empty()) {
+                if !is_sha256_digest(d) {
+                    return Err(format!("{image}: digest {d} is not sha256:<64 hex>"));
+                }
+            }
+        }
         for required in super::SERVICES {
             let svc = self
                 .service(required)
@@ -156,6 +180,54 @@ impl StackManifest {
         self.services.iter().find(|s| s.name == name)
     }
 
+    /// The manifest image of an update component (`pylon`, …, `adjutant-acp`,
+    /// `adjutant-native`, `adjutant-tools-updater`).
+    pub fn component_image(&self, id: &str) -> Option<ImageRef> {
+        match id {
+            "adjutant-acp" => Some(self.adjutant.acp.clone()),
+            "adjutant-native" => Some(self.adjutant.native.clone()),
+            "adjutant-tools-updater" => Some(self.adjutant.tools_updater.clone()),
+            _ => self.service(id).map(|s| ImageRef {
+                image: s.image.clone(),
+                digest: s.digest.clone(),
+            }),
+        }
+    }
+
+    fn set_component_image(&mut self, id: &str, r: ImageRef) {
+        match id {
+            "adjutant-acp" => self.adjutant.acp = r,
+            "adjutant-native" => self.adjutant.native = r,
+            "adjutant-tools-updater" => self.adjutant.tools_updater = r,
+            _ => {
+                if let Some(s) = self.services.iter_mut().find(|s| s.name == id) {
+                    s.image = r.image;
+                    s.digest = r.digest;
+                }
+            }
+        }
+    }
+
+    /// This manifest with the compatible entries of `channel` applied, and the
+    /// IDs of the components it changed. See [`compatible_update`].
+    pub fn with_channel(&self, channel: &ChannelManifest) -> (StackManifest, Vec<String>) {
+        let mut out = self.clone();
+        let mut applied = Vec::new();
+        if channel.schema != CHANNEL_SCHEMA {
+            return (out, applied);
+        }
+        for (id, candidate) in &channel.images {
+            let Some(pinned) = self.component_image(id) else {
+                continue;
+            };
+            if compatible_update(&pinned, candidate) {
+                out.set_component_image(id, candidate.clone());
+                applied.push(id.clone());
+            }
+        }
+        (out, applied)
+    }
+
     /// Every image the stack runs (services first, then Adjutant).
     pub fn all_images(&self) -> Vec<String> {
         let mut v: Vec<String> = self.services.iter().map(ServiceSpec::reference).collect();
@@ -163,6 +235,56 @@ impl StackManifest {
         v.push(self.adjutant.native.reference());
         v.push(self.adjutant.tools_updater.reference());
         v
+    }
+}
+
+pub const CHANNEL_SCHEMA: &str = "workfort.local-stack-channel/v1";
+
+/// An update channel document: newer images by component ID.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelManifest {
+    pub schema: String,
+    #[serde(default)]
+    pub images: BTreeMap<String, ImageRef>,
+}
+
+fn is_sha256_digest(d: &str) -> bool {
+    d.strip_prefix("sha256:")
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn tag_semver(image: &str) -> Option<semver::Version> {
+    let tag = super::bootstrap::image_version(image)?;
+    semver::Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()
+}
+
+/// A channel image may replace a pinned one only when it is verifiable and
+/// compatible: the same repository, pinned by a `sha256` digest, and a release
+/// of the same `major.minor` line that is newer than the pinned one (or the
+/// same version when this build pins no digest for it).
+pub fn compatible_update(pinned: &ImageRef, candidate: &ImageRef) -> bool {
+    use super::engine::image_repo;
+    let Some(digest) = candidate.digest.as_deref() else {
+        return false;
+    };
+    if !is_sha256_digest(digest) || image_repo(&pinned.image) != image_repo(&candidate.image) {
+        return false;
+    }
+    let (Some(have), Some(want)) = (tag_semver(&pinned.image), tag_semver(&candidate.image)) else {
+        return false;
+    };
+    if have.major != want.major || have.minor != want.minor {
+        return false;
+    }
+    match want.cmp(&have) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Equal => pinned
+            .digest
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty(),
+        std::cmp::Ordering::Less => false,
     }
 }
 
@@ -224,6 +346,104 @@ mod tests {
         assert_eq!(r.reference(), "ghcr.io/work-fort/pylon:v0.12.0");
     }
 
+    const D1: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn img(image: &str, digest: Option<&str>) -> ImageRef {
+        ImageRef {
+            image: image.into(),
+            digest: digest.map(String::from),
+        }
+    }
+
+    #[test]
+    fn channel_updates_must_be_pinned_compatible_and_newer() {
+        let pinned = img("ghcr.io/work-fort/pylon:v0.12.0", None);
+        assert!(compatible_update(
+            &pinned,
+            &img("ghcr.io/work-fort/pylon:v0.12.3", Some(D1))
+        ));
+        // Same version, rebuilt: only when this build pins no digest.
+        assert!(compatible_update(
+            &pinned,
+            &img("ghcr.io/work-fort/pylon:v0.12.0", Some(D1))
+        ));
+        let pinned_d = img("ghcr.io/work-fort/pylon:v0.12.0", Some(D1));
+        assert!(!compatible_update(
+            &pinned_d,
+            &img("ghcr.io/work-fort/pylon:v0.12.0", Some(D1))
+        ));
+        // No digest, a bad digest, another repo, an older or incompatible version.
+        assert!(!compatible_update(
+            &pinned,
+            &img("ghcr.io/work-fort/pylon:v0.12.3", None)
+        ));
+        assert!(!compatible_update(
+            &pinned,
+            &img("ghcr.io/work-fort/pylon:v0.12.3", Some("sha256:abc"))
+        ));
+        assert!(!compatible_update(
+            &pinned,
+            &img("ghcr.io/evil/pylon:v0.12.3", Some(D1))
+        ));
+        assert!(!compatible_update(
+            &pinned,
+            &img("ghcr.io/work-fort/pylon:v0.11.9", Some(D1))
+        ));
+        assert!(!compatible_update(
+            &pinned,
+            &img("ghcr.io/work-fort/pylon:v0.13.0", Some(D1))
+        ));
+        assert!(!compatible_update(
+            &pinned,
+            &img("ghcr.io/work-fort/pylon:latest", Some(D1))
+        ));
+    }
+
+    #[test]
+    fn channel_overlay_applies_only_compatible_entries() {
+        let m = embedded();
+        let channel = ChannelManifest {
+            schema: CHANNEL_SCHEMA.into(),
+            images: BTreeMap::from([
+                (
+                    "hive".into(),
+                    img("ghcr.io/work-fort/hive:v0.41.2", Some(D1)),
+                ),
+                (
+                    "adjutant-acp".into(),
+                    img("ghcr.io/work-fort/adjutant-acp:v0.58.1", Some(D1)),
+                ),
+                (
+                    "flow".into(),
+                    img("ghcr.io/work-fort/flow:v1.0.0", Some(D1)),
+                ),
+                (
+                    "nope".into(),
+                    img("ghcr.io/work-fort/nope:v1.0.0", Some(D1)),
+                ),
+            ]),
+        };
+        let (out, applied) = m.with_channel(&channel);
+        assert_eq!(
+            applied,
+            vec!["adjutant-acp".to_string(), "hive".to_string()]
+        );
+        assert_eq!(
+            out.service("hive").unwrap().reference(),
+            format!("ghcr.io/work-fort/hive@{D1}")
+        );
+        assert_eq!(out.service("flow").unwrap(), m.service("flow").unwrap());
+        assert_eq!(
+            out.adjutant.acp.image,
+            "ghcr.io/work-fort/adjutant-acp:v0.58.1"
+        );
+        let wrong = ChannelManifest {
+            schema: "x".into(),
+            ..channel
+        };
+        assert!(m.with_channel(&wrong).1.is_empty());
+    }
+
     #[test]
     fn rejects_unknown_schema_and_missing_services() {
         let mut v: serde_json::Value = serde_json::from_str(MANIFEST_JSON).unwrap();
@@ -237,5 +457,10 @@ mod tests {
         assert!(StackManifest::parse(&v.to_string())
             .unwrap_err()
             .contains("hive"));
+        let mut v: serde_json::Value = serde_json::from_str(MANIFEST_JSON).unwrap();
+        v["adjutant"]["acp"]["digest"] = "sha256:short".into();
+        assert!(StackManifest::parse(&v.to_string())
+            .unwrap_err()
+            .contains("not sha256"));
     }
 }

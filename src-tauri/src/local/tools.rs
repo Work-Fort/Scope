@@ -419,17 +419,31 @@ pub async fn status(
         });
     }
     let image = m.adjutant.tools_updater.reference();
-    if !engine
+    let image = if engine
         .image_exists(&image)
         .await
         .map_err(|e| e.to_string())?
     {
-        // Nothing was ever downloaded with this image; don't pull just to look.
-        return Ok(ToolsStatus {
-            running: running_now,
-            last: None,
-        });
-    }
+        image
+    } else {
+        // The file is read without starting the helper, so an earlier updater
+        // version will do. Never pull just to look.
+        match engine
+            .list_images(super::engine::image_repo(&image))
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .next()
+        {
+            Some(i) => i.id,
+            None => {
+                return Ok(ToolsStatus {
+                    running: running_now,
+                    last: None,
+                })
+            }
+        }
+    };
     let _ = engine.remove_container(STATUS_CONTAINER).await;
     let mut spec = ContainerSpec::new(STATUS_CONTAINER, image);
     spec.labels = labels(&[(LABEL_SERVICE, "tools-status")]);
