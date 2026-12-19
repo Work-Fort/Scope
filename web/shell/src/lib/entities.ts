@@ -5,7 +5,7 @@ import { fortName, services } from '../stores/services';
 /**
  * Host entity bridge exposed to service remotes as `window.__WORKFORT_ENTITIES__`.
  *
- * Remotes render entity pills (`wi_…`, `doc_…`, `stp_…`, `trn_…`) by asking
+ * Remotes render entity pills (`wi_…`, `doc_…`, `stp_…`, `trn_…`, `ins_…`) by asking
  * Scope to resolve IDs: Scope maps each prefix to its owning service, checks
  * the service is connected in the fort, and batches `POST /v1/refs` calls
  * through the fort's API proxy. Unknown, disconnected or forbidden IDs are
@@ -48,6 +48,7 @@ const PREFIX_SERVICES: Readonly<Record<string, string>> = Object.freeze({
   doc_: 'hive',
   stp_: 'flow',
   trn_: 'flow',
+  ins_: 'flow',
 });
 
 export const ENTITY_PREFIXES: readonly string[] = Object.freeze(Object.keys(PREFIX_SERVICES));
