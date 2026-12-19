@@ -296,6 +296,49 @@ describe('quotasMarkdown', () => {
     expect(quotasMarkdown(null)).toContain('No subscription pools');
     expect(quotasMarkdown({ pools: [null, { windows: [null] }] })).toContain('pool');
   });
+
+  it('renders idle windows without a 1970 reset timestamp', () => {
+    const md = quotasMarkdown({
+      pools: [
+        {
+          provider: 'agy',
+          windows: [
+            { shortLabel: 'weekly', percent: 0, active: false, resetsAt: 0 },
+            { shortLabel: '5h', percent: 0, active: false },
+            { shortLabel: 'neg', active: false, resetsAt: -1 },
+            { shortLabel: 'nan', active: false, resetsAt: Number.NaN },
+            { shortLabel: 'inf', active: false, resetsAt: Number.POSITIVE_INFINITY },
+            { shortLabel: 'epoch', active: false, resetsAt: '1970-01-01T00:00:00Z' },
+            { shortLabel: 'empty', active: false, resetsAt: '  ' },
+            { shortLabel: 'bad', active: false, resetsAt: 'not a date' },
+          ],
+        },
+      ],
+    });
+    expect(md).not.toContain('1970');
+    expect(md).not.toContain('resets');
+    expect(md).toContain('  - weekly: 0% · idle');
+    expect(md).toContain('  - 5h: 0% · idle');
+    expect(md).toContain('  - epoch: — · idle');
+    expect(md).toContain('  - empty: — · idle');
+  });
+
+  it('renders real reset timestamps as ISO UTC', () => {
+    const ms = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const md = quotasMarkdown({
+      pools: [
+        {
+          provider: 'claude',
+          windows: [
+            { shortLabel: 'num', percent: 42.25, paceStatus: 'on_track', resetsAt: ms },
+            { shortLabel: 'str', percent: 10, paceStatus: 'ahead', resetsAt: '2026-12-20T12:00:00Z' },
+          ],
+        },
+      ],
+    });
+    expect(md).toContain('  - num: 42.3% · on_track · resets 2026-12-20T12:00:00.000Z');
+    expect(md).toContain('  - str: 10% · ahead · resets 2026-12-20T12:00:00.000Z');
+  });
 });
 
 describe('/workitem', () => {
