@@ -55,6 +55,8 @@ async fn main() {
         notify_tx,
         read_tx,
         services_tx,
+        badges: Default::default(),
+        badge_tx: tokio::sync::broadcast::channel(64).0,
         proxy,
         tokens: Mutex::new(HashMap::new()),
         passport_urls: Mutex::new(HashMap::new()),

@@ -70,6 +70,13 @@ async fn get_notifications(
     Ok(serde_json::json!({ "notifications": notifications, "unread": unread }))
 }
 
+/// The current per-service app badge counts, so the webview can hydrate the
+/// launcher badges without waiting for (or missing) the on-connect frames.
+#[tauri::command]
+fn get_service_badges(state: State<'_, AppState>) -> std::collections::HashMap<String, u64> {
+    state.service_badges()
+}
+
 #[tauri::command]
 async fn mark_notifications_read(up_to_id: i64, state: State<'_, AppState>) -> Result<(), String> {
     state
@@ -324,6 +331,7 @@ pub fn run() {
             get_media_proxy,
             proxy_http,
             get_notifications,
+            get_service_badges,
             mark_notifications_read,
             get_preference,
             set_preference,

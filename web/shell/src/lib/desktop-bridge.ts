@@ -2,6 +2,8 @@ import {
   DESKTOP_NOTIFICATION_EVENT,
   DESKTOP_NOTIFICATIONS_READ_EVENT,
   DESKTOP_OPEN_ROUTE_EVENT,
+  DESKTOP_SERVICE_BADGE_EVENT,
+  getServiceBadges,
   isAndroid,
   isTauri,
   listenTauri,
@@ -11,6 +13,7 @@ import {
 } from './mobile';
 import { notificationRoute, OPEN_ROUTE_EVENT } from './deep-link';
 import type { NotificationsReadUpdate } from '../stores/notification-read';
+import { replaceServiceBadges, setServiceBadge } from '../stores/service-badges';
 import { expectsScopeSound, handledByScope, isValidSoundKey, playNotificationSound } from './notification-sounds';
 
 /** Longest a toast waits for the app's sound to start (first fetch of a sound). */
@@ -76,6 +79,9 @@ function showNative(n: ShellNotification, route: string | null, silent: boolean)
  *   notification (respecting mute/quiet/focus; silent when Scope played the sound).
  * - `workfort://notifications-read` (messages read in Sharkfin) → lowers the shell bell.
  * - `workfort://open-route` (toast clicked) → `workfort:open-route` window event the shell routes.
+ * - `workfort://service-badge` → one app's launcher badge count; the full map is
+ *   hydrated with `get_service_badges` once the listener exists, so on-connect
+ *   `badge` frames received before the webview loaded are not missed.
  *
  * Rust stores every change before it emits the event, so the bell reloads its
  * list once both listeners exist (events emitted before that are lost) and after
@@ -125,4 +131,14 @@ export function installDesktopBridge(): void {
   });
 
   void Promise.allSettled([onNotification, onRead]).then(() => fetchNotifications());
+
+  void listenTauri<{ service?: unknown; count?: unknown }>(DESKTOP_SERVICE_BADGE_EVENT, (p) => {
+    setServiceBadge(p?.service, p?.count);
+  }).then(() => hydrateServiceBadges());
+}
+
+/** Loads the current badge counts from Rust (startup, reload). */
+export async function hydrateServiceBadges(): Promise<void> {
+  const all = await getServiceBadges().catch(() => null);
+  if (all) replaceServiceBadges(all);
 }

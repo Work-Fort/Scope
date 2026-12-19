@@ -88,6 +88,11 @@ pub struct DesktopNotification {
 pub enum BellEvent {
     Notification(Box<DesktopNotification>),
     Read(NotificationsRead),
+    /// A service's app badge count (`{"type":"badge","count":N}`).
+    Badge {
+        service: String,
+        count: u64,
+    },
 }
 
 /// What a clicked toast acts on; abstracted so the action wiring is testable
@@ -208,10 +213,20 @@ fn next_backoff(current: Duration) -> Duration {
     (current * 2).min(MAX_BACKOFF)
 }
 
-fn emit_bell_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: BellEvent) {
+fn emit_bell_event<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    event: BellEvent,
+) {
     let result = match event {
         BellEvent::Notification(n) => app.emit(NOTIFICATION_EVENT, n),
         BellEvent::Read(read) => app.emit(NOTIFICATIONS_READ_EVENT, read),
+        BellEvent::Badge { service, count } => {
+            if state.set_service_badge(&service, count) {
+                crate::proxy::emit_service_badge(app, &service, count);
+            }
+            return;
+        }
     };
     if let Err(e) = result {
         log::warn!("failed to emit desktop notification event: {e}");
@@ -313,6 +328,10 @@ async fn run_stream(
                     sink(BellEvent::Read(dismissed.read));
                     return;
                 }
+                SubscriberEvent::Badge { service, count } => {
+                    sink(BellEvent::Badge { service, count });
+                    return;
+                }
             };
             // Persist the replay cursor per delivery so a quit mid-stream
             // does not re-announce old messages on the next launch.
@@ -387,8 +406,9 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
 
             let started = std::time::Instant::now();
             let emitter = app.clone();
+            let badge_state = state.clone();
             run_connection(&state.store, &session, &token, move |event| {
-                emit_bell_event(&emitter, event)
+                emit_bell_event(&emitter, &badge_state, event)
             })
             .await;
 
@@ -451,6 +471,14 @@ fn start_other_services<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppS
             let spawn = reconcile_streams(&mut running, &next, |handle| {
                 handle.abort();
             });
+            // Services that went away (or offline) lose their badge; Sharkfin's
+            // own stream keeps its badge while the session lasts.
+            let has_session = session.is_some();
+            for name in state.retain_service_badges(|name| {
+                next.contains_key(name) || (has_session && name == SHARKFIN)
+            }) {
+                crate::proxy::emit_service_badge(&app, &name, 0);
+            }
             for (name, url) in spawn {
                 log::info!("notification stream for {name} started");
                 let handle =
@@ -498,6 +526,7 @@ fn spawn_service_stream<R: tauri::Runtime>(
                 .filter(|id| *id > 0);
             let started = std::time::Instant::now();
             let emitter = app.clone();
+            let badge_state = state.clone();
             let stream = Stream {
                 service: &service,
                 url: url.clone(),
@@ -505,7 +534,7 @@ fn spawn_service_stream<R: tauri::Runtime>(
                 save_cursor: true,
             };
             let ok = run_stream(&state.store, stream, &token, move |event| {
-                emit_bell_event(&emitter, event)
+                emit_bell_event(&emitter, &badge_state, event)
             })
             .await;
             last_failed = !ok;
@@ -771,6 +800,7 @@ mod tests {
                     ("new", vec![n["id"].as_i64().unwrap()])
                 }
                 BellEvent::Read(r) => ("read", r.read_ids),
+                BellEvent::Badge { count, .. } => ("badge", vec![count as i64]),
             })
             .unwrap();
         })
@@ -890,5 +920,44 @@ mod tests {
         );
         let stored = store.get_oidc_session(FORT).await.unwrap().unwrap();
         assert_eq!(stored.last_notification_id, 500);
+    }
+
+    #[tokio::test]
+    async fn badge_frames_reach_the_sink_without_touching_the_bell() {
+        let store = scope_core::open_store(":memory:").await.unwrap();
+        let url = fake_sharkfin(vec![vec![
+            serde_json::json!({"type": "badge", "count": 2}),
+            message(900, "ops"),
+            serde_json::json!({"type": "badge", "count": -1}),
+            serde_json::json!({"type": "badge", "count": 0}),
+        ]])
+        .await;
+        let events = connect(&store, &url).await;
+        let kinds: Vec<&str> = events.iter().map(|(k, _)| *k).collect();
+        assert_eq!(kinds, ["badge", "new", "badge"]);
+        assert_eq!(events[0].1, vec![2]);
+        assert_eq!(events[2].1, vec![0]);
+        assert_eq!(store.list_notifications(10, None).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn app_state_tracks_and_clears_service_badges() {
+        let store = scope_core::open_store(":memory:").await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new("http://127.0.0.1:9", store, dir.path().to_path_buf());
+        assert!(
+            !state.set_service_badge("flow", 0),
+            "0 for unknown is no change"
+        );
+        assert!(state.set_service_badge("flow", 3));
+        assert!(!state.set_service_badge("flow", 3));
+        assert!(state.set_service_badge("hive", 1));
+        assert_eq!(
+            state.service_badges(),
+            HashMap::from([("flow".to_string(), 3), ("hive".to_string(), 1)])
+        );
+        assert_eq!(state.retain_service_badges(|n| n == "flow"), ["hive"]);
+        assert!(state.set_service_badge("flow", 0));
+        assert!(state.service_badges().is_empty());
     }
 }

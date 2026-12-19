@@ -234,9 +234,14 @@ pub async fn login(
 
 /// Tauri command: logout from a specific fort. Removes that fort's tokens.
 #[tauri::command]
-pub async fn logout(state: State<'_, AppState>, fort: String) -> Result<(), String> {
+pub async fn logout(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    fort: String,
+) -> Result<(), String> {
     state.tokens.remove(&fort);
     state.clear_discovered_services(&fort);
+    state.clear_service_badges_on_sign_out(&app, &fort);
     Ok(())
 }
 
@@ -887,7 +892,11 @@ pub async fn check_oidc_session(
 
 /// Tauri command: revoke Sharkfin session on the server and clear local token (keeping OIDC config).
 #[tauri::command]
-pub async fn oidc_logout(state: State<'_, AppState>, fort: String) -> Result<(), String> {
+pub async fn oidc_logout(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    fort: String,
+) -> Result<(), String> {
     if let Ok(Some(mut stored)) = state.store.get_oidc_session(&fort).await {
         if let Some(token) = stored.session_token.take().filter(|t| !t.is_empty()) {
             let _ = oidc::revoke_sharkfin_session(&state.client, &stored.server_url, &token).await;
@@ -904,6 +913,7 @@ pub async fn oidc_logout(state: State<'_, AppState>, fort: String) -> Result<(),
     }
     state.tokens.remove(&fort);
     state.clear_discovered_services(&fort);
+    state.clear_service_badges_on_sign_out(&app, &fort);
     Ok(())
 }
 

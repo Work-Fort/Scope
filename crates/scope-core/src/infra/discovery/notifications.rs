@@ -63,6 +63,13 @@ pub struct DismissedNotifications {
 pub enum SubscriberEvent {
     Notification(Box<ReceivedNotification>),
     Dismissed(DismissedNotifications),
+    /// The service's current open-action count (`{"type":"badge","count":N}`),
+    /// sent on connect and whenever it changes. Not a notification: it is never
+    /// persisted and never advances the replay cursor.
+    Badge {
+        service: String,
+        count: u64,
+    },
 }
 
 pub struct NotificationSubscriber {
@@ -70,8 +77,8 @@ pub struct NotificationSubscriber {
 }
 
 /// A frame arriving on `/notifications/subscribe`: a keepalive (`ping` /
-/// `pong`), a `workfort.common.v1.NotificationDismissed` (`type: "dismiss"`)
-/// or a `workfort.common.v1.Notification`.
+/// `pong`), a `workfort.common.v1.NotificationDismissed` (`type: "dismiss"`),
+/// an app badge count (`type: "badge"`) or a `workfort.common.v1.Notification`.
 #[derive(Debug, Default)]
 struct IncomingNotification {
     msg_type: Option<String>,
@@ -91,6 +98,8 @@ struct IncomingNotification {
     /// The sender's `sent_at`, as sent, when it is a valid timestamp.
     sent_at: Option<String>,
     sent_at_utc: Option<chrono::DateTime<Utc>>,
+    /// `count` of a `badge` frame; `None` when missing, negative or not an integer.
+    badge_count: Option<u64>,
 }
 
 impl IncomingNotification {
@@ -111,6 +120,11 @@ impl IncomingNotification {
         match msg_type.as_deref() {
             Some("ping" | "pong") => Ok(Self {
                 msg_type,
+                ..Self::default()
+            }),
+            Some("badge") => Ok(Self {
+                msg_type,
+                badge_count: raw.get("count").and_then(Value::as_u64),
                 ..Self::default()
             }),
             Some("dismiss") => {
@@ -152,6 +166,7 @@ impl IncomingNotification {
                     route: keep("route", n.route),
                     sound: crate::domain::sounds::sanitize_sound_key(n.sound),
                     up_to_id: None,
+                    badge_count: None,
                 })
             }
         }
@@ -460,6 +475,18 @@ impl NotificationSubscriber {
                                     }
                                     continue;
                                 }
+                                if kind == "badge" {
+                                    match incoming.badge_count {
+                                        Some(count) => on_event(SubscriberEvent::Badge {
+                                            service: service_name.to_string(),
+                                            count,
+                                        }),
+                                        None => log::debug!(
+                                            "ignoring malformed badge frame from {service_name}"
+                                        ),
+                                    }
+                                    continue;
+                                }
                             }
 
                             let Some(title) = incoming.title else {
@@ -662,6 +689,23 @@ mod tests {
         assert_eq!(f.msg_type.as_deref(), Some("dismiss"));
         assert_eq!(f.up_to_id, Some(40));
         assert_eq!(f.channel_uuid, None);
+
+        let f = IncomingNotification::parse(r#"{"type":"badge","count":5}"#).unwrap();
+        assert_eq!(f.msg_type.as_deref(), Some("badge"));
+        assert_eq!(f.badge_count, Some(5));
+        assert!(f.title.is_none());
+        let f = IncomingNotification::parse(r#"{"type":"badge","count":0}"#).unwrap();
+        assert_eq!(f.badge_count, Some(0));
+        for bad in [
+            r#"{"type":"badge"}"#,
+            r#"{"type":"badge","count":-1}"#,
+            r#"{"type":"badge","count":1.5}"#,
+            r#"{"type":"badge","count":"3"}"#,
+        ] {
+            let f = IncomingNotification::parse(bad).unwrap();
+            assert_eq!(f.msg_type.as_deref(), Some("badge"));
+            assert_eq!(f.badge_count, None, "{bad}");
+        }
 
         let f = IncomingNotification::parse(r#"{"type":"ping"}"#).unwrap();
         assert_eq!(f.msg_type.as_deref(), Some("ping"));
@@ -1086,5 +1130,88 @@ mod tests {
             .map(|n| n.source_id)
             .collect();
         assert_eq!(unread, vec![Some(30)]);
+    }
+
+    #[tokio::test]
+    async fn badge_frames_emit_events_without_persisting_or_advancing_cursor() {
+        let app = Router::new().route(
+            "/notifications/subscribe",
+            get(|ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(|mut socket: WebSocket| async move {
+                    let frames = [
+                        serde_json::json!({"type": "badge", "count": 0}),
+                        serde_json::json!({"id": 7, "title": "work item ready"}),
+                        serde_json::json!({"type": "badge", "count": 5}),
+                        // Malformed / negative: ignored.
+                        serde_json::json!({"type": "badge", "count": -2}),
+                        serde_json::json!({"type": "badge", "count": "9"}),
+                        serde_json::json!({"type": "badge"}),
+                        // A badge frame never counts as a notification, even
+                        // with notification-looking fields.
+                        serde_json::json!({"type": "badge", "count": 3, "id": 500, "title": "x"}),
+                    ];
+                    for f in frames {
+                        let _ = socket.send(AxumMessage::Text(f.to_string().into())).await;
+                    }
+                    let _ = socket.send(AxumMessage::Close(None)).await;
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let store: Arc<dyn Store> = Arc::new(
+            crate::infra::sqlite::SqliteStore::open(":memory:")
+                .await
+                .unwrap(),
+        );
+        let subscriber = NotificationSubscriber::new(store.clone());
+        let events: Arc<Mutex<Vec<SubscriberEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_clone = Arc::clone(&events);
+
+        let max_id = subscriber
+            .subscribe_events(
+                "flow",
+                &format!("ws://{addr}/notifications/subscribe"),
+                None,
+                SubscribeOptions {
+                    since: Some(3),
+                    ..SubscribeOptions::default()
+                },
+                move |e| events_clone.lock().unwrap().push(e),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(max_id, Some(7), "badge frames never advance the cursor");
+
+        let events = events.lock().unwrap().clone();
+        let badges: Vec<(String, u64)> = events
+            .iter()
+            .filter_map(|e| match e {
+                SubscriberEvent::Badge { service, count } => Some((service.clone(), *count)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            badges,
+            vec![
+                ("flow".to_string(), 0),
+                ("flow".to_string(), 5),
+                ("flow".to_string(), 3)
+            ]
+        );
+        let notifications = events
+            .iter()
+            .filter(|e| matches!(e, SubscriberEvent::Notification(_)))
+            .count();
+        assert_eq!(notifications, 1);
+
+        let stored = store.list_notifications(10, None).await.unwrap();
+        assert_eq!(stored.len(), 1, "badge frames are not persisted");
+        assert_eq!(stored[0].source_id, Some(7));
     }
 }

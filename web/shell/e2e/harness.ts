@@ -96,6 +96,8 @@ function installTauriMock(): void {
           const raw = localStorage.getItem('__mock_last_location_file');
           return raw ? JSON.parse(raw) : null;
         }
+        case 'get_service_badges':
+          return JSON.parse(localStorage.getItem('__mock_service_badges') ?? '{}');
         case 'set_last_location':
           localStorage.setItem('__mock_last_location_file', JSON.stringify(args.location));
           return null;
@@ -252,6 +254,11 @@ export class ShellHarness {
         route,
       );
     }
+  }
+
+  /** Pushes one frame on the latest `/ws/shell` socket. */
+  sendShellFrame(frame: unknown): void {
+    this.wsSend(frame);
   }
 
   private wsSend(frame: unknown): void {

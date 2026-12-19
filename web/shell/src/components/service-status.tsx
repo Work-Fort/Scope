@@ -1,5 +1,6 @@
 import { createSignal, onSettled, Show, For, type Component } from 'solid-js';
 import { useParams } from '@solidjs/router';
+import { clearServiceBadges } from '../stores/service-badges';
 import { services } from '../stores/services';
 import {
   isNotificationsSuppressed,
@@ -49,6 +50,7 @@ const ServiceStatus: Component = () => {
   }
 
   async function handleSignOut() {
+    clearServiceBadges();
     stopAndroidNotifications();
     await oidcLogout(params.fort).catch(() => {});
     window.location.reload();

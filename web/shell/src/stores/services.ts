@@ -4,6 +4,7 @@ import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
 import { decodeServiceEntries } from '../lib/wire';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast } from './toasts';
+import { clearServiceBadges, replaceServiceBadges, setServiceBadge } from './service-badges';
 import { setFortTheme } from './theme-knobs';
 import { addNotification, applyNotificationsRead, fetchNotifications, isNotificationsSuppressed } from './notifications';
 import { playNotificationSound, registerSoundSources } from '../lib/notification-sounds';
@@ -11,6 +12,7 @@ import { installAndroidSoundModeSync, syncAndroidNotificationSounds } from '../l
 import {
   checkOidcSession,
   getMobileServiceCredentials,
+  getServiceBadges,
   isAndroid,
   isTauri,
   startAndroidNotifications,
@@ -217,6 +219,12 @@ export function handleShellWsMessage(fort: string, msg: any): void {
     case 'notifications_read':
       applyNotificationsRead(msg.data ?? {});
       break;
+    case 'service_badges':
+      replaceServiceBadges(msg.data);
+      break;
+    case 'service_badge':
+      setServiceBadge(msg.data?.service, msg.data?.count);
+      break;
   }
 }
 
@@ -287,6 +295,15 @@ export function startPolling(fort: string, info?: FortInfo): void {
     setNeedsAuth(true);
     setSessionChecked(false);
     setSessionRole(null);
+    clearServiceBadges();
+    // Desktop: Rust keeps the counts of its streams; reload them for this fort.
+    if (isTauri() && !isAndroid()) {
+      void getServiceBadges()
+        .then((all) => {
+          if (activeFort === fort && all) replaceServiceBadges(all);
+        })
+        .catch(() => {});
+    }
   }
   activeFort = fort;
   if (info) setFortInfo(info);

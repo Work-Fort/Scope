@@ -115,7 +115,18 @@ pub fn start(state: Arc<AppState>, fort: String) {
         loop {
             let services = state.discovery.services().await;
             let next = wanted_streams(&services);
-            for (name, url) in reconcile(&mut running, &next, |h| h.abort()) {
+            let mut stopped = Vec::new();
+            let spawn = reconcile(&mut running, &next, |h| h.abort());
+            for name in state.badge_snapshot().into_keys() {
+                if !next.contains_key(&name) {
+                    stopped.push(name);
+                }
+            }
+            // A service that went away (or offline) has no open actions to show.
+            for name in stopped {
+                state.clear_badge(&name);
+            }
+            for (name, url) in spawn {
                 log::info!("subscribing to notifications from {name} at {url}");
                 let handle = spawn_stream(
                     Arc::clone(&state),
@@ -177,11 +188,10 @@ async fn run_stream(state: &AppState, fort: &str, service: &str, url: &str, curs
         since,
         ..SubscribeOptions::default()
     };
-    let tx = state.notify_tx.clone();
-    let read_tx = state.read_tx.clone();
+    let sinks = state.subscriber_sinks();
     let result = NotificationSubscriber::new(Arc::clone(&state.store))
         .subscribe_events(service, url, token.as_deref(), opts, move |event| {
-            routes::shell_ws::forward_subscriber_event(&tx, &read_tx, event)
+            routes::shell_ws::forward_subscriber_event(&sinks, event)
         })
         .await;
     match result {
@@ -357,6 +367,8 @@ mod tests {
             notify_tx,
             read_tx,
             services_tx,
+            badges: Default::default(),
+            badge_tx: tokio::sync::broadcast::channel(64).0,
             proxy: scope_core::infra::proxy::ProxyHandler::new(),
             tokens: Mutex::new(HashMap::new()),
             passport_urls: Mutex::new(HashMap::new()),
