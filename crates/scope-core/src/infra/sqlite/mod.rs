@@ -4,7 +4,7 @@ use sqlx::{Row, SqlitePool};
 
 use crate::domain::{
     Fort, Notification, NotificationLevel, ServiceConfig, SourceChannel, Store, StoredOidcSession,
-    Urgency,
+    Urgency, SHARKFIN_SERVICE,
 };
 use crate::Error;
 
@@ -45,6 +45,7 @@ impl SqliteStore {
         for migration in [
             include_str!("../../../migrations/sqlite/001_initial.sql"),
             include_str!("../../../migrations/sqlite/002_oidc_sessions.sql"),
+            include_str!("../../../migrations/sqlite/003_notification_cursors.sql"),
         ] {
             for statement in migration.split(';') {
                 let stmt = statement.trim();
@@ -514,6 +515,10 @@ impl Store for SqliteStore {
             .bind(fort_name)
             .execute(&self.pool)
             .await?;
+        sqlx::query("DELETE FROM notification_cursors WHERE fort_name = ?")
+            .bind(fort_name)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -528,6 +533,51 @@ impl Store for SqliteStore {
         )
         .bind(last_id)
         .bind(fort_name)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_notification_cursor(
+        &self,
+        fort_name: &str,
+        service: &str,
+    ) -> crate::domain::ports::Result<i64> {
+        if service == SHARKFIN_SERVICE {
+            return Ok(self
+                .get_oidc_session(fort_name)
+                .await?
+                .map_or(0, |s| s.last_notification_id));
+        }
+        let row = sqlx::query(
+            "SELECT last_notification_id FROM notification_cursors \
+             WHERE fort_name = ? AND service = ?",
+        )
+        .bind(fort_name)
+        .bind(service)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map_or(0, |r| r.get("last_notification_id")))
+    }
+
+    async fn update_notification_cursor(
+        &self,
+        fort_name: &str,
+        service: &str,
+        last_id: i64,
+    ) -> crate::domain::ports::Result<()> {
+        if service == SHARKFIN_SERVICE {
+            return self.update_last_notification_id(fort_name, last_id).await;
+        }
+        sqlx::query(
+            "INSERT INTO notification_cursors (fort_name, service, last_notification_id) \
+             VALUES (?, ?, ?) \
+             ON CONFLICT (fort_name, service) DO UPDATE SET \
+             last_notification_id = MAX(last_notification_id, excluded.last_notification_id)",
+        )
+        .bind(fort_name)
+        .bind(service)
+        .bind(last_id)
         .execute(&self.pool)
         .await?;
         Ok(())

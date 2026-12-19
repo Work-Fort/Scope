@@ -664,6 +664,17 @@ fn local_client_secret(issuer_url: &str) -> Option<String> {
     }
 }
 
+/// Base URL of the fort's Sharkfin among Pylon's services, matched by name
+/// only: other services (Flow, ...) also advertise a `notification_path`, and
+/// exchanging the OIDC token for a Sharkfin session against them would fail.
+fn sharkfin_base_url(services: &[scope_core::domain::TrackedService]) -> Option<String> {
+    services
+        .iter()
+        .find(|s| s.name == scope_core::domain::SHARKFIN_SERVICE)
+        .map(|s| s.base_url.trim_end_matches('/').to_string())
+        .filter(|u| !u.is_empty())
+}
+
 /// Tauri command: finish OIDC PKCE callback, exchange code for tokens, and exchange for a Sharkfin session.
 #[tauri::command]
 pub async fn complete_oidc_callback(
@@ -697,11 +708,7 @@ pub async fn complete_oidc_callback(
                 .map_err(|e| e.to_string())?;
             state.set_discovered_services(&fort, services.clone());
 
-            let sharkfin_url = services
-                .iter()
-                .find(|s| s.name == "sharkfin" || s.notification_path.is_some())
-                .map(|s| s.base_url.trim_end_matches('/').to_string())
-                .filter(|u| !u.is_empty());
+            let sharkfin_url = sharkfin_base_url(&services);
 
             if let Some(sf_url) = sharkfin_url {
                 let session = oidc::exchange_sharkfin_session(&state.client, &sf_url, &oidc_tokens)
@@ -1043,6 +1050,67 @@ pub async fn update_notification_cursor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn service(
+        name: &str,
+        base_url: &str,
+        notification_path: Option<&str>,
+    ) -> scope_core::domain::TrackedService {
+        scope_core::domain::TrackedService {
+            name: name.into(),
+            label: name.into(),
+            route: format!("/{name}"),
+            base_url: base_url.into(),
+            ui: true,
+            connected: true,
+            setup_mode: false,
+            admin_only: false,
+            display: "nav".into(),
+            ws_paths: vec![],
+            notification_path: notification_path.map(Into::into),
+            version: None,
+            ui_hash: None,
+            commands_path: None,
+            notification_sounds: Default::default(),
+        }
+    }
+
+    #[test]
+    fn login_picks_sharkfin_even_when_another_notification_service_comes_first() {
+        let services = vec![
+            service(
+                "flow",
+                "https://flow.example/",
+                Some("/notifications/subscribe"),
+            ),
+            service("nexus", "https://nexus.example", None),
+            service(
+                "sharkfin",
+                "https://chat.example/",
+                Some("/notifications/subscribe"),
+            ),
+        ];
+        assert_eq!(
+            sharkfin_base_url(&services).as_deref(),
+            Some("https://chat.example")
+        );
+    }
+
+    #[test]
+    fn login_without_sharkfin_falls_back_to_the_oidc_token() {
+        // No Sharkfin session exchange against Flow: `None` makes login use
+        // the OIDC token instead.
+        let services = vec![service(
+            "flow",
+            "https://flow.example",
+            Some("/notifications/subscribe"),
+        )];
+        assert_eq!(sharkfin_base_url(&services), None);
+        assert_eq!(
+            sharkfin_base_url(&[service("sharkfin", "", Some("/n"))]),
+            None
+        );
+    }
 
     #[test]
     fn validates_endpoint_urls() {
