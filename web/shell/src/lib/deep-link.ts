@@ -35,7 +35,7 @@ function safeDecode(value: string): string {
 
 /**
  * Parses an incoming app or notification route (`/chat?channel=...`, `/chat/general`,
- * `/nexus#/jobs`) into normalized service navigation components.
+ * Sharkfin `/c/<channel>/<seq>`, `/nexus#/jobs`) into normalized service navigation components.
  */
 export function parseDeepLink(rawRoute: string): DeepLinkTarget | null {
   const trimmed = rawRoute.trim();
@@ -57,9 +57,19 @@ export function parseDeepLink(rawRoute: string): DeepLinkTarget | null {
   let pathname = parsed.pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(parsed.search);
 
-  // Sharkfin's own web routes (`/?channel=ops&message_id=5`, `/channels/ops`)
-  // address the chat service, which the shell mounts at `/chat`.
-  if (pathname === '/') {
+  // Sharkfin's own web routes (`/?channel=ops&message_id=5`, `/channels/ops`,
+  // `/c/ops/12`) address the chat service, which the shell mounts at `/chat`.
+  const shortLink = pathname.match(/^(?:\/chat)?\/c(?:\/([^/]+)(?:\/([^/]+))?)?$/);
+  if (shortLink) {
+    const [, channelSegment, seqSegment] = shortLink;
+    if (channelSegment && !params.get('channel')) {
+      params.set('channel', safeDecode(channelSegment));
+    }
+    if (seqSegment && !params.get('seq')) {
+      params.set('seq', safeDecode(seqSegment));
+    }
+    pathname = '/chat';
+  } else if (pathname === '/') {
     if (!params.get('channel')) return null;
     pathname = '/chat';
   } else if (pathname === '/channels' || pathname.startsWith('/channels/')) {

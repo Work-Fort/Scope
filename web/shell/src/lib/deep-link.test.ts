@@ -72,6 +72,55 @@ describe('parseDeepLink', () => {
     });
   });
 
+  it('maps Sharkfin /c/<channel> routes to chat', () => {
+    expect(parseDeepLink('/c/my%20room')).toMatchObject({
+      serviceRoute: '/chat',
+      path: '/chat',
+      search: '?channel=my+room',
+      channel: 'my room',
+      seq: null,
+    });
+  });
+
+  it('maps Sharkfin /c/<channel>/<seq> routes to chat with seq', () => {
+    expect(parseDeepLink('/c/ops/42')).toMatchObject({
+      serviceRoute: '/chat',
+      path: '/chat',
+      search: '?channel=ops&seq=42',
+      channel: 'ops',
+      messageId: null,
+      seq: '42',
+    });
+  });
+
+  it('maps /forts/<fort>/c/<channel>/<seq> routes to chat with seq', () => {
+    expect(parseDeepLink('/forts/home/c/ops/7')).toMatchObject({
+      serviceRoute: '/chat',
+      path: '/chat',
+      channel: 'ops',
+      seq: '7',
+    });
+  });
+
+  it('maps /chat/c/<channel>/<seq> routes to chat with seq', () => {
+    expect(parseDeepLink('/chat/c/ops/9')).toMatchObject({
+      serviceRoute: '/chat',
+      path: '/chat',
+      channel: 'ops',
+      seq: '9',
+    });
+    expect(parseDeepLink('/chat/c/ops')).toMatchObject({ path: '/chat', channel: 'ops', seq: null });
+  });
+
+  it('opens a /c/<channel>/<seq> link in chat without keeping seq in the URL', () => {
+    clearPendingDeepLink();
+    const navigate = vi.fn();
+    navigateDeepLink('/c/ops/42', 'home', '/forts/home/flow', navigate);
+    expect(navigate).toHaveBeenCalledWith('/forts/home/chat?channel=ops');
+    expect(pendingDeepLink()).toMatchObject({ channel: 'ops', seq: '42' });
+    clearPendingDeepLink();
+  });
+
   it('rejects empty and bare-root routes', () => {
     expect(parseDeepLink('')).toBeNull();
     expect(parseDeepLink('/')).toBeNull();
