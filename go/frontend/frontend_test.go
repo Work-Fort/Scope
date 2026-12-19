@@ -268,6 +268,10 @@ func TestHealthProbe_WireRoundTrip(t *testing.T) {
 		{},
 		{Name: "chat", Label: "Chat", Route: "/chat"},
 		{Name: "chat", Label: "Chat", Route: "/chat", WSPaths: []string{"/ws/chat"}},
+		{Name: "chat", Label: "Chat", Route: "/chat", NotificationSounds: map[string]string{
+			"default": "/ui/sounds/default.wav",
+			"urgent":  "/ui/sounds/urgent.wav",
+		}},
 	}
 	for _, m := range cases {
 		body := healthBody(t, fsys, m)
@@ -306,5 +310,22 @@ func TestHealthProbe_LegacyDecoderCompatible(t *testing.T) {
 	}
 	if legacy.Status != "ok" || !reflect.DeepEqual(legacy.Manifest, m) {
 		t.Fatalf("legacy decode = %#v", legacy)
+	}
+}
+
+// Notification sounds are sent as workfort.common.v1.ServiceManifest.notification_sounds.
+func TestHealthProbe_NotificationSounds(t *testing.T) {
+	fsys := fstest.MapFS{"remoteEntry.js": &fstest.MapFile{Data: []byte("// entry")}}
+	m := frontend.Manifest{Name: "chat", NotificationSounds: map[string]string{"mention": "/ui/sounds/mention.wav"}}
+	got := healthBody(t, fsys, m)
+	want := `{"name":"chat","status":"ok","notification_sounds":{"mention":"/ui/sounds/mention.wav"}}` + "\n"
+	if got != want {
+		t.Fatalf("body = %q, want %q", got, want)
+	}
+	// The proto copy does not alias the caller's map.
+	pm := m.Proto("")
+	pm.NotificationSounds["x"] = "/ui/x.wav"
+	if _, ok := m.NotificationSounds["x"]; ok {
+		t.Fatal("Proto aliased NotificationSounds")
 	}
 }

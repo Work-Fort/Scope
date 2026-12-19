@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { forwardOpenRoute, shouldShowNative, toastRoute } from './desktop-bridge';
+import { forwardOpenRoute, shouldShowNative, toShellNotification, toastRoute } from './desktop-bridge';
 
 describe('toastRoute', () => {
   it('uses the payload route unchanged', () => {
@@ -32,5 +32,14 @@ describe('shouldShowNative', () => {
     expect(shouldShowNative({ suppressed: false, focused: true, hidden: false })).toBe(false);
     expect(shouldShowNative({ suppressed: false, focused: false, hidden: false })).toBe(true);
     expect(shouldShowNative({ suppressed: false, focused: true, hidden: true })).toBe(true);
+  });
+});
+
+describe('toShellNotification', () => {
+  const base = { service: 'flow', title: 'Deploy', urgency: 'active' as const, created_at: '2026-12-18T10:00:00Z' };
+  it('keeps a valid sound key and drops anything else', () => {
+    expect(toShellNotification({ ...base, id: 3, sound: 'deploy' }, -1)).toMatchObject({ id: 3, sound: 'deploy' });
+    expect(toShellNotification({ ...base, sound: 'Nope!' }, -1)).not.toHaveProperty('sound');
+    expect(toShellNotification({ ...base, sound: null }, -2)).toMatchObject({ id: -2 });
   });
 });

@@ -12,6 +12,7 @@ import android.webkit.JavascriptInterface
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -107,6 +108,35 @@ class WorkFortJsBridge(private val activity: MainActivity) {
         store.updateFromJson(json)
         SharkfinNotificationService.refreshStatus(activity)
         return store.toJson()
+    }
+
+    /** Stamp of the notification sounds last stored for `service` (`""` when none). */
+    @JavascriptInterface
+    fun getNotificationSoundSource(service: String): String =
+        NotificationSoundStore(activity).source(service)
+
+    /**
+     * Stores `service`'s validated notification sounds and per-app mode, and
+     * rotates its notification channels (see `NotificationSoundStore.apply`).
+     */
+    @JavascriptInterface
+    fun setNotificationSounds(service: String, json: String): Boolean {
+        if (service.isBlank()) return false
+        return NotificationSoundStore(activity).apply(service, json)
+    }
+
+    /** Sets `service`'s sound mode: `app`, `system` or `muted`. */
+    @JavascriptInterface
+    fun setNotificationSoundMode(service: String, mode: String) {
+        if (service.isBlank()) return
+        NotificationSoundStore(activity).setMode(service, mode)
+    }
+
+    /** Drops sounds and channels of every service not in the JSON array of names. */
+    @JavascriptInterface
+    fun retainNotificationSoundServices(json: String) {
+        val names = runCatching { JSONArray(json) }.getOrNull() ?: return
+        NotificationSoundStore(activity).retain(names)
     }
 
     @JavascriptInterface

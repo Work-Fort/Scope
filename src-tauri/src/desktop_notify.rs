@@ -1,12 +1,15 @@
 //! Desktop notification feed (Linux / macOS / Windows).
 //!
 //! While Scope Desktop runs, keep one Sharkfin `/notifications/subscribe`
-//! WebSocket open for the default fort's stored OIDC session. Each delivery is
+//! WebSocket open for the default fort's stored OIDC session, plus one stream
+//! per other discovered service that advertises a `notification_path`
+//! (authenticated with the fort's OIDC access token). Each delivery is
 //! persisted by `NotificationSubscriber` and forwarded to the webview as a
 //! Tauri event, as are the rows a Sharkfin `dismiss` frame marked read. Both
 //! events identify notifications by store row id, like the bell's HTTP
 //! endpoints ([`crate::bell_routes`]). The frontend owns display policy (mute, quiet hours, window
-//! focus) and asks Rust to raise the native toast via [`show`].
+//! focus), plays the per-app notification sound and asks Rust to raise the
+//! native toast via [`show`] (silent when Scope played its own sound).
 //!
 //! On Linux the toast is raised with `notify-rust` and a freedesktop `default`
 //! action, so clicking it focuses the main window and emits
@@ -17,10 +20,11 @@
 //! Android keeps its own foreground service (`SharkfinNotificationService`),
 //! so this module is only started on desktop.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use scope_core::domain::{NotificationsRead, Store, StoredOidcSession};
+use scope_core::domain::{NotificationsRead, Store, StoredOidcSession, TrackedService};
 use scope_core::infra::discovery::notifications::{
     NotificationSubscriber, SubscribeOptions, SubscriberEvent,
 };
@@ -57,6 +61,9 @@ const MIN_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// A connection that lived this long resets the backoff.
 const HEALTHY_CONNECTION: Duration = Duration::from_secs(30);
+/// How often the set of other notification services is re-read from discovery.
+const SERVICE_RECONCILE: Duration = Duration::from_secs(30);
+const SHARKFIN: &str = "sharkfin";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DesktopNotification {
@@ -70,6 +77,9 @@ pub struct DesktopNotification {
     pub channel: Option<String>,
     pub from: Option<String>,
     pub created_at: String,
+    /// Sound key the sender asked for (`workfort.common.v1.Notification.sound`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
 }
 
 /// A change the bell must show.
@@ -121,11 +131,15 @@ pub fn handle_action(target: &impl ClickTarget, action: &str, route: Option<&str
 }
 
 /// Raises a native toast whose click focuses Scope and opens `route`.
+///
+/// `silent` asks the notification server not to play its own sound, because
+/// Scope already played the app's sound (or the app is muted in Scope).
 pub fn show<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     title: String,
     body: Option<String>,
     route: Option<String>,
+    silent: bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -134,6 +148,9 @@ pub fn show<R: tauri::Runtime>(
             .summary(&title)
             .auto_icon()
             .action(DEFAULT_ACTION, "Open");
+        if silent {
+            toast.hint(notify_rust::Hint::SuppressSound(true));
+        }
         if let Some(body) = body.as_deref().filter(|b| !b.is_empty()) {
             toast.body(body);
         }
@@ -160,6 +177,9 @@ pub fn show<R: tauri::Runtime>(
         use tauri_plugin_notification::NotificationExt;
         let _ = route;
         let mut builder = app.notification().builder().title(title);
+        if silent {
+            builder = builder.silent();
+        }
         if let Some(body) = body.filter(|b| !b.is_empty()) {
             builder = builder.body(body);
         }
@@ -197,6 +217,52 @@ fn emit_bell_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: BellEven
     }
 }
 
+/// Builds the subscribe URL of a non-Sharkfin service: its base URL as a
+/// WebSocket URL plus the advertised `notification_path`.
+pub fn service_subscribe_url(base_url: &str, notification_path: &str) -> Option<String> {
+    let path = notification_path.trim();
+    if !path.starts_with('/') || path.starts_with("//") {
+        return None;
+    }
+    let clean = base_url.trim().trim_end_matches('/');
+    let ws_base = if let Some(rest) = clean.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = clean.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return None;
+    };
+    Some(format!("{ws_base}{path}"))
+}
+
+/// The non-Sharkfin services to keep a notification stream open to, by name,
+/// with their subscribe URLs. Sharkfin (by name, or served from the OIDC
+/// session's server URL) has its own stream with a replay cursor.
+pub fn other_notification_streams(
+    services: &[TrackedService],
+    sharkfin_url: Option<&str>,
+) -> HashMap<String, String> {
+    let sharkfin_url = sharkfin_url.map(|u| u.trim().trim_end_matches('/'));
+    services
+        .iter()
+        .filter(|s| s.connected && s.name != SHARKFIN)
+        .filter(|s| sharkfin_url != Some(s.base_url.trim().trim_end_matches('/')))
+        .filter_map(|s| {
+            let path = s.notification_path.as_deref()?;
+            Some((s.name.clone(), service_subscribe_url(&s.base_url, path)?))
+        })
+        .collect()
+}
+
+/// One notification stream: which service it is for, where it connects, and
+/// whether it replays from (and saves) the fort's Sharkfin cursor.
+struct Stream<'a> {
+    service: &'a str,
+    url: String,
+    since: Option<i64>,
+    save_cursor: bool,
+}
+
 /// Runs one Sharkfin connection until it ends, passing every bell change to
 /// `sink` after it is in the store, and saving the replay cursor.
 async fn run_connection(
@@ -206,15 +272,39 @@ async fn run_connection(
     sink: impl Fn(BellEvent) + Send + Sync + 'static,
 ) {
     let since = (session.last_notification_id > 0).then_some(session.last_notification_id);
+    let stream = Stream {
+        service: SHARKFIN,
+        url: subscribe_url(&session.server_url),
+        since,
+        save_cursor: true,
+    };
+    let _ = run_stream(store, stream, token, sink).await;
+}
+
+/// Runs one notification connection until it ends; see [`run_connection`].
+/// Streams without a cursor rely on the store's replay de-duplication.
+/// Returns `false` when the connection ended with an error (for example a
+/// rejected, expired token), `true` when it ended cleanly.
+async fn run_stream(
+    store: &Arc<dyn Store>,
+    stream: Stream<'_>,
+    token: &str,
+    sink: impl Fn(BellEvent) + Send + Sync + 'static,
+) -> bool {
+    let Stream {
+        service,
+        url,
+        since,
+        save_cursor,
+    } = stream;
     let opts = SubscribeOptions {
         since,
         ..SubscribeOptions::default()
     };
-    let url = subscribe_url(&session.server_url);
-    let cursor_store = store.clone();
+    let cursor_store = save_cursor.then(|| store.clone());
 
     let result = NotificationSubscriber::new(store.clone())
-        .subscribe_events("sharkfin", &url, Some(token), opts, move |event| {
+        .subscribe_events(service, &url, Some(token), opts, move |event| {
             let delivery = match event {
                 SubscriberEvent::Notification(delivery) => *delivery,
                 SubscriberEvent::Dismissed(dismissed) => {
@@ -224,8 +314,8 @@ async fn run_connection(
             };
             // Persist the replay cursor per delivery so a quit mid-stream
             // does not re-announce old messages on the next launch.
-            if let Some(id) = delivery.external_id {
-                let store = cursor_store.clone();
+            if let (Some(id), Some(store)) = (delivery.external_id, cursor_store.as_ref()) {
+                let store = store.clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = store.update_last_notification_id(FORT, id).await;
                 });
@@ -241,22 +331,35 @@ async fn run_connection(
                 channel: delivery.channel,
                 from: delivery.from,
                 created_at: n.created_at.to_rfc3339(),
+                sound: n.sound,
             })));
         })
         .await;
 
     match result {
         Ok(max_id) => {
-            if let Some(max_id) = max_id.filter(|id| Some(*id) != since) {
+            if let Some(max_id) = max_id.filter(|id| save_cursor && Some(*id) != since) {
                 let _ = store.update_last_notification_id(FORT, max_id).await;
             }
+            true
         }
-        Err(e) => log::warn!("desktop notification stream error: {e}"),
+        Err(e) => {
+            log::warn!("desktop notification stream error ({service}): {e}");
+            false
+        }
     }
 }
 
-/// Spawns the supervisor loop. It ends with the process (no tray / daemon).
+/// Picks the bearer for the next connection attempt of a non-Sharkfin stream:
+/// after a failed connection the persisted OIDC token may have expired, so it
+/// is refreshed instead of being reused (which would retry forever).
+fn needs_token_refresh(cached: Option<&str>, last_failed: bool) -> bool {
+    last_failed || cached.is_none_or(str::is_empty)
+}
+
+/// Spawns the supervisor loops. They end with the process (no tray / daemon).
 pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
+    start_other_services(app.clone(), state.clone());
     tauri::async_runtime::spawn(async move {
         let mut backoff = MIN_BACKOFF;
         loop {
@@ -286,9 +389,162 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
     });
 }
 
+/// Reconciles the running stream tasks (`service -> (url, handle)`) against
+/// the wanted streams (`service -> url`): aborts and drops every task whose
+/// service is gone or whose URL changed, and returns the services (with their
+/// URL) that need a new task. Keeping at most one task per service means a
+/// service that flaps `connected` never gets a duplicate stream.
+fn reconcile_streams<H>(
+    running: &mut HashMap<String, (String, H)>,
+    next: &HashMap<String, String>,
+    mut abort: impl FnMut(H),
+) -> Vec<(String, String)> {
+    let stale: Vec<String> = running
+        .iter()
+        .filter(|(name, (url, _))| next.get(*name) != Some(url))
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in stale {
+        if let Some((_, handle)) = running.remove(&name) {
+            abort(handle);
+        }
+    }
+    let mut spawn: Vec<(String, String)> = next
+        .iter()
+        .filter(|(name, _)| !running.contains_key(*name))
+        .map(|(name, url)| (name.clone(), url.clone()))
+        .collect();
+    spawn.sort();
+    spawn
+}
+
+/// Supervises one stream per non-Sharkfin service advertising a
+/// `notification_path`: starts streams for newly discovered services, and
+/// aborts a stream once its service is gone or its URL changed.
+fn start_other_services<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
+    tauri::async_runtime::spawn(async move {
+        let mut running: HashMap<String, (String, tauri::async_runtime::JoinHandle<()>)> =
+            HashMap::new();
+        loop {
+            let session = state.store.get_oidc_session(FORT).await.ok().flatten();
+            let next = if session.is_some() {
+                let services = state.get_discovered_services(FORT);
+                other_notification_streams(
+                    &services,
+                    session.as_ref().map(|s| s.server_url.as_str()),
+                )
+            } else {
+                HashMap::new()
+            };
+            let spawn = reconcile_streams(&mut running, &next, |handle| {
+                handle.abort();
+            });
+            for (name, url) in spawn {
+                log::info!("notification stream for {name} started");
+                let handle =
+                    spawn_service_stream(app.clone(), state.clone(), name.clone(), url.clone());
+                running.insert(name, (url, handle));
+            }
+            tokio::time::sleep(SERVICE_RECONCILE).await;
+        }
+    });
+}
+
+fn spawn_service_stream<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: AppState,
+    service: String,
+    url: String,
+) -> tauri::async_runtime::JoinHandle<()> {
+    tauri::async_runtime::spawn(async move {
+        let mut backoff = MIN_BACKOFF;
+        let mut last_failed = false;
+        loop {
+            let token = match crate::proxy::resolve_direct_target(&state, FORT, &service).await {
+                Some(target) => {
+                    let cached = crate::proxy::direct_bearer(&state, FORT, &target);
+                    if needs_token_refresh(cached.as_deref(), last_failed) {
+                        crate::auth::refresh_oidc_token(&state, FORT)
+                            .await
+                            .or(cached)
+                    } else {
+                        cached
+                    }
+                }
+                None => None,
+            };
+            let Some(token) = token.filter(|t| !t.is_empty()) else {
+                tokio::time::sleep(NO_SESSION_RECHECK).await;
+                continue;
+            };
+
+            let started = std::time::Instant::now();
+            let emitter = app.clone();
+            let stream = Stream {
+                service: &service,
+                url: url.clone(),
+                since: None,
+                save_cursor: false,
+            };
+            let ok = run_stream(&state.store, stream, &token, move |event| {
+                emit_bell_event(&emitter, event)
+            })
+            .await;
+            last_failed = !ok;
+
+            if started.elapsed() >= HEALTHY_CONNECTION {
+                backoff = MIN_BACKOFF;
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = next_backoff(backoff);
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconcile_streams_aborts_gone_and_changed_and_never_duplicates() {
+        let map = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let mut running: HashMap<String, (String, u32)> = HashMap::new();
+        let mut aborted = Vec::new();
+        let mut handle = 0u32;
+        let mut step = |running: &mut HashMap<String, (String, u32)>,
+                        next: &HashMap<String, String>,
+                        aborted: &mut Vec<u32>| {
+            let spawn = reconcile_streams(running, next, |h| aborted.push(h));
+            for (name, url) in spawn.iter().cloned() {
+                handle += 1;
+                running.insert(name, (url, handle));
+            }
+            spawn.into_iter().map(|(n, _)| n).collect::<Vec<_>>()
+        };
+
+        let both = map(&[("flow", "wss://f/1"), ("hive", "wss://h/1")]);
+        assert_eq!(step(&mut running, &both, &mut aborted), ["flow", "hive"]);
+        // Steady state: nothing new, nothing aborted.
+        assert!(step(&mut running, &both, &mut aborted).is_empty());
+        assert!(aborted.is_empty());
+        // Flow flaps disconnected: its task is aborted...
+        let hive_only = map(&[("hive", "wss://h/1")]);
+        assert!(step(&mut running, &hive_only, &mut aborted).is_empty());
+        assert_eq!(aborted, [1]);
+        // ...and reconnecting spawns exactly one replacement.
+        assert_eq!(step(&mut running, &both, &mut aborted), ["flow"]);
+        assert_eq!(running.len(), 2);
+        // A URL change restarts the stream.
+        let moved = map(&[("flow", "wss://f/1"), ("hive", "wss://h/2")]);
+        assert_eq!(step(&mut running, &moved, &mut aborted), ["hive"]);
+        assert_eq!(aborted, [1, 2]);
+        assert_eq!(running["hive"], ("wss://h/2".to_string(), 4));
+    }
 
     #[test]
     fn builds_subscribe_urls() {
@@ -304,6 +560,75 @@ mod tests {
             subscribe_url("chat.example.com"),
             "wss://chat.example.com/notifications/subscribe?full_body=true&delay=45s"
         );
+    }
+
+    fn tracked(name: &str, base_url: &str, path: Option<&str>) -> TrackedService {
+        TrackedService {
+            name: name.into(),
+            label: name.into(),
+            route: format!("/{name}"),
+            base_url: base_url.into(),
+            ui: true,
+            connected: true,
+            setup_mode: false,
+            admin_only: false,
+            display: "nav".into(),
+            ws_paths: vec![],
+            notification_path: path.map(Into::into),
+            version: None,
+            ui_hash: None,
+            commands_path: None,
+            notification_sounds: Default::default(),
+        }
+    }
+
+    #[test]
+    fn builds_service_subscribe_urls() {
+        assert_eq!(
+            service_subscribe_url("https://flow.example/", "/notifications/subscribe").as_deref(),
+            Some("wss://flow.example/notifications/subscribe")
+        );
+        assert_eq!(
+            service_subscribe_url("http://127.0.0.1:9000", "/n?x=1").as_deref(),
+            Some("ws://127.0.0.1:9000/n?x=1")
+        );
+        assert_eq!(service_subscribe_url("https://a", "n"), None);
+        assert_eq!(service_subscribe_url("https://a", "//evil/n"), None);
+        assert_eq!(service_subscribe_url("ftp://a", "/n"), None);
+    }
+
+    #[test]
+    fn other_streams_skip_sharkfin_and_services_without_a_path() {
+        let mut offline = tracked("hive", "https://hive.example", Some("/n"));
+        offline.connected = false;
+        let services = vec![
+            tracked(
+                "sharkfin",
+                "https://chat.example",
+                Some("/notifications/subscribe"),
+            ),
+            // Sharkfin under another name, matched by the session's server URL.
+            tracked(
+                "chat",
+                "https://chat.example/",
+                Some("/notifications/subscribe"),
+            ),
+            tracked(
+                "flow",
+                "https://flow.example",
+                Some("/notifications/subscribe"),
+            ),
+            tracked("nexus", "https://nexus.example", None),
+            offline,
+        ];
+        let streams = other_notification_streams(&services, Some("https://chat.example"));
+        assert_eq!(streams.len(), 1);
+        assert_eq!(
+            streams["flow"],
+            "wss://flow.example/notifications/subscribe"
+        );
+        // Without a session URL only the name identifies Sharkfin.
+        assert_eq!(other_notification_streams(&services, None).len(), 2);
     }
 
     #[derive(Default)]
@@ -344,6 +669,14 @@ mod tests {
         let t = FakeTarget::default();
         assert!(!handle_action(&t, "__closed", Some("/chat?channel=ops")));
         assert!(t.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn token_is_refreshed_after_a_failed_connection_or_when_missing() {
+        assert!(!needs_token_refresh(Some("jwt"), false));
+        assert!(needs_token_refresh(Some("jwt"), true));
+        assert!(needs_token_refresh(None, false));
+        assert!(needs_token_refresh(Some(""), false));
     }
 
     #[test]
@@ -472,5 +805,40 @@ mod tests {
             vec![("read", vec![1]), ("new", vec![3])]
         );
         assert_eq!(store.unread_count().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn other_service_streams_carry_sound_and_keep_the_sharkfin_cursor() {
+        let store = scope_core::open_store(":memory:").await.unwrap();
+        store
+            .upsert_oidc_session(&session("https://chat.example"))
+            .await
+            .unwrap();
+        let base = fake_sharkfin(vec![vec![serde_json::json!({
+            "id": "900", "title": "Deploy finished", "urgency": "active",
+            "sound": "deploy", "sent_at": "2026-12-15T10:00:00Z",
+        })]])
+        .await;
+        let url = service_subscribe_url(&base, "/notifications/subscribe").unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stream = Stream {
+            service: "flow",
+            url,
+            since: None,
+            save_cursor: false,
+        };
+        run_stream(&store, stream, "test", move |event| {
+            if let BellEvent::Notification(n) = event {
+                tx.send(*n).unwrap();
+            }
+        })
+        .await;
+        let got: Vec<DesktopNotification> = rx.into_iter().collect();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].service, "flow");
+        assert_eq!(got[0].sound.as_deref(), Some("deploy"));
+        let stored = store.get_oidc_session(FORT).await.unwrap().unwrap();
+        assert_eq!(stored.last_notification_id, 0);
     }
 }

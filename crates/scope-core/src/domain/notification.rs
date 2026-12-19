@@ -40,6 +40,11 @@ pub struct Notification {
     /// Upstream immutable channel UUID, when the service provides one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_channel_uuid: Option<String>,
+    /// Sound key from the sender (`workfort.common.v1.Notification.sound`),
+    /// sanitized; resolved against the service's `notification_sounds` by the
+    /// shell. Only carried on live deliveries, never persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
 }
 
 /// Result of marking notifications read: the local IDs that flipped from

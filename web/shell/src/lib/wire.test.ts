@@ -68,6 +68,7 @@ const fullEntry = {
   version: '1.2.3',
   ui_hash: 'abc123',
   commands_path: '/v1/commands',
+  notification_sounds: { default: '/ui/sounds/default.wav', urgent: '/ui/sounds/urgent.wav' },
 };
 
 describe('workfort.pylon.v1.ServiceEntry', () => {
@@ -84,6 +85,19 @@ describe('workfort.pylon.v1.ServiceEntry', () => {
     const encoded = toWireJson(ServiceListSchema, create(ServiceListSchema, { services: [serviceEntryFromWire(wire)] }));
     expect(canonical(encoded)).toBe(canonical({ services: [fullEntry] }));
     expectSnakeCaseKeys(encoded);
+  });
+
+  it('sanitizes notification_sounds (defense in depth)', () => {
+    const [svc] = decodeServiceEntries([
+      {
+        name: 'flow',
+        notification_sounds: { default: '/ui/d.wav', 'Bad Key': '/ui/b.wav', urgent: 'https://evil/u.wav' },
+      },
+    ]);
+    expect(svc.notification_sounds).toEqual({ default: '/ui/d.wav' });
+    const nine = Object.fromEntries([...Array(9).keys()].map((i) => [`k${i}`, `/ui/${i}.wav`]));
+    const [many] = decodeServiceEntries([{ name: 'flow', notification_sounds: nine }]);
+    expect(many.notification_sounds).toBeUndefined();
   });
 
   it('decodes ProtoJSON with omitted defaults and fills in the BFF defaults', () => {
@@ -214,6 +228,11 @@ describe('workfort.common.v1.Notification', () => {
     expect(n.sentAt).toBeUndefined();
     expect(n.metadata).toBeUndefined();
     expect(n.title).toBe('t');
+  });
+
+  it('carries a valid sound key onto the shell notification', () => {
+    expect(shellNotificationFromProto(decodeNotification({ title: 't', sound: 'deploy' }), 'flow', 1).sound).toBe('deploy');
+    expect(shellNotificationFromProto(decodeNotification({ title: 't', sound: '../x' }), 'flow', 1).sound).toBeUndefined();
   });
 
   it('maps onto the shell notification shape like scope-server stores it', () => {

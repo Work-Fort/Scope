@@ -174,6 +174,7 @@ async fn notification_crud() {
                 source_id: None,
                 source_channel: None,
                 source_channel_uuid: None,
+                sound: None,
             })
             .await
             .unwrap();
@@ -334,6 +335,7 @@ async fn insert_sourced(
             source_id: Some(source_id),
             source_channel: Some(channel.into()),
             source_channel_uuid: uuid.map(str::to_string),
+            sound: None,
         })
         .await
         .unwrap()
@@ -439,6 +441,7 @@ fn sourced(channel: &str, uuid: Option<&str>, source_id: Option<i64>, at: &str) 
         source_id,
         source_channel: Some(channel.into()),
         source_channel_uuid: uuid.map(str::to_string),
+        sound: None,
     }
 }
 

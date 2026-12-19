@@ -76,7 +76,7 @@ async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url)
             ("Download failed".to_string(), e)
         }
     };
-    if let Err(e) = crate::desktop_notify::show(&app, title, Some(body), None) {
+    if let Err(e) = crate::desktop_notify::show(&app, title, Some(body), None, false) {
         log::warn!("failed to announce download: {e}");
     }
 }

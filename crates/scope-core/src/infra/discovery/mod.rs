@@ -348,6 +348,7 @@ mod tests {
                 version: None,
                 ui_hash: None,
                 commands_path: None,
+                notification_sounds: Default::default(),
             });
             svcs.push(TrackedService {
                 name: "wiki".into(),
@@ -364,6 +365,7 @@ mod tests {
                 version: None,
                 ui_hash: None,
                 commands_path: None,
+                notification_sounds: Default::default(),
             });
         }
 
@@ -488,6 +490,7 @@ mod tests {
             version: None,
             ui_hash: None,
             commands_path: None,
+            notification_sounds: Default::default(),
         };
 
         // Set initial state
@@ -543,6 +546,7 @@ mod tests {
                 version: None,
                 ui_hash: None,
                 commands_path: None,
+                notification_sounds: Default::default(),
             });
         }
         assert!(discovery.has_changed_since(&snapshot).await);

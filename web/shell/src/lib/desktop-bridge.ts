@@ -11,6 +11,10 @@ import {
 } from './mobile';
 import { notificationRoute, OPEN_ROUTE_EVENT } from './deep-link';
 import type { NotificationsReadUpdate } from '../stores/notification-read';
+import { expectsScopeSound, handledByScope, isValidSoundKey, playNotificationSound } from './notification-sounds';
+
+/** Longest a toast waits for the app's sound to start (first fetch of a sound). */
+const TOAST_SOUND_WAIT_MS = 1500;
 import {
   addNotification,
   applyNotificationsRead,
@@ -33,6 +37,7 @@ export function toShellNotification(p: DesktopNotificationPayload, fallbackId: n
     route: p.route ?? undefined,
     read: false,
     created_at: p.created_at,
+    ...(isValidSoundKey(p.sound) ? { sound: p.sound } : {}),
   };
 }
 
@@ -56,10 +61,10 @@ export function forwardOpenRoute(route: unknown): void {
   window.dispatchEvent(new CustomEvent(OPEN_ROUTE_EVENT, { detail: route }));
 }
 
-function showNative(n: ShellNotification, route: string | null): void {
+function showNative(n: ShellNotification, route: string | null, silent: boolean): void {
   // Rust raises the toast so its click can carry the route (the
   // tauri-plugin-notification web shim drops clicks on Linux).
-  void showDesktopNotification({ title: n.title, body: n.body, route }).catch(() => {
+  void showDesktopNotification({ title: n.title, body: n.body, route, silent }).catch(() => {
     // Ignore: the bell still has the notification.
   });
 }
@@ -67,7 +72,8 @@ function showNative(n: ShellNotification, route: string | null): void {
 /**
  * Desktop (non-Android Tauri) bridge for Rust-side events:
  * - `workfort://oidc-callback` → `workfort:oidc-callback` window event the sign-in form handles.
- * - `workfort://notification` → shell bell + native notification (respecting mute/quiet/focus).
+ * - `workfort://notification` → shell bell + the app's notification sound + native
+ *   notification (respecting mute/quiet/focus; silent when Scope played the sound).
  * - `workfort://notifications-read` (messages read in Sharkfin) → lowers the shell bell.
  * - `workfort://open-route` (toast clicked) → `workfort:open-route` window event the shell routes.
  *
@@ -91,15 +97,26 @@ export function installDesktopBridge(): void {
     const n = toShellNotification(payload, localId--);
     addNotification(n);
     scheduleNotificationsResync();
-    if (
-      shouldShowNative({
-        suppressed: isNotificationsSuppressed(),
-        focused: document.hasFocus(),
-        hidden: document.hidden,
-      })
-    ) {
-      showNative(n, toastRoute(payload));
-    }
+    const show = shouldShowNative({
+      suppressed: isNotificationsSuppressed(),
+      focused: document.hasFocus(),
+      hidden: document.hidden,
+    });
+    const req = { service: n.service, sound: n.sound, urgency: n.urgency };
+    const played = playNotificationSound(req)
+      .catch(() => 'system' as const)
+      .then((outcome) => handledByScope(outcome));
+    if (!show) return;
+    // A slow first fetch must not hold the toast back: after the wait, assume
+    // Scope plays the sound if one applies.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(expectsScopeSound(req)), TOAST_SOUND_WAIT_MS);
+    });
+    void Promise.race([played, waited]).then((silent) => {
+      clearTimeout(timer);
+      showNative(n, toastRoute(payload), silent);
+    });
   });
 
   const onRead = listenTauri<NotificationsReadUpdate>(DESKTOP_NOTIFICATIONS_READ_EVENT, (update) => {

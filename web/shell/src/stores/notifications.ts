@@ -27,6 +27,8 @@ export interface ShellNotification {
   source_channel?: string;
   /** Upstream immutable channel UUID (preferred over the name). */
   source_channel_uuid?: string;
+  /** Sound key the sender asked for (`workfort.common.v1.Notification.sound`); live deliveries only. */
+  sound?: string;
   read: boolean;
   created_at: string;
 }

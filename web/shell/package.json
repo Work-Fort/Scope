@@ -22,7 +22,7 @@
     "@voidable/theme": "0.44.0",
     "@voidable/ui": "0.44.0",
     "@workfort/auth": "^0.1.0",
-    "@workfort/proto": "^0.10.0",
+    "@workfort/proto": "^0.11.0",
     "solid-js": "^2.0.5"
   },
   "devDependencies": {

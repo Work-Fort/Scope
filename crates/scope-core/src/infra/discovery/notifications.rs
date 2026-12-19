@@ -86,6 +86,8 @@ struct IncomingNotification {
     body: Option<String>,
     urgency: Option<Urgency>,
     route: Option<String>,
+    /// Sanitized sound key (`workfort.common.v1.Notification.sound`).
+    sound: Option<String>,
     /// The sender's `sent_at`, as sent, when it is a valid timestamp.
     sent_at: Option<String>,
     sent_at_utc: Option<chrono::DateTime<Utc>>,
@@ -148,6 +150,7 @@ impl IncomingNotification {
                     body: keep("body", n.body),
                     urgency: Some(urgency),
                     route: keep("route", n.route),
+                    sound: crate::domain::sounds::sanitize_sound_key(n.sound),
                     up_to_id: None,
                 })
             }
@@ -490,6 +493,7 @@ impl NotificationSubscriber {
                                 source_id: incoming.id,
                                 source_channel: incoming.channel.clone(),
                                 source_channel_uuid: incoming.channel_uuid.clone(),
+                                sound: incoming.sound.clone(),
                             };
 
                             let level = self
@@ -644,6 +648,13 @@ mod tests {
         assert_eq!(f.urgency, Some(Urgency::Passive));
         assert_eq!(f.sent_at, None);
         assert_eq!(f.sent_at_utc, None);
+        assert_eq!(f.sound, None);
+
+        // `sound` passes through when it is a valid key, and is dropped otherwise.
+        let f = IncomingNotification::parse(r#"{"title":"t","sound":"mention"}"#).unwrap();
+        assert_eq!(f.sound.as_deref(), Some("mention"));
+        let f = IncomingNotification::parse(r#"{"title":"t","sound":"../x"}"#).unwrap();
+        assert_eq!(f.sound, None);
 
         let f =
             IncomingNotification::parse(r#"{"type":"dismiss","channel":"general","up_to_id":40}"#)

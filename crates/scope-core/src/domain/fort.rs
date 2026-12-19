@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Deserializes a field that may be `null` as the type's Default value.
@@ -52,6 +54,15 @@ pub struct TrackedService {
     /// to the shell as-is; the shell validates it before fetching.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands_path: Option<String>,
+    /// Per-application notification sounds: sound key to service-relative
+    /// `/ui/...` `.wav` path (`workfort.common.v1.ServiceManifest.notification_sounds`),
+    /// already sanitized by [`crate::domain::sounds::sanitize_notification_sounds`].
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub notification_sounds: BTreeMap<String, String>,
 }
 
 fn default_display() -> String {
@@ -97,6 +108,7 @@ mod tests {
             version: None,
             ui_hash: None,
             commands_path: None,
+            notification_sounds: Default::default(),
         }
     }
 

@@ -46,6 +46,8 @@ class SharkfinNotificationService : Service() {
 
     private lateinit var sessionStore: SecureSessionStore
     private lateinit var prefsStore: NotificationPreferencesStore
+    private lateinit var soundStore: NotificationSoundStore
+    private val lastAlertAt = HashMap<String, Long>()
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var alarmManager: AlarmManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -74,6 +76,7 @@ class SharkfinNotificationService : Service() {
         super.onCreate()
         sessionStore = SecureSessionStore(this)
         prefsStore = NotificationPreferencesStore(this)
+        soundStore = NotificationSoundStore(this)
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
@@ -433,7 +436,9 @@ class SharkfinNotificationService : Service() {
     private fun postIncomingNotification(msg: IncomingFrame.Message) {
         if (!canPostNotifications()) return
         val isActive = NotificationProtocol.isUrgent(msg)
-        val channelId = if (isActive) CHANNEL_URGENT else CHANNEL_PASSIVE
+        val service = SERVICE_NAMES.firstOrNull { soundStore.hasService(it) } ?: SERVICE_NAMES.first()
+        val channelId = soundStore.channelFor(service, isActive)
+            ?: if (isActive) CHANNEL_URGENT else CHANNEL_PASSIVE
         val route = NotificationProtocol.buildDeepLinkRoute(msg)
         val notifId = if (msg.id > 0L) (msg.id % 1_000_000L).toInt() + 10_000 else notificationIdGen.incrementAndGet()
         val openIntent = Intent(this, MainActivity::class.java).apply {
@@ -457,6 +462,21 @@ class SharkfinNotificationService : Service() {
             .setShowWhen(true)
             .setPriority(if (isActive) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+
+        // Per-app cooldown: a burst from one app alerts once.
+        val now = SystemClock.elapsedRealtime()
+        val last = lastAlertAt[service]
+        if (last != null && now - last < SOUND_COOLDOWN_MS) {
+            builder.setSilent(true)
+        } else {
+            lastAlertAt[service] = now
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            when {
+                soundStore.isMuted(service) -> builder.setSilent(true)
+                else -> soundStore.legacySoundUri(service, isActive)?.let { builder.setSound(it) }
+            }
+        }
 
         if (!msg.body.isNullOrEmpty()) {
             builder.setContentText(msg.body)
@@ -536,6 +556,9 @@ class SharkfinNotificationService : Service() {
         private const val HEARTBEAT_INTERVAL_MS = 55_000L
         private const val PONG_TIMEOUT_MS = 150_000L
         private const val MAX_TRACKED_NOTIFICATIONS = 200
+        private const val SOUND_COOLDOWN_MS = 1_500L
+        /** Catalog names this socket's app may be listed under (per-app sound channels). */
+        private val SERVICE_NAMES = listOf("sharkfin", "chat")
 
         const val ACTION_START = "com.workfort.app.action.START_NOTIFICATIONS"
         const val ACTION_STOP = "com.workfort.app.action.STOP_NOTIFICATIONS"
