@@ -1,0 +1,47 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flush } from 'solid-js';
+import { renderAtRoute } from '../test-router';
+
+const listeners = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
+const unlisten = vi.hoisted(() => vi.fn());
+
+vi.mock('../lib/mobile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/mobile')>()),
+  isTauriDesktop: () => true,
+  getDesktopPrefs: async () => null,
+  listenTauri: async (event: string, handler: (payload: unknown) => void) => {
+    listeners.set(event, handler);
+    return unlisten;
+  },
+}));
+
+const { default: NavBar } = await import('./nav-bar');
+const { DESKTOP_OPEN_SETTINGS_EVENT } = await import('../lib/mobile');
+
+describe('NavBar tray "Open Settings…"', () => {
+  let dispose: () => void;
+
+  beforeEach(async () => {
+    listeners.clear();
+    unlisten.mockClear();
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute('/forts/home/status', () => <NavBar />, root));
+    await Promise.resolve();
+    flush();
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('opens Settings on General and stops listening when unmounted', async () => {
+    const settings = () => document.querySelector('void-dialog.settings') as HTMLElement & { open: boolean };
+    expect(settings().open).toBe(false);
+    listeners.get(DESKTOP_OPEN_SETTINGS_EVENT)!(null);
+    flush();
+    expect(settings().open).toBe(true);
+    dispose();
+    expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+});

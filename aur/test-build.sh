@@ -139,6 +139,16 @@ for bin in /usr/bin/workfort /usr/bin/workfort-server; do
   fi
 done
 check test -f /usr/share/applications/workfort.desktop
+check test -f /usr/lib/systemd/user/workfort.service
+check grep -qx 'ExecStart=/usr/bin/workfort --background' /usr/lib/systemd/user/workfort.service
+if command -v systemd-analyze >/dev/null; then
+  # --user needs a runtime directory, which the container has none of.
+  runtime="$(mktemp -d)"
+  check env XDG_RUNTIME_DIR="$runtime" \
+    systemd-analyze verify --user /usr/lib/systemd/user/workfort.service
+fi
+# The tray backend is loaded at run time (dlopen), so ldd does not catch it.
+check test -e /usr/lib/libayatana-appindicator3.so.1
 check test -f /usr/share/licenses/workfort/LICENSE.md
 for size in 32 64 128 256 512; do
   check test -f "/usr/share/icons/hicolor/${size}x${size}/apps/workfort.png"

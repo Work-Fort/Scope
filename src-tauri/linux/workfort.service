@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# WorkFort desktop in the background: the window starts hidden in the top bar /
+# system tray (StatusNotifierItem, e.g. Waybar's tray module), and desktop
+# notifications and Local WorkFort keep running while the window is closed.
+#
+# Opt in (the package does not enable it):
+#   systemctl --user enable --now workfort
+# Quit from the tray menu exits cleanly and leaves the service stopped until
+# the next login (or `systemctl --user start workfort`).
+[Unit]
+Description=WorkFort desktop (background, tray)
+Documentation=https://github.com/Work-Fort/Scope
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/workfort --background
+Restart=on-failure
+RestartSec=5
+# SIGTERM (stop, logout) quits through the app's exit cleanup.
+KillMode=mixed
+TimeoutStopSec=70
+
+[Install]
+WantedBy=graphical-session.target

@@ -24,6 +24,8 @@ mod media_proxy;
 mod provider_signin;
 mod proxy;
 mod time_zone;
+#[cfg(desktop)]
+mod tray;
 #[cfg(target_os = "linux")]
 mod webkit_extension;
 #[cfg(target_os = "linux")]
@@ -294,7 +296,13 @@ pub fn run() {
         window.create = false; // see `create_main_window`
     }
 
-    let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
+    let builder = tauri::Builder::default();
+    // First: a second launch hands its arguments to this instance and exits.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        tray::on_second_instance(app, args);
+    }));
+    let builder = builder.plugin(tauri_plugin_notification::init());
     #[cfg(desktop)]
     let builder = builder
         .plugin(
@@ -307,13 +315,14 @@ pub fn run() {
         // Native folder picker for App Store bind volumes (`local_pick_directory`).
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
-            // Closing the main window quits Scope Desktop outright: no tray icon,
-            // no background daemon, and the mTLS kill-switch guarantee holds.
-            if window.label() == "main"
-                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
-            {
-                loopback::cancel();
-                window.app_handle().exit(0);
+            // Closing the main window quits, unless the user chose to keep
+            // WorkFort running in the tray or it runs as a background service
+            // (`--background`); see `tray.rs`.
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                tray::on_close_requested(window, api);
             }
         });
     builder
@@ -403,6 +412,10 @@ pub fn run() {
             local::commands::local_app_oidc_context,
             #[cfg(desktop)]
             local::commands::local_pick_directory,
+            #[cfg(desktop)]
+            tray::desktop_prefs_get,
+            #[cfg(desktop)]
+            tray::desktop_prefs_set,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -482,6 +495,10 @@ pub fn run() {
                     .unwrap_or_else(|_| config::config_dir());
                 local::set_config_dir(config_dir.clone());
                 app.manage(local::commands::LocalState::new(&config_dir));
+                app.manage(tray::TrayState::new(
+                    config_dir,
+                    tray::launched_in_background(std::env::args()),
+                ));
             }
 
             let refresh_state = state.clone();
@@ -491,6 +508,8 @@ pub fn run() {
             // No download runs yet: `.part` files are leftovers of a killed run.
             #[cfg(target_os = "android")]
             media_download::android::sweep(app.handle());
+            #[cfg(desktop)]
+            tray::install(app.handle());
             #[cfg(desktop)]
             create_main_window(app)?;
 
@@ -505,6 +524,11 @@ pub fn run() {
             #[cfg(desktop)]
             if let tauri::RunEvent::Exit = _event {
                 local::commands::on_exit(_app);
+            }
+            // Dock icon clicked while the window is hidden in the menu bar.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::show_main(_app);
             }
         });
 }
@@ -522,6 +546,12 @@ pub fn run() {
 fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
     for config in &app.config().app.windows {
         let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
+        // `--background`: start hidden in the tray without taking focus.
+        let builder = if app.state::<tray::TrayState>().start_hidden() {
+            builder.visible(false).focused(false)
+        } else {
+            builder
+        };
         #[cfg(not(target_os = "linux"))]
         let builder = builder.decorations(true);
         #[cfg(target_os = "linux")]
