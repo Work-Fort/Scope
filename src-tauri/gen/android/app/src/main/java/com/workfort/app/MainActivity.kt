@@ -15,6 +15,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 
 class MainActivity : TauriActivity() {
     private var webView: WebView? = null
@@ -89,6 +90,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        if (current?.get() === this) current = null
         fullscreenVideo?.destroy()
         fullscreenVideo = null
         shellBack?.destroy()
@@ -102,6 +104,7 @@ class MainActivity : TauriActivity() {
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         this.webView = webView
+        current = WeakReference(this)
         webView.settings.setSupportZoom(false)
         webView.settings.builtInZoomControls = false
         webView.settings.displayZoomControls = false
@@ -259,5 +262,23 @@ class MainActivity : TauriActivity() {
     companion object {
         const val REQ_POST_NOTIFICATIONS = 1001
         const val REQ_RECORD_AUDIO = 1002
+
+        /** Window event asking the shell to hand a refreshed OIDC token to the notification service. */
+        const val NOTIFICATION_AUTH_EVENT = "workfort:android-notification-auth"
+
+        /** The activity whose WebView hosts the shell, while it is alive. */
+        @Volatile private var current: WeakReference<MainActivity>? = null
+
+        /**
+         * Asks the running shell for a refreshed OIDC token (it answers through
+         * `WorkFortAndroid.setNotificationAuth`). Returns `false` when no shell runs:
+         * the shell then hands fresh credentials the next time it starts.
+         */
+        fun requestNotificationAuthRefresh(service: String): Boolean {
+            val activity = current?.get() ?: return false
+            if (activity.webView == null) return false
+            activity.dispatchEventToWebView(NOTIFICATION_AUTH_EVENT, service)
+            return true
+        }
     }
 }
