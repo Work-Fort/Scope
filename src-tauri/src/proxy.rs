@@ -457,6 +457,26 @@ pub fn forwardable_request_headers<'a>(
         .collect()
 }
 
+/// Request headers for the `proxy_http` command (non-GET fetches from the
+/// webview): the page's forwardable headers (`If-Match`, `If-None-Match`,
+/// `Accept`, ...; see [`forwardable_request_headers`]) plus the body's content
+/// type, which wins over any `Content-Type` among `headers`.
+pub fn proxy_http_request_headers(
+    content_type: Option<String>,
+    headers: Option<Vec<(String, String)>>,
+) -> Vec<(String, String)> {
+    let headers = headers.unwrap_or_default();
+    let mut out: Vec<(String, String)> =
+        forwardable_request_headers(headers.iter().map(|(k, v)| (k.as_str(), v.as_bytes())))
+            .into_iter()
+            .filter(|(k, _)| !(content_type.is_some() && k.eq_ignore_ascii_case("content-type")))
+            .collect();
+    if let Some(ct) = content_type {
+        out.push(("Content-Type".to_string(), ct));
+    }
+    out
+}
+
 /// Response headers returned to the webview: every end-to-end header
 /// (`Content-Range`, `Accept-Ranges`, `ETag`, `Content-Disposition`,
 /// `Cache-Control`, CSP, `X-Content-Type-Options`, ...). Hop-by-hop headers,
@@ -806,6 +826,9 @@ async fn handle_ws_connection(
 
 #[cfg(test)]
 mod timeout_tests;
+
+#[cfg(test)]
+mod preferences_tests;
 
 #[cfg(test)]
 mod tests {

@@ -497,16 +497,40 @@ export interface ProxyHttpResponse {
   status: number;
   content_type: string;
   body: string;
+  /** End-to-end response headers (`ETag`, ...); absent from older builds. */
+  headers?: [string, string][];
 }
 
 /** Builds the fetch `Response` for a `proxy_http` answer. */
 export function proxyResponse(res: ProxyHttpResponse): Response {
   // Fetch rejects a body, even "", on the null-body statuses.
   const nullBody = res.status === 204 || res.status === 205 || res.status === 304;
-  return new Response(nullBody ? null : res.body, {
-    status: res.status,
-    headers: { 'Content-Type': res.content_type || 'application/octet-stream' },
+  const headers = new Headers();
+  for (const entry of Array.isArray(res.headers) ? res.headers : []) {
+    if (!Array.isArray(entry) || typeof entry[0] !== 'string' || typeof entry[1] !== 'string') {
+      continue;
+    }
+    try {
+      headers.append(entry[0], entry[1]);
+    } catch {
+      // Skip a header name or value fetch refuses.
+    }
+  }
+  headers.set('Content-Type', res.content_type || 'application/octet-stream');
+  return new Response(nullBody ? null : res.body, { status: res.status, headers });
+}
+
+/**
+ * Request headers for `proxy_http`, as `[name, value]` pairs. Rust drops
+ * credentials and framing headers (`forwardable_request_headers`); the body's
+ * content type travels separately.
+ */
+export function proxyRequestHeaders(headers: Headers): [string, string][] {
+  const out: [string, string][] = [];
+  headers.forEach((value, name) => {
+    if (name.toLowerCase() !== 'content-type') out.push([name, value]);
   });
+  return out;
 }
 
 let shimsInstalled = false;
@@ -837,6 +861,7 @@ export function installTauriShims(): void {
         query: query || null,
         body,
         contentType,
+        headers: proxyRequestHeaders(headers),
       });
 
       return proxyResponse(res);

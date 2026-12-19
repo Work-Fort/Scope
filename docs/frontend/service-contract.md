@@ -237,6 +237,60 @@ async function chime(key: string) {
 }
 ```
 
+## Synced preferences: `window.__WORKFORT_PREFERENCES__`
+
+Per-user UI preferences (panel widths, view modes, collapsed sections, ...)
+that follow the user across desktop, web and mobile sessions. Scope installs a
+frozen object before remotes mount:
+
+```ts
+window.__WORKFORT_PREFERENCES__ = Object.freeze({
+  get<T = Record<string, unknown>>(namespace: string): T,
+  patch(namespace: string, partial: Record<string, unknown>, options?: { immediate?: boolean }): Promise<void>,
+  reset(namespace: string): Promise<void>,
+  subscribe(namespace: string, cb: (value: Record<string, unknown>) => void): () => void,
+});
+```
+
+- **Namespace:** one per app, usually your service name; it must match
+  `^[a-z][a-z0-9-]{0,62}$`. The value is one JSON object of at most 16 KiB.
+- **`get`** is synchronous: it reads a `localStorage` cache keyed by
+  `(fort, namespace)`, so read it before your first render and lay out without
+  a flash. It returns a copy (`{}` when unset or for an invalid namespace).
+- **`patch`** applies an [RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)
+  JSON Merge Patch at once (`null` deletes a key, objects merge, arrays and
+  scalars replace), notifies subscribers, then writes through to Hive
+  (`PATCH /forts/{fort}/api/hive/v1/me/preferences/{ns}`) debounced by about
+  400 ms. Pass `{ immediate: true }` at the end of a gesture (drag end) to send
+  at once. Concurrent edits from another device are merged (`If-Match`, refetch
+  and one retry on `412`). The promise resolves once the write settled and
+  never rejects for network errors; it rejects a `TypeError` for an invalid
+  namespace or patch and a `RangeError` when the value would exceed 16 KiB.
+- **`reset`** clears the namespace locally and in Hive (`DELETE`).
+- **`subscribe`** fires with the new value on every change: your own patches,
+  changes from another device (picked up when the window regains focus or
+  becomes visible, at most every 5 s, with `If-None-Match`), and fort
+  switches (the cache is per fort). Returns an unsubscribe function.
+- Hive is used only when it is discovered and connected in the active fort
+  and the user is signed in; Scope hydrates every namespace with one
+  `GET /forts/{fort}/api/hive/v1/me/preferences`. Without Hive (local mode,
+  offline, or an older Hive answering `404`) preferences silently stay in
+  `localStorage`; edits made offline are sent once Hive is reachable again.
+- Keep preferences cosmetic: never store secrets or data the service itself
+  owns.
+
+```ts
+const prefs = window.__WORKFORT_PREFERENCES__;
+const initial = prefs?.get<{ sidebarWidth?: number }>('flow').sidebarWidth ?? 280;
+const off = prefs?.subscribe('flow', (v) => setSidebarWidth((v.sidebarWidth as number) ?? 280));
+function onDragEnd(width: number) {
+  void prefs?.patch('flow', { sidebarWidth: width }, { immediate: true });
+}
+```
+
+When the bridge is missing (your UI running standalone, or an older Scope),
+fall back to your own `localStorage` key.
+
 ## Notification stream (`notification_path`)
 
 A service that advertises `notification_path` in its `/ui/health` manifest
