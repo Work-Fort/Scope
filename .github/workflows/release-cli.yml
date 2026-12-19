@@ -72,6 +72,7 @@ jobs:
           default_bump: false
           release_branches: master
           tag_prefix: v
+          fetch_all_tags: true
 
       - name: Check if new tag was created
         id: check_tag
