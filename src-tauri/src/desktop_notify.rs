@@ -381,7 +381,7 @@ const TOKEN_EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 /// a missing or (nearly) expired OIDC token is refreshed, and so is one used
 /// by a failed connection, since the service may have rejected it (reusing it
 /// would retry forever).
-fn needs_token_refresh(cached: Option<&str>, last_failed: bool) -> bool {
+pub(crate) fn needs_token_refresh(cached: Option<&str>, last_failed: bool) -> bool {
     last_failed
         || cached.is_none_or(|t| {
             t.is_empty() || scope_core::infra::oidc::jwt_expires_within(t, TOKEN_EXPIRY_MARGIN)

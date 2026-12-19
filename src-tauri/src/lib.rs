@@ -7,6 +7,8 @@ mod auth;
 mod bell_routes;
 #[cfg(desktop)]
 mod desktop_notify;
+#[cfg(desktop)]
+mod device_bridge;
 mod external_links;
 mod fort_admin;
 mod fort_theme;
@@ -416,6 +418,10 @@ pub fn run() {
             tray::desktop_prefs_get,
             #[cfg(desktop)]
             tray::desktop_prefs_set,
+            #[cfg(desktop)]
+            device_bridge::get_device_bridge_status,
+            #[cfg(desktop)]
+            device_bridge::set_device_bridge_enabled,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -496,9 +502,11 @@ pub fn run() {
                 local::set_config_dir(config_dir.clone());
                 app.manage(local::commands::LocalState::new(&config_dir));
                 app.manage(tray::TrayState::new(
-                    config_dir,
+                    config_dir.clone(),
                     tray::launched_in_background(std::env::args()),
                 ));
+                // USB phone forwarding to cluster VMs / local containers.
+                device_bridge::start(app.handle(), state.clone(), config_dir);
             }
 
             let refresh_state = state.clone();

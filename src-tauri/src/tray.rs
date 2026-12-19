@@ -13,6 +13,8 @@
 //!   "Keep running in the tray" (Settings > General) or the app was started
 //!   with `--background`; otherwise closing quits, as before. Without a tray
 //!   icon closing always quits, so the window is never unreachable.
+//! - The menu also shows the device bridge (attached phone and its lessee,
+//!   `device_bridge`) with a one-click kill-switch.
 //! - Quit (tray menu) and SIGTERM (`systemctl --user stop`, session logout)
 //!   exit through the event loop, so the `RunEvent::Exit` cleanup runs.
 
@@ -43,6 +45,8 @@ const PREFS_FILE: &str = "desktop-prefs.json";
 const MENU_TOGGLE: &str = "tray-toggle";
 const MENU_STATUS: &str = "tray-status";
 const MENU_SETTINGS: &str = "tray-settings";
+const MENU_DEVICE_STATUS: &str = "tray-device-status";
+const MENU_DEVICE_TOGGLE: &str = "tray-device-toggle";
 const MENU_QUIT: &str = "tray-quit";
 
 /// Whether the command line asks for a quiet background start.
@@ -165,6 +169,17 @@ pub struct TrayState {
 struct MenuItems {
     toggle: MenuItem<tauri::Wry>,
     status: MenuItem<tauri::Wry>,
+    device_status: MenuItem<tauri::Wry>,
+    device_toggle: MenuItem<tauri::Wry>,
+}
+
+/// Label of the menu's device bridge kill-switch item.
+pub fn device_toggle_label(enabled: bool) -> &'static str {
+    if enabled {
+        "Turn Off Device Bridge"
+    } else {
+        "Turn On Device Bridge"
+    }
 }
 
 impl TrayState {
@@ -232,6 +247,20 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         false,
         None::<&str>,
     )?;
+    let device_status = MenuItem::with_id(
+        app,
+        MENU_DEVICE_STATUS,
+        "Device bridge",
+        false,
+        None::<&str>,
+    )?;
+    let device_toggle = MenuItem::with_id(
+        app,
+        MENU_DEVICE_TOGGLE,
+        device_toggle_label(true),
+        true,
+        None::<&str>,
+    )?;
     let settings = MenuItem::with_id(app, MENU_SETTINGS, "Open Settings…", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit WorkFort", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -240,13 +269,20 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             &toggle,
             &PredefinedMenuItem::separator(app)?,
             &status,
+            &device_status,
+            &device_toggle,
             &PredefinedMenuItem::separator(app)?,
             &settings,
             &quit_item,
         ],
     )?;
     if let Some(state) = app.try_state::<TrayState>() {
-        *state.items.lock().unwrap_or_else(|e| e.into_inner()) = Some(MenuItems { toggle, status });
+        *state.items.lock().unwrap_or_else(|e| e.into_inner()) = Some(MenuItems {
+            toggle,
+            status,
+            device_status,
+            device_toggle,
+        });
     }
 
     let builder = TrayIconBuilder::with_id(TRAY_ID)
@@ -258,6 +294,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_TOGGLE => toggle_main(app),
             MENU_SETTINGS => open_settings(app),
+            MENU_DEVICE_TOGGLE => toggle_device_bridge(app),
             MENU_QUIT => quit(app),
             _ => {}
         })
@@ -296,10 +333,37 @@ fn refresh_menu<R: Runtime>(app: &AppHandle<R>) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    let bridge = app
+        .try_state::<crate::device_bridge::DeviceBridge>()
+        .map(|b| b.status());
     if let Some(items) = items {
         let _ = items.status.set_text(status_summary(forts));
         let _ = items.toggle.set_text(toggle_label(visible));
+        if let Some(bridge) = bridge {
+            let _ = items
+                .device_status
+                .set_text(crate::device_bridge::tray_summary(&bridge));
+            let _ = items
+                .device_toggle
+                .set_text(device_toggle_label(bridge.enabled));
+        }
     }
+}
+
+/// Refreshes the tray menu (e.g. after a device bridge status change).
+pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
+    refresh_menu(app);
+}
+
+/// The tray's device bridge kill-switch.
+fn toggle_device_bridge<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(bridge) = app.try_state::<crate::device_bridge::DeviceBridge>() {
+        let enabled = !bridge.status().enabled;
+        if let Err(e) = bridge.set_enabled(enabled) {
+            log::warn!("cannot save the device bridge setting: {e}");
+        }
+    }
+    refresh_menu(app);
 }
 
 /// Unminimizes, shows and focuses the main window.

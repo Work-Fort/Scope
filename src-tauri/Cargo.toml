@@ -59,6 +59,9 @@ bollard = "0.19"
 async-trait = "0.1"
 tar = { version = "0.4", default-features = false }
 fs4 = { version = "0.13", features = ["sync"] }
+# Device bridge (device_bridge/): pure-Rust userspace USB for ADB phones, so no
+# libusb and no host `adb` install are needed.
+nusb = "0.2"
 
 # OS keychain for Local WorkFort secrets (local/secrets.rs); a 0600 file is the
 # fallback where no keychain is available.

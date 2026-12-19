@@ -9,9 +9,11 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isTauriDesktop: () => true,
   getDesktopPrefs: async () => null,
+  getDeviceBridgeStatus: async () => null,
   listenTauri: async (event: string, handler: (payload: unknown) => void) => {
     listeners.set(event, handler);
-    return unlisten;
+    // Only the tray's "Open Settings…" listener is under test here.
+    return event === 'workfort://open-settings' ? unlisten : () => {};
   },
 }));
 
