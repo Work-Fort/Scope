@@ -40,6 +40,8 @@ percent-encoding = "2"
 # `image-png`: decodes the embedded tray icon PNGs.
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
+# Update checker (app_update.rs): compares release tags with this build.
+semver = "1"
 # Folder picker for App Store bind volumes (local/commands.rs).
 tauri-plugin-dialog = "2"
 # A second launch (desktop entry while the background service runs) shows the

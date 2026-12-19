@@ -46,4 +46,12 @@ describe('NavBar tray "Open Settings…"', () => {
     dispose();
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
+
+  it('opens Settings on About for the tray\'s update item', () => {
+    const tab = () => document.querySelector('void-dialog.settings void-tabs') as HTMLElement & { value: string };
+    listeners.get(DESKTOP_OPEN_SETTINGS_EVENT)!('about');
+    flush();
+    expect((document.querySelector('void-dialog.settings') as HTMLElement & { open: boolean }).open).toBe(true);
+    expect(tab().value).toBe('about');
+  });
 });

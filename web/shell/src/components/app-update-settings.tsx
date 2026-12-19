@@ -1,0 +1,167 @@
+import { Show, createSignal, onCleanup, type Component } from 'solid-js';
+import { isTauriDesktop, openExternalUrl, type AppUpdateState } from '../lib/mobile';
+import { PARU_COMMAND, appUpdate, checkNow } from '../stores/app-update';
+import { voidOn } from '../lib/void-events';
+
+const FEEDBACK_MS = 2000;
+
+/** `Dec 19, 2026, 14:30` in the user's clock format. */
+export function formatCheckedAt(ms: number): string {
+  const hourCycle = typeof window !== 'undefined' ? window.__WORKFORT_HOUR_CYCLE__ : undefined;
+  return new Date(ms).toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    ...(hourCycle ? { hourCycle } : {}),
+  });
+}
+
+/** The muted line next to "Check for updates". */
+export function checkStatusText(state: AppUpdateState): string {
+  if (state.checking) return 'Checking for updates…';
+  if (state.last_error) return 'Unable to check right now';
+  const checked = state.last_checked_at ? ` · last checked ${formatCheckedAt(state.last_checked_at)}` : '';
+  if (state.update_available && state.latest) return `${state.latest.version} is available${checked}`;
+  if (state.last_checked_at) return `WorkFort is up to date${checked}`;
+  return 'Not checked yet';
+}
+
+/**
+ * Settings > About > Updates (desktop only): current vs latest version, the
+ * release notes, how to update on this platform (Linux: `paru -S workfort`;
+ * macOS / Windows: the installer), and "Check for updates".
+ */
+const AppUpdateSettings: Component = () => {
+  const [copied, setCopied] = createSignal<'' | 'copied' | 'failed'>('');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
+
+  async function copyCommand() {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(PARU_COMMAND);
+      setCopied('copied');
+    } catch {
+      setCopied('failed');
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => setCopied(''), FEEDBACK_MS);
+  }
+
+  return (
+    <Show when={isTauriDesktop() && appUpdate()}>
+      {(state) => {
+        const available = () => (state().update_available ? state().latest : null);
+        return (
+          <section class="about-settings__group" aria-labelledby="about-updates" data-app-update>
+            <h3 class="about-settings__heading" id="about-updates">Updates</h3>
+            <void-rows>
+              <void-row data-app-update-row="version">
+                <void-row-text>
+                  <span>Latest version</span>
+                  <Show when={available()}>
+                    <span data-void-type="caption" class="about-settings__caption" data-app-update="compare">
+                      You have {state().current_version}
+                    </span>
+                  </Show>
+                </void-row-text>
+                <span class="about-settings__update-version">
+                  <span data-void-type="code" data-app-update="latest">
+                    {state().latest?.version ?? '—'}
+                  </span>
+                  <Show when={state().latest}>
+                    <void-badge
+                      size="sm"
+                      color={available() ? 'warning' : 'success'}
+                      variant="filled"
+                      data-app-update="badge"
+                    >
+                      {available() ? 'Update available' : 'Up to date'}
+                    </void-badge>
+                  </Show>
+                </span>
+              </void-row>
+              <Show when={available()}>
+                {(latest) => (
+                  <>
+                    <Show
+                      when={state().platform === 'linux'}
+                      fallback={
+                        <void-row data-app-update-row="download">
+                          <void-row-text>
+                            <span>Install</span>
+                            <span data-void-type="caption" class="about-settings__caption">
+                              {latest().asset_name
+                                ? `Download ${latest().asset_name} and run it.`
+                                : 'Download the installer from the release page.'}
+                            </span>
+                          </void-row-text>
+                          <void-button
+                            size="sm"
+                            data-app-update="download"
+                            ref={voidOn('void-button', 'void-click', () => openExternalUrl(latest().download_url))}
+                          >
+                            Download {latest().version}
+                          </void-button>
+                        </void-row>
+                      }
+                    >
+                      <void-row data-app-update-row="paru">
+                        <void-row-text>
+                          <span>Update</span>
+                          <span data-void-type="caption" class="about-settings__caption">
+                            Run in a terminal (Arch / Omarchy):
+                          </span>
+                        </void-row-text>
+                        <span class="about-settings__update-command">
+                          <span data-void-type="code" data-app-update="command">{PARU_COMMAND}</span>
+                          <void-button
+                            size="sm"
+                            variant="outline"
+                            data-app-update="copy"
+                            aria-label="Copy update command"
+                            ref={voidOn('void-button', 'void-click', () => void copyCommand())}
+                          >
+                            {copied() === 'copied' ? 'Copied' : copied() === 'failed' ? 'Could not copy' : 'Copy'}
+                          </void-button>
+                        </span>
+                      </void-row>
+                    </Show>
+                    <void-row data-app-update-row="notes">
+                      <void-row-text><span>Release notes</span></void-row-text>
+                      <a
+                        href={latest().release_url}
+                        data-app-update="notes"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          openExternalUrl(latest().release_url);
+                        }}
+                      >
+                        What's new in {latest().version}
+                      </a>
+                    </void-row>
+                  </>
+                )}
+              </Show>
+            </void-rows>
+            <div class="about-settings__actions">
+              <void-button
+                size="sm"
+                variant="outline"
+                data-app-update="check"
+                prop:disabled={state().checking}
+                ref={voidOn('void-button', 'void-click', () => void checkNow())}
+              >
+                Check for updates
+              </void-button>
+              <span role="status" class="about-settings__feedback" data-app-update="status">
+                {checkStatusText(state())}
+              </span>
+            </div>
+          </section>
+        );
+      }}
+    </Show>
+  );
+};
+
+export default AppUpdateSettings;

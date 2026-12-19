@@ -13,6 +13,7 @@ import {
   stopAndroidNotifications,
 } from '../lib/mobile';
 import { clearPreferencesSession } from '../lib/preferences';
+import { onOpenSettingsRequest } from '../stores/settings-request';
 import { clearFortLocation } from '../lib/last-location';
 import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
@@ -32,12 +33,18 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   }
   const [confirmRefreshOpen, setConfirmRefreshOpen] = createSignal(false);
 
-  // The tray menu's "Open Settings…" (desktop; Rust shows the window first).
+  // "View update" on the update card opens Settings > About.
+  onSettled(() => onOpenSettingsRequest((tab) => openSettings(tab)));
+
+  // The tray menu's "Open Settings…" (desktop; Rust shows the window first),
+  // and its "Update available…" item (payload "about").
   onSettled(() => {
     if (!isTauriDesktop()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    void listenTauri<null>(DESKTOP_OPEN_SETTINGS_EVENT, () => openSettings('general')).then((fn) => {
+    void listenTauri<string | null>(DESKTOP_OPEN_SETTINGS_EVENT, (tab) =>
+      openSettings(tab === 'about' ? 'about' : 'general'),
+    ).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
     });

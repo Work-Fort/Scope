@@ -1,4 +1,6 @@
 fn main() {
+    // The update checker (src/app_update.rs) reads it with `option_env!`.
+    println!("cargo:rerun-if-env-changed=SCOPE_VERSION");
     // Linux desktop: removal-safe ATK key listeners (see csrc/atk_key_listener_guard.c).
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "linux" {

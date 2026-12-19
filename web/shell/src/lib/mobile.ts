@@ -258,6 +258,65 @@ export async function setDeviceBridgeEnabled(enabled: boolean): Promise<DeviceBr
   return invokeTauri<DeviceBridgeStatus>('set_device_bridge_enabled', { enabled });
 }
 
+/** Newest stable Scope release (`app_update.rs`). */
+export interface AppUpdateRelease {
+  /** `v`-prefixed version, e.g. `v0.46.0`. */
+  version: string;
+  /** Release notes page on GitHub. */
+  release_url: string;
+  /** Installer for this platform, or the release page. */
+  download_url: string;
+  asset_name: string | null;
+}
+
+export type AppUpdatePlatform = 'linux' | 'macos' | 'windows';
+
+/** The desktop update checker's state (`app_update.rs`). */
+export interface AppUpdateState {
+  current_version: string;
+  platform: AppUpdatePlatform;
+  latest: AppUpdateRelease | null;
+  /** `latest` is newer than this build. */
+  update_available: boolean;
+  /** The user dismissed the update card for `latest`. */
+  dismissed: boolean;
+  dismissed_version: string | null;
+  checking: boolean;
+  /** Last finished check, Unix milliseconds. */
+  last_checked_at: number | null;
+  /** Why the last check found nothing; never shown as an error. */
+  last_error: 'offline' | 'rate_limited' | 'unavailable' | null;
+}
+
+/** Emitted with the new `AppUpdateState` whenever it changes. */
+export const APP_UPDATE_EVENT = 'workfort://app-update';
+
+export async function getAppUpdateState(): Promise<AppUpdateState | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<AppUpdateState>('get_app_update_state');
+}
+
+export async function checkForAppUpdate(): Promise<AppUpdateState | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<AppUpdateState>('check_for_app_update');
+}
+
+export async function dismissAppUpdate(version?: string): Promise<AppUpdateState | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<AppUpdateState>('dismiss_app_update', { version: version ?? null });
+}
+
+/** Opens an http(s) URL in the system browser (desktop), else a new tab. */
+export function openExternalUrl(url: string): void {
+  if (isTauriDesktop()) {
+    void invokeTauri<void>('open_external_url', { url }).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
 export async function getOidcSession(fort: string): Promise<OidcSessionView | null> {
   if (!isTauri()) return null;
   return invokeTauri<OidcSessionView | null>('get_oidc_session', { fort });
