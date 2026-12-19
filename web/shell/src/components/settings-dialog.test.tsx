@@ -12,7 +12,7 @@ type Control = HTMLElement & { value: unknown };
 describe('SettingsDialog', () => {
   let dispose: (() => void) | undefined;
 
-  const mount = (initialTab?: 'general' | 'theme' | 'about') => {
+  const mount = (initialTab?: 'general' | 'notifications' | 'theme' | 'about') => {
     const root = document.createElement('div');
     document.body.append(root);
     dispose = render(() => <SettingsDialog open initialTab={initialTab} onClose={() => {}} />, root);
@@ -150,7 +150,12 @@ describe('SettingsDialog', () => {
     mount();
     const tabs = document.querySelector('void-tabs') as Control;
     const triggers = [...tabs.querySelectorAll('void-tabs-trigger')].map((t) => [t.getAttribute('value'), t.textContent]);
-    expect(triggers).toEqual([['general', 'General'], ['theme', 'Theme'], ['about', 'About']]);
+    expect(triggers).toEqual([
+      ['general', 'General'],
+      ['notifications', 'Notifications'],
+      ['theme', 'Theme'],
+      ['about', 'About'],
+    ]);
     expect(tabs.value).toBe('general');
     expect(segmented('Colour scheme')).toBeTruthy();
     // Names that do not clash with the Theme tab or its Text size knob.
@@ -167,6 +172,15 @@ describe('SettingsDialog', () => {
     change(tabs, 'theme');
     expect(document.querySelector('.theme-settings')).not.toBeNull();
     expect(document.querySelector('select[aria-label="Preset"]')).not.toBeNull();
+  });
+
+  it('builds the Notifications tab when shown', () => {
+    mount();
+    const tabs = document.querySelector('void-tabs') as Control;
+    expect(document.querySelector('void-tabs-content[value="notifications"] void-rows')).toBeNull();
+    change(tabs, 'notifications');
+    expect(tabs.value).toBe('notifications');
+    expect(document.querySelector('void-tabs-content[value="notifications"] void-rows')).not.toBeNull();
   });
 
   it('builds the About tab when shown', () => {

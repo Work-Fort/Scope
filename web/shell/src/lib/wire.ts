@@ -30,6 +30,7 @@ import {
   type ThemePayload,
 } from '@workfort/proto';
 import type { ShellNotification } from '../stores/notifications';
+import { isValidSoundKey, sanitizeNotificationSounds } from './notification-sounds';
 
 export {
   fromWireJson,
@@ -72,6 +73,11 @@ export interface ServiceEntryWire {
   ui_hash?: string;
   /** Service-relative path of the declarative slash-command manifest (untrusted; validated before use). */
   commands_path?: string;
+  /**
+   * Per-application notification sounds: sound key to service-relative
+   * `/ui/...` `.wav` path, already sanitized (see `notification-sounds.ts`).
+   */
+  notification_sounds?: Record<string, string>;
 }
 
 /** `workfort.common.v1.ThemePayload` as snake_case ProtoJSON. */
@@ -131,6 +137,8 @@ export function serviceEntryToWire(e: ServiceEntry): ServiceEntryWire {
   if (e.version !== undefined) out.version = e.version;
   if (e.uiHash !== undefined) out.ui_hash = e.uiHash;
   if (e.commandsPath !== undefined) out.commands_path = e.commandsPath;
+  const sounds = sanitizeNotificationSounds(e.notificationSounds);
+  if (Object.keys(sounds).length > 0) out.notification_sounds = sounds;
   return out;
 }
 
@@ -151,6 +159,7 @@ export function serviceEntryFromWire(s: ServiceEntryWire): ServiceEntry {
     version: s.version,
     uiHash: s.ui_hash,
     commandsPath: s.commands_path,
+    notificationSounds: { ...(s.notification_sounds ?? {}) },
   });
 }
 
@@ -261,5 +270,7 @@ export function shellNotificationFromProto(
   if (sourceId !== undefined) out.source_id = sourceId;
   if (n.channel) out.source_channel = n.channel;
   if (n.channelUuid) out.source_channel_uuid = n.channelUuid;
+  const sound = n.sound?.trim();
+  if (isValidSoundKey(sound)) out.sound = sound;
   return out;
 }

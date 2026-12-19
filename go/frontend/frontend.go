@@ -19,6 +19,12 @@ type Manifest struct {
 	Label   string   `json:"label"`
 	Route   string   `json:"route"`
 	WSPaths []string `json:"ws_paths,omitempty"`
+	// NotificationSounds maps a sound key (`^[a-z0-9_-]{1,32}$`, at most 8)
+	// to a service-relative `/ui/...` path of a 16-bit PCM mono .wav
+	// (<= 256 KiB, <= 3 s). Scope plays it for notifications whose `sound`
+	// (or urgency fallback: "urgent" / "default") names the key; hosts
+	// validate both and fall back to the system sound.
+	NotificationSounds map[string]string `json:"notification_sounds,omitempty"`
 }
 
 // Proto returns m as a workfort.common.v1.ServiceManifest carrying the given
@@ -29,6 +35,12 @@ func (m Manifest) Proto(status string) *commonv1.ServiceManifest {
 		Label:   m.Label,
 		Route:   m.Route,
 		WsPaths: append([]string(nil), m.WSPaths...),
+	}
+	if len(m.NotificationSounds) > 0 {
+		pm.NotificationSounds = make(map[string]string, len(m.NotificationSounds))
+		for k, v := range m.NotificationSounds {
+			pm.NotificationSounds[k] = v
+		}
 	}
 	if status != "" {
 		pm.Status = proto.String(status)
@@ -46,6 +58,12 @@ func ManifestFromProto(pm *commonv1.ServiceManifest) Manifest {
 	}
 	if ws := pm.GetWsPaths(); len(ws) > 0 {
 		m.WSPaths = append([]string(nil), ws...)
+	}
+	if sounds := pm.GetNotificationSounds(); len(sounds) > 0 {
+		m.NotificationSounds = make(map[string]string, len(sounds))
+		for k, v := range sounds {
+			m.NotificationSounds[k] = v
+		}
 	}
 	return m
 }

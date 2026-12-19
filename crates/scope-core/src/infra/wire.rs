@@ -11,6 +11,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use crate::domain::sounds::sanitize_notification_sounds;
 use crate::domain::TrackedService;
 use crate::infra::oidc::{FortDiscovery, FortDiscoveryOidc};
 
@@ -98,6 +99,7 @@ impl From<pylonv1::ServiceEntry> for TrackedService {
             version: e.version,
             ui_hash: e.ui_hash,
             commands_path: e.commands_path,
+            notification_sounds: sanitize_notification_sounds(e.notification_sounds),
         }
     }
 }
@@ -119,6 +121,11 @@ impl From<&TrackedService> for pylonv1::ServiceEntry {
             version: s.version.clone(),
             ui_hash: s.ui_hash.clone(),
             commands_path: s.commands_path.clone(),
+            notification_sounds: s
+                .notification_sounds
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             metadata: None,
         }
     }
@@ -146,6 +153,7 @@ pub fn tracked_from_manifest(
         version: m.version,
         ui_hash: m.ui_hash,
         commands_path: m.commands_path,
+        notification_sounds: sanitize_notification_sounds(m.notification_sounds),
     }
 }
 
@@ -270,7 +278,11 @@ mod tests {
             "notification_path": "/notifications/subscribe",
             "version": "1.2.3",
             "ui_hash": "abc123",
-            "commands_path": "/v1/commands"
+            "commands_path": "/v1/commands",
+            "notification_sounds": {
+                "default": "/ui/sounds/default.wav",
+                "urgent": "/ui/sounds/urgent.wav"
+            }
         })
     }
 
@@ -318,6 +330,7 @@ mod tests {
         assert_eq!(svc.version, None);
         assert_eq!(svc.ui_hash, None);
         assert_eq!(svc.commands_path, None);
+        assert!(svc.notification_sounds.is_empty());
 
         // web/shell still sees every key it expects.
         assert_eq!(
@@ -367,6 +380,41 @@ mod tests {
         assert!(services[0].ws_paths.is_empty());
         assert_eq!(services[0].notification_path, None);
         assert_eq!(services[0].display, "nav");
+    }
+
+    #[test]
+    fn notification_sounds_are_sanitized_on_ingest() {
+        let services = decode_service_list(json!({
+            "services": [{
+                "name": "chat",
+                "base_url": "http://chat",
+                "notification_sounds": {
+                    "default": "/ui/d.wav",
+                    "Bad Key": "/ui/b.wav",
+                    "urgent": "https://evil.example/u.wav",
+                    "mention": "/ui/../m.wav"
+                }
+            }]
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&services[0].notification_sounds).unwrap(),
+            json!({ "default": "/ui/d.wav" })
+        );
+
+        // More than 8 keys: the whole map is dropped.
+        let many: Map<String, Value> = (0..9)
+            .map(|i| (format!("k{i}"), json!(format!("/ui/{i}.wav"))))
+            .collect();
+        let m: commonv1::ServiceManifest =
+            decode(json!({ "name": "x", "notification_sounds": many })).unwrap();
+        assert_eq!(m.notification_sounds.len(), 9);
+        let svc = tracked_from_manifest(m, "http://x", true);
+        assert!(svc.notification_sounds.is_empty());
+        assert!(serde_json::to_value(&svc)
+            .unwrap()
+            .get("notification_sounds")
+            .is_none());
     }
 
     #[test]
@@ -454,10 +502,12 @@ mod tests {
             "urgency": "active",
             "route": "/chat",
             "sent_at": "2026-12-17T10:00:00Z",
+            "sound": "mention",
             "metadata": {"k": null}
         }))
         .unwrap();
         assert_eq!(n.id, "42");
+        assert_eq!(n.sound.as_deref(), Some("mention"));
         assert_eq!(n.urgency, "active");
         let at = timestamp_to_utc(n.sent_at.as_ref().unwrap()).unwrap();
         assert_eq!(at.to_rfc3339(), "2026-12-17T10:00:00+00:00");

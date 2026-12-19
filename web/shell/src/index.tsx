@@ -19,6 +19,7 @@ import { installTauriShims, tauriShimsReady } from './lib/mobile';
 import { installHourCycle } from './lib/hour-cycle';
 import { installTheme } from './stores/theme-knobs';
 import { installNotificationsMuted } from './lib/notifications-muted';
+import { installSoundBridge } from './lib/notification-sounds';
 import { installTimeZone } from './lib/time-zone';
 import { installEntityBridge } from './lib/entities';
 import { installCommandBridge } from './lib/commands';
@@ -34,6 +35,7 @@ installHourCycle();
 // The fort theme comes from Pylon later (null until then).
 installTheme(null);
 installNotificationsMuted();
+installSoundBridge();
 installTimeZone();
 installEntityBridge();
 installCommandBridge();

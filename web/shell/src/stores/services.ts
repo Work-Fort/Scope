@@ -5,7 +5,9 @@ import { decodeServiceEntries } from '../lib/wire';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast } from './toasts';
 import { setFortTheme } from './theme-knobs';
-import { addNotification, applyNotificationsRead, fetchNotifications } from './notifications';
+import { addNotification, applyNotificationsRead, fetchNotifications, isNotificationsSuppressed } from './notifications';
+import { playNotificationSound, registerSoundSources } from '../lib/notification-sounds';
+import { installAndroidSoundModeSync, syncAndroidNotificationSounds } from '../lib/android-sounds';
 import {
   checkOidcSession,
   getMobileServiceCredentials,
@@ -62,6 +64,25 @@ const [setupMode, setSetupMode] = createSyncSignal(false);
 const [fortInfo, setFortInfo] = createSyncSignal<FortInfo | null>(null);
 const [passportUrl, setPassportUrl] = createSyncSignal<string | null>(null);
 export const isPylonFort = () => !!fortInfo()?.pylon;
+
+registerSoundSources({
+  fort: () => currentFort(),
+  services: () => serviceList(),
+  suppressed: isNotificationsSuppressed,
+});
+
+// Android: keep the native per-app sound channels in step with the catalog.
+if (isAndroid()) {
+  installAndroidSoundModeSync();
+  let soundSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  serviceListeners.add(() => {
+    if (soundSyncTimer) clearTimeout(soundSyncTimer);
+    soundSyncTimer = setTimeout(() => {
+      soundSyncTimer = null;
+      if (currentFort()) void syncAndroidNotificationSounds(serviceList());
+    }, 1000);
+  });
+}
 export const getPassportUrl = passportUrl;
 
 
@@ -184,6 +205,14 @@ export function handleShellWsMessage(fort: string, msg: any): void {
     }
     case 'notification':
       addNotification(msg.data);
+      // Desktop plays from its Tauri notification event (desktop-bridge.ts).
+      if (!isTauri() && typeof msg.data?.service === 'string') {
+        void playNotificationSound({
+          service: msg.data.service,
+          sound: msg.data.sound,
+          urgency: msg.data.urgency,
+        }).catch(() => {});
+      }
       break;
     case 'notifications_read':
       applyNotificationsRead(msg.data ?? {});

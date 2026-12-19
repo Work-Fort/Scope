@@ -131,6 +131,7 @@ mod tests {
                 source_id: None,
                 source_channel: None,
                 source_channel_uuid: None,
+                sound: None,
             })
             .await
             .unwrap()

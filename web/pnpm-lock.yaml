@@ -41,8 +41,8 @@ importers:
         specifier: ^0.1.0
         version: 0.1.1
       '@workfort/proto':
-        specifier: ^0.10.0
-        version: 0.10.0
+        specifier: ^0.11.0
+        version: 0.11.0
       solid-js:
         specifier: ^2.0.5
         version: 2.0.5
@@ -994,8 +994,8 @@ packages:
   '@workfort/auth@0.1.1':
     resolution: {integrity: sha512-mD65LQj9Jj8Evmt+o50tBy676Qc1oJAwce1ZXQ8Yt/UzVRMQZPlLky/IfQpfeCjefxMjL1JRmDRj3/JzJiWC0g==}
 
-  '@workfort/proto@0.10.0':
-    resolution: {integrity: sha512-Ia2F5AXRsCpcAujsoyCJFf0yf3ykDh+q2UE0h8t6gnDIN3o2e1savoKIrHpe2fgwpVsX3vSoXufz+4wtnM5bHQ==}
+  '@workfort/proto@0.11.0':
+    resolution: {integrity: sha512-cFIvaSzC8y3Y3O0RwH3t9Vwk9xhDXIYxUE/EO8X0gns+nx5Fkaq/Bf30uzNIBSG+71cRuwynu8ZbIGonOcWlvA==}
 
   acorn@8.16.0:
     resolution: {integrity: sha512-UVJyE9MttOsBQIDKw1skb9nAwQuR5wuGD3+82K6JgJlm/Y+KI92oNsMNGZCYdDsVtRHSak0pcV5Dno5+4jh9sw==}
@@ -2608,7 +2608,7 @@ snapshots:
 
   '@workfort/auth@0.1.1': {}
 
-  '@workfort/proto@0.10.0':
+  '@workfort/proto@0.11.0':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 

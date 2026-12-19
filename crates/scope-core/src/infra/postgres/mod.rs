@@ -277,6 +277,7 @@ impl Store for PostgresStore {
                 source_id: row.get("source_id"),
                 source_channel: row.get("source_channel"),
                 source_channel_uuid: row.get("source_channel_uuid"),
+                sound: None,
             });
         }
         Ok(notifications)
@@ -494,6 +495,7 @@ mod tests {
                 source_id: Some(source_id),
                 source_channel: Some(channel.into()),
                 source_channel_uuid: uuid.map(Into::into),
+                sound: None,
             })
             .await
             .unwrap()
@@ -570,6 +572,7 @@ mod tests {
             source_id: Some(1),
             source_channel: Some("ops".into()),
             source_channel_uuid: Some("u-ops".into()),
+            sound: None,
         };
         assert!(store
             .insert_notification_if_new(&n)

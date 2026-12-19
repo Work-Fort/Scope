@@ -373,6 +373,7 @@ impl Store for SqliteStore {
                 source_id: row.get("source_id"),
                 source_channel: row.get("source_channel"),
                 source_channel_uuid: row.get("source_channel_uuid"),
+                sound: None,
             });
         }
         Ok(notifications)

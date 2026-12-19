@@ -29,11 +29,12 @@ import {
 } from '../stores/theme';
 import ThemeSettings from './theme-settings';
 import AboutSettings from './about-settings';
+import NotificationSoundSettings from './notification-sound-settings';
 import { voidOn } from '../lib/void-events';
 
 const percent = (scale: number) => Math.round(scale * 100);
 
-export type SettingsTab = 'general' | 'theme' | 'about';
+export type SettingsTab = 'general' | 'notifications' | 'theme' | 'about';
 
 /** Shell preferences. Every change applies and persists immediately. */
 const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab?: SettingsTab }> = (props) => {
@@ -91,6 +92,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
           >
             <void-tabs-list ref={trackTabStrip()}>
               <void-tabs-trigger value="general">General</void-tabs-trigger>
+              <void-tabs-trigger value="notifications">Notifications</void-tabs-trigger>
               <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
               <void-tabs-trigger value="about">About</void-tabs-trigger>
             </void-tabs-list>
@@ -164,6 +166,11 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                   </void-row>
                 </Show>
               </void-rows>
+            </void-tabs-content>
+            <void-tabs-content value="notifications">
+              <Show when={tab() === 'notifications'}>
+                <NotificationSoundSettings />
+              </Show>
             </void-tabs-content>
             <void-tabs-content value="theme">
               {/* Built when first shown: a dozen live controls the General tab does not need. */}

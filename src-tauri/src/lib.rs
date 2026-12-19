@@ -199,21 +199,23 @@ async fn proxy_http(
 
 /// Raises a native desktop toast; clicking it focuses Scope and emits
 /// `workfort://open-route` with `route`. The frontend applies mute/quiet-hours/focus
-/// gating before calling this.
+/// gating before calling this. `silent` suppresses the notification server's
+/// own sound when Scope already played the app's notification sound.
 #[tauri::command]
 fn show_desktop_notification(
     app: tauri::AppHandle,
     title: String,
     body: Option<String>,
     route: Option<String>,
+    silent: Option<bool>,
 ) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        desktop_notify::show(&app, title, body, route)
+        desktop_notify::show(&app, title, body, route, silent.unwrap_or(false))
     }
     #[cfg(not(desktop))]
     {
-        let _ = (app, title, body, route);
+        let _ = (app, title, body, route, silent);
         Err("desktop notifications are not supported on this platform".into())
     }
 }

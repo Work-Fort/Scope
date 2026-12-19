@@ -66,10 +66,13 @@ type Manifest struct {
     Label   string   `json:"label"`
     Route   string   `json:"route"`
     WSPaths []string `json:"ws_paths,omitempty"`
+    NotificationSounds map[string]string `json:"notification_sounds,omitempty"`
 }
 ```
 
 `WSPaths` controls the `connected` semantics described above. An empty or omitted `WSPaths` marks the service as HTTP-only.
+
+`NotificationSounds` declares the service's own notification sounds; see [Notification sounds](#notification-sounds).
 
 ### `Handler(fsys, manifest)`
 
@@ -137,3 +140,99 @@ Rules:
   (if its service is still enabled, or it is `/status` / `/apps`), then the
   first enabled service.
 - Signing out of a fort forgets its saved location.
+
+## Notification sounds
+
+A service can ship its own notification sounds. Scope plays them for the
+service's notifications on the web, on desktop and on Android, and honours
+the user's per-app choice (Settings → Notifications: **App sound**, **System
+default** or **Muted**), mute, quiet hours and a per-app cooldown.
+
+![Settings → Notifications, light theme](images/settings-notifications-light.png)
+![Settings → Notifications, dark theme](images/settings-notifications-dark.png)
+
+### Declaring sounds
+
+Add `notification_sounds` to the `/ui/health` manifest
+(`workfort.common.v1.ServiceManifest.notification_sounds`; Go:
+`frontend.Manifest.NotificationSounds`). Pylon passes it through as
+`workfort.pylon.v1.ServiceEntry.notification_sounds`.
+
+```go
+frontend.Manifest{
+    Name: "flow", Label: "Flow", Route: "/flow",
+    NotificationSounds: map[string]string{
+        "default": "/ui/sounds/default.wav",
+        "urgent":  "/ui/sounds/urgent.wav",
+        "deploy":  "/ui/sounds/deploy.wav",
+    },
+}
+```
+
+Rules (Pylon and Scope both enforce them; anything outside them is dropped
+and the system sound is used instead):
+
+- At most **8** keys, each matching `^[a-z0-9_-]{1,32}$`. A map with more
+  keys is dropped as a whole.
+- Values are service-relative **`/ui/...`** paths of at most 256 bytes: no
+  scheme or host, `//`, `.` or `..` segments, `\`, query, fragment,
+  whitespace, control characters, percent-encoding or trailing `/`. Scope
+  fetches them from `/forts/<fort>/api/<service><path>`, so serve them from
+  your embedded UI build (`frontend.Handler` serves `/ui/*`).
+- Audio: **16-bit PCM mono `.wav`**, at most **256 KiB** and **3 s**, sample
+  rate 8–96 kHz. Scope checks the RIFF/WAVE header itself (no decoder) and
+  fails closed to the system sound.
+- Scope caches sounds per UI build (`ui_hash`, else `version`): ship a new
+  build to change a sound.
+
+### Choosing a sound per notification
+
+Set `workfort.common.v1.Notification.sound` to one of your keys. Scope
+resolves it with this fallback chain:
+
+1. the explicit `sound`, if you declared that key;
+2. the urgency key: `active` → `"urgent"`, `passive` → `"default"`;
+3. `"default"`;
+4. the system default sound.
+
+On Android, each app gets two notification channels (active and passive)
+that play the `"urgent"` (else `"default"`) and `"default"` sounds; the
+channel ids are versioned by the sound's content hash, so changing a sound
+replaces the channel instead of leaving stale entries in the system
+settings. Muting an app in Scope gives it silent channels.
+
+### Host bridge: `window.__WORKFORT_SOUNDS__`
+
+Scope installs a frozen object before remotes mount:
+
+```ts
+window.__WORKFORT_SOUNDS__ = Object.freeze({
+  handlesBackground: true,
+  play(service: string, key?: string): Promise<boolean>,
+});
+```
+
+- `handlesBackground: true` means Scope already plays the sound for every
+  notification delivered through your `notification_path` stream (foreground
+  and background). **Do not chime for those yourself.**
+- For in-app events that are not notifications, call
+  `play('<your service name>', '<key>')` instead of playing audio yourself. It
+  applies the same per-app setting, mute / quiet hours and cooldown, so the
+  user never hears two chimes. It resolves `true` when Scope took care of it
+  (played, or deliberately silent) and `false` when you may fall back (for
+  example the user chose **System default**, or no sound applies).
+- When the bridge is missing (your UI running standalone, or an older
+  Scope), fall back to your own Web Audio chime, and keep honouring
+  `window.__WORKFORT_NOTIFICATIONS_MUTED__`.
+
+```ts
+async function chime(key: string) {
+  const sounds = window.__WORKFORT_SOUNDS__;
+  if (sounds) {
+    if (await sounds.play('flow', key)) return;
+  } else if (window.__WORKFORT_NOTIFICATIONS_MUTED__) {
+    return;
+  }
+  playLocalChime(key); // your own Web Audio fallback
+}
+```

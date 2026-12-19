@@ -298,12 +298,15 @@ export async function showDesktopNotification(params: {
   title: string;
   body?: string | null;
   route?: string | null;
+  /** Keep the notification server quiet: Scope already played (or muted) the app's sound. */
+  silent?: boolean;
 }): Promise<void> {
   if (!isTauriDesktop()) return;
   await invokeTauri<void>('show_desktop_notification', {
     title: params.title,
     body: params.body ?? null,
     route: params.route ?? null,
+    silent: params.silent ?? false,
   });
 }
 
@@ -318,6 +321,8 @@ export interface DesktopNotificationPayload {
   channel?: string | null;
   from?: string | null;
   created_at: string;
+  /** Sound key the sender asked for (`workfort.common.v1.Notification.sound`). */
+  sound?: string | null;
 }
 
 /** Subscribes to a Tauri event; returns an unlisten function (no-op outside Tauri). */
