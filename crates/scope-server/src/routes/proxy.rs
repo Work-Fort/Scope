@@ -649,6 +649,9 @@ mod theme_tests;
 mod admin_services_tests;
 
 #[cfg(test)]
+mod preferences_tests;
+
+#[cfg(test)]
 mod tests {
     use super::build_ws_url;
 

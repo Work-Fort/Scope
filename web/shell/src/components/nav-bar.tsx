@@ -5,6 +5,7 @@ import { clearServiceBadges } from '../stores/service-badges';
 import { handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
+import { clearPreferencesSession } from '../lib/preferences';
 import { clearFortLocation } from '../lib/last-location';
 import AppLauncher from './app-launcher';
 import NotificationBell from './notification-bell';
@@ -31,6 +32,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
 
   async function handleLogout() {
     clearServiceBadges();
+    clearPreferencesSession();
     if (isTauri()) {
       stopAndroidNotifications();
       await oidcLogout(params.fort).catch(() => {});

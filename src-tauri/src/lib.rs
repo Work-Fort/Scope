@@ -122,6 +122,9 @@ struct ProxyHttpResponse {
     status: u16,
     content_type: String,
     body: String,
+    /// End-to-end response headers (`ETag`, `Cache-Control`, ...), see
+    /// `proxy::passthrough_response_headers`.
+    headers: Vec<(String, String)>,
 }
 
 #[tauri::command]
@@ -149,6 +152,7 @@ async fn proxy_http(
     query: Option<String>,
     body: Option<String>,
     content_type: Option<String>,
+    headers: Option<Vec<(String, String)>>,
 ) -> Result<ProxyHttpResponse, String> {
     let local = try_handle_local_route_parts(
         &state,
@@ -163,12 +167,11 @@ async fn proxy_http(
             status,
             content_type: ct,
             body,
+            headers: Vec::new(),
         });
     }
 
-    let headers: Vec<(String, String)> = content_type
-        .map(|ct| vec![("Content-Type".to_string(), ct)])
-        .unwrap_or_default();
+    let headers = proxy::proxy_http_request_headers(content_type, headers);
     match proxy_with_refresh(
         &state,
         &method,
@@ -183,6 +186,7 @@ async fn proxy_http(
             status: resp.status,
             content_type: resp.content_type(),
             body: String::from_utf8_lossy(&resp.body).into_owned(),
+            headers: proxy::passthrough_response_headers(&resp.headers),
         }),
         Err(e) => {
             if path == "/api/forts" {
@@ -190,12 +194,14 @@ async fn proxy_http(
                     status: 200,
                     content_type: "application/json".to_string(),
                     body: "[]".to_string(),
+                    headers: Vec::new(),
                 })
             } else {
                 Ok(ProxyHttpResponse {
                     status: 502,
                     content_type: "application/json".to_string(),
                     body: serde_json::json!({ "error": e }).to_string(),
+                    headers: Vec::new(),
                 })
             }
         }

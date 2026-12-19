@@ -8,6 +8,7 @@ import { clearServiceBadges, replaceServiceBadges, setServiceBadge } from './ser
 import { setFortTheme } from './theme-knobs';
 import { addNotification, applyNotificationsRead, fetchNotifications, isNotificationsSuppressed } from './notifications';
 import { playNotificationSound, registerSoundSources } from '../lib/notification-sounds';
+import { registerPreferenceSources } from '../lib/preferences';
 import { installAndroidSoundModeSync, syncAndroidNotificationSounds } from '../lib/android-sounds';
 import {
   checkOidcSession,
@@ -92,7 +93,9 @@ export const getPassportUrl = passportUrl;
 
 // Auth state: starts true (assume unauthenticated), cleared after
 // successful sign-in or if a BFF-protected probe succeeds.
-const [needsAuth, setNeedsAuth] = createSyncSignal(true);
+const [needsAuth, setNeedsAuthRaw] = createSyncSignal(true);
+// Notifies too: synced preferences hydrate from Hive once signed in.
+const setNeedsAuth = notifying(setNeedsAuthRaw);
 
 // Gate: false until initial session check finishes (prevents sign-in form flash).
 const [sessionChecked, setSessionChecked] = createSyncSignal(false);
@@ -424,3 +427,11 @@ export const isAuthRequired = needsAuth;
 export const isSessionChecked = sessionChecked;
 export const currentSessionRole = sessionRole;
 export const isAdminSession = () => isAdminRole(sessionRole());
+
+// `window.__WORKFORT_PREFERENCES__` follows the fort, its Hive and the session.
+registerPreferenceSources({
+  fort: () => currentFort(),
+  services: () => services(),
+  authenticated: () => !needsAuth(),
+  subscribe: subscribeServices,
+});
