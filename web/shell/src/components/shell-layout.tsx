@@ -69,6 +69,7 @@ const ShellLayout: Component<{
         <For each={sortedBanners()}>
           {(banner) => (
             <void-banner
+              class={{ 'shell-banner--no-title': !banner.details }}
               color={banner.variant}
               ref={voidOn('void-banner', 'void-close', () => dismissBanner(banner.key))}
             >
