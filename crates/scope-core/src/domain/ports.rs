@@ -61,4 +61,25 @@ pub trait Store: Send + Sync {
     async fn upsert_oidc_session(&self, session: &StoredOidcSession) -> Result<()>;
     async fn delete_oidc_session(&self, fort_name: &str) -> Result<()>;
     async fn update_last_notification_id(&self, fort_name: &str, last_id: i64) -> Result<()>;
+
+    // Per-service notification replay cursors
+    /// The replay cursor (highest upstream notification ID seen) of
+    /// `service` on `fort_name`, or 0 when none is stored.
+    ///
+    /// Sharkfin ([`SHARKFIN_SERVICE`]) keeps its cursor in the OIDC session's
+    /// `last_notification_id`, so it survives upgrades and is reset with the
+    /// session when the Sharkfin server changes. Every other service has its
+    /// own row: cursors are never shared across services.
+    async fn get_notification_cursor(&self, fort_name: &str, service: &str) -> Result<i64>;
+    /// Raises the replay cursor of `service` on `fort_name` to `last_id`
+    /// (never lowers it). See [`Self::get_notification_cursor`].
+    async fn update_notification_cursor(
+        &self,
+        fort_name: &str,
+        service: &str,
+        last_id: i64,
+    ) -> Result<()>;
 }
+
+/// Service name whose replay cursor lives in the OIDC session row.
+pub const SHARKFIN_SERVICE: &str = "sharkfin";

@@ -3,7 +3,8 @@
 //! While Scope Desktop runs, keep one Sharkfin `/notifications/subscribe`
 //! WebSocket open for the default fort's stored OIDC session, plus one stream
 //! per other discovered service that advertises a `notification_path`
-//! (authenticated with the fort's OIDC access token). Each delivery is
+//! (authenticated with the fort's OIDC access token, each resuming from its
+//! own `(fort, service)` replay cursor). Each delivery is
 //! persisted by `NotificationSubscriber` and forwarded to the webview as a
 //! Tauri event, as are the rows a Sharkfin `dismiss` frame marked read. Both
 //! events identify notifications by store row id, like the bell's HTTP
@@ -254,8 +255,9 @@ pub fn other_notification_streams(
         .collect()
 }
 
-/// One notification stream: which service it is for, where it connects, and
-/// whether it replays from (and saves) the fort's Sharkfin cursor.
+/// One notification stream: which service it is for, where it connects, the
+/// replay cursor it resumes from, and whether it saves that service's cursor
+/// (per `(fort, service)`, see [`Store::update_notification_cursor`]).
 struct Stream<'a> {
     service: &'a str,
     url: String,
@@ -282,7 +284,7 @@ async fn run_connection(
 }
 
 /// Runs one notification connection until it ends; see [`run_connection`].
-/// Streams without a cursor rely on the store's replay de-duplication.
+/// Replays the store de-duplicates anyway; the cursor keeps them off the wire.
 /// Returns `false` when the connection ended with an error (for example a
 /// rejected, expired token), `true` when it ended cleanly.
 async fn run_stream(
@@ -316,8 +318,9 @@ async fn run_stream(
             // does not re-announce old messages on the next launch.
             if let (Some(id), Some(store)) = (delivery.external_id, cursor_store.as_ref()) {
                 let store = store.clone();
+                let service = delivery.notification.service.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = store.update_last_notification_id(FORT, id).await;
+                    let _ = store.update_notification_cursor(FORT, &service, id).await;
                 });
             }
             let n = delivery.notification;
@@ -339,7 +342,9 @@ async fn run_stream(
     match result {
         Ok(max_id) => {
             if let Some(max_id) = max_id.filter(|id| save_cursor && Some(*id) != since) {
-                let _ = store.update_last_notification_id(FORT, max_id).await;
+                let _ = store
+                    .update_notification_cursor(FORT, service, max_id)
+                    .await;
             }
             true
         }
@@ -350,11 +355,18 @@ async fn run_stream(
     }
 }
 
+/// Refresh the OIDC token when it expires within this margin.
+const TOKEN_EXPIRY_MARGIN: Duration = Duration::from_secs(60);
+
 /// Picks the bearer for the next connection attempt of a non-Sharkfin stream:
-/// after a failed connection the persisted OIDC token may have expired, so it
-/// is refreshed instead of being reused (which would retry forever).
+/// a missing or (nearly) expired OIDC token is refreshed, and so is one used
+/// by a failed connection, since the service may have rejected it (reusing it
+/// would retry forever).
 fn needs_token_refresh(cached: Option<&str>, last_failed: bool) -> bool {
-    last_failed || cached.is_none_or(str::is_empty)
+    last_failed
+        || cached.is_none_or(|t| {
+            t.is_empty() || scope_core::infra::oidc::jwt_expires_within(t, TOKEN_EXPIRY_MARGIN)
+        })
 }
 
 /// Spawns the supervisor loops. They end with the process (no tray / daemon).
@@ -478,13 +490,19 @@ fn spawn_service_stream<R: tauri::Runtime>(
                 continue;
             };
 
+            let since = state
+                .store
+                .get_notification_cursor(FORT, &service)
+                .await
+                .ok()
+                .filter(|id| *id > 0);
             let started = std::time::Instant::now();
             let emitter = app.clone();
             let stream = Stream {
                 service: &service,
                 url: url.clone(),
-                since: None,
-                save_cursor: false,
+                since,
+                save_cursor: true,
             };
             let ok = run_stream(&state.store, stream, &token, move |event| {
                 emit_bell_event(&emitter, event)
@@ -679,6 +697,24 @@ mod tests {
         assert!(needs_token_refresh(Some(""), false));
     }
 
+    fn jwt_with_exp(exp: u64) -> String {
+        use base64::Engine;
+        let claims = serde_json::json!({ "exp": exp }).to_string();
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+        format!("e30.{payload}.sig")
+    }
+
+    #[test]
+    fn expired_or_expiring_token_is_refreshed() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(needs_token_refresh(Some(&jwt_with_exp(now - 10)), false));
+        assert!(needs_token_refresh(Some(&jwt_with_exp(now + 30)), false));
+        assert!(!needs_token_refresh(Some(&jwt_with_exp(now + 3600)), false));
+    }
+
     #[test]
     fn backoff_is_capped() {
         let mut b = MIN_BACKOFF;
@@ -808,25 +844,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn other_service_streams_carry_sound_and_keep_the_sharkfin_cursor() {
+    async fn other_service_streams_carry_sound_and_keep_their_own_cursor() {
         let store = scope_core::open_store(":memory:").await.unwrap();
-        store
-            .upsert_oidc_session(&session("https://chat.example"))
-            .await
-            .unwrap();
-        let base = fake_sharkfin(vec![vec![serde_json::json!({
-            "id": "900", "title": "Deploy finished", "urgency": "active",
-            "sound": "deploy", "sent_at": "2026-12-15T10:00:00Z",
-        })]])
+        let mut sf = session("https://chat.example");
+        sf.last_notification_id = 500;
+        store.upsert_oidc_session(&sf).await.unwrap();
+        let base = fake_sharkfin(vec![vec![
+            serde_json::json!({
+                "id": 900, "title": "Deploy finished", "urgency": "active",
+                "sound": "deploy", "route": "/flow/work-items/wi_1",
+                "sent_at": "2026-12-15T10:00:00Z",
+            }),
+            serde_json::json!({
+                "id": 901, "title": "Review requested",
+                "sent_at": "2026-12-15T10:01:00Z",
+            }),
+        ]])
         .await;
         let url = service_subscribe_url(&base, "/notifications/subscribe").unwrap();
+        // No Sharkfin-only query on other services.
+        assert!(!url.contains("full_body") && !url.contains("delay"));
 
         let (tx, rx) = std::sync::mpsc::channel();
         let stream = Stream {
             service: "flow",
             url,
             since: None,
-            save_cursor: false,
+            save_cursor: true,
         };
         run_stream(&store, stream, "test", move |event| {
             if let BellEvent::Notification(n) = event {
@@ -835,10 +879,16 @@ mod tests {
         })
         .await;
         let got: Vec<DesktopNotification> = rx.into_iter().collect();
-        assert_eq!(got.len(), 1);
+        assert_eq!(got.len(), 2);
         assert_eq!(got[0].service, "flow");
         assert_eq!(got[0].sound.as_deref(), Some("deploy"));
+        assert_eq!(got[0].route.as_deref(), Some("/flow/work-items/wi_1"));
+        // Flow's cursor is its own; Sharkfin's is untouched.
+        assert_eq!(
+            store.get_notification_cursor(FORT, "flow").await.unwrap(),
+            901
+        );
         let stored = store.get_oidc_session(FORT).await.unwrap().unwrap();
-        assert_eq!(stored.last_notification_id, 0);
+        assert_eq!(stored.last_notification_id, 500);
     }
 }

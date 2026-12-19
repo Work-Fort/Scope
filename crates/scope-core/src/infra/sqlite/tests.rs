@@ -542,3 +542,114 @@ async fn old_sharkfin_rows_without_source_are_marked_read_once() {
         ]
     );
 }
+
+fn oidc_session(fort: &str, last_notification_id: i64) -> StoredOidcSession {
+    StoredOidcSession {
+        fort_name: fort.into(),
+        server_url: "https://chat.example.com".into(),
+        issuer_url: "https://id.example.com".into(),
+        client_id: "example-client".into(),
+        redirect_uri: "workfort://auth/callback".into(),
+        session_token: Some("sf_sess_1".into()),
+        expires_at: None,
+        identity_json: None,
+        last_notification_id,
+        pylon_url: None,
+        oidc_token: None,
+        oidc_refresh_token: None,
+    }
+}
+
+#[tokio::test]
+async fn notification_cursors_are_per_service_and_monotonic() {
+    let store = mem_store().await;
+    // Sharkfin's cursor is the session's existing `last_notification_id`, so
+    // upgrading keeps it and nothing is replayed.
+    store
+        .upsert_oidc_session(&oidc_session("default", 77))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .get_notification_cursor("default", "sharkfin")
+            .await
+            .unwrap(),
+        77
+    );
+    assert_eq!(
+        store
+            .get_notification_cursor("default", "flow")
+            .await
+            .unwrap(),
+        0
+    );
+
+    store
+        .update_notification_cursor("default", "flow", 12)
+        .await
+        .unwrap();
+    store
+        .update_notification_cursor("default", "flow", 5)
+        .await
+        .unwrap();
+    store
+        .update_notification_cursor("default", "hive", 3)
+        .await
+        .unwrap();
+    store
+        .update_notification_cursor("default", "sharkfin", 80)
+        .await
+        .unwrap();
+    store
+        .update_notification_cursor("other", "flow", 99)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store
+            .get_notification_cursor("default", "flow")
+            .await
+            .unwrap(),
+        12
+    );
+    assert_eq!(
+        store
+            .get_notification_cursor("default", "hive")
+            .await
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        store
+            .get_oidc_session("default")
+            .await
+            .unwrap()
+            .unwrap()
+            .last_notification_id,
+        80
+    );
+
+    // Signing out forgets the fort's cursors, like the Sharkfin one.
+    store.delete_oidc_session("default").await.unwrap();
+    assert_eq!(
+        store
+            .get_notification_cursor("default", "flow")
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .get_notification_cursor("default", "sharkfin")
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .get_notification_cursor("other", "flow")
+            .await
+            .unwrap(),
+        99
+    );
+}
