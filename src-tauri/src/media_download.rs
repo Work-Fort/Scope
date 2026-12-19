@@ -5,19 +5,33 @@
 //! proxy (`media_proxy.rs`) and hands the address to [`start`], which streams
 //! the file to the Downloads folder.
 //!
+//! Transfers go through Scope's own client (never Android's `DownloadManager`,
+//! which runs in another process and can neither trust a fort's private CA nor
+//! reach the loopback proxy). A dropped connection is resumed with `Range` +
+//! `If-Range` when the server advertises `Accept-Ranges: bytes`, with bounded
+//! exponential backoff ([`Retry`]).
+//!
 //! On desktop the file goes straight to the Downloads folder and a desktop
 //! notification tells the result. Android apps cannot write there directly:
-//! the file is streamed to the app's cache, and `MainActivity.publishDownload`
-//! (`MediaDownloads.kt`) moves it to Downloads through `MediaStore` and shows a
-//! toast.
+//! the file is streamed to the app's cache while `MediaDownloadService`
+//! (Kotlin) shows a progress notification with a Cancel button; then
+//! `MediaDownloads.kt` moves it to Downloads through `MediaStore` and posts a
+//! completion (or failure + Retry) notification. Cancel and Retry come back
+//! through the JNI functions in [`android`].
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
-use reqwest::header::{HeaderMap, CONTENT_DISPOSITION};
+use reqwest::header::{
+    HeaderMap, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
+    ETAG, LAST_MODIFIED,
+};
+use reqwest::StatusCode;
 use tauri::{AppHandle, Manager, Runtime};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::sync::watch;
 
 use crate::media_proxy;
 use crate::proxy::AppState;
@@ -25,13 +39,20 @@ use crate::proxy::AppState;
 const FALLBACK_NAME: &str = "download";
 /// Longest file name, in bytes (most file systems allow 255).
 const MAX_NAME: usize = 200;
+/// Suffix of files still being written.
+const PART_SUFFIX: &str = ".part";
+/// Least time between two progress events.
+pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Saves the file behind a loopback media URL in the background. Ignores
 /// addresses that are not a signed media link.
 pub fn start<R: Runtime>(app: &AppHandle<R>, url: &url::Url) {
     let state = app.state::<AppState>().inner().clone();
     if media_proxy::is_media_url(&state, url) {
+        #[cfg(desktop)]
         tauri::async_runtime::spawn(download(app.clone(), state, url.clone()));
+        #[cfg(target_os = "android")]
+        android::start(app.clone(), state, url.clone());
     }
 }
 
@@ -42,13 +63,13 @@ async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url)
         .download_dir()
         .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")));
     let result = match dir {
-        Ok(dir) => save(&state, &url, &dir).await,
+        Ok(dir) => save(&state, &url, &dir).await.map_err(|e| e.to_string()),
         Err(e) => Err(format!("no Downloads folder: {e}")),
     };
     let (title, body) = match result {
-        Ok(path) => (
+        Ok(saved) => (
             "Download finished".to_string(),
-            path.to_string_lossy().into_owned(),
+            saved.path.to_string_lossy().into_owned(),
         ),
         Err(e) => {
             log::warn!("media download failed: {e}");
@@ -60,61 +81,421 @@ async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url)
     }
 }
 
-/// Folder in the app's cache that holds files until Android publishes them.
-#[cfg(target_os = "android")]
-const ANDROID_STAGING_DIR: &str = "media-downloads";
+/// Stops a download from outside (the Cancel button). Clones share the flag.
+#[derive(Clone, Debug)]
+pub struct Cancel(std::sync::Arc<watch::Sender<bool>>);
 
-#[cfg(target_os = "android")]
-async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url) {
-    use crate::android_bridge::call_activity;
-    let result = match app.path().app_cache_dir() {
-        Ok(cache) => {
-            // Immediate feedback: large files can take a while to stream.
-            if let Err(e) = call_activity(&app, "showToast", vec!["Downloading…".to_string()]) {
-                log::warn!("failed to show download toast: {e}");
-            }
-            save(&state, &url, &cache.join(ANDROID_STAGING_DIR)).await
-        }
-        Err(e) => Err(format!("no cache folder: {e}")),
-    };
-    let call = match result {
-        Ok(path) => call_activity(
-            &app,
-            "publishDownload",
-            vec![path.to_string_lossy().into_owned()],
-        ),
-        Err(e) => {
-            log::warn!("media download failed: {e}");
-            call_activity(&app, "showToast", vec!["Download failed".to_string()])
-        }
-    };
-    if let Err(e) = call {
-        log::warn!("failed to publish download: {e}");
+impl Default for Cancel {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(watch::channel(false).0))
     }
 }
 
-/// Streams the file behind a loopback media URL into `dir` and returns its path.
-/// The final name appears only once the file is complete.
-pub async fn save(state: &AppState, url: &url::Url, dir: &Path) -> Result<PathBuf, String> {
-    let resp = media_proxy::open_media_url(state, url)
-        .await
-        .ok_or("not a media link")?
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("the server answered {}", resp.status()));
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.send_replace(true);
     }
-    let name = file_name(resp.headers());
-    tokio::fs::create_dir_all(dir)
-        .await
-        .map_err(|e| e.to_string())?;
-    let (part, mut file) = create_unique(dir, &format!("{name}.part")).await?;
-    let result = async {
-        let mut body = resp.bytes_stream();
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(|e| e.to_string())?;
-            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Resolves once [`Cancel::cancel`] was called (at once if it already was).
+    pub async fn cancelled(&self) {
+        let mut rx = self.0.subscribe();
+        // The sender lives in `self`, so this only ends by cancellation.
+        let _ = rx.wait_for(|c| *c).await;
+    }
+}
+
+/// Bytes written so far, and the full size when the server told it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
+impl Progress {
+    /// Whole percent done, if the size is known.
+    pub fn percent(&self) -> Option<u8> {
+        let total = self.total.filter(|t| *t > 0)?;
+        Some((self.downloaded.min(total) * 100 / total) as u8)
+    }
+}
+
+/// What a running download reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The server answered; the file will be saved under this name.
+    Named(String),
+    Progress(Progress),
+}
+
+/// Limits progress events: at most one per `interval`, and with a known size
+/// only when the whole percentage moved (an unknown size reports the bytes).
+/// Notification updates beyond a few per second are dropped by Android anyway.
+#[derive(Debug)]
+pub struct Throttle {
+    interval: Duration,
+    last: Option<(Instant, Option<u8>, u64)>,
+}
+
+impl Throttle {
+    pub fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: None,
         }
-        file.flush().await.map_err(|e| e.to_string())?;
+    }
+
+    /// Whether `p` should be reported at `now`; remembers it if so.
+    pub fn should_emit(&mut self, p: Progress, now: Instant) -> bool {
+        let pct = p.percent();
+        let emit = match self.last {
+            None => true,
+            Some((at, last_pct, last_bytes)) => {
+                now.duration_since(at) >= self.interval
+                    && match pct {
+                        Some(pct) => last_pct != Some(pct),
+                        None => last_bytes != p.downloaded,
+                    }
+            }
+        };
+        if emit {
+            self.last = Some((now, pct, p.downloaded));
+        }
+        emit
+    }
+}
+
+/// Retries after a dropped connection or a 5xx answer.
+#[derive(Debug, Clone, Copy)]
+pub struct Retry {
+    /// Retries in a row without a byte of progress before giving up.
+    pub attempts: u32,
+    /// Wait before the first retry; doubles each time up to `max_delay`.
+    pub base_delay: Duration,
+    pub max_delay: Duration,
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self {
+            attempts: 5,
+            base_delay: Duration::from_millis(500),
+            max_delay: Duration::from_secs(8),
+        }
+    }
+}
+
+impl Retry {
+    /// Wait before retry number `n` (1-based).
+    pub fn delay(&self, n: u32) -> Duration {
+        let factor = 1u32.checked_shl(n.saturating_sub(1)).unwrap_or(u32::MAX);
+        self.base_delay.saturating_mul(factor).min(self.max_delay)
+    }
+}
+
+/// Why a download did not finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveError {
+    /// The user cancelled it.
+    Cancelled,
+    /// The server refused it (expired link, missing file, ...).
+    Refused(StatusCode),
+    /// Network or disk trouble that outlasted the retries.
+    Failed(String),
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+impl SaveError {
+    /// Short reason for a notification.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Cancelled => "Cancelled".into(),
+            Self::Refused(s) if matches!(s.as_u16(), 401 | 403 | 410) => "Link expired".into(),
+            Self::Refused(s) if s.as_u16() == 404 => "File not found".into(),
+            Self::Refused(s) => format!("Server error {}", s.as_u16()),
+            Self::Failed(_) => "Network error".into(),
+        }
+    }
+
+    /// Whether trying the same link again might work. An expired or missing
+    /// file stays so.
+    pub fn retryable(&self) -> bool {
+        match self {
+            Self::Cancelled => false,
+            Self::Refused(s) => !matches!(s.as_u16(), 401 | 403 | 404 | 410 | 416),
+            Self::Failed(_) => true,
+        }
+    }
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("cancelled"),
+            Self::Refused(s) => write!(f, "the server answered {s}"),
+            Self::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+/// A finished download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    pub path: PathBuf,
+    /// The server's `Content-Type`, if any.
+    pub content_type: Option<String>,
+}
+
+/// What [`save_with`] needs besides the address.
+pub struct Options<'a> {
+    pub cancel: Cancel,
+    pub retry: Retry,
+    pub on_event: &'a mut (dyn FnMut(Event) + Send),
+}
+
+/// Streams the file behind a loopback media URL into `dir` with the default
+/// retries and no progress reports.
+#[cfg(desktop)]
+pub async fn save(state: &AppState, url: &url::Url, dir: &Path) -> Result<Saved, SaveError> {
+    let mut ignore = |_| {};
+    let opts = Options {
+        cancel: Cancel::default(),
+        retry: Retry::default(),
+        on_event: &mut ignore,
+    };
+    save_with(state, url, dir, opts).await
+}
+
+/// What the first answer told about the file, kept to resume it.
+struct Part {
+    path: PathBuf,
+    file: tokio::fs::File,
+    name: String,
+    content_type: Option<String>,
+    total: Option<u64>,
+    /// Strong `ETag` or `Last-Modified`, sent as `If-Range`.
+    validator: Option<String>,
+    /// The server takes `Range: bytes=...`.
+    resumable: bool,
+}
+
+/// How one request ended.
+enum Attempt {
+    Done,
+    /// Worth retrying (dropped connection, 5xx).
+    Transient(String),
+}
+
+/// Streams the file behind a loopback media URL into `dir` and returns its path.
+/// The final name appears only once the file is complete; the `.part` file is
+/// removed on failure or cancellation.
+pub async fn save_with(
+    state: &AppState,
+    url: &url::Url,
+    dir: &Path,
+    mut opts: Options<'_>,
+) -> Result<Saved, SaveError> {
+    if !media_proxy::is_media_url(state, url) {
+        return Err(SaveError::Failed("not a media link".into()));
+    }
+    let mut part: Option<Part> = None;
+    let result = run(state, url, dir, &mut opts, &mut part).await;
+    match (result, part) {
+        (Ok(()), Some(p)) => finish(dir, p).await,
+        (Ok(()), None) => Err(SaveError::Failed("no response".into())),
+        (Err(e), p) => {
+            if let Some(p) = p {
+                drop(p.file);
+                let _ = tokio::fs::remove_file(&p.path).await;
+            }
+            Err(e)
+        }
+    }
+}
+
+async fn run(
+    state: &AppState,
+    url: &url::Url,
+    dir: &Path,
+    opts: &mut Options<'_>,
+    part: &mut Option<Part>,
+) -> Result<(), SaveError> {
+    let mut offset: u64 = 0;
+    let mut failures: u32 = 0;
+    let mut throttle = Throttle::new(PROGRESS_INTERVAL);
+    loop {
+        if opts.cancel.is_cancelled() {
+            return Err(SaveError::Cancelled);
+        }
+        let before = offset;
+        let attempt = request(state, url, dir, opts, part, &mut offset, &mut throttle).await?;
+        let reason = match attempt {
+            Attempt::Done => return Ok(()),
+            Attempt::Transient(reason) => reason,
+        };
+        if offset > before {
+            failures = 0;
+        }
+        failures += 1;
+        if failures > opts.retry.attempts {
+            return Err(SaveError::Failed(reason));
+        }
+        log::info!("media download interrupted ({reason}); retry {failures} at byte {offset}");
+        tokio::select! {
+            _ = opts.cancel.cancelled() => return Err(SaveError::Cancelled),
+            _ = tokio::time::sleep(opts.retry.delay(failures)) => {}
+        }
+    }
+}
+
+/// Sends one request (ranged when resuming) and streams its body.
+async fn request(
+    state: &AppState,
+    url: &url::Url,
+    dir: &Path,
+    opts: &mut Options<'_>,
+    part: &mut Option<Part>,
+    offset: &mut u64,
+    throttle: &mut Throttle,
+) -> Result<Attempt, SaveError> {
+    let ranged = match part {
+        Some(p) if *offset > 0 && p.resumable => {
+            Some(range_headers(*offset, p.validator.as_deref()))
+        }
+        _ => None,
+    };
+    let headers = ranged.clone().unwrap_or_default();
+    let opened = tokio::select! {
+        _ = opts.cancel.cancelled() => return Err(SaveError::Cancelled),
+        r = media_proxy::open_media_url(state, url, &headers) => r,
+    };
+    let resp = match opened.ok_or_else(|| SaveError::Failed("not a media link".into()))? {
+        Ok(resp) => resp,
+        Err(e) => return Ok(Attempt::Transient(e.to_string())),
+    };
+    let status = resp.status();
+    if status.is_server_error() {
+        return Ok(Attempt::Transient(format!("the server answered {status}")));
+    }
+    let h = resp.headers().clone();
+    match (part.as_mut(), status) {
+        (None, s) if s.is_success() => {
+            let name = file_name(&h);
+            tokio::fs::create_dir_all(dir)
+                .await
+                .map_err(|e| SaveError::Failed(e.to_string()))?;
+            let (path, file) = create_unique(dir, &format!("{name}{PART_SUFFIX}"))
+                .await
+                .map_err(SaveError::Failed)?;
+            (opts.on_event)(Event::Named(name.clone()));
+            *part = Some(Part {
+                path,
+                file,
+                name,
+                content_type: header_str(&h, CONTENT_TYPE),
+                total: full_length(&h, status),
+                validator: validator(&h),
+                resumable: accepts_ranges(&h, status),
+            });
+        }
+        (None, s) => return Err(SaveError::Refused(s)),
+        (Some(p), StatusCode::PARTIAL_CONTENT) if ranged.is_some() => {
+            if content_range_start(&h) != Some(*offset) {
+                // Not the bytes we asked for: start over without Range.
+                p.resumable = false;
+                restart(p, offset).await?;
+                return Ok(Attempt::Transient("unexpected Content-Range".into()));
+            }
+            if let Some(total) = full_length(&h, status) {
+                p.total = Some(total);
+            }
+        }
+        (Some(p), StatusCode::RANGE_NOT_SATISFIABLE) if ranged.is_some() => {
+            // Everything was already there (the drop came after the last byte).
+            if p.total == Some(*offset) {
+                return Ok(Attempt::Done);
+            }
+            return Err(SaveError::Refused(status));
+        }
+        (Some(p), StatusCode::OK) => {
+            // Range declined or the file changed (If-Range): restart cleanly.
+            restart(p, offset).await?;
+            p.total = full_length(&h, status);
+            p.validator = validator(&h);
+            p.resumable = accepts_ranges(&h, status);
+        }
+        (Some(_), s) => return Err(SaveError::Refused(s)),
+    }
+    let p = part.as_mut().expect("set above");
+    let mut body = resp.bytes_stream();
+    loop {
+        let chunk = tokio::select! {
+            _ = opts.cancel.cancelled() => return Err(SaveError::Cancelled),
+            c = body.next() => c,
+        };
+        match chunk {
+            Some(Ok(chunk)) => {
+                p.file
+                    .write_all(&chunk)
+                    .await
+                    .map_err(|e| SaveError::Failed(e.to_string()))?;
+                *offset += chunk.len() as u64;
+                let progress = Progress {
+                    downloaded: *offset,
+                    total: p.total,
+                };
+                if throttle.should_emit(progress, Instant::now()) {
+                    (opts.on_event)(Event::Progress(progress));
+                }
+            }
+            Some(Err(e)) => return Ok(Attempt::Transient(e.to_string())),
+            None => break,
+        }
+    }
+    p.file
+        .flush()
+        .await
+        .map_err(|e| SaveError::Failed(e.to_string()))?;
+    match p.total {
+        Some(total) if *offset < total => Ok(Attempt::Transient(format!(
+            "connection closed at {offset} of {total} bytes"
+        ))),
+        _ => {
+            (opts.on_event)(Event::Progress(Progress {
+                downloaded: *offset,
+                total: p.total,
+            }));
+            Ok(Attempt::Done)
+        }
+    }
+}
+
+/// Empties the `.part` file to write it again from the first byte.
+async fn restart(p: &mut Part, offset: &mut u64) -> Result<(), SaveError> {
+    let fail = |e: std::io::Error| SaveError::Failed(e.to_string());
+    p.file.set_len(0).await.map_err(fail)?;
+    p.file
+        .seek(std::io::SeekFrom::Start(0))
+        .await
+        .map_err(fail)?;
+    *offset = 0;
+    Ok(())
+}
+
+/// Gives the complete `.part` file its final, free name.
+async fn finish(dir: &Path, p: Part) -> Result<Saved, SaveError> {
+    let Part {
+        path: part,
+        file,
+        name,
+        content_type,
+        ..
+    } = p;
+    drop(file);
+    let result = async {
         // Reserve a free name, then replace the empty file.
         let (path, _) = create_unique(dir, &name).await?;
         if let Err(e) = tokio::fs::rename(&part, &path).await {
@@ -124,10 +505,73 @@ pub async fn save(state: &AppState, url: &url::Url, dir: &Path) -> Result<PathBu
         Ok(path)
     }
     .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&part).await;
+    match result {
+        Ok(path) => Ok(Saved { path, content_type }),
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            Err(SaveError::Failed(e))
+        }
     }
-    result
+}
+
+/// `Range` (and `If-Range` with a validator) to resume at `offset`.
+fn range_headers(offset: u64, validator: Option<&str>) -> Vec<(String, String)> {
+    let mut h = vec![("range".to_string(), format!("bytes={offset}-"))];
+    if let Some(v) = validator {
+        h.push(("if-range".to_string(), v.to_string()));
+    }
+    h
+}
+
+fn header_str(h: &HeaderMap, name: reqwest::header::HeaderName) -> Option<String> {
+    h.get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// A strong `ETag`, else `Last-Modified`: what `If-Range` may carry
+/// (RFC 9110 §13.1.5 forbids weak tags there).
+fn validator(h: &HeaderMap) -> Option<String> {
+    header_str(h, ETAG)
+        .filter(|e| !e.starts_with("W/"))
+        .or_else(|| header_str(h, LAST_MODIFIED))
+}
+
+fn accepts_ranges(h: &HeaderMap, status: StatusCode) -> bool {
+    status == StatusCode::PARTIAL_CONTENT
+        || header_str(h, ACCEPT_RANGES).is_some_and(|v| v.eq_ignore_ascii_case("bytes"))
+}
+
+/// Size of the whole file: `Content-Length` of a 200, the `/total` of a 206.
+fn full_length(h: &HeaderMap, status: StatusCode) -> Option<u64> {
+    if status == StatusCode::PARTIAL_CONTENT {
+        let range = header_str(h, CONTENT_RANGE)?;
+        return range.rsplit_once('/')?.1.trim().parse().ok();
+    }
+    header_str(h, CONTENT_LENGTH)?.parse().ok()
+}
+
+/// First byte of `Content-Range: bytes <start>-<end>/<total>`.
+fn content_range_start(h: &HeaderMap) -> Option<u64> {
+    let range = header_str(h, CONTENT_RANGE)?;
+    let rest = range.strip_prefix("bytes ")?;
+    rest.split_once('-')?.0.trim().parse().ok()
+}
+
+/// Deletes leftover `.part` files in `dir` (a download cut short by the app
+/// being killed). Called at startup, when no download runs.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn sweep_stale_parts(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(PART_SUFFIX))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| std::fs::remove_file(e.path()).is_ok())
+        .count()
 }
 
 /// Creates `name` in `dir`, or `name (1)`, `name (2)`, ... if it exists.
@@ -235,6 +679,245 @@ fn sanitize(name: &str) -> Option<String> {
     Some(format!("{}{ext}", &stem[..end]))
 }
 
+/// Downloads in this process, by id: Cancel flags of running ones and the
+/// restart of failed ones (Retry, while the signed link is still in memory).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub mod registry {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, LazyLock, Mutex};
+
+    use super::Cancel;
+
+    /// Starts the same download again (as a new id).
+    pub type RetryFn = Arc<dyn Fn() + Send + Sync>;
+
+    /// Failed downloads kept for Retry; older ones lose the button's effect.
+    pub const MAX_FAILED: usize = 16;
+
+    #[derive(Default)]
+    struct Registry {
+        running: HashMap<u64, (Cancel, RetryFn)>,
+        failed: VecDeque<(u64, RetryFn)>,
+    }
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
+
+    fn with<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
+        let mut guard = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
+    }
+
+    /// A new running download.
+    pub fn register(retry: RetryFn) -> (u64, Cancel) {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let cancel = Cancel::default();
+        with(|r| r.running.insert(id, (cancel.clone(), retry)));
+        (id, cancel)
+    }
+
+    /// Cancels a running download; false if it is not running.
+    pub fn cancel(id: u64) -> bool {
+        with(|r| r.running.get(&id).map(|(c, _)| c.cancel()).is_some())
+    }
+
+    /// Cancels every running download (Android stopping the service).
+    pub fn cancel_all() -> usize {
+        with(|r| {
+            r.running.values().for_each(|(c, _)| c.cancel());
+            r.running.len()
+        })
+    }
+
+    /// The download ended well or was cancelled.
+    pub fn finished(id: u64) {
+        with(|r| r.running.remove(&id));
+    }
+
+    /// The download failed: keep its restart (if `retryable`).
+    pub fn failed(id: u64, retryable: bool) {
+        with(|r| {
+            if let Some((_, retry)) = r.running.remove(&id) {
+                if retryable {
+                    r.failed.push_back((id, retry));
+                    while r.failed.len() > MAX_FAILED {
+                        r.failed.pop_front();
+                    }
+                }
+            }
+        })
+    }
+
+    /// Starts a failed download again; false if it is unknown or forgotten.
+    pub fn retry(id: u64) -> bool {
+        let retry = with(|r| {
+            let i = r.failed.iter().position(|(f, _)| *f == id)?;
+            r.failed.remove(i).map(|(_, retry)| retry)
+        });
+        match retry {
+            Some(retry) => {
+                retry();
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_running(id: u64) -> bool {
+        with(|r| r.running.contains_key(&id))
+    }
+}
+
+/// Android: staging in the cache, `MediaDownloadService` notifications, and the
+/// JNI entry points for its Cancel and Retry buttons.
+#[cfg(target_os = "android")]
+pub mod android {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use jni::objects::{JClass, JString};
+    use jni::sys::{jboolean, jint, JNI_FALSE, JNI_TRUE};
+    use jni::JNIEnv;
+    use tauri::{AppHandle, Manager, Runtime};
+
+    use super::{registry, save_with, Event, Options, Retry, SaveError};
+    use crate::android_bridge::call_activity;
+    use crate::proxy::AppState;
+
+    /// Folder in the app's cache that holds files until Android publishes them.
+    pub const STAGING_DIR: &str = "media-downloads";
+
+    fn notify<R: Runtime>(app: &AppHandle<R>, method: &'static str, args: Vec<String>) {
+        if let Err(e) = call_activity(app, method, args) {
+            log::warn!("MainActivity.{method}: {e}");
+        }
+    }
+
+    /// Registers and runs a download in the background.
+    pub fn start<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url) {
+        let retry: registry::RetryFn = {
+            let (app, state, url) = (app.clone(), state.clone(), url.clone());
+            Arc::new(move || start(app.clone(), state.clone(), url.clone()))
+        };
+        let (id, cancel) = registry::register(retry);
+        tauri::async_runtime::spawn(run(app, state, url, id, cancel));
+    }
+
+    async fn run<R: Runtime>(
+        app: AppHandle<R>,
+        state: AppState,
+        url: url::Url,
+        id: u64,
+        cancel: super::Cancel,
+    ) {
+        let sid = id.to_string();
+        notify(&app, "downloadStarted", vec![sid.clone()]);
+        let dir = match app.path().app_cache_dir() {
+            Ok(cache) => cache.join(STAGING_DIR),
+            Err(e) => {
+                log::warn!("media download: no cache folder: {e}");
+                registry::failed(id, false);
+                let args = vec![sid, String::new(), "No storage".into(), "false".into()];
+                notify(&app, "downloadFailed", args);
+                return;
+            }
+        };
+        let mut name = String::new();
+        let mut on_event = |event: Event| match event {
+            Event::Named(n) => {
+                name = n.clone();
+                notify(&app, "downloadNamed", vec![sid.clone(), n]);
+            }
+            Event::Progress(p) => {
+                let total = p.total.map(|t| t.to_string()).unwrap_or_default();
+                let args = vec![sid.clone(), p.downloaded.to_string(), total];
+                notify(&app, "downloadProgress", args);
+            }
+        };
+        let opts = Options {
+            cancel,
+            retry: Retry::default(),
+            on_event: &mut on_event,
+        };
+        let result = save_with(&state, &url, &dir, opts).await;
+        match result {
+            Ok(saved) => {
+                registry::finished(id);
+                let path: PathBuf = saved.path;
+                let args = vec![
+                    sid,
+                    path.to_string_lossy().into_owned(),
+                    saved.content_type.unwrap_or_default(),
+                ];
+                notify(&app, "downloadFinished", args);
+            }
+            Err(SaveError::Cancelled) => {
+                registry::finished(id);
+                notify(&app, "downloadCancelled", vec![sid]);
+            }
+            Err(e) => {
+                log::warn!("media download failed: {e}");
+                let retryable = e.retryable();
+                registry::failed(id, retryable);
+                let args = vec![sid, name, e.reason(), retryable.to_string()];
+                notify(&app, "downloadFailed", args);
+            }
+        }
+    }
+
+    /// Deletes `.part` leftovers of a previous run.
+    pub fn sweep<R: Runtime>(app: &AppHandle<R>) {
+        if let Ok(cache) = app.path().app_cache_dir() {
+            let n = super::sweep_stale_parts(&cache.join(STAGING_DIR));
+            if n > 0 {
+                log::info!("removed {n} unfinished download(s)");
+            }
+        }
+    }
+
+    fn id_of(env: &mut JNIEnv, id: &JString) -> Option<u64> {
+        let s: String = env.get_string(id).ok()?.into();
+        s.parse().ok()
+    }
+
+    /// `MediaDownloadNative.cancel(id)`: the notification's Cancel button.
+    #[no_mangle]
+    pub extern "system" fn Java_com_workfort_app_MediaDownloadNative_cancel(
+        mut env: JNIEnv,
+        _class: JClass,
+        id: JString,
+    ) -> jboolean {
+        match id_of(&mut env, &id) {
+            Some(id) if registry::cancel(id) => JNI_TRUE,
+            _ => JNI_FALSE,
+        }
+    }
+
+    /// `MediaDownloadNative.retry(id)`: the failure notification's Retry button.
+    #[no_mangle]
+    pub extern "system" fn Java_com_workfort_app_MediaDownloadNative_retry(
+        mut env: JNIEnv,
+        _class: JClass,
+        id: JString,
+    ) -> jboolean {
+        match id_of(&mut env, &id) {
+            Some(id) if registry::retry(id) => JNI_TRUE,
+            _ => JNI_FALSE,
+        }
+    }
+
+    /// `MediaDownloadNative.cancelAll()`: Android timed the service out.
+    #[no_mangle]
+    pub extern "system" fn Java_com_workfort_app_MediaDownloadNative_cancelAll(
+        _env: JNIEnv,
+        _class: JClass,
+    ) -> jint {
+        registry::cancel_all() as jint
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +957,172 @@ mod tests {
         assert_eq!(name("attachment; filename=\"..\""), FALLBACK_NAME);
         let long = name(&format!("attachment; filename={}.jpeg", "é".repeat(300)));
         assert!(long.len() <= MAX_NAME && long.ends_with(".jpeg"), "{long}");
+    }
+
+    #[test]
+    fn throttle_limits_progress_events() {
+        let mut t = Throttle::new(PROGRESS_INTERVAL);
+        let t0 = Instant::now();
+        let p = |d| Progress {
+            downloaded: d,
+            total: Some(1000),
+        };
+        assert!(t.should_emit(p(0), t0), "the first event always goes out");
+        // Within the interval: nothing, whatever moved.
+        assert!(!t.should_emit(p(500), t0 + Duration::from_millis(100)));
+        // After it, but the same percent: nothing.
+        assert!(!t.should_emit(p(5), t0 + Duration::from_millis(600)));
+        assert!(t.should_emit(p(10), t0 + Duration::from_millis(600)));
+        assert!(!t.should_emit(p(900), t0 + Duration::from_millis(900)));
+        assert!(t.should_emit(p(900), t0 + Duration::from_millis(1100)));
+
+        let mut t = Throttle::new(PROGRESS_INTERVAL);
+        let u = |d| Progress {
+            downloaded: d,
+            total: None,
+        };
+        assert!(t.should_emit(u(1), t0));
+        assert!(!t.should_emit(u(1), t0 + Duration::from_secs(1)));
+        assert!(t.should_emit(u(2), t0 + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn percent_is_bounded() {
+        let p = |d, t| Progress {
+            downloaded: d,
+            total: t,
+        };
+        assert_eq!(p(0, Some(10)).percent(), Some(0));
+        assert_eq!(p(142, Some(424)).percent(), Some(33));
+        assert_eq!(p(20, Some(10)).percent(), Some(100));
+        assert_eq!(p(5, Some(0)).percent(), None);
+        assert_eq!(p(5, None).percent(), None);
+    }
+
+    #[test]
+    fn retry_backoff_doubles_up_to_the_cap() {
+        let r = Retry::default();
+        let ms = |n| r.delay(n).as_millis();
+        assert_eq!(
+            [ms(1), ms(2), ms(3), ms(4), ms(5)],
+            [500, 1000, 2000, 4000, 8000]
+        );
+        assert_eq!(ms(6), 8000);
+        assert_eq!(ms(100), 8000);
+    }
+
+    #[test]
+    fn errors_have_short_reasons_and_know_whether_to_retry() {
+        let refused = |s: u16| SaveError::Refused(StatusCode::from_u16(s).unwrap());
+        assert_eq!(refused(403).reason(), "Link expired");
+        assert_eq!(refused(410).reason(), "Link expired");
+        assert_eq!(refused(404).reason(), "File not found");
+        assert_eq!(refused(429).reason(), "Server error 429");
+        for s in [401, 403, 404, 410, 416] {
+            assert!(!refused(s).retryable(), "{s}");
+        }
+        assert!(refused(429).retryable());
+        assert!(SaveError::Failed("reset".into()).retryable());
+        assert!(!SaveError::Cancelled.retryable());
+        assert!(refused(429).to_string().contains("429"));
+    }
+
+    #[test]
+    fn resume_headers_and_validators() {
+        use reqwest::header::HeaderValue;
+        assert_eq!(
+            range_headers(42, Some("\"e1\"")),
+            vec![
+                ("range".to_string(), "bytes=42-".to_string()),
+                ("if-range".to_string(), "\"e1\"".to_string())
+            ]
+        );
+        assert_eq!(range_headers(7, None).len(), 1);
+
+        let mut h = HeaderMap::new();
+        h.insert(ETAG, HeaderValue::from_static("W/\"weak\""));
+        assert_eq!(validator(&h), None, "weak tags are not allowed in If-Range");
+        h.insert(
+            LAST_MODIFIED,
+            HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"),
+        );
+        assert_eq!(
+            validator(&h).as_deref(),
+            Some("Wed, 21 Oct 2026 07:28:00 GMT")
+        );
+        h.insert(ETAG, HeaderValue::from_static("\"strong\""));
+        assert_eq!(validator(&h).as_deref(), Some("\"strong\""));
+
+        assert!(!accepts_ranges(&h, StatusCode::OK));
+        h.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        assert!(accepts_ranges(&h, StatusCode::OK));
+
+        h.insert(CONTENT_LENGTH, HeaderValue::from_static("100"));
+        assert_eq!(full_length(&h, StatusCode::OK), Some(100));
+        h.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 40-99/100"));
+        assert_eq!(full_length(&h, StatusCode::PARTIAL_CONTENT), Some(100));
+        assert_eq!(content_range_start(&h), Some(40));
+        h.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 40-99/*"));
+        assert_eq!(full_length(&h, StatusCode::PARTIAL_CONTENT), None);
+    }
+
+    #[test]
+    fn stale_parts_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.apk.part"), b"x").unwrap();
+        std::fs::write(dir.path().join("b.png.part"), b"x").unwrap();
+        std::fs::write(dir.path().join("keep.png"), b"x").unwrap();
+        assert_eq!(sweep_stale_parts(dir.path()), 2);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("keep.png")]);
+        assert_eq!(sweep_stale_parts(&dir.path().join("missing")), 0);
+    }
+
+    #[test]
+    fn registry_cancels_and_retries() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let restarts = Arc::new(AtomicUsize::new(0));
+        let r = restarts.clone();
+        let (id, cancel) = registry::register(Arc::new(move || {
+            r.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(registry::is_running(id));
+        assert!(!registry::retry(id), "a running download is not retried");
+        assert!(registry::cancel(id));
+        assert!(cancel.is_cancelled());
+
+        registry::failed(id, true);
+        assert!(!registry::is_running(id));
+        assert!(!registry::cancel(id));
+        assert!(registry::retry(id));
+        assert_eq!(restarts.load(Ordering::SeqCst), 1);
+        assert!(!registry::retry(id), "each failure retries once");
+
+        let (id, _) = registry::register(Arc::new(|| {}));
+        registry::failed(id, false);
+        assert!(!registry::retry(id), "expired links are not retried");
+
+        let (id, _) = registry::register(Arc::new(|| {}));
+        registry::finished(id);
+        assert!(!registry::retry(id));
+    }
+
+    #[tokio::test]
+    async fn cancel_wakes_waiters() {
+        let c = Cancel::default();
+        let c2 = c.clone();
+        let waiter = tokio::spawn(async move { c2.cancelled().await });
+        tokio::task::yield_now().await;
+        c.cancel();
+        tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        // Already cancelled: resolves at once.
+        c.cancelled().await;
     }
 }

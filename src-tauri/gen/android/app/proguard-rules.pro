@@ -22,6 +22,16 @@
 # Called from Rust over JNI (src-tauri/src/android_bridge.rs): keep the names.
 -keepclassmembers class com.workfort.app.MainActivity {
     public void openExternalUrl(java.lang.String);
-    public void publishDownload(java.lang.String);
+    public void downloadStarted(java.lang.String);
+    public void downloadNamed(java.lang.String, java.lang.String);
+    public void downloadProgress(java.lang.String, java.lang.String, java.lang.String);
+    public void downloadFinished(java.lang.String, java.lang.String, java.lang.String);
+    public void downloadFailed(java.lang.String, java.lang.String, java.lang.String, java.lang.String);
+    public void downloadCancelled(java.lang.String);
     public void showToast(java.lang.String);
+}
+
+# Cancel / Retry of downloads, implemented in Rust (media_download.rs).
+-keepclasseswithmembernames class com.workfort.app.MediaDownloadNative {
+    native <methods>;
 }

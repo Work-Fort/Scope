@@ -163,22 +163,24 @@ class MainActivity : TauriActivity() {
         runOnUiThread { ExternalLinks.open(this, url) }
     }
 
-    /**
-     * Moves a media file Rust saved in the cache (`media_download.rs`) to
-     * Downloads, off the UI thread, and tells the user with a toast.
-     */
-    fun publishDownload(path: String) {
-        val context = applicationContext
-        Thread {
-            val message = try {
-                "Saved ${MediaDownloads.publish(context, path)} to Downloads"
-            } catch (e: Exception) {
-                MediaDownloads.logFailure(e)
-                "Download failed"
-            }
-            showToast(message)
-        }.start()
-    }
+    // Download reports from Rust (`media_download.rs`); see MediaDownloadCenter.
+    // String arguments only (android_bridge.rs); an empty total means unknown.
+
+    fun downloadStarted(id: String) = MediaDownloadCenter.started(this, id)
+
+    fun downloadNamed(id: String, name: String) = MediaDownloadCenter.named(this, id, name)
+
+    fun downloadProgress(id: String, downloaded: String, total: String) =
+        MediaDownloadCenter.progress(this, id, downloaded.toLongOrNull() ?: 0L, total.toLongOrNull())
+
+    /** The file is complete in the cache: move it to Downloads and say so. */
+    fun downloadFinished(id: String, path: String, contentType: String) =
+        MediaDownloadCenter.finished(this, id, path, contentType)
+
+    fun downloadFailed(id: String, name: String, reason: String, retryable: String) =
+        MediaDownloadCenter.failed(this, id, name, reason, retryable == "true")
+
+    fun downloadCancelled(id: String) = MediaDownloadCenter.cancelled(this, id)
 
     /** Shows a short toast; callable from any thread (and from Rust). */
     fun showToast(text: String) {

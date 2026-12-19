@@ -651,7 +651,9 @@ async fn clicked_files_are_saved_under_a_free_name() {
     let url = |path: &str| format!("{}{path}", hx.base).parse::<url::Url>().unwrap();
     let file = url(&format!("{MEDIA_PATH}?{SIGNED_QUERY}"));
     for name in ["a.ogg", "a (1).ogg"] {
-        let path = save(&hx.state, &file, dir.path()).await.unwrap();
+        let saved = save(&hx.state, &file, dir.path()).await.unwrap();
+        assert_eq!(saved.content_type.as_deref(), Some("audio/ogg"));
+        let path = saved.path;
         assert_eq!(path, dir.path().join(name));
         assert_eq!(std::fs::read(path).unwrap(), media_bytes());
     }
@@ -664,7 +666,7 @@ async fn clicked_files_are_saved_under_a_free_name() {
         "/forts/default/api/sharkfin/media/limited?{SIGNED_QUERY}"
     ));
     let err = save(&hx.state, &refused, dir.path()).await.unwrap_err();
-    assert!(err.contains("429"), "{err}");
+    assert!(err.to_string().contains("429"), "{err}");
     for other in [url("/api/forts"), "http://127.0.0.1:1/x".parse().unwrap()] {
         assert!(save(&hx.state, &other, dir.path()).await.is_err());
     }
@@ -1028,4 +1030,254 @@ async fn other_service_early_413_reaches_a_page_that_is_still_sending() {
         assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
         assert!(resp.ends_with("file too large END"), "{resp}");
     }
+}
+
+/// Requests a resumable-download stub received: (Range, If-Range).
+type RangeLog = Arc<StdMutex<Vec<(Option<String>, Option<String>)>>>;
+
+/// Media stub for downloads, by the last path segment:
+/// - `drop`: the first answer breaks off halfway; ranged requests honour
+///   `If-Range` against ETag `"v1"`.
+/// - `changed`: like `drop`, but the file is `"v2"` on the retry, so the
+///   `If-Range` fails and the server answers 200 with the new file.
+/// - `norange`: like `drop`, without `Accept-Ranges`.
+/// - `gone`: like `drop`, then 410 (the signed link expired).
+/// - `flaky`: 503 first, then the whole file.
+/// - `stall`: some bytes, then nothing.
+async fn download_stub() -> (String, RangeLog) {
+    let log: RangeLog = Arc::default();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let l = log.clone();
+    let app = Router::new().fallback(any(move |req: Request| {
+        let (log, hits) = (l.clone(), hits.clone());
+        async move {
+            let n = hits.fetch_add(1, Ordering::SeqCst);
+            let mode = req.uri().path().rsplit('/').next().unwrap().to_string();
+            let range = h(req.headers(), "range");
+            let if_range = h(req.headers(), "if-range");
+            log.lock().unwrap().push((range.clone(), if_range.clone()));
+            let data = media_bytes();
+            let etag = if mode == "changed" && n > 0 {
+                "\"v2\""
+            } else {
+                "\"v1\""
+            };
+            let mut b = Response::builder()
+                .header("etag", etag)
+                .header("content-type", "application/octet-stream")
+                .header(
+                    "content-disposition",
+                    format!("attachment; filename={mode}.apk"),
+                );
+            if mode != "norange" {
+                b = b.header("accept-ranges", "bytes");
+            }
+            match mode.as_str() {
+                "flaky" if n == 0 => return b.status(503).body(Body::empty()).unwrap(),
+                "gone" if n > 0 => return b.status(410).body(Body::empty()).unwrap(),
+                "stall" => {
+                    let body = futures_util::stream::iter([Ok::<_, std::io::Error>(
+                        axum::body::Bytes::from(data[..1000].to_vec()),
+                    )])
+                    .chain(futures_util::stream::pending());
+                    return b
+                        .header("content-length", MEDIA_LEN)
+                        .body(Body::from_stream(body))
+                        .unwrap();
+                }
+                _ => {}
+            }
+            let start = match (&range, &if_range) {
+                (Some(r), ir) if mode != "norange" && ir.as_deref().is_none_or(|v| v == etag) => r
+                    .trim_start_matches("bytes=")
+                    .trim_end_matches('-')
+                    .parse::<usize>()
+                    .unwrap(),
+                _ => 0,
+            };
+            let rest = data[start..].to_vec();
+            if start > 0 {
+                b = b.status(206).header(
+                    "content-range",
+                    format!("bytes {start}-{}/{MEDIA_LEN}", MEDIA_LEN - 1),
+                );
+            }
+            b = b.header("content-length", rest.len());
+            if n == 0 && mode != "flaky" {
+                // Half the bytes, then the connection breaks.
+                let half = rest.len() / 2;
+                let first = axum::body::Bytes::from(rest[..half].to_vec());
+                let body = futures_util::stream::once(async move { Ok(first) }).chain(
+                    futures_util::stream::once(async {
+                        // Let the first half reach the client first.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Err(std::io::Error::other("connection reset"))
+                    }),
+                );
+                return b.body(Body::from_stream(body)).unwrap();
+            }
+            b.body(Body::from(rest)).unwrap()
+        }
+    }));
+    (serve(app).await, log)
+}
+
+#[cfg(desktop)]
+async fn download(
+    mode: &str,
+    cancel: crate::media_download::Cancel,
+) -> (
+    Result<crate::media_download::Saved, crate::media_download::SaveError>,
+    Vec<crate::media_download::Event>,
+    RangeLog,
+    tempfile::TempDir,
+) {
+    download_with(mode, cancel, |_| {}).await
+}
+
+/// Like [`download`], but calls `hook` with every event as it arrives (before
+/// it is recorded), so a test can react to the transfer's progress.
+#[cfg(desktop)]
+async fn download_with(
+    mode: &str,
+    cancel: crate::media_download::Cancel,
+    mut hook: impl FnMut(&crate::media_download::Event) + Send,
+) -> (
+    Result<crate::media_download::Saved, crate::media_download::SaveError>,
+    Vec<crate::media_download::Event>,
+    RangeLog,
+    tempfile::TempDir,
+) {
+    use crate::media_download::{save_with, Options, Retry};
+    let (backend, log) = download_stub().await;
+    let hx = harness(&backend).await;
+    let dir = tempfile::tempdir().unwrap();
+    let url: url::Url = format!(
+        "{}/forts/default/api/sharkfin/media/{mode}?{SIGNED_QUERY}",
+        hx.base
+    )
+    .parse()
+    .unwrap();
+    let mut events = Vec::new();
+    let mut on_event = |e: crate::media_download::Event| {
+        hook(&e);
+        events.push(e);
+    };
+    let opts = Options {
+        cancel,
+        retry: Retry {
+            attempts: 3,
+            base_delay: Duration::from_millis(10),
+            max_delay: Duration::from_millis(50),
+        },
+        on_event: &mut on_event,
+    };
+    let result = save_with(&hx.state, &url, dir.path(), opts).await;
+    (result, events, log, dir)
+}
+
+#[cfg(desktop)]
+fn files_in(dir: &tempfile::TempDir) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn dropped_download_resumes_with_range_and_if_range() {
+    use crate::media_download::{Cancel, Event, Progress};
+    let (result, events, log, dir) = download("drop", Cancel::default()).await;
+    let saved = result.unwrap();
+    assert_eq!(std::fs::read(&saved.path).unwrap(), media_bytes());
+    assert_eq!(
+        saved.content_type.as_deref(),
+        Some("application/octet-stream")
+    );
+    assert_eq!(files_in(&dir), vec!["drop.apk"], "no .part left");
+    let log = log.lock().unwrap().clone();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0], (None, None));
+    assert_eq!(
+        log[1],
+        (
+            Some(format!("bytes={}-", MEDIA_LEN / 2)),
+            Some("\"v1\"".to_string())
+        )
+    );
+    assert_eq!(events[0], Event::Named("drop.apk".into()));
+    assert_eq!(
+        events.last(),
+        Some(&Event::Progress(Progress {
+            downloaded: MEDIA_LEN as u64,
+            total: Some(MEDIA_LEN as u64)
+        }))
+    );
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn changed_file_restarts_from_zero() {
+    use crate::media_download::Cancel;
+    let (result, _, log, dir) = download("changed", Cancel::default()).await;
+    let saved = result.unwrap();
+    // The 200 replaced the half file instead of being appended to it.
+    assert_eq!(std::fs::read(&saved.path).unwrap(), media_bytes());
+    assert_eq!(files_in(&dir), vec!["changed.apk"]);
+    assert_eq!(log.lock().unwrap()[1].1.as_deref(), Some("\"v1\""));
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn servers_without_ranges_restart_and_5xx_is_retried() {
+    use crate::media_download::Cancel;
+    for mode in ["norange", "flaky"] {
+        let (result, _, log, dir) = download(mode, Cancel::default()).await;
+        let saved = result.unwrap();
+        assert_eq!(std::fs::read(&saved.path).unwrap(), media_bytes(), "{mode}");
+        assert_eq!(files_in(&dir), vec![format!("{mode}.apk")]);
+        let log = log.lock().unwrap().clone();
+        assert_eq!(log.len(), 2, "{mode}");
+        assert_eq!(
+            log[1],
+            (None, None),
+            "{mode}: no Range without Accept-Ranges"
+        );
+    }
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn expired_link_fails_at_once_and_cleans_up() {
+    use crate::media_download::{Cancel, SaveError};
+    let (result, _, log, dir) = download("gone", Cancel::default()).await;
+    let err = result.unwrap_err();
+    assert_eq!(err, SaveError::Refused(StatusCode::GONE));
+    assert!(!err.retryable());
+    assert_eq!(log.lock().unwrap().len(), 2, "410 is not retried");
+    assert!(files_in(&dir).is_empty(), "the .part file is removed");
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn cancel_stops_the_transfer_and_removes_the_part_file() {
+    use crate::media_download::{Cancel, Event, SaveError};
+    let cancel = Cancel::default();
+    let c = cancel.clone();
+    // Cancel once the first bytes arrived rather than after a fixed delay:
+    // the harness setup alone can outlast a wall-clock sleep on slow runners.
+    let started = Instant::now();
+    let (result, events, _, dir) = download_with("stall", cancel, move |e| {
+        if matches!(e, Event::Progress(_)) {
+            c.cancel();
+        }
+    })
+    .await;
+    assert_eq!(result.unwrap_err(), SaveError::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!events.is_empty(), "progress was reported before the stall");
+    assert!(files_in(&dir).is_empty(), "{:?}", files_in(&dir));
 }

@@ -2,4 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <external-path name="my_images" path="." />
   <cache-path name="my_cache_images" path="." />
+  <!-- Finished downloads on Android 7-9 (MediaDownloads.publishToAppDownloads). -->
+  <external-files-path name="downloads" path="Download/" />
 </paths>
