@@ -12,6 +12,7 @@ import { renderAtRoute } from '../test-router';
 import ShellLayout, { type SidebarMount } from './shell-layout';
 import { ANDROID_BACK_EVENT } from '../lib/mobile-back';
 import { applyHandedness, closeSidebar, sidebarOpen, toggleSidebar } from '../stores/theme';
+import { addBanner, removeBanner } from '../stores/banners';
 
 const sidebar: SidebarMount = { mount: () => {}, unmount: () => {} };
 
@@ -120,5 +121,58 @@ describe('ShellLayout mobile sidebar', () => {
     dispose = undefined;
     expect(swipe.detach).toHaveBeenCalled();
     expect(setBackInterceptEnabled).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe('ShellLayout floating banners', () => {
+  let dispose: (() => void) | undefined;
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
+    stubViewport(false);
+  });
+
+  afterEach(() => {
+    removeBanner('update:chat');
+    removeBanner('disconnected:nexus');
+    flush();
+    dispose?.();
+    dispose = undefined;
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+  });
+
+  const render = () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute(
+      '/forts/home/status',
+      () => <ShellLayout sidebar={sidebar}>content</ShellLayout>,
+      root,
+    ));
+    flush();
+  };
+
+  it('renders banners as cards in the overlay stack, outside the layout grid rows', () => {
+    render();
+    const onAction = vi.fn();
+    addBanner('update:chat', 'info', 'Update ready for Chat', 'Version 1.2.3 is available.', 'app', {
+      label: 'Reload',
+      onAction,
+    });
+    addBanner('disconnected:nexus', 'warning', 'Nexus is disconnected', undefined, 'system');
+    flush();
+
+    const stack = document.querySelector('.shell-layout > .shell-banners')!;
+    const cards = stack.querySelectorAll('void-banner');
+    expect(cards).toHaveLength(2);
+    // System banners first; a headline-only banner is marked for the compact layout.
+    expect(cards[0].getAttribute('color')).toBe('warning');
+    expect(cards[0].classList.contains('shell-banner--no-title')).toBe(true);
+    expect(cards[1].classList.contains('shell-banner--no-title')).toBe(false);
+    expect(cards[1].querySelector('void-banner-title')?.textContent).toBe('Update ready for Chat');
+    expect(cards[1].querySelector('void-banner-description')?.textContent).toBe('Version 1.2.3 is available.');
+    expect(cards[1].querySelector('void-button')?.textContent).toBe('Reload');
+    expect(cards[1].querySelector('button[aria-label="Dismiss"]')).not.toBeNull();
   });
 });

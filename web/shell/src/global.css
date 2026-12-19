@@ -31,10 +31,9 @@
 
 .shell-layout {
   display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   grid-template-columns: 240px minmax(0, 1fr);
   grid-template-areas:
-    "banners   banners"
     "nav       nav"
     "dictation dictation"
     "sidebar   content";
@@ -47,16 +46,94 @@
 .shell-layout--no-sidebar {
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
-    "banners"
     "nav"
     "dictation"
     "content";
 }
 
+/* Shell banners (update ready, service disconnected, conflicts) float as
+   cards over the top of the screen instead of taking a grid row, so showing
+   or dismissing one never moves the nav bar or the app below it (#scope#1270).
+   Above the mobile sidebar (105), the dictation button (115) and the text zoom
+   HUD (120); below Voidable modals (300) and toasts (400). Only the cards take
+   pointer events: the space around them stays usable. */
 .shell-banners {
-  grid-area: banners;
-  min-width: 0;
-  max-width: 100%;
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + var(--void-space-3, 0.75rem));
+  left: calc(env(safe-area-inset-left, 0px) + var(--void-space-3, 0.75rem));
+  right: calc(env(safe-area-inset-right, 0px) + var(--void-space-3, 0.75rem));
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--void-space-2, 0.5rem);
+  pointer-events: none;
+}
+
+.shell-banners:empty {
+  display: none;
+}
+
+.shell-banners > void-banner {
+  --_shell-banner-tint: color-mix(in srgb, var(--_void-tone) 12%, transparent);
+
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 34rem;
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title   close"
+    "desc    desc"
+    "actions actions";
+  align-items: start;
+  column-gap: var(--void-space-3, 0.75rem);
+  row-gap: var(--void-space-1, 0.25rem);
+  padding: var(--void-space-3, 0.75rem) var(--void-space-4, 1rem);
+  border: 1px solid var(--_void-tone-border);
+  border-inline-start: 4px solid var(--_void-tone);
+  border-radius: var(--void-radius-lg, 0.75rem);
+  /* Opaque: the card sits over app content, so the tint is laid on the page colour. */
+  background:
+    linear-gradient(var(--_shell-banner-tint), var(--_shell-banner-tint)),
+    var(--void-color-page, var(--void-color-bg-elevated));
+  box-shadow: var(--void-shadow-lg, 0 10px 30px rgba(0, 0, 0, 0.3));
+  overflow-wrap: anywhere;
+}
+
+/* Without a title the description takes the first row, beside the close button. */
+.shell-banners > void-banner.shell-banner--no-title {
+  grid-template-areas:
+    "desc    close"
+    "actions actions";
+}
+
+.shell-banners > void-banner > void-banner-title {
+  grid-area: title;
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.shell-banners > void-banner > void-banner-description {
+  grid-area: desc;
+  color: var(--void-color-text-secondary, var(--void-color-text));
+  font-size: var(--void-text-sm, 0.875rem);
+}
+
+.shell-banners > void-banner.shell-banner--no-title > void-banner-description {
+  color: var(--void-color-text);
+  font-size: inherit;
+}
+
+.shell-banners > void-banner > void-banner-actions {
+  grid-area: actions;
+  justify-self: end;
+  margin: var(--void-space-2, 0.5rem) 0 0;
+}
+
+.shell-banners > void-banner > void-banner-close {
+  grid-area: close;
+  margin: 0;
 }
 
 .shell-nav,
@@ -566,7 +643,6 @@ void-nav-bar {
   .shell-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
-      "banners"
       "nav"
       "dictation"
       "content";
