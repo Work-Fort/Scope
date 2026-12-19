@@ -6,28 +6,51 @@ use axum::{
     http::HeaderMap,
     response::IntoResponse,
 };
-use scope_core::domain::{Notification, NotificationsRead};
+use scope_core::domain::{NotificationsRead, TrackedService};
 use scope_core::infra::discovery::notifications::SubscriberEvent;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tokio::sync::broadcast;
 
-use crate::state::AppState;
+use crate::state::{set_badge, AppState, ServiceBadge, SubscriberSinks};
 
 /// Route a notification-subscriber event to the shell WS broadcasts: new
-/// notifications to `notify_tx`, upstream dismissals to `read_tx`.
-pub(crate) fn forward_subscriber_event(
-    notify_tx: &broadcast::Sender<Notification>,
-    read_tx: &broadcast::Sender<NotificationsRead>,
-    event: SubscriberEvent,
-) {
+/// notifications to `notify_tx`, upstream dismissals to `read_tx`, app badge
+/// counts to the badge map and `badge_tx`.
+pub(crate) fn forward_subscriber_event(sinks: &SubscriberSinks, event: SubscriberEvent) {
     match event {
         SubscriberEvent::Notification(n) => {
-            let _ = notify_tx.send(n.notification);
+            let _ = sinks.notify_tx.send(n.notification);
         }
         SubscriberEvent::Dismissed(d) => {
-            let _ = read_tx.send(d.read);
+            let _ = sinks.read_tx.send(d.read);
+        }
+        SubscriberEvent::Badge { service, count } => {
+            set_badge(&sinks.badges, &sinks.badge_tx, &service, count);
         }
     }
+}
+
+fn visible_names(services: &[TrackedService]) -> HashSet<String> {
+    services.iter().map(|s| s.name.clone()).collect()
+}
+
+/// Initial shell WS frame with the badge counts of the services the caller
+/// can see.
+pub(crate) fn service_badges_event(
+    badges: HashMap<String, u64>,
+    visible: &HashSet<String>,
+) -> serde_json::Value {
+    let data: serde_json::Map<String, serde_json::Value> = badges
+        .into_iter()
+        .filter(|(name, count)| *count > 0 && visible.contains(name))
+        .map(|(name, count)| (name, count.into()))
+        .collect();
+    serde_json::json!({ "type": "service_badges", "data": data })
+}
+
+/// Live shell WS frame for one service's badge change.
+pub(crate) fn service_badge_event(badge: &ServiceBadge) -> serde_json::Value {
+    serde_json::json!({ "type": "service_badge", "data": badge })
 }
 
 pub async fn shell_ws_handler(
@@ -42,6 +65,7 @@ async fn handle_shell_ws(mut socket: WebSocket, state: Arc<AppState>, headers: H
     let mut notify_rx = state.notify_tx.subscribe();
     let mut read_rx = state.read_tx.subscribe();
     let mut services_rx = state.services_tx.subscribe();
+    let mut badge_rx = state.badge_tx.subscribe();
     let role = super::api::session_role(&state, &headers).await;
 
     // Send initial service list
@@ -55,6 +79,15 @@ async fn handle_shell_ws(mut socket: WebSocket, state: Arc<AppState>, headers: H
     });
     if socket
         .send(Message::Text(initial.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let mut visible = visible_names(&services);
+    let badges = service_badges_event(state.badge_snapshot(), &visible);
+    if socket
+        .send(Message::Text(badges.to_string().into()))
         .await
         .is_err()
     {
@@ -78,9 +111,20 @@ async fn handle_shell_ws(mut socket: WebSocket, state: Arc<AppState>, headers: H
                     break;
                 }
             }
+            Ok(badge) = badge_rx.recv() => {
+                // Clears always go out; counts only for services the caller sees.
+                if badge.count > 0 && !visible.contains(&badge.service) {
+                    continue;
+                }
+                let event = service_badge_event(&badge);
+                if socket.send(Message::Text(event.to_string().into())).await.is_err() {
+                    break;
+                }
+            }
             Ok(services) = services_rx.recv() => {
                 let filtered =
                     scope_core::domain::filter_services_for_role(services, role.as_deref());
+                visible = visible_names(&filtered);
                 let event = serde_json::json!({
                     "type": "services_changed",
                     "data": filtered,
@@ -121,8 +165,57 @@ mod tests {
     use futures_util::StreamExt;
     use scope_core::domain::Store;
     use scope_core::infra::discovery::notifications::{NotificationSubscriber, SubscribeOptions};
-    use std::collections::HashMap;
-    use tokio::sync::Mutex;
+    use tokio::sync::{broadcast, Mutex};
+
+    #[test]
+    fn service_badges_event_filters_to_visible_non_zero_counts() {
+        let badges = HashMap::from([
+            ("flow".to_string(), 3),
+            ("admin-only".to_string(), 2),
+            ("hive".to_string(), 0),
+        ]);
+        let visible = HashSet::from(["flow".to_string(), "hive".to_string()]);
+        assert_eq!(
+            service_badges_event(badges, &visible),
+            serde_json::json!({"type": "service_badges", "data": {"flow": 3}})
+        );
+        assert_eq!(
+            service_badge_event(&ServiceBadge {
+                service: "flow".into(),
+                count: 4
+            }),
+            serde_json::json!({"type": "service_badge", "data": {"service": "flow", "count": 4}})
+        );
+    }
+
+    #[test]
+    fn badge_events_update_the_map_and_broadcast_only_changes() {
+        let (notify_tx, _) = broadcast::channel(4);
+        let (read_tx, _) = broadcast::channel(4);
+        let (badge_tx, mut badge_rx) = broadcast::channel(16);
+        let sinks = SubscriberSinks {
+            notify_tx,
+            read_tx,
+            badges: Default::default(),
+            badge_tx,
+        };
+        let badge = |count| SubscriberEvent::Badge {
+            service: "flow".into(),
+            count,
+        };
+        // An initial 0 for an unknown service is not a change.
+        forward_subscriber_event(&sinks, badge(0));
+        forward_subscriber_event(&sinks, badge(3));
+        forward_subscriber_event(&sinks, badge(3));
+        forward_subscriber_event(&sinks, badge(0));
+
+        let mut got = Vec::new();
+        while let Ok(b) = badge_rx.try_recv() {
+            got.push(b.count);
+        }
+        assert_eq!(got, vec![3, 0]);
+        assert!(sinks.badges.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn notifications_read_event_shape() {
@@ -196,6 +289,8 @@ mod tests {
             notify_tx,
             read_tx,
             services_tx,
+            badges: Default::default(),
+            badge_tx: tokio::sync::broadcast::channel(64).0,
             proxy: scope_core::infra::proxy::ProxyHandler::new(),
             tokens: Mutex::new(HashMap::new()),
             passport_urls: Mutex::new(HashMap::new()),
@@ -213,14 +308,16 @@ mod tests {
         // The initial frame is sent after the broadcast receivers subscribe.
         assert_eq!(next_json(&mut shell).await["type"], "services_changed");
 
-        let (tx, rtx) = (state.notify_tx.clone(), state.read_tx.clone());
+        assert_eq!(next_json(&mut shell).await["type"], "service_badges");
+
+        let sinks = state.subscriber_sinks();
         NotificationSubscriber::new(store)
             .subscribe_events(
                 "sharkfin",
                 &format!("ws://{sf_addr}/notifications/subscribe"),
                 None,
                 SubscribeOptions::default(),
-                move |e| forward_subscriber_event(&tx, &rtx, e),
+                move |e| forward_subscriber_event(&sinks, e),
             )
             .await
             .unwrap();

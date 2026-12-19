@@ -158,6 +158,7 @@ void-nav-bar {
 /* --- App launcher --- */
 
 .app-launcher__trigger {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--void-space-xs);
@@ -183,6 +184,19 @@ void-nav-bar {
   flex-shrink: 0;
   color: var(--void-color-text-secondary);
   transition: color 0.15s;
+}
+
+/* Aggregate open-action indicator on the 9-dot icon's top-right corner. */
+.app-launcher__trigger-badge {
+  position: absolute;
+  top: calc(50% - 8px - 3px);
+  left: calc(var(--void-space-sm) + 1px + 16px - 4px);
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--void-color-error);
+  box-shadow: 0 0 0 1.5px var(--void-color-bg);
+  pointer-events: none;
 }
 
 .app-launcher__trigger:hover .app-launcher__waffle,
@@ -279,6 +293,25 @@ void-nav-bar {
   padding: 2px;
   border-radius: 999px;
   background: var(--void-color-bg);
+}
+
+/* Per-app open-action count, bottom-right so the status dot keeps its corner. */
+.app-launcher__badge {
+  position: absolute;
+  bottom: -5px;
+  right: -7px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--void-color-error);
+  color: var(--void-white);
+  box-shadow: 0 0 0 2px var(--void-color-bg);
+  font-size: 10px;
+  font-weight: var(--void-weight-semibold);
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
 }
 
 .app-launcher__label {

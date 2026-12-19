@@ -236,3 +236,87 @@ async function chime(key: string) {
   playLocalChime(key); // your own Web Audio fallback
 }
 ```
+
+## Notification stream (`notification_path`)
+
+A service that advertises `notification_path` in its `/ui/health` manifest
+gets one WebSocket from Scope (the desktop app and `scope-server`) to
+`<base_url><notification_path>`. Scope connects with
+`Authorization: Bearer <token>`, and adds:
+
+- `?since=<id>` and `Last-Event-ID: <id>`: the highest notification `id` it
+  has seen from this service (the replay cursor, per service). Replay what
+  came after it.
+- `?ping_interval=60s&pong_timeout=150s`: keepalive hints.
+- `?dismiss=true`: Scope wants `dismiss` frames.
+
+Every frame is one JSON text message. Unknown `type`s are ignored.
+
+### `workfort.common.v1.Notification` (no `type`)
+
+```json
+{
+  "id": "1042",
+  "channel": "ops",
+  "channel_uuid": "3f1c0e9a-1b2c-4d5e-8f90-123456789abc",
+  "title": "Deploy ready",
+  "body": "flow v1.4.0 passed review",
+  "urgency": "active",
+  "route": "/flow/items/wi_123",
+  "sound": "deploy",
+  "sent_at": "2026-12-19T16:55:13Z"
+}
+```
+
+- `id`: monotonic per service; it advances Scope's replay cursor. Replays
+  of an already stored `id` are dropped.
+- `channel` / `channel_uuid`: the source the notification belongs to. A
+  later `dismiss` frame matches notifications by `channel_uuid` (else by
+  `channel`), so set them if you will send `dismiss`.
+- `urgency`: `active` or `passive` (default). `sound`: see
+  [Notification sounds](#notification-sounds).
+
+### `{"type":"dismiss"}` (`workfort.common.v1.NotificationDismissed`)
+
+```json
+{ "type": "dismiss", "channel": "ops", "channel_uuid": "3f1c…", "up_to_id": "1042" }
+```
+
+The user has seen everything in that channel up to `up_to_id` elsewhere:
+Scope marks those notifications read in the bell. It does not move the
+replay cursor.
+
+### `{"type":"badge"}` (app badge)
+
+```json
+{ "type": "badge", "count": 3 }
+```
+
+The service's current number of open actions for the user (for Flow: work
+items waiting on them). Send it **on connect** and **whenever the count
+changes**; `0` clears it. `count` must be a non-negative integer; anything
+else is ignored.
+
+Scope shows it as a count on the app's tile in the 9-dot launcher (capped at
+`99+`) and as a dot on the launcher button while any app has a count. It is
+not a notification: it is never stored, never shown in the bell, never moves
+the replay cursor, and the bell's **Mark all read** does not touch it. Scope
+forgets a service's count when the service goes away or offline, and on
+sign-out.
+
+![9-dot launcher button with a badge, light theme](images/app-launcher-trigger-light.png)
+![Launcher with Flow = 3, light theme](images/app-launcher-open-light.png)
+![Launcher with Flow = 3, dark theme](images/app-launcher-open-dark.png)
+
+Scope passes the counts on to its shell as
+`{"type":"service_badges","data":{"flow":3}}` (on `/ws/shell` connect,
+limited to the services the user can see) and
+`{"type":"service_badge","data":{"service":"flow","count":3}}` (changes); the
+desktop app uses the `get_service_badges` command and the
+`workfort://service-badge` event.
+
+### Keepalive
+
+`{"type":"ping"}` / `{"type":"pong"}` in both directions (and WebSocket
+ping/pong frames). Scope pings every 60 s and drops the connection after
+150 s without any frame.

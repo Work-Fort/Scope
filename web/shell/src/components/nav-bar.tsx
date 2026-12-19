@@ -1,6 +1,7 @@
 import { Show, createSignal, type Component } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import { useParams } from '@solidjs/router';
+import { clearServiceBadges } from '../stores/service-badges';
 import { handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
 import { isTauri, oidcLogout, stopAndroidNotifications } from '../lib/mobile';
@@ -29,6 +30,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   }
 
   async function handleLogout() {
+    clearServiceBadges();
     if (isTauri()) {
       stopAndroidNotifications();
       await oidcLogout(params.fort).catch(() => {});

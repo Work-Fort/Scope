@@ -5,6 +5,7 @@ import { closeNotificationPanel } from '../stores/notifications';
 import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
 import { closeSidebar } from '../stores/theme';
 import { voidOn } from '../lib/void-events';
+import { formatBadgeCount, serviceBadge, totalServiceBadges } from '../stores/service-badges';
 
 function renderAppIcon(svc: ServiceInfo) {
   const key = `${svc.name} ${svc.route}`.toLowerCase();
@@ -76,6 +77,14 @@ const AppLauncher: Component = () => {
 
   const onlineCount = () => appServices().filter((s) => s.connected).length;
 
+  // Open actions across the launcher's apps (separate from the bell's unread).
+  const badgeTotal = () => totalServiceBadges(appServices().map((s) => s.name));
+  const triggerLabel = () => {
+    const total = badgeTotal();
+    if (total <= 0) return 'Open app launcher';
+    return `Open app launcher, ${total} open ${total === 1 ? 'action' : 'actions'}`;
+  };
+
   const isActive = (svc: ServiceInfo) => isAppPath(svc, location.pathname);
 
   const handleOpen = () => {
@@ -124,7 +133,7 @@ const AppLauncher: Component = () => {
         <button
           type="button"
           class="app-launcher__trigger"
-          aria-label="Open app launcher"
+          aria-label={triggerLabel()}
         >
           <svg
             class="app-launcher__waffle"
@@ -145,6 +154,9 @@ const AppLauncher: Component = () => {
             <circle cx="13" cy="13" r="1.4" />
           </svg>
           <span class="shell-nav__brand">{brandLabel()}</span>
+          <Show when={badgeTotal() > 0}>
+            <span class="app-launcher__trigger-badge" aria-hidden="true" />
+          </Show>
         </button>
       </void-popover-trigger>
 
@@ -169,6 +181,12 @@ const AppLauncher: Component = () => {
                   type="button"
                   class={['app-launcher__tile', { 'app-launcher__tile--active': isActive(svc) }]}
                   aria-current={isActive(svc) ? 'page' : undefined}
+                  aria-label={
+                    serviceBadge(svc.name) > 0
+                      ? `${svc.label}, ${serviceBadge(svc.name)} open ${serviceBadge(svc.name) === 1 ? 'action' : 'actions'}`
+                      : undefined
+                  }
+                  data-service={svc.name}
                   onClick={() => handleSelectApp(svc)}
                 >
                   <span class="app-launcher__icon">
@@ -176,6 +194,11 @@ const AppLauncher: Component = () => {
                     <span class="app-launcher__dot">
                       <void-status-dot status={svc.connected ? 'online' : 'offline'} />
                     </span>
+                    <Show when={serviceBadge(svc.name) > 0}>
+                      <span class="app-launcher__badge" aria-hidden="true">
+                        {formatBadgeCount(serviceBadge(svc.name))}
+                      </span>
+                    </Show>
                   </span>
                   <span class="app-launcher__label">{svc.label}</span>
                 </button>

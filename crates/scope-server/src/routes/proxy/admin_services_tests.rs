@@ -61,6 +61,8 @@ async fn scope_with_token(pylon: Option<String>, jwt: &str) -> String {
         notify_tx: broadcast::channel(4).0,
         read_tx: broadcast::channel(4).0,
         services_tx: broadcast::channel(4).0,
+        badges: Default::default(),
+        badge_tx: broadcast::channel(4).0,
         proxy: ProxyHandler::new(),
         tokens: Mutex::new(tokens),
         passport_urls: Mutex::new(HashMap::new()),

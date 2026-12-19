@@ -193,6 +193,12 @@ async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Prom
   return invoke<T>(cmd, args);
 }
 
+/** Desktop: the current per-service app badge counts kept by Rust. */
+export async function getServiceBadges(): Promise<Record<string, number> | null> {
+  if (!isTauri()) return null;
+  return invokeTauri<Record<string, number>>('get_service_badges');
+}
+
 export async function getOidcSession(fort: string): Promise<OidcSessionView | null> {
   if (!isTauri()) return null;
   return invokeTauri<OidcSessionView | null>('get_oidc_session', { fort });
@@ -287,6 +293,8 @@ export const OIDC_CALLBACK_EVENT = 'workfort://oidc-callback';
 export const DESKTOP_NOTIFICATION_EVENT = 'workfort://notification';
 /** Emitted with the ids of notifications whose messages were read in Sharkfin. */
 export const DESKTOP_NOTIFICATIONS_READ_EVENT = 'workfort://notifications-read';
+/** Emitted with `{ service, count }` when a service's app badge count changes. */
+export const DESKTOP_SERVICE_BADGE_EVENT = 'workfort://service-badge';
 /** Emitted with a route when the user clicks a desktop toast. */
 export const DESKTOP_OPEN_ROUTE_EVENT = 'workfort://open-route';
 

@@ -141,6 +141,23 @@ pub struct AppState {
     pub discovered_services: Arc<Mutex<HashMap<String, Vec<scope_core::domain::TrackedService>>>>,
     pub oidc_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     pub services_last_refreshed: Arc<Mutex<HashMap<String, Instant>>>,
+    /// Current app badge count per service of the default fort (the
+    /// `{"type":"badge"}` notification frames); only non-zero counts are kept.
+    pub service_badges: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+/// Tauri event carrying one service's app badge count (`{ service, count }`).
+pub const SERVICE_BADGE_EVENT: &str = "workfort://service-badge";
+
+/// Tells the webview a service's app badge count changed.
+pub fn emit_service_badge<R: tauri::Runtime>(app: &tauri::AppHandle<R>, service: &str, count: u64) {
+    use tauri::Emitter;
+    if let Err(e) = app.emit(
+        SERVICE_BADGE_EVENT,
+        serde_json::json!({ "service": service, "count": count }),
+    ) {
+        log::warn!("failed to emit service badge event: {e}");
+    }
 }
 
 impl AppState {
@@ -168,7 +185,36 @@ impl AppState {
             discovered_services: Arc::new(Mutex::new(HashMap::new())),
             oidc_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             services_last_refreshed: Arc::new(Mutex::new(HashMap::new())),
+            service_badges: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Stores a service's badge count; returns whether it changed.
+    pub fn set_service_badge(&self, service: &str, count: u64) -> bool {
+        let mut badges = self.service_badges.lock().unwrap();
+        let prev = if count == 0 {
+            badges.remove(service)
+        } else {
+            badges.insert(service.to_string(), count)
+        };
+        prev.unwrap_or(0) != count
+    }
+
+    /// The current non-zero badge counts.
+    pub fn service_badges(&self) -> HashMap<String, u64> {
+        self.service_badges.lock().unwrap().clone()
+    }
+
+    /// Clears every badge whose service `keep` rejects; returns the cleared
+    /// service names.
+    pub fn retain_service_badges(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut badges = self.service_badges.lock().unwrap();
+        let mut cleared: Vec<String> = badges.keys().filter(|name| !keep(name)).cloned().collect();
+        cleared.sort();
+        for name in &cleared {
+            badges.remove(name);
+        }
+        cleared
     }
 
     fn services_cache_path(&self, fort: &str) -> std::path::PathBuf {
@@ -231,6 +277,21 @@ impl AppState {
             .and_then(|svcs| svcs.iter().find(|s| s.name == service))
             .map(|s| s.base_url.trim_end_matches('/').to_string())
             .filter(|u| !u.is_empty())
+    }
+
+    /// Clears every badge of the (default) fort on sign-out and tells the
+    /// webview (`count: 0` per service).
+    pub fn clear_service_badges_on_sign_out<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        fort: &str,
+    ) {
+        if fort != "default" {
+            return;
+        }
+        for service in self.retain_service_badges(|_| false) {
+            emit_service_badge(app, &service, 0);
+        }
     }
 
     pub fn clear_discovered_services(&self, fort: &str) {
