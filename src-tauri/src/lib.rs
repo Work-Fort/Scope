@@ -1,5 +1,7 @@
 #[cfg(target_os = "android")]
 mod android_bridge;
+#[cfg(desktop)]
+mod app_update;
 #[cfg(target_os = "linux")]
 mod atk_guard;
 mod auth;
@@ -422,6 +424,12 @@ pub fn run() {
             device_bridge::get_device_bridge_status,
             #[cfg(desktop)]
             device_bridge::set_device_bridge_enabled,
+            #[cfg(desktop)]
+            app_update::get_app_update_state,
+            #[cfg(desktop)]
+            app_update::check_for_app_update,
+            #[cfg(desktop)]
+            app_update::dismiss_app_update,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -501,6 +509,7 @@ pub fn run() {
                     .unwrap_or_else(|_| config::config_dir());
                 local::set_config_dir(config_dir.clone());
                 app.manage(local::commands::LocalState::new(&config_dir));
+                app.manage(app_update::AppUpdateManager::new(config_dir.clone()));
                 app.manage(tray::TrayState::new(
                     config_dir.clone(),
                     tray::launched_in_background(std::env::args()),
@@ -518,6 +527,8 @@ pub fn run() {
             media_download::android::sweep(app.handle());
             #[cfg(desktop)]
             tray::install(app.handle());
+            #[cfg(desktop)]
+            app_update::install(app.handle());
             #[cfg(desktop)]
             create_main_window(app)?;
 

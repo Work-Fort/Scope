@@ -8,6 +8,8 @@ export interface BannerEntry {
   source: 'system' | 'app';
   actionLabel?: string;
   onAction?: () => void;
+  /** Called when the user closes the banner (e.g. to remember it for good). */
+  onDismiss?: () => void;
 }
 
 const [banners, setBanners] = createSyncSignal<BannerEntry[]>([]);
@@ -22,6 +24,7 @@ export function addBanner(
   details?: string,
   source: BannerEntry['source'] = 'app',
   action?: { label: string; onAction: () => void },
+  onDismiss?: () => void,
 ): void {
   setBanners((prev) => {
     if (prev.find((b) => b.key === key)) return prev;
@@ -36,6 +39,7 @@ export function addBanner(
         source,
         actionLabel: action?.label,
         onAction: action?.onAction,
+        onDismiss,
       },
     ];
   });
@@ -47,6 +51,7 @@ export function removeBanner(key: string): void {
 }
 
 export function dismissBanner(key: string): void {
+  banners().find((b) => b.key === key)?.onDismiss?.();
   dismissed.add(key);
   setBanners((prev) => prev.filter((b) => b.key !== key));
 }

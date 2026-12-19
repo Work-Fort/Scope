@@ -3,7 +3,9 @@
 //! - The tray icon (StatusNotifierItem through libayatana-appindicator on
 //!   Linux, e.g. Omarchy's Waybar; the menu bar on macOS; the notification area
 //!   on Windows) carries a menu: Show / Hide WorkFort, a fort status summary,
-//!   Open Settings… and Quit WorkFort.
+//!   Open Settings… and Quit WorkFort. When a newer Scope release is out
+//!   (`app_update.rs`), an "Update available (vX.Y.Z)…" item opens
+//!   Settings > About; it is left out while WorkFort is up to date.
 //! - Clicking the icon toggles the main window on macOS and Windows. Linux
 //!   StatusNotifierItem hosts open the menu on click instead (appindicator
 //!   reports no clicks), so the menu's first item toggles the window there.
@@ -35,6 +37,7 @@ const TRAY_ID: &str = "workfort";
 pub const BACKGROUND_FLAGS: [&str; 2] = ["--background", "--minimized"];
 
 /// Emitted to the webview when the tray's "Open Settings…" is chosen.
+/// Its payload names the Settings tab (`"about"`); no payload means General.
 pub const OPEN_SETTINGS_EVENT: &str = "workfort://open-settings";
 
 /// How often the tray menu's status line and Show / Hide label are refreshed.
@@ -47,6 +50,10 @@ const MENU_STATUS: &str = "tray-status";
 const MENU_SETTINGS: &str = "tray-settings";
 const MENU_DEVICE_STATUS: &str = "tray-device-status";
 const MENU_DEVICE_TOGGLE: &str = "tray-device-toggle";
+const MENU_UPDATE: &str = "tray-update";
+/// The update item goes right above "Open Settings…" (after the device
+/// bridge items and their separator).
+const UPDATE_POSITION: usize = 6;
 const MENU_QUIT: &str = "tray-quit";
 
 /// Whether the command line asks for a quiet background start.
@@ -142,6 +149,11 @@ pub fn toggle_label(visible: bool) -> &'static str {
     }
 }
 
+/// Label of the tray's update item.
+pub fn update_label(version: &str) -> String {
+    format!("Update available ({version})…")
+}
+
 /// The tray menu's status line: which forts WorkFort is signed in to.
 pub fn status_summary(mut forts: Vec<String>) -> String {
     forts.sort();
@@ -167,10 +179,12 @@ pub struct TrayState {
 
 #[derive(Clone)]
 struct MenuItems {
+    menu: Menu<tauri::Wry>,
     toggle: MenuItem<tauri::Wry>,
     status: MenuItem<tauri::Wry>,
     device_status: MenuItem<tauri::Wry>,
     device_toggle: MenuItem<tauri::Wry>,
+    update: MenuItem<tauri::Wry>,
 }
 
 /// Label of the menu's device bridge kill-switch item.
@@ -263,6 +277,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     )?;
     let settings = MenuItem::with_id(app, MENU_SETTINGS, "Open Settings…", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit WorkFort", true, None::<&str>)?;
+    // Inserted by `set_update_entry` while an update is available.
+    let update = MenuItem::with_id(app, MENU_UPDATE, update_label(""), true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -278,10 +294,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     )?;
     if let Some(state) = app.try_state::<TrayState>() {
         *state.items.lock().unwrap_or_else(|e| e.into_inner()) = Some(MenuItems {
+            menu: menu.clone(),
             toggle,
             status,
             device_status,
             device_toggle,
+            update,
         });
     }
 
@@ -295,6 +313,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             MENU_TOGGLE => toggle_main(app),
             MENU_SETTINGS => open_settings(app),
             MENU_DEVICE_TOGGLE => toggle_device_bridge(app),
+            MENU_UPDATE => open_about(app),
             MENU_QUIT => quit(app),
             _ => {}
         })
@@ -403,6 +422,48 @@ fn open_settings<R: Runtime>(app: &AppHandle<R>) {
     show_main(app);
     if let Err(e) = app.emit(OPEN_SETTINGS_EVENT, ()) {
         log::warn!("failed to emit {OPEN_SETTINGS_EVENT}: {e}");
+    }
+}
+
+/// Shows WorkFort on Settings > About (the tray's update item).
+fn open_about<R: Runtime>(app: &AppHandle<R>) {
+    show_main(app);
+    if let Err(e) = app.emit(OPEN_SETTINGS_EVENT, "about") {
+        log::warn!("failed to emit {OPEN_SETTINGS_EVENT}: {e}");
+    }
+}
+
+/// Shows "Update available (`version`)…" in the tray menu, or removes it
+/// (`None`). Called by `app_update.rs` whenever the update state changes.
+pub fn set_update_entry<R: Runtime>(app: &AppHandle<R>, version: Option<&str>) {
+    let Some(state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    // Clone out of the lock (see `refresh_menu`).
+    let items = state
+        .items
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(items) = items else {
+        return;
+    };
+    let shown = items.menu.get(MENU_UPDATE).is_some();
+    match version {
+        Some(version) => {
+            let _ = items.update.set_text(update_label(version));
+            if !shown {
+                if let Err(e) = items.menu.insert(&items.update, UPDATE_POSITION) {
+                    log::warn!("tray update item: {e}");
+                }
+            }
+        }
+        None if shown => {
+            if let Err(e) = items.menu.remove(&items.update) {
+                log::warn!("tray update item: {e}");
+            }
+        }
+        None => {}
     }
 }
 
@@ -526,6 +587,11 @@ mod tests {
     fn toggle_label_follows_visibility() {
         assert_eq!(toggle_label(true), "Hide WorkFort");
         assert_eq!(toggle_label(false), "Show WorkFort");
+    }
+
+    #[test]
+    fn update_label_names_the_version() {
+        assert_eq!(update_label("v0.46.0"), "Update available (v0.46.0)…");
     }
 
     #[test]

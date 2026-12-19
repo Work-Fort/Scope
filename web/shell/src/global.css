@@ -224,6 +224,16 @@ void-nav-bar {
   color: var(--void-color-text-muted);
 }
 
+.about-settings__update-version,
+.about-settings__update-command {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--void-space-xs);
+  min-inline-size: 0;
+}
+
 /* --- App launcher --- */
 
 .app-launcher__trigger {

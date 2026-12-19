@@ -5,6 +5,7 @@ import { loadedRemoteInfo, remoteStamp, type RemoteInfo } from '../lib/remotes';
 import { SCOPE_VERSION, SHELL_LIBRARIES, SHELL_LIBRARY_NAMES } from '../lib/version';
 import { fortName, services } from '../stores/services';
 import { voidOn } from '../lib/void-events';
+import AppUpdateSettings from './app-update-settings';
 
 export type Runtime = 'Desktop' | 'Android' | 'Web';
 export type LoadState = 'no-ui' | 'not-loaded' | 'loaded' | 'update-pending';
@@ -124,6 +125,8 @@ const AboutSettings: Component = () => {
 
   return (
     <div class="about-settings">
+      <AppUpdateSettings />
+
       <section class="about-settings__group" aria-labelledby="about-workfort">
         <h3 class="about-settings__heading" id="about-workfort">WorkFort</h3>
         <void-rows>

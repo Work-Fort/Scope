@@ -36,6 +36,16 @@ Windows clicking the icon shows or hides the window.
   `systemctl --user disable --now workfort` turns it off again. Quit from the
   tray stops the service until the next login.
 
+## Updates
+
+The desktop app checks GitHub for a newer stable release shortly after it
+starts and every 6 hours (no other data is sent; offline and rate-limited
+checks fail silently). When one is out, a dismissible card says so, the tray
+menu gains **Update available (vX.Y.Z)…**, and **Settings > About > Updates**
+shows the release notes and how to update: `paru -S workfort` on Arch Linux,
+the installer download on macOS and Windows. **Check for updates** there checks
+right away. Dismissing the card hides it until the next release.
+
 ## Code signing
 
 Windows builds: free code signing provided by
