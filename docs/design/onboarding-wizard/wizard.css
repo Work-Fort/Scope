@@ -16,6 +16,8 @@ void-button .ic { margin-inline-end: var(--void-space-1); }
 
 void-deck { flex: 1; width: 100%; display: block; }
 void-deck-item { min-height: calc(100vh - 5rem); min-height: calc(100dvh - 5rem); box-sizing: border-box; }
+/* The deck focuses the new screen itself; only controls show a focus ring. */
+void-deck-item:focus, void-deck-item:focus-visible { outline: none; }
 .screen { width: min(30rem, 100% - 2 * var(--void-space-6)); margin: 0 auto; box-sizing: border-box; min-height: inherit;
   padding-block: 5rem 3rem; display: flex; flex-direction: column; justify-content: center; gap: var(--void-space-5); }
 .screen.center { align-items: center; text-align: center; }
@@ -34,5 +36,7 @@ void-row[data-selected] { background: var(--void-color-bg-hover); }
 .screen.center > void-button { align-self: center; }
 .screen void-progress { width: 100%; }
 
-.status { position: absolute; inset: auto 0 var(--void-space-5) 0; display: flex; justify-content: center; font-size: var(--void-text-xs); color: var(--void-color-text-tertiary); pointer-events: none; }
+.status { position: absolute; inset: auto 0 var(--void-space-4) 0; display: flex; justify-content: center; align-items: center; gap: var(--void-space-3); flex-wrap: nowrap; white-space: nowrap; font-size: var(--void-text-xs); color: var(--void-color-text-tertiary); pointer-events: none; }
+.status void-button { pointer-events: auto; color: var(--void-color-text-tertiary); }
+.status void-button[hidden] { display: none; }
 .status[hidden] { display: none; }

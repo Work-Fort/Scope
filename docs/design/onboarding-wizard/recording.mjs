@@ -21,6 +21,18 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(e.message));
 const pause = (ms = 1000) => page.waitForTimeout(ms);
 
+// Keep the page dark and empty until the components load, so the video does not open on an unstyled white frame.
+await page.addInitScript(() => {
+  const style = document.createElement('style');
+  style.textContent = 'html { background: #000 !important; } body { visibility: hidden !important; }';
+  new MutationObserver((_, seen) => {
+    if (!document.documentElement) return;
+    seen.disconnect();
+    document.documentElement.append(style);
+  }).observe(document, { childList: true });
+  Promise.all(['void-deck', 'void-button'].map((n) => customElements.whenDefined(n)))
+    .then(() => requestAnimationFrame(() => requestAnimationFrame(() => style.remove())));
+});
 await page.goto(`${base}?scheme=dark`);
 await page.waitForFunction(() => customElements.get('void-deck') && customElements.get('void-button'));
 await pause();

@@ -173,6 +173,7 @@
             </void-rows>
           </void-collapsible-content>
         </void-collapsible>
+        <void-button variant="ghost" size="sm" data-go="proxy" data-open-proxy>Proxy settings</void-button>
       </section>
     </void-deck-item>
 
@@ -208,10 +209,31 @@
       </form>
     </void-deck-item>
 
+    <!-- 10 proxy -->
+    <void-deck-item name="proxy">
+      <form class="screen" data-save novalidate>
+        <h1 data-void-type="title">Proxy settings</h1>
+        <void-field label="Proxy address">
+          <void-input name="proxy" placeholder="http://proxy.example:3128" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="User">
+          <void-input name="user" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="Password" helper="Agents can read this password because their commands use the proxy too.">
+          <void-input type="password" name="password" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="Certificate file">
+          <void-input name="cert" placeholder="/path/to/ca.pem" autocomplete="off"></void-input>
+        </void-field>
+        <void-button variant="filled" type="submit" size="lg">Save</void-button>
+      </form>
+    </void-deck-item>
+
   </void-deck>
 
   <footer class="status">
     <void-state id="status" color="info" pulse>Setting up in the background</void-state>
+    <void-button variant="ghost" size="sm" id="proxy-btn" data-go="proxy" data-open-proxy>Proxy settings</void-button>
   </footer>
 </main>
 </body>

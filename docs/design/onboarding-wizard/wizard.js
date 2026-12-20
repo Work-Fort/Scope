@@ -17,10 +17,13 @@ const history = [];
 const parent = {
   provider: 'welcome', 'connect-key': 'provider', 'connect-download': 'provider',
   'connect-claude': 'provider', 'connect-local': 'provider', 'connect-local-found': 'connect-local',
-  starting: 'provider', ready: 'provider', 'fix-network': 'provider',
+  starting: 'provider', ready: 'provider', 'fix-network': 'provider', proxy: 'provider',
 };
 // Screens with no status line: nothing may look like it is running before the user starts, and `starting` says it itself.
-const noStatus = ['welcome', 'starting'];
+const noStatus = ['welcome', 'starting', 'proxy'];
+// Screens whose status line carries the quiet Proxy settings button (`starting` has its own below Details).
+const proxyBtn = ['provider', 'connect-key', 'connect-download', 'connect-claude', 'connect-local', 'connect-local-found'];
+const proxyBtnEl = document.getElementById('proxy-btn');
 const noBack = ['welcome', 'starting', 'ready'];
 const statusText = {
   ready: ['success', 'Setup finished', false],
@@ -34,6 +37,7 @@ function show(name, { push = true, direction = 'auto' } = {}) {
   deck.value = name;
   back.hidden = noBack.includes(name);
   status.parentElement.hidden = noStatus.includes(name);
+  proxyBtnEl.hidden = !proxyBtn.includes(name);
   const [color, text, pulse] = statusText[name] || ['info', 'Setting up in the background', true];
   status.setAttribute('color', color);
   status.toggleAttribute('pulse', pulse);
@@ -55,23 +59,28 @@ document.addEventListener('click', (e) => {
     setDownload(go.dataset.dlName, go.dataset.dlSource);
   }
   if (go.hasAttribute('data-restart')) history.length = 0;
-  show(go.dataset.go);
+  show(go.dataset.go, { direction: go.hasAttribute('data-open-proxy') ? 'forward' : 'auto' });
 });
 document.addEventListener('keydown', (e) => {
   const row = e.target.closest?.('void-row[role=button]');
   if (row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); row.click(); }
 });
 // Enter in a field submits the form and moves on.
-document.addEventListener('submit', (e) => { e.preventDefault(); show(e.target.dataset.go, { direction: e.target.dataset.direction || 'auto' }); });
+document.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (e.target.hasAttribute('data-save')) { leave(); return; } // Save returns to where the person came from
+  show(e.target.dataset.go, { direction: e.target.dataset.direction || 'auto' });
+});
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || !e.target.matches?.('void-input, input')) return;
   const form = e.target.closest('form');
   if (form) { e.preventDefault(); form.requestSubmit(); }
 });
-back.addEventListener('click', () => {
+function leave() {
   const to = history.pop() || parent[deck.value] || 'welcome';
-  show(to, { push: false });
-});
+  show(to, { push: false, direction: 'backward' });
+}
+back.addEventListener('click', leave);
 
 function setDownload(name, source) {
   document.getElementById('dl-name').textContent = name;

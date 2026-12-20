@@ -4,8 +4,8 @@ import { here, require, serve } from './serve.mjs';
 
 const { chromium } = require('@playwright/test');
 const screens = ['welcome', 'provider', 'connect-key', 'connect-download', 'connect-copilot', 'connect-claude',
-  'connect-local', 'connect-local-found', 'starting', 'ready', 'fix-network'];
-const narrow = ['welcome', 'provider', 'connect-key'];
+  'connect-local', 'connect-local-found', 'starting', 'ready', 'fix-network', 'proxy'];
+const narrow = ['welcome', 'provider', 'connect-key', 'proxy'];
 const out = path.join(here, 'screenshots');
 const { srv, base } = await serve();
 

@@ -100,7 +100,87 @@ ok(await cur() === 'starting', 'Try again goes to starting');
 ok(dirs.includes('forward'), `6: deck direction set to forward (saw ${JSON.stringify(dirs)})`);
 await page.waitForTimeout(100);
 await open('?screen=fix-network');
-ok(await page.locator('void-field[helper*="Agents can read this password"]').count() === 1, 'fix-network password sentence');
+ok(await page.locator('void-deck-item[name=fix-network] void-field[helper*="Agents can read this password"]').count() === 1 && await page.locator('void-deck-item[name=proxy] void-field[helper*="Agents can read this password"]').count() === 1, 'password sentence on fix-network and proxy');
+
+// Proxy settings button: only on provider, connect screens and starting.
+
+const proxyVisible = () => page.evaluate(() => {
+  const d = document.getElementById('deck');
+  const item = d.querySelector(`void-deck-item[name="${d.value}"]`);
+  const vis = (el) => el && el.getClientRects().length > 0 && !el.closest('[hidden]');
+  return vis(document.getElementById('proxy-btn')) || [...item.querySelectorAll('void-button')].some((b) => b.textContent.trim() === 'Proxy settings' && vis(b));
+});
+for (const s of ['provider', 'connect-key', 'connect-download', 'connect-copilot', 'connect-claude', 'connect-local', 'connect-local-found', 'starting']) {
+  await open(`?screen=${s}`);
+  ok(await proxyVisible(), `proxy button on ${s}`);
+}
+for (const s of ['welcome', 'ready', 'fix-network', 'proxy']) {
+  await open(`?screen=${s}`);
+  ok(!(await proxyVisible()), `no proxy button on ${s}`);
+}
+// Narrow: no wrap or overlap.
+await page.setViewportSize({ width: 390, height: 844 });
+for (const s of ['provider', 'connect-key', 'connect-local-found', 'starting']) {
+  await open(`?screen=${s}`);
+  const r = await page.evaluate(() => {
+    const b = document.getElementById('proxy-btn'); const st = document.getElementById('status');
+    const box = (e) => e.getBoundingClientRect();
+    const fit = (e) => box(e).left >= 0 && box(e).right <= innerWidth;
+    const sb = [...document.querySelectorAll('void-deck-item void-button')].find((x) => x.textContent.trim() === 'Proxy settings' && x.getClientRects().length);
+    const el = b.getClientRects().length ? b : sb;
+    const oneLine = box(el).height < 44;
+    const noOverlap = !b.getClientRects().length || box(b).left >= box(st).right - 1;
+    return { fit: fit(el), oneLine, noOverlap };
+  });
+  ok(r.fit && r.oneLine && r.noOverlap, `narrow ${s}: proxy button fits (${JSON.stringify(r)})`);
+}
+await page.setViewportSize({ width: 1280, height: 800 });
+
+// Keyboard: reach the button by Tab on provider.
+await open('?screen=provider');
+let reached = false;
+for (let i = 0; i < 14 && !reached; i++) { await page.keyboard.press('Tab'); reached = await page.evaluate(() => document.activeElement?.id === 'proxy-btn'); }
+ok(reached, 'proxy button reachable by keyboard');
+await page.keyboard.press('Enter');
+await page.waitForTimeout(150);
+ok(await cur() === 'proxy', 'keyboard Enter on the button opens proxy');
+
+// Save and Back return to the origin; typed text is kept.
+const proxyTrip = async (screen, how) => {
+  await open(`?screen=${screen}`);
+  if (screen === 'connect-key') { await page.locator('#key-input').click(); await page.keyboard.type('sk-keep-me'); }
+  const btn = screen === 'starting' ? page.locator('void-deck-item[name=starting] void-button:has-text("Proxy settings")') : page.locator('#proxy-btn');
+  await btn.click(); await page.waitForTimeout(150);
+  ok(await cur() === 'proxy', `${screen}: opens proxy`);
+  await page.locator('void-deck-item[name=proxy] void-input[name=proxy] input').fill('http://proxy.example:3128').catch(async () => {
+    await page.locator('void-deck-item[name=proxy] void-input[name=proxy]').click(); await page.keyboard.type('http://proxy.example:3128');
+  });
+  ok(await page.locator('#back').isVisible(), `${screen}: proxy has Back`);
+  if (how === 'save') await page.locator('void-deck-item[name=proxy] [type=submit]').click(); else await page.locator('#back').click();
+  await page.waitForTimeout(150);
+  ok(await cur() === screen, `${screen}: ${how} returns to ${screen}`);
+  if (screen === 'connect-key') ok(await page.evaluate(() => document.getElementById('key-input').value) === 'sk-keep-me', 'typed key kept');
+  // Typed proxy address is kept too.
+  await btn.click(); await page.waitForTimeout(150);
+  ok(await page.evaluate(() => document.querySelector('void-deck-item[name=proxy] void-input[name=proxy]').value) === 'http://proxy.example:3128', `${screen}: proxy text kept after ${how}`);
+};
+for (const s of ['provider', 'connect-key', 'starting']) for (const how of ['save', 'back']) await proxyTrip(s, how);
+// Direction when leaving proxy is backward.
+await open('?screen=provider');
+await click('#proxy-btn');
+await page.evaluate(() => { window.__d = []; new MutationObserver(() => window.__d.push(document.getElementById('deck').getAttribute('direction'))).observe(document.getElementById('deck'), { attributes: true, attributeFilter: ['direction'] }); });
+await click('#back');
+ok((await page.evaluate(() => window.__d)).includes('backward'), 'leaving proxy slides back');
+
+// No panel outline on ready after Enter on the key screen.
+await open('?screen=connect-key');
+await page.locator('#key-input').click();
+await page.keyboard.type('sk-x');
+await page.keyboard.press('Enter');
+await page.waitForTimeout(400);
+ok(await cur() === 'ready', 'Enter reaches ready');
+const outline = await page.evaluate(() => { const i = document.querySelector('void-deck-item[name=ready]'); const s = getComputedStyle(i); return s.outlineStyle === 'none' || parseFloat(s.outlineWidth) === 0; });
+ok(outline, 'no panel outline on ready after Enter');
 
 await browser.close();
 await srv.close();

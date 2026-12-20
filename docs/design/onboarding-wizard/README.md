@@ -12,8 +12,8 @@ node docs/design/onboarding-wizard/preview.mjs
 
 It prints the address to open. Click through; **Back** goes back.
 
-- `?screen=<name>` opens one screen: `welcome`, `provider`, `connect-key`, `connect-download`, `connect-copilot`,
-  `connect-claude`, `connect-local`, `connect-local-found`, `starting`, `ready`, `fix-network`.
+- 
+  `connect-claude`, `connect-local`, `connect-local-found`, `starting`, `ready`, `fix-network`, `proxy`.
 - `?scheme=light` or `?scheme=dark` (default) sets the colours.
 - A recording of the main path is in `screenshots/flow-dark.webm`.
 - "Connect to a team fort…" does nothing here. **Download & Sign In** leads to `starting`; `fix-network` is reached
