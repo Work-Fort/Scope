@@ -82,7 +82,8 @@ test('closing the card dismisses the version', async ({ page }) => {
   await expect(card(page)).toBeVisible();
   await card(page).getByRole('button', { name: 'Dismiss' }).click();
   await expect(card(page)).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).__updateDismissed)).toEqual(['v0.38.0']);
+  // The card goes away before the dismiss command reaches the IPC mock.
+  await expect.poll(() => page.evaluate(() => (window as any).__updateDismissed)).toEqual(['v0.38.0']);
 });
 
 for (const scheme of ['light', 'dark'] as const) {
