@@ -67,22 +67,5 @@
     "volume": "workfort-tools",
     "mount": "/opt/workfort/tools",
     "keep_versions": 2
-  },
-  "signin": {
-    "claude": {
-      "mount": "/state/claude",
-      "env": { "CLAUDE_CONFIG_DIR": "/state/claude" },
-      "command": ["/opt/workfort/tools/bin/claude", "setup-token"]
-    },
-    "antigravity": {
-      "mount": "/state/gemini",
-      "env": { "ADJUTANT_GEMINI_DIR": "/state/gemini", "HOME": "/state/gemini" },
-      "command": ["/opt/workfort/tools/bin/agy", "login"]
-    },
-    "github_copilot": {
-      "mount": "/state/copilot",
-      "env": { "COPILOT_HOME": "/state/copilot" },
-      "command": ["/opt/workfort/tools/bin/copilot", "login"]
-    }
   }
 }

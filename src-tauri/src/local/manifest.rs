@@ -17,7 +17,6 @@ pub struct StackManifest {
     pub services: Vec<ServiceSpec>,
     pub adjutant: AdjutantImages,
     pub tools: ToolsSpec,
-    pub signin: BTreeMap<String, SigninSpec>,
     /// HTTPS URL of an optional verified update channel
     /// (`workfort.local-stack-channel/v1`): newer compatible digest-pinned
     /// images than this release pins. `null` keeps the pinned versions.
@@ -117,15 +116,6 @@ pub struct ToolsSpec {
     pub volume: String,
     pub mount: String,
     pub keep_versions: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SigninSpec {
-    /// Where the provider's sign-in volume is mounted in the helper.
-    pub mount: String,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    pub command: Vec<String>,
 }
 
 impl StackManifest {

@@ -391,7 +391,6 @@ pub fn run() {
             #[cfg(desktop)]
             local::commands::local_tools_status,
             #[cfg(desktop)]
-            local::commands::local_run_signin_helper,
             #[cfg(desktop)]
             local::commands::local_bootstrap_onboarding_agent,
             #[cfg(desktop)]

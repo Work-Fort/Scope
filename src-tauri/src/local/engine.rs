@@ -248,15 +248,6 @@ impl std::fmt::Debug for UploadFile {
     }
 }
 
-/// Lines of a log stream, called as they arrive (sign-in helper).
-pub type LogSink = Box<dyn FnMut(String) + Send>;
-
-/// Engines that can follow a container's log until it exits.
-#[async_trait]
-pub trait LogFollow: Send + Sync {
-    async fn follow_logs(&self, name: &str, sink: LogSink) -> EngineResult<()>;
-}
-
 /// The repository of an image reference, without tag or digest:
 /// `ghcr.io/work-fort/pylon:v1@sha256:…` → `ghcr.io/work-fort/pylon`.
 pub fn image_repo(image: &str) -> &str {
@@ -647,17 +638,6 @@ pub mod mock {
                 }
                 Ok(())
             })
-        }
-    }
-
-    #[async_trait]
-    impl LogFollow for MockEngine {
-        async fn follow_logs(&self, name: &str, mut sink: LogSink) -> EngineResult<()> {
-            let lines = self.with(|s| s.logs.get(name).cloned().unwrap_or_default());
-            for l in lines {
-                sink(l);
-            }
-            Ok(())
         }
     }
 }

@@ -12,13 +12,12 @@ use super::network::{self, NetworkConfig, NetworkConfigView, PushResult};
 use super::onboarding::{self, AgentProfile, OnboardingAgent};
 use super::preflight::{self, EngineProbe, HostEnv, Platform, PreflightReport};
 use super::secrets::SecretStore;
-use super::signin::{self, SigninEvent, SigninRequest};
 use super::state::{LocalConfig, LocalFortEntry, LocalPaths, QuitPolicy, LOCAL_FORT_ID};
 use super::tools::{self, ToolsRun, ToolsStatus};
 use super::updates::{
     self, ApplyOptions, ApplyOutcome, ApplyStatus, ChannelReport, LocalStackUpdates,
 };
-use super::{llm_scan, BOOT_PROGRESS_EVENT, SIGNIN_EVENT, UPDATE_PROGRESS_EVENT};
+use super::{llm_scan, BOOT_PROGRESS_EVENT, UPDATE_PROGRESS_EVENT};
 use crate::proxy::AppState;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -584,51 +583,6 @@ pub async fn local_tools_status(
 ) -> Result<ToolsStatus, String> {
     let (_, engine) = local.engine(engine_endpoint.as_deref())?;
     tools::status(engine.as_ref(), &local.manifest()).await
-}
-
-// ── Subscription sign-in ────────────────────────────────────────────────
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn local_run_signin_helper(
-    app: AppHandle,
-    local: State<'_, LocalState>,
-    state: State<'_, AppState>,
-    provider_id: String,
-    kind: String,
-    volume_name: String,
-    flow_url: Option<String>,
-    fort: Option<String>,
-) -> Result<(), String> {
-    let req = SigninRequest {
-        provider_id,
-        kind,
-        volume_name,
-    };
-    signin::validate(&req)?;
-    let cfg = local
-        .config()?
-        .filter(|c| c.initialized)
-        .ok_or("Local WorkFort is not initialized")?;
-    let flow_base = flow_url.unwrap_or_else(|| service_url(&cfg, "flow"));
-    let token = bearer(&state, fort.as_deref().unwrap_or(LOCAL_FORT_ID)).await?;
-    let (_, engine) = local.engine(None)?;
-    let net = network_runtime(&local, engine.as_ref()).await?;
-    let emitter = app.clone();
-    signin::run(
-        engine.as_ref(),
-        engine.as_ref(),
-        m(),
-        &req,
-        &net,
-        &local.client,
-        &flow_base,
-        &token,
-        Arc::new(move |ev: SigninEvent| {
-            let _ = emitter.emit(SIGNIN_EVENT, ev);
-        }),
-    )
-    .await
 }
 
 // ── Onboarding agent ────────────────────────────────────────────────────
