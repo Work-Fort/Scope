@@ -81,25 +81,23 @@ pub fn updater_spec(m: &StackManifest, tools: &[String], net: &NetworkRuntime) -
     spec
 }
 
-/// Makes a volume's root writable by uid 1000 (a new volume belongs to root).
-pub async fn chown_volume(
+/// Runs `command` once in a short-lived container as `0:0` with `mount`
+/// mounted at `/target`; the container is removed afterwards.
+pub async fn run_as_root(
     engine: &dyn ContainerEngine,
     container: &str,
     image: &str,
-    volume: &str,
+    command: Vec<String>,
+    mount: MountSpec,
+    what: &str,
 ) -> Result<(), String> {
     let _ = engine.remove_container(container).await;
     let mut spec = ContainerSpec::new(container, image);
     spec.labels = labels(&[(LABEL_SERVICE, "prepare")]);
     harden(&mut spec);
     spec.user = Some("0:0".into());
-    spec.entrypoint = Some(vec![
-        "chown".into(),
-        format!("{HELPER_UID}:{HELPER_UID}"),
-        "/target".into(),
-    ]);
-    spec.mounts
-        .push(MountSpec::volume(volume, "/target", false));
+    spec.entrypoint = Some(command);
+    spec.mounts.push(mount);
     engine
         .create_container(&spec)
         .await
@@ -112,9 +110,79 @@ pub async fn chown_volume(
     let _ = engine.remove_container(container).await;
     match run {
         Ok(0) => Ok(()),
-        Ok(code) => Err(format!("preparing {volume} failed ({code})")),
+        Ok(code) => Err(format!("{what} failed ({code})")),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Makes a volume's root writable by uid 1000 (a new volume belongs to root).
+pub async fn chown_volume(
+    engine: &dyn ContainerEngine,
+    container: &str,
+    image: &str,
+    volume: &str,
+) -> Result<(), String> {
+    run_as_root(
+        engine,
+        container,
+        image,
+        vec![
+            "chown".into(),
+            format!("{HELPER_UID}:{HELPER_UID}"),
+            "/target".into(),
+        ],
+        MountSpec::volume(volume, "/target", false),
+        &format!("preparing {volume}"),
+    )
+    .await
+}
+
+/// Gives a host folder to uid 1000 as the container sees it (the host ID
+/// differs on rootless Podman and with other users). The mode is not touched.
+pub async fn chown_bind(
+    engine: &dyn ContainerEngine,
+    container: &str,
+    image: &str,
+    host_dir: &str,
+) -> Result<(), String> {
+    run_as_root(
+        engine,
+        container,
+        image,
+        vec![
+            "chown".into(),
+            format!("{HELPER_UID}:{HELPER_UID}"),
+            "/target".into(),
+        ],
+        MountSpec::shared_bind(host_dir, "/target", false),
+        "giving the folder to the keeper",
+    )
+    .await
+}
+
+/// Empties a host folder as root, in a container. Symbolic links inside go,
+/// their targets stay (`find -delete` never follows them).
+pub async fn empty_bind(
+    engine: &dyn ContainerEngine,
+    container: &str,
+    image: &str,
+    host_dir: &str,
+) -> Result<(), String> {
+    run_as_root(
+        engine,
+        container,
+        image,
+        vec![
+            "find".into(),
+            "/target".into(),
+            "-mindepth".into(),
+            "1".into(),
+            "-delete".into(),
+        ],
+        MountSpec::shared_bind(host_dir, "/target", false),
+        "emptying the folder",
+    )
+    .await
 }
 
 // ── tools-updater-result.json ───────────────────────────────────────────
