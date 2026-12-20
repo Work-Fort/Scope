@@ -155,6 +155,7 @@ fn label(id: &str) -> String {
         "adjutant-acp" => "Agent runtime (ACP)".into(),
         "adjutant-native" => "Agent runtime (native)".into(),
         "auth-keeper" => "Sign-in keeper".into(),
+        "login-keeper" => "Login keeper".into(),
         TOOLS_ID => "Agent tools".into(),
         other => other.into(),
     }
@@ -319,14 +320,13 @@ pub async fn inspect(
     for plan in orch.active_keepers() {
         let name = plan.def.name;
         let spec = keeper::keeper_spec(m, &plan, &keeper::network_runtime(&keeper_net, name));
-        let repo = image_repo(&m.adjutant.native.image);
+        let keeper_image = plan.def.image.image_ref(m);
+        let repo = image_repo(&keeper_image.image);
         let target_id = engine
             .image_id(&spec.image)
             .await
             .map_err(|e| e.to_string())?;
-        let target_digest = match m
-            .adjutant
-            .native
+        let target_digest = match keeper_image
             .digest
             .as_deref()
             .filter(|d| !d.trim().is_empty())
@@ -338,7 +338,7 @@ pub async fn inspect(
             },
         };
         let target = VersionRef {
-            version: image_version(&m.adjutant.native.image).map(String::from),
+            version: image_version(&keeper_image.image).map(String::from),
             digest: target_digest,
         };
         let c = containers.get(&spec.name);
@@ -563,7 +563,7 @@ pub fn images_to_pull(m: &StackManifest, before: &LocalStackUpdates) -> Vec<Stri
     }
     for d in keeper::DEFS {
         if before.is_pending(d.name) {
-            push(m.adjutant.native.reference());
+            push(d.image.image_ref(m).reference());
         }
     }
     for id in RUNTIME_IDS {

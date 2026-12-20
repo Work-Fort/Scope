@@ -299,10 +299,67 @@ pub fn compatible_update(pinned: &ImageRef, candidate: &ImageRef) -> bool {
     }
 }
 
-/// The manifest embedded in this build.
+/// Environment variable that switches sign-in keepers on for testing
+/// (`auth-keeper,login-keeper`). Read when the app starts. Not for users.
+pub const KEEPERS_ENV: &str = "WORKFORT_LOCAL_KEEPERS";
+
+/// What [`StackManifest::with_keepers_on`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeeperOverride {
+    /// Keepers that are on now because the list named them.
+    pub switched_on: Vec<String>,
+    /// Names in the list that are no keeper.
+    pub unknown: Vec<String>,
+}
+
+impl StackManifest {
+    /// Switches on the keepers in `list` (comma-separated, spaces around names
+    /// are ignored). It never switches one off; unknown names are returned.
+    pub fn with_keepers_on(&self, list: &str) -> (StackManifest, KeeperOverride) {
+        let mut out = self.clone();
+        let mut report = KeeperOverride::default();
+        for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            if !super::secrets::KEEPERS.contains(&name) {
+                if !report.unknown.iter().any(|u| u == name) {
+                    report.unknown.push(name.to_string());
+                }
+                continue;
+            }
+            if !report.switched_on.iter().any(|k| k == name) {
+                report.switched_on.push(name.to_string());
+            }
+            out.keepers.entry(name.to_string()).or_default().enabled = true;
+        }
+        (out, report)
+    }
+}
+
+/// The embedded manifest with [`KEEPERS_ENV`] applied, and logs what it did.
+fn from_environment(base: StackManifest, value: Option<&str>) -> StackManifest {
+    let Some(list) = value else {
+        return base;
+    };
+    let (m, report) = base.with_keepers_on(list);
+    for u in &report.unknown {
+        log::warn!("{KEEPERS_ENV}: unknown keeper {u:?} ignored");
+    }
+    if !report.switched_on.is_empty() {
+        log::info!(
+            "{KEEPERS_ENV}: switched on {} (for testing; an install without keys still gets none)",
+            report.switched_on.join(", ")
+        );
+    }
+    m
+}
+
+/// The manifest embedded in this build, with the testing switch
+/// [`KEEPERS_ENV`] applied. Read once.
 pub fn embedded() -> &'static StackManifest {
     static M: OnceLock<StackManifest> = OnceLock::new();
-    M.get_or_init(|| StackManifest::parse(MANIFEST_JSON).expect("embedded local-stack.json"))
+    M.get_or_init(|| {
+        let base = StackManifest::parse(MANIFEST_JSON).expect("embedded local-stack.json");
+        from_environment(base, std::env::var(KEEPERS_ENV).ok().as_deref())
+    })
 }
 
 #[cfg(test)]
@@ -340,11 +397,36 @@ mod tests {
 
     #[test]
     fn every_keeper_switch_is_off_in_the_embedded_manifest() {
-        let m = embedded();
+        // The file itself, not `embedded()`, which honours the testing variable.
+        let m = &StackManifest::parse(MANIFEST_JSON).unwrap();
         assert!(m.keepers.contains_key("auth-keeper"));
+        assert!(m.keepers.contains_key("login-keeper"));
         assert!(m.keepers.values().all(|k| !k.enabled));
         assert!(!m.keeper_enabled("auth-keeper"));
         assert!(!m.keeper_enabled("login-keeper"));
+    }
+
+    #[test]
+    fn the_testing_variable_only_switches_known_keepers_on() {
+        let base = StackManifest::parse(MANIFEST_JSON).unwrap();
+        let (m, r) = base.with_keepers_on(" login-keeper, nope ,,login-keeper");
+        assert!(m.keeper_enabled("login-keeper") && !m.keeper_enabled("auth-keeper"));
+        assert_eq!(r.switched_on, ["login-keeper"]);
+        assert_eq!(r.unknown, ["nope"]);
+        let (m, r) = base.with_keepers_on("auth-keeper,login-keeper");
+        assert!(m.keeper_enabled("auth-keeper") && m.keeper_enabled("login-keeper"));
+        assert!(r.unknown.is_empty());
+        // Never off: a switch that is on stays on, and an empty list changes nothing.
+        let (on, _) = base.with_keepers_on("auth-keeper");
+        let (still, _) = on.with_keepers_on("");
+        assert!(still.keeper_enabled("auth-keeper"));
+        assert_eq!(base.with_keepers_on("").0, base);
+        // Without the variable nothing changes.
+        assert_eq!(from_environment(base.clone(), None), base);
+        assert_eq!(from_environment(base.clone(), Some("")), base);
+        assert!(from_environment(base.clone(), Some("login-keeper")).keeper_enabled("login-keeper"));
+        // An unknown-only list changes nothing.
+        assert_eq!(from_environment(base.clone(), Some("x,y")), base);
     }
 
     #[test]
