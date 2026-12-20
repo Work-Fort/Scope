@@ -1,5 +1,4 @@
-import { type Component, Show, For, onCleanup, createEffect } from 'solid-js';
-import { createSignal } from 'solid-js';
+import { type Component, Show, For, onCleanup, createEffect, createSignal } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import NavBar from './nav-bar';
 import { sortedBanners, dismissBanner } from '../stores/banners';
@@ -66,6 +65,7 @@ const ShellLayout: Component<{
     prefsRev();
     return readSidebarWidth(props.sidebar?.service);
   };
+  const [local, setLocal] = createSignal<{ service?: string; px: number } | undefined>();
   const shownWidth = () => {
     const l = local();
     const w = width();
@@ -78,7 +78,6 @@ const ShellLayout: Component<{
     // dragged width via a local override.
     if (px !== undefined) setLocal({ service: props.sidebar?.service, px });
   };
-  const [local, setLocal] = createSignal<{ service?: string; px: number } | undefined>();
   onCleanup(() => {
     stopPrefs();
     media.dispose();

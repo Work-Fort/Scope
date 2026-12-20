@@ -46,6 +46,7 @@ test.describe('desktop', () => {
     await expect(page.locator('void-sidebar-separator')).toBeVisible();
     await page.mouse.move(900, 600);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
     await page.screenshot({ path: 'test-results/sidebar-light-240.png' });
   });
 
@@ -57,6 +58,7 @@ test.describe('desktop', () => {
     await expect.poll(async () => (await prefs(page)).sidebarWidths).toEqual({ chat: 380 });
     await page.mouse.move(900, 600);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
     await page.screenshot({ path: 'test-results/sidebar-light-380.png' });
 
     // First paint after reload already uses the saved width.
@@ -96,7 +98,7 @@ test.describe('desktop', () => {
     await expect.poll(() => width(page)).toBe(340);
     await page.locator('void-sidebar-separator').focus();
     await page.keyboard.press('ArrowRight');
-    await expect.poll(() => width(page)).toBeGreaterThan(340);
+    await expect.poll(() => width(page)).toBe(350);
     // Each resize is saved and passed back as `width`, so Enter restores to the latest saved width.
     const saved = await width(page);
     await expect.poll(async () => (await prefs(page)).sidebarWidths.chat).toBe(saved);
@@ -122,11 +124,13 @@ test.describe('desktop', () => {
     await expect.poll(() => width(page)).toBe(240);
     await page.mouse.move(900, 600);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
     await page.screenshot({ path: 'test-results/sidebar-dark-240.png' });
     await dragTo(page, 140);
     await expect.poll(() => width(page)).toBe(380);
     await page.mouse.move(900, 600);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
     await page.screenshot({ path: 'test-results/sidebar-dark-380.png' });
   });
 });
