@@ -7,7 +7,8 @@ use super::engine::{
 };
 use super::manifest::{ServiceSpec, StackManifest};
 use super::preflight::{engine_socket_bind_source, Platform};
-use super::secrets::{oidc_client_secret_key, SecretStore};
+use super::secrets::oidc_client_secret_key;
+use super::secrets::{keeper_key_name, SecretStore, KEEPERS};
 use super::state::{LocalConfig, LocalFortEntry, LocalPaths, LOCAL_FORT_ID};
 use super::{
     LABEL_LOCAL, LABEL_SEED, LABEL_SERVICE, LABEL_SPEC, LABEL_VERSION, NETWORK, SEED_CONSUMERS,
@@ -127,6 +128,10 @@ pub fn local_init_spec(m: &StackManifest, ports: HostPorts, user: &LocalUser) ->
     }
     cmd.push("--services".into());
     cmd.push(services.join(","));
+    // Pylon creates the keepers' Hive keys only here, at first setup.
+    for k in KEEPERS {
+        cmd.push(format!("--{k}"));
+    }
 
     let mut flag = |name: &str, value: String| {
         cmd.push(name.into());
@@ -135,6 +140,11 @@ pub fn local_init_spec(m: &StackManifest, ports: HostPorts, user: &LocalUser) ->
     flag("--owner", format!("pylon={}", pylon.owner));
     // Scope reads its seed through the Engine API, as root.
     flag("--owner", "scope=0:0".into());
+    // The sign-in keepers' seeds are read the same way. Neither has a service
+    // container here; the keepers come later.
+    for k in KEEPERS {
+        flag("--owner", format!("{k}=0:0"));
+    }
     for name in &services {
         let s = svc(m, name);
         flag("--owner", format!("{name}={}", s.owner));
@@ -175,7 +185,7 @@ pub fn local_init_spec(m: &StackManifest, ports: HostPorts, user: &LocalUser) ->
     spec.labels = labels(&[(LABEL_SERVICE, "pylon-init")]);
     spec.mounts
         .push(MountSpec::volume(data_volume("pylon"), "/data", false));
-    for c in SEED_CONSUMERS {
+    for c in SEED_CONSUMERS.iter().chain(KEEPERS.iter()) {
         spec.mounts.push(MountSpec::volume(
             seed_volume(c),
             format!("/seed/{c}"),
@@ -325,7 +335,7 @@ pub fn service_spec(
     spec
 }
 
-/// The tag of an image reference (`ghcr.io/work-fort/pylon:v0.20.0` → `v0.20.0`).
+/// The tag of an image reference (`ghcr.io/work-fort/pylon:v0.21.0` → `v0.21.0`).
 pub fn image_version(image: &str) -> Option<&str> {
     let no_digest = image.split('@').next().unwrap_or(image);
     let repo = super::engine::image_repo(no_digest);
@@ -406,6 +416,53 @@ pub fn parse_scope_seed(bytes: &[u8], expected_issuer: &str) -> Result<ScopeSeed
         ));
     }
     Ok(seed)
+}
+
+/// What the app keeps from `/seed/<keeper>/seed.json`: the keeper's Hive key.
+#[derive(Deserialize)]
+struct KeeperSeed {
+    schema: String,
+    service: String,
+    #[serde(default)]
+    peers: KeeperSeedPeers,
+}
+
+#[derive(Default, Deserialize)]
+struct KeeperSeedPeers {
+    hive: Option<KeeperSeedHive>,
+}
+
+#[derive(Deserialize)]
+struct KeeperSeedHive {
+    key: Option<String>,
+}
+
+impl std::fmt::Debug for KeeperSeed {
+    // The key never shows up in `Debug` output.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeeperSeed")
+            .field("schema", &self.schema)
+            .field("service", &self.service)
+            .field("peers.hive.key", &"[redacted]")
+            .finish()
+    }
+}
+
+/// The Hive key (`peers.hive.key`) in the seed of `keeper`. A missing or empty
+/// key is an error. Errors never contain the seed's content.
+pub fn parse_keeper_seed(bytes: &[u8], keeper: &str) -> Result<String, String> {
+    let seed: KeeperSeed = serde_json::from_slice(bytes)
+        .map_err(|_| format!("the {keeper} seed is not valid JSON of the expected shape"))?;
+    if seed.schema != SEED_SCHEMA {
+        return Err(format!("unsupported {keeper} seed schema {}", seed.schema));
+    }
+    if seed.service != keeper {
+        return Err(format!("seed is for {}, not {keeper}", seed.service));
+    }
+    match seed.peers.hive.and_then(|h| h.key) {
+        Some(k) if !k.trim().is_empty() => Ok(k),
+        _ => Err(format!("the {keeper} seed has no peers.hive.key")),
+    }
 }
 
 /// HTTP health checks of the published ports.
@@ -595,7 +652,7 @@ impl Orchestrator {
             .create_volume(&m.tools.volume, &labels(&[(LABEL_SERVICE, "tools")]))
             .await
             .map_err(|e| self.fail("volumes", None, e))?;
-        for c in SEED_CONSUMERS {
+        for c in SEED_CONSUMERS.iter().chain(KEEPERS.iter()) {
             self.engine
                 .create_volume(&seed_volume(c), &labels(&[(LABEL_SEED, "1")]))
                 .await
@@ -638,21 +695,42 @@ impl Orchestrator {
             ));
         }
 
-        // Keep the app's OIDC client secret; nothing else leaves the seed volumes.
+        // Keep the app's OIDC client secret and the keepers' Hive keys; nothing
+        // else leaves the seed volumes.
         let read = self
             .engine
             .read_file(&init.name, "/seed/scope/seed.json")
             .await;
+        let mut keeper_reads = Vec::new();
+        for k in KEEPERS {
+            let r = self
+                .engine
+                .read_file(&init.name, &format!("/seed/{k}/seed.json"))
+                .await;
+            keeper_reads.push((k, r));
+        }
         let _ = self.engine.remove_container(&init.name).await;
         let bytes = read.map_err(|e| self.fail("seed", None, e))?;
         let seed = parse_scope_seed(&bytes, &pylon_url(m, ports))
             .map_err(|e| self.fail("seed", None, e))?;
+        // Parse everything before storing anything.
+        let mut keeper_keys = Vec::new();
+        for (k, r) in keeper_reads {
+            let bytes = r.map_err(|e| self.fail("seed", None, format!("{k} seed: {e}")))?;
+            let key = parse_keeper_seed(&bytes, k).map_err(|e| self.fail("seed", None, e))?;
+            keeper_keys.push((k, key));
+        }
         self.secrets
             .set(
                 &oidc_client_secret_key(LOCAL_FORT_ID),
                 &seed.oidc.client_secret,
             )
             .map_err(|e| self.fail("seed", None, e))?;
+        for (k, key) in &keeper_keys {
+            self.secrets
+                .set(&keeper_key_name(k), key)
+                .map_err(|e| self.fail("seed", None, e))?;
+        }
         self.emit(
             "local_init",
             Some("pylon"),
@@ -752,7 +830,11 @@ impl Orchestrator {
 
     /// Deletes every seed volume (the whole volume) and checks that it is gone.
     pub async fn remove_seed_volumes(&self) -> Result<(), String> {
-        let mut names: Vec<String> = SEED_CONSUMERS.iter().map(|c| seed_volume(c)).collect();
+        let mut names: Vec<String> = SEED_CONSUMERS
+            .iter()
+            .chain(KEEPERS.iter())
+            .map(|c| seed_volume(c))
+            .collect();
         for v in self
             .engine
             .list_volumes(LABEL_SEED, "1")
@@ -997,6 +1079,11 @@ impl Orchestrator {
         self.secrets
             .delete(&oidc_client_secret_key(LOCAL_FORT_ID))
             .map_err(|e| self.fail("reset", None, e))?;
+        for k in KEEPERS {
+            self.secrets
+                .delete(&keeper_key_name(k))
+                .map_err(|e| self.fail("reset", None, e))?;
+        }
         // App Store apps: their containers and volumes went with the sweep.
         super::apps::forget_all(&self.paths, &self.secrets)
             .map_err(|e| self.fail("reset", None, e))?;
@@ -1011,6 +1098,7 @@ pub mod tests {
     use crate::local::engine::mock::MockEngine;
     use crate::local::engine::MountKind;
     use crate::local::manifest;
+    use crate::local::secrets::keeper_keys_present;
     use std::sync::Mutex;
 
     pub struct AlwaysHealthy;
@@ -1060,6 +1148,23 @@ pub mod tests {
         .into_bytes()
     }
 
+    pub const AUTH_KEEPER_KEY: &str =
+        "hvk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    pub const LOGIN_KEEPER_KEY: &str =
+        "hvk_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    pub fn keeper_seed_json(keeper: &str, key: &str) -> Vec<u8> {
+        serde_json::json!({
+            "schema": SEED_SCHEMA,
+            "service": keeper,
+            "generated_at": "2026-12-14T00:00:00Z",
+            "identities": [],
+            "peers": {"hive": {"base_url": "http://hive:17000", "key": key}}
+        })
+        .to_string()
+        .into_bytes()
+    }
+
     pub struct Harness {
         pub engine: Arc<MockEngine>,
         pub orch: Orchestrator,
@@ -1075,6 +1180,15 @@ pub mod tests {
                 (LOCAL_INIT_CONTAINER.into(), "/seed/scope/seed.json".into()),
                 scope_seed_json(),
             );
+            for (k, key) in [
+                ("auth-keeper", AUTH_KEEPER_KEY),
+                ("login-keeper", LOGIN_KEEPER_KEY),
+            ] {
+                s.files.insert(
+                    (LOCAL_INIT_CONTAINER.into(), format!("/seed/{k}/seed.json")),
+                    keeper_seed_json(k, key),
+                );
+            }
         });
         let events: Arc<Mutex<Vec<BootProgress>>> = Arc::default();
         let ev = events.clone();
@@ -1116,7 +1230,7 @@ pub mod tests {
     fn local_init_command_owners_and_urls() {
         let m = manifest::embedded();
         let spec = local_init_spec(m, HostPorts { base: 16180 }, &user());
-        assert_eq!(spec.image, "ghcr.io/work-fort/pylon:v0.20.0");
+        assert_eq!(spec.image, "ghcr.io/work-fort/pylon:v0.21.0");
         assert_eq!(spec.user.as_deref(), Some("0:0"));
         assert_eq!(spec.cmd[0], "local-init");
         let one = |f: &str| flag_values(&spec.cmd, f)[0].clone();
@@ -1556,5 +1670,182 @@ pub mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn local_init_creates_both_keepers_keys() {
+        let m = manifest::embedded();
+        let spec = local_init_spec(m, HostPorts { base: 16180 }, &user());
+        assert!(spec.cmd.contains(&"--auth-keeper".to_string()));
+        assert!(spec.cmd.contains(&"--login-keeper".to_string()));
+        let owners = flag_values(&spec.cmd, "--owner");
+        assert!(owners.contains(&"auth-keeper=0:0".to_string()));
+        assert!(owners.contains(&"login-keeper=0:0".to_string()));
+        for k in KEEPERS {
+            assert!(spec.mounts.contains(&MountSpec::volume(
+                format!("workfort-seed-{k}"),
+                format!("/seed/{k}"),
+                false
+            )));
+        }
+        // They are not services: no `--services`, URL or probe entry.
+        assert_eq!(
+            flag_values(&spec.cmd, "--services"),
+            vec!["sharkfin,hive,flow,combine"]
+        );
+        assert!(!SERVICES.iter().any(|s| KEEPERS.contains(s)));
+    }
+
+    #[test]
+    fn keeper_seed_parsing_is_strict_and_never_shows_the_key() {
+        let ok = keeper_seed_json("auth-keeper", AUTH_KEEPER_KEY);
+        assert_eq!(
+            parse_keeper_seed(&ok, "auth-keeper").unwrap(),
+            AUTH_KEEPER_KEY
+        );
+        // Another keeper's seed.
+        let e = parse_keeper_seed(&ok, "login-keeper").unwrap_err();
+        assert!(!e.contains(AUTH_KEEPER_KEY));
+        for peers in [
+            serde_json::json!({}),
+            serde_json::json!({"hive": {}}),
+            serde_json::json!({"hive": {"key": ""}}),
+            serde_json::json!({"hive": {"key": "  "}}),
+            serde_json::json!({"hive": {"key": null}}),
+        ] {
+            let mut v: serde_json::Value = serde_json::from_slice(&ok).unwrap();
+            v["peers"] = peers;
+            let e = parse_keeper_seed(v.to_string().as_bytes(), "auth-keeper").unwrap_err();
+            assert!(e.contains("peers.hive.key"), "{e}");
+        }
+        let mut v: serde_json::Value = serde_json::from_slice(&ok).unwrap();
+        v["schema"] = "other".into();
+        assert!(parse_keeper_seed(v.to_string().as_bytes(), "auth-keeper").is_err());
+        assert!(parse_keeper_seed(b"not json", "auth-keeper").is_err());
+        let seed: KeeperSeed = serde_json::from_slice(&ok).unwrap();
+        assert!(!format!("{seed:?}").contains(AUTH_KEEPER_KEY));
+    }
+
+    #[tokio::test]
+    async fn init_stores_both_keeper_keys_and_removes_their_volumes() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        assert!(!keeper_keys_present(&h.orch.secrets).unwrap());
+        h.engine.with(|s| s.created.clear());
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        let get = |k: &str| h.orch.secrets.get(&keeper_key_name(k)).unwrap();
+        assert_eq!(get("auth-keeper").as_deref(), Some(AUTH_KEEPER_KEY));
+        assert_eq!(get("login-keeper").as_deref(), Some(LOGIN_KEEPER_KEY));
+        assert!(keeper_keys_present(&h.orch.secrets).unwrap());
+        h.engine.with(|s| {
+            for k in KEEPERS {
+                assert!(!s.volumes.contains_key(&seed_volume(k)));
+            }
+        });
+        let events = h.events.lock().unwrap().clone();
+        assert!(
+            events
+                .iter()
+                .all(|e| !e.message.contains(AUTH_KEEPER_KEY)
+                    && !e.message.contains(LOGIN_KEEPER_KEY))
+        );
+        // Reset deletes them.
+        h.orch.reset(true).await.unwrap();
+        assert_eq!(get("auth-keeper"), None);
+        assert_eq!(get("login-keeper"), None);
+        assert!(!keeper_keys_present(&h.orch.secrets).unwrap());
+    }
+
+    #[tokio::test]
+    async fn init_creates_the_keeper_seed_volumes() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        h.engine.with(|s| {
+            s.sticky_volumes.insert(seed_volume("login-keeper"));
+        });
+        let err = h.orch.init(test_config(), &user(), None).await.unwrap_err();
+        assert!(err.contains("workfort-seed-login-keeper"));
+        h.engine.with(|s| {
+            // The sticky one is still there: it was created.
+            assert!(s.volumes.contains_key(&seed_volume("login-keeper")));
+        });
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_empty_keeper_key_fails_setup_without_showing_any_key() {
+        for bad in [None, Some(serde_json::json!({"hive": {"key": ""}}))] {
+            let h = harness(Arc::new(AlwaysHealthy));
+            h.engine.with(|s| {
+                let path = (
+                    LOCAL_INIT_CONTAINER.to_string(),
+                    "/seed/login-keeper/seed.json".to_string(),
+                );
+                match &bad {
+                    None => {
+                        s.files.remove(&path);
+                    }
+                    Some(peers) => {
+                        let mut v: serde_json::Value =
+                            serde_json::from_slice(&keeper_seed_json("login-keeper", "x")).unwrap();
+                        v["peers"] = peers.clone();
+                        s.files.insert(path, v.to_string().into_bytes());
+                    }
+                }
+            });
+            let err = h.orch.init(test_config(), &user(), None).await.unwrap_err();
+            assert!(err.contains("login-keeper"), "{err}");
+            assert!(!err.contains(AUTH_KEEPER_KEY));
+            // Nothing half stored, setup not marked done, init container gone.
+            assert!(!keeper_keys_present(&h.orch.secrets).unwrap());
+            assert_eq!(
+                h.orch.secrets.get(&keeper_key_name("auth-keeper")).unwrap(),
+                None
+            );
+            assert!(!h
+                .orch
+                .paths
+                .load_config()
+                .unwrap()
+                .map(|c| c.initialized)
+                .unwrap_or(false));
+            h.engine
+                .with(|s| assert!(!s.containers.contains_key(LOCAL_INIT_CONTAINER)));
+            let events = h.events.lock().unwrap().clone();
+            assert!(events
+                .iter()
+                .all(|e| !e.message.contains(AUTH_KEEPER_KEY)
+                    && !e.message.contains(LOGIN_KEEPER_KEY)));
+        }
+    }
+
+    #[tokio::test]
+    async fn setup_can_be_retried_after_a_missing_keeper_key() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        let path = (
+            LOCAL_INIT_CONTAINER.to_string(),
+            "/seed/auth-keeper/seed.json".to_string(),
+        );
+        let saved = h.engine.with(|s| s.files.remove(&path)).unwrap();
+        assert!(h.orch.init(test_config(), &user(), None).await.is_err());
+        h.engine.with(|s| {
+            s.files.insert(path, saved);
+        });
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        assert!(keeper_keys_present(&h.orch.secrets).unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_older_install_without_keeper_keys_still_starts() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        for k in KEEPERS {
+            h.orch.secrets.delete(&keeper_key_name(k)).unwrap();
+        }
+        assert!(!keeper_keys_present(&h.orch.secrets).unwrap());
+        h.orch.start().await.unwrap();
+        // One key is not enough.
+        h.orch
+            .secrets
+            .set(&keeper_key_name("auth-keeper"), AUTH_KEEPER_KEY)
+            .unwrap();
+        assert!(!keeper_keys_present(&h.orch.secrets).unwrap());
     }
 }

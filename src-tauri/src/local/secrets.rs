@@ -14,6 +14,28 @@ pub fn oidc_client_secret_key(fort: &str) -> String {
     format!("oidc.client_secret.{fort}")
 }
 
+/// The sign-in keepers, as named in `pylon local-init` (`--auth-keeper`,
+/// `--login-keeper`, `/seed/<keeper>/seed.json`).
+pub const KEEPERS: [&str; 2] = ["auth-keeper", "login-keeper"];
+
+/// Key of the Hive key Pylon issued to `keeper` (one of [`KEEPERS`]).
+pub fn keeper_key_name(keeper: &str) -> String {
+    format!("hive.keeper_key.{keeper}")
+}
+
+/// Whether both keepers' Hive keys are stored. False for an install set up
+/// before Pylon `v0.21.0`; those keys can't be made later without a reset.
+#[allow(dead_code)] // used by the keeper items (wi_3594b49c, wi_5ca2fd47)
+pub fn keeper_keys_present(store: &SecretStore) -> Result<bool, String> {
+    for k in KEEPERS {
+        match store.get(&keeper_key_name(k))? {
+            Some(v) if !v.trim().is_empty() => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 /// Key of the proxy and extra-certificate settings.
 pub const NETWORK_CONFIG_KEY: &str = "network-config";
 

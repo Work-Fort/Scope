@@ -25,7 +25,8 @@ use std::sync::OnceLock;
 
 /// The services, in start order.
 pub const SERVICES: [&str; 5] = ["pylon", "sharkfin", "hive", "flow", "combine"];
-/// Consumers of `pylon local-init` seeds.
+/// Consumers of `pylon local-init` seeds that have a service or the app. The
+/// keepers have seeds too, see [`secrets::KEEPERS`].
 pub const SEED_CONSUMERS: [&str; 5] = ["sharkfin", "hive", "flow", "combine", "scope"];
 /// On every container, volume and network we create.
 pub const LABEL_LOCAL: &str = "dev.workfort.local";

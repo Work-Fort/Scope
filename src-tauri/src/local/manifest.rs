@@ -292,7 +292,7 @@ mod tests {
     fn embedded_manifest_pins_the_locked_versions() {
         let m = embedded();
         let img = |n: &str| m.service(n).unwrap().image.clone();
-        assert_eq!(img("pylon"), "ghcr.io/work-fort/pylon:v0.20.0");
+        assert_eq!(img("pylon"), "ghcr.io/work-fort/pylon:v0.21.0");
         assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.108.0");
         assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.60.0");
         assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.90.0");
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn digest_pins_replace_the_tag() {
         let r = ImageRef {
-            image: "ghcr.io/work-fort/pylon:v0.20.0".into(),
+            image: "ghcr.io/work-fort/pylon:v0.21.0".into(),
             digest: Some("sha256:abc".into()),
         };
         assert_eq!(r.reference(), "ghcr.io/work-fort/pylon@sha256:abc");
@@ -330,10 +330,10 @@ mod tests {
         };
         assert_eq!(r.reference(), "localhost:5000/pylon@sha256:abc");
         let r = ImageRef {
-            image: "ghcr.io/work-fort/pylon:v0.20.0".into(),
+            image: "ghcr.io/work-fort/pylon:v0.21.0".into(),
             digest: None,
         };
-        assert_eq!(r.reference(), "ghcr.io/work-fort/pylon:v0.20.0");
+        assert_eq!(r.reference(), "ghcr.io/work-fort/pylon:v0.21.0");
     }
 
     const D1: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -347,33 +347,33 @@ mod tests {
 
     #[test]
     fn channel_updates_must_be_pinned_compatible_and_newer() {
-        let pinned = img("ghcr.io/work-fort/pylon:v0.20.0", None);
+        let pinned = img("ghcr.io/work-fort/pylon:v0.21.0", None);
         assert!(compatible_update(
             &pinned,
-            &img("ghcr.io/work-fort/pylon:v0.20.3", Some(D1))
+            &img("ghcr.io/work-fort/pylon:v0.21.3", Some(D1))
         ));
         // Same version, rebuilt: only when this build pins no digest.
         assert!(compatible_update(
             &pinned,
-            &img("ghcr.io/work-fort/pylon:v0.20.0", Some(D1))
+            &img("ghcr.io/work-fort/pylon:v0.21.0", Some(D1))
         ));
-        let pinned_d = img("ghcr.io/work-fort/pylon:v0.20.0", Some(D1));
+        let pinned_d = img("ghcr.io/work-fort/pylon:v0.21.0", Some(D1));
         assert!(!compatible_update(
             &pinned_d,
-            &img("ghcr.io/work-fort/pylon:v0.20.0", Some(D1))
+            &img("ghcr.io/work-fort/pylon:v0.21.0", Some(D1))
         ));
         // No digest, a bad digest, another repo, an older or incompatible version.
         assert!(!compatible_update(
             &pinned,
-            &img("ghcr.io/work-fort/pylon:v0.20.3", None)
+            &img("ghcr.io/work-fort/pylon:v0.21.3", None)
         ));
         assert!(!compatible_update(
             &pinned,
-            &img("ghcr.io/work-fort/pylon:v0.20.3", Some("sha256:abc"))
+            &img("ghcr.io/work-fort/pylon:v0.21.3", Some("sha256:abc"))
         ));
         assert!(!compatible_update(
             &pinned,
-            &img("ghcr.io/evil/pylon:v0.20.3", Some(D1))
+            &img("ghcr.io/evil/pylon:v0.21.3", Some(D1))
         ));
         assert!(!compatible_update(
             &pinned,
@@ -381,7 +381,7 @@ mod tests {
         ));
         assert!(!compatible_update(
             &pinned,
-            &img("ghcr.io/work-fort/pylon:v0.21.0", Some(D1))
+            &img("ghcr.io/work-fort/pylon:v0.22.0", Some(D1))
         ));
         assert!(!compatible_update(
             &pinned,

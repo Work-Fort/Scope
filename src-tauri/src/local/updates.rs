@@ -777,9 +777,9 @@ mod tests {
         assert_eq!(pylon.kind, ComponentKind::Service);
         assert_eq!(
             pylon.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.20.0")
+            Some("v0.21.0")
         );
-        assert_eq!(pylon.target.version.as_deref(), Some("v0.20.0"));
+        assert_eq!(pylon.target.version.as_deref(), Some("v0.21.0"));
         let acp = u.component("adjutant-acp").unwrap();
         assert_eq!(acp.kind, ComponentKind::WorkerRuntime);
         assert!(!acp.pending);
@@ -1005,7 +1005,7 @@ mod tests {
             removed.contains(&"sha256:acp-old".to_string()),
             "{removed:?}"
         );
-        assert!(removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.20.0".to_string()));
+        assert!(removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.21.0".to_string()));
         assert!(!removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.20.1".to_string()));
         assert!(!removed.contains(&"sha256:ghcr.io/work-fort/hive:v0.60.0".to_string()));
         let events = h.events.lock().unwrap();
