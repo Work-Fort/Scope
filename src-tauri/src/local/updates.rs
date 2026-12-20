@@ -920,7 +920,7 @@ mod tests {
         // The same tag was pulled again and now names another image.
         h.engine.with(|s| {
             s.image_ids.insert(
-                "ghcr.io/work-fort/combine:v0.22.0".into(),
+                "ghcr.io/work-fort/combine:v0.30.2".into(),
                 "sha256:new".into(),
             )
         });
@@ -1232,7 +1232,7 @@ mod tests {
             images: BTreeMap::from([(
                 "sharkfin".into(),
                 crate::local::manifest::ImageRef {
-                    image: "ghcr.io/work-fort/sharkfin:v0.108.4".into(),
+                    image: "ghcr.io/work-fort/sharkfin:v0.117.1".into(),
                     digest: Some(d.into()),
                 },
             )]),

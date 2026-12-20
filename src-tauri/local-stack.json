@@ -18,7 +18,7 @@
     },
     {
       "name": "sharkfin",
-      "image": "ghcr.io/work-fort/sharkfin:v0.108.0",
+      "image": "ghcr.io/work-fort/sharkfin:v0.117.0",
       "digest": null,
       "owner": "0:0",
       "ports": [{ "name": "http", "container": 16000, "host_offset": 1 }],
@@ -46,7 +46,7 @@
     },
     {
       "name": "combine",
-      "image": "ghcr.io/work-fort/combine:v0.22.0",
+      "image": "ghcr.io/work-fort/combine:v0.30.2",
       "digest": null,
       "owner": "0:0",
       "ports": [
