@@ -135,7 +135,7 @@ const ServicePage: Component = () => {
   const handleModule = (mod: ServiceModule | null) => {
     ctx.setSidebarMount(
       mod?.mountSidebar && mod?.unmountSidebar
-        ? { mount: mod.mountSidebar.bind(mod), unmount: mod.unmountSidebar.bind(mod) }
+        ? { mount: mod.mountSidebar.bind(mod), unmount: mod.unmountSidebar.bind(mod), service: params.service }
         : undefined,
     );
   };

@@ -1,4 +1,4 @@
-import { type Component, Show, For, onCleanup, createEffect } from 'solid-js';
+import { type Component, Show, For, onCleanup, createEffect, createSignal } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import NavBar from './nav-bar';
 import { sortedBanners, dismissBanner } from '../stores/banners';
@@ -12,10 +12,20 @@ import {
   sidebarSwipe,
   watchMediaQuery,
 } from '../lib/mobile-back';
+import {
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  hasBridge,
+  readSidebarWidth,
+  saveSidebarWidth,
+  subscribeSidebarWidth,
+} from '../lib/sidebar-width';
 
 export interface SidebarMount {
   mount(el: HTMLElement): void;
   unmount(el: HTMLElement): void;
+  /** Service name; keys the persisted sidebar width. */
+  service?: string;
 }
 
 const ShellLayout: Component<{
@@ -47,7 +57,29 @@ const ShellLayout: Component<{
   const back = createShellBack({ closeSidebar });
   createEffect(sidebarOverlayOpen, (open) => back.setSidebarOpen(open));
 
+  // Desktop sidebar width, per service, from the `scope` preferences. Derived
+  // synchronously from the service + a revision bumped on preference changes, so
+  // <void-sidebar> gets the saved width on its very first render (no flash).
+  const [prefsRev, setPrefsRev] = createSignal(0);
+  const width = () => {
+    prefsRev();
+    return readSidebarWidth(props.sidebar?.service);
+  };
+  const [local, setLocal] = createSignal<{ service?: string; px: number } | undefined>();
+  const shownWidth = () => {
+    const l = local();
+    const w = width();
+    return l && l.service === props.sidebar?.service && !hasBridge() ? l.px : w;
+  };
+  const stopPrefs = subscribeSidebarWidth(() => setPrefsRev((n) => n + 1));
+  const onResize = (e: { detail?: { width?: string } }) => {
+    const px = saveSidebarWidth(props.sidebar?.service, e.detail?.width);
+    // Bridge absent: the local revision still re-derives nothing, so keep the
+    // dragged width via a local override.
+    if (px !== undefined) setLocal({ service: props.sidebar?.service, px });
+  };
   onCleanup(() => {
+    stopPrefs();
     media.dispose();
     back.dispose();
   });
@@ -118,7 +150,19 @@ const ShellLayout: Component<{
             closeSidebar();
           }}
         >
-          <div ref={sidebarRef} style="display:contents" />
+          <void-sidebar
+            class="shell-sidebar-frame"
+            resizable={!isMobile()}
+            width={isMobile() ? undefined : `${shownWidth()}px`}
+            min-width={`${SIDEBAR_MIN_WIDTH}px`}
+            max-width={`${SIDEBAR_MAX_WIDTH}px`}
+            ref={voidOn('void-sidebar', 'void-resize', onResize as never)}
+          >
+            <div ref={sidebarRef} class="shell-sidebar-content" />
+            <Show when={!isMobile()}>
+              <void-sidebar-separator />
+            </Show>
+          </void-sidebar>
         </aside>
         <Show when={sidebarOpen()}>
           <div class="shell-sidebar-backdrop" onClick={() => closeSidebar()} />
