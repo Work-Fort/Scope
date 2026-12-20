@@ -4,15 +4,19 @@ import {
   LOCAL_BOOT_PROGRESS_EVENT,
   listenTauri,
   localApplyNetworkConfig,
+  localDownloadTools,
   localGetNetworkConfig,
   localInit,
   localPreflight,
   localScanLlmServers,
   localStart,
+  localStatus,
   localWizardStateGet,
   localWizardStateSet,
   type LocalBootProgress,
 } from '../mobile';
+import { hiveApi } from './hive-signin';
+import { seal } from '../seal';
 import { createProvider, listProviders, testProvider, updateProvider } from './flow-providers';
 import { ensureLocalSession } from './local-session';
 import type { PersistedWizardState, WizardDeps } from './controller';
@@ -62,6 +66,10 @@ export function createWizardDeps(nav: WizardNavigation): WizardDeps {
       navigateDeepLink(LOCAL_GENERAL_ROUTE, '', loc.pathname, nav.navigate, loc.search);
     },
     openTeamFort: () => nav.navigate('/forts/default'),
+    localStatus: () => localStatus(),
+    downloadTools: (kind) => localDownloadTools(kind),
+    hive: hiveApi,
+    seal: (params) => seal(params),
     onBootProgress: (handler) => listenTauri<LocalBootProgress>(LOCAL_BOOT_PROGRESS_EVENT, handler),
   };
 }

@@ -6,7 +6,7 @@ import { createSyncSignal } from '../lib/sync-signal';
 import { voidOn } from '../lib/void-events';
 import { createWizardDeps } from '../lib/onboarding/deps';
 import { WizardController, type Screen, type WizardState } from '../lib/onboarding/controller';
-import { PROVIDERS, providerById } from '../lib/onboarding/providers';
+import { programById, providerById } from '../lib/onboarding/providers';
 import type { LocalLlmServer } from '../lib/mobile';
 
 const SERVER_NAMES: Record<LocalLlmServer['kind'], string> = {
@@ -18,7 +18,13 @@ const SERVER_NAMES: Record<LocalLlmServer['kind'], string> = {
 /** Screens with the quiet status line (nothing may look busy before the click). */
 const NO_STATUS: readonly Screen[] = ['welcome', 'starting', 'proxy'];
 /** Screens whose status line carries the quiet Proxy settings button. */
-const PROXY_BUTTON: readonly Screen[] = ['provider', 'connect-key', 'connect-local', 'connect-local-found'];
+const PROXY_BUTTON: readonly Screen[] = [
+  'provider',
+  'connect-key',
+  'connect-download',
+  'connect-local',
+  'connect-local-found',
+];
 
 type StateColor = 'default' | 'info' | 'success' | 'error';
 
@@ -70,6 +76,12 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
   const [localKey, setLocalKey] = createSignal('');
   const [model, setModel] = createSignal('');
   const [keyModel, setKeyModel] = createSignal('');
+  // The code or address typed on the sign-in screen: a secret, memory only.
+  const [answer, setAnswer] = createSignal('');
+  const [copied, setCopied] = createSignal<'' | 'link' | 'code'>('');
+  const [copyFailed, setCopyFailed] = createSignal('');
+  let lastEpoch = -1;
+  let lastSignIn = false;
   const [proxy, setProxy] = createSignal('');
   const [proxyUser, setProxyUser] = createSignal('');
   const [proxyPassword, setProxyPassword] = createSignal('');
@@ -109,6 +121,16 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
       setModel(s.prefill.model);
     }
     lastPrefill = s.prefill;
+    // What was typed goes with the link it was for, and when the screen closes.
+    const epoch = s.signIn?.answerEpoch ?? -1;
+    if (!s.signIn || (epoch !== lastEpoch && lastEpoch !== -1)) {
+      setAnswer('');
+      setCopied('');
+      setCopyFailed('');
+    }
+    if (!!s.signIn !== lastSignIn && !s.signIn) setCopied('');
+    lastEpoch = epoch;
+    lastSignIn = !!s.signIn;
   });
   onCleanup(() => {
     unsubscribe();
@@ -120,6 +142,7 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
 
   const screen = () => st().screen;
   const provider = () => providerById(st().providerId);
+  const program = () => programById(st().providerId);
   /** Setup finished; only the hosted provider could not be reached. */
   const providerOnly = () => st().stack !== 'failed' && !!provider();
   const status = () => statusOf(st());
@@ -129,6 +152,22 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
   const submitKey = (e: Event) => {
     e.preventDefault();
     ctl.submitKey(apiKey(), keyModel());
+  };
+  const submitAnswer = (e: Event) => {
+    e.preventDefault();
+    const text = answer();
+    void ctl.submitSignInAnswer(text);
+  };
+  /** Copies a secret to the clipboard; when that fails, shows it to select. */
+  const copy = async (what: 'link' | 'code', text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyFailed('');
+      setCopied(what);
+    } catch {
+      setCopied('');
+      setCopyFailed(text);
+    }
   };
   const submitLocal = (e: Event) => {
     e.preventDefault();
@@ -302,6 +341,14 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
             <rect x="3" y="14" width="18" height="6" rx="1.5" />
             <path d="M7 7h.01M7 17h.01" />
           </symbol>
+          <symbol id="wz-spark" viewBox="0 0 24 24">
+            <path d="M12 3c.6 4.8 2.2 6.4 7 7-4.8.6-6.4 2.2-7 7-.6-4.8-2.2-6.4-7-7 4.8-.6 6.4-2.2 7-7Z" />
+            <path d="M19 17v4M17 19h4" />
+          </symbol>
+          <symbol id="wz-person" viewBox="0 0 24 24">
+            <circle cx="12" cy="8" r="4" />
+            <path d="M4 21c1-4 4-6 8-6s7 2 8 6" />
+          </symbol>
           <symbol id="wz-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
         </defs>
       </svg>
@@ -347,7 +394,7 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
             <section class="wizard__screen">
               <h1 data-void-type="title">Choose an AI provider</h1>
               <void-rows class="wizard__choices">
-                <For each={PROVIDERS} keyed={(p) => p.id}>
+                <For each={st().rows} keyed={(p) => p.id}>
                   {(p) => (
                     <void-row
                       role="button"
@@ -409,6 +456,221 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                 Next
               </void-button>
             </form>
+          </void-deck-item>
+
+          {/* connect-download: Antigravity */}
+          <void-deck-item name="connect-download">
+            <section class="wizard__screen">
+              <h1 data-void-type="title">Connect Antigravity</h1>
+              <FormError screen="connect-download" />
+              <p class="wizard__muted">
+                WorkFort downloads Antigravity from the official Google release site, about 150 MB.
+              </p>
+              <p class="wizard__muted">Every agent using this account can read its sign-in folder.</p>
+              <void-button
+                variant="filled"
+                size="lg"
+                data-wizard-download
+                onClick={() => ctl.downloadAndSignIn()}
+              >
+                Download &amp; Sign In
+              </void-button>
+            </section>
+          </void-deck-item>
+
+          {/* sign-in: not in the approved design */}
+          <void-deck-item name="sign-in">
+            <Show when={st().signIn}>
+              {(v) => (
+                <form class="wizard__screen" novalidate data-wizard-signin onSubmit={submitAnswer}>
+                  <h1 data-void-type="title">Sign in to {v().product}</h1>
+                  <Show when={v().finishing}>
+                    <p class="wizard__muted" role="status" data-signin-finishing>
+                      Setting up the model.
+                    </p>
+                  </Show>
+                  <Show when={v().finishError}>
+                    {(text) => (
+                      <>
+                        <void-alert color="error" role="alert" data-signin-finish-error>
+                          <void-alert-description>{text()}</void-alert-description>
+                        </void-alert>
+                        <void-button
+                          variant="filled"
+                          size="lg"
+                          type="button"
+                          data-signin-retry-finish
+                          onClick={() => void ctl.retryFinish()}
+                        >
+                          Try again
+                        </void-button>
+                      </>
+                    )}
+                  </Show>
+                  <Show when={!v().finishing && !v().finishError}>
+                    <Show when={v().error}>
+                      {(text) => (
+                        <void-alert color="error" role="alert" data-signin-error>
+                          <void-alert-description>{text()}</void-alert-description>
+                        </void-alert>
+                      )}
+                    </Show>
+                    <Show when={v().newLink}>
+                      <p class="wizard__muted" role="status" data-signin-new-link>
+                        This link is new. The earlier one no longer works.
+                      </p>
+                    </Show>
+                    <Show when={v().failedReason}>
+                      {(reason) => (
+                        <void-alert color="error" role="alert" data-signin-failed>
+                          <void-alert-description>{reason()}</void-alert-description>
+                        </void-alert>
+                      )}
+                    </Show>
+                    <Show when={v().stillWorks}>
+                      <p class="wizard__muted" role="status" data-signin-still-works>
+                        Your current sign-in still works.
+                      </p>
+                      <void-button
+                        size="lg"
+                        type="button"
+                        data-signin-continue-current
+                        onClick={() => void ctl.continueWithCurrentSignIn()}
+                      >
+                        Continue with it
+                      </void-button>
+                    </Show>
+                    <Show when={v().preparing && !v().slow}>
+                      <p class="wizard__muted" role="status" data-signin-preparing>
+                        Preparing the sign-in
+                      </p>
+                    </Show>
+                    <Show when={v().slow}>
+                      <p class="wizard__muted" role="status" data-signin-slow>
+                        The sign-in service isn’t answering yet. If the link arrives later, it will show up here.
+                      </p>
+                    </Show>
+                    <Show when={v().expired}>
+                      <p class="wizard__muted" role="status" data-signin-expired>
+                        This sign-in has run out. Start again to get a new link.
+                      </p>
+                    </Show>
+                    <Show when={v().unsafeLink}>
+                      <p class="wizard__muted" role="status" data-signin-unsafe>
+                        The sign-in page sent a link that is not safe to open, so it is not shown.
+                      </p>
+                    </Show>
+                    <Show when={v().url}>
+                      {(href) => (
+                        <div class="wizard__stack" data-signin-link>
+                          <p class="wizard__muted">Open the page and sign in there, then come back to this window.</p>
+                          <a
+                            class="wizard__link"
+                            href={href()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-signin-url
+                          >
+                            Open the {v().product} sign-in page
+                          </a>
+                          <div class="wizard__actions">
+                            <void-button
+                              size="sm"
+                              type="button"
+                              data-signin-copy-link
+                              onClick={() => void copy('link', href())}
+                            >
+                              Copy link
+                            </void-button>
+                            <Show when={copied() === 'link'}>
+                              <span data-void-type="caption" role="status">
+                                Link copied.
+                              </span>
+                            </Show>
+                          </div>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={v().userCode}>
+                      {(code) => (
+                        <div class="wizard__stack" data-signin-code>
+                          <p class="wizard__muted">Enter this code on that page:</p>
+                          <strong class="wizard__code" data-signin-user-code>
+                            {code()}
+                          </strong>
+                          <div class="wizard__actions">
+                            <void-button
+                              size="sm"
+                              type="button"
+                              data-signin-copy-code
+                              onClick={() => void copy('code', code())}
+                            >
+                              Copy code
+                            </void-button>
+                            <Show when={copied() === 'code'}>
+                              <span data-void-type="caption" role="status">
+                                Code copied.
+                              </span>
+                            </Show>
+                          </div>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={copyFailed()}>
+                      {(text) => (
+                        <div role="status" data-signin-copy-failed>
+                          <p class="wizard__muted">It could not be copied. Select the text below and copy it yourself:</p>
+                          <p class="wizard__select">{text()}</p>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={v().needsInput}>
+                      <void-field
+                        label="Code"
+                        helper={
+                          program()?.id === 'antigravity'
+                            ? 'Paste the code from the sign-in page. The whole address of the last page also works.'
+                            : 'Paste the code from the sign-in page.'
+                        }
+                      >
+                        <void-input
+                          name="answer"
+                          autocomplete="off"
+                          data-signin-answer
+                          prop:value={answer()}
+                          ref={voidOn('void-input', 'void-input', (e) => setAnswer(e.detail.value))}
+                        />
+                      </void-field>
+                      <void-button variant="filled" type="submit" size="lg" disabled={v().busy} data-signin-send>
+                        Continue
+                      </void-button>
+                    </Show>
+                    <Show when={v().checking}>
+                      <p class="wizard__muted" role="status" data-signin-checking>
+                        <Show
+                          when={v().checkingSlow}
+                          fallback="Checking the code. This can take up to 2 minutes."
+                        >
+                          Checking the code is taking longer than usual. You can keep waiting, or try again with a new link.
+                        </Show>
+                      </p>
+                    </Show>
+                    <Show when={v().slow || v().checkingSlow || v().expired || !!v().failedReason}>
+                      <void-button
+                        variant={v().stillWorks ? 'outline' : 'filled'}
+                        size="lg"
+                        type="button"
+                        disabled={v().busy}
+                        data-signin-try-again
+                        onClick={() => void ctl.signInTryAgain()}
+                      >
+                        {v().expired ? 'Start again' : 'Try again'}
+                      </void-button>
+                    </Show>
+                  </Show>
+                </form>
+              )}
+            </Show>
           </void-deck-item>
 
           {/* connect-local */}
@@ -500,7 +762,9 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
           <void-deck-item name="starting">
             <section class="wizard__screen wizard__screen--center">
               <h1 data-void-type="title">Getting WorkFort ready</h1>
-              <p class="wizard__muted">This takes a minute or two.</p>
+              <p class="wizard__muted" data-wizard-step>
+                {st().step ?? 'This takes a minute or two.'}
+              </p>
               <void-progress
                 prop:value={
                   st().providerPhase === 'saving' || st().providerPhase === 'testing'

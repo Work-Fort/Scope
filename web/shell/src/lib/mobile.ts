@@ -442,11 +442,38 @@ export interface LocalServiceStatus {
   url: string | null;
 }
 
+/** What `local_status` shows of a sign-in keeper (`keepers` in `LocalStatus`). */
+export interface LocalKeeperStatus {
+  name: string;
+  enabled: boolean;
+  /** This install has the keeper's key. */
+  has_key: boolean;
+  state: string;
+}
+
 export interface LocalStatus {
   initialized: boolean;
   port_base: number | null;
   pylon_url: string | null;
   services: LocalServiceStatus[];
+  /** Absent in answers of older apps. */
+  keepers?: LocalKeeperStatus[];
+}
+
+/** One tool of a `local_download_tools` run. */
+export interface LocalToolReport {
+  name: string;
+  state: string;
+  ok: boolean;
+  version?: string | null;
+  recovery?: string | null;
+}
+
+/** The answer of `local_download_tools`: the call can succeed while one tool failed. */
+export interface LocalToolsRun {
+  exit_code: number;
+  outcome: { ok: boolean; interrupted: boolean; network_problem: boolean; tools: LocalToolReport[] } | null;
+  log_tail?: string | null;
 }
 
 /** One `local://boot-progress` event. */
@@ -516,6 +543,11 @@ export function localStart(): Promise<LocalStatus> {
 
 export function localStatus(): Promise<LocalStatus> {
   return desktopOnly('local_status');
+}
+
+/** Downloads the vendor tools of a sign-in provider (`antigravity` or `claude`). */
+export function localDownloadTools(kind: 'antigravity' | 'claude'): Promise<LocalToolsRun> {
+  return desktopOnly('local_download_tools', { kind });
 }
 
 export function localGetNetworkConfig(): Promise<LocalNetworkConfigView> {
