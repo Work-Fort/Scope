@@ -59,9 +59,9 @@
     }
   ],
   "adjutant": {
-    "native": { "image": "ghcr.io/work-fort/adjutant-native:v0.77.0", "digest": null },
-    "acp": { "image": "ghcr.io/work-fort/adjutant-acp:v0.77.0", "digest": null },
-    "tools_updater": { "image": "ghcr.io/work-fort/adjutant-tools-updater:v0.77.0", "digest": null }
+    "native": { "image": "ghcr.io/work-fort/adjutant-native:v0.77.1", "digest": null },
+    "acp": { "image": "ghcr.io/work-fort/adjutant-acp:v0.77.1", "digest": null },
+    "tools_updater": { "image": "ghcr.io/work-fort/adjutant-tools-updater:v0.77.1", "digest": null }
   },
   "keepers": {
     "auth-keeper": { "enabled": false },

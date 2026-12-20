@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(acp.reason.as_deref(), Some("new_version"));
         assert_eq!(
             acp.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.77.0")
+            Some("v0.77.1")
         );
         assert_eq!(acp.target.version.as_deref(), Some("v0.78.0"));
         assert!(u.fingerprint.is_some());
@@ -936,7 +936,7 @@ mod tests {
         let h = initialized("vol-workers").await;
         let mut w = ContainerSpec::new(
             "workfort-adjutant-wi_1",
-            "ghcr.io/work-fort/adjutant-acp:v0.77.0",
+            "ghcr.io/work-fort/adjutant-acp:v0.77.1",
         );
         w.labels = crate::local::bootstrap::labels(&[(WORKER_LABEL, "wi_1")]);
         h.engine.create_container(&w).await.unwrap();
@@ -950,7 +950,7 @@ mod tests {
             vec![ActiveWorker {
                 name: "workfort-adjutant-wi_1".into(),
                 work_item: Some("wi_1".into()),
-                image: "ghcr.io/work-fort/adjutant-acp:v0.77.0".into(),
+                image: "ghcr.io/work-fort/adjutant-acp:v0.77.1".into(),
             }]
         );
     }
@@ -1214,8 +1214,8 @@ mod tests {
             images_to_pull(m, &u),
             vec![
                 "ghcr.io/work-fort/flow:v0.95.1",
-                "ghcr.io/work-fort/adjutant-acp:v0.77.0",
-                "ghcr.io/work-fort/adjutant-tools-updater:v0.77.0",
+                "ghcr.io/work-fort/adjutant-acp:v0.77.1",
+                "ghcr.io/work-fort/adjutant-tools-updater:v0.77.1",
             ]
         );
     }

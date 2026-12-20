@@ -1396,11 +1396,11 @@ pub mod tests {
         assert_eq!(flow.env_value("XDG_STATE_HOME"), Some("/data"));
         assert_eq!(
             flow.env_value("FLOW_LOCAL_WORKER_IMAGE"),
-            Some("ghcr.io/work-fort/adjutant-acp:v0.77.0")
+            Some("ghcr.io/work-fort/adjutant-acp:v0.77.1")
         );
         assert_eq!(
             flow.env_value("FLOW_LOCAL_NATIVE_WORKER_IMAGE"),
-            Some("ghcr.io/work-fort/adjutant-native:v0.77.0")
+            Some("ghcr.io/work-fort/adjutant-native:v0.77.1")
         );
         assert_eq!(flow.env_value("FLOW_LOCAL_MAX_WORKERS"), Some("2"));
         let data: Vec<_> = flow

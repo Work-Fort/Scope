@@ -311,7 +311,7 @@ dropped capabilities, restart policy, the proxy settings from its own `workfort-
   the tools aren't downloaded yet, so the keeper starts; the tools updater writes into the same volume later, so the
   keeper sees them without a restart. Adjutant resolves `claude` only once, at its start, so the keeper gets
   `CLAUDE_CODE_EXECUTABLE=<tools path>/bin/claude` (from the manifest's tools path; the first keeper doesn't get it).
-  With that setting, `claude`, `agy` and `claude-agent-acp` are all found without a restart (Adjutant `v0.77.0`).
+  With that setting, `claude`, `agy` and `claude-agent-acp` are all found without a restart (Adjutant `v0.77.0`). Since Adjutant `v0.77.1` the login keeper looks for `claude` and `agy` again at each sign-in and each renewal.
 - **Folder** `<local-state>/login-keeper`, mode `0700`, a sibling of the first keeper's folder, never inside it.
 - **State volume** `workfort-login-keeper-state`, its own, mounted by no other container, kept across restarts and
   updates. It holds the complete sign-ins: if it is lost, people must sign in to Claude again. Only `local_reset`
