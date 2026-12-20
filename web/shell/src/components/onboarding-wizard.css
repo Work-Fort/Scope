@@ -1,0 +1,125 @@
+/* The Local WorkFort onboarding wizard. Colours, type and spacing come from
+   @voidable/theme tokens; the layout follows docs/design/onboarding-wizard/. */
+.wizard {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--void-color-bg);
+  color: var(--void-color-text);
+  font-family: var(--void-font-sans);
+}
+html[data-theme='dark'] .wizard {
+  --void-color-bg: var(--void-black);
+  --void-color-page: var(--void-black);
+}
+html[data-theme='light'] .wizard {
+  --void-color-bg: var(--void-white);
+  --void-color-page: var(--void-white);
+}
+
+.wizard__main {
+  position: relative;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+}
+.wizard__top {
+  position: absolute;
+  inset: var(--void-space-4) auto auto var(--void-space-4);
+  min-height: 2rem;
+  z-index: 2;
+}
+.wizard__top void-button[hidden] { display: none; }
+
+.wizard .ic {
+  width: 1.25em;
+  height: 1.25em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+.wizard void-button .ic { margin-inline-end: var(--void-space-1); }
+.wizard .ic.lead {
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--void-color-text-secondary);
+  margin-inline-end: var(--void-space-3);
+}
+.wizard .ic.chev { color: var(--void-color-text-tertiary); margin-inline-start: auto; }
+.wizard .ic.big { width: 3rem; height: 3rem; }
+.wizard .ic.ok { color: var(--void-color-text); }
+
+.wizard void-deck { flex: 1; width: 100%; display: block; }
+.wizard void-deck-item {
+  min-height: calc(100vh - 5rem);
+  min-height: calc(100dvh - 5rem);
+  box-sizing: border-box;
+}
+/* The deck focuses the new screen itself; only controls show a focus ring. */
+.wizard void-deck-item:focus,
+.wizard void-deck-item:focus-visible { outline: none; }
+
+.wizard__screen {
+  width: min(30rem, 100% - 2 * var(--void-space-6));
+  margin: 0 auto;
+  box-sizing: border-box;
+  min-height: inherit;
+  padding-block: 5rem 3rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--void-space-5);
+}
+.wizard__screen--center { align-items: center; text-align: center; }
+.wizard__screen--center > void-collapsible { width: 100%; text-align: start; }
+.wizard__screen h1 { margin: 0; }
+.wizard__screen p { margin: 0; }
+.wizard__muted { color: var(--void-color-text-secondary); }
+.wizard__emblem { width: 6rem; height: 6rem; margin-bottom: var(--void-space-2); }
+.wizard__screen--center > void-button { margin-top: var(--void-space-3); }
+.wizard__quiet {
+  color: var(--void-color-text-tertiary);
+  font-size: var(--void-text-sm);
+  text-decoration: none;
+  align-self: center;
+  padding: var(--void-space-2);
+  background: none;
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+.wizard__quiet:hover { color: var(--void-color-text); text-decoration: underline; }
+.wizard__choices void-row { cursor: pointer; }
+.wizard__choices void-row void-row-text { flex: 1; }
+.wizard__screen > void-button,
+form.wizard__screen > void-button { align-self: stretch; }
+.wizard__screen--center > void-button { align-self: center; }
+.wizard__screen void-progress { width: 100%; }
+
+.wizard__status {
+  position: absolute;
+  inset: auto 0 var(--void-space-4) 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--void-space-3);
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-tertiary);
+  pointer-events: none;
+}
+.wizard__status void-button { pointer-events: auto; }
+.wizard__status[hidden] { display: none; }
+/* One quiet colour for every Proxy settings button, also on "Getting WorkFort ready". */
+.wizard void-button.wizard__proxy-btn { color: var(--void-color-text-tertiary); }
+.wizard void-button.wizard__proxy-btn[hidden] { display: none; }
+.wizard__file { display: none; }
+.wizard__caption { color: var(--void-color-text-tertiary); font-size: var(--void-text-sm); overflow-wrap: anywhere; }

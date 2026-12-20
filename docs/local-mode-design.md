@@ -100,10 +100,53 @@ stack (if it's down) before the fort is activated. Discovery uses the existing P
 
 ### UI
 
-A third option on the fort setup screen, **"This computer (Local WorkFort)"**, next to Direct and Pylon. The flow:
-preflight checklist → "Initialize a local WorkFort cluster" → progress (pull, create, start, health) → automatic
-sign-in → fort is active. Generic pieces such as the step checklist, the progress log and the container-status row
-should be built as reusable `@voidable` components.
+Local WorkFort is set up by the **onboarding wizard**, a deck of single-focus screens in the desktop app
+(`web/shell/src/components/onboarding-wizard.tsx`; step logic in `web/shell/src/lib/onboarding/controller.ts`). The
+approved mock-ups are in `docs/design/onboarding-wizard/` (`node docs/design/onboarding-wizard/preview.mjs`); the
+screens built from the real code are in `docs/design/onboarding-wizard/screenshots/app/`.
+
+**When it shows.** At `/`, only in the desktop app, when the user has no fort (the fort list is empty and the
+built-in `default` fort has no sign-in). Also, after "Start Local WorkFort", while the only fort is `local` and its
+setup is not finished, so a closed app resumes. Never on Android, in a browser, or when a fort exists. "Connect to a
+team fort…" opens today's way of adding a fort (`/forts/default`).
+
+**Nothing runs before the click.** Opening the app reads the saved wizard state and does no port, socket or service
+scan. "Start Local WorkFort" starts, in the background and while the person is already on the provider screen:
+`local_preflight` (a missing engine, too little disk (under 10 GB), an unsupported CPU or no free port block stop here
+with one screen and "Try again"), then `local_init` (or `local_start` when already initialized), then the sign-in of
+the local user (Pylon logs them in without a prompt). Boot progress arrives as `local://boot-progress` events. Scanning
+for local model servers (`local_scan_llm_servers`) only runs when "Scan for local servers" is clicked.
+
+| Screen | What it does |
+|---|---|
+| `welcome` | Emblem, "Start Local WorkFort", quiet "Connect to a team fort…". |
+| `provider` | One row per provider in `lib/onboarding/providers.ts` (OpenAI, Anthropic, local or compatible model), then quiet "Skip for now". A row opens its screen at once. Antigravity, GitHub Copilot and Claude subscription follow with their sign-in service (`wi_0c4cd961`); adding one is a new row and a connect screen. |
+| `connect-key` | One key field, Enter or Next. |
+| `connect-local`, `connect-local-found` | "Scan for local servers" (click only) lists what answered; a click connects at once. Address, optional key and model are the manual way. |
+| `starting` | Progress, expandable Details, quiet Proxy settings. Shown while the stack comes up and while the provider is saved and tested. |
+| `ready` | "Open WorkFort", quiet "Add another provider". |
+| `fix-engine` | What to do (install or start Docker or Podman, free disk space…) and "Try again". |
+| `fix-network` | Opens by itself when a download or the provider test cannot connect: proxy address, user, password, certificate file, "Try again". |
+| `proxy` | The same fields, opened from the quiet "Proxy settings" button; Save and Back return to the same screen. |
+
+**Providers.** The provider is saved in Flow (`POST /forts/local/api/flow/v1/agent-providers`, kinds `anthropic` and
+`openai_compatible`, which needs a base URL), then tested (`POST …/{id}/test`, up to 120 s); the first provider becomes
+the default. A key typed before the stack is up stays in memory only (never in the saved wizard state, logs, URLs or
+browser storage), the wizard waits on `starting`, then saves and tests it once Flow is healthy. A failed test returns
+to the form with the reason and what was typed; a second try updates the provider that was created. Page and key never
+meet again after the save: the field is emptied.
+
+**Proxy settings** are saved with `local_apply_network_config`, which pushes them to Flow and Combine; afterwards the
+wizard retries what failed. The page never receives a saved password: the password field stays empty and, when it is
+left empty while a password is saved, the page asks Rust to keep the stored user name and password
+(`keep_credentials`). The certificate is chosen with a file picker and sent as PEM text.
+
+**Resume and finish.** `local_wizard_state_set` holds only `{version, started, providerSaved, skipped, done, step}`.
+After a restart the wizard continues at the provider list (setup had started, no provider saved) or at `ready`
+(through `starting` until the stack is up). "Open WorkFort" calls `completeLocalOnboarding` (starts the first agent and
+opens #general); if that fails the screen shows the error with "Try again" and "Open #general anyway". "Skip for now"
+finishes setup without starting the agent and opens `/forts/local`. Either way the state becomes `done` and the wizard
+never shows again. Settings pages for providers and network are separate work.
 
 **Mobile (Android/iOS): no mode selection.** Phones have no container runtime, so the Local WorkFort option is
 never shown there and the setup screen keeps only the existing remote options (Direct / Pylon). The orchestrator

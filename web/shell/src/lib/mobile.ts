@@ -403,6 +403,145 @@ export async function localBootstrapOnboardingAgent(
   return invokeTauri<LocalOnboardingAgent>('local_bootstrap_onboarding_agent', { profile: profile ?? null });
 }
 
+// ── Local WorkFort setup (`local/commands.rs`) ──────────────────────────
+
+export interface LocalEngineInfo {
+  flavor: string;
+  arch: string;
+  mem_total: number;
+  [key: string]: unknown;
+}
+
+export interface LocalPreflightReport {
+  engine: LocalEngineInfo | null;
+  engine_endpoint: string | null;
+  arch_supported: boolean;
+  resources: {
+    mem_total_bytes: number;
+    disk_free_bytes: number | null;
+    concurrency_hint: number;
+    warnings: string[];
+  } | null;
+  port_block: { base: number; size: number } | null;
+  port_error: string | null;
+  host_alias: string | null;
+  initialized: boolean;
+  /** Install guidance when no engine answered. */
+  guidance: string | null;
+}
+
+export interface LocalServiceStatus {
+  name: string;
+  state: string;
+  healthy: boolean;
+  url: string | null;
+}
+
+export interface LocalStatus {
+  initialized: boolean;
+  port_base: number | null;
+  pylon_url: string | null;
+  services: LocalServiceStatus[];
+}
+
+/** One `local://boot-progress` event. */
+export interface LocalBootProgress {
+  step: string;
+  service?: string;
+  status: 'running' | 'done' | 'error';
+  message: string;
+}
+
+export const LOCAL_BOOT_PROGRESS_EVENT = 'local://boot-progress';
+
+export interface LocalNetworkConfig {
+  http_proxy?: string | null;
+  https_proxy?: string | null;
+  proxy_username?: string | null;
+  proxy_password?: string | null;
+  no_proxy?: string | null;
+  extra_ca_pem?: string | null;
+}
+
+/** What the app shows of the saved settings: never the user name or password. */
+export interface LocalNetworkConfigView {
+  http_proxy: string | null;
+  https_proxy: string | null;
+  has_credentials: boolean;
+  no_proxy: string | null;
+  extra_ca_pem: string | null;
+  extra_ca_count: number;
+}
+
+export interface LocalApplyNetworkResult {
+  config: LocalNetworkConfigView;
+  pushed: { service: string; ok: boolean; error?: string }[];
+}
+
+export interface LocalLlmServer {
+  kind: 'ollama' | 'llama_cpp' | 'vllm';
+  port: number;
+  models: string[];
+  base_url: string;
+  openai_base_url: string;
+}
+
+function desktopOnly<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauriDesktop()) return Promise.reject(new Error('Local WorkFort needs the desktop app'));
+  return invokeTauri<T>(cmd, args);
+}
+
+export function localPreflight(engineEndpoint?: string): Promise<LocalPreflightReport> {
+  return desktopOnly('local_preflight', { engineEndpoint: engineEndpoint ?? null });
+}
+
+export function localInit(params: { engineEndpoint: string; portBase: number }): Promise<unknown> {
+  return desktopOnly('local_init', {
+    engineEndpoint: params.engineEndpoint,
+    portBase: params.portBase,
+    userName: null,
+    displayName: null,
+    maxWorkers: null,
+  });
+}
+
+export function localStart(): Promise<LocalStatus> {
+  return desktopOnly('local_start');
+}
+
+export function localStatus(): Promise<LocalStatus> {
+  return desktopOnly('local_status');
+}
+
+export function localGetNetworkConfig(): Promise<LocalNetworkConfigView> {
+  return desktopOnly('local_get_network_config');
+}
+
+/**
+ * Saves the proxy settings and pushes them to Flow and Combine. With
+ * `keepCredentials`, a stored user name and password stay when the config has
+ * none: the page never holds a saved password.
+ */
+export function localApplyNetworkConfig(
+  config: LocalNetworkConfig,
+  keepCredentials = false,
+): Promise<LocalApplyNetworkResult> {
+  return desktopOnly('local_apply_network_config', { config, fort: null, keepCredentials });
+}
+
+/** Looks for Ollama, llama.cpp and vLLM on this computer. Only call it on a click. */
+export function localScanLlmServers(): Promise<LocalLlmServer[]> {
+  return desktopOnly('local_scan_llm_servers', { hostAlias: null });
+}
+
+export function localWizardStateGet(): Promise<unknown | null> {
+  return desktopOnly('local_wizard_state_get');
+}
+
+export function localWizardStateSet(state: unknown): Promise<void> {
+  return desktopOnly('local_wizard_state_set', { state });
+}
+
 /** Opens an http(s) URL in the system browser (desktop), else a new tab. */
 export function openExternalUrl(url: string): void {
   if (isTauriDesktop()) {

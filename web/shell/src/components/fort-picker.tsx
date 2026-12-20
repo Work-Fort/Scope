@@ -1,10 +1,13 @@
 import { createMemo, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import { fetchForts, checkFortServices, type FortInfo } from '../lib/api';
-import { isTauri, peekPendingRoute } from '../lib/mobile';
+import { getOidcSession, isTauri, isTauriDesktop, localWizardStateGet, peekPendingRoute } from '../lib/mobile';
+import { LOCAL_FORT } from '../lib/local-onboarding';
+import { parsePersisted } from '../lib/onboarding/deps';
 import { getLastLocation } from '../lib/last-location';
 import { voidOn } from '../lib/void-events';
 import Redirect from './redirect';
+import OnboardingWizard from './onboarding-wizard';
 
 /** Names of the Pylon forts that expose any service over plain HTTP. */
 async function httpWarningsFor(forts: FortInfo[]): Promise<Record<string, boolean>> {
@@ -36,10 +39,29 @@ export function restoreTarget(fortNames: readonly string[]): string | null {
   return `/forts/${fort}${sub ?? ''}`;
 }
 
+/**
+ * Whether `/` shows the Local WorkFort wizard: only in the desktop app, for
+ * someone with no fort, or with only the local fort while its setup is still
+ * going on. Never on Android, in a browser, or when a fort exists.
+ */
+export async function wizardNeeded(forts: readonly FortInfo[]): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  if (forts.length === 0) {
+    // The desktop app's own "default" fort counts as a fort too.
+    return !(await getOidcSession('default').catch(() => null));
+  }
+  if (forts.length === 1 && forts[0].name === LOCAL_FORT) {
+    const saved = parsePersisted(await localWizardStateGet().catch(() => null));
+    return !!saved && saved.started && !saved.done;
+  }
+  return false;
+}
+
 const FortPicker: Component = () => {
   const navigate = useNavigate();
   const forts = createMemo(() => fetchForts());
   const httpWarnings = createMemo(() => httpWarningsFor(forts()));
+  const wizard = createMemo(() => wizardNeeded(forts()));
   const restore = createMemo(() => {
     const names = forts().map((f) => f.name);
     return restoreTarget(names.length === 0 && isTauri() ? ['default'] : names);
@@ -48,6 +70,9 @@ const FortPicker: Component = () => {
   return (
     <Loading fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
       <Switch fallback={<div class="shell-unavailable">No forts configured.</div>}>
+        <Match when={wizard()}>
+          <OnboardingWizard />
+        </Match>
         <Match when={restore()}>
           {(href) => <Redirect href={href()} />}
         </Match>

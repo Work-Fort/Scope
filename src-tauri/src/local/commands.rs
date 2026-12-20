@@ -503,10 +503,15 @@ pub struct ApplyNetworkResult {
 pub async fn local_apply_network_config(
     local: State<'_, LocalState>,
     state: State<'_, AppState>,
-    config: NetworkConfig,
+    mut config: NetworkConfig,
     fort: Option<String>,
+    keep_credentials: Option<bool>,
 ) -> Result<ApplyNetworkResult, String> {
     let secrets = local.secrets();
+    // The page never holds a saved password, so it asks to keep the stored one.
+    if keep_credentials.unwrap_or(false) {
+        network::keep_credentials(&mut config, &network::load(&secrets)?);
+    }
     network::save(&secrets, &config)?;
     let mut pushed = Vec::new();
     if let Some(cfg) = local.config()?.filter(|c| c.initialized) {

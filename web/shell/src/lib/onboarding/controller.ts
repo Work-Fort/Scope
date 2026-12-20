@@ -1,0 +1,744 @@
+/**
+ * The step logic of the Local WorkFort onboarding wizard (part 1). No DOM and no
+ * Tauri here: everything outside goes through {@link WizardDeps}, so the unit
+ * tests drive it with fakes.
+ *
+ * Rules the code keeps (see `docs/design/onboarding-wizard/`):
+ * - Nothing runs before "Start Local WorkFort"; scanning for local servers only
+ *   runs when {@link WizardController.scan} is called (a click).
+ * - A key lives in memory only, in {@link WizardController.pending}, until
+ *   Flow has it. It is never part of {@link WizardState}, the saved wizard
+ *   state, an error message or a URL.
+ */
+import type {
+  LocalApplyNetworkResult,
+  LocalBootProgress,
+  LocalLlmServer,
+  LocalNetworkConfig,
+  LocalNetworkConfigView,
+  LocalPreflightReport,
+  LocalStatus,
+} from '../mobile';
+import {
+  describeTestFailure,
+  type NewProvider,
+  type ProviderTestOutcome,
+  type SavedProvider,
+} from './flow-providers';
+import { providerById, type ProviderOption } from './providers';
+
+export type Screen =
+  | 'welcome'
+  | 'provider'
+  | 'connect-key'
+  | 'connect-local'
+  | 'connect-local-found'
+  | 'starting'
+  | 'ready'
+  | 'fix-engine'
+  | 'fix-network'
+  | 'proxy';
+
+export type Direction = 'forward' | 'backward';
+export type StackPhase = 'idle' | 'checking' | 'starting' | 'ready' | 'failed';
+
+/** Disk Local WorkFort needs (`DISK_WARN_BYTES` in `local/preflight.rs`). */
+export const MIN_DISK_BYTES = 10 * 2 ** 30;
+
+/** The saved wizard state. Holds no secret: only where the person got to. */
+export interface PersistedWizardState {
+  version: 1;
+  /** "Start Local WorkFort" was clicked. */
+  started: boolean;
+  providerSaved: boolean;
+  skipped: boolean;
+  /** The wizard is finished; it never shows again. */
+  done: boolean;
+  step: 'welcome' | 'provider' | 'ready';
+}
+
+export interface ProviderDraft {
+  /** The key, in memory only. */
+  secret?: string;
+  baseUrl?: string;
+  model?: string;
+}
+
+export interface WizardDeps {
+  preflight(): Promise<LocalPreflightReport>;
+  init(p: { engineEndpoint: string; portBase: number }): Promise<unknown>;
+  start(): Promise<LocalStatus>;
+  /** Signs the local user in (Pylon logs them in without a prompt). */
+  signIn(): Promise<void>;
+  loadState(): Promise<PersistedWizardState | null>;
+  saveState(state: PersistedWizardState | null): Promise<void>;
+  scanServers(): Promise<LocalLlmServer[]>;
+  getNetwork(): Promise<LocalNetworkConfigView>;
+  applyNetwork(config: LocalNetworkConfig, keepCredentials: boolean): Promise<LocalApplyNetworkResult>;
+  listProviders(): Promise<SavedProvider[]>;
+  createProvider(p: NewProvider): Promise<SavedProvider>;
+  updateProvider(id: string, patch: Partial<NewProvider>): Promise<SavedProvider>;
+  testProvider(id: string): Promise<ProviderTestOutcome>;
+  /** Starts the first agent and opens #general. Rejects when the agent did not start. */
+  completeOnboarding(): Promise<unknown>;
+  /** Opens Local WorkFort without starting the agent. */
+  openFort(): void;
+  /** Opens #general of Local WorkFort. */
+  openGeneral(): void;
+  /** Today's way of adding a fort. */
+  openTeamFort(): void;
+  /** Calls back for each `local://boot-progress` event; returns the unsubscribe. */
+  onBootProgress(handler: (p: LocalBootProgress) => void): Promise<() => void>;
+}
+
+export interface Blocker {
+  title: string;
+  text: string;
+}
+
+export interface ScanState {
+  status: 'idle' | 'scanning' | 'done';
+  servers: LocalLlmServer[];
+  /** Set after a scan that found nothing, or failed. */
+  note: string | null;
+}
+
+export type OpenState = 'idle' | 'opening' | 'failed';
+
+export interface WizardState {
+  /** False until the saved state is read. */
+  ready: boolean;
+  /** The wizard was finished before; show nothing. */
+  finished: boolean;
+  screen: Screen;
+  direction: Direction;
+  canGoBack: boolean;
+  stack: StackPhase;
+  /** 0 to 100. */
+  progress: number;
+  detail: string;
+  blocker: Blocker | null;
+  /** What failed, for `fix-network`. */
+  networkError: string | null;
+  providerId: string | null;
+  /** The reason a provider did not work; shown on its form. */
+  formError: string | null;
+  providerPhase: 'none' | 'saving' | 'testing' | 'saved';
+  providerSaved: boolean;
+  skipped: boolean;
+  scan: ScanState;
+  /** Fields the connect-local form takes over from a found server. */
+  prefill: { address: string; model: string } | null;
+  open: OpenState;
+  openError: string | null;
+  proxyError: string | null;
+  proxyBusy: boolean;
+  network: LocalNetworkConfigView | null;
+}
+
+/** The order of `local://boot-progress` steps, for the bar. */
+const BOOT_STEPS = ['pull', 'network', 'volumes', 'local_init', 'seed', 'start', 'health', 'seed_cleanup', 'register'];
+
+const NETWORK_FAILURE =
+  /x509|certificate|tls|proxy|no such host|dial tcp|i\/o timeout|timed out|connection (refused|reset)|network is unreachable|unreachable|pull(ing)? |lookup /i;
+
+/** True when an error from the stack looks like a failed connection. */
+export function looksLikeNetworkFailure(message: string): boolean {
+  return NETWORK_FAILURE.test(message);
+}
+
+/** The base URL Flow gets for an OpenAI-compatible server typed by hand. */
+export function normalizeBaseUrl(raw: string): string {
+  const text = raw.trim();
+  if (!text) return text;
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
+    if (url.pathname === '' || url.pathname === '/') url.pathname = '/v1';
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return text;
+  }
+}
+
+function message(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === 'object' && 'message' in err) return String((err as { message: unknown }).message);
+  return 'Something went wrong.';
+}
+
+const FAILURE_SCREENS: readonly Screen[] = ['fix-engine', 'fix-network'];
+
+export class WizardController {
+  private s: WizardState = {
+    ready: false,
+    finished: false,
+    screen: 'welcome',
+    direction: 'forward',
+    canGoBack: false,
+    stack: 'idle',
+    progress: 0,
+    detail: '',
+    blocker: null,
+    networkError: null,
+    providerId: null,
+    formError: null,
+    providerPhase: 'none',
+    providerSaved: false,
+    skipped: false,
+    scan: { status: 'idle', servers: [], note: null },
+    prefill: null,
+    open: 'idle',
+    openError: null,
+    proxyError: null,
+    proxyBusy: false,
+    network: null,
+  };
+  private listeners = new Set<(s: WizardState) => void>();
+  private history: Screen[] = [];
+  private started = false;
+  private done = false;
+  /** The provider to save once the stack is up. Memory only. */
+  private pendingProvider: { option: ProviderOption; draft: ProviderDraft } | null = null;
+  private waitingFor: 'ready' | 'return' | null = null;
+  private resumeScreen: Screen = 'provider';
+  private proxyReturn: Screen = 'provider';
+  private booting: Promise<void> | null = null;
+  private unlisten: (() => void) | null = null;
+  private disposed = false;
+
+  constructor(private readonly deps: WizardDeps) {}
+
+  get state(): WizardState {
+    return this.s;
+  }
+
+  /** The key and fields of the provider that waits for the stack; for tests only. */
+  get pending(): { option: ProviderOption; draft: ProviderDraft } | null {
+    return this.pendingProvider;
+  }
+
+  subscribe(fn: (s: WizardState) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.unlisten?.();
+    this.unlisten = null;
+    this.listeners.clear();
+  }
+
+  private set(patch: Partial<WizardState>): void {
+    this.s = { ...this.s, ...patch, canGoBack: this.canBack(patch.screen ?? this.s.screen) };
+    for (const fn of this.listeners) fn(this.s);
+  }
+
+  private canBack(screen: Screen): boolean {
+    return !['welcome', 'starting', 'ready'].includes(screen) && this.history.length > 0;
+  }
+
+  private go(screen: Screen, direction: Direction = 'forward', push = true): void {
+    if (screen === this.s.screen) return;
+    const from = this.s.screen;
+    // Back never lands on the progress screen or a failure screen.
+    const keep = from !== 'starting' && !FAILURE_SCREENS.includes(from);
+    if (push && direction === 'forward' && keep && this.history[this.history.length - 1] !== from) {
+      this.history.push(from);
+    }
+    this.set({ screen, direction });
+  }
+
+  /** Back to an earlier screen of this path, dropping the screens after it. */
+  private unwindTo(screen: Screen): void {
+    const at = this.history.lastIndexOf(screen);
+    if (at >= 0) this.history.length = at;
+    this.go(screen, 'backward', false);
+  }
+
+  // ── Start and resume ──────────────────────────────────────────────────
+
+  /** Reads the saved state and, if setup was already started, resumes it. */
+  async init(): Promise<void> {
+    let saved: PersistedWizardState | null = null;
+    try {
+      saved = await this.deps.loadState();
+    } catch {
+      saved = null;
+    }
+    if (this.disposed) return;
+    if (saved?.done) {
+      this.done = true;
+      this.set({ ready: true, finished: true });
+      return;
+    }
+    if (!saved?.started) {
+      this.set({ ready: true });
+      return;
+    }
+    this.started = true;
+    this.set({ providerSaved: saved.providerSaved, skipped: saved.skipped });
+    if (saved.providerSaved || saved.skipped) {
+      this.waitingFor = 'ready';
+      this.set({ ready: true, screen: 'starting', direction: 'forward' });
+    } else {
+      this.set({ ready: true, screen: 'provider', direction: 'forward' });
+    }
+    void this.boot();
+  }
+
+  /** "Start Local WorkFort": the first thing that runs. */
+  startLocal(): void {
+    if (this.s.screen !== 'welcome' && this.started) return;
+    this.go('provider');
+    if (this.started) return;
+    this.started = true;
+    this.persist();
+    void this.boot();
+  }
+
+  teamFort(): void {
+    this.deps.openTeamFort();
+  }
+
+  // ── The stack, in the background ──────────────────────────────────────
+
+  private async boot(): Promise<void> {
+    if (this.booting) return this.booting;
+    this.booting = this.runBoot().finally(() => {
+      this.booting = null;
+    });
+    return this.booting;
+  }
+
+  private progress(p: LocalBootProgress): void {
+    if (this.s.stack === 'ready' || this.s.stack === 'failed') return;
+    const at = BOOT_STEPS.indexOf(p.step);
+    const done = p.status === 'done' ? 1 : 0;
+    const fraction = at < 0 ? (p.step === 'done' ? 1 : 0) : (at + done) / BOOT_STEPS.length;
+    // Never goes backwards; stays below 100 until the stack is ready.
+    const progress = Math.max(this.s.progress, Math.min(95, Math.round(10 + fraction * 85)));
+    this.set({ progress, detail: p.message });
+  }
+
+  private async runBoot(): Promise<void> {
+    this.set({ stack: 'checking', progress: Math.max(this.s.progress, 5), detail: '', blocker: null, networkError: null });
+    try {
+      this.unlisten?.();
+      this.unlisten = await this.deps.onBootProgress((p) => this.progress(p));
+    } catch {
+      this.unlisten = null;
+    }
+    try {
+      const report = await this.deps.preflight();
+      const blocker = preflightBlocker(report);
+      if (blocker) return this.fail({ blocker });
+      this.set({ stack: 'starting', progress: Math.max(this.s.progress, 10) });
+      if (report.initialized) {
+        await this.deps.start();
+      } else {
+        await this.deps.init({
+          engineEndpoint: report.engine_endpoint ?? '',
+          portBase: report.port_block?.base ?? 0,
+        });
+      }
+      await this.deps.signIn();
+    } catch (err) {
+      const text = message(err);
+      if (looksLikeNetworkFailure(text)) return this.fail({ networkError: text });
+      return this.fail({ blocker: { title: 'WorkFort could not start', text } });
+    } finally {
+      this.unlisten?.();
+      this.unlisten = null;
+    }
+    if (this.disposed) return;
+    this.set({ stack: 'ready', progress: 100, detail: '', blocker: null, networkError: null });
+    await this.afterStackReady();
+  }
+
+  private fail(f: { blocker?: Blocker; networkError?: string }): void {
+    if (this.disposed) return;
+    const screen: Screen = f.blocker ? 'fix-engine' : 'fix-network';
+    if (!FAILURE_SCREENS.includes(this.s.screen) && this.s.screen !== 'proxy') {
+      this.resumeScreen = ['starting', 'ready', 'welcome'].includes(this.s.screen) ? 'provider' : this.s.screen;
+    }
+    this.set({
+      stack: 'failed',
+      blocker: f.blocker ?? null,
+      networkError: f.networkError ?? null,
+    });
+    if (this.s.screen !== 'proxy') this.go(screen);
+    if (f.networkError && !this.s.network) void this.loadNetwork();
+  }
+
+  /** "Try again" on a failure screen. */
+  async retry(): Promise<void> {
+    if (this.s.stack !== 'failed') return;
+    if (this.waitingFor !== 'ready' && !this.pendingProvider) this.waitingFor = 'return';
+    this.go('starting');
+    await this.boot();
+  }
+
+  private async afterStackReady(): Promise<void> {
+    if (this.pendingProvider) return this.saveProvider();
+    if (this.waitingFor === 'ready') {
+      this.waitingFor = null;
+      this.history.length = 0;
+      this.go('ready', 'forward', false);
+      this.persist();
+    } else if (this.waitingFor === 'return' && this.s.screen === 'starting') {
+      this.waitingFor = null;
+      this.go(this.resumeScreen, 'backward', false);
+    }
+  }
+
+  // ── Choosing a provider ───────────────────────────────────────────────
+
+  /** A row on the provider screen: goes straight on, no extra click. */
+  choose(providerId: string): void {
+    const option = providerById(providerId);
+    if (!option) return;
+    this.set({
+      providerId,
+      formError: null,
+      prefill: null,
+      scan: { status: 'idle', servers: [], note: null },
+    });
+    this.go(option.connect === 'key' ? 'connect-key' : 'connect-local');
+  }
+
+  /** Enter or Next on the key screen. */
+  submitKey(secret: string): void {
+    const option = providerById(this.s.providerId);
+    if (!option) return;
+    const key = secret.trim();
+    if (!key) {
+      this.set({ formError: 'Paste the API key first.' });
+      return;
+    }
+    this.submitProvider(option, { secret: key, baseUrl: option.baseUrl, model: option.model });
+  }
+
+  /** Next on the local model form. */
+  submitLocal(form: { address: string; key: string; model: string }): void {
+    const option = providerById('local');
+    if (!option) return;
+    const address = form.address.trim();
+    const model = form.model.trim();
+    if (!address) return this.set({ formError: 'Enter the address of the server.' });
+    if (!model) return this.set({ formError: 'Enter the name of the model.' });
+    this.set({ providerId: 'local' });
+    this.submitProvider(option, {
+      baseUrl: normalizeBaseUrl(address),
+      model,
+      secret: form.key.trim() || undefined,
+    });
+  }
+
+  /** A server in the scan result: connects and goes on at once. */
+  chooseServer(server: LocalLlmServer): void {
+    const option = providerById('local');
+    if (!option) return;
+    const model = server.models[0];
+    if (!model) {
+      this.set({
+        prefill: { address: server.openai_base_url, model: '' },
+        formError: 'That server has no models yet. Enter the name of one.',
+      });
+      this.unwindTo('connect-local');
+      return;
+    }
+    this.set({ providerId: 'local' });
+    this.submitProvider(option, { baseUrl: server.openai_base_url, model });
+  }
+
+  private submitProvider(option: ProviderOption, draft: ProviderDraft): void {
+    this.pendingProvider = { option, draft };
+    this.waitingFor = null;
+    this.set({ formError: null, providerPhase: 'none' });
+    this.go('starting');
+    if (this.s.stack === 'ready') void this.saveProvider();
+    else if (this.s.stack === 'failed') this.go(this.s.blocker ? 'fix-engine' : 'fix-network');
+  }
+
+  private async saveProvider(): Promise<void> {
+    const pending = this.pendingProvider;
+    if (!pending) return;
+    const { option, draft } = pending;
+    const body: NewProvider = {
+      name: option.flowName,
+      kind: option.kind,
+      model: draft.model ?? option.model ?? '',
+      ...(draft.baseUrl ? { base_url: draft.baseUrl } : {}),
+      ...(draft.secret ? { secret: draft.secret } : {}),
+    };
+    try {
+      this.set({ providerPhase: 'saving', detail: 'Saving the provider' });
+      const existing = (await this.deps.listProviders()).find((p) => p.name === body.name);
+      const saved = existing
+        ? await this.deps.updateProvider(existing.id, withoutKind(body))
+        : await this.deps.createProvider(body);
+      this.set({ providerPhase: 'testing', detail: 'Testing the provider' });
+      const outcome = await this.deps.testProvider(saved.id);
+      if (outcome.result !== 'ok') {
+        return this.providerFailed(option, describeTestFailure(outcome.result, outcome.model ?? body.model));
+      }
+    } catch (err) {
+      return this.providerFailed(option, message(err));
+    }
+    if (this.disposed) return;
+    // Flow has it: the key is not kept anywhere in the page.
+    this.pendingProvider = null;
+    this.waitingFor = null;
+    this.history.length = 0;
+    this.set({ providerPhase: 'saved', providerSaved: true, skipped: false, detail: '', formError: null, prefill: null });
+    this.go('ready', 'forward', false);
+    this.persist();
+  }
+
+  private providerFailed(option: ProviderOption, reason: string): void {
+    this.pendingProvider = null;
+    this.set({ providerPhase: 'none', formError: reason, detail: '' });
+    // Back to the form, with what the user typed still there.
+    this.unwindTo(option.connect === 'key' ? 'connect-key' : 'connect-local');
+  }
+
+  // ── Local servers: only on a click ────────────────────────────────────
+
+  async scan(): Promise<void> {
+    if (this.s.scan.status === 'scanning') return;
+    this.set({ scan: { status: 'scanning', servers: [], note: null } });
+    let servers: LocalLlmServer[] = [];
+    try {
+      servers = await this.deps.scanServers();
+    } catch (err) {
+      this.set({ scan: { status: 'done', servers: [], note: message(err) } });
+      return;
+    }
+    if (servers.length === 0) {
+      this.set({
+        scan: { status: 'done', servers: [], note: 'No local servers found. Enter an address below.' },
+      });
+      return;
+    }
+    this.set({ scan: { status: 'done', servers, note: null } });
+    this.go('connect-local-found');
+  }
+
+  /** "Enter an address instead" on the found screen. */
+  enterAddress(): void {
+    this.unwindTo('connect-local');
+  }
+
+  // ── Skip, add another, open ───────────────────────────────────────────
+
+  /** "Skip for now": setup still finishes; the agent is not started. */
+  skip(): void {
+    this.set({ skipped: true });
+    this.pendingProvider = null;
+    if (this.s.stack === 'ready') {
+      this.history.length = 0;
+      this.go('ready', 'forward', false);
+      this.persist();
+      return;
+    }
+    this.waitingFor = 'ready';
+    this.go('starting');
+    this.persist();
+    if (this.s.stack === 'failed') this.go(this.s.blocker ? 'fix-engine' : 'fix-network');
+  }
+
+  /** "Add another provider" on the ready screen. */
+  addAnother(): void {
+    this.set({ providerId: null, formError: null, providerPhase: 'none' });
+    this.go('provider');
+  }
+
+  /** "Open WorkFort". */
+  async openWorkFort(): Promise<void> {
+    if (this.s.open === 'opening') return;
+    this.set({ open: 'opening', openError: null });
+    if (!this.s.providerSaved) {
+      // Skipped: finish setup and open WorkFort without the agent.
+      await this.finish();
+      this.deps.openFort();
+      return;
+    }
+    try {
+      await this.deps.completeOnboarding();
+    } catch (err) {
+      this.set({ open: 'failed', openError: message(err) });
+      return;
+    }
+    await this.finish();
+    this.set({ open: 'idle' });
+  }
+
+  /** "Open #general anyway" after the agent failed to start. */
+  async openGeneralAnyway(): Promise<void> {
+    await this.finish();
+    this.deps.openGeneral();
+  }
+
+  private async finish(): Promise<void> {
+    this.done = true;
+    try {
+      await this.deps.saveState(this.snapshot());
+    } catch {
+      // The wizard is finished either way; a failed write only shows it once more.
+    }
+  }
+
+  // ── Back and proxy settings ───────────────────────────────────────────
+
+  back(): void {
+    if (!this.s.canGoBack) return;
+    let to = this.history.pop() ?? 'provider';
+    while (to === this.s.screen && this.history.length > 0) to = this.history.pop() as Screen;
+    this.set({ formError: null });
+    this.go(to, 'backward', false);
+  }
+
+  async openProxy(): Promise<void> {
+    if (this.s.screen === 'proxy') return;
+    this.proxyReturn = this.s.screen;
+    this.set({ proxyError: null });
+    this.go('proxy');
+    await this.loadNetwork();
+  }
+
+  /** The saved proxy settings as the page may see them: never the password. */
+  private async loadNetwork(): Promise<void> {
+    try {
+      this.set({ network: await this.deps.getNetwork() });
+    } catch (err) {
+      this.set({ proxyError: message(err) });
+    }
+  }
+
+  /**
+   * Saves the proxy settings, then returns to where the person was and retries
+   * what failed. Without a password the saved one stays.
+   */
+  async saveProxy(form: { address: string; user: string; password: string; caPem: string | null }): Promise<boolean> {
+    if (this.s.proxyBusy) return false;
+    const address = form.address.trim();
+    const config: LocalNetworkConfig = {
+      http_proxy: address || null,
+      https_proxy: address || null,
+      proxy_username: form.user.trim() || null,
+      proxy_password: form.password || null,
+      no_proxy: this.s.network?.no_proxy ?? null,
+      extra_ca_pem: form.caPem ?? this.s.network?.extra_ca_pem ?? null,
+    };
+    const keep = !!this.s.network?.has_credentials && !config.proxy_username && !config.proxy_password;
+    this.set({ proxyBusy: true, proxyError: null });
+    try {
+      const res = await this.deps.applyNetwork(config, keep);
+      this.set({ network: res.config });
+    } catch (err) {
+      this.set({ proxyBusy: false, proxyError: message(err) });
+      return false;
+    }
+    this.set({ proxyBusy: false });
+    const failed = this.s.stack === 'failed';
+    const target = this.s.screen === 'proxy' ? this.proxyReturn : this.s.screen;
+    if (this.s.screen === 'proxy') this.unwindTo(target);
+    if (failed) await this.retry();
+    return true;
+  }
+
+  /** "Try again" on `fix-network`: saves what was typed, then retries. */
+  async saveAndRetry(form: { address: string; user: string; password: string; caPem: string | null }): Promise<boolean> {
+    if (this.s.proxyBusy) return false;
+    const address = form.address.trim();
+    const touched = address || form.user.trim() || form.password || form.caPem;
+    if (touched) {
+      const ok = await this.applyOnly(form);
+      if (!ok) return false;
+    }
+    await this.retry();
+    return true;
+  }
+
+  private async applyOnly(form: { address: string; user: string; password: string; caPem: string | null }): Promise<boolean> {
+    const address = form.address.trim();
+    const net = this.s.network ?? (await this.deps.getNetwork().catch(() => null));
+    const config: LocalNetworkConfig = {
+      http_proxy: address || net?.http_proxy || null,
+      https_proxy: address || net?.https_proxy || null,
+      proxy_username: form.user.trim() || null,
+      proxy_password: form.password || null,
+      no_proxy: net?.no_proxy ?? null,
+      extra_ca_pem: form.caPem ?? net?.extra_ca_pem ?? null,
+    };
+    const keep = !!net?.has_credentials && !config.proxy_username && !config.proxy_password;
+    this.set({ proxyBusy: true, proxyError: null });
+    try {
+      const res = await this.deps.applyNetwork(config, keep);
+      this.set({ network: res.config, proxyBusy: false });
+      return true;
+    } catch (err) {
+      this.set({ proxyBusy: false, proxyError: message(err) });
+      return false;
+    }
+  }
+
+  // ── Saved state ───────────────────────────────────────────────────────
+
+  private snapshot(): PersistedWizardState {
+    const screen = this.s.screen;
+    const step: PersistedWizardState['step'] =
+      screen === 'welcome' ? 'welcome' : screen === 'ready' ? 'ready' : 'provider';
+    return {
+      version: 1,
+      started: this.started,
+      providerSaved: this.s.providerSaved,
+      skipped: this.s.skipped,
+      done: this.done,
+      step,
+    };
+  }
+
+  private persist(): void {
+    void this.deps.saveState(this.snapshot()).catch(() => {});
+  }
+}
+
+function withoutKind(body: NewProvider): Partial<NewProvider> {
+  const { name: _name, kind: _kind, ...rest } = body;
+  return rest;
+}
+
+/** One clear thing to fix before anything starts, or null. */
+export function preflightBlocker(report: LocalPreflightReport): Blocker | null {
+  if (!report.engine) {
+    return {
+      title: 'WorkFort needs Docker or Podman',
+      text:
+        report.guidance ??
+        'No Docker or Podman was found. Install one of them, start it, then try again.',
+    };
+  }
+  if (!report.arch_supported) {
+    return {
+      title: 'This computer is not supported',
+      text: 'Local WorkFort runs on 64-bit Intel, AMD and Arm computers (amd64 and arm64).',
+    };
+  }
+  const free = report.resources?.disk_free_bytes;
+  if (free != null && free < MIN_DISK_BYTES) {
+    return {
+      title: 'Not enough disk space',
+      text: `Local WorkFort needs about 10 GB of free disk space and this computer has ${(free / 2 ** 30).toFixed(1)} GB. Free some space, then try again.`,
+    };
+  }
+  if (report.port_error) {
+    return {
+      title: 'WorkFort cannot find free ports',
+      text: `${report.port_error} Close the programs that use ports 16180 to 16189, then try again.`,
+    };
+  }
+  return null;
+}
