@@ -1,0 +1,42 @@
+/* Mock-up layout only: colours, type and spacing come from @voidable/theme tokens. */
+html, body { margin: 0; min-height: 100%; background: var(--void-color-bg); color: var(--void-color-text); font-family: var(--void-font-sans); }
+html[data-theme="dark"] { --void-color-bg: var(--void-black); --void-color-page: var(--void-black); }
+html[data-theme="light"] { --void-color-bg: var(--void-white); --void-color-page: var(--void-white); }
+body { background: var(--void-color-page); }
+
+main { position: relative; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; box-sizing: border-box; }
+.top { position: absolute; inset: var(--void-space-4) auto auto var(--void-space-4); min-height: 2rem; z-index: 2; }
+.top void-button[hidden] { display: none; }
+.ic { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+void-button .ic { margin-inline-end: var(--void-space-1); }
+.ic.lead { width: 1.5rem; height: 1.5rem; color: var(--void-color-text-secondary); margin-inline-end: var(--void-space-3); }
+.ic.chev { color: var(--void-color-text-tertiary); margin-inline-start: auto; }
+.ic.big { width: 3rem; height: 3rem; }
+.ic.ok { color: var(--void-color-text); }
+
+void-deck { flex: 1; width: 100%; display: block; }
+void-deck-item { min-height: calc(100vh - 5rem); min-height: calc(100dvh - 5rem); box-sizing: border-box; }
+/* The deck focuses the new screen itself; only controls show a focus ring. */
+void-deck-item:focus, void-deck-item:focus-visible { outline: none; }
+.screen { width: min(30rem, 100% - 2 * var(--void-space-6)); margin: 0 auto; box-sizing: border-box; min-height: inherit;
+  padding-block: 5rem 3rem; display: flex; flex-direction: column; justify-content: center; gap: var(--void-space-5); }
+.screen.center { align-items: center; text-align: center; }
+.screen.center > void-collapsible { width: 100%; text-align: start; }
+.screen h1 { margin: 0; }
+.screen p { margin: 0; }
+.muted { color: var(--void-color-text-secondary); }
+.emblem { width: 6rem; height: 6rem; margin-bottom: var(--void-space-2); }
+.screen.center > void-button { margin-top: var(--void-space-3); }
+.quiet-link { color: var(--void-color-text-tertiary); font-size: var(--void-text-sm); text-decoration: none; align-self: center; padding: var(--void-space-2); }
+.quiet-link:hover { color: var(--void-color-text); text-decoration: underline; }
+.choices void-row { cursor: pointer; }
+.choices void-row void-row-text { flex: 1; }
+void-row[data-selected] { background: var(--void-color-bg-hover); }
+.screen > void-button, form.screen > void-button { align-self: stretch; }
+.screen.center > void-button { align-self: center; }
+.screen void-progress { width: 100%; }
+
+.status { position: absolute; inset: auto 0 var(--void-space-4) 0; display: flex; justify-content: center; align-items: center; gap: var(--void-space-3); flex-wrap: nowrap; white-space: nowrap; font-size: var(--void-text-xs); color: var(--void-color-text-tertiary); pointer-events: none; }
+.status void-button { pointer-events: auto; color: var(--void-color-text-tertiary); }
+.status void-button[hidden] { display: none; }
+.status[hidden] { display: none; }
