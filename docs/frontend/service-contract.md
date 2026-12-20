@@ -233,7 +233,9 @@ Rules:
   `install` are stripped before saving, and the shell drops `seq`,
   `message_id` and `messageId` from the chat URL after delivering them, so a
   reload or restart never jumps to a message again. Shallow chat parameters
-  (`channel`, `view`) stay in the URL.
+  (`channel`, `view`) stay in the URL. A chat permalink path
+  (`/forts/<fort>/chat/c/<channel>/<seq>`) is handed to the micro-UI as
+  `/forts/<fort>/chat?channel=<channel>&seq=<seq>` and follows the same rule.
 - **Precedence on start:** an explicit `/forts/<fort>/…` URL, then a pending
   notification route (Android intent, desktop toast), then the saved location
   (if its service is still enabled, or it is `/status` / `/apps`), then the

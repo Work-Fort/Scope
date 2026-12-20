@@ -43,6 +43,11 @@ describe('toShallowLocation', () => {
     expect(toShallowLocation('/forts/home/apps', '?install=x')?.subRoute).toBe('/apps');
   });
 
+  it('strips the seq of a chat permalink path', () => {
+    expect(toShallowLocation('/forts/home/chat/c/ops/42')?.subRoute).toBe('/chat/c/ops');
+    expect(toShallowLocation('/forts/home/chat/c/ops')?.subRoute).toBe('/chat/c/ops');
+  });
+
   it('rejects the root, a bare fort and other paths', () => {
     expect(toShallowLocation('/')).toBeNull();
     expect(toShallowLocation('/forts/home')).toBeNull();

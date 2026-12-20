@@ -44,7 +44,10 @@ export function toShallowLocation(
   const match = FORT_PATH.exec(pathname);
   if (!match) return null;
   const fort = match[1];
-  const path = (match[2] ?? '').replace(/\/+$/, '');
+  const path = (match[2] ?? '')
+    .replace(/\/+$/, '')
+    // The seq of a chat permalink is a one-shot jump too.
+    .replace(/^(\/chat\/c\/[^/]+)\/[^/]+$/, '$1');
   if (!fort || !path || path === '/') return null;
   const params = new URLSearchParams(search);
   for (const key of ONE_SHOT_LOCATION_PARAMS) params.delete(key);

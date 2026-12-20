@@ -105,6 +105,17 @@ for (const mode of MODES) {
       await expectStableThroughBursts(h, 'shadow-input');
     });
 
+    test('A: direct permalink /chat/c/A/95 is delivered once and leaves only the channel in the URL', async ({ page }) => {
+      await page.goto(`${CHAT_PATH}/c/A/95`);
+      await h.waitForShell();
+      await h.waitForChat('A');
+      await expect(page.locator('.mock-chat #msg-95')).toHaveClass(/highlighted/);
+      await expect.poll(() => page.evaluate(() => window.location.pathname + window.location.search)).toBe(`${CHAT_PATH}?channel=A`);
+
+      await h.prepareComposer('B');
+      await expectStableThroughBursts(h, 'composer');
+    });
+
     test('B: stale ?channel=A&seq=95 written by replaceState is not replayed by live traffic', async ({ page }) => {
       await page.goto(CHAT_PATH);
       await h.waitForShell();

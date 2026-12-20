@@ -226,6 +226,18 @@ object NotificationProtocol {
             return buildChatDeepLink(channel = channel, existingQuery = query.ifEmpty { null }, messageId = msg.id)
         }
 
+        // Sharkfin permalinks: `/c/<channel>[/<seq>]`, also under `/chat`.
+        PERMALINK_PATH.matchEntire(normalized.substringBefore('?'))?.let { link ->
+            val (linkChannel, seq) = link.destructured
+            val query = normalized.substringAfter('?', "")
+            val params = buildList {
+                if (query.isNotEmpty()) add(query)
+                if (!hasParam(query, "channel")) add("channel=$linkChannel")
+                if (seq.isNotEmpty() && !hasParam(query, "seq")) add("seq=$seq")
+            }
+            return buildChatDeepLink(channel = null, existingQuery = params.joinToString("&"), messageId = msg.id)
+        }
+
         if (normalized.startsWith("/chat/")) {
             val pathPart = normalized.substringBefore('?')
             val slug = pathPart.removePrefix("/chat/").trim('/')
@@ -237,6 +249,12 @@ object NotificationProtocol {
         return normalized
     }
 
+    /** Channel and seq segments stay percent-encoded, so they can go into a query as is. */
+    private val PERMALINK_PATH = Regex("^(?:/chat)?/c/([^/?#]+)(?:/([^/?#]+))?/?$")
+
+    private fun hasParam(query: String, name: String): Boolean =
+        query.split('&').any { it.substringBefore('=') == name }
+
     private fun buildChatDeepLink(
         channel: String?,
         existingQuery: String?,
@@ -247,10 +265,12 @@ object NotificationProtocol {
             params.add(existingQuery)
         }
         val queryStr = existingQuery ?: ""
-        if (channel != null && !queryStr.contains("channel=")) {
+        if (channel != null && !hasParam(queryStr, "channel")) {
             params.add("channel=${urlEncode(channel)}")
         }
-        if (messageId > 0L && !queryStr.contains("message_id=")) {
+        // A `seq` (or an explicit message id) already addresses the message.
+        val addressed = listOf("seq", "message_id", "messageId").any { hasParam(queryStr, it) }
+        if (messageId > 0L && !addressed) {
             params.add("message_id=$messageId")
         }
         return if (params.isEmpty()) "/chat" else "/chat?${params.joinToString("&")}"
