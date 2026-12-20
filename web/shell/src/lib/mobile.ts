@@ -154,6 +154,11 @@ declare global {
      * service UI loads, and only in the desktop app.
      */
     __WORKFORT_PROVIDER_SIGNIN__?: WorkFortProviderSignIn;
+    /**
+     * Encrypts text to an age public key (see `seal.ts`). Set before any
+     * service UI loads, in the browser, the desktop app and Android.
+     */
+    __WORKFORT_SEAL__?: import('./seal').WorkFortSeal;
   }
 }
 
