@@ -39,7 +39,7 @@
         <h1 data-void-type="title">Welcome to WorkFort</h1>
         <p class="muted">Your own team of AI agents, on this computer.</p>
         <void-button variant="filled" size="lg" data-go="provider" autofocus>Start Local WorkFort</void-button>
-        <a href="#" class="quiet-link" data-go="provider">Connect to a team fort…</a>
+        <a href="#" class="quiet-link" data-noop>Connect to a team fort…</a>
       </section>
     </void-deck-item>
 
@@ -48,22 +48,22 @@
       <section class="screen">
         <h1 data-void-type="title">Choose an AI provider</h1>
         <void-rows class="choices">
-          <void-row role="button" tabindex="0" data-go="connect-key" data-provider="OpenAI">
+          <void-row role="button" tabindex="0" data-go="connect-key" data-provider="OpenAI" data-placeholder="sk-…">
             <svg class="ic lead" aria-hidden="true"><use href="#i-openai"/></svg>
             <void-row-text><span>OpenAI</span><span data-void-type="caption">Recommended</span></void-row-text>
             <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
           </void-row>
-          <void-row role="button" tabindex="0" data-go="connect-download">
+          <void-row role="button" tabindex="0" data-go="connect-download" data-dl-name="Antigravity" data-dl-source="Google">
             <svg class="ic lead" aria-hidden="true"><use href="#i-spark"/></svg>
             <void-row-text><span>Antigravity</span><span data-void-type="caption">Recommended</span></void-row-text>
             <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
           </void-row>
-          <void-row role="button" tabindex="0" data-go="connect-key" data-provider="Anthropic">
+          <void-row role="button" tabindex="0" data-go="connect-key" data-provider="Anthropic" data-placeholder="sk-ant-…">
             <svg class="ic lead" aria-hidden="true"><use href="#i-key"/></svg>
             <void-row-text><span>Anthropic</span></void-row-text>
             <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
           </void-row>
-          <void-row role="button" tabindex="0" data-go="connect-key" data-provider="GitHub Copilot">
+          <void-row role="button" tabindex="0" data-go="connect-download" data-dl-name="GitHub Copilot" data-dl-source="GitHub">
             <svg class="ic lead" aria-hidden="true"><use href="#i-branch"/></svg>
             <void-row-text><span>GitHub Copilot</span></void-row-text>
             <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
@@ -87,9 +87,9 @@
     <void-deck-item name="connect-key">
       <form class="screen" data-go="ready" novalidate>
         <h1 data-void-type="title">Connect <span id="key-provider">OpenAI</span></h1>
-        <p class="muted">Paste an API key. It stays on this computer.</p>
+        <p class="muted">Paste an API key. It’s stored on this computer.</p>
         <void-field label="API key">
-          <void-input type="password" name="key" placeholder="sk-…" autocomplete="off" autofocus></void-input>
+          <void-input id="key-input" type="password" name="key" placeholder="sk-…" autocomplete="off" autofocus></void-input>
         </void-field>
         <void-button variant="filled" type="submit" size="lg">Next</void-button>
       </form>
@@ -98,8 +98,8 @@
     <!-- 4 connect-download -->
     <void-deck-item name="connect-download">
       <section class="screen">
-        <h1 data-void-type="title">Connect Antigravity</h1>
-        <p class="muted">WorkFort downloads Antigravity from the official Google release site, about 150 MB.</p>
+        <h1 data-void-type="title">Connect <span id="dl-name">Antigravity</span></h1>
+        <p class="muted">WorkFort downloads <span id="dl-name2">Antigravity</span> from the official <span id="dl-source">Google</span> release site, about 150 MB.</p>
         <p class="muted">Every agent using this account can read its sign-in folder.</p>
         <void-button variant="filled" size="lg" data-go="starting">Download &amp; Sign In</void-button>
       </section>
@@ -138,32 +138,23 @@
 
     <!-- 6b connect-local-found -->
     <void-deck-item name="connect-local-found">
-      <form class="screen" data-go="ready" novalidate>
+      <section class="screen">
         <h1 data-void-type="title">Connect a local model</h1>
         <p class="muted">Found 2 servers on this computer.</p>
         <void-rows class="choices">
-          <void-row role="button" tabindex="0" data-fill="http://localhost:11434">
+          <void-row role="button" tabindex="0" data-go="ready">
             <svg class="ic lead" aria-hidden="true"><use href="#i-server"/></svg>
             <void-row-text><span>Ollama</span><span data-void-type="caption">localhost:11434 · 3 models</span></void-row-text>
             <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
           </void-row>
-          <void-row role="button" tabindex="0" data-fill="http://localhost:1234/v1">
+          <void-row role="button" tabindex="0" data-go="ready">
             <svg class="ic lead" aria-hidden="true"><use href="#i-server"/></svg>
-            <void-row-text><span>LM Studio</span><span data-void-type="caption">localhost:1234 · 1 model</span></void-row-text>
+            <void-row-text><span>llama.cpp</span><span data-void-type="caption">localhost:8080 · 1 model</span></void-row-text>
             <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
           </void-row>
         </void-rows>
-        <void-field label="Server address">
-          <void-input name="address" type="url" placeholder="http://localhost:11434" autocomplete="off"></void-input>
-        </void-field>
-        <void-field label="API key (optional)">
-          <void-input type="password" name="key" autocomplete="off"></void-input>
-        </void-field>
-        <void-field label="Model">
-          <void-input name="model" placeholder="llama3.1" autocomplete="off"></void-input>
-        </void-field>
-        <void-button variant="filled" type="submit" size="lg">Next</void-button>
-      </form>
+        <a href="#" class="quiet-link" data-go="connect-local" data-back>Enter an address instead</a>
+      </section>
     </void-deck-item>
 
     <!-- 7 starting -->
@@ -198,7 +189,7 @@
 
     <!-- 9 fix-network -->
     <void-deck-item name="fix-network">
-      <form class="screen" data-go="starting" novalidate>
+      <form class="screen" data-go="starting" data-direction="forward" novalidate>
         <h1 data-void-type="title">WorkFort can’t reach the internet</h1>
         <p class="muted">The download of agent tools failed. If this computer uses a proxy, enter it here.</p>
         <void-field label="Proxy address">

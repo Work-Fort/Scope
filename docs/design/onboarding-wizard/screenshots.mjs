@@ -1,35 +1,13 @@
-// Serves the mock-up with Vite and takes the screenshots with Playwright.
-// Run from the repo root: node docs/design/onboarding-wizard/screenshots.mjs
-import { createRequire } from 'node:module';
+// Takes the screenshots with Playwright. Run from the repo root: node docs/design/onboarding-wizard/screenshots.mjs
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { here, require, serve } from './serve.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, '../../..');
-const shell = path.join(repo, 'web/shell');
-const require = createRequire(path.join(shell, 'package.json'));
-const { createServer } = await import(require.resolve('vite'));
 const { chromium } = require('@playwright/test');
-
-const screens = ['welcome', 'provider', 'connect-key', 'connect-download', 'connect-claude', 'connect-local',
-  'connect-local-found', 'starting', 'ready', 'fix-network'];
+const screens = ['welcome', 'provider', 'connect-key', 'connect-download', 'connect-copilot', 'connect-claude',
+  'connect-local', 'connect-local-found', 'starting', 'ready', 'fix-network'];
 const narrow = ['welcome', 'provider', 'connect-key'];
 const out = path.join(here, 'screenshots');
-
-// The alias bypasses package "exports", so the entry points are resolved by hand.
-const t = path.join(shell, 'node_modules/@voidable/theme');
-const u = path.join(shell, 'node_modules/@voidable/ui');
-const srv = await createServer({
-  configFile: false, root: repo, logLevel: 'error',
-  server: { port: 5199, strictPort: true, fs: { strict: false } },
-  resolve: { alias: [
-    { find: '@voidable/theme/themes/void.css', replacement: path.join(t, 'dist/themes/void.css') },
-    { find: /^@voidable\/theme$/, replacement: path.join(t, 'dist/void.css') },
-    { find: /^@voidable\/ui$/, replacement: path.join(u, 'dist/index.js') },
-  ] },
-});
-await srv.listen();
-const base = 'http://localhost:5199/docs/design/onboarding-wizard/index.html';
+const { srv, base } = await serve();
 
 const browser = await chromium.launch();
 const errors = [];

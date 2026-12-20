@@ -19,17 +19,21 @@ const parent = {
   'connect-claude': 'provider', 'connect-local': 'provider', 'connect-local-found': 'connect-local',
   starting: 'provider', ready: 'provider', 'fix-network': 'provider',
 };
+// Screens with no status line: nothing may look like it is running before the user starts, and `starting` says it itself.
+const noStatus = ['welcome', 'starting'];
+const noBack = ['welcome', 'starting', 'ready'];
 const statusText = {
-  starting: ['info', 'Setting up in the background', true],
   ready: ['success', 'Setup finished', false],
   'fix-network': ['error', 'Setup paused: no connection', false],
 };
 
-function show(name, { push = true } = {}) {
+function show(name, { push = true, direction = 'auto' } = {}) {
   if (!names.includes(name)) return;
   if (push && deck.value && deck.value !== name) history.push(deck.value);
+  deck.direction = direction;
   deck.value = name;
-  back.hidden = name === 'welcome';
+  back.hidden = noBack.includes(name);
+  status.parentElement.hidden = noStatus.includes(name);
   const [color, text, pulse] = statusText[name] || ['info', 'Setting up in the background', true];
   status.setAttribute('color', color);
   status.toggleAttribute('pulse', pulse);
@@ -37,19 +41,19 @@ function show(name, { push = true } = {}) {
 }
 
 document.addEventListener('click', (e) => {
-  const el = e.target.closest('[data-fill]');
-  if (el) {
-    const input = el.closest('form').querySelector('void-input[name=address]');
-    input.value = el.dataset.fill;
-    el.closest('void-rows').querySelectorAll('void-row').forEach((r) => r.removeAttribute('data-selected'));
-    el.setAttribute('data-selected', '');
-    return;
-  }
+  const noop = e.target.closest('[data-noop]');
+  if (noop) { e.preventDefault(); return; } // does nothing in the mock-up
   const go = e.target.closest('[data-go]');
   if (!go || go.tagName === 'FORM') return;
   e.preventDefault();
   if (go.type === 'submit') return;
-  if (go.dataset.provider) document.getElementById('key-provider').textContent = go.dataset.provider;
+  if (go.dataset.provider) {
+    document.getElementById('key-provider').textContent = go.dataset.provider;
+    document.getElementById('key-input').setAttribute('placeholder', go.dataset.placeholder || 'sk-…');
+  }
+  if (go.dataset.dlName) {
+    setDownload(go.dataset.dlName, go.dataset.dlSource);
+  }
   if (go.hasAttribute('data-restart')) history.length = 0;
   show(go.dataset.go);
 });
@@ -58,7 +62,7 @@ document.addEventListener('keydown', (e) => {
   if (row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); row.click(); }
 });
 // Enter in a field submits the form and moves on.
-document.addEventListener('submit', (e) => { e.preventDefault(); show(e.target.dataset.go); });
+document.addEventListener('submit', (e) => { e.preventDefault(); show(e.target.dataset.go, { direction: e.target.dataset.direction || 'auto' }); });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || !e.target.matches?.('void-input, input')) return;
   const form = e.target.closest('form');
@@ -69,5 +73,12 @@ back.addEventListener('click', () => {
   show(to, { push: false });
 });
 
-const first = params.get('screen');
+function setDownload(name, source) {
+  document.getElementById('dl-name').textContent = name;
+  document.getElementById('dl-name2').textContent = name;
+  document.getElementById('dl-source').textContent = source;
+}
+let first = params.get('screen');
+// `connect-copilot` is the download screen with GitHub as the source.
+if (first === 'connect-copilot') { setDownload('GitHub Copilot', 'GitHub'); first = 'connect-download'; }
 show(names.includes(first) ? first : 'welcome', { push: false });
