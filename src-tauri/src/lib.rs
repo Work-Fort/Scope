@@ -393,6 +393,8 @@ pub fn run() {
             #[cfg(desktop)]
             local::commands::local_run_signin_helper,
             #[cfg(desktop)]
+            local::commands::local_bootstrap_onboarding_agent,
+            #[cfg(desktop)]
             local::commands::local_scan_llm_servers,
             #[cfg(desktop)]
             local::commands::local_wizard_state_get,

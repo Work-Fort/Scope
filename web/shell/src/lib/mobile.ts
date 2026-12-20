@@ -375,6 +375,34 @@ export async function applyLocalStackUpdates(allowActiveWorkers = false): Promis
   return invokeTauri<LocalStackApplyOutcome>('apply_local_stack_updates', { allowActiveWorkers });
 }
 
+// ── Local WorkFort onboarding agent (`local/onboarding.rs`) ──────────────
+
+/** The Hive account, preset and model an agent runs with. Names, never secrets. */
+export interface LocalAgentProfile {
+  account: string;
+  preset?: string;
+  model?: string;
+}
+
+export interface LocalOnboardingAgent {
+  agent_id: string;
+  /** False when the agent was registered before. */
+  created: boolean;
+  status: 'waking' | 'already_running';
+}
+
+/**
+ * Creates and wakes the onboarding agent of Local WorkFort; safe to repeat.
+ * Without `profile` it uses the default of the local workers. Null outside the
+ * desktop app; rejects when the agent could not be created or started.
+ */
+export async function localBootstrapOnboardingAgent(
+  profile?: LocalAgentProfile,
+): Promise<LocalOnboardingAgent | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<LocalOnboardingAgent>('local_bootstrap_onboarding_agent', { profile: profile ?? null });
+}
+
 /** Opens an http(s) URL in the system browser (desktop), else a new tab. */
 export function openExternalUrl(url: string): void {
   if (isTauriDesktop()) {

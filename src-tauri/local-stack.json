@@ -10,7 +10,7 @@
   "services": [
     {
       "name": "pylon",
-      "image": "ghcr.io/work-fort/pylon:v0.12.0",
+      "image": "ghcr.io/work-fort/pylon:v0.20.0",
       "digest": null,
       "owner": "10001:10001",
       "ports": [{ "name": "http", "container": 18000, "host_offset": 0 }],
@@ -18,7 +18,7 @@
     },
     {
       "name": "sharkfin",
-      "image": "ghcr.io/work-fort/sharkfin:v0.86.0",
+      "image": "ghcr.io/work-fort/sharkfin:v0.108.0",
       "digest": null,
       "owner": "0:0",
       "ports": [{ "name": "http", "container": 16000, "host_offset": 1 }],
@@ -28,7 +28,7 @@
     },
     {
       "name": "hive",
-      "image": "ghcr.io/work-fort/hive:v0.41.0",
+      "image": "ghcr.io/work-fort/hive:v0.60.0",
       "digest": null,
       "owner": "0:0",
       "ports": [{ "name": "http", "container": 17000, "host_offset": 2 }],
@@ -38,7 +38,7 @@
     },
     {
       "name": "flow",
-      "image": "ghcr.io/work-fort/flow:v0.59.0",
+      "image": "ghcr.io/work-fort/flow:v0.90.0",
       "digest": null,
       "owner": "0:0",
       "ports": [{ "name": "http", "container": 17200, "host_offset": 3 }],

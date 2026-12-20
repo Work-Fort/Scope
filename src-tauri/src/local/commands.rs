@@ -9,6 +9,7 @@ use super::bootstrap::{BootProgress, LocalStatus, LocalUser, Orchestrator, Reqwe
 use super::engine::ContainerEngine;
 use super::manifest::{self, ChannelManifest, StackManifest};
 use super::network::{self, NetworkConfig, NetworkConfigView, PushResult};
+use super::onboarding::{self, AgentProfile, OnboardingAgent};
 use super::preflight::{self, EngineProbe, HostEnv, Platform, PreflightReport};
 use super::secrets::SecretStore;
 use super::signin::{self, SigninEvent, SigninRequest};
@@ -626,6 +627,29 @@ pub async fn local_run_signin_helper(
         Arc::new(move |ev: SigninEvent| {
             let _ = emitter.emit(SIGNIN_EVENT, ev);
         }),
+    )
+    .await
+}
+
+// ── Onboarding agent ────────────────────────────────────────────────────
+
+/// Creates the first-run onboarding agent in the local Hive, as the signed-in
+/// user, and wakes it. To be called when local onboarding completes, once an
+/// agent provider works; safe to repeat.
+#[tauri::command]
+pub async fn local_bootstrap_onboarding_agent(
+    local: State<'_, LocalState>,
+    state: State<'_, AppState>,
+    profile: Option<AgentProfile>,
+) -> Result<OnboardingAgent, String> {
+    let _op = local.op.lock().await;
+    let cfg = local.initialized()?;
+    let token = bearer(&state, LOCAL_FORT_ID).await?;
+    onboarding::bootstrap(
+        &local.client,
+        &service_url(&cfg, "hive"),
+        &token,
+        profile.as_ref(),
     )
     .await
 }

@@ -152,7 +152,8 @@ pub fn local_init_spec(m: &StackManifest, ports: HostPorts, user: &LocalUser) ->
             format!("{name}=http://{name}:{}", s.http().container),
         );
     }
-    for name in services.iter().filter(|n| **n != "flow") {
+    // With Flow's, Hive gets a key to start and stop agents on Flow.
+    for name in &services {
         let s = svc(m, name);
         let path = s.peer_path.as_deref().unwrap_or("");
         flag(
@@ -324,7 +325,7 @@ pub fn service_spec(
     spec
 }
 
-/// The tag of an image reference (`ghcr.io/work-fort/pylon:v0.12.0` → `v0.12.0`).
+/// The tag of an image reference (`ghcr.io/work-fort/pylon:v0.20.0` → `v0.20.0`).
 pub fn image_version(image: &str) -> Option<&str> {
     let no_digest = image.split('@').next().unwrap_or(image);
     let repo = super::engine::image_repo(no_digest);
@@ -1115,7 +1116,7 @@ pub mod tests {
     fn local_init_command_owners_and_urls() {
         let m = manifest::embedded();
         let spec = local_init_spec(m, HostPorts { base: 16180 }, &user());
-        assert_eq!(spec.image, "ghcr.io/work-fort/pylon:v0.12.0");
+        assert_eq!(spec.image, "ghcr.io/work-fort/pylon:v0.20.0");
         assert_eq!(spec.user.as_deref(), Some("0:0"));
         assert_eq!(spec.cmd[0], "local-init");
         let one = |f: &str| flag_values(&spec.cmd, f)[0].clone();
@@ -1163,6 +1164,7 @@ pub mod tests {
             vec![
                 "sharkfin=http://sharkfin:16000/api",
                 "hive=http://hive:17000",
+                "flow=http://flow:17200",
                 "combine=http://combine:23232/api",
             ]
         );
