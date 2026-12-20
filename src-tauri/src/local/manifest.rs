@@ -17,6 +17,10 @@ pub struct StackManifest {
     pub services: Vec<ServiceSpec>,
     pub adjutant: AdjutantImages,
     pub tools: ToolsSpec,
+    /// One switch per sign-in keeper (see [`super::keeper`]), by keeper name.
+    /// A keeper without an entry, or with `enabled: false`, is off.
+    #[serde(default)]
+    pub keepers: BTreeMap<String, KeeperSwitch>,
     /// HTTPS URL of an optional verified update channel
     /// (`workfort.local-stack-channel/v1`): newer compatible digest-pinned
     /// images than this release pins. `null` keeps the pinned versions.
@@ -111,6 +115,13 @@ pub struct AdjutantImages {
     pub tools_updater: ImageRef,
 }
 
+/// Whether a sign-in keeper runs in this release.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeeperSwitch {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolsSpec {
     pub volume: String,
@@ -149,6 +160,11 @@ impl StackManifest {
                 }
             }
         }
+        for name in self.keepers.keys() {
+            if !super::secrets::KEEPERS.contains(&name.as_str()) {
+                return Err(format!("local-stack.json: unknown keeper {name}"));
+            }
+        }
         for required in super::SERVICES {
             let svc = self
                 .service(required)
@@ -164,6 +180,11 @@ impl StackManifest {
             super::bootstrap::parse_owner(&svc.owner)?;
         }
         Ok(())
+    }
+
+    /// Whether the switch of keeper `name` is on (default off).
+    pub fn keeper_enabled(&self, name: &str) -> bool {
+        self.keepers.get(name).is_some_and(|k| k.enabled)
     }
 
     pub fn service(&self, name: &str) -> Option<&ServiceSpec> {
@@ -294,8 +315,8 @@ mod tests {
         let img = |n: &str| m.service(n).unwrap().image.clone();
         assert_eq!(img("pylon"), "ghcr.io/work-fort/pylon:v0.21.0");
         assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.108.0");
-        assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.60.0");
-        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.90.0");
+        assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.71.0");
+        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.95.0");
         assert_eq!(img("combine"), "ghcr.io/work-fort/combine:v0.22.0");
         assert_eq!(m.service("pylon").unwrap().owner, "10001:10001");
         assert_eq!(
@@ -304,17 +325,41 @@ mod tests {
         );
         assert_eq!(
             m.adjutant.tools_updater.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.58.0"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.77.0"
         );
         assert_eq!(
             m.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.58.0"
+            "ghcr.io/work-fort/adjutant-acp:v0.77.0"
         );
         assert_eq!(
             m.adjutant.native.image,
-            "ghcr.io/work-fort/adjutant-native:v0.58.0"
+            "ghcr.io/work-fort/adjutant-native:v0.77.0"
         );
         assert_eq!(m.all_images().len(), 8);
+    }
+
+    #[test]
+    fn every_keeper_switch_is_off_in_the_embedded_manifest() {
+        let m = embedded();
+        assert!(m.keepers.contains_key("auth-keeper"));
+        assert!(m.keepers.values().all(|k| !k.enabled));
+        assert!(!m.keeper_enabled("auth-keeper"));
+        assert!(!m.keeper_enabled("login-keeper"));
+    }
+
+    #[test]
+    fn rejects_an_unknown_keeper_switch() {
+        let mut v: serde_json::Value = serde_json::from_str(MANIFEST_JSON).unwrap();
+        v["keepers"]["nope"] = serde_json::json!({"enabled": true});
+        assert!(StackManifest::parse(&v.to_string())
+            .unwrap_err()
+            .contains("unknown keeper nope"));
+        // A manifest without the section has every keeper off.
+        let mut v: serde_json::Value = serde_json::from_str(MANIFEST_JSON).unwrap();
+        v.as_object_mut().unwrap().remove("keepers");
+        assert!(!StackManifest::parse(&v.to_string())
+            .unwrap()
+            .keeper_enabled("auth-keeper"));
     }
 
     #[test]
@@ -397,11 +442,11 @@ mod tests {
             images: BTreeMap::from([
                 (
                     "hive".into(),
-                    img("ghcr.io/work-fort/hive:v0.60.2", Some(D1)),
+                    img("ghcr.io/work-fort/hive:v0.71.2", Some(D1)),
                 ),
                 (
                     "adjutant-acp".into(),
-                    img("ghcr.io/work-fort/adjutant-acp:v0.58.1", Some(D1)),
+                    img("ghcr.io/work-fort/adjutant-acp:v0.77.1", Some(D1)),
                 ),
                 (
                     "flow".into(),
@@ -425,7 +470,7 @@ mod tests {
         assert_eq!(out.service("flow").unwrap(), m.service("flow").unwrap());
         assert_eq!(
             out.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.58.1"
+            "ghcr.io/work-fort/adjutant-acp:v0.77.1"
         );
         let wrong = ChannelManifest {
             schema: "x".into(),

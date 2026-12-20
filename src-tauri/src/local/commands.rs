@@ -359,6 +359,7 @@ pub async fn local_status(
             pylon_url: None,
             fort: None,
             services: Vec::new(),
+            keepers: Vec::new(),
             others: Vec::new(),
         });
     }

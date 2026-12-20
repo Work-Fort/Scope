@@ -56,6 +56,14 @@ pub struct MountSpec {
     pub source: String,
     pub target: String,
     pub read_only: bool,
+    /// Bind mounts only: label the folder so that containers can share it on
+    /// SELinux hosts (`:z`). Left out of the fingerprint while `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared_label: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl MountSpec {
@@ -65,6 +73,7 @@ impl MountSpec {
             source: source.into(),
             target: target.into(),
             read_only,
+            shared_label: false,
         }
     }
 
@@ -74,6 +83,19 @@ impl MountSpec {
             source: source.into(),
             target: target.into(),
             read_only,
+            shared_label: false,
+        }
+    }
+
+    /// A bind mount that several containers share (`:z` on SELinux hosts).
+    pub fn shared_bind(
+        source: impl Into<String>,
+        target: impl Into<String>,
+        read_only: bool,
+    ) -> Self {
+        Self {
+            shared_label: true,
+            ..Self::bind(source, target, read_only)
         }
     }
 }
@@ -303,6 +325,8 @@ pub mod mock {
         /// Dangling images `prune_dangling_images` removes.
         pub dangling: u64,
         pub removed_images: Vec<String>,
+        /// `start_container` fails for these containers, with this message.
+        pub start_failures: HashMap<String, String>,
     }
 
     #[derive(Default)]
@@ -536,6 +560,9 @@ pub mod mock {
         async fn start_container(&self, name: &str) -> EngineResult<()> {
             self.log(format!("start {name}"));
             self.with(|s| match s.containers.get_mut(name) {
+                Some(_) if s.start_failures.contains_key(name) => {
+                    Err(EngineError::Other(s.start_failures[name].clone()))
+                }
                 Some(c) => {
                     c.running = true;
                     Ok(())

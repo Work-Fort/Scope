@@ -327,8 +327,49 @@ pub async fn write_runtime(
     image: &str,
     cfg: &NetworkConfig,
 ) -> Result<NetworkRuntime, String> {
-    let _ = engine.remove_container(WRITER_CONTAINER).await;
-    match engine.remove_volume(NETWORK_VOLUME).await {
+    write_runtime_to(engine, image, cfg, NETWORK_VOLUME).await
+}
+
+/// How a container mounts the settings of `cfg` from `volume`, without writing
+/// anything: the same answer as [`write_runtime_to`].
+pub fn runtime_layout(cfg: &NetworkConfig, volume: &str) -> NetworkRuntime {
+    let files = runtime_files(cfg);
+    if files.is_empty() {
+        return NetworkRuntime::default();
+    }
+    let env = files
+        .iter()
+        .map(|f| {
+            let key = if f.name == PROXY_FILE {
+                "ADJUTANT_PROXY_FILE"
+            } else {
+                "ADJUTANT_EXTRA_CA_FILE"
+            };
+            (key.to_string(), format!("{NETWORK_DIR}/{}", f.name))
+        })
+        .collect();
+    NetworkRuntime {
+        volume: Some(volume.into()),
+        env,
+    }
+}
+
+/// [`write_runtime`] into a volume of its own, for a container that stays
+/// (the shared volume can't be removed while one uses it). The container must
+/// be gone before this is called.
+pub async fn write_runtime_to(
+    engine: &dyn ContainerEngine,
+    image: &str,
+    cfg: &NetworkConfig,
+    volume: &str,
+) -> Result<NetworkRuntime, String> {
+    let writer = if volume == NETWORK_VOLUME {
+        WRITER_CONTAINER.to_string()
+    } else {
+        format!("{volume}-writer")
+    };
+    let _ = engine.remove_container(&writer).await;
+    match engine.remove_volume(volume).await {
         Ok(()) | Err(EngineError::NotFound(_)) => {}
         Err(e) => return Err(format!("the network settings volume is in use: {e}")),
     }
@@ -337,37 +378,22 @@ pub async fn write_runtime(
         return Ok(NetworkRuntime::default());
     }
     engine
-        .create_volume(NETWORK_VOLUME, &labels(&[(LABEL_SERVICE, "network")]))
+        .create_volume(volume, &labels(&[(LABEL_SERVICE, "network")]))
         .await
         .map_err(|e| e.to_string())?;
-    let mut spec = ContainerSpec::new(WRITER_CONTAINER, image);
+    let mut spec = ContainerSpec::new(&writer, image);
     spec.labels = labels(&[(LABEL_SERVICE, "network")]);
     spec.entrypoint = Some(vec!["true".into()]);
     spec.mounts
-        .push(MountSpec::volume(NETWORK_VOLUME, NETWORK_DIR, false));
+        .push(MountSpec::volume(volume, NETWORK_DIR, false));
     engine
         .create_container(&spec)
         .await
         .map_err(|e| e.to_string())?;
-    let uploaded = engine
-        .upload_files(WRITER_CONTAINER, NETWORK_DIR, &files)
-        .await;
-    let _ = engine.remove_container(WRITER_CONTAINER).await;
+    let uploaded = engine.upload_files(&writer, NETWORK_DIR, &files).await;
+    let _ = engine.remove_container(&writer).await;
     uploaded.map_err(|e| e.to_string())?;
-
-    let mut env = Vec::new();
-    for f in &files {
-        let key = if f.name == PROXY_FILE {
-            "ADJUTANT_PROXY_FILE"
-        } else {
-            "ADJUTANT_EXTRA_CA_FILE"
-        };
-        env.push((key.to_string(), format!("{NETWORK_DIR}/{}", f.name)));
-    }
-    Ok(NetworkRuntime {
-        volume: Some(NETWORK_VOLUME.into()),
-        env,
-    })
+    Ok(runtime_layout(cfg, volume))
 }
 
 #[cfg(test)]

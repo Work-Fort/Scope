@@ -16,6 +16,7 @@ use super::bootstrap::{
     container_name, image_version, needs_recreate, service_spec, HostPorts, Orchestrator,
 };
 use super::engine::{image_repo, ContainerEngine, ContainerSummary, EngineError};
+use super::keeper::{self, KeeperOutcome};
 use super::manifest::{ChannelManifest, StackManifest};
 use super::network::NetworkRuntime;
 use super::state::LocalPaths;
@@ -153,6 +154,7 @@ fn label(id: &str) -> String {
         "combine" => "Combine".into(),
         "adjutant-acp" => "Agent runtime (ACP)".into(),
         "adjutant-native" => "Agent runtime (native)".into(),
+        "auth-keeper" => "Sign-in keeper".into(),
         TOOLS_ID => "Agent tools".into(),
         other => other.into(),
     }
@@ -216,7 +218,9 @@ pub fn active_workers(
         .filter_map(|id| m.component_image(id))
         .map(|r| image_repo(&r.image).to_string())
         .collect();
-    let services: Vec<String> = SERVICES.iter().map(|s| container_name(s)).collect();
+    let mut services: Vec<String> = SERVICES.iter().map(|s| container_name(s)).collect();
+    // The keepers run an Adjutant image too, but they are no agent workers.
+    services.extend(keeper::DEFS.iter().map(|d| container_name(d.name)));
     containers
         .values()
         .filter(|c| c.state == "running" && !services.contains(&c.name))
@@ -267,6 +271,74 @@ pub async fn inspect(
         };
         let target = VersionRef {
             version: image_version(&svc.image).map(String::from),
+            digest: target_digest,
+        };
+        let c = containers.get(&spec.name);
+        let current = match c {
+            Some(c) => Some(VersionRef {
+                version: c
+                    .labels
+                    .get(LABEL_VERSION)
+                    .cloned()
+                    .or_else(|| image_version(&c.image).map(String::from)),
+                digest: match &c.image_id {
+                    Some(id) => digest_of(engine, repo, id).await,
+                    None => None,
+                },
+            }),
+            None => None,
+        };
+        let reason = match c {
+            None => Some("missing"),
+            Some(c) if c.image != spec.image => {
+                if current.as_ref().and_then(|v| v.version.as_ref()) == target.version.as_ref() {
+                    Some("new_image")
+                } else {
+                    Some("new_version")
+                }
+            }
+            Some(c) if needs_recreate(c, &spec) => Some("settings_changed"),
+            Some(c) => match (&c.image_id, &target_id) {
+                (Some(have), Some(want)) if have != want => Some("new_image"),
+                _ => None,
+            },
+        };
+        components.push(ComponentUpdate {
+            id: name.into(),
+            kind: ComponentKind::Service,
+            label: label(name),
+            current,
+            target,
+            pending: reason.is_some(),
+            reason: reason.map(String::from),
+        });
+    }
+
+    // A keeper that runs (switch on, key here) is updated with the services.
+    let keeper_net = orch.keeper_network_config();
+    for plan in orch.active_keepers() {
+        let name = plan.def.name;
+        let spec = keeper::keeper_spec(m, &plan, &keeper::network_runtime(&keeper_net, name));
+        let repo = image_repo(&m.adjutant.native.image);
+        let target_id = engine
+            .image_id(&spec.image)
+            .await
+            .map_err(|e| e.to_string())?;
+        let target_digest = match m
+            .adjutant
+            .native
+            .digest
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+        {
+            Some(d) => Some(d.to_string()),
+            None => match &target_id {
+                Some(id) => digest_of(engine, repo, id).await,
+                None => None,
+            },
+        };
+        let target = VersionRef {
+            version: image_version(&m.adjutant.native.image).map(String::from),
             digest: target_digest,
         };
         let c = containers.get(&spec.name);
@@ -489,6 +561,11 @@ pub fn images_to_pull(m: &StackManifest, before: &LocalStackUpdates) -> Vec<Stri
             }
         }
     }
+    for d in keeper::DEFS {
+        if before.is_pending(d.name) {
+            push(m.adjutant.native.reference());
+        }
+    }
     for id in RUNTIME_IDS {
         if before.is_pending(id) {
             if let Some(r) = m.component_image(id) {
@@ -646,6 +723,18 @@ pub async fn apply(
         orch.wait_healthy(ports).await?;
     }
 
+    // 4b. The keepers, after Hive: a changed image or setting recreates the
+    // container (its volumes stay); one that fails is a warning, not the end.
+    for (name, outcome) in orch.reconcile_keepers().await {
+        match outcome {
+            KeeperOutcome::Created | KeeperOutcome::Started => updated.push(name),
+            KeeperOutcome::Failed => {
+                warnings.push(format!("The sign-in keeper {name} could not be updated"))
+            }
+            KeeperOutcome::Unchanged | KeeperOutcome::Removed => {}
+        }
+    }
+
     // 5. Prune superseded images of our repositories that nothing uses, and
     // dangling ones. Images a container still uses are refused by the engine.
     orch.emit("prune", None, "running", "Removing superseded images");
@@ -797,8 +886,8 @@ mod tests {
     async fn detects_outdated_services_and_worker_runtimes() {
         let h = initialized("vol-outdated").await;
         let h = with_manifest(h, |m| {
-            bump(m, "hive", "ghcr.io/work-fort/hive:v0.61.0");
-            m.adjutant.acp.image = "ghcr.io/work-fort/adjutant-acp:v0.59.0".into();
+            bump(m, "hive", "ghcr.io/work-fort/hive:v0.72.0");
+            m.adjutant.acp.image = "ghcr.io/work-fort/adjutant-acp:v0.78.0".into();
         });
         let u = inspect(&h.orch, ChannelReport::default()).await.unwrap();
         assert!(u.pending);
@@ -808,9 +897,9 @@ mod tests {
         assert_eq!(hive.reason.as_deref(), Some("new_version"));
         assert_eq!(
             hive.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.60.0")
+            Some("v0.71.0")
         );
-        assert_eq!(hive.target.version.as_deref(), Some("v0.61.0"));
+        assert_eq!(hive.target.version.as_deref(), Some("v0.72.0"));
         assert_eq!(
             u.component("flow").unwrap().reason.as_deref(),
             Some("settings_changed")
@@ -819,9 +908,9 @@ mod tests {
         assert_eq!(acp.reason.as_deref(), Some("new_version"));
         assert_eq!(
             acp.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.58.0")
+            Some("v0.77.0")
         );
-        assert_eq!(acp.target.version.as_deref(), Some("v0.59.0"));
+        assert_eq!(acp.target.version.as_deref(), Some("v0.78.0"));
         assert!(u.fingerprint.is_some());
     }
 
@@ -847,7 +936,7 @@ mod tests {
         let h = initialized("vol-workers").await;
         let mut w = ContainerSpec::new(
             "workfort-adjutant-wi_1",
-            "ghcr.io/work-fort/adjutant-acp:v0.58.0",
+            "ghcr.io/work-fort/adjutant-acp:v0.77.0",
         );
         w.labels = crate::local::bootstrap::labels(&[(WORKER_LABEL, "wi_1")]);
         h.engine.create_container(&w).await.unwrap();
@@ -861,7 +950,7 @@ mod tests {
             vec![ActiveWorker {
                 name: "workfort-adjutant-wi_1".into(),
                 work_item: Some("wi_1".into()),
-                image: "ghcr.io/work-fort/adjutant-acp:v0.58.0".into(),
+                image: "ghcr.io/work-fort/adjutant-acp:v0.77.0".into(),
             }]
         );
     }
@@ -873,7 +962,7 @@ mod tests {
         w.labels = crate::local::bootstrap::labels(&[(WORKER_LABEL, "wi_1")]);
         h.engine.create_container(&w).await.unwrap();
         h.engine.start_container(&w.name).await.unwrap();
-        let h = with_manifest(h, |m| bump(m, "hive", "ghcr.io/work-fort/hive:v0.61.0"));
+        let h = with_manifest(h, |m| bump(m, "hive", "ghcr.io/work-fort/hive:v0.72.0"));
         let calls_before = h.engine.calls().len();
 
         let out = apply(
@@ -919,7 +1008,7 @@ mod tests {
         assert_eq!(out.status, ApplyStatus::Updated);
         assert_eq!(
             h.engine.created("workfort-hive").image,
-            "ghcr.io/work-fort/hive:v0.61.0"
+            "ghcr.io/work-fort/hive:v0.72.0"
         );
     }
 
@@ -940,7 +1029,7 @@ mod tests {
         let h = with_manifest(h, |m| {
             bump(m, "combine", "ghcr.io/work-fort/combine:v0.23.0");
             bump(m, "pylon", "ghcr.io/work-fort/pylon:v0.20.1");
-            m.adjutant.native.image = "ghcr.io/work-fort/adjutant-native:v0.59.0".into();
+            m.adjutant.native.image = "ghcr.io/work-fort/adjutant-native:v0.78.0".into();
         });
         let calls_before = h.engine.calls().len();
 
@@ -970,7 +1059,7 @@ mod tests {
         let pulls = [
             pos("pull ghcr.io/work-fort/pylon:v0.20.1"),
             pos("pull ghcr.io/work-fort/combine:v0.23.0"),
-            pos("pull ghcr.io/work-fort/adjutant-native:v0.59.0"),
+            pos("pull ghcr.io/work-fort/adjutant-native:v0.78.0"),
         ];
         let create_pylon = pos("create workfort-pylon");
         let create_flow = pos("create workfort-flow");
@@ -1007,7 +1096,7 @@ mod tests {
         );
         assert!(removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.21.0".to_string()));
         assert!(!removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.20.1".to_string()));
-        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/hive:v0.60.0".to_string()));
+        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/hive:v0.71.0".to_string()));
         let events = h.events.lock().unwrap();
         for step in [
             "check", "workers", "pull", "tools", "recreate", "health", "prune", "done",
@@ -1068,7 +1157,7 @@ mod tests {
         });
         let h = with_manifest(h, |m| {
             m.adjutant.tools_updater.image =
-                "ghcr.io/work-fort/adjutant-tools-updater:v0.59.0".into();
+                "ghcr.io/work-fort/adjutant-tools-updater:v0.78.0".into();
         });
         let u = inspect(&h.orch, ChannelReport::default()).await.unwrap();
         let t = u.component(TOOLS_ID).unwrap();
@@ -1078,7 +1167,7 @@ mod tests {
             t.current.as_ref().unwrap().version.as_deref(),
             Some("claude 2.1.0")
         );
-        assert_eq!(t.target.version.as_deref(), Some("v0.59.0"));
+        assert_eq!(t.target.version.as_deref(), Some("v0.78.0"));
 
         let out = apply(
             &h.orch,
@@ -1093,7 +1182,7 @@ mod tests {
         let spec = h.engine.created(tools::UPDATER_CONTAINER);
         assert_eq!(
             spec.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.59.0"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.78.0"
         );
         assert_eq!(spec.env_value("TOOLS_KEEP_VERSIONS"), Some("2"));
         assert_eq!(spec.env_value("TOOLS_ENABLED"), Some("claude"));
@@ -1124,9 +1213,9 @@ mod tests {
         assert_eq!(
             images_to_pull(m, &u),
             vec![
-                "ghcr.io/work-fort/flow:v0.90.0",
-                "ghcr.io/work-fort/adjutant-acp:v0.58.0",
-                "ghcr.io/work-fort/adjutant-tools-updater:v0.58.0",
+                "ghcr.io/work-fort/flow:v0.95.0",
+                "ghcr.io/work-fort/adjutant-acp:v0.77.0",
+                "ghcr.io/work-fort/adjutant-tools-updater:v0.77.0",
             ]
         );
     }

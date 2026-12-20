@@ -98,9 +98,20 @@ pub fn normalize_arch(arch: &str) -> String {
 
 /// Builds the Engine API body for `spec`.
 pub(crate) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
+    // A shared bind mount needs `:z`, which only the `Binds` form can say.
+    let binds: Vec<String> = spec
+        .mounts
+        .iter()
+        .filter(|m| m.kind == MountKind::Bind && m.shared_label)
+        .map(|m| {
+            let opts = if m.read_only { "ro,z" } else { "z" };
+            format!("{}:{}:{opts}", m.source, m.target)
+        })
+        .collect();
     let mounts = spec
         .mounts
         .iter()
+        .filter(|m| !(m.kind == MountKind::Bind && m.shared_label))
         .map(|m| Mount {
             target: Some(m.target.clone()),
             source: Some(m.source.clone()),
@@ -163,6 +174,7 @@ pub(crate) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
         exposed_ports: (!exposed.is_empty()).then_some(exposed),
         host_config: Some(HostConfig {
             mounts: Some(mounts),
+            binds: (!binds.is_empty()).then_some(binds),
             port_bindings: (!bindings.is_empty()).then_some(bindings),
             network_mode,
             cap_drop: (!spec.cap_drop.is_empty()).then(|| spec.cap_drop.clone()),
@@ -602,6 +614,32 @@ mod tests {
             eps["workfort-local"].aliases.clone().unwrap(),
             vec!["pylon"]
         );
+    }
+
+    #[test]
+    fn shared_bind_mounts_use_the_binds_form_with_a_shared_label() {
+        let mut spec = ContainerSpec::new("workfort-auth-keeper", "img");
+        spec.mounts.push(MountSpec::volume(
+            "workfort-auth-keeper-state",
+            "/state",
+            false,
+        ));
+        spec.mounts.push(MountSpec::shared_bind(
+            "/home/me/share",
+            "/run/share",
+            false,
+        ));
+        spec.mounts
+            .push(MountSpec::bind("/run/e.sock", "/e.sock", false));
+        let hc = create_body(&spec).host_config.unwrap();
+        assert_eq!(hc.binds.unwrap(), vec!["/home/me/share:/run/share:z"]);
+        let targets: Vec<_> = hc
+            .mounts
+            .unwrap()
+            .into_iter()
+            .map(|m| m.target.unwrap())
+            .collect();
+        assert_eq!(targets, vec!["/state", "/e.sock"]);
     }
 
     #[test]
