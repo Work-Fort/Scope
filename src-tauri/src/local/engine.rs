@@ -150,6 +150,20 @@ pub struct ContainerSummary {
     pub state: String,
     pub status: String,
     pub labels: BTreeMap<String, String>,
+    /// Local ID (`sha256:…`) of the image the container runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
+}
+
+/// A local image (`GET /images/json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageSummary {
+    /// Local ID (`sha256:…`).
+    pub id: String,
+    /// `repo:tag` names (empty for a dangling image).
+    pub repo_tags: Vec<String>,
+    /// `repo@sha256:…` registry digests.
+    pub repo_digests: Vec<String>,
 }
 
 #[async_trait]
@@ -158,6 +172,14 @@ pub trait ContainerEngine: Send + Sync {
 
     async fn pull_image(&self, image: &str) -> EngineResult<()>;
     async fn image_exists(&self, image: &str) -> EngineResult<bool>;
+    /// Local ID (`sha256:…`) of `image`, or `None` when it isn't pulled.
+    async fn image_id(&self, image: &str) -> EngineResult<Option<String>>;
+    /// Local images whose name matches `reference` (`repo` or `repo:tag`).
+    async fn list_images(&self, reference: &str) -> EngineResult<Vec<ImageSummary>>;
+    /// Removes an image (never forced: images used by a container stay).
+    async fn remove_image(&self, image: &str) -> EngineResult<()>;
+    /// Removes dangling (untagged) images; returns how many went.
+    async fn prune_dangling_images(&self) -> EngineResult<u64>;
 
     async fn create_network(
         &self,
@@ -235,6 +257,16 @@ pub trait LogFollow: Send + Sync {
     async fn follow_logs(&self, name: &str, sink: LogSink) -> EngineResult<()>;
 }
 
+/// The repository of an image reference, without tag or digest:
+/// `ghcr.io/work-fort/pylon:v1@sha256:…` → `ghcr.io/work-fort/pylon`.
+pub fn image_repo(image: &str) -> &str {
+    let no_digest = image.split('@').next().unwrap_or(image);
+    match no_digest.rfind(':') {
+        Some(i) if !no_digest[i..].contains('/') => &no_digest[..i],
+        _ => no_digest,
+    }
+}
+
 #[cfg(test)]
 pub mod mock {
     //! An in-memory engine that records every call.
@@ -248,6 +280,8 @@ pub mod mock {
         pub spec: Option<ContainerSpec>,
         pub running: bool,
         pub exit_code: i64,
+        /// The image ID when the container was created.
+        pub image_id: Option<String>,
     }
 
     #[derive(Default)]
@@ -270,6 +304,14 @@ pub mod mock {
         pub pull_failures: BTreeSet<String>,
         /// `(container, dir, file)` written by `upload_files`.
         pub uploads: Vec<(String, String, UploadFile)>,
+        /// Local image IDs by reference; a pulled image without one gets
+        /// `sha256:<reference>`.
+        pub image_ids: HashMap<String, String>,
+        /// Other local images (e.g. superseded versions) by reference.
+        pub extra_images: BTreeMap<String, String>,
+        /// Dangling images `prune_dangling_images` removes.
+        pub dangling: u64,
+        pub removed_images: Vec<String>,
     }
 
     #[derive(Default)]
@@ -318,6 +360,23 @@ pub mod mock {
         }
     }
 
+    impl MockState {
+        pub fn local_image_id(&self, image: &str) -> Option<String> {
+            if let Some(id) = self.extra_images.get(image) {
+                return Some(id.clone());
+            }
+            if !self.pulled.iter().any(|p| p == image) {
+                return None;
+            }
+            Some(
+                self.image_ids
+                    .get(image)
+                    .cloned()
+                    .unwrap_or_else(|| format!("sha256:{image}")),
+            )
+        }
+    }
+
     fn matches(labels: &BTreeMap<String, String>, label: &str, value: &str) -> bool {
         labels.get(label).map(String::as_str) == Some(value)
     }
@@ -342,6 +401,61 @@ pub mod mock {
 
         async fn image_exists(&self, image: &str) -> EngineResult<bool> {
             Ok(self.with(|s| s.pulled.iter().any(|p| p == image)))
+        }
+
+        async fn image_id(&self, image: &str) -> EngineResult<Option<String>> {
+            Ok(self.with(|s| s.local_image_id(image)))
+        }
+
+        async fn list_images(&self, reference: &str) -> EngineResult<Vec<ImageSummary>> {
+            Ok(self.with(|s| {
+                let mut refs: Vec<String> = s.pulled.clone();
+                refs.extend(s.extra_images.keys().cloned());
+                refs.sort();
+                refs.dedup();
+                refs.into_iter()
+                    .filter(|r| super::image_repo(r) == super::image_repo(reference))
+                    .filter_map(|r| {
+                        let id = s.local_image_id(&r)?;
+                        Some(ImageSummary {
+                            id,
+                            repo_tags: if r.contains('@') {
+                                vec![]
+                            } else {
+                                vec![r.clone()]
+                            },
+                            repo_digests: if r.contains('@') { vec![r] } else { vec![] },
+                        })
+                    })
+                    .collect()
+            }))
+        }
+
+        async fn remove_image(&self, image: &str) -> EngineResult<()> {
+            self.log(format!("remove_image {image}"));
+            self.with(|s| {
+                let used = s.containers.values().any(|c| {
+                    c.spec.as_ref().is_some_and(|sp| {
+                        sp.image == image || s.local_image_id(&sp.image).as_deref() == Some(image)
+                    })
+                });
+                if used {
+                    return Err(EngineError::Conflict(format!("{image} is in use")));
+                }
+                s.removed_images.push(image.to_string());
+                let ids = s.image_ids.clone();
+                s.pulled
+                    .retain(|p| p != image && ids.get(p).map(String::as_str) != Some(image));
+                s.extra_images.retain(|r, id| {
+                    r != image && id != image && ids.get(r).map(String::as_str) != Some(image)
+                });
+                Ok(())
+            })
+        }
+
+        async fn prune_dangling_images(&self) -> EngineResult<u64> {
+            self.log("prune_dangling_images".into());
+            Ok(self.with(|s| std::mem::take(&mut s.dangling)))
         }
 
         async fn create_network(
@@ -421,6 +535,7 @@ pub mod mock {
                         spec: Some(spec.clone()),
                         running: false,
                         exit_code: 0,
+                        image_id: s.local_image_id(&spec.image),
                     },
                 );
                 Ok(())
@@ -490,6 +605,7 @@ pub mod mock {
                             state: if c.running { "running" } else { "exited" }.into(),
                             status: String::new(),
                             labels: spec.labels.clone(),
+                            image_id: c.image_id.clone(),
                         })
                     })
                     .collect()

@@ -306,6 +306,75 @@ export async function dismissAppUpdate(version?: string): Promise<AppUpdateState
   return invokeTauri<AppUpdateState>('dismiss_app_update', { version: version ?? null });
 }
 
+// ── Local WorkFort stack & runtime updates (`local/updates.rs`) ──────────
+
+export type LocalStackComponentKind = 'service' | 'worker_runtime' | 'tools';
+
+export interface LocalStackVersion {
+  version: string | null;
+  digest: string | null;
+}
+
+export interface LocalStackComponent {
+  id: string;
+  kind: LocalStackComponentKind;
+  label: string;
+  current: LocalStackVersion | null;
+  target: LocalStackVersion;
+  pending: boolean;
+  reason?:
+    | 'new_version'
+    | 'new_image'
+    | 'settings_changed'
+    | 'missing'
+    | 'not_downloaded'
+    | 'new_updater'
+    | 'last_update_failed';
+}
+
+export interface LocalStackWorker {
+  name: string;
+  work_item: string | null;
+  image: string;
+}
+
+export interface LocalStackUpdates {
+  initialized: boolean;
+  pending: boolean;
+  components: LocalStackComponent[];
+  active_workers: LocalStackWorker[];
+  channel: { applied: string[]; error: string | null };
+  fingerprint: string | null;
+  checked_at: string;
+}
+
+export interface LocalStackApplyOutcome {
+  status: 'up_to_date' | 'needs_confirmation' | 'updated';
+  updated: string[];
+  warnings: string[];
+  updates: LocalStackUpdates;
+}
+
+/** One `local://update-progress` event. */
+export interface LocalStackProgress {
+  step: 'check' | 'workers' | 'pull' | 'tools' | 'recreate' | 'health' | 'prune' | 'done' | string;
+  service?: string;
+  status: 'running' | 'done' | 'error' | 'waiting';
+  message: string;
+}
+
+export const LOCAL_UPDATE_PROGRESS_EVENT = 'local://update-progress';
+
+export async function getLocalStackUpdates(): Promise<LocalStackUpdates | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<LocalStackUpdates>('get_local_stack_updates');
+}
+
+export async function applyLocalStackUpdates(allowActiveWorkers = false): Promise<LocalStackApplyOutcome | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<LocalStackApplyOutcome>('apply_local_stack_updates', { allowActiveWorkers });
+}
+
 /** Opens an http(s) URL in the system browser (desktop), else a new tab. */
 export function openExternalUrl(url: string): void {
   if (isTauriDesktop()) {

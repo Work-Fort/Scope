@@ -18,6 +18,7 @@ pub mod secrets;
 pub mod signin;
 pub mod state;
 pub mod tools;
+pub mod updates;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -30,10 +31,16 @@ pub const SEED_CONSUMERS: [&str; 5] = ["sharkfin", "hive", "flow", "combine", "s
 pub const LABEL_LOCAL: &str = "dev.workfort.local";
 pub const LABEL_SERVICE: &str = "dev.workfort.service";
 pub const LABEL_SEED: &str = "dev.workfort.seed";
+/// Fingerprint of a service container's settings (image, env, mounts, …), so a
+/// changed setting (e.g. Flow's worker image) is seen as an update.
+pub const LABEL_SPEC: &str = "dev.workfort.spec";
+/// The manifest version (image tag) a service container was created from.
+pub const LABEL_VERSION: &str = "dev.workfort.version";
 pub const NETWORK: &str = "workfort-local";
 
 pub const BOOT_PROGRESS_EVENT: &str = "local://boot-progress";
 pub const SIGNIN_EVENT: &str = "local://signin-event";
+pub const UPDATE_PROGRESS_EVENT: &str = "local://update-progress";
 
 static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
 

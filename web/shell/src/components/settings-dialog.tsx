@@ -25,11 +25,13 @@ import AboutSettings from './about-settings';
 import NotificationSoundSettings from './notification-sound-settings';
 import TraySettings from './tray-settings';
 import DeviceBridgeSettings from './device-bridge-settings';
+import LocalStackSettings from './local-stack-settings';
+import { localStack } from '../stores/local-stack';
 import { voidOn } from '../lib/void-events';
 
 const percent = (scale: number) => Math.round(scale * 100);
 
-export type SettingsTab = 'general' | 'notifications' | 'theme' | 'about';
+export type SettingsTab = 'general' | 'notifications' | 'theme' | 'local' | 'about';
 
 /** Shell preferences. Every change applies and persists immediately. */
 const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab?: SettingsTab }> = (props) => {
@@ -89,6 +91,9 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
               <void-tabs-trigger value="general">General</void-tabs-trigger>
               <void-tabs-trigger value="notifications">Notifications</void-tabs-trigger>
               <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
+              <Show when={localStack().updates?.initialized}>
+                <void-tabs-trigger value="local" data-settings-tab="local">Local WorkFort</void-tabs-trigger>
+              </Show>
               <void-tabs-trigger value="about">About</void-tabs-trigger>
             </void-tabs-list>
             <void-tabs-content value="general">
@@ -158,6 +163,13 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                 <ThemeSettings />
               </Show>
             </void-tabs-content>
+            <Show when={localStack().updates?.initialized}>
+              <void-tabs-content value="local">
+                <Show when={tab() === 'local'}>
+                  <LocalStackSettings />
+                </Show>
+              </void-tabs-content>
+            </Show>
             <void-tabs-content value="about">
               <Show when={tab() === 'about'}>
                 <AboutSettings />

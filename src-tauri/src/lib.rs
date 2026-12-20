@@ -379,6 +379,10 @@ pub fn run() {
             #[cfg(desktop)]
             local::commands::local_reset,
             #[cfg(desktop)]
+            local::commands::get_local_stack_updates,
+            #[cfg(desktop)]
+            local::commands::apply_local_stack_updates,
+            #[cfg(desktop)]
             local::commands::local_get_network_config,
             #[cfg(desktop)]
             local::commands::local_apply_network_config,

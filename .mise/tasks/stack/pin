@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+//MISE description="Pin (or check) the multi-arch GHCR digests of every image in src-tauri/local-stack.json"
+//USAGE flag "--check" help="Only verify: fail if an image is unpinned or its pin differs from the registry"
+//
+// Run when cutting a GA release, after bumping image tags in local-stack.json:
+//
+//   mise run stack:pin            # resolve each tag's multi-arch index digest and write it
+//   mise run stack:pin -- --check # release gate: every image pinned and current
+//
+// Each tag must resolve to a multi-arch image index (OCI index or Docker
+// manifest list) with both linux/amd64 and linux/arm64, so Scope runs the same
+// verified release on every host. Only the `"digest"` values change; the file
+// keeps its formatting. Public GHCR images need no credentials (an anonymous
+// pull token is used); set GHCR_TOKEN to use a token of your own.
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const ROOT = path.resolve(__dirname, '..', '..', '..');
+const FILE = path.join(ROOT, 'src-tauri', 'local-stack.json');
+const REQUIRED_PLATFORMS = ['linux/amd64', 'linux/arm64'];
+const INDEX_TYPES = [
+  'application/vnd.oci.image.index.v1+json',
+  'application/vnd.docker.distribution.manifest.list.v2+json',
+];
+const check = process.argv.includes('--check') || process.env.usage_check === 'true';
+
+function parseRef(image) {
+  const at = image.indexOf('@');
+  const noDigest = at >= 0 ? image.slice(0, at) : image;
+  const colon = noDigest.lastIndexOf(':');
+  if (colon < 0 || noDigest.slice(colon).includes('/')) throw new Error(`${image} has no tag`);
+  const repoFull = noDigest.slice(0, colon);
+  const slash = repoFull.indexOf('/');
+  return { registry: repoFull.slice(0, slash), repo: repoFull.slice(slash + 1), tag: noDigest.slice(colon + 1) };
+}
+
+async function token(registry, repo) {
+  if (process.env.GHCR_TOKEN) return process.env.GHCR_TOKEN;
+  if (registry !== 'ghcr.io') throw new Error(`only ghcr.io images are supported (got ${registry})`);
+  const res = await fetch(`https://ghcr.io/token?scope=repository:${repo}:pull&service=ghcr.io`);
+  if (!res.ok) throw new Error(`token for ${repo}: HTTP ${res.status}`);
+  return (await res.json()).token;
+}
+
+async function resolve(image) {
+  const { registry, repo, tag } = parseRef(image);
+  const res = await fetch(`https://${registry}/v2/${repo}/manifests/${tag}`, {
+    headers: { Authorization: `Bearer ${await token(registry, repo)}`, Accept: INDEX_TYPES.join(', ') },
+  });
+  if (!res.ok) throw new Error(`${image}: HTTP ${res.status}`);
+  const body = Buffer.from(await res.arrayBuffer());
+  const manifest = JSON.parse(body.toString('utf8'));
+  const type = manifest.mediaType || res.headers.get('content-type') || '';
+  if (!INDEX_TYPES.some((t) => type.startsWith(t))) {
+    throw new Error(`${image} is not a multi-arch image index (${type || 'unknown type'})`);
+  }
+  const platforms = (manifest.manifests || []).map((m) => `${m.platform?.os}/${m.platform?.architecture}`);
+  const missing = REQUIRED_PLATFORMS.filter((p) => !platforms.includes(p));
+  if (missing.length) throw new Error(`${image} lacks ${missing.join(', ')}`);
+  const digest = `sha256:${crypto.createHash('sha256').update(body).digest('hex')}`;
+  const header = res.headers.get('docker-content-digest');
+  if (header && header !== digest) throw new Error(`${image}: digest mismatch (${header} vs ${digest})`);
+  return digest;
+}
+
+function images(stack) {
+  const out = stack.services.map((s) => ({ name: s.name, image: s.image, digest: s.digest }));
+  for (const [name, r] of Object.entries(stack.adjutant)) out.push({ name: `adjutant.${name}`, ...r });
+  return out;
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function main() {
+  let text = fs.readFileSync(FILE, 'utf8');
+  const stack = JSON.parse(text);
+  let problems = 0;
+  for (const entry of images(stack)) {
+    let digest;
+    try {
+      digest = await resolve(entry.image);
+    } catch (e) {
+      console.error(`✗ ${entry.name}: ${e.message}`);
+      problems += 1;
+      continue;
+    }
+    if (entry.digest === digest) {
+      console.log(`✓ ${entry.name}: ${entry.image} @ ${digest}`);
+      continue;
+    }
+    if (check) {
+      console.error(`✗ ${entry.name}: ${entry.image} is ${entry.digest ? `pinned to ${entry.digest}` : 'not pinned'}; the registry has ${digest}`);
+      problems += 1;
+      continue;
+    }
+    const re = new RegExp(`("image":\\s*"${escapeRe(entry.image)}",\\s*"digest":\\s*)(null|"[^"]*")`);
+    if (!re.test(text)) throw new Error(`could not find the digest of ${entry.image} in ${FILE}`);
+    text = text.replace(re, `$1"${digest}"`);
+    console.log(`↻ ${entry.name}: ${entry.image} → ${digest}`);
+  }
+  if (!check) {
+    JSON.parse(text); // still valid
+    fs.writeFileSync(FILE, text);
+  }
+  if (problems) {
+    console.error(`${problems} image(s) need attention`);
+    process.exit(1);
+  }
+}
+
+main().catch((e) => {
+  console.error(e.message);
+  process.exit(1);
+});

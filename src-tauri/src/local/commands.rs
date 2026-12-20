@@ -7,14 +7,17 @@ use super::apps::{
 use super::bollard_engine::BollardEngine;
 use super::bootstrap::{BootProgress, LocalStatus, LocalUser, Orchestrator, ReqwestProbe};
 use super::engine::ContainerEngine;
-use super::manifest::{self, StackManifest};
+use super::manifest::{self, ChannelManifest, StackManifest};
 use super::network::{self, NetworkConfig, NetworkConfigView, PushResult};
 use super::preflight::{self, EngineProbe, HostEnv, Platform, PreflightReport};
 use super::secrets::SecretStore;
 use super::signin::{self, SigninEvent, SigninRequest};
 use super::state::{LocalConfig, LocalFortEntry, LocalPaths, QuitPolicy, LOCAL_FORT_ID};
 use super::tools::{self, ToolsRun, ToolsStatus};
-use super::{llm_scan, BOOT_PROGRESS_EVENT, SIGNIN_EVENT};
+use super::updates::{
+    self, ApplyOptions, ApplyOutcome, ApplyStatus, ChannelReport, LocalStackUpdates,
+};
+use super::{llm_scan, BOOT_PROGRESS_EVENT, SIGNIN_EVENT, UPDATE_PROGRESS_EVENT};
 use crate::proxy::AppState;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -64,16 +67,70 @@ impl LocalState {
         Ok((endpoint, Arc::new(e)))
     }
 
+    /// The manifest the stack runs: this build's pins plus the update channel
+    /// applied by the last stack update.
+    fn manifest(&self) -> StackManifest {
+        updates::effective_manifest(manifest::embedded(), &self.paths)
+    }
+
+    /// The update target: [`Self::manifest`], or this build's pins with a
+    /// freshly read update channel when the manifest names one.
+    async fn update_target(&self) -> (StackManifest, ChannelReport, Option<ChannelManifest>) {
+        let base = manifest::embedded();
+        let current = self.manifest();
+        let Some(url) = base
+            .update_channel
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+        else {
+            return (current, ChannelReport::default(), None);
+        };
+        match fetch_channel(&self.client, url).await {
+            Ok(channel) => {
+                let (target, applied) = base.with_channel(&channel);
+                (
+                    target,
+                    ChannelReport {
+                        applied,
+                        error: None,
+                    },
+                    Some(channel),
+                )
+            }
+            Err(e) => {
+                log::warn!("Local WorkFort update channel: {e}");
+                (
+                    current,
+                    ChannelReport {
+                        applied: Vec::new(),
+                        error: Some(e),
+                    },
+                    None,
+                )
+            }
+        }
+    }
+
     fn orchestrator(&self, app: &AppHandle, engine: Arc<dyn ContainerEngine>) -> Orchestrator {
+        self.orchestrator_for(app, engine, self.manifest(), BOOT_PROGRESS_EVENT)
+    }
+
+    fn orchestrator_for(
+        &self,
+        app: &AppHandle,
+        engine: Arc<dyn ContainerEngine>,
+        manifest: StackManifest,
+        event: &'static str,
+    ) -> Orchestrator {
         let app = app.clone();
         Orchestrator {
             engine,
-            manifest: manifest::embedded().clone(),
+            manifest,
             paths: self.paths.clone(),
             secrets: self.secrets(),
             probe: Arc::new(ReqwestProbe(self.client.clone())),
             progress: Arc::new(move |p: BootProgress| {
-                let _ = app.emit(BOOT_PROGRESS_EVENT, p);
+                let _ = app.emit(event, p);
             }),
             platform: Platform::current(),
             health_timeout: Duration::from_secs(180),
@@ -84,6 +141,34 @@ impl LocalState {
 
 fn m() -> &'static StackManifest {
     manifest::embedded()
+}
+
+/// Reads an update channel document (HTTPS only; it must parse and carry the
+/// channel schema; each image is checked by [`StackManifest::with_channel`]).
+async fn fetch_channel(client: &reqwest::Client, url: &str) -> Result<ChannelManifest, String> {
+    if !url.starts_with("https://") {
+        return Err("the update channel must be an https:// URL".into());
+    }
+    let res = client
+        .get(url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("update channel: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!("update channel answered {}", res.status()));
+    }
+    let channel: ChannelManifest = res
+        .json()
+        .await
+        .map_err(|e| format!("invalid update channel: {e}"))?;
+    if channel.schema != manifest::CHANNEL_SCHEMA {
+        return Err(format!(
+            "unsupported update channel schema {}",
+            channel.schema
+        ));
+    }
+    Ok(channel)
 }
 
 // ── Preflight ───────────────────────────────────────────────────────────
@@ -324,6 +409,52 @@ pub(crate) async fn clear_local_session(state: &AppState) {
     state.clear_discovered_services(LOCAL_FORT_ID);
 }
 
+// ── Stack & runtime updates ─────────────────────────────────────────────
+
+/// Pending Local WorkFort service, worker runtime and agent tool updates.
+#[tauri::command]
+pub async fn get_local_stack_updates(
+    app: AppHandle,
+    local: State<'_, LocalState>,
+) -> Result<LocalStackUpdates, String> {
+    if !local.config()?.is_some_and(|c| c.initialized) {
+        // Not set up: answer without contacting any engine.
+        return Ok(LocalStackUpdates::not_initialized());
+    }
+    let (_, engine) = local.engine(None)?;
+    let (target, channel, _) = local.update_target().await;
+    let orch = local.orchestrator_for(&app, engine, target, UPDATE_PROGRESS_EVENT);
+    updates::inspect(&orch, channel).await
+}
+
+/// "Update containers": pulls, updates the agent tools, recreates changed
+/// services (volumes stay) and prunes superseded images, with
+/// `local://update-progress` events. Answers `needs_confirmation` while agent
+/// workers run, unless `allow_active_workers`.
+#[tauri::command]
+pub async fn apply_local_stack_updates(
+    app: AppHandle,
+    local: State<'_, LocalState>,
+    allow_active_workers: Option<bool>,
+) -> Result<ApplyOutcome, String> {
+    let _op = local.op.lock().await;
+    let (_, engine) = local.engine(None)?;
+    let (target, channel, fetched) = local.update_target().await;
+    let net = network_runtime(&local, engine.as_ref()).await?;
+    let orch = local.orchestrator_for(&app, engine, target, UPDATE_PROGRESS_EVENT);
+    let opts = ApplyOptions {
+        allow_active_workers: allow_active_workers.unwrap_or(false),
+    };
+    let outcome = updates::apply(&orch, &net, &opts, channel).await?;
+    if outcome.status == ApplyStatus::Updated {
+        if let Some(c) = fetched {
+            // Later starts keep the channel's images.
+            local.paths.write(&local.paths.stack_channel(), &c)?;
+        }
+    }
+    Ok(outcome)
+}
+
 // ── Network settings ────────────────────────────────────────────────────
 
 /// A fresh OIDC token of the Local WorkFort's user.
@@ -412,7 +543,7 @@ async fn network_runtime(
     engine: &dyn ContainerEngine,
 ) -> Result<network::NetworkRuntime, String> {
     let cfg = network::load(&local.secrets())?;
-    let image = m().adjutant.tools_updater.reference();
+    let image = local.manifest().adjutant.tools_updater.reference();
     if !network::runtime_files(&cfg).is_empty()
         && !engine
             .image_exists(&image)
@@ -442,7 +573,7 @@ pub async fn local_download_tools(
     }
     let (_, engine) = local.engine(engine_endpoint.as_deref())?;
     let net = network_runtime(&local, engine.as_ref()).await?;
-    tools::download(engine.as_ref(), m(), &tools, &net).await
+    tools::download(engine.as_ref(), &local.manifest(), &tools, &net).await
 }
 
 #[tauri::command]
@@ -451,7 +582,7 @@ pub async fn local_tools_status(
     engine_endpoint: Option<String>,
 ) -> Result<ToolsStatus, String> {
     let (_, engine) = local.engine(engine_endpoint.as_deref())?;
-    tools::status(engine.as_ref(), m()).await
+    tools::status(engine.as_ref(), &local.manifest()).await
 }
 
 // ── Subscription sign-in ────────────────────────────────────────────────

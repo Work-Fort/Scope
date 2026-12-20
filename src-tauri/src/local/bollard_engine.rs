@@ -4,7 +4,7 @@
 
 use super::engine::{
     ContainerEngine, ContainerSpec, ContainerSummary, EngineError, EngineInfo, EngineResult,
-    LogFollow, LogSink, MountKind, NetworkAttach, UploadFile,
+    ImageSummary, LogFollow, LogSink, MountKind, NetworkAttach, UploadFile,
 };
 use async_trait::async_trait;
 use bollard::models::{
@@ -13,8 +13,9 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions,
-    ListContainersOptions, ListVolumesOptions, LogsOptions, RemoveContainerOptions,
-    RemoveVolumeOptions, StopContainerOptions, UploadToContainerOptions, WaitContainerOptions,
+    ListContainersOptions, ListImagesOptions, ListVolumesOptions, LogsOptions, PruneImagesOptions,
+    RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions, StopContainerOptions,
+    UploadToContainerOptions, WaitContainerOptions,
 };
 use bollard::Docker;
 use futures_util::StreamExt;
@@ -220,6 +221,68 @@ impl ContainerEngine for BollardEngine {
         }
     }
 
+    async fn image_id(&self, image: &str) -> EngineResult<Option<String>> {
+        match self.docker.inspect_image(image).await {
+            Ok(i) => Ok(i.id),
+            Err(e) => match map_err(e) {
+                EngineError::NotFound(_) => Ok(None),
+                other => Err(other),
+            },
+        }
+    }
+
+    async fn list_images(&self, reference: &str) -> EngineResult<Vec<ImageSummary>> {
+        let list = self
+            .docker
+            .list_images(Some(ListImagesOptions {
+                filters: Some(HashMap::from([(
+                    "reference".to_string(),
+                    vec![reference.to_string()],
+                )])),
+                digests: true,
+                ..Default::default()
+            }))
+            .await
+            .map_err(map_err)?;
+        Ok(list
+            .into_iter()
+            .map(|i| ImageSummary {
+                id: i.id,
+                repo_tags: i.repo_tags,
+                repo_digests: i.repo_digests,
+            })
+            .collect())
+    }
+
+    async fn remove_image(&self, image: &str) -> EngineResult<()> {
+        self.docker
+            .remove_image(
+                image,
+                Some(RemoveImageOptions {
+                    force: false,
+                    noprune: false,
+                }),
+                None,
+            )
+            .await
+            .map(|_| ())
+            .map_err(map_err)
+    }
+
+    async fn prune_dangling_images(&self) -> EngineResult<u64> {
+        let r = self
+            .docker
+            .prune_images(Some(PruneImagesOptions {
+                filters: Some(HashMap::from([(
+                    "dangling".to_string(),
+                    vec!["true".to_string()],
+                )])),
+            }))
+            .await
+            .map_err(map_err)?;
+        Ok(r.images_deleted.map(|d| d.len() as u64).unwrap_or(0))
+    }
+
     async fn create_network(
         &self,
         name: &str,
@@ -408,6 +471,7 @@ impl ContainerEngine for BollardEngine {
                 state: c.state.map(|s| s.to_string()).unwrap_or_default(),
                 status: c.status.unwrap_or_default(),
                 labels: c.labels.unwrap_or_default().into_iter().collect(),
+                image_id: c.image_id.filter(|i| !i.is_empty()),
             })
             .collect())
     }
