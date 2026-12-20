@@ -77,6 +77,18 @@ test.describe('desktop', () => {
     expect(seen.filter((w) => w !== 380 && w !== 0)).toEqual([]);
   });
 
+  test('separator clears :focus-visible after a mouse drag, keeps it for keyboard focus', async ({ page }) => {
+    await open(page);
+    await dragTo(page, 40);
+    const sep = page.locator('void-sidebar-separator');
+    await expect.poll(() => sep.evaluate((el) => el.matches(':focus-visible'))).toBe(false);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press('Tab');
+    await sep.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(() => sep.evaluate((el) => el.matches(':focus-visible'))).toBe(true);
+  });
+
   test('clamps to 180px and 480px', async ({ page }) => {
     await open(page);
     await dragTo(page, -400);
