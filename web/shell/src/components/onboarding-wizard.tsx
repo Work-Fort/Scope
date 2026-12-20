@@ -120,6 +120,8 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
 
   const screen = () => st().screen;
   const provider = () => providerById(st().providerId);
+  /** Setup finished; only the hosted provider could not be reached. */
+  const providerOnly = () => st().stack !== 'failed' && !!provider();
   const status = () => statusOf(st());
 
   // ── Events ──────────────────────────────────────────────────────────────
@@ -605,9 +607,13 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
           {/* fix-network */}
           <void-deck-item name="fix-network">
             <form class="wizard__screen" novalidate onSubmit={submitFixNetwork}>
-              <h1 data-void-type="title">WorkFort can’t reach the internet</h1>
-              <p class="wizard__muted">
-                Setup could not download what it needs. If this computer uses a proxy, enter it here.
+              <h1 data-void-type="title" data-wizard-network-title>
+                {providerOnly() ? `WorkFort can’t reach ${provider()?.label}` : 'WorkFort can’t reach the internet'}
+              </h1>
+              <p class="wizard__muted" data-wizard-network-text>
+                {providerOnly()
+                  ? 'If this computer uses a proxy, enter it here.'
+                  : 'Setup could not download what it needs. If this computer uses a proxy, enter it here.'}
               </p>
               <Show when={st().networkError}>
                 <p class="wizard__caption" data-wizard-network-error>{st().networkError}</p>

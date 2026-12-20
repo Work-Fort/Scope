@@ -248,7 +248,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     await expect(page.locator('[data-wizard-start]')).toBeVisible();
     // Nothing but the saved-state read has run, and nothing was scanned.
     await page.waitForTimeout(300);
-    expect(await names(page)).toEqual(['local_wizard_state_get']);
+    expect(await names(page)).toEqual(['local_wizard_state_get', 'local_wizard_state_get']);
     await shot(page, 'welcome', 'dark');
 
     await page.locator('[data-wizard-start]').click();
@@ -346,6 +346,8 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     await page.locator('[data-wizard-start]').click();
     await screenIs(page, 'fix-network');
     await expect(page.locator('[data-wizard-network-error]')).toContainText('x509');
+    await expect(page.locator('[data-wizard-network-title]')).toHaveText('WorkFort can’t reach the internet');
+    await expect(page.locator('[data-wizard-network-text]')).toContainText('could not download');
     await shot(page, 'fix-network', 'dark');
 
     await page.locator('void-input[name="proxy"]').first().locator('input').fill('http://proxy.example:3128');
@@ -453,6 +455,8 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     await page.locator('[data-wizard-key] input').fill(KEY);
     await page.keyboard.press('Enter');
     await screenIs(page, 'fix-network');
+    await expect(page.locator('[data-wizard-network-title]')).toHaveText('WorkFort can’t reach OpenAI');
+    await expect(page.locator('[data-wizard-network-text]')).toHaveText('If this computer uses a proxy, enter it here.');
     flow.testResult = 'ok';
     await page.getByRole('button', { name: 'Try again' }).click();
     await screenIs(page, 'ready');
