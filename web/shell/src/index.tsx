@@ -16,6 +16,7 @@ import './global.css';
 import { render } from '@solidjs/web';
 import { installDesktopBridge } from './lib/desktop-bridge';
 import { installTauriShims, tauriShimsReady } from './lib/mobile';
+import { installSeal } from './lib/seal';
 import { installHourCycle } from './lib/hour-cycle';
 import { installTheme } from './stores/theme-knobs';
 import { installNotificationsMuted } from './lib/notifications-muted';
@@ -33,6 +34,7 @@ import { hydrateLastLocation, installLocationPersistence } from './lib/last-loca
 import App from './app';
 
 installTauriShims();
+installSeal();
 installDesktopBridge();
 installHourCycle();
 // The fort theme comes from Pylon later (null until then).
