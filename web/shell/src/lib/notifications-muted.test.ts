@@ -60,6 +60,9 @@ describe('notifications muted flag', () => {
   });
 
   it('does not repeat the event when the value does not change', async () => {
+    // Midday: quiet hours end is exclusive, so the real clock at 23:59 would be outside them.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 16, 12, 0, 0));
     const store = await load();
     store.setNotificationsMuted(true);
     flush();
