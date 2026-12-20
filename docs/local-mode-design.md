@@ -108,7 +108,10 @@ screens built from the real code are in `docs/design/onboarding-wizard/screensho
 **When it shows.** At `/`, only in the desktop app, when the user has no fort (the fort list is empty and the
 built-in `default` fort has no sign-in). Also, after "Start Local WorkFort", while the only fort is `local` and its
 setup is not finished, so a closed app resumes. Never on Android, in a browser, or when a fort exists. "Connect to a
-team fort…" opens today's way of adding a fort (`/forts/default`).
+team fort…" opens today's way of adding a fort (`/forts/default`). A saved state `done` always wins: a finished
+setup never comes back, whatever the fort list says. The desktop app's `/api/forts` lists the `local` fort whenever it
+has a stored session, next to `default` (`direct_forts` in `src-tauri/src/lib.rs`), so after setup a restart opens the
+last place in the local fort; with an unfinished setup it resumes the wizard.
 
 **Nothing runs before the click.** Opening the app reads the saved wizard state and does no port, socket or service
 scan. "Start Local WorkFort" starts, in the background and while the person is already on the provider screen:
@@ -121,25 +124,29 @@ for local model servers (`local_scan_llm_servers`) only runs when "Scan for loca
 |---|---|
 | `welcome` | Emblem, "Start Local WorkFort", quiet "Connect to a team fort…". |
 | `provider` | One row per provider in `lib/onboarding/providers.ts` (OpenAI, Anthropic, local or compatible model), then quiet "Skip for now". A row opens its screen at once. Antigravity, GitHub Copilot and Claude subscription follow with their sign-in service (`wi_0c4cd961`); adding one is a new row and a connect screen. |
-| `connect-key` | One key field, Enter or Next. |
+| `connect-key` | One key field, Enter or Next. When the provider answers `model_not_found`, the form comes back with the reason and one extra field, **Model**, filled with the model that was tried; Next tests again with what it holds. Never shown otherwise. |
 | `connect-local`, `connect-local-found` | "Scan for local servers" (click only) lists what answered; a click connects at once. Address, optional key and model are the manual way. |
 | `starting` | Progress, expandable Details, quiet Proxy settings. Shown while the stack comes up and while the provider is saved and tested. |
 | `ready` | "Open WorkFort", quiet "Add another provider". |
 | `fix-engine` | What to do (install or start Docker or Podman, free disk space…) and "Try again". |
-| `fix-network` | Opens by itself when a download or the provider test cannot connect: proxy address, user, password, certificate file, "Try again". |
-| `proxy` | The same fields, opened from the quiet "Proxy settings" button; Save and Back return to the same screen. |
+| `fix-network` | Opens by itself when a download, or the test of OpenAI or Anthropic, cannot connect: proxy address, user, password, certificate file, "Try again". After a provider test the key stays in memory and "Try again" tests the provider again. An unreachable local server returns to its own form instead. |
+| `proxy` | The same fields, opened from the quiet "Proxy settings" button; Save and Back both return to the screen it was opened from (also on `starting`, also after a resume). It stays open while setup or the provider test finishes behind it; on leaving, the person goes to where they should be by then (`ready`, or the failure screen when setup failed meanwhile). |
 
 **Providers.** The provider is saved in Flow (`POST /forts/local/api/flow/v1/agent-providers`, kinds `anthropic` and
 `openai_compatible`, which needs a base URL), then tested (`POST …/{id}/test`, up to 120 s); the first provider becomes
 the default. A key typed before the stack is up stays in memory only (never in the saved wizard state, logs, URLs or
-browser storage), the wizard waits on `starting`, then saves and tests it once Flow is healthy. A failed test returns
-to the form with the reason and what was typed; a second try updates the provider that was created. Page and key never
+browser storage), the wizard waits on `starting`, then saves and tests it once Flow is healthy. Default models: `gpt-6.2-sol` for OpenAI, `claude-sonnet-5-5` for Anthropic (constants in `providers.ts`). A failed test returns
+to the form with the reason and what was typed (an unreachable OpenAI or Anthropic opens `fix-network`, see above); a second try updates the provider that was created. Page and key never
 meet again after the save: the field is emptied.
 
 **Proxy settings** are saved with `local_apply_network_config`, which pushes them to Flow and Combine; afterwards the
 wizard retries what failed. The page never receives a saved password: the password field stays empty and, when it is
 left empty while a password is saved, the page asks Rust to keep the stored user name and password
 (`keep_credentials`). The certificate is chosen with a file picker and sent as PEM text.
+
+**Neutral colours.** Inside the wizard the main buttons and the progress bar use the mock-ups' black and white in both
+schemes, not the app's accent (the tokens are overridden on `.wizard` only). A scan that ends after the person left
+`connect-local` is dropped.
 
 **Resume and finish.** `local_wizard_state_set` holds only `{version, started, providerSaved, skipped, done, step}`.
 After a restart the wizard continues at the provider list (setup had started, no provider saved) or at `ready`

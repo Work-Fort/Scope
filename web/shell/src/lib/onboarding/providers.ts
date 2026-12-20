@@ -27,6 +27,11 @@ export interface ProviderOption {
   keyPlaceholder?: string;
 }
 
+/** The model WorkFort tests and uses for OpenAI until the person picks another one. */
+export const OPENAI_DEFAULT_MODEL = 'gpt-6.2-sol';
+/** The same for Anthropic. */
+export const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-5-5';
+
 export const PROVIDERS: readonly ProviderOption[] = [
   {
     id: 'openai',
@@ -37,7 +42,7 @@ export const PROVIDERS: readonly ProviderOption[] = [
     kind: 'openai_compatible',
     flowName: 'openai',
     baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-5',
+    model: OPENAI_DEFAULT_MODEL,
     keyPlaceholder: 'sk-…',
   },
   {
@@ -47,7 +52,7 @@ export const PROVIDERS: readonly ProviderOption[] = [
     icon: 'key',
     kind: 'anthropic',
     flowName: 'anthropic',
-    model: 'claude-sonnet-5-5',
+    model: ANTHROPIC_DEFAULT_MODEL,
     keyPlaceholder: 'sk-ant-…',
   },
   {

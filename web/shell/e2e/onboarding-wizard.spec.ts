@@ -168,6 +168,8 @@ async function setup(page: Page, flow: Flow, opts: Options = {}) {
   await page.route(
     (u) => u.pathname === '/api/forts',
     async (r) => {
+      // Like the desktop app: the local fort is listed once it has a stored
+      // session (after setup started), next to `default`.
       const names =
         opts.forts ??
         ((await page.evaluate(() => (window as any).__wz?.initialized)) ? ['local'] : []);
@@ -426,6 +428,55 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     await page.locator('[data-wizard-open]').click();
     await expect.poll(() => page.url()).toContain('/forts/local');
     expect(await names(page)).not.toContain('local_bootstrap_onboarding_agent');
+  });
+
+  test('finishing setup, then reloading: no wizard, the local fort opens', async ({ page }) => {
+    await setup(page, newFlow());
+    await page.goto('/');
+    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-skip]').click();
+    await screenIs(page, 'ready');
+    await page.locator('[data-wizard-open]').click();
+    await expect.poll(() => page.url()).toContain('/forts/local');
+    await page.goto('/');
+    await expect.poll(() => page.url()).toContain('/forts/local');
+    await expect(wizard(page)).toHaveCount(0);
+  });
+
+  test('an unreachable OpenAI opens the network screen, Try again tests it again', async ({ page }) => {
+    const flow = newFlow();
+    flow.testResult = 'unreachable';
+    await setup(page, flow);
+    await page.goto('/');
+    await page.locator('[data-wizard-start]').click();
+    await page.locator('void-row[data-provider="openai"]').click();
+    await page.locator('[data-wizard-key] input').fill(KEY);
+    await page.keyboard.press('Enter');
+    await screenIs(page, 'fix-network');
+    flow.testResult = 'ok';
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await screenIs(page, 'ready');
+    expect(flow.tests).toHaveLength(2);
+    await noSecretLeft(page);
+  });
+
+  test('a model the key cannot use shows one extra Model field', async ({ page }) => {
+    const flow = newFlow();
+    flow.testResult = 'model_not_found';
+    await setup(page, flow);
+    await page.goto('/');
+    await page.locator('[data-wizard-start]').click();
+    await page.locator('void-row[data-provider="openai"]').click();
+    await expect(page.locator('[data-wizard-model]')).toHaveCount(0);
+    await page.locator('[data-wizard-key] input').fill(KEY);
+    await page.keyboard.press('Enter');
+    await screenIs(page, 'connect-key');
+    await expect(page.locator('[data-wizard-model] input')).toHaveValue('m');
+    flow.testResult = 'ok';
+    await page.locator('[data-wizard-model] input').fill('gpt-other');
+    await page.keyboard.press('Enter');
+    await screenIs(page, 'ready');
+    expect(flow.providers[0].body.model).toBe('gpt-other');
   });
 
   test('closing and reopening resumes at the provider list, without secrets', async ({ page }) => {

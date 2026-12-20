@@ -124,6 +124,8 @@ export interface WizardState {
   /** The reason a provider did not work; shown on its form. */
   formError: string | null;
   providerPhase: 'none' | 'saving' | 'testing' | 'saved';
+  /** The model the provider did not know: shows the extra Model field on the key form. */
+  modelPrompt: string | null;
   providerSaved: boolean;
   skipped: boolean;
   scan: ScanState;
@@ -184,6 +186,7 @@ export class WizardController {
     providerId: null,
     formError: null,
     providerPhase: 'none',
+    modelPrompt: null,
     providerSaved: false,
     skipped: false,
     scan: { status: 'idle', servers: [], note: null },
@@ -203,6 +206,10 @@ export class WizardController {
   private waitingFor: 'ready' | 'return' | null = null;
   private resumeScreen: Screen = 'provider';
   private proxyReturn: Screen = 'provider';
+  /** Where to go when Proxy settings closes, if something finished meanwhile. */
+  private deferred: { screen: Screen; direction: Direction; push: boolean } | null = null;
+  /** The hosted provider was unreachable: `fix-network` retries its test. */
+  private providerUnreachable = false;
   private booting: Promise<void> | null = null;
   private unlisten: (() => void) | null = null;
   private disposed = false;
@@ -236,6 +243,7 @@ export class WizardController {
   }
 
   private canBack(screen: Screen): boolean {
+    if (screen === 'proxy') return true;
     return !['welcome', 'starting', 'ready'].includes(screen) && this.history.length > 0;
   }
 
@@ -248,6 +256,27 @@ export class WizardController {
       this.history.push(from);
     }
     this.set({ screen, direction });
+  }
+
+  /**
+   * Goes to a screen once something finished in the background. While Proxy
+   * settings is open the person stays on it (they may be typing); the move
+   * happens when they leave.
+   */
+  private land(screen: Screen, direction: Direction = 'forward', push = true): void {
+    if (this.s.screen === 'proxy') {
+      this.deferred = { screen, direction, push };
+      return;
+    }
+    this.go(screen, direction, push);
+  }
+
+  private unwindLand(screen: Screen): void {
+    if (this.s.screen === 'proxy') {
+      this.deferred = { screen, direction: 'backward', push: false };
+      return;
+    }
+    this.unwindTo(screen);
   }
 
   /** Back to an earlier screen of this path, dropping the screens after it. */
@@ -363,6 +392,7 @@ export class WizardController {
     if (!FAILURE_SCREENS.includes(this.s.screen) && this.s.screen !== 'proxy') {
       this.resumeScreen = ['starting', 'ready', 'welcome'].includes(this.s.screen) ? 'provider' : this.s.screen;
     }
+    this.deferred = null;
     this.set({
       stack: 'failed',
       blocker: f.blocker ?? null,
@@ -374,6 +404,14 @@ export class WizardController {
 
   /** "Try again" on a failure screen. */
   async retry(): Promise<void> {
+    if (this.providerUnreachable && this.pendingProvider && this.s.stack !== 'failed') {
+      // The hosted provider could not be reached: test it again with the same key.
+      this.providerUnreachable = false;
+      this.set({ networkError: null });
+      this.go('starting');
+      await this.saveProvider();
+      return;
+    }
     if (this.s.stack !== 'failed') return;
     if (this.waitingFor !== 'ready' && !this.pendingProvider) this.waitingFor = 'return';
     this.go('starting');
@@ -385,11 +423,11 @@ export class WizardController {
     if (this.waitingFor === 'ready') {
       this.waitingFor = null;
       this.history.length = 0;
-      this.go('ready', 'forward', false);
+      this.land('ready', 'forward', false);
       this.persist();
-    } else if (this.waitingFor === 'return' && this.s.screen === 'starting') {
+    } else if (this.waitingFor === 'return' && (this.s.screen === 'starting' || this.s.screen === 'proxy')) {
       this.waitingFor = null;
-      this.go(this.resumeScreen, 'backward', false);
+      this.land(this.resumeScreen, 'backward', false);
     }
   }
 
@@ -402,6 +440,7 @@ export class WizardController {
     this.set({
       providerId,
       formError: null,
+      modelPrompt: null,
       prefill: null,
       scan: { status: 'idle', servers: [], note: null },
     });
@@ -409,7 +448,7 @@ export class WizardController {
   }
 
   /** Enter or Next on the key screen. */
-  submitKey(secret: string): void {
+  submitKey(secret: string, model?: string): void {
     const option = providerById(this.s.providerId);
     if (!option) return;
     const key = secret.trim();
@@ -417,7 +456,12 @@ export class WizardController {
       this.set({ formError: 'Paste the API key first.' });
       return;
     }
-    this.submitProvider(option, { secret: key, baseUrl: option.baseUrl, model: option.model });
+    const typedModel = this.s.modelPrompt !== null ? model?.trim() : undefined;
+    if (this.s.modelPrompt !== null && !typedModel) {
+      this.set({ formError: 'Enter the name of the model.' });
+      return;
+    }
+    this.submitProvider(option, { secret: key, baseUrl: option.baseUrl, model: typedModel || option.model });
   }
 
   /** Next on the local model form. */
@@ -482,7 +526,10 @@ export class WizardController {
       this.set({ providerPhase: 'testing', detail: 'Testing the provider' });
       const outcome = await this.deps.testProvider(saved.id);
       if (outcome.result !== 'ok') {
-        return this.providerFailed(option, describeTestFailure(outcome.result, outcome.model ?? body.model));
+        return this.providerFailed(option, describeTestFailure(outcome.result, outcome.model ?? body.model), {
+          result: outcome.result,
+          model: outcome.model ?? body.model,
+        });
       }
     } catch (err) {
       return this.providerFailed(option, message(err));
@@ -492,16 +539,44 @@ export class WizardController {
     this.pendingProvider = null;
     this.waitingFor = null;
     this.history.length = 0;
-    this.set({ providerPhase: 'saved', providerSaved: true, skipped: false, detail: '', formError: null, prefill: null });
-    this.go('ready', 'forward', false);
+    this.set({
+      providerPhase: 'saved',
+      providerSaved: true,
+      skipped: false,
+      detail: '',
+      formError: null,
+      modelPrompt: null,
+      prefill: null,
+    });
+    this.land('ready', 'forward', false);
     this.persist();
   }
 
-  private providerFailed(option: ProviderOption, reason: string): void {
+  private providerFailed(
+    option: ProviderOption,
+    reason: string,
+    test?: { result: string; model?: string },
+  ): void {
+    if (this.disposed) return;
+    const hosted = option.connect === 'key';
+    if (hosted && test?.result === 'unreachable') {
+      // Keep the key in memory; Try again tests the provider again.
+      this.providerUnreachable = true;
+      this.set({ providerPhase: 'none', detail: '', networkError: reason });
+      this.land('fix-network');
+      if (!this.s.network) void this.loadNetwork();
+      return;
+    }
     this.pendingProvider = null;
-    this.set({ providerPhase: 'none', formError: reason, detail: '' });
+    this.set({
+      providerPhase: 'none',
+      formError: reason,
+      detail: '',
+      // The key was fine but the model is not available: ask for another one.
+      modelPrompt: hosted && test?.result === 'model_not_found' ? (test.model ?? '') : this.s.modelPrompt,
+    });
     // Back to the form, with what the user typed still there.
-    this.unwindTo(option.connect === 'key' ? 'connect-key' : 'connect-local');
+    this.unwindLand(hosted ? 'connect-key' : 'connect-local');
   }
 
   // ── Local servers: only on a click ────────────────────────────────────
@@ -513,7 +588,16 @@ export class WizardController {
     try {
       servers = await this.deps.scanServers();
     } catch (err) {
-      this.set({ scan: { status: 'done', servers: [], note: message(err) } });
+      this.set({
+        scan: this.s.screen === 'connect-local'
+          ? { status: 'done', servers: [], note: message(err) }
+          : { status: 'idle', servers: [], note: null },
+      });
+      return;
+    }
+    if (this.s.screen !== 'connect-local') {
+      // The person left while it ran: drop the result.
+      this.set({ scan: { status: 'idle', servers: [], note: null } });
       return;
     }
     if (servers.length === 0) {
@@ -594,6 +678,13 @@ export class WizardController {
 
   back(): void {
     if (!this.s.canGoBack) return;
+    if (this.s.screen === 'proxy') return this.leaveProxy();
+    if (this.s.screen === 'fix-network' && this.providerUnreachable) {
+      // Back to the key form: the key is typed there, no need to keep a copy.
+      this.providerUnreachable = false;
+      this.pendingProvider = null;
+      this.set({ networkError: null });
+    }
     let to = this.history.pop() ?? 'provider';
     while (to === this.s.screen && this.history.length > 0) to = this.history.pop() as Screen;
     this.set({ formError: null });
@@ -603,9 +694,25 @@ export class WizardController {
   async openProxy(): Promise<void> {
     if (this.s.screen === 'proxy') return;
     this.proxyReturn = this.s.screen;
+    this.deferred = null;
     this.set({ proxyError: null });
     this.go('proxy');
     await this.loadNetwork();
+  }
+
+  /** Closes Proxy settings: to what finished meanwhile, a failure, or where it was opened. */
+  private leaveProxy(): void {
+    if (this.s.screen !== 'proxy') return;
+    const deferred = this.deferred;
+    this.deferred = null;
+    if (this.s.stack === 'failed') {
+      this.go(this.s.blocker ? 'fix-engine' : 'fix-network', 'backward', false);
+    } else if (deferred) {
+      if (deferred.direction === 'backward') this.unwindTo(deferred.screen);
+      else this.go(deferred.screen, deferred.direction, deferred.push);
+    } else {
+      this.unwindTo(this.proxyReturn);
+    }
   }
 
   /** The saved proxy settings as the page may see them: never the password. */
@@ -643,9 +750,13 @@ export class WizardController {
     }
     this.set({ proxyBusy: false });
     const failed = this.s.stack === 'failed';
-    const target = this.s.screen === 'proxy' ? this.proxyReturn : this.s.screen;
-    if (this.s.screen === 'proxy') this.unwindTo(target);
-    if (failed) await this.retry();
+    if (failed) {
+      // Leave first so that the retry can open the progress screen.
+      if (this.s.screen === 'proxy') this.unwindTo(this.proxyReturn);
+      await this.retry();
+    } else {
+      this.leaveProxy();
+    }
     return true;
   }
 

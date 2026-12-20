@@ -19,6 +19,14 @@ html[data-theme='light'] .wizard {
   --void-color-page: var(--void-white);
 }
 
+/* Neutral main buttons and progress bar, as in the mock-ups (black and white),
+   not the app's accent. Only inside the wizard. */
+.wizard {
+  --void-color-accent: var(--void-color-text);
+  --void-color-accent-hover: color-mix(in srgb, var(--void-color-text) 85%, var(--void-color-bg));
+  --void-color-text-on-accent: var(--void-color-bg);
+}
+
 .wizard__main {
   position: relative;
   min-height: 100%;

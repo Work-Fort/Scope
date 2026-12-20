@@ -46,13 +46,15 @@ export function restoreTarget(fortNames: readonly string[]): string | null {
  */
 export async function wizardNeeded(forts: readonly FortInfo[]): Promise<boolean> {
   if (!isTauriDesktop()) return false;
+  const saved = parsePersisted(await localWizardStateGet().catch(() => null));
+  // A finished setup never comes back, whatever the fort list says.
+  if (saved?.done) return false;
   if (forts.length === 0) {
     // The desktop app's own "default" fort counts as a fort too.
     return !(await getOidcSession('default').catch(() => null));
   }
   if (forts.length === 1 && forts[0].name === LOCAL_FORT) {
-    const saved = parsePersisted(await localWizardStateGet().catch(() => null));
-    return !!saved && saved.started && !saved.done;
+    return !!saved && saved.started;
   }
   return false;
 }

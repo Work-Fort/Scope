@@ -356,7 +356,7 @@ describe('a failed provider test', () => {
   });
 
   it('goes back with Back to the provider list from the form', async () => {
-    const { c } = await started({ testProvider: async () => ({ result: 'unreachable' }) });
+    const { c } = await started({ testProvider: async () => ({ result: 'sign_in_rejected' }) });
     c.startLocal();
     await tick();
     c.choose('openai');
@@ -811,5 +811,191 @@ describe('progress', () => {
     hold.resolve();
     await tick();
     expect(c.state.progress).toBe(100);
+  });
+});
+
+describe('rework 1', () => {
+  const make = (over: Partial<WizardDeps> = {}) => new WizardController(fakes(over).deps);
+  const gate = () => {
+    const d = deferred<void>();
+    return { p: d.promise, open: () => d.resolve(), fail: (e: unknown) => d.reject(e) };
+  };
+
+  it('A1 Back from proxy opened on starting returns to starting', async () => {
+    const c = make({ init: () => gate().p });
+    await c.init();
+    c.startLocal();
+    await tick();
+    c.choose('openai');
+    c.submitKey('k');
+    expect(c.state.screen).toBe('starting');
+    await c.openProxy();
+    c.back();
+    expect(c.state.screen).toBe('starting');
+  });
+
+  it('A2 proxy has Back when opened on starting after a resume', async () => {
+    const c = make({
+      init: () => gate().p,
+      loadState: async () => ({ version: 1, started: true, providerSaved: true, skipped: false, done: false, step: 'ready' }),
+    });
+    await c.init();
+    await tick();
+    expect(c.state.screen).toBe('starting');
+    await c.openProxy();
+    expect(c.state.canGoBack).toBe(true);
+  });
+
+  it('A3 Save from proxy returns to where it was opened', async () => {
+    const c = make({ init: () => gate().p });
+    await c.init();
+    c.startLocal();
+    await tick();
+    c.choose('openai');
+    c.submitKey('k');
+    await c.openProxy();
+    await c.saveProxy({ address: 'http://p:1', user: '', password: '', caPem: null });
+    expect(c.state.screen).toBe('starting');
+  });
+
+  it('B finishing setup does not pull the person off the proxy form', async () => {
+    const g = gate();
+    const c = make({ init: () => g.p });
+    await c.init();
+    c.startLocal();
+    await tick();
+    c.skip();
+    await c.openProxy();
+    g.open();
+    await tick();
+    await tick();
+    expect(c.state.screen).toBe('proxy');
+    c.back();
+    expect(c.state.screen).toBe('ready');
+  });
+
+  it('C a failure while on proxy is still shown after Back', async () => {
+    const g = gate();
+    const c = make({ init: () => g.p });
+    await c.init();
+    c.startLocal();
+    await tick();
+    await c.openProxy();
+    g.fail(new Error('dial tcp: i/o timeout'));
+    await tick();
+    await tick();
+    c.back();
+    expect(c.state.screen).toBe('fix-network');
+  });
+
+  it('D a scan that ends after Back does not pull the person forward', async () => {
+    let done!: (v: unknown) => void;
+    const c = make({ scanServers: () => new Promise((r) => { done = r as never; }) as never });
+    await c.init();
+    c.startLocal();
+    await tick();
+    c.choose('local');
+    void c.scan();
+    c.back();
+    expect(c.state.screen).toBe('provider');
+    done([{ kind: 'ollama', port: 1, models: ['m'], base_url: 'a', openai_base_url: 'b' }]);
+    await tick();
+    expect(c.state.screen).toBe('provider');
+  });
+
+  it('E an unreachable hosted provider opens the network screen', async () => {
+    const c = make({ testProvider: async () => ({ result: 'unreachable' }) as never });
+    await c.init();
+    c.startLocal();
+    await tick();
+    await tick();
+    c.choose('openai');
+    c.submitKey('k');
+    await tick();
+    await tick();
+    await tick();
+    expect(c.state.screen).toBe('fix-network');
+    expect(c.pending?.draft.secret).toBe('k');
+  });
+
+  it('E2 Try again on the network screen tests the provider again', async () => {
+    let n = 0;
+    const f = fakes({ testProvider: async () => ({ result: n++ === 0 ? 'unreachable' : 'ok' }) as never });
+    const c = new WizardController(f.deps);
+    await c.init();
+    c.startLocal();
+    await tick();
+    await tick();
+    c.choose('openai');
+    c.submitKey('k');
+    await tick();
+    await tick();
+    await tick();
+    expect(c.state.screen).toBe('fix-network');
+    await c.saveAndRetry({ address: '', user: '', password: '', caPem: null });
+    await tick();
+    expect(c.state.screen).toBe('ready');
+    expect(c.pending).toBeNull();
+    expect(n).toBe(2);
+  });
+
+  it('E3 an unreachable local server returns to its form', async () => {
+    const c = make({ testProvider: async () => ({ result: 'unreachable' }) as never });
+    await c.init();
+    c.startLocal();
+    await tick();
+    await tick();
+    c.choose('local');
+    c.submitLocal({ address: 'localhost:11434', key: '', model: 'm' });
+    await tick();
+    await tick();
+    await tick();
+    expect(c.state.screen).toBe('connect-local');
+  });
+
+  it('F model_not_found returns to the key form with a Model field', async () => {
+    const models: string[] = [];
+    let first = true;
+    const f = fakes({
+      testProvider: async () => ({ result: first ? 'model_not_found' : 'ok', model: 'gpt-6.2-sol' }) as never,
+      createProvider: async (p) => (models.push(p.model), { id: 'prv_1', name: p.name }),
+      updateProvider: async (id, p) => (models.push(String(p.model)), { id, name: 'openai' }),
+      listProviders: async () => (models.length ? [{ id: 'prv_1', name: 'openai' }] : []),
+    });
+    const c = new WizardController(f.deps);
+    await c.init();
+    c.startLocal();
+    await tick();
+    await tick();
+    c.choose('openai');
+    expect(c.state.modelPrompt).toBeNull();
+    c.submitKey('k');
+    await tick();
+    await tick();
+    await tick();
+    expect(c.state.screen).toBe('connect-key');
+    expect(c.state.modelPrompt).toBe('gpt-6.2-sol');
+    first = false;
+    c.submitKey('k', 'gpt-other');
+    await tick();
+    await tick();
+    await tick();
+    expect(models).toEqual(['gpt-6.2-sol', 'gpt-other']);
+    expect(c.state.screen).toBe('ready');
+    expect(c.state.modelPrompt).toBeNull();
+  });
+
+  it('G OpenAI defaults to gpt-6.2-sol', async () => {
+    const f = fakes();
+    const c = new WizardController(f.deps);
+    await c.init();
+    c.startLocal();
+    await tick();
+    await tick();
+    c.choose('openai');
+    c.submitKey('k');
+    await tick();
+    await tick();
+    expect(f.providers[0].body.model).toBe('gpt-6.2-sol');
   });
 });

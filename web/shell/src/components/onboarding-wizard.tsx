@@ -69,6 +69,7 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
   const [address, setAddress] = createSignal('');
   const [localKey, setLocalKey] = createSignal('');
   const [model, setModel] = createSignal('');
+  const [keyModel, setKeyModel] = createSignal('');
   const [proxy, setProxy] = createSignal('');
   const [proxyUser, setProxyUser] = createSignal('');
   const [proxyPassword, setProxyPassword] = createSignal('');
@@ -78,6 +79,7 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
   let loadedNetwork = false;
   let lastProvider: string | null = null;
   let lastPhase = '';
+  let lastModelPrompt: string | null = null;
   let lastPrefill: unknown = null;
 
   const unsubscribe = ctl.subscribe((s) => {
@@ -99,6 +101,9 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
       setModel('');
     }
     lastPhase = s.providerPhase;
+    // The provider does not know the model that was tried: offer it for editing.
+    if (s.modelPrompt !== null && s.modelPrompt !== lastModelPrompt) setKeyModel(s.modelPrompt);
+    lastModelPrompt = s.modelPrompt;
     if (s.prefill && s.prefill !== lastPrefill) {
       setAddress(s.prefill.address);
       setModel(s.prefill.model);
@@ -121,7 +126,7 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
 
   const submitKey = (e: Event) => {
     e.preventDefault();
-    ctl.submitKey(apiKey());
+    ctl.submitKey(apiKey(), keyModel());
   };
   const submitLocal = (e: Event) => {
     e.preventDefault();
@@ -387,6 +392,17 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                   ref={voidOn('void-input', 'void-input', (e) => setApiKey(e.detail.value))}
                 />
               </void-field>
+              <Show when={st().modelPrompt !== null}>
+                <void-field label="Model">
+                  <void-input
+                    name="model"
+                    autocomplete="off"
+                    data-wizard-model
+                    prop:value={keyModel()}
+                    ref={voidOn('void-input', 'void-input', (e) => setKeyModel(e.detail.value))}
+                  />
+                </void-field>
+              </Show>
               <void-button variant="filled" type="submit" size="lg">
                 Next
               </void-button>
