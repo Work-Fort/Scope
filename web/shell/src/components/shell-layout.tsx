@@ -16,6 +16,7 @@ import {
 import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  hasBridge,
   readSidebarWidth,
   saveSidebarWidth,
   subscribeSidebarWidth,
@@ -57,18 +58,27 @@ const ShellLayout: Component<{
   const back = createShellBack({ closeSidebar });
   createEffect(sidebarOverlayOpen, (open) => back.setSidebarOpen(open));
 
-  // Desktop sidebar width, per service, from the `scope` preferences (sync read: no flash).
-  const service = () => props.sidebar?.service;
-  const [width, setWidth] = createSignal(readSidebarWidth(service()));
-  createEffect(service, (svc) => {
-    setWidth(readSidebarWidth(svc));
-  });
-  const stopPrefs = subscribeSidebarWidth(() => setWidth(readSidebarWidth(service())));
-  const onResize = (e: Event) => {
-    const px = saveSidebarWidth(service(), (e as CustomEvent<{ width?: string }>).detail?.width);
-    if (px !== undefined) setWidth(px);
+  // Desktop sidebar width, per service, from the `scope` preferences. Derived
+  // synchronously from the service + a revision bumped on preference changes, so
+  // <void-sidebar> gets the saved width on its very first render (no flash).
+  const [prefsRev, setPrefsRev] = createSignal(0);
+  const width = () => {
+    prefsRev();
+    return readSidebarWidth(props.sidebar?.service);
   };
-
+  const shownWidth = () => {
+    const l = local();
+    const w = width();
+    return l && l.service === props.sidebar?.service && !hasBridge() ? l.px : w;
+  };
+  const stopPrefs = subscribeSidebarWidth(() => setPrefsRev((n) => n + 1));
+  const onResize = (e: { detail?: { width?: string } }) => {
+    const px = saveSidebarWidth(props.sidebar?.service, e.detail?.width);
+    // Bridge absent: the local revision still re-derives nothing, so keep the
+    // dragged width via a local override.
+    if (px !== undefined) setLocal({ service: props.sidebar?.service, px });
+  };
+  const [local, setLocal] = createSignal<{ service?: string; px: number } | undefined>();
   onCleanup(() => {
     stopPrefs();
     media.dispose();
@@ -144,10 +154,10 @@ const ShellLayout: Component<{
           <void-sidebar
             class="shell-sidebar-frame"
             resizable={!isMobile()}
-            width={isMobile() ? undefined : `${width()}px`}
+            width={isMobile() ? undefined : `${shownWidth()}px`}
             min-width={`${SIDEBAR_MIN_WIDTH}px`}
             max-width={`${SIDEBAR_MAX_WIDTH}px`}
-            ref={(el: HTMLElement) => el.addEventListener('void-resize', onResize)}
+            ref={voidOn('void-sidebar', 'void-resize', onResize as never)}
           >
             <div ref={sidebarRef} class="shell-sidebar-content" />
             <Show when={!isMobile()}>

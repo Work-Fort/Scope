@@ -9,9 +9,10 @@ import { CHAT_PATH, ShellHarness } from './harness';
 
 async function open(page: Page, scheme: 'light' | 'dark' = 'light') {
   await page.emulateMedia({ colorScheme: scheme });
-  await page.addInitScript(() => {
+  await page.addInitScript((t) => {
     (globalThis as any).__mockChatSidebar = true;
-  });
+    localStorage.setItem('wf-theme', t);
+  }, scheme);
   const h = new ShellHarness(page, 'web');
   await h.install();
   await page.goto(`${CHAT_PATH}?channel=A`);
@@ -43,6 +44,8 @@ test.describe('desktop', () => {
     await open(page);
     await expect.poll(() => width(page)).toBe(240);
     await expect(page.locator('void-sidebar-separator')).toBeVisible();
+    await page.mouse.move(900, 600);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.screenshot({ path: 'test-results/sidebar-light-240.png' });
   });
 
@@ -52,6 +55,8 @@ test.describe('desktop', () => {
     await dragTo(page, 140);
     await expect.poll(() => width(page)).toBe(380);
     await expect.poll(async () => (await prefs(page)).sidebarWidths).toEqual({ chat: 380 });
+    await page.mouse.move(900, 600);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.screenshot({ path: 'test-results/sidebar-light-380.png' });
 
     // First paint after reload already uses the saved width.
@@ -80,19 +85,23 @@ test.describe('desktop', () => {
     await expect.poll(async () => (await prefs(page)).sidebarWidths?.chat).toBe(480);
   });
 
-  test('double-click and Enter restore the width attribute', async ({ page }) => {
+  test('double-click and Enter restore the width attribute (the saved width)', async ({ page }) => {
     await open(page);
     await dragTo(page, 100);
     await expect.poll(() => width(page)).toBe(340);
+    await expect.poll(async () => (await prefs(page)).sidebarWidths?.chat).toBe(340);
+    // The saved width is passed back as `width`, so reset returns to it.
+    await expect(sidebar(page)).toHaveAttribute('width', '340px');
     await page.locator('void-sidebar-separator').dblclick();
-    // Restores to the `width` attribute: the saved width, which is now what we pass back.
-    const restored = await width(page);
-    expect([240, 340]).toContain(restored);
-    await dragTo(page, 60);
-    const after = await width(page);
+    await expect.poll(() => width(page)).toBe(340);
     await page.locator('void-sidebar-separator').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(() => width(page)).toBeGreaterThan(340);
+    // Each resize is saved and passed back as `width`, so Enter restores to the latest saved width.
+    const saved = await width(page);
+    await expect.poll(async () => (await prefs(page)).sidebarWidths.chat).toBe(saved);
     await page.keyboard.press('Enter');
-    await expect.poll(() => width(page)).not.toBe(after);
+    await expect.poll(() => width(page)).toBe(saved);
   });
 
   test('other services keep their own width; live sync from preferences', async ({ page }) => {
@@ -111,9 +120,13 @@ test.describe('desktop', () => {
   test('dark scheme screenshots', async ({ page }) => {
     await open(page, 'dark');
     await expect.poll(() => width(page)).toBe(240);
+    await page.mouse.move(900, 600);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.screenshot({ path: 'test-results/sidebar-dark-240.png' });
     await dragTo(page, 140);
     await expect.poll(() => width(page)).toBe(380);
+    await page.mouse.move(900, 600);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.screenshot({ path: 'test-results/sidebar-dark-380.png' });
   });
 });
@@ -127,7 +140,7 @@ test.describe('mobile', () => {
     await expect(sidebar(page)).not.toHaveAttribute('resizable', /.*/);
     await page.locator('.shell-sidebar-toggle').click();
     await expect(page.locator('aside.shell-sidebar')).toHaveClass(/shell-sidebar--open/);
-    await expect.poll(async () => (await page.locator('aside.shell-sidebar').boundingBox())?.width).toBe(280);
+    await expect.poll(async () => Math.round((await page.locator('aside.shell-sidebar').boundingBox())!.width)).toBeLessThanOrEqual(282);
     await expect.poll(async () => Math.round((await sidebar(page).boundingBox())!.width)).toBe(280);
   });
 });

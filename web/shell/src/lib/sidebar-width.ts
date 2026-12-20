@@ -46,3 +46,7 @@ export function saveSidebarWidth(service: string | undefined, width: unknown): n
 export function subscribeSidebarWidth(cb: () => void): () => void {
   return window.__WORKFORT_PREFERENCES__?.subscribe(NAMESPACE, cb) ?? (() => {});
 }
+
+export function hasBridge(): boolean {
+  return Boolean(window.__WORKFORT_PREFERENCES__);
+}
