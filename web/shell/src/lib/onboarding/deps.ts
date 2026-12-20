@@ -1,0 +1,67 @@
+import { completeLocalOnboarding, LOCAL_FORT, LOCAL_GENERAL_ROUTE } from '../local-onboarding';
+import { navigateDeepLink } from '../deep-link';
+import {
+  LOCAL_BOOT_PROGRESS_EVENT,
+  listenTauri,
+  localApplyNetworkConfig,
+  localGetNetworkConfig,
+  localInit,
+  localPreflight,
+  localScanLlmServers,
+  localStart,
+  localWizardStateGet,
+  localWizardStateSet,
+  type LocalBootProgress,
+} from '../mobile';
+import { createProvider, listProviders, testProvider, updateProvider } from './flow-providers';
+import { ensureLocalSession } from './local-session';
+import type { PersistedWizardState, WizardDeps } from './controller';
+
+export interface WizardNavigation {
+  navigate: (to: string, options?: { replace?: boolean }) => void;
+  location: () => { pathname: string; search?: string };
+}
+
+/** Reads the saved state; anything that is not ours counts as none. */
+export function parsePersisted(raw: unknown): PersistedWizardState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (r.version !== 1) return null;
+  const step = r.step === 'ready' || r.step === 'provider' ? r.step : 'welcome';
+  return {
+    version: 1,
+    started: r.started === true,
+    providerSaved: r.providerSaved === true,
+    skipped: r.skipped === true,
+    done: r.done === true,
+    step,
+  };
+}
+
+/** The wizard's dependencies in the desktop app. */
+export function createWizardDeps(nav: WizardNavigation): WizardDeps {
+  return {
+    preflight: () => localPreflight(),
+    init: (p) => localInit(p),
+    start: () => localStart(),
+    signIn: () => ensureLocalSession(),
+    loadState: async () => parsePersisted(await localWizardStateGet()),
+    saveState: (state) => localWizardStateSet(state),
+    scanServers: () => localScanLlmServers(),
+    getNetwork: () => localGetNetworkConfig(),
+    applyNetwork: (config, keep) => localApplyNetworkConfig(config, keep),
+    listProviders,
+    createProvider,
+    updateProvider,
+    testProvider,
+    completeOnboarding: () =>
+      completeLocalOnboarding({ navigate: nav.navigate, location: nav.location() }),
+    openFort: () => nav.navigate(`/forts/${LOCAL_FORT}`),
+    openGeneral: () => {
+      const loc = nav.location();
+      navigateDeepLink(LOCAL_GENERAL_ROUTE, '', loc.pathname, nav.navigate, loc.search);
+    },
+    openTeamFort: () => nav.navigate('/forts/default'),
+    onBootProgress: (handler) => listenTauri<LocalBootProgress>(LOCAL_BOOT_PROGRESS_EVENT, handler),
+  };
+}

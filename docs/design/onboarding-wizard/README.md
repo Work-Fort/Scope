@@ -12,7 +12,7 @@ node docs/design/onboarding-wizard/preview.mjs
 
 It prints the address to open. Click through; **Back** goes back.
 
-- 
+- `?screen=<name>` opens one screen: `welcome`, `provider`, `connect-key`, `connect-download`, `connect-copilot`,
   `connect-claude`, `connect-local`, `connect-local-found`, `starting`, `ready`, `fix-network`, `proxy`.
 - `?scheme=light` or `?scheme=dark` (default) sets the colours.
 - A recording of the main path is in `screenshots/flow-dark.webm`.
@@ -30,3 +30,15 @@ node docs/design/onboarding-wizard/check.mjs         # click-through; fails on a
 ```
 
 PNGs are `<screen>-<dark|light>.png` at 1280x800; `welcome`, `provider` and `connect-key` also `-narrow` at 390x844.
+
+## Screens of the real app
+
+`screenshots/app/` holds the screens of the wizard built in `web/shell` (`components/onboarding-wizard.tsx`), taken from the
+real app code with the Tauri commands and Flow replaced by fakes, dark and light (`welcome`, `provider` and `connect-key`
+also at 390 px). They follow the app's own type scale (the shell's root font size is 87.5%) and colour theme, so sizes and
+the accent colour differ slightly from the mock-ups above. Retake them from `web/shell`:
+
+```sh
+mkdir -p ../../docs/design/onboarding-wizard/screenshots/app
+ONBOARDING_SCREENSHOTS=$PWD/../../docs/design/onboarding-wizard/screenshots/app pnpm exec playwright test e2e/onboarding-wizard.spec.ts --project chromium
+```

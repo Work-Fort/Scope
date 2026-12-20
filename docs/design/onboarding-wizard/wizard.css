@@ -37,6 +37,8 @@ void-row[data-selected] { background: var(--void-color-bg-hover); }
 .screen void-progress { width: 100%; }
 
 .status { position: absolute; inset: auto 0 var(--void-space-4) 0; display: flex; justify-content: center; align-items: center; gap: var(--void-space-3); flex-wrap: nowrap; white-space: nowrap; font-size: var(--void-text-xs); color: var(--void-color-text-tertiary); pointer-events: none; }
-.status void-button { pointer-events: auto; color: var(--void-color-text-tertiary); }
+.status void-button { pointer-events: auto; }
+/* One quiet colour for every Proxy settings button, also the one on "Getting WorkFort ready". */
+void-button[data-open-proxy] { color: var(--void-color-text-tertiary); }
 .status void-button[hidden] { display: none; }
 .status[hidden] { display: none; }

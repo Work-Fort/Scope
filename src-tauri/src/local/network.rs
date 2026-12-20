@@ -180,6 +180,18 @@ impl NetworkConfig {
     }
 }
 
+/// Takes the stored user name and password into `config` when it has none, so
+/// a page that never saw them can save the other settings.
+pub fn keep_credentials(config: &mut NetworkConfig, stored: &NetworkConfig) {
+    if config.has_proxy()
+        && non_empty(&config.proxy_username).is_none()
+        && non_empty(&config.proxy_password).is_none()
+    {
+        config.proxy_username = stored.proxy_username.clone();
+        config.proxy_password = stored.proxy_password.clone();
+    }
+}
+
 pub fn load(secrets: &SecretStore) -> Result<NetworkConfig, String> {
     match secrets.get(NETWORK_CONFIG_KEY)? {
         Some(json) => {
@@ -376,6 +388,35 @@ mod tests {
                 "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".into(),
             ),
         }
+    }
+
+    #[test]
+    fn saved_credentials_stay_when_the_page_sends_none() {
+        let stored = corp();
+        let mut edited = NetworkConfig {
+            http_proxy: Some("http://other.corp:3128".into()),
+            ..NetworkConfig::default()
+        };
+        keep_credentials(&mut edited, &stored);
+        assert_eq!(edited.proxy_username.as_deref(), Some("kaz"));
+        assert_eq!(edited.proxy_password.as_deref(), Some("p@ss:word/1"));
+        assert_eq!(edited.http_proxy.as_deref(), Some("http://other.corp:3128"));
+
+        // With no proxy left there is nothing to sign in to.
+        let mut cleared = NetworkConfig::default();
+        keep_credentials(&mut cleared, &stored);
+        assert_eq!(cleared.proxy_username, None);
+        assert_eq!(cleared.proxy_password, None);
+
+        // A typed user name or password replaces them.
+        let mut typed = NetworkConfig {
+            http_proxy: Some("http://other.corp:3128".into()),
+            proxy_username: Some("new".into()),
+            ..NetworkConfig::default()
+        };
+        keep_credentials(&mut typed, &stored);
+        assert_eq!(typed.proxy_username.as_deref(), Some("new"));
+        assert_eq!(typed.proxy_password, None);
     }
 
     #[test]

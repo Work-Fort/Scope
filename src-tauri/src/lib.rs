@@ -391,7 +391,6 @@ pub fn run() {
             #[cfg(desktop)]
             local::commands::local_tools_status,
             #[cfg(desktop)]
-            #[cfg(desktop)]
             local::commands::local_bootstrap_onboarding_agent,
             #[cfg(desktop)]
             local::commands::local_scan_llm_servers,
@@ -652,6 +651,25 @@ fn direct_fort_info(stored: &scope_core::domain::StoredOidcSession) -> serde_jso
     info
 }
 
+/// The `/api/forts` list of the direct sessions: `default` and the Local
+/// WorkFort session `local`, each only when it has a stored session. `None`
+/// when there is neither, so the request goes on to the normal route.
+fn direct_forts(
+    default: Option<&scope_core::domain::StoredOidcSession>,
+    local: Option<&scope_core::domain::StoredOidcSession>,
+) -> Option<serde_json::Value> {
+    let forts: Vec<serde_json::Value> = [default, local]
+        .into_iter()
+        .flatten()
+        .map(direct_fort_info)
+        .collect();
+    if forts.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Array(forts))
+    }
+}
+
 async fn try_handle_direct_oidc_route_parts(
     state: &AppState,
     method: &str,
@@ -660,14 +678,10 @@ async fn try_handle_direct_oidc_route_parts(
     body: Option<&[u8]>,
 ) -> Option<(u16, String, String)> {
     if path == "/api/forts" {
-        if let Ok(Some(stored)) = state.store.get_oidc_session("default").await {
-            return Some((
-                200,
-                "application/json".to_string(),
-                serde_json::json!([direct_fort_info(&stored)]).to_string(),
-            ));
-        }
-        return None;
+        let default = state.store.get_oidc_session("default").await.ok().flatten();
+        let local = state.store.get_oidc_session("local").await.ok().flatten();
+        let forts = direct_forts(default.as_ref(), local.as_ref())?;
+        return Some((200, "application/json".to_string(), forts.to_string()));
     }
 
     if let Some((fort, service, rest)) = proxy::extract_fort_service_path(path) {
@@ -875,6 +889,29 @@ mod tests {
             "redirect_uri": "r", "pylon_url": pylon,
         }))
         .unwrap()
+    }
+
+    fn named(name: &str) -> scope_core::domain::StoredOidcSession {
+        let mut s = session(None);
+        s.fort_name = name.to_string();
+        s
+    }
+
+    #[test]
+    fn direct_forts_lists_default_and_local_sessions() {
+        let (d, l) = (named("home"), named("local"));
+        assert_eq!(direct_forts(None, None), None);
+        let names = |v: Option<serde_json::Value>| -> Vec<String> {
+            v.unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names(direct_forts(Some(&d), None)), ["home"]);
+        assert_eq!(names(direct_forts(None, Some(&l))), ["local"]);
+        assert_eq!(names(direct_forts(Some(&d), Some(&l))), ["home", "local"]);
     }
 
     #[test]
