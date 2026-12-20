@@ -56,7 +56,7 @@ describe('installEntityBridge', () => {
   it('publishes window.__WORKFORT_ENTITIES__', () => {
     installEntityBridge();
     const bridge = window.__WORKFORT_ENTITIES__!;
-    expect(bridge.prefixes).toEqual(['wi_', 'doc_', 'stp_', 'trn_']);
+    expect(bridge.prefixes).toEqual(['wi_', 'doc_', 'stp_', 'trn_', 'ins_']);
     expect(Object.isFrozen(bridge.prefixes)).toBe(true);
     expect(typeof bridge.resolve).toBe('function');
     expect(typeof bridge.navigate).toBe('function');
@@ -83,6 +83,32 @@ describe('resolveEntities', () => {
     const init = fetchMock.mock.calls[0][1] as RequestInit;
     expect(init.method).toBe('POST');
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
+  });
+
+  it('resolves Flow instances in the Flow batch and keeps the board query', async () => {
+    const id = 'ins_f21c5e96';
+    const url = `/flow/work-items?view=board&instance_id=${id}`;
+    routes['/forts/home/api/flow/v1/refs'] = () =>
+      json({
+        refs: {
+          wi_1: { kind: 'work_item', title: 'One', url: '/flow/work-items/wi_1' },
+          [id]: { kind: 'instance', title: 'scope-sdlc', url },
+          ins_2: { kind: 'instance', title: 'other', url: '/flow/work-items?view=board&instance_id=ins_2&project_id=prj_1' },
+        },
+      });
+    const out = await resolveEntities(['wi_1', id, 'ins_2', 'ins_']);
+    expect(calls()).toEqual([['/forts/home/api/flow/v1/refs', { ids: ['wi_1', id, 'ins_2'] }]]);
+    expect(out[id]).toEqual({ id, kind: 'instance', title: 'scope-sdlc', route: `/forts/home${url}` });
+    expect(out.ins_2.route).toBe(
+      '/forts/home/flow/work-items?view=board&instance_id=ins_2&project_id=prj_1',
+    );
+
+    const seen: unknown[] = [];
+    const listener = (ev: Event) => seen.push((ev as CustomEvent).detail);
+    window.addEventListener('workfort:open-route', listener);
+    navigateEntity(out[id].route);
+    window.removeEventListener('workfort:open-route', listener);
+    expect(seen).toEqual([`/forts/home${url}`]);
   });
 
   it('makes no request when no ID has a known prefix', async () => {
