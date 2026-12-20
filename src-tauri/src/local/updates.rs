@@ -777,9 +777,9 @@ mod tests {
         assert_eq!(pylon.kind, ComponentKind::Service);
         assert_eq!(
             pylon.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.12.0")
+            Some("v0.20.0")
         );
-        assert_eq!(pylon.target.version.as_deref(), Some("v0.12.0"));
+        assert_eq!(pylon.target.version.as_deref(), Some("v0.20.0"));
         let acp = u.component("adjutant-acp").unwrap();
         assert_eq!(acp.kind, ComponentKind::WorkerRuntime);
         assert!(!acp.pending);
@@ -797,7 +797,7 @@ mod tests {
     async fn detects_outdated_services_and_worker_runtimes() {
         let h = initialized("vol-outdated").await;
         let h = with_manifest(h, |m| {
-            bump(m, "hive", "ghcr.io/work-fort/hive:v0.42.0");
+            bump(m, "hive", "ghcr.io/work-fort/hive:v0.61.0");
             m.adjutant.acp.image = "ghcr.io/work-fort/adjutant-acp:v0.59.0".into();
         });
         let u = inspect(&h.orch, ChannelReport::default()).await.unwrap();
@@ -808,9 +808,9 @@ mod tests {
         assert_eq!(hive.reason.as_deref(), Some("new_version"));
         assert_eq!(
             hive.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.41.0")
+            Some("v0.60.0")
         );
-        assert_eq!(hive.target.version.as_deref(), Some("v0.42.0"));
+        assert_eq!(hive.target.version.as_deref(), Some("v0.61.0"));
         assert_eq!(
             u.component("flow").unwrap().reason.as_deref(),
             Some("settings_changed")
@@ -873,7 +873,7 @@ mod tests {
         w.labels = crate::local::bootstrap::labels(&[(WORKER_LABEL, "wi_1")]);
         h.engine.create_container(&w).await.unwrap();
         h.engine.start_container(&w.name).await.unwrap();
-        let h = with_manifest(h, |m| bump(m, "hive", "ghcr.io/work-fort/hive:v0.42.0"));
+        let h = with_manifest(h, |m| bump(m, "hive", "ghcr.io/work-fort/hive:v0.61.0"));
         let calls_before = h.engine.calls().len();
 
         let out = apply(
@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(out.status, ApplyStatus::Updated);
         assert_eq!(
             h.engine.created("workfort-hive").image,
-            "ghcr.io/work-fort/hive:v0.42.0"
+            "ghcr.io/work-fort/hive:v0.61.0"
         );
     }
 
@@ -939,7 +939,7 @@ mod tests {
             .with(|s| s.volumes.keys().cloned().collect::<Vec<_>>());
         let h = with_manifest(h, |m| {
             bump(m, "combine", "ghcr.io/work-fort/combine:v0.23.0");
-            bump(m, "pylon", "ghcr.io/work-fort/pylon:v0.12.1");
+            bump(m, "pylon", "ghcr.io/work-fort/pylon:v0.20.1");
             m.adjutant.native.image = "ghcr.io/work-fort/adjutant-native:v0.59.0".into();
         });
         let calls_before = h.engine.calls().len();
@@ -968,7 +968,7 @@ mod tests {
         };
         // Pulls first, then pylon → flow → combine, prune last.
         let pulls = [
-            pos("pull ghcr.io/work-fort/pylon:v0.12.1"),
+            pos("pull ghcr.io/work-fort/pylon:v0.20.1"),
             pos("pull ghcr.io/work-fort/combine:v0.23.0"),
             pos("pull ghcr.io/work-fort/adjutant-native:v0.59.0"),
         ];
@@ -1005,9 +1005,9 @@ mod tests {
             removed.contains(&"sha256:acp-old".to_string()),
             "{removed:?}"
         );
-        assert!(removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.12.0".to_string()));
-        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.12.1".to_string()));
-        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/hive:v0.41.0".to_string()));
+        assert!(removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.20.0".to_string()));
+        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.20.1".to_string()));
+        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/hive:v0.60.0".to_string()));
         let events = h.events.lock().unwrap();
         for step in [
             "check", "workers", "pull", "tools", "recreate", "health", "prune", "done",
@@ -1124,7 +1124,7 @@ mod tests {
         assert_eq!(
             images_to_pull(m, &u),
             vec![
-                "ghcr.io/work-fort/flow:v0.59.0",
+                "ghcr.io/work-fort/flow:v0.90.0",
                 "ghcr.io/work-fort/adjutant-acp:v0.58.0",
                 "ghcr.io/work-fort/adjutant-tools-updater:v0.58.0",
             ]
@@ -1143,7 +1143,7 @@ mod tests {
             images: BTreeMap::from([(
                 "sharkfin".into(),
                 crate::local::manifest::ImageRef {
-                    image: "ghcr.io/work-fort/sharkfin:v0.86.4".into(),
+                    image: "ghcr.io/work-fort/sharkfin:v0.108.4".into(),
                     digest: Some(d.into()),
                 },
             )]),

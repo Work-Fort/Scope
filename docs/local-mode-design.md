@@ -173,6 +173,19 @@ Use the existing scoped keys (`sfk_` / `hvk_` / `flk_` / `cbk_`) over plain HTTP
 4. The orchestrator reads `scope.json` once and stores what Scope needs (the local fort session config) in app
    data with `0600` permissions. Once every service reports healthy, it **deletes all `workfort-seed-*` volumes**.
    Keys never show up in UI text or logs.
+5. `--peer-url flow=http://flow:<port>` gives Hive a key that may only start and stop agents on Flow. Hive keeps it in
+   its own data volume. The Flow, Hive and Pylon versions in `local-stack.json` must all support it. A fort
+   initialized before this flag has no such key, so its Hive cannot wake agents until `local_reset`.
+
+### Onboarding agent (#workfort-product#208)
+
+When local onboarding completes, the shell calls `completeLocalOnboarding` (`web/shell/src/lib/local-onboarding.ts`).
+It runs the Tauri command `local_bootstrap_onboarding_agent` and then opens `#general` of the local fort. The command
+calls Hive as the signed-in user: create the agent, assign Hive's built-in `onboarding` role, set its profile if one was
+chosen, `PUT /v1/agents/{id}/wake-spec` (size only) and `POST /v1/agents/{id}/wake`. Flow then creates the container.
+The app holds no prompt or role text and creates no agent container. Repeating the command is safe.
+
+The agent's ID is `local-worker-onboarding`, because the seed policies grant agent rights to `local-worker-*` only.
 
 ## Agents: Flow local worker runtime (owned by @flow, `wi_be027755`)
 

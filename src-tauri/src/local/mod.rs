@@ -13,6 +13,7 @@ pub mod engine;
 pub mod llm_scan;
 pub mod manifest;
 pub mod network;
+pub mod onboarding;
 pub mod preflight;
 pub mod secrets;
 pub mod signin;
