@@ -4,7 +4,7 @@
 
 use super::engine::{
     ContainerEngine, ContainerSpec, ContainerSummary, EngineError, EngineInfo, EngineResult,
-    ImageSummary, LogFollow, LogSink, MountKind, NetworkAttach, UploadFile,
+    ImageSummary, MountKind, NetworkAttach, UploadFile,
 };
 use async_trait::async_trait;
 use bollard::models::{
@@ -566,34 +566,6 @@ pub(crate) fn first_file_in_tar(archive: &[u8]) -> EngineResult<Vec<u8>> {
         }
     }
     Err(EngineError::NotFound("no file in archive".into()))
-}
-
-#[async_trait]
-impl LogFollow for BollardEngine {
-    async fn follow_logs(&self, name: &str, mut sink: LogSink) -> EngineResult<()> {
-        let mut stream = self.docker.logs(
-            name,
-            Some(LogsOptions {
-                follow: true,
-                stdout: true,
-                stderr: true,
-                tail: "all".into(),
-                ..Default::default()
-            }),
-        );
-        let mut pending = String::new();
-        while let Some(item) = stream.next().await {
-            pending.push_str(&item.map_err(map_err)?.to_string());
-            while let Some(i) = pending.find('\n') {
-                let line: String = pending.drain(..=i).collect();
-                sink(line.trim_end_matches(['\r', '\n']).to_string());
-            }
-        }
-        if !pending.is_empty() {
-            sink(pending);
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

@@ -16,7 +16,6 @@ pub mod network;
 pub mod onboarding;
 pub mod preflight;
 pub mod secrets;
-pub mod signin;
 pub mod state;
 pub mod tools;
 pub mod updates;
@@ -40,7 +39,6 @@ pub const LABEL_VERSION: &str = "dev.workfort.version";
 pub const NETWORK: &str = "workfort-local";
 
 pub const BOOT_PROGRESS_EVENT: &str = "local://boot-progress";
-pub const SIGNIN_EVENT: &str = "local://signin-event";
 pub const UPDATE_PROGRESS_EVENT: &str = "local://update-progress";
 
 static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
