@@ -134,6 +134,23 @@ class NotificationProtocolTest {
     }
 
     @Test
+    fun keepsSeqDeepLinksWithoutAddingMessageId() {
+        fun route(route: String): String = NotificationProtocol.buildDeepLinkRoute(
+            NotificationProtocol.parseIncomingFrame(
+                """{"id":900,"channel":"ops","title":"Msg","route":"$route"}""",
+            ) as IncomingFrame.Message,
+        )
+        assertEquals("/chat?channel=ops&seq=42", route("/chat?channel=ops&seq=42"))
+        assertEquals("/chat?seq=42&channel=ops", route("/chat?seq=42"))
+        assertEquals("/chat?channel=dev&seq=42", route("/c/dev/42"))
+        assertEquals("/chat?channel=dev&seq=42", route("/chat/c/dev/42"))
+        assertEquals("/chat?channel=my%20room&message_id=900", route("/chat/c/my%20room"))
+        // Legacy links keep their own message id.
+        assertEquals("/chat?channel=ops&message_id=5", route("/chat?channel=ops&message_id=5"))
+        assertEquals("/chat?channel=ops&messageId=5", route("/chat?channel=ops&messageId=5"))
+    }
+
+    @Test
     fun parsesDismissFrames() {
         assertEquals(
             IncomingFrame.Dismiss(channel = "scope", upToId = 450L),

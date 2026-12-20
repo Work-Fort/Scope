@@ -152,6 +152,20 @@ export function stripOneShotParams(search: string): string | null {
   return query ? `?${query}` : '';
 }
 
+/**
+ * Rewrites a chat permalink path (`/forts/<fort>/chat/c/<channel>[/<seq>]`) to
+ * the query form (`/forts/<fort>/chat?channel=<channel>&seq=<seq>`). Returns
+ * null for every other path.
+ */
+export function chatPermalinkLocation(
+  pathname: string,
+  search: string,
+): { pathname: string; search: string } | null {
+  const match = pathname.match(/^(\/forts\/[^/]+\/chat)\/c\/[^/]+(?:\/[^/]+)?\/?$/);
+  const target = match && parseDeepLink(`${pathname}${search}`);
+  return target ? { pathname: match[1], search: target.search } : null;
+}
+
 /** `search` without one-shot jump parameters (unchanged when it has none). */
 function shallowSearch(search: string): string {
   return stripOneShotParams(search) ?? search;

@@ -131,6 +131,23 @@ describe('ServiceMount', () => {
     expect(mod.mount).toHaveBeenCalledTimes(1);
     expect(mod.unmount).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['/forts/home/chat?channel=ops&seq=42', '/forts/home/chat?channel=ops&seq=42', '/forts/home/chat?channel=ops'],
+    ['/forts/home/chat/c/ops/42', '/forts/home/chat?channel=ops&seq=42', '/forts/home/chat?channel=ops'],
+    ['/forts/home/chat/c/my%20room', '/forts/home/chat?channel=my+room', '/forts/home/chat?channel=my+room'],
+  ])('mounts %s with the channel and seq, and keeps only the channel in the URL', async (path, route, url) => {
+    const mod = fakeModule();
+    vi.mocked(loadServiceModule).mockResolvedValue(mod);
+    const history = start(undefined, path);
+    await vi.waitFor(() => expect(mod.mount).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(mod.mount).mock.calls[0][1].route).toBe(route);
+    await vi.waitFor(() => expect(history.get()).toBe(url));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mod.mount).toHaveBeenCalledTimes(1);
+    expect(mod.unmount).not.toHaveBeenCalled();
+  });
+
   it('keeps a shallow chat URL (?channel, ?view) untouched on mount', async () => {
     const mod = fakeModule();
     vi.mocked(loadServiceModule).mockResolvedValue(mod);

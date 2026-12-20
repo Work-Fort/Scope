@@ -2,6 +2,7 @@ import { createMemo, Loading, Errored, Show, onCleanup, createEffect, type Compo
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { loadServiceModule, type ServiceModule } from '../lib/remotes';
 import {
+  chatPermalinkLocation,
   clearPendingDeepLink,
   dispatchDeepLink,
   pendingDeepLink,
@@ -48,9 +49,14 @@ const ServiceMount: Component<{
         const fort = params.fort;
         const link = pendingDeepLink();
         const deliver = link && link.serviceRoute === m.manifest.route ? link : null;
+        // `/chat/c/<channel>/<seq>` opened directly: use the query form, so
+        // the jump can be dropped from the URL below.
+        const permalink =
+          m.manifest.route === '/chat' ? chatPermalinkLocation(location.pathname, location.search) : null;
+        const { pathname, search } = permalink ?? location;
         const route = deliver
           ? `/forts/${fort}${deliver.path}${deliver.search}${deliver.hash}`
-          : `${location.pathname}${location.search}${location.hash}`;
+          : `${pathname}${search}${location.hash}`;
 
         // Mount new
         m.mount(containerRef, {
@@ -73,9 +79,9 @@ const ServiceMount: Component<{
           // the MFE got it via `route`; drop the jump (`seq`, `message_id`)
           // from the URL so a later reload does not jump back to that
           // message. Shallow parameters (`channel`, `view`) stay.
-          const search = stripOneShotParams(location.search);
-          if (search !== null) {
-            navigate(`${location.pathname}${search}${location.hash}`, { replace: true, scroll: false });
+          const stripped = stripOneShotParams(search);
+          if (permalink || stripped !== null) {
+            navigate(`${pathname}${stripped ?? search}${location.hash}`, { replace: true, scroll: false });
           }
         }
       },

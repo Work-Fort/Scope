@@ -207,7 +207,8 @@ pub struct RouteSource<'a> {
 /// result is `/chat?channel=<uuid-or-name>&message_id=<id>`. `message_id` is
 /// not added when the route already addresses a message (`message_id`/`seq`):
 /// Sharkfin's seq-addressed routes (`/chat?channel=<uuid>&seq=<n>`) pass
-/// through without gaining a `message_id`.
+/// through without gaining a `message_id`. Sharkfin's permalink paths
+/// (`/c/<channel>[/<seq>]`, also under `/chat`) become the same query form.
 pub fn resolve_notification_route(
     service: &str,
     route: Option<&str>,
@@ -222,7 +223,7 @@ pub fn resolve_notification_route(
     let message_id = source.message_id;
 
     let Some(raw) = raw else {
-        return channel.map(|c| build_chat_route(Some(c), None, message_id));
+        return channel.map(|c| build_chat_route(Some(c), Vec::new(), message_id));
     };
     let normalized = if raw.starts_with('/') {
         raw.to_string()
@@ -236,17 +237,22 @@ pub fn resolve_notification_route(
     let path = parsed.path().trim_end_matches('/');
     let query = parsed.query().filter(|q| !q.is_empty());
 
+    if let Some((link_channel, seq)) = parse_permalink_path(path) {
+        let mut pairs = parse_query(query);
+        if let Some(seq) = seq {
+            if !pairs.iter().any(|(k, _)| k == "seq") {
+                pairs.push(("seq".to_string(), seq));
+            }
+        }
+        return Some(build_chat_route(Some(&link_channel), pairs, message_id));
+    }
+
     let slug_channel = ["/chat/", "/channels/"]
         .iter()
         .find_map(|prefix| path.strip_prefix(prefix))
         .map(|slug| slug.trim_matches('/'))
         .filter(|slug| !slug.is_empty())
-        .map(|slug| {
-            url::form_urlencoded::parse(format!("c={slug}").as_bytes())
-                .next()
-                .map(|(_, v)| v.into_owned())
-                .unwrap_or_else(|| slug.to_string())
-        });
+        .map(decode_segment);
 
     let is_chat = path == "/chat" || path == "/channels" || slug_channel.is_some();
     let is_root_with_channel =
@@ -256,21 +262,44 @@ pub fn resolve_notification_route(
     }
 
     let resolved_channel = slug_channel.as_deref().or(channel);
-    Some(build_chat_route(resolved_channel, query, message_id))
+    Some(build_chat_route(
+        resolved_channel,
+        parse_query(query),
+        message_id,
+    ))
+}
+
+/// Splits a Sharkfin permalink path (`/c/<channel>[/<seq>]` or
+/// `/chat/c/<channel>[/<seq>]`) into its decoded channel and sequence.
+fn parse_permalink_path(path: &str) -> Option<(String, Option<String>)> {
+    let rest = path.strip_prefix("/chat").unwrap_or(path);
+    let mut segments = rest.strip_prefix("/c/")?.split('/');
+    let channel = segments.next().filter(|s| !s.is_empty())?;
+    let seq = segments.next();
+    if segments.next().is_some() || seq == Some("") {
+        return None;
+    }
+    Some((decode_segment(channel), seq.map(decode_segment)))
+}
+
+fn decode_segment(segment: &str) -> String {
+    url::form_urlencoded::parse(format!("c={segment}").as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_else(|| segment.to_string())
+}
+
+fn parse_query(query: Option<&str>) -> Vec<(String, String)> {
+    url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
 }
 
 fn build_chat_route(
     channel: Option<&str>,
-    existing_query: Option<&str>,
+    mut pairs: Vec<(String, String)>,
     message_id: Option<i64>,
 ) -> String {
-    let mut pairs: Vec<(String, String)> = existing_query
-        .map(|q| {
-            url::form_urlencoded::parse(q.as_bytes())
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
     // Normalize the camelCase variant some producers emit.
     for (k, _) in pairs.iter_mut() {
         if k == "messageId" {
@@ -960,6 +989,27 @@ mod tests {
         assert_eq!(
             route(Some("/chat?seq=3"), Some(uuid), Some(5)).as_deref(),
             Some(format!("/chat?seq=3&channel={uuid}").as_str())
+        );
+    }
+
+    #[test]
+    fn resolve_route_maps_permalink_paths_to_channel_and_seq() {
+        for r in ["/c/ops/42", "/chat/c/ops/42", "chat/c/ops/42/"] {
+            assert_eq!(
+                route(Some(r), Some("ignored"), Some(900)).as_deref(),
+                Some("/chat?seq=42&channel=ops"),
+                "{r}"
+            );
+        }
+        // Without a seq the frame's message id still addresses the message.
+        assert_eq!(
+            route(Some("/chat/c/my%20room"), None, Some(5)).as_deref(),
+            Some("/chat?channel=my+room&message_id=5")
+        );
+        // A channel that is itself called `c` keeps working.
+        assert_eq!(
+            route(Some("/chat/c"), None, Some(5)).as_deref(),
+            Some("/chat?channel=c&message_id=5")
         );
     }
 
