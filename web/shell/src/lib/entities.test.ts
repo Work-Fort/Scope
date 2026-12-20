@@ -56,7 +56,7 @@ describe('installEntityBridge', () => {
   it('publishes window.__WORKFORT_ENTITIES__', () => {
     installEntityBridge();
     const bridge = window.__WORKFORT_ENTITIES__!;
-    expect(bridge.prefixes).toEqual(['wi_', 'doc_', 'stp_', 'trn_', 'ins_']);
+    expect(bridge.prefixes).toEqual(['wi_', 'doc_', 'stp_', 'trn_', 'ins_', 'mi_']);
     expect(Object.isFrozen(bridge.prefixes)).toBe(true);
     expect(typeof bridge.resolve).toBe('function');
     expect(typeof bridge.navigate).toBe('function');
@@ -64,6 +64,28 @@ describe('installEntityBridge', () => {
 });
 
 describe('resolveEntities', () => {
+  it('resolves mi_ model issues via Hive alongside doc_ IDs', async () => {
+    const id = 'mi_0123456789abcdef';
+    const missing = 'mi_fedcba9876543210';
+    routes['/forts/home/api/hive/v1/refs'] = () =>
+      json({
+        refs: {
+          doc_1: { kind: 'doc', title: 'Doc', url: '/hive/docs/doc_1' },
+          [id]: { kind: 'model_issue', title: 'claude-x', subtitle: 'acct · 2 agents, 1 team', url: `/hive/model-issues/${id}` },
+        },
+      });
+    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
+    const out = await resolveEntities(['wi_1', 'doc_1', id, missing]);
+    expect(calls()).toEqual(
+      expect.arrayContaining([['/forts/home/api/hive/v1/refs', { ids: ['doc_1', id, missing] }]]),
+    );
+    expect(calls().filter(([u]) => u === '/forts/home/api/hive/v1/refs')).toHaveLength(1);
+    expect(out[id].route).toBe(`/forts/home/hive/model-issues/${id}`);
+    expect(out[id].title).toBe('claude-x');
+    expect(out[id].subtitle).toBe('acct · 2 agents, 1 team');
+    expect(out[missing]).toBeUndefined();
+  });
+
   it('batches by owning service, dedupes and ignores unknown IDs', async () => {
     routes['/forts/home/api/flow/v1/refs'] = echo('flow');
     routes['/forts/home/api/hive/v1/refs'] = echo('hive');
