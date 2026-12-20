@@ -60,6 +60,10 @@ pub struct KeeperDef {
     /// Mounts the workers' tools volume read-only at the manifest's tools path
     /// (the images of such a keeper carry no vendor CLIs).
     pub tools: bool,
+    /// Environment variables that name a program inside the tools mount
+    /// (`name`, path below the mount). Adjutant resolves `claude` once at its
+    /// start, so a path is needed for a CLI that is downloaded later.
+    pub tool_paths: &'static [(&'static str, &'static str)],
     /// Environment that puts Adjutant into this keeper's mode.
     pub mode_env: &'static [(&'static str, &'static str)],
     /// Environment that names the share folder inside the container.
@@ -75,6 +79,7 @@ pub const AUTH_KEEPER: KeeperDef = KeeperDef {
     name: "auth-keeper",
     image: KeeperImage::Native,
     tools: false,
+    tool_paths: &[],
     mode_env: &[("ADJUTANT_AUTH_KEEPER", "true")],
     share_env: "ADJUTANT_AUTH_KEEPER_SHARE_DIR",
     hive_env: "HIVE_DEFAULT_KEEPER",
@@ -86,6 +91,7 @@ pub const LOGIN_KEEPER: KeeperDef = KeeperDef {
     name: "login-keeper",
     image: KeeperImage::Acp,
     tools: true,
+    tool_paths: &[("CLAUDE_CODE_EXECUTABLE", "bin/claude")],
     mode_env: &[("ADJUTANT_AUTH_KEEPER", "true")],
     share_env: "ADJUTANT_AUTH_KEEPER_SHARE_DIR",
     hive_env: "HIVE_DEFAULT_LOGIN_KEEPER",
@@ -185,6 +191,12 @@ pub fn keeper_spec(m: &StackManifest, plan: &KeeperPlan, net: &NetworkRuntime) -
     spec.mounts
         .push(MountSpec::volume(state_volume(def.name), STATE_DIR, false));
     if def.tools {
+        for (k, rel) in def.tool_paths {
+            spec.env.push((
+                (*k).into(),
+                format!("{}/{rel}", m.tools.mount.trim_end_matches('/')),
+            ));
+        }
         // Read-only: the keeper only finds the CLIs the user downloads.
         spec.mounts.push(MountSpec::volume(
             m.tools.volume.clone(),
@@ -1252,6 +1264,11 @@ mod tests {
         assert_eq!(spec.env_value("ADJUTANT_STATE_DIR"), Some("/state"));
         assert_eq!(spec.env_value("HIVE_URL"), Some("http://hive:17000"));
         assert_eq!(spec.env_value("HIVE_TOKEN_FILE"), Some("/state/hive-token"));
+        // `claude` is resolved once at start: it gets its full path.
+        assert_eq!(
+            spec.env_value("CLAUDE_CODE_EXECUTABLE"),
+            Some("/opt/workfort/tools/bin/claude")
+        );
         // The tools volume: read-only, at the manifest's path, and the CLIs'
         // own folder in it is not ours to write.
         assert!(spec.mounts.contains(&MountSpec::volume(
@@ -1348,6 +1365,7 @@ mod tests {
             // The auth keeper gets no tools.
             let a = s.containers[KEEPER].spec.as_ref().unwrap();
             assert!(a.mounts.iter().all(|m| m.source != "vol-lk-both"));
+            assert_eq!(a.env_value("CLAUDE_CODE_EXECUTABLE"), None);
             let hive = s.containers["workfort-hive"].spec.as_ref().unwrap();
             assert_eq!(hive.env_value("HIVE_DEFAULT_KEEPER"), Some("auth-keeper"));
             assert_eq!(
@@ -1806,6 +1824,38 @@ mod tests {
         h.orch.start().await.unwrap();
         h.engine
             .with(|s| assert!(s.containers[LOGIN].running && s.containers[KEEPER].running));
+    }
+
+    #[tokio::test]
+    async fn two_saves_in_a_row_end_with_the_newest_settings_in_the_keeper() {
+        let h = init_with(false, true, "vol-lk-two-saves").await;
+        let mk = |pw: &str| NetworkConfig {
+            http_proxy: Some("http://proxy.corp:3128".into()),
+            https_proxy: Some("http://proxy.corp:3128".into()),
+            proxy_username: Some("kaz".into()),
+            proxy_password: Some(pw.into()),
+            no_proxy: None,
+            extra_ca_pem: None,
+        };
+        // Both saves land before either recreate runs (the recreates are
+        // serialised by the operation lock and read the settings when they run).
+        network::save(&h.orch.secrets, &mk("p4ssw0rd-first")).unwrap();
+        network::save(&h.orch.secrets, &mk("p4ssw0rd-newest")).unwrap();
+        h.orch.recreate_keepers_for_network().await;
+        h.orch.recreate_keepers_for_network().await;
+        h.engine.with(|s| {
+            let last = s
+                .uploads
+                .iter()
+                .rev()
+                .find(|(c, _, f)| {
+                    c == "workfort-login-keeper-network-writer" && f.name == "proxy.env"
+                })
+                .unwrap();
+            let text = String::from_utf8_lossy(&last.2.data);
+            assert!(text.contains("p4ssw0rd-newest") && !text.contains("p4ssw0rd-first"));
+            assert!(s.containers[LOGIN].running);
+        });
     }
 
     #[tokio::test]

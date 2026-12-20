@@ -516,7 +516,9 @@ pub async fn local_apply_network_config(
     }
     network::save(&secrets, &config)?;
     // A running keeper reads these settings when its container is made.
-    recreate_keepers(&app, &local).await;
+    // Recreated in the background, under the operation lock, so saving never
+    // waits for a long start or update.
+    spawn_recreate_keepers(app.clone());
     let mut pushed = Vec::new();
     if let Some(cfg) = local.config()?.filter(|c| c.initialized) {
         let fort = fort.unwrap_or_else(|| LOCAL_FORT_ID.into());
@@ -550,6 +552,16 @@ pub async fn local_apply_network_config(
 /// Makes the sign-in keepers that have a container pick up the saved proxy and
 /// certificate settings. Does nothing while every keeper is off. A keeper that
 /// fails is reported through the progress events; saving the settings still works.
+fn spawn_recreate_keepers(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let local = app.state::<LocalState>();
+        let _op = local.op.lock().await;
+        // Checked and read after the lock: the newest saved settings win.
+        recreate_keepers(&app, &local).await;
+    });
+}
+
+/// The caller holds `local.op`.
 async fn recreate_keepers(app: &AppHandle, local: &LocalState) {
     let manifest = local.manifest();
     if !super::keeper::DEFS
