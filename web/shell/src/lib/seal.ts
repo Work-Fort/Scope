@@ -13,9 +13,11 @@ export interface WorkFortSealParams {
   content: string;
 }
 
-export type WorkFortSeal = (params: WorkFortSealParams) => Promise<string>;
+export interface WorkFortSeal {
+  seal(params: WorkFortSealParams): Promise<string>;
+}
 
-/** Largest age file the helper returns, in bytes. */
+/** Longest result the helper returns: the base64 string, in characters. */
 export const MAX_SEALED_BYTES = 64 * 1024;
 
 export const SEAL_BAD_KEY = 'Invalid public key';
@@ -30,32 +32,48 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+const X25519_KEY = /^age1[a-z0-9]{58}$/;
+
 export async function seal(params: WorkFortSealParams): Promise<string> {
   const publicKey = params?.publicKey;
   const content = params?.content;
-  if (typeof publicKey !== 'string' || !/^age1[a-z0-9]+$/.test(publicKey)) {
+  // X25519 only: post-quantum `age1pq1...` keys are refused.
+  if (typeof publicKey !== 'string' || !X25519_KEY.test(publicKey) || publicKey.startsWith('age1pq1')) {
     throw new Error(SEAL_BAD_KEY);
   }
   if (typeof content !== 'string') throw new Error(SEAL_FAILED);
-  // Cheap bound before encrypting: age adds well under 1 KiB of overhead.
-  if (content.length > MAX_SEALED_BYTES) throw new Error(SEAL_TOO_LARGE);
+  // Cheap bound before encrypting: the age file is larger than the content,
+  // so its base64 is at least this long.
+  const bytes = new TextEncoder().encode(content).length;
+  if (Math.ceil(bytes / 3) * 4 > MAX_SEALED_BYTES) throw new Error(SEAL_TOO_LARGE);
 
-  let out: Uint8Array;
+  let Encrypter: typeof import('age-encryption').Encrypter;
   try {
-    const { Encrypter } = await import('age-encryption');
-    const e = new Encrypter();
+    ({ Encrypter } = await import('age-encryption'));
+  } catch {
+    throw new Error(SEAL_FAILED);
+  }
+  let e: InstanceType<typeof Encrypter>;
+  try {
+    e = new Encrypter();
     e.addRecipient(publicKey);
-    out = await e.encrypt(content);
   } catch {
     // Library errors may echo input; report a fixed message instead.
     throw new Error(SEAL_BAD_KEY);
   }
-  if (out.length > MAX_SEALED_BYTES) throw new Error(SEAL_TOO_LARGE);
-  return toBase64(out);
+  let out: Uint8Array;
+  try {
+    out = await e.encrypt(content);
+  } catch {
+    throw new Error(SEAL_FAILED);
+  }
+  const sealed = toBase64(out);
+  if (sealed.length > MAX_SEALED_BYTES) throw new Error(SEAL_TOO_LARGE);
+  return sealed;
 }
 
 /** Publishes `window.__WORKFORT_SEAL__` (browser, desktop app and Android). */
 export function installSeal(): void {
   if (typeof window === 'undefined') return;
-  window.__WORKFORT_SEAL__ = seal;
+  window.__WORKFORT_SEAL__ = { seal };
 }

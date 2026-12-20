@@ -10,7 +10,7 @@ import { expect, test } from '@playwright/test';
 import { Decrypter, generateX25519Identity, identityToRecipient } from 'age-encryption';
 import { CHAT_PATH, ShellHarness } from './harness';
 
-type Seal = (p: { publicKey: string; content: string }) => Promise<string>;
+type Seal = { seal(p: { publicKey: string; content: string }): Promise<string> };
 
 async function open(page: import('@playwright/test').Page) {
   const h = new ShellHarness(page, 'web');
@@ -27,7 +27,7 @@ test('seals in the browser and the result decrypts', async ({ page }) => {
     if (/age-encryption/.test(r.url())) ageRequests.push(r.url());
   });
   await open(page);
-  expect(await page.evaluate(() => typeof (window as any).__WORKFORT_SEAL__)).toBe('function');
+  expect(await page.evaluate(() => typeof (window as any).__WORKFORT_SEAL__?.seal)).toBe('function');
   expect(ageRequests).toEqual([]); // not in the initial bundle
 
   const identity = await generateX25519Identity();
@@ -35,7 +35,7 @@ test('seals in the browser and the result decrypts', async ({ page }) => {
   const content = JSON.stringify({ api_key: SECRET });
   const sealed = await page.evaluate(
     ([publicKey, content]) =>
-      ((window as any).__WORKFORT_SEAL__ as Seal)({ publicKey, content }),
+      ((window as any).__WORKFORT_SEAL__ as Seal).seal({ publicKey, content }),
     [publicKey, content],
   );
   expect(ageRequests.length).toBeGreaterThan(0); // loaded on the first call
@@ -60,7 +60,7 @@ test('rejects a bad key and an oversized result with fixed messages', async ({ p
   const publicKey = await identityToRecipient(await generateX25519Identity());
   const errors = await page.evaluate(
     async ([publicKey, secret]) => {
-      const seal = (window as any).__WORKFORT_SEAL__ as Seal;
+      const { seal } = (window as any).__WORKFORT_SEAL__ as Seal;
       const msg = (p: Promise<string>) => p.then(() => 'resolved', (e) => String(e.message));
       return [
         await msg(seal({ publicKey: 'age1nope', content: secret })),
