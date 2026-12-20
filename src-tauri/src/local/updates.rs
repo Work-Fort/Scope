@@ -1213,7 +1213,7 @@ mod tests {
         assert_eq!(
             images_to_pull(m, &u),
             vec![
-                "ghcr.io/work-fort/flow:v0.95.0",
+                "ghcr.io/work-fort/flow:v0.95.1",
                 "ghcr.io/work-fort/adjutant-acp:v0.77.0",
                 "ghcr.io/work-fort/adjutant-tools-updater:v0.77.0",
             ]
