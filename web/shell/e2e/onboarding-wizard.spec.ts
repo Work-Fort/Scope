@@ -648,10 +648,11 @@ test.describe('onboarding wizard, Antigravity and Claude', () => {
 
   test('the list has the two sign-in rows in order, only when the keeper is on', async ({ page }) => {
     await toList(page, newHive());
-    await expect(page.locator('void-row[data-provider]')).toHaveCount(4);
+    await expect(page.locator('void-row[data-provider]')).toHaveCount(5);
     const ids = await page.locator('void-row[data-provider]').evaluateAll((rows) => rows.map((r) => (r as HTMLElement).dataset.provider));
-    expect(ids).toEqual(['openai', 'antigravity', 'anthropic', 'local']);
+    expect(ids).toEqual(['openai', 'antigravity', 'anthropic', 'claude', 'local']);
     await expect(page.locator('void-row[data-provider="antigravity"]')).toContainText('Recommended');
+    await expect(page.locator('void-row[data-provider="claude"]')).toContainText('Claude subscription');
     await expect(page.locator('void-row[data-provider]', { hasText: /copilot/i })).toHaveCount(0);
   });
 
@@ -705,6 +706,34 @@ test.describe('onboarding wizard, Antigravity and Claude', () => {
     await page.locator('[data-wizard-open]').click();
     await expect.poll(() => page.url()).toContain('/forts/local/chat');
     expect(await page.evaluate(() => (window as any).__wz.state)).toMatchObject({ done: true, providerSaved: true });
+  });
+
+  test('Claude: list to ready with the first listed model', async ({ page }) => {
+    const hive = newHive();
+    keeperAccepts(hive);
+    hive.models = [{ id: 'claude-opus-hidden', hidden: true }, { id: 'claude-listed-one' }, { id: 'claude-listed-two' }];
+    await toList(page, hive);
+    await page.locator('void-row[data-provider="claude"]').click();
+    await screenIs(page, 'connect-claude');
+    await expect(page.getByText('We recommend an Anthropic API account for WorkFort agents; Claude subscription sign-in is available if you prefer it.')).toBeVisible();
+    await page.locator('[name="connect-claude"] [data-wizard-download]').click();
+    await screenIs(page, 'sign-in');
+    expect((await calls(page)).filter((c) => c.cmd === 'local_download_tools').map((c) => c.args.kind)).toEqual(['claude']);
+    expect(hive.accounts).toEqual([{ name: 'claude', kind: 'claude-acp', keeper: 'login-keeper' }]);
+    await expect(page.getByText('The whole address of the last page also works', { exact: false })).toHaveCount(0);
+
+    hive.snap = {
+      state: 'sign_in_required',
+      connected: false,
+      start_requested_at: '2026-12-21T10:00:00Z',
+      request: signInRequest({ account_id: 'claude', user_code: null }),
+    };
+    await expect(page.locator('[data-signin-url]')).toBeVisible({ timeout: 10_000 });
+    await page.locator('[data-signin-answer] input').fill(ANSWER);
+    await page.locator('[data-signin-send]').click();
+    await screenIs(page, 'ready');
+    expect(hive.saved).toEqual({ account: 'claude', model: 'claude-listed-one' });
+    await noSignInSecretLeft(page);
   });
 
   test('a connected account skips the sign-in; Back from the sign-in screen returns to the connect screen', async ({ page }) => {
@@ -824,15 +853,20 @@ for (const theme of ['dark', 'light'] as const) {
     test.skip(!SHOTS, 'set ONBOARDING_SCREENSHOTS=<dir>');
     test.setTimeout(120_000);
     const hive = newHive();
+    hive.models = [{ id: 'claude-listed-one' }];
     await page.clock.install({ time: new Date('2026-12-21T10:00:00Z') });
     await setup(page, newFlow(), { theme, hive });
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
     await page.locator('[data-wizard-start]').click();
     await screenIs(page, 'provider');
-    await expect(page.locator('void-row[data-provider]')).toHaveCount(4);
+    await expect(page.locator('void-row[data-provider]')).toHaveCount(5);
     await shot(page, 'provider-sign-in', theme);
 
+    await page.locator('void-row[data-provider="claude"]').click();
+    await screenIs(page, 'connect-claude');
+    await shot(page, 'connect-claude', theme);
+    await page.locator('void-button[aria-label="Back"]').click();
     await page.locator('void-row[data-provider="antigravity"]').click();
     await screenIs(page, 'connect-download');
     await shot(page, 'connect-download', theme);
@@ -883,7 +917,7 @@ for (const theme of ['dark', 'light'] as const) {
     await shot(page, 'sign-in-still-works', theme);
 
     // Try again, and let that start run out.
-    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: 'u2' };
+    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: 'u3', start_requested_at: '2026-12-21T10:00:00Z' };
     await page.locator('[data-signin-try-again]').click();
     await waitFor('[data-signin-preparing]');
     await page.clock.fastForward(5 * 60_000 + 5000);

@@ -6,8 +6,8 @@
  * The link, the codes and the answer are secrets: nothing here logs them or
  * puts them in an error.
  */
-import { ANTIGRAVITY_DEFAULT_MODEL, type ProgramOption } from './providers';
-import { HiveError, type HiveApi, type SignInRequest, type SignInSnapshot, type TeamProfile } from './hive-signin';
+import { ANTHROPIC_DEFAULT_MODEL, ANTIGRAVITY_DEFAULT_MODEL, type ProgramOption } from './providers';
+import { HiveError, type HiveApi, type HiveModel, type SignInRequest, type SignInSnapshot, type TeamProfile } from './hive-signin';
 
 /** How often the sign-in is read while its screen is open. */
 export const SIGN_IN_POLL_MS = 3000;
@@ -17,6 +17,8 @@ export const SIGN_IN_SLOW_MS = 60_000;
 export const SIGN_IN_START_EXPIRES_MS = 5 * 60_000;
 /** A wrong code can take 2 minutes to be refused; after this long "Try again" is offered. */
 export const SIGN_IN_CHECK_SLOW_MS = 3 * 60_000;
+/** How long the model list of Claude is waited for. */
+export const MODELS_WAIT_MS = 60_000;
 
 /** What the sign-in screen shows. Holds secrets (link, code); never saved or logged. */
 export interface SignInView {
@@ -308,6 +310,17 @@ export async function pickAccount(hive: HiveApi, option: ProgramOption, keeper: 
       throw err;
     }
   }
+}
+
+/** The models to choose from: those Hive still offers. */
+export function offeredModels(models: readonly HiveModel[]): string[] {
+  return models.filter((m) => m && m.id && !m.unavailable_since && m.hidden !== true).map((m) => m.id);
+}
+
+/** Claude: the default if the keeper lists it, else the first listed, else the default. */
+export function claudeModel(listed: readonly string[]): string {
+  if (listed.includes(ANTHROPIC_DEFAULT_MODEL)) return ANTHROPIC_DEFAULT_MODEL;
+  return listed[0] ?? ANTHROPIC_DEFAULT_MODEL;
 }
 
 export function antigravityModel(): string {

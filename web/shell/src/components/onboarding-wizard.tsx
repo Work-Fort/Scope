@@ -22,6 +22,7 @@ const PROXY_BUTTON: readonly Screen[] = [
   'provider',
   'connect-key',
   'connect-download',
+  'connect-claude',
   'connect-local',
   'connect-local-found',
 ];
@@ -467,6 +468,32 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                 WorkFort downloads Antigravity from the official Google release site, about 150 MB.
               </p>
               <p class="wizard__muted">Every agent using this account can read its sign-in folder.</p>
+              <void-button
+                variant="filled"
+                size="lg"
+                data-wizard-download
+                onClick={() => ctl.downloadAndSignIn()}
+              >
+                Download &amp; Sign In
+              </void-button>
+            </section>
+          </void-deck-item>
+
+          {/* connect-claude */}
+          <void-deck-item name="connect-claude">
+            <section class="wizard__screen">
+              <h1 data-void-type="title">Connect Claude</h1>
+              <FormError screen="connect-claude" />
+              <p class="wizard__muted">
+                WorkFort downloads Claude from the official Anthropic release site, about 150 MB.
+              </p>
+              <p class="wizard__muted">Every agent using this account can read its sign-in folder.</p>
+              <void-alert color="info">
+                <void-alert-description>
+                  We recommend an Anthropic API account for WorkFort agents; Claude subscription sign-in is
+                  available if you prefer it.
+                </void-alert-description>
+              </void-alert>
               <void-button
                 variant="filled"
                 size="lg"

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WizardController, type PersistedWizardState, type WizardDeps, type WizardState } from './controller';
 import { HiveError, hiveApi, type HiveAccount, type HiveApi, type HiveModel, type SignInSnapshot, type TeamProfile } from './hive-signin';
 import {
+  ANTHROPIC_DEFAULT_MODEL,
   ANTIGRAVITY_DEFAULT_MODEL,
   ALL_ROWS,
   offersSignIn,
@@ -160,7 +161,7 @@ function build(
     openGeneral: () => {},
     openTeamFort: () => {},
     localStatus: typeof status === 'function' ? status : async () => status,
-    downloadTools: async (kind) => (w.calls.push(`download:${kind}`), tools()),
+    downloadTools: async (kind) => (w.calls.push(`download:${kind}`), kind === 'claude' ? tools({}, ['claude', 'claude-agent-acp']) : tools()),
     hive,
     seal: async (p) => {
       w.sealInputs.push(p);
@@ -176,7 +177,7 @@ function build(
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
-async function atConnect(id: 'antigravity', over: Parameters<typeof build>[1] = {}, world = makeWorld()) {
+async function atConnect(id: 'antigravity' | 'claude', over: Parameters<typeof build>[1] = {}, world = makeWorld()) {
   const b = build(world, over);
   await b.c.init();
   b.c.startLocal();
@@ -186,7 +187,7 @@ async function atConnect(id: 'antigravity', over: Parameters<typeof build>[1] = 
 }
 
 /** Clicks "Download & Sign In" and runs to the sign-in screen. */
-async function atSignIn(id: 'antigravity' = 'antigravity', over: Parameters<typeof build>[1] = {}, world = makeWorld()) {
+async function atSignIn(id: 'antigravity' | 'claude' = 'antigravity', over: Parameters<typeof build>[1] = {}, world = makeWorld()) {
   const b = await atConnect(id, over, world);
   b.c.downloadAndSignIn();
   await flush();
@@ -208,15 +209,16 @@ afterEach(() => {
 
 describe('the rows', () => {
   const rowIds = (s: LocalStatus | null | undefined) => rowsFor(offersSignIn(s)).map((r) => r.id);
-  const four = ['openai', 'antigravity', 'anthropic', 'local'];
+  const four = ['openai', 'antigravity', 'anthropic', 'claude', 'local'];
   const three = ['openai', 'anthropic', 'local'];
 
-  it('keeps the order: OpenAI, Antigravity, Anthropic, Local', () => {
+  it('keeps the order: OpenAI, Antigravity, Anthropic, Claude subscription, Local', () => {
     expect(ALL_ROWS.map((r) => r.id)).toEqual(four);
     expect(rowsFor(true).map((r) => r.label)).toEqual([
       'OpenAI',
       'Antigravity',
       'Anthropic',
+      'Claude subscription',
       'Local or compatible model',
     ]);
     expect(rowsFor(true).filter((r) => r.tag).map((r) => r.id)).toEqual(['openai', 'antigravity']);
@@ -284,9 +286,12 @@ describe('the rows', () => {
 });
 
 describe('the connect screens', () => {
-  it('Antigravity opens its screen and download nothing yet', async () => {
+  it('Antigravity and Claude open their screens and download nothing yet', async () => {
     const { c, w } = await atConnect('antigravity');
     expect(c.state.screen).toBe('connect-download');
+    c.back();
+    c.choose('claude');
+    expect(c.state.screen).toBe('connect-claude');
     await wait(10_000);
     expect(w.calls).toEqual([]);
   });
@@ -338,21 +343,27 @@ describe('after the click', () => {
     let fail = true;
     const world = makeWorld();
     const { c, w } = await atConnect(
-      'antigravity',
+      'claude',
       {
         downloadTools: async (kind) => {
           w.calls.push(`download:${kind}`);
-          return fail
+          return tools(
+            {},
+            ['claude', 'claude-agent-acp'],
+          ).outcome && fail
             ? {
                 exit_code: 0,
                 outcome: {
                   ok: true,
                   interrupted: false,
                   network_problem: true,
-                  tools: [{ name: 'agy', state: 'failed', ok: false, recovery: 'Check the proxy settings.' }],
+                  tools: [
+                    { name: 'claude', state: 'ok', ok: true },
+                    { name: 'claude-agent-acp', state: 'failed', ok: false, recovery: 'Check the proxy settings.' },
+                  ],
                 },
               }
-            : tools();
+            : tools({}, ['claude', 'claude-agent-acp']);
         },
       },
       world,
@@ -360,12 +371,12 @@ describe('after the click', () => {
     c.downloadAndSignIn();
     await flush();
     expect(c.state.screen).toBe('fix-network');
-    expect(c.state.networkError).toContain('agy');
-    expect(w.calls).toEqual(['download:antigravity']);
+    expect(c.state.networkError).toContain('claude-agent-acp');
+    expect(w.calls).toEqual(['download:claude']);
     fail = false;
     await c.retry();
     await flush();
-    expect(w.calls.filter((x) => x === 'download:antigravity')).toHaveLength(2);
+    expect(w.calls.filter((x) => x === 'download:claude')).toHaveLength(2);
     expect(c.state.screen).toBe('sign-in');
   });
 
@@ -448,6 +459,12 @@ describe('after the click', () => {
     const { w } = await atSignIn('antigravity', {}, world);
     expect(w.calls).toContain('createAccount:antigravity-3:agy-acp:login-keeper');
     expect(w.accounts.find((a) => a.name === 'antigravity')?.keeper).toBe('someone-else');
+  });
+
+  it('Claude uses claude-acp and the name claude', async () => {
+    const { w } = await atSignIn('claude');
+    expect(w.calls).toContain('download:claude');
+    expect(w.calls).toContain('createAccount:claude:claude-acp:login-keeper');
   });
 
   it('creates the account without a credential_ref', async () => {
@@ -854,10 +871,59 @@ describe('secrets stay out of the page state', () => {
 
 describe('the model, then ready', () => {
   const connected = () => {
-    const world = makeWorld({ accounts: [{ name: 'antigravity', kind: 'agy-acp', keeper: 'login-keeper' }] });
+    const world = makeWorld({ accounts: [{ name: 'claude', kind: 'claude-acp', keeper: 'login-keeper' }] });
     world.w.snap = { state: 'connected', connected: true };
     return world;
   };
+
+  it('Claude: uses ANTHROPIC_DEFAULT_MODEL when it is listed', async () => {
+    const world = connected();
+    world.w.models = [{ id: 'other-model' }, { id: ANTHROPIC_DEFAULT_MODEL }];
+    const { c, w } = await atSignIn('claude', {}, world);
+    expect(w.saved).toEqual({ account: 'claude', model: ANTHROPIC_DEFAULT_MODEL });
+    expect(c.state.screen).toBe('ready');
+  });
+
+  it('Claude: otherwise the first listed model, skipping unavailable and hidden ones', async () => {
+    const world = connected();
+    world.w.models = [
+      { id: 'gone', unavailable_since: '2026-12-01T00:00:00Z' },
+      { id: 'secret', hidden: true },
+      { id: 'first-ok' },
+      { id: 'second-ok' },
+    ];
+    const { w } = await atSignIn('claude', {}, world);
+    expect(w.saved).toEqual({ account: 'claude', model: 'first-ok' });
+  });
+
+  it('Claude: a hidden default is not used', async () => {
+    const world = connected();
+    world.w.models = [{ id: ANTHROPIC_DEFAULT_MODEL, hidden: true }, { id: 'x1' }];
+    const { w } = await atSignIn('claude', {}, world);
+    expect(w.saved?.model).toBe('x1');
+  });
+
+  it('Claude: waits every 3 seconds for up to a minute, then uses the default', async () => {
+    const world = connected();
+    const { c, w } = await atSignIn('claude', {}, world);
+    expect(c.state.screen).not.toBe('ready');
+    await wait(MIN - SIGN_IN_POLL_MS);
+    expect(w.modelCalls).toBeGreaterThanOrEqual(19);
+    expect(w.modelCalls).toBeLessThanOrEqual(21);
+    await wait(SIGN_IN_POLL_MS + 1000);
+    expect(c.state.screen).toBe('ready');
+    expect(w.saved).toEqual({ account: 'claude', model: ANTHROPIC_DEFAULT_MODEL });
+  });
+
+  it('Claude: a list that arrives late is used', async () => {
+    const world = connected();
+    const { c, w } = await atSignIn('claude', {}, world);
+    await wait(10_000);
+    w.models = [{ id: 'late-model' }];
+    await wait(SIGN_IN_POLL_MS + 100);
+    expect(c.state.screen).toBe('ready');
+    expect(w.saved?.model).toBe('late-model');
+  });
 
   it('Antigravity: does not wait for models and uses the constant', async () => {
     const world = makeWorld({ accounts: [{ name: 'antigravity', kind: 'agy-acp', keeper: 'login-keeper' }] });
@@ -909,14 +975,15 @@ describe('the model, then ready', () => {
 
   it('a failed save shows the reason and Try again, with no new sign-in', async () => {
     const world = connected();
+    world.w.models = [{ id: ANTHROPIC_DEFAULT_MODEL }];
     world.w.profileError = new HiveError(500, 'Hive could not save');
-    const { c, w } = await atSignIn('antigravity', {}, world);
+    const { c, w } = await atSignIn('claude', {}, world);
     expect(c.state.screen).toBe('sign-in');
     expect(c.state.signIn?.finishError).toBe('Hive could not save');
     world.w.profileError = null;
     await c.retryFinish();
     expect(c.state.screen).toBe('ready');
-    expect(w.saved?.model).toBe(ANTIGRAVITY_DEFAULT_MODEL);
+    expect(w.saved?.model).toBe(ANTHROPIC_DEFAULT_MODEL);
     expect(w.calls.filter((x) => x.startsWith('start:'))).toEqual([]);
   });
 
@@ -936,7 +1003,8 @@ describe('the model, then ready', () => {
 
   it('ready has providerSaved set and is saved as ready', async () => {
     const world = connected();
-    const { c, states } = await atSignIn('antigravity', {}, world);
+    world.w.models = [{ id: ANTHROPIC_DEFAULT_MODEL }];
+    const { c, states } = await atSignIn('claude', {}, world);
     expect(c.state.providerSaved).toBe(true);
     expect(states.at(-1)).toMatchObject({ providerSaved: true, step: 'ready' });
   });

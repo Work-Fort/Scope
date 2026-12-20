@@ -33,31 +33,31 @@ export const OPENAI_DEFAULT_MODEL = 'gpt-6.2-sol';
 /** The same for Anthropic. */
 export const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-5-5';
 
-/** A provider that signs in with its own program (Hive's `agy-acp` accounts). */
+/** A provider that signs in with its own program (Hive's `agy-acp` and `claude-acp` accounts). */
 export interface ProgramOption {
-  id: 'antigravity';
+  id: 'antigravity' | 'claude';
   label: string;
   tag?: string;
   connect: 'program';
-  icon: 'spark';
+  icon: 'spark' | 'person';
   /** Hive's account kind. */
-  accountKind: 'agy-acp';
+  accountKind: 'agy-acp' | 'claude-acp';
   /** The name of the account, with a number added when another account has it. */
-  accountName: 'antigravity';
+  accountName: 'antigravity' | 'claude';
   /** The `kind` of `local_download_tools`. */
-  tool: 'antigravity';
+  tool: 'antigravity' | 'claude';
   /** The tools that download has to bring (`tools_for_kind` in `local/tools.rs`). */
   tools: readonly string[];
   /** The product as the connect screen and the sign-in screen name it. */
   product: string;
-  screen: 'connect-download';
+  screen: 'connect-download' | 'connect-claude';
 }
 
 /** One row of the provider screen. */
 export type ProviderRow = ProviderOption | ProgramOption;
 
-/** The model of the Antigravity account until the keeper reports models. PLACEHOLDER: the exact name is pending from @adjutant. */
-export const ANTIGRAVITY_DEFAULT_MODEL = 'antigravity-default';
+/** The model of the Antigravity account: the keeper reports no models, and Hive refuses a team default without one. */
+export const ANTIGRAVITY_DEFAULT_MODEL = 'gemini-helium-medium';
 
 /** The name of the sign-in keeper in `local_status`. */
 export const LOGIN_KEEPER = 'login-keeper';
@@ -85,6 +85,19 @@ export const ANTIGRAVITY: ProgramOption = {
   tools: ['agy'],
   product: 'Antigravity',
   screen: 'connect-download',
+};
+
+export const CLAUDE: ProgramOption = {
+  id: 'claude',
+  label: 'Claude subscription',
+  connect: 'program',
+  icon: 'person',
+  accountKind: 'claude-acp',
+  accountName: 'claude',
+  tool: 'claude',
+  tools: ['claude', 'claude-agent-acp'],
+  product: 'Claude',
+  screen: 'connect-claude',
 };
 
 const OPENAI: ProviderOption = {
@@ -124,7 +137,7 @@ const LOCAL: ProviderOption = {
 export const PROVIDERS: readonly ProviderOption[] = [OPENAI, ANTHROPIC, LOCAL];
 
 /** The whole list in its order. Never offer GitHub Copilot here, and nothing Hive returns adds a row. */
-export const ALL_ROWS: readonly ProviderRow[] = [OPENAI, ANTIGRAVITY, ANTHROPIC, LOCAL];
+export const ALL_ROWS: readonly ProviderRow[] = [OPENAI, ANTIGRAVITY, ANTHROPIC, CLAUDE, LOCAL];
 
 /** The rows to show, with or without the two sign-in ones. */
 export function rowsFor(signIn: boolean): ProviderRow[] {
@@ -132,7 +145,7 @@ export function rowsFor(signIn: boolean): ProviderRow[] {
 }
 
 export function programById(id: string | null | undefined): ProgramOption | undefined {
-  return id === 'antigravity' ? ANTIGRAVITY : undefined;
+  return id === 'antigravity' ? ANTIGRAVITY : id === 'claude' ? CLAUDE : undefined;
 }
 
 export function providerById(id: string | null | undefined): ProviderOption | undefined {

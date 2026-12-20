@@ -40,13 +40,16 @@ import {
   antigravityModel,
   blankView,
   checkAnswer,
+  claudeModel,
   hiveProblem,
   loginAnswerPayload,
+  offeredModels,
   pickAccount,
   scrub,
   teamDefaultBody,
   SignInTracker,
   SIGN_IN_POLL_MS,
+  MODELS_WAIT_MS,
   type SignInView,
 } from './program-sign-in';
 
@@ -57,6 +60,7 @@ export type Screen =
   | 'connect-local'
   | 'connect-local-found'
   | 'connect-download'
+  | 'connect-claude'
   | 'sign-in'
   | 'starting'
   | 'ready'
@@ -970,9 +974,26 @@ export class WizardController {
     this.persist();
   }
 
-  private async chooseModel(_run: ProgramRun): Promise<string> {
-    // The keeper reports no models for Antigravity: use the constant.
-    return antigravityModel();
+  private async chooseModel(run: ProgramRun): Promise<string> {
+    if (run.option.id === 'antigravity') {
+      // The keeper reports no models for Antigravity: use the constant.
+      return antigravityModel();
+    }
+    const account = run.account as string;
+    const deadline = Date.now() + MODELS_WAIT_MS;
+    for (;;) {
+      let listed: string[] = [];
+      try {
+        listed = offeredModels(await this.deps.hive.listModels(account));
+      } catch (err) {
+        // A 403 or a broken answer is not "no list yet".
+        if (err instanceof HiveError && err.status !== 404) throw err;
+      }
+      if (!this.alive(run)) return claudeModel([]);
+      if (listed.length > 0) return claudeModel(listed);
+      if (Date.now() + SIGN_IN_POLL_MS > deadline) return claudeModel([]);
+      await new Promise<void>((resolve) => setTimeout(resolve, SIGN_IN_POLL_MS));
+    }
   }
 
   private async saveTeamDefault(run: ProgramRun, model: string): Promise<void> {
