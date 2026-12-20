@@ -1,63 +1,123 @@
 # Service Frontend Contract
 
-A service frontend is a Module Federation remote. It must satisfy both a TypeScript export contract (consumed by the shell) and a Go HTTP contract (consumed by the shell's service tracker).
+A service frontend is a Module Federation remote. It must satisfy a TypeScript export contract (consumed by the shell) and an HTTP contract (`GET /ui/health`, consumed by Pylon and Scope's service discovery).
+
+This page covers Scope's side of the contract. The public, cross-service version is at [docs.workfort.dev/service-contract](https://docs.workfort.dev/service-contract).
 
 ---
 
 ## TypeScript: `ServiceModule` interface
 
-The shell loads each service via `loadRemote('{name}/index')` and validates the result. The remote's `index` entrypoint must export:
+The shell registers `/forts/{fort}/api/{name}/ui/remoteEntry.js?v={ui_hash || version}` as an ES module remote, loads it with `loadRemote('{name}/index')` and validates the result. The remote must expose `./index` with these named exports:
 
 ```ts
-// web/shell/src/lib/remotes.ts
+// web/shell/src/lib/remotes.ts (props named MountProps here for readability)
+export interface MountProps {
+  fort?: string;
+  apiBase?: string;
+  connected: boolean;
+  route?: string;
+}
+
+export interface ServiceManifest {
+  name: string;
+  label: string;
+  route: string;
+  display: 'nav' | 'menu';
+}
+
 export interface ServiceModule {
-  default: (props: { connected: boolean }) => any;
-  manifest: { name: string; label: string; route: string; minWidth?: number };
-  SidebarContent?: () => any;
-  HeaderActions?: () => any;
+  mount(el: HTMLElement, props: MountProps): void;
+  unmount(el: HTMLElement): void;
+  manifest: ServiceManifest;
+  mountSidebar?(el: HTMLElement): void;
+  unmountSidebar?(el: HTMLElement): void;
 }
 ```
 
-`default` and `manifest` are required. `SidebarContent` and `HeaderActions` are optional slots rendered by the shell's layout.
+`mount`, `unmount` and `manifest` are required: the shell rejects a module that lacks any of them and shows the service as unavailable. `mountSidebar` and `unmountSidebar` are optional, and the shell uses them only when both are exported. There is no `default` component export.
+
+The contract is framework-agnostic. Render into `el` with any framework (Solid, React, Vue, Svelte, Lit, ...) or plain DOM code, and release everything in `unmount(el)`:
+
+```ts
+const roots = new WeakMap<HTMLElement, () => void>();
+
+export const manifest = { name: 'flow', label: 'Flow', route: '/flow', display: 'nav' };
+
+export function mount(el: HTMLElement, props: MountProps) {
+  roots.set(el, mountApp(el, props)); // mountApp returns a dispose function
+}
+
+export function unmount(el: HTMLElement) {
+  roots.get(el)?.();
+  roots.delete(el);
+}
+```
+
+### Mount props
+
+| Prop | Value |
+|---|---|
+| `fort` | Name of the active fort |
+| `apiBase` | `/forts/{fort}/api/{name}`: the base for all your HTTP and WebSocket requests (see [Proxy topology](#proxy-topology)) |
+| `connected` | Whether the service was reachable when the remote mounted |
+| `route` | Full path, query and hash to open, for example `/forts/home/chat?channel=scope` |
+
+Props are a snapshot taken at mount. Service polls and in-app navigation neither remount the remote nor update its props.
 
 ### `connected` semantics
 
-`connected` is derived from the shell's `ServiceTracker`, not from the remote itself.
+`connected` comes from service discovery, not from the remote. It is `true` when the last `/ui/health` probe found the service healthy (`200` or `267`), also for services with `ws_paths`. Because it is not updated after mount, track the state of your own requests and WebSockets inside the remote.
 
-- **HTTP-only service** (`WSPaths` empty): `connected` is `true` whenever the health probe returns 200, `false` when the service is unreachable.
-- **WebSocket service** (`WSPaths` non-empty): `connected` starts `false` on discovery and becomes `true` only while at least one WS client is connected. The health probe does not affect `connected` for WS services. The tracker maintains a ref count via `OnConnect`/`OnDisconnect`.
+### `manifest` must match the health manifest
 
-### `manifest` must match the Go-side `Manifest`
-
-`name`, `label`, and `route` must be identical to the values the Go binary declares in its `frontend.Manifest`. The shell reads those fields from the health probe; `ServiceModule.manifest` is used by the shell's routing and layout. A mismatch causes undefined behavior.
-
-`minWidth` is TypeScript-only and has no Go equivalent.
+`name`, `label`, `route` and `display` must be identical to the values the service returns from `GET /ui/health`. Scope builds its navigation from the health manifest and uses `ServiceModule.manifest.route` to deliver deep links, so a mismatch breaks them.
 
 ---
 
 ## MF shared singletons
 
-The shell declares the following shared modules in its `vite.config.ts`:
+`@voidable/ui` is the public shared singleton. If your remote uses Voidable web components, consume the shell's copy:
 
 ```ts
-// web/shell/vite.config.ts
-shared: {
-  '@voidable/ui': { singleton: true, eager: true },
-  '@workfort/auth': { singleton: true, eager: true },
-}
+// your remote's vite.config.ts
+federation({
+  name: 'myservice',
+  filename: 'remoteEntry.js',
+  exposes: { './index': './src/index.ts' },
+  shared: {
+    '@voidable/ui': { singleton: true, import: false },
+  },
+})
 ```
 
-Remotes declare `@voidable/ui` and `@workfort/auth` as shared with `import: false` (consume from the shell, do not bundle their own copy).
+`import: false` keeps a second copy, and so duplicate custom-element registration, out of your bundle. Omit the entry if you don't use Voidable components.
 
-SolidJS is **not** shared (#workfort#1086): the shell runs Solid 2 (`solid-js` 2, `@solidjs/web`), and each remote bundles its own Solid runtime (1.x or 2.x) and other framework libraries. A remote must not declare `solid-js` as shared with `import: false`, since the shell provides no copy. Remotes mount into a host-provided element, so no reactive state crosses the boundary.
+`@workfort/auth` is **legacy and optional**. The shell still shares it for older remotes (`web/shell/vite.config.ts`), but its retirement is queued in `wi_a7b16c85`. Third-party remotes don't need it: Scope's proxy authenticates requests made through `apiBase`.
+
+SolidJS is **not** shared (#workfort#1086): the shell runs Solid 2 (`solid-js` 2, `@solidjs/web`), and each remote bundles its own Solid runtime (1.x or 2.x) or other framework libraries. A remote must not declare `solid-js` as shared with `import: false`, since the shell provides no copy. Remotes mount into a host-provided element, so no reactive state crosses the boundary.
 
 `@solidjs/router` is **not** shared. MF's dev-mode virtual module generator uses `require()` to detect named exports, which fails for ESM-only packages. Remotes receive routing context through props, not through a shared router instance.
 
 ---
 
-## Go: `frontend.Manifest` and `frontend.Handler`
+## HTTP: `GET /ui/health`
 
-### Manifest struct
+Return a `workfort.common.v1.ServiceManifest` as snake_case ProtoJSON. The status code says whether the binary ships a UI:
+
+| Status | Meaning | Result |
+|---|---|---|
+| `200` | Healthy, `remoteEntry.js` is built | `connected: true`, `ui: true` |
+| `267` | Healthy, API-only (no UI built) | `connected: true`, `ui: false` |
+| Anything else, or a network error | Unhealthy or unreachable | `connected: false`, `ui: false` |
+
+Do not return `503` for a healthy API-only service: Pylon's prober rejects it and drops the manifest.
+
+**The probe must be unauthenticated.** Pylon sends no bearer token or client certificate. If the service sits behind forward-auth or mTLS, either exempt `/ui/health` or register an internal `probe_url` that Pylon can reach without authentication. A redirect to a login page fails manifest decoding. Keep the `probe_url` path ending in `/ui/health`; a custom health path forces `ui: false`.
+
+`admin_only` in the manifest is **UI-advisory only**; see [Proxy topology](#proxy-topology).
+
+### Go helper: `frontend.Manifest` and `frontend.Handler`
 
 ```go
 // go/frontend/frontend.go
@@ -68,44 +128,83 @@ type Manifest struct {
     WSPaths []string `json:"ws_paths,omitempty"`
     NotificationSounds map[string]string `json:"notification_sounds,omitempty"`
 }
-```
 
-`WSPaths` controls the `connected` semantics described above. An empty or omitted `WSPaths` marks the service as HTTP-only.
-
-`NotificationSounds` declares the service's own notification sounds; see [Notification sounds](#notification-sounds).
-
-### `Handler(fsys, manifest)`
-
-```go
 func Handler(fsys fs.FS, m Manifest) http.Handler
 ```
 
-Mounts the following routes under `/ui/`:
+The struct carries only these fields. A service that needs others (`display`, `admin_only`, `version`, `ui_hash`, `notification_path`, ...) must serve its own `ServiceManifest`.
+
+`WSPaths` lists the service's WebSocket subpaths. `NotificationSounds` declares its notification sounds; see [Notification sounds](#notification-sounds).
+
+`Handler` mounts these routes under `/ui/`:
 
 | Route | Behavior |
 |---|---|
-| `GET /ui/health` | 200 + manifest JSON if `remoteEntry.js` exists; 503 + manifest JSON otherwise |
+| `GET /ui/health` | `200` + manifest if `remoteEntry.js` exists; otherwise see the warning below |
 | `/ui/assets/*` | `Cache-Control: public, max-age=31536000, immutable` |
 | `/ui/*` (everything else) | `Cache-Control: no-cache` |
 
-`fsys` must be rooted at the Vite build output directory. Pass the result of `fs.Sub(embedFS, "web/dist")` or equivalent — `Handler` opens files relative to that root.
+> **Known gap:** without `remoteEntry.js`, `frontend.Handler` still answers the legacy `503` instead of `267`, so Pylon drops the service. Until the helper is updated, API-only builds must serve `GET /ui/health` themselves and return `267`.
 
-The `remoteEntry.js` existence check runs once when `Handler` is called at server startup. It does not re-check at request time. The health status is immutable for the lifetime of the process.
+`fsys` must be rooted at the Vite build output directory. Pass the result of `fs.Sub(embedFS, "web/dist")` or equivalent; `Handler` opens files relative to that root.
 
-Both 200 and 503 responses include the full manifest JSON body. The tracker uses both status codes: 200 means the UI is built and available (`hasUI = true`), 503 means the service is reachable but the UI is not built (`hasUI = false`). The presence of `ws_paths` in either response determines whether `connected` is WS-driven.
+The `remoteEntry.js` check runs once, when `Handler` is called at server startup, so the health status does not change for the lifetime of the process.
+
+---
+
+## Proxy topology
+
+Pylon is **discovery and registry only**: it probes `/ui/health` and lists services. It does not proxy service API or WebSocket traffic. Scope does, directly to each service's registered `url` (`base_url` in Pylon's service list):
+
+```text
+Web:              remote -> scope-server (BFF)     -> service url
+Desktop/Android:  remote -> Tauri Rust proxy       -> service url
+Discovery:        Pylon  -> probe_url (or url)/ui/health
+```
+
+- `/forts/{fort}/api/{name}/*` (HTTP and WebSocket) maps to `{url}/*`. Always build requests from `props.apiBase`.
+- Scope adds `Authorization: Bearer <oidc-jwt>` for the signed-in user to HTTP requests and WebSocket upgrades. Never put tokens in query strings. Signed media URLs (`/media/...?exp&sig`) are the exception: they are forwarded without a token.
+- `url` must be reachable from the Scope web server and from every desktop and Android client. `probe_url` only needs to be reachable from Pylon.
+- **Services enforce access themselves.** Validate the OIDC JWT and check roles or groups on every HTTP and WebSocket route. `admin_only` only hides the service from non-admins in Scope's UI; it does not block requests.
+
+---
+
+## WebAuthn / YubiKey step-up
+
+Do not call `navigator.credentials` inside a remote. Remotes run on Scope's origin, not the service's, so they cannot satisfy the service's WebAuthn RP ID:
+
+| Host | Document origin |
+|---|---|
+| Web | Scope's own HTTPS origin |
+| Desktop (Linux, macOS) | `tauri://localhost` |
+| Desktop (Windows), Android | `http(s)://tauri.localhost` |
+
+Run the ceremony out-of-band in the system browser instead. This works on every platform:
+
+1. The remote opens the service's own HTTPS unlock page from a user gesture (a click handler, so browsers don't block the pop-up):
+
+   ```ts
+   window.open(unlockUrl, '_blank');
+   ```
+
+2. On the web this opens a new tab. On desktop and Android, Scope hands the URL to the system browser, where the security key works against the service's real RP ID.
+3. The service records the time-limited grant for the user on its backend.
+4. The remote sees the grant through its normal API (`props.apiBase`), for example by refetching when the window regains focus.
+
+`unlockUrl` must be an absolute URL on the service's own domain, not a path under `apiBase`. Don't rely on the return value of `window.open` or on `postMessage` from the unlock page: in the apps no window handle is returned, and the page runs in a different browser.
 
 ---
 
 ## Shell rendering: `ServiceMount`
 
-The shell renders each service through `ServiceMount`, which layers four behaviors:
+The shell renders each service through `ServiceMount` (`web/shell/src/components/service-mount.tsx`):
 
-1. **`ErrorBoundary`** — catches any error from `loadRemote` or the remote component itself and renders `<Unavailable>`.
-2. **`Suspense`** — renders `<wf-skeleton width="100%" height="200px">` while the remote module is loading.
-3. **Warning banner** — if the module has loaded but `connected` is `false`, renders a `<wf-banner variant="warning">` instead of the component. The banner message tells the user the service is starting up or temporarily unavailable and will update automatically.
-4. **`<Dynamic>`** — once the module is loaded and `connected` is `true`, renders `mod().default` with `{ connected }` as props.
+1. **Loading:** shows a `<void-skeleton>` while the remote module loads.
+2. **Error:** shows `<Unavailable>` if the module fails to load or lacks a required export.
+3. **Mount:** calls `mount(el, props)` once per service, with `el` a host-provided `<div>`.
+4. **Unmount:** calls `unmount(el)` when the user switches to another service or leaves the page.
 
-The condition for the warning banner is `!(mod() || props.connected)`: the banner shows only when both the module is absent and `connected` is false. Once the module has loaded, it is rendered regardless of `connected` — the component receives the live `connected` value as a prop and handles it internally.
+A service with `ui: false` is never mounted; the shell shows `<Unavailable>` for it.
 
 ## MFE → host route sync (last location)
 
