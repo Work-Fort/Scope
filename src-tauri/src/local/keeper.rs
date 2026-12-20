@@ -26,6 +26,7 @@ use super::manifest::{ImageRef, StackManifest};
 use super::network::{self, NetworkConfig, NetworkRuntime, HELPER_UID};
 use super::secrets::{create_private_dir, keeper_key};
 use super::state::LocalPaths;
+use super::tools;
 use super::{LABEL_SERVICE, LABEL_SPEC, LABEL_VERSION, NETWORK};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -108,6 +109,8 @@ pub const STATE_DIR: &str = "/state";
 /// The Hive key file, inside the state volume.
 pub const TOKEN_FILE: &str = "/state/hive-token";
 const TOKEN_FILE_NAME: &str = "hive-token";
+/// The one-off container that gives or empties a share folder as root.
+const KEEPER_PREPARE_CONTAINER: &str = "workfort-keeper-prepare";
 
 /// The keeper's private state volume: only this keeper mounts it, and it stays
 /// across restarts and updates (`local_reset` removes it).
@@ -240,8 +243,13 @@ fn set_private_mode(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+        match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)) {
+            Ok(()) => {}
+            // The folder belongs to the keeper's user now (see
+            // `give_share_dir_to_keeper`): it got its mode when it was made.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(format!("chmod {}: {e}", path.display())),
+        }
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -259,7 +267,9 @@ pub fn remove_share_dir(path: &Path) -> Result<(), String> {
     let removed = if md.file_type().is_symlink() {
         std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
     } else if md.is_dir() {
-        std::fs::remove_dir_all(path)
+        // An emptied folder may still belong to the keeper's user: the computer's
+        // user can delete it but not open it, which `remove_dir_all` must do.
+        std::fs::remove_dir(path).or_else(|_| std::fs::remove_dir_all(path))
     } else {
         std::fs::remove_file(path)
     };
@@ -477,6 +487,9 @@ impl Orchestrator {
                 if running(c) {
                     return Ok(KeeperOutcome::Unchanged);
                 }
+                self.give_share_dir_to_keeper(name, &plan.share_host)
+                    .await
+                    .map_err(|e| format!("{name}'s folder: {e}"))?;
                 self.emit("start", Some(name), "running", format!("Starting {name}"));
                 // A keeper must never start without its key: the last run may
                 // have stopped between creating the container and storing it.
@@ -490,6 +503,9 @@ impl Orchestrator {
         }
 
         self.pull_if_missing(&spec.image).await?;
+        self.give_share_dir_to_keeper(name, &plan.share_host)
+            .await
+            .map_err(|e| format!("{name}'s folder: {e}"))?;
         if net.volume.is_some() {
             self.pull_if_missing(&m.adjutant.tools_updater.reference())
                 .await?;
@@ -604,10 +620,49 @@ impl Orchestrator {
         out
     }
 
-    /// Removes the keepers' share folders (`local_reset`).
-    pub(crate) fn remove_keeper_dirs(&self) -> Result<(), String> {
+    /// Gives the share folder to uid 1000 as the container sees it, with a
+    /// one-off container. Only Linux hosts need this: Docker Desktop maps the
+    /// owner of shared folders itself.
+    async fn give_share_dir_to_keeper(&self, name: &str, host_dir: &str) -> Result<(), String> {
+        if !cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        let image = self.manifest.adjutant.tools_updater.reference();
+        self.pull_if_missing(&image).await?;
+        tools::chown_bind(
+            self.engine.as_ref(),
+            KEEPER_PREPARE_CONTAINER,
+            &image,
+            host_dir,
+        )
+        .await
+        .map_err(|e| format!("{e} ({name})"))
+    }
+
+    /// Removes the keepers' share folders (`local_reset`). What the keeper
+    /// wrote belongs to another user, so a real folder is emptied from a
+    /// one-off container first.
+    pub(crate) async fn remove_keeper_dirs(&self) -> Result<(), String> {
         let mut errors = Vec::new();
+        let image = self.manifest.adjutant.tools_updater.reference();
+        let have_image =
+            cfg!(target_os = "linux") && self.engine.image_exists(&image).await.unwrap_or(false);
         for dir in share_dirs(&self.paths) {
+            let real_dir = std::fs::symlink_metadata(&dir)
+                .map(|md| md.is_dir())
+                .unwrap_or(false);
+            if real_dir && have_image {
+                if let Err(e) = tools::empty_bind(
+                    self.engine.as_ref(),
+                    KEEPER_PREPARE_CONTAINER,
+                    &image,
+                    &host_path(&dir),
+                )
+                .await
+                {
+                    log::warn!("{}: {e}", dir.display());
+                }
+            }
             if let Err(e) = remove_share_dir(&dir) {
                 errors.push(e);
             }
@@ -1202,6 +1257,115 @@ mod tests {
         h.orch.reset(true).await.unwrap();
         assert!(std::fs::symlink_metadata(share_dir(&h)).is_err());
         assert!(outside.path().join("precious").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_specs(h: &Harness) -> Vec<ContainerSpec> {
+        h.engine.with(|s| {
+            s.created
+                .iter()
+                .filter(|c| c.name == KEEPER_PREPARE_CONTAINER)
+                .cloned()
+                .collect()
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_folder_goes_to_the_keepers_user_before_the_keeper_is_made_and_again_after_a_restart(
+    ) {
+        let h = init(true, "vol-kp-own").await;
+        let calls = h.engine.calls();
+        let prep = position(&calls, &format!("create {KEEPER_PREPARE_CONTAINER}"));
+        assert!(prep < position(&calls, &format!("create {KEEPER}")));
+        let specs = prepare_specs(&h);
+        let spec = specs.last().unwrap();
+        assert_eq!(spec.user.as_deref(), Some("0:0"));
+        assert_eq!(
+            spec.entrypoint.as_deref().unwrap(),
+            ["chown", "1000:1000", "/target"]
+        );
+        assert_eq!(spec.mounts.len(), 1);
+        assert_eq!(spec.mounts[0].source, host_path(&share_dir(&h)));
+        // The helper container is gone again, and the mode stays 0700.
+        h.engine
+            .with(|s| assert!(!s.containers.contains_key(KEEPER_PREPARE_CONTAINER)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(share_dir(&h))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        // An existing folder, a stopped keeper: given again before the start.
+        let before = prepare_specs(&h).len();
+        h.orch.engine.stop_container(KEEPER).await.unwrap();
+        h.orch.reconcile_keepers().await;
+        assert!(prepare_specs(&h).len() > before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_running_unchanged_keeper_gets_no_prepare_container_even_if_it_would_fail() {
+        let h = init(true, "vol-kp-quiet").await;
+        let before = prepare_specs(&h).len();
+        h.engine
+            .with(|s| s.exit_codes.insert(KEEPER_PREPARE_CONTAINER.into(), 1));
+        h.orch.reconcile_keepers().await;
+        assert_eq!(prepare_specs(&h).len(), before);
+        assert!(event_errors(&h).iter().all(|e| !e.contains("folder")));
+        h.engine.with(|s| assert!(s.containers[KEEPER].running));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_emptied_folder_that_cannot_be_opened_is_still_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("auth-keeper");
+        std::fs::create_dir(&p).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        remove_share_dir(&p).unwrap();
+        assert!(!p.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_given_is_a_readable_error_and_no_keeper_is_made() {
+        let mut h = harness(Arc::new(AlwaysHealthy));
+        h.orch.manifest.tools.volume = "vol-kp-fail".into();
+        set_switch(&mut h, true);
+        h.engine
+            .with(|s| s.exit_codes.insert(KEEPER_PREPARE_CONTAINER.into(), 1));
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        let errors = event_errors(&h);
+        assert!(
+            errors.iter().any(|e| e.contains("auth-keeper's folder")
+                && e.contains("giving the folder to the keeper failed (1)")),
+            "{errors:?}"
+        );
+        h.engine
+            .with(|s| assert!(!s.containers.contains_key(KEEPER)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn reset_empties_the_folder_from_a_container_before_removing_it() {
+        let h = init(true, "vol-kp-empty").await;
+        std::fs::write(share_dir(&h).join("token"), "t").unwrap();
+        let before = prepare_specs(&h).len();
+        h.orch.reset(true).await.unwrap();
+        let specs = prepare_specs(&h);
+        assert_eq!(specs.len(), before + 1);
+        let spec = specs.last().unwrap();
+        assert_eq!(spec.user.as_deref(), Some("0:0"));
+        assert_eq!(
+            spec.entrypoint.as_deref().unwrap(),
+            ["find", "/target", "-mindepth", "1", "-delete"]
+        );
+        assert!(!share_dir(&h).exists());
     }
 
     #[cfg(unix)]

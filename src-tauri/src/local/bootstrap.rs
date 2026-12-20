@@ -1111,6 +1111,7 @@ impl Orchestrator {
             .map_err(|e| self.fail("reset", None, e))?;
         // The keepers' share folders; links are removed, never followed.
         self.remove_keeper_dirs()
+            .await
             .map_err(|e| self.fail("reset", None, e))?;
         self.emit("reset", None, "done", "Local WorkFort was removed");
         Ok(())

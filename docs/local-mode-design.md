@@ -290,11 +290,18 @@ check on a real Docker and rootless Podman (wi_78ae20dd).
   derived from the password goes into a label. So when the user saves the settings (`local_apply_network_config`) a
   keeper that has a container is created again with its state volume kept: a running one is started again with the new
   settings, a stopped one is only removed and made at the next start. Nothing happens while every keeper is off.
-- **Folder ownership.** The keeper runs as `1000:1000`. A `0700` folder of the host user can be written by it only
-  where uid 1000 is that user (Docker on most single-user Linux hosts, Docker Desktop's file sharing), not on rootless
-  Podman, whose container uid 1000 is a sub-uid. The app doesn't widen the mode. Making the folder writable there
-  (for example `userns=keep-id`, or a chown through the engine) is for the item that switches the keeper on, after the
-  check on real engines.
+- **Folder ownership.** The keeper runs as `1000:1000`, which is a different user on the computer on rootless Podman
+  (and on Docker when the computer's user isn't 1000). So before a keeper is started or created (never for one that is already running and unchanged), after the folder is
+  made (`0700`, never widened), a one-off container (`workfort-keeper-prepare`, the tools updater's image, `0:0`, hardened
+  like the other helpers) mounts only this folder at `/target` and runs `chown 1000:1000 /target` (`tools::chown_bind`,
+  as `chown_volume` does for the tools volume). The ID on the computer needn't be worked out. It also runs for an
+  existing folder and after every restart of a stopped keeper; `prepare_share_dir` ignores a refused `chmod` because the folder belongs to
+  the keeper's user by then. A failure stops that keeper only, with a readable error (`<keeper>'s folder: ...`). macOS and
+  Windows (Docker Desktop) skip this step: the file sharing maps the owner itself.
+  `local_reset` first empties each real folder from a one-off container as `0:0` (`find /target -mindepth 1 -delete`,
+  which never follows links), as the computer's user can't delete what the keeper wrote, then removes it as before
+  (links are removed, never followed): the empty folder still belongs to the keeper's user, so `remove_dir` is tried first
+  (the computer's user may delete it but not open it) and `remove_dir_all` only if that fails. Keys and sign-ins appear in none of this.
 
 #### The login keeper
 
