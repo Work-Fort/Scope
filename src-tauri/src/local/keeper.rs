@@ -1,8 +1,9 @@
 //! The sign-in keepers' containers (`wi_3594b49c`, `wi_5ca2fd47`).
 //!
-//! A keeper is an `adjutant-native` container that signs accounts in and keeps
-//! them signed in (ChatGPT plans, API keys), using its own Hive key. It is
-//! built, but switched off: `local-stack.json` has one switch per keeper
+//! A keeper is an Adjutant container that signs accounts in and keeps them
+//! signed in, using its own Hive key: the auth keeper (`adjutant-native`:
+//! ChatGPT plans, API keys) and the login keeper (`adjutant-acp`: Claude and
+//! Antigravity accounts). Each is built, but switched off: `local-stack.json` has one switch per keeper
 //! (`keepers.<name>.enabled`, default off). Everything here applies only to a
 //! keeper whose switch is on AND whose key this install has
 //! ([`secrets::keeper_key`]). While a keeper is off nothing is created for it:
@@ -21,7 +22,7 @@ use super::bootstrap::{
 use super::engine::{
     ContainerSpec, ContainerSummary, EngineError, MountSpec, NetworkAttach, UploadFile,
 };
-use super::manifest::StackManifest;
+use super::manifest::{ImageRef, StackManifest};
 use super::network::{self, NetworkConfig, NetworkRuntime, HELPER_UID};
 use super::secrets::{create_private_dir, keeper_key};
 use super::state::LocalPaths;
@@ -29,13 +30,41 @@ use super::{LABEL_SERVICE, LABEL_SPEC, LABEL_VERSION, NETWORK};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Which Adjutant image a keeper runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeeperImage {
+    /// `adjutant-native`.
+    Native,
+    /// `adjutant-acp`.
+    Acp,
+}
+
+impl KeeperImage {
+    /// The manifest's image of this kind.
+    pub fn image_ref(self, m: &StackManifest) -> &ImageRef {
+        match self {
+            KeeperImage::Native => &m.adjutant.native,
+            KeeperImage::Acp => &m.adjutant.acp,
+        }
+    }
+}
+
 /// What differs between keepers.
 #[derive(Debug)]
 pub struct KeeperDef {
     /// The keeper's name in `local-stack.json`, in the `SecretStore`
     /// ([`super::secrets::keeper_key_name`]) and as its Hive identity.
     pub name: &'static str,
-    /// Environment that puts `adjutant-native` into this keeper's mode.
+    /// The Adjutant image it runs.
+    pub image: KeeperImage,
+    /// Mounts the workers' tools volume read-only at the manifest's tools path
+    /// (the images of such a keeper carry no vendor CLIs).
+    pub tools: bool,
+    /// Environment variables that name a program inside the tools mount
+    /// (`name`, path below the mount). Adjutant resolves `claude` once at its
+    /// start, so a path is needed for a CLI that is downloaded later.
+    pub tool_paths: &'static [(&'static str, &'static str)],
+    /// Environment that puts Adjutant into this keeper's mode.
     pub mode_env: &'static [(&'static str, &'static str)],
     /// Environment that names the share folder inside the container.
     pub share_env: &'static str,
@@ -48,14 +77,29 @@ pub struct KeeperDef {
 /// The ChatGPT subscriptions and API keys keeper (Adjutant `ADJUTANT_AUTH_KEEPER`).
 pub const AUTH_KEEPER: KeeperDef = KeeperDef {
     name: "auth-keeper",
+    image: KeeperImage::Native,
+    tools: false,
+    tool_paths: &[],
     mode_env: &[("ADJUTANT_AUTH_KEEPER", "true")],
     share_env: "ADJUTANT_AUTH_KEEPER_SHARE_DIR",
     hive_env: "HIVE_DEFAULT_KEEPER",
     flow_dir_env: "FLOW_LOCAL_AUTH_KEEPER_DIR",
 };
 
+/// The Claude and Antigravity sign-ins keeper (`adjutant-acp`, Adjutant's login mode).
+pub const LOGIN_KEEPER: KeeperDef = KeeperDef {
+    name: "login-keeper",
+    image: KeeperImage::Acp,
+    tools: true,
+    tool_paths: &[("CLAUDE_CODE_EXECUTABLE", "bin/claude")],
+    mode_env: &[("ADJUTANT_AUTH_KEEPER", "true")],
+    share_env: "ADJUTANT_AUTH_KEEPER_SHARE_DIR",
+    hive_env: "HIVE_DEFAULT_LOGIN_KEEPER",
+    flow_dir_env: "FLOW_LOCAL_LOGIN_KEEPER_DIR",
+};
+
 /// The keepers this build can run.
-pub const DEFS: [&KeeperDef; 1] = [&AUTH_KEEPER];
+pub const DEFS: [&KeeperDef; 2] = [&AUTH_KEEPER, &LOGIN_KEEPER];
 
 /// The share folder as the keeper sees it (Adjutant's `ADJUTANT_AUTH_SHARE_DIR` default).
 pub const SHARE_MOUNT: &str = "/run/workfort-auth";
@@ -118,8 +162,8 @@ fn host_path(p: &Path) -> String {
 /// extra certificates, as for the other Adjutant containers.
 pub fn keeper_spec(m: &StackManifest, plan: &KeeperPlan, net: &NetworkRuntime) -> ContainerSpec {
     let def = plan.def;
-    let native = &m.adjutant.native;
-    let mut spec = ContainerSpec::new(container_name(def.name), native.reference());
+    let image = def.image.image_ref(m);
+    let mut spec = ContainerSpec::new(container_name(def.name), image.reference());
     spec.labels = labels(&[(LABEL_SERVICE, def.name)]);
     spec.network = NetworkAttach::Named {
         name: NETWORK.into(),
@@ -146,10 +190,24 @@ pub fn keeper_spec(m: &StackManifest, plan: &KeeperPlan, net: &NetworkRuntime) -
     ));
     spec.mounts
         .push(MountSpec::volume(state_volume(def.name), STATE_DIR, false));
+    if def.tools {
+        for (k, rel) in def.tool_paths {
+            spec.env.push((
+                (*k).into(),
+                format!("{}/{rel}", m.tools.mount.trim_end_matches('/')),
+            ));
+        }
+        // Read-only: the keeper only finds the CLIs the user downloads.
+        spec.mounts.push(MountSpec::volume(
+            m.tools.volume.clone(),
+            m.tools.mount.clone(),
+            true,
+        ));
+    }
     net.apply(&mut spec);
     spec.labels
         .insert(LABEL_SPEC.into(), spec_fingerprint(&spec));
-    if let Some(v) = image_version(&native.image) {
+    if let Some(v) = image_version(&image.image) {
         spec.labels.insert(LABEL_VERSION.into(), v.to_string());
     }
     spec
@@ -408,6 +466,11 @@ impl Orchestrator {
         // The folder must exist before the engine mounts it.
         prepare_share_dir(Path::new(&plan.share_host))
             .map_err(|e| format!("{name}'s folder: {e}"))?;
+        // The tools may not be downloaded yet: the volume is made now (with our
+        // labels), so the keeper starts, and finds the tools when they arrive.
+        if plan.def.tools {
+            self.ensure_volume(&m.tools.volume, "tools").await?;
+        }
 
         if let Some(c) = existing {
             if !needs_recreate(c, &spec) {
@@ -415,6 +478,9 @@ impl Orchestrator {
                     return Ok(KeeperOutcome::Unchanged);
                 }
                 self.emit("start", Some(name), "running", format!("Starting {name}"));
+                // A keeper must never start without its key: the last run may
+                // have stopped between creating the container and storing it.
+                self.store_key(&spec.name, name, key).await?;
                 self.engine
                     .start_container(&spec.name)
                     .await
@@ -441,25 +507,47 @@ impl Orchestrator {
         )
         .await?;
         // Engines would create a missing volume without our labels.
-        if !self
-            .engine
-            .volume_exists(&state_volume(name))
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            self.engine
-                .create_volume(&state_volume(name), &labels(&[(LABEL_SERVICE, name)]))
-                .await
-                .map_err(|e| e.to_string())?;
-        }
+        self.ensure_volume(&state_volume(name), name).await?;
         self.engine
             .create_container(&spec)
             .await
             .map_err(|e| e.to_string())?;
         // Before the first start: the key goes straight into the private volume.
+        // Without it the new container must not stay behind: the next call would
+        // find a matching container and only start it.
+        if let Err(e) = self.store_key(&spec.name, name, key).await {
+            if let Err(r) = self.remove_keeper_container(&spec.name).await {
+                log::warn!("{name}: the new container could not be removed: {r}");
+            }
+            return Err(e);
+        }
+        self.engine
+            .start_container(&spec.name)
+            .await
+            .map_err(|e| format!("{name} did not start: {e}"))?;
+        Ok(KeeperOutcome::Created)
+    }
+
+    async fn ensure_volume(&self, volume: &str, service: &str) -> Result<(), String> {
+        if !self
+            .engine
+            .volume_exists(volume)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            self.engine
+                .create_volume(volume, &labels(&[(LABEL_SERVICE, service)]))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Puts the keeper's Hive key into its private state volume.
+    async fn store_key(&self, container: &str, name: &str, key: &str) -> Result<(), String> {
         self.engine
             .upload_files(
-                &spec.name,
+                container,
                 STATE_DIR,
                 &[UploadFile {
                     name: TOKEN_FILE_NAME.into(),
@@ -470,12 +558,50 @@ impl Orchestrator {
                 }],
             )
             .await
-            .map_err(|e| format!("the key of {name} could not be stored: {e}"))?;
-        self.engine
-            .start_container(&spec.name)
-            .await
-            .map_err(|e| format!("{name} did not start: {e}"))?;
-        Ok(KeeperOutcome::Created)
+            .map_err(|e| format!("the key of {name} could not be stored: {e}"))
+    }
+
+    /// Makes every keeper that has a container pick up changed proxy or
+    /// certificate settings (to be called when the user saves them). The
+    /// container is removed (its state volume stays); a keeper that was running
+    /// is created and started again, one that was stopped is made at the next
+    /// start. Nothing of the settings goes into a label: the container's
+    /// fingerprint doesn't cover the files' contents, so this is explicit.
+    pub async fn recreate_keepers_for_network(&self) -> Vec<(String, KeeperOutcome)> {
+        let existing = match self.containers_by_name().await {
+            Ok(c) => c,
+            Err(e) => {
+                self.emit("keeper", None, "error", e);
+                return Vec::new();
+            }
+        };
+        let mut out = Vec::new();
+        for plan in self.active_keepers() {
+            let name = plan.def.name;
+            let container = container_name(name);
+            let Some(c) = existing.get(&container) else {
+                continue;
+            };
+            let was_running = running(c);
+            if let Err(e) = self.remove_keeper_container(&container).await {
+                self.emit("keeper", Some(name), "error", e);
+                out.push((name.to_string(), KeeperOutcome::Failed));
+                continue;
+            }
+            if !was_running {
+                out.push((name.to_string(), KeeperOutcome::Removed));
+                continue;
+            }
+            let outcome = match self.ensure_keeper(&plan, None).await {
+                Ok(o) => o,
+                Err(e) => {
+                    self.emit("keeper", Some(name), "error", e);
+                    KeeperOutcome::Failed
+                }
+            };
+            out.push((name.to_string(), outcome));
+        }
+        out
     }
 
     /// Removes the keepers' share folders (`local_reset`).
@@ -504,7 +630,7 @@ mod tests {
         harness, test_config, AlwaysHealthy, Harness, AUTH_KEEPER_KEY, LOGIN_KEEPER_KEY,
     };
     use crate::local::bootstrap::LocalUser;
-    use crate::local::engine::MountKind;
+    use crate::local::engine::{ContainerEngine, MountKind};
     use crate::local::manifest::KeeperSwitch;
     use crate::local::network::{NETWORK_DIR, NETWORK_VOLUME};
     use crate::local::secrets::keeper_key_name;
@@ -521,11 +647,44 @@ mod tests {
         }
     }
 
+    const LOGIN: &str = "workfort-login-keeper";
+
     fn set_switch(h: &mut Harness, enabled: bool) {
         h.orch
             .manifest
             .keepers
             .insert("auth-keeper".into(), KeeperSwitch { enabled });
+    }
+
+    fn set_login_switch(h: &mut Harness, enabled: bool) {
+        h.orch
+            .manifest
+            .keepers
+            .insert("login-keeper".into(), KeeperSwitch { enabled });
+    }
+
+    /// An initialized Local WorkFort with the given switches.
+    async fn init_with(auth: bool, login: bool, tools_volume: &str) -> Harness {
+        let mut h = harness(Arc::new(AlwaysHealthy));
+        h.orch.manifest.tools.volume = tools_volume.into();
+        set_switch(&mut h, auth);
+        set_login_switch(&mut h, login);
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        h
+    }
+
+    fn login_dir(h: &Harness) -> PathBuf {
+        h.orch.paths.keeper_share_dir("login-keeper")
+    }
+
+    fn uploads_of(h: &Harness, container: &str) -> Vec<Vec<u8>> {
+        h.engine.with(|s| {
+            s.uploads
+                .iter()
+                .filter(|(c, d, f)| c == container && d == "/state" && f.name == "hive-token")
+                .map(|(_, _, f)| f.data.clone())
+                .collect()
+        })
     }
 
     /// An initialized Local WorkFort, with the keeper switch on or off.
@@ -590,10 +749,12 @@ mod tests {
         });
         assert!(!share_dir(&h).exists());
         let status = h.orch.status().await.unwrap();
-        assert_eq!(status.keepers.len(), 1);
-        assert!(!status.keepers[0].enabled);
-        assert!(status.keepers[0].has_key);
-        assert_eq!(status.keepers[0].state, "missing");
+        assert_eq!(status.keepers.len(), 2);
+        for k in &status.keepers {
+            assert!(!k.enabled && k.has_key, "{k:?}");
+            assert_eq!(k.state, "missing");
+        }
+        assert!(!login_dir(&h).exists());
         assert!(status.others.is_empty());
         // A later start doesn't make one either.
         h.orch.start().await.unwrap();
@@ -745,8 +906,9 @@ mod tests {
             s.containers.remove(KEEPER);
         });
         h.orch.start().await.unwrap();
+        // First start, the start after the stop (key stored again), and the new container.
         h.engine.with(|s| {
-            assert_eq!(s.uploads.iter().filter(|(c, _, _)| c == KEEPER).count(), 2);
+            assert_eq!(s.uploads.iter().filter(|(c, _, _)| c == KEEPER).count(), 3);
             assert!(s.containers[KEEPER].running);
         });
 
@@ -950,10 +1112,13 @@ mod tests {
             let mut h = harness(Arc::new(AlwaysHealthy));
             h.orch.manifest.tools.volume = format!("vol-kp-secret-{fail}");
             set_switch(&mut h, true);
+            set_login_switch(&mut h, true);
             if fail {
                 h.engine.with(|s| {
                     s.start_failures
                         .insert(KEEPER.into(), format!("denied {AUTH_KEEPER_KEY}"));
+                    s.start_failures
+                        .insert(LOGIN.into(), format!("denied {LOGIN_KEEPER_KEY}"));
                 });
             }
             h.orch.init(test_config(), &user(), None).await.unwrap();
@@ -989,13 +1154,12 @@ mod tests {
                 assert!(!seen.contains(key), "a key leaked (failing start: {fail})");
                 assert!(!seen.contains(&key[4..]));
             }
-            // The share folder holds no key either.
+            // The share folders hold no key either.
             assert_eq!(std::fs::read_dir(share_dir(&h)).unwrap().count(), 0);
-            // But the key did reach its file in the private volume.
-            h.engine.with(|s| {
-                let up = s.uploads.iter().find(|(c, _, _)| c == KEEPER).unwrap();
-                assert_eq!(up.2.data, AUTH_KEEPER_KEY.as_bytes());
-            });
+            assert_eq!(std::fs::read_dir(login_dir(&h)).unwrap().count(), 0);
+            // But each key did reach its file in its private volume.
+            assert_eq!(uploads_of(&h, KEEPER)[0], AUTH_KEEPER_KEY.as_bytes());
+            assert_eq!(uploads_of(&h, LOGIN)[0], LOGIN_KEEPER_KEY.as_bytes());
         }
     }
 
@@ -1068,6 +1232,653 @@ mod tests {
         );
     }
 
+    // ── the login keeper ────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn the_login_keeper_alone_runs_adjutant_acp_with_the_tools_read_only() {
+        let h = init_with(false, true, "vol-lk-alone").await;
+        let spec = h.engine.created(LOGIN);
+        assert_eq!(spec.image, "ghcr.io/work-fort/adjutant-acp:v0.77.0");
+        assert_eq!(
+            spec.network,
+            NetworkAttach::Named {
+                name: "workfort-local".into(),
+                aliases: vec!["login-keeper".into()]
+            }
+        );
+        assert!(spec.ports.is_empty());
+        assert_eq!(spec.restart_policy.as_deref(), Some("unless-stopped"));
+        assert_eq!(
+            spec.labels.get(LABEL_SERVICE).map(String::as_str),
+            Some("login-keeper")
+        );
+        assert_eq!(
+            spec.labels.get(LABEL_VERSION).map(String::as_str),
+            Some("v0.77.0")
+        );
+        assert_eq!(spec.env_value("ADJUTANT_AUTH_KEEPER"), Some("true"));
+        assert_eq!(
+            spec.env_value("ADJUTANT_AUTH_KEEPER_SHARE_DIR"),
+            Some("/run/workfort-auth")
+        );
+        assert_eq!(spec.env_value("ADJUTANT_STATE_DIR"), Some("/state"));
+        assert_eq!(spec.env_value("HIVE_URL"), Some("http://hive:17000"));
+        assert_eq!(spec.env_value("HIVE_TOKEN_FILE"), Some("/state/hive-token"));
+        // `claude` is resolved once at start: it gets its full path.
+        assert_eq!(
+            spec.env_value("CLAUDE_CODE_EXECUTABLE"),
+            Some("/opt/workfort/tools/bin/claude")
+        );
+        // The tools volume: read-only, at the manifest's path, and the CLIs'
+        // own folder in it is not ours to write.
+        assert!(spec.mounts.contains(&MountSpec::volume(
+            "vol-lk-alone",
+            "/opt/workfort/tools",
+            true
+        )));
+        assert!(spec.mounts.contains(&MountSpec::volume(
+            "workfort-login-keeper-state",
+            "/state",
+            false
+        )));
+        assert_eq!(spec.mounts.len(), 3);
+        // The state volume is its own and no other container mounts it.
+        h.engine.with(|s| {
+            for (n, c) in &s.containers {
+                if n != LOGIN {
+                    let sp = c.spec.as_ref().unwrap();
+                    assert!(sp
+                        .mounts
+                        .iter()
+                        .all(|m| m.source != "workfort-login-keeper-state"));
+                }
+            }
+            assert!(s.volumes["workfort-login-keeper-state"].contains_key(LABEL_LOCAL));
+            assert!(s.containers[LOGIN].running);
+            assert!(!s.containers.contains_key(KEEPER));
+            assert!(s.volumes.keys().all(|v| !v.contains("auth-keeper")));
+        });
+        assert_eq!(uploads_of(&h, LOGIN), [LOGIN_KEEPER_KEY.as_bytes()]);
+        h.engine.with(|s| {
+            let up = s.uploads.iter().find(|(c, _, _)| c == LOGIN).unwrap();
+            assert_eq!((up.2.mode, up.2.uid, up.2.gid), (0o600, 1000, 1000));
+        });
+
+        // Hive and Flow hear of this keeper only.
+        let hive = h
+            .engine
+            .with(|s| s.containers["workfort-hive"].spec.clone().unwrap());
+        assert_eq!(
+            hive.env_value("HIVE_DEFAULT_LOGIN_KEEPER"),
+            Some("login-keeper")
+        );
+        assert!(hive.env_value("HIVE_DEFAULT_KEEPER").is_none());
+        let flow = h
+            .engine
+            .with(|s| s.containers["workfort-flow"].spec.clone().unwrap());
+        assert_eq!(
+            flow.env_value("FLOW_LOCAL_LOGIN_KEEPER_DIR"),
+            Some(&*host_path(&login_dir(&h)))
+        );
+        assert!(flow.env_value("FLOW_LOCAL_AUTH_KEEPER_DIR").is_none());
+
+        // The folder: next to the other keeper's, never inside it, mode 0700.
+        assert!(login_dir(&h).is_dir());
+        assert!(!share_dir(&h).exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(login_dir(&h))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let calls = h.engine.calls();
+        let hive_start = calls
+            .iter()
+            .rposition(|c| c == "start workfort-hive")
+            .unwrap();
+        let create = position(&calls, &format!("create {LOGIN}"));
+        let upload = position(&calls, &format!("upload {LOGIN} /state"));
+        let start = position(&calls, &format!("start {LOGIN}"));
+        assert!(hive_start < create && create < upload && upload < start);
+    }
+
+    #[tokio::test]
+    async fn both_keepers_run_side_by_side_and_each_works_without_the_other() {
+        let mut h = init_with(true, true, "vol-lk-both").await;
+        h.engine.with(|s| {
+            assert!(s.containers[KEEPER].running && s.containers[LOGIN].running);
+            assert!(s.containers[KEEPER]
+                .spec
+                .as_ref()
+                .unwrap()
+                .image
+                .contains("native"));
+            assert!(s.containers[LOGIN]
+                .spec
+                .as_ref()
+                .unwrap()
+                .image
+                .contains("acp"));
+            // The auth keeper gets no tools.
+            let a = s.containers[KEEPER].spec.as_ref().unwrap();
+            assert!(a.mounts.iter().all(|m| m.source != "vol-lk-both"));
+            assert_eq!(a.env_value("CLAUDE_CODE_EXECUTABLE"), None);
+            let hive = s.containers["workfort-hive"].spec.as_ref().unwrap();
+            assert_eq!(hive.env_value("HIVE_DEFAULT_KEEPER"), Some("auth-keeper"));
+            assert_eq!(
+                hive.env_value("HIVE_DEFAULT_LOGIN_KEEPER"),
+                Some("login-keeper")
+            );
+        });
+        assert_eq!(uploads_of(&h, KEEPER), [AUTH_KEEPER_KEY.as_bytes()]);
+        assert_eq!(uploads_of(&h, LOGIN), [LOGIN_KEEPER_KEY.as_bytes()]);
+        let (a, l) = (share_dir(&h), login_dir(&h));
+        assert!(a.is_dir() && l.is_dir());
+        assert!(!a.starts_with(&l) && !l.starts_with(&a));
+        let status = h.orch.status().await.unwrap();
+        assert!(status
+            .keepers
+            .iter()
+            .all(|k| k.enabled && k.state == "running"));
+
+        // Switching one off removes its container only.
+        set_login_switch(&mut h, false);
+        h.orch.start().await.unwrap();
+        h.engine.with(|s| {
+            assert!(s.containers[KEEPER].running);
+            assert!(!s.containers.contains_key(LOGIN));
+            assert!(s.volumes.contains_key("workfort-login-keeper-state"));
+            let hive = s.containers["workfort-hive"].spec.as_ref().unwrap();
+            assert!(hive.env_value("HIVE_DEFAULT_LOGIN_KEEPER").is_none());
+            assert_eq!(hive.env_value("HIVE_DEFAULT_KEEPER"), Some("auth-keeper"));
+        });
+        set_login_switch(&mut h, true);
+        set_switch(&mut h, false);
+        h.orch.start().await.unwrap();
+        h.engine.with(|s| {
+            assert!(s.containers[LOGIN].running);
+            assert!(!s.containers.contains_key(KEEPER));
+        });
+    }
+
+    #[tokio::test]
+    async fn the_login_keeper_starts_before_any_tool_is_downloaded_and_sees_them_later() {
+        let h = harness(Arc::new(AlwaysHealthy));
+        let mut h = h;
+        h.orch.manifest.tools.volume = "vol-lk-notools".into();
+        set_login_switch(&mut h, true);
+        assert!(!h.engine.with(|s| s.volumes.contains_key("vol-lk-notools")));
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        h.engine.with(|s| {
+            assert!(s.containers[LOGIN].running);
+            // Made by us, with our label, so a later download and a reset find it.
+            let labels = &s.volumes["vol-lk-notools"];
+            assert_eq!(labels.get(LABEL_SERVICE).map(String::as_str), Some("tools"));
+            assert!(labels.contains_key(LABEL_LOCAL));
+        });
+        // The volume is not replaced when the container starts again.
+        h.orch.stop().await.unwrap();
+        h.orch.start().await.unwrap();
+        assert!(h
+            .engine
+            .calls()
+            .iter()
+            .all(|c| c != "remove_volume vol-lk-notools"));
+    }
+
+    #[tokio::test]
+    async fn login_keeper_restart_update_and_reset() {
+        let mut h = init_with(true, true, "vol-lk-life").await;
+        h.orch.stop().await.unwrap();
+        let calls = h.engine.calls();
+        let last = |c: &str| calls.iter().rposition(|x| x == c).unwrap();
+        assert!(last(&format!("stop {LOGIN}")) < last("stop workfort-hive"));
+        let before = h.engine.calls().len();
+        h.orch.start().await.unwrap();
+        let after = h.engine.calls()[before..].to_vec();
+        assert!(after.contains(&format!("start {LOGIN}")));
+        assert!(!after.contains(&format!("create {LOGIN}")));
+        // A key is stored again before this start (and the other keeper's).
+        assert!(
+            position(&after, &format!("upload {LOGIN} /state"))
+                < position(&after, &format!("start {LOGIN}"))
+        );
+
+        // A new acp version: the login keeper is pending, the auth keeper is not.
+        let acp = h
+            .orch
+            .manifest
+            .adjutant
+            .acp
+            .image
+            .replace("v0.77.0", "v0.77.1");
+        h.orch.manifest.adjutant.acp.image = acp.clone();
+        let u = updates::inspect(&h.orch, ChannelReport::default())
+            .await
+            .unwrap();
+        let l = u
+            .components
+            .iter()
+            .find(|c| c.id == "login-keeper")
+            .unwrap();
+        assert!(l.pending);
+        assert_eq!(l.reason.as_deref(), Some("new_version"));
+        assert_eq!(l.target.version.as_deref(), Some("v0.77.1"));
+        let a = u.components.iter().find(|c| c.id == "auth-keeper").unwrap();
+        assert!(!a.pending);
+        assert!(u.active_workers.is_empty());
+        assert!(updates::images_to_pull(&h.orch.manifest, &u).contains(&acp));
+        let out = updates::apply(
+            &h.orch,
+            &NetworkRuntime::default(),
+            &ApplyOptions::default(),
+            ChannelReport::default(),
+        )
+        .await
+        .unwrap();
+        assert!(out.updated.contains(&"login-keeper".to_string()));
+        assert!(!out.updated.contains(&"auth-keeper".to_string()));
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert_eq!(h.engine.created(LOGIN).image, acp);
+        assert!(h
+            .engine
+            .calls()
+            .iter()
+            .all(|c| c != "remove_volume workfort-login-keeper-state"));
+
+        // Reset: containers, volumes and folders of both go, and the keys.
+        std::fs::write(login_dir(&h).join("claude-credentials"), "t").unwrap();
+        h.orch.reset(true).await.unwrap();
+        h.engine.with(|s| {
+            assert!(s.containers.is_empty());
+            assert!(s.volumes.is_empty(), "{:?}", s.volumes.keys());
+        });
+        assert!(!login_dir(&h).exists() && !share_dir(&h).exists());
+        assert!(h
+            .orch
+            .secrets
+            .get(&keeper_key_name("login-keeper"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn the_state_volume_survives_everything_but_a_reset() {
+        let mut h = init_with(false, true, "vol-lk-state").await;
+        h.orch.stop().await.unwrap();
+        h.orch.start().await.unwrap();
+        set_login_switch(&mut h, false);
+        h.orch.start().await.unwrap();
+        set_login_switch(&mut h, true);
+        h.orch.start().await.unwrap();
+        assert!(h
+            .engine
+            .calls()
+            .iter()
+            .all(|c| !c.starts_with("remove_volume workfort-login-keeper-state")));
+        assert!(h
+            .engine
+            .with(|s| s.volumes.contains_key("workfort-login-keeper-state")));
+        h.orch.reset(true).await.unwrap();
+        assert!(h
+            .engine
+            .calls()
+            .iter()
+            .any(|c| c == "remove_volume workfort-login-keeper-state"));
+    }
+
+    #[tokio::test]
+    async fn an_install_without_keys_gets_no_login_keeper() {
+        let mut h = init_with(false, false, "vol-lk-nokey").await;
+        for k in ["auth-keeper", "login-keeper"] {
+            h.orch.secrets.delete(&keeper_key_name(k)).unwrap();
+        }
+        set_switch(&mut h, true);
+        set_login_switch(&mut h, true);
+        h.orch.start().await.unwrap();
+        h.engine.with(|s| {
+            assert!(!s.containers.contains_key(LOGIN) && !s.containers.contains_key(KEEPER));
+            assert!(s.volumes.keys().all(|v| !v.contains("keeper")));
+            let hive = s.containers["workfort-hive"].spec.as_ref().unwrap();
+            assert!(hive.env_value("HIVE_DEFAULT_LOGIN_KEEPER").is_none());
+            let flow = s.containers["workfort-flow"].spec.as_ref().unwrap();
+            assert!(flow.env_value("FLOW_LOCAL_LOGIN_KEEPER_DIR").is_none());
+        });
+        assert!(!login_dir(&h).exists());
+        let errors = event_errors(&h);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("login-keeper") && e.contains("no key")),
+            "{errors:?}"
+        );
+        // Only the login keeper's key is missing: the other still runs.
+        let mut h = init_with(false, false, "vol-lk-onekey").await;
+        h.orch
+            .secrets
+            .delete(&keeper_key_name("login-keeper"))
+            .unwrap();
+        set_switch(&mut h, true);
+        set_login_switch(&mut h, true);
+        h.orch.start().await.unwrap();
+        h.engine.with(|s| {
+            assert!(s.containers[KEEPER].running);
+            assert!(!s.containers.contains_key(LOGIN));
+        });
+    }
+
+    #[tokio::test]
+    async fn a_login_keeper_that_does_not_start_leaves_the_auth_keeper_and_the_rest_alone() {
+        let mut h = harness(Arc::new(AlwaysHealthy));
+        h.orch.manifest.tools.volume = "vol-lk-fails".into();
+        set_switch(&mut h, true);
+        set_login_switch(&mut h, true);
+        h.engine.with(|s| {
+            s.start_failures.insert(
+                LOGIN.into(),
+                format!("cannot start (token {LOGIN_KEEPER_KEY})"),
+            );
+        });
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        h.orch.start().await.unwrap();
+        h.engine.with(|s| {
+            for n in SERVICES {
+                assert!(s.containers[&format!("workfort-{n}")].running);
+            }
+            assert!(s.containers[KEEPER].running);
+            assert!(!s.containers[LOGIN].running);
+        });
+        let errors = event_errors(&h);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("login-keeper did not start") && e.contains("[redacted]")),
+            "{errors:?}"
+        );
+        assert!(errors.iter().all(|e| !e.contains(LOGIN_KEEPER_KEY)));
+        let out = updates::apply(
+            &h.orch,
+            &NetworkRuntime::default(),
+            &ApplyOptions::default(),
+            ChannelReport::default(),
+        )
+        .await
+        .unwrap();
+        assert!(out.warnings.iter().all(|w| !w.contains(LOGIN_KEEPER_KEY)));
+    }
+
+    #[tokio::test]
+    async fn with_every_switch_off_the_containers_are_those_of_master() {
+        let off = init_with(false, false, "vol-lk-same").await;
+        // The manifest of before the switches existed: no section at all.
+        let mut bare = harness(Arc::new(AlwaysHealthy));
+        bare.orch.manifest.tools.volume = "vol-lk-same".into();
+        bare.orch.manifest.keepers.clear();
+        bare.orch.init(test_config(), &user(), None).await.unwrap();
+        let specs = |h: &Harness| {
+            h.engine
+                .with(|s| serde_json::to_string(&s.created).unwrap())
+        };
+        assert_eq!(specs(&off), specs(&bare));
+        assert_eq!(off.engine.calls().len(), bare.engine.calls().len());
+    }
+
+    // ── the key is always there before a start ───────────────────────────
+
+    #[tokio::test]
+    async fn a_new_container_is_removed_when_its_key_cannot_be_stored() {
+        let mut h = harness(Arc::new(AlwaysHealthy));
+        h.orch.manifest.tools.volume = "vol-lk-upfail".into();
+        set_switch(&mut h, true);
+        set_login_switch(&mut h, true);
+        h.engine.with(|s| {
+            s.upload_failures
+                .insert(LOGIN.into(), format!("disk full {LOGIN_KEEPER_KEY}"));
+        });
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        h.engine.with(|s| {
+            // Not left behind, never started; the other keeper is fine.
+            assert!(!s.containers.contains_key(LOGIN));
+            assert!(s.containers[KEEPER].running);
+        });
+        let calls = h.engine.calls();
+        assert!(!calls.contains(&format!("start {LOGIN}")));
+        let errors = event_errors(&h);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("key of login-keeper could not be stored")),
+            "{errors:?}"
+        );
+        assert!(errors.iter().all(|e| !e.contains(LOGIN_KEEPER_KEY)));
+        // The next start finds nothing to only-start: it makes it, with the key.
+        h.engine.with(|s| s.upload_failures.clear());
+        h.orch.start().await.unwrap();
+        h.engine.with(|s| assert!(s.containers[LOGIN].running));
+        assert_eq!(uploads_of(&h, LOGIN), [LOGIN_KEEPER_KEY.as_bytes()]);
+        assert_eq!(
+            h.engine
+                .calls()
+                .iter()
+                .filter(|c| *c == &format!("create {LOGIN}"))
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_keeper_gets_its_key_again_before_every_start() {
+        let h = init_with(true, true, "vol-lk-restore").await;
+        h.orch.stop().await.unwrap();
+        for _ in 0..2 {
+            let before = h.engine.calls().len();
+            h.orch.start().await.unwrap();
+            let after = h.engine.calls()[before..].to_vec();
+            for c in [KEEPER, LOGIN] {
+                assert!(
+                    position(&after, &format!("upload {c} /state"))
+                        < position(&after, &format!("start {c}")),
+                    "{after:?}"
+                );
+                assert!(!after.contains(&format!("create {c}")));
+            }
+            h.orch.stop().await.unwrap();
+        }
+        assert_eq!(uploads_of(&h, LOGIN).len(), 3);
+        assert!(uploads_of(&h, LOGIN)
+            .iter()
+            .all(|k| k == LOGIN_KEEPER_KEY.as_bytes()));
+
+        // The app stopped between the container's creation and the key.
+        let mut h = init_with(false, false, "vol-lk-between").await;
+        set_login_switch(&mut h, true);
+        let plans = h.orch.active_keepers();
+        let net = network_runtime(&NetworkConfig::default(), "login-keeper");
+        let spec = keeper_spec(&h.orch.manifest, &plans[0], &net);
+        prepare_share_dir(Path::new(&plans[0].share_host)).unwrap();
+        h.engine.create_container(&spec).await.unwrap();
+        assert!(uploads_of(&h, LOGIN).is_empty());
+        h.orch.start().await.unwrap();
+        assert_eq!(uploads_of(&h, LOGIN), [LOGIN_KEEPER_KEY.as_bytes()]);
+        let calls = h.engine.calls();
+        assert!(
+            position(&calls, &format!("upload {LOGIN} /state"))
+                < position(&calls, &format!("start {LOGIN}"))
+        );
+        h.engine.with(|s| assert!(s.containers[LOGIN].running));
+
+        // And if storing it fails on that path, it does not start.
+        h.orch.stop().await.unwrap();
+        h.engine.with(|s| {
+            s.upload_failures.insert(LOGIN.into(), "no".into());
+        });
+        let starts = h
+            .engine
+            .calls()
+            .iter()
+            .filter(|c| *c == &format!("start {LOGIN}"))
+            .count();
+        h.orch.start().await.unwrap();
+        let after = h
+            .engine
+            .calls()
+            .iter()
+            .filter(|c| *c == &format!("start {LOGIN}"))
+            .count();
+        assert_eq!(starts, after, "no start without the key");
+        h.engine.with(|s| assert!(!s.containers[LOGIN].running));
+    }
+
+    // ── changed proxy settings ───────────────────────────────────────────
+
+    #[tokio::test]
+    async fn saved_network_settings_reach_a_running_keeper_and_keep_its_state() {
+        let h = init_with(true, true, "vol-lk-net").await;
+        let cfg = NetworkConfig {
+            http_proxy: Some("http://proxy.corp:3128".into()),
+            https_proxy: Some("http://proxy.corp:3128".into()),
+            proxy_username: Some("kaz".into()),
+            proxy_password: Some("p4ssw0rd-one".into()),
+            no_proxy: None,
+            extra_ca_pem: None,
+        };
+        network::save(&h.orch.secrets, &cfg).unwrap();
+        let out = h.orch.recreate_keepers_for_network().await;
+        assert_eq!(
+            out,
+            vec![
+                ("auth-keeper".to_string(), KeeperOutcome::Created),
+                ("login-keeper".to_string(), KeeperOutcome::Created)
+            ]
+        );
+        for c in [KEEPER, LOGIN] {
+            let spec = h.engine.created(c);
+            assert_eq!(
+                spec.env_value("ADJUTANT_PROXY_FILE"),
+                Some("/run/workfort/network/proxy.env")
+            );
+            assert!(h.engine.with(|s| s.containers[c].running));
+        }
+        // A changed password with the same files: the settings are written again.
+        let cfg2 = NetworkConfig {
+            proxy_password: Some("p4ssw0rd-two".into()),
+            ..cfg
+        };
+        network::save(&h.orch.secrets, &cfg2).unwrap();
+        let creates = h
+            .engine
+            .calls()
+            .iter()
+            .filter(|c| *c == &format!("create {LOGIN}"))
+            .count();
+        h.orch.recreate_keepers_for_network().await;
+        let calls = h.engine.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| *c == &format!("create {LOGIN}"))
+                .count(),
+            creates + 1
+        );
+        h.engine.with(|s| {
+            let last = s
+                .uploads
+                .iter()
+                .rev()
+                .find(|(c, _, f)| {
+                    c == "workfort-login-keeper-network-writer" && f.name == "proxy.env"
+                })
+                .unwrap();
+            assert!(String::from_utf8_lossy(&last.2.data).contains("p4ssw0rd-two"));
+            assert!(s.containers[LOGIN].running);
+        });
+        // State volumes stay; the password is in no label, setting or command.
+        assert!(h.engine.calls().iter().all(|c| !c
+            .starts_with("remove_volume workfort-login-keeper-state")
+            && !c.starts_with("remove_volume workfort-auth-keeper-state")));
+        let seen = h.engine.with(|s| format!("{:?}", s.created));
+        assert!(!seen.contains("p4ssw0rd"));
+        for c in [KEEPER, LOGIN] {
+            assert!(h.engine.with(|s| s.containers[c]
+                .spec
+                .as_ref()
+                .unwrap()
+                .labels
+                .values()
+                .all(|v| !v.contains("p4ssw0rd"))));
+        }
+
+        // A stopped keeper is only removed: the next start makes it with the new settings.
+        h.orch.stop().await.unwrap();
+        let out = h.orch.recreate_keepers_for_network().await;
+        assert!(
+            out.iter().all(|(_, o)| *o == KeeperOutcome::Removed),
+            "{out:?}"
+        );
+        h.engine.with(|s| {
+            assert!(!s.containers.contains_key(LOGIN) && !s.containers.contains_key(KEEPER));
+        });
+        h.orch.start().await.unwrap();
+        h.engine
+            .with(|s| assert!(s.containers[LOGIN].running && s.containers[KEEPER].running));
+    }
+
+    #[tokio::test]
+    async fn two_saves_in_a_row_end_with_the_newest_settings_in_the_keeper() {
+        let h = init_with(false, true, "vol-lk-two-saves").await;
+        let mk = |pw: &str| NetworkConfig {
+            http_proxy: Some("http://proxy.corp:3128".into()),
+            https_proxy: Some("http://proxy.corp:3128".into()),
+            proxy_username: Some("kaz".into()),
+            proxy_password: Some(pw.into()),
+            no_proxy: None,
+            extra_ca_pem: None,
+        };
+        // Both saves land before either recreate runs (the recreates are
+        // serialised by the operation lock and read the settings when they run).
+        network::save(&h.orch.secrets, &mk("p4ssw0rd-first")).unwrap();
+        network::save(&h.orch.secrets, &mk("p4ssw0rd-newest")).unwrap();
+        h.orch.recreate_keepers_for_network().await;
+        h.orch.recreate_keepers_for_network().await;
+        h.engine.with(|s| {
+            let last = s
+                .uploads
+                .iter()
+                .rev()
+                .find(|(c, _, f)| {
+                    c == "workfort-login-keeper-network-writer" && f.name == "proxy.env"
+                })
+                .unwrap();
+            let text = String::from_utf8_lossy(&last.2.data);
+            assert!(text.contains("p4ssw0rd-newest") && !text.contains("p4ssw0rd-first"));
+            assert!(s.containers[LOGIN].running);
+        });
+    }
+
+    #[tokio::test]
+    async fn saved_network_settings_do_nothing_for_keepers_that_are_off() {
+        let h = init_with(false, false, "vol-lk-net-off").await;
+        let before = h.engine.calls().len();
+        assert!(h.orch.recreate_keepers_for_network().await.is_empty());
+        assert!(h.engine.calls()[before..]
+            .iter()
+            .all(|c| c.starts_with("list")));
+    }
+
+    #[test]
+    fn the_login_keeper_is_described_by_its_definition() {
+        assert_eq!(LOGIN_KEEPER.image, KeeperImage::Acp);
+        assert_eq!(AUTH_KEEPER.image, KeeperImage::Native);
+        let m = crate::local::manifest::embedded();
+        assert_eq!(KeeperImage::Acp.image_ref(m), &m.adjutant.acp);
+        assert_eq!(KeeperImage::Native.image_ref(m), &m.adjutant.native);
+        assert_eq!(LOGIN_KEEPER.hive_env, "HIVE_DEFAULT_LOGIN_KEEPER");
+        assert_eq!(LOGIN_KEEPER.flow_dir_env, "FLOW_LOCAL_LOGIN_KEEPER_DIR");
+    }
+
     #[test]
     fn the_keepers_folders_are_siblings_and_never_nested() {
         let dir = tempfile::tempdir().unwrap();
@@ -1081,7 +1892,7 @@ mod tests {
         assert_eq!(a.parent(), l.parent());
         assert_eq!(
             DEFS.iter().map(|d| d.name).collect::<Vec<_>>(),
-            ["auth-keeper"]
+            ["auth-keeper", "login-keeper"]
         );
     }
 }

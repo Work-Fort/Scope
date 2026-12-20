@@ -240,16 +240,17 @@ Use the existing scoped keys (`sfk_` / `hvk_` / `flk_` / `cbk_`) over plain HTTP
    has no keys; `secrets::keeper_key` tells whether a keeper's key is stored (`keeper_keys_present`: both). The
    auth keeper's container, Hive's `HIVE_DEFAULT_KEEPER` and Flow's `FLOW_LOCAL_AUTH_KEEPER_DIR` are described in
    [Sign-in keepers](#sign-in-keepers) below; the login keeper, `HIVE_DEFAULT_LOGIN_KEEPER` and
-   `FLOW_LOCAL_LOGIN_KEEPER_DIR` come in a later item (wi_5ca2fd47).
+   `FLOW_LOCAL_LOGIN_KEEPER_DIR` are described there too.
 
 ### Sign-in keepers
 
-A keeper is an `adjutant-native` container that signs accounts in and keeps them signed in. The auth keeper
-(`ADJUTANT_AUTH_KEEPER`) serves ChatGPT subscriptions and API keys that Hive lists for it. The code is in
-`src-tauri/src/local/keeper.rs` and works for any `KeeperDef`, so the login keeper reuses it.
+A keeper is an Adjutant container that signs accounts in and keeps them signed in. The auth keeper
+(`adjutant-native`) serves ChatGPT subscriptions and API keys that Hive lists for it; the login keeper
+(`adjutant-acp`) serves Claude and Antigravity accounts ([below](#the-login-keeper)). The code is in
+`src-tauri/src/local/keeper.rs`; what differs between keepers (image, tools mount, settings names) is in `KeeperDef`.
 
-**Built, but switched off.** `local-stack.json` has one switch per keeper: `keepers.auth-keeper.enabled`, default
-`false`. Everything below applies only to a keeper whose switch is on AND whose key this install has
+**Built, but switched off.** `local-stack.json` has one switch per keeper: `keepers.auth-keeper.enabled` and
+`keepers.login-keeper.enabled`, both default `false`; each works with the other one off. Everything below applies only to a keeper whose switch is on AND whose key this install has
 (`secrets::keeper_key`). While it is off there is no keeper container, no `HIVE_DEFAULT_KEEPER` on Hive, no
 `FLOW_LOCAL_AUTH_KEEPER_DIR` on Flow, and no new folder or volume. A later, small change turns the switch on, after Flow's
 check on a real Docker and rootless Podman (wi_78ae20dd).
@@ -282,11 +283,56 @@ check on a real Docker and rootless Podman (wi_78ae20dd).
   `keeper` with status `error`) and never stops the rest of Local WorkFort. `local_status` has a `keepers` list
   (`enabled`, `has_key`, container `state`). The update check lists a running keeper as the component `auth-keeper`
   and doesn't count it as an agent worker.
+- **The key is there before every start.** The key is stored again before every start of a stopped keeper (the app may
+  have stopped between creating the container and storing the key), and a container that was just created is removed
+  again when its key can't be stored, so no keeper container can run without its key.
+- **Changed proxy or certificate settings.** The container's fingerprint holds only the settings' file names, and nothing
+  derived from the password goes into a label. So when the user saves the settings (`local_apply_network_config`) a
+  keeper that has a container is created again with its state volume kept: a running one is started again with the new
+  settings, a stopped one is only removed and made at the next start. Nothing happens while every keeper is off.
 - **Folder ownership.** The keeper runs as `1000:1000`. A `0700` folder of the host user can be written by it only
   where uid 1000 is that user (Docker on most single-user Linux hosts, Docker Desktop's file sharing), not on rootless
   Podman, whose container uid 1000 is a sub-uid. The app doesn't widen the mode. Making the folder writable there
   (for example `userns=keep-id`, or a chown through the engine) is for the item that switches the keeper on, after the
   check on real engines.
+
+#### The login keeper
+
+Container `workfort-login-keeper` (alias `login-keeper`), everything else as for the first keeper (network, labels,
+dropped capabilities, restart policy, the proxy settings from its own `workfort-login-keeper-network` volume).
+
+- **Image** `adjutant-acp` from the manifest (an update of that image updates this keeper, and the update check lists it
+  as `login-keeper`).
+- **Settings:** `ADJUTANT_AUTH_KEEPER=true`, `ADJUTANT_AUTH_KEEPER_SHARE_DIR=/run/workfort-auth` (this switches Adjutant's
+  login mode on), `ADJUTANT_STATE_DIR=/state`, `HIVE_URL`, `HIVE_TOKEN_FILE=/state/hive-token` (mode `0600`, owner
+  `1000:1000`, stored as for the first keeper).
+- **Tools.** The image has neither `claude` nor `agy`. The workers' tools volume (`workfort-tools`) is mounted
+  **read-only** at the manifest's tools path (`/opt/workfort/tools`). The app makes that volume (with its own label) if
+  the tools aren't downloaded yet, so the keeper starts; the tools updater writes into the same volume later, so the
+  keeper sees them without a restart. Adjutant resolves `claude` only once, at its start, so the keeper gets
+  `CLAUDE_CODE_EXECUTABLE=<tools path>/bin/claude` (from the manifest's tools path; the first keeper doesn't get it).
+  With that setting, `claude`, `agy` and `claude-agent-acp` are all found without a restart (Adjutant `v0.77.0`).
+- **Folder** `<local-state>/login-keeper`, mode `0700`, a sibling of the first keeper's folder, never inside it.
+- **State volume** `workfort-login-keeper-state`, its own, mounted by no other container, kept across restarts and
+  updates. It holds the complete sign-ins: if it is lost, people must sign in to Claude again. Only `local_reset`
+  removes it.
+- **Hive and Flow** hear of it only when it is on and this install has its key: `HIVE_DEFAULT_LOGIN_KEEPER=login-keeper`
+  and `FLOW_LOCAL_LOGIN_KEEPER_DIR=<the folder as the host sees it>`.
+- Copilot is not part of it (wi_e9265784).
+
+#### Switching keepers on for testing
+
+For the final check in the released app (wi_f03fb78b) the environment variable `WORKFORT_LOCAL_KEEPERS` switches keepers
+on without a new release. **It is a tool for testing, not for users.** It is read once, when the app starts: a
+comma-separated list of keepers, such as `auth-keeper,login-keeper`.
+
+- Unknown names are ignored, with a warning in the log. Without the variable nothing changes.
+- It only switches keepers on, never off, and an install without keys still gets none (the key check is the same).
+- The log says which keepers it switched on (`WORKFORT_LOCAL_KEEPERS: switched on ...`).
+- Start the installed app with it set in its environment, for example `WORKFORT_LOCAL_KEEPERS=login-keeper workfort`
+  from a terminal (Linux, `/usr/bin/workfort`), or `open -a WorkFort --env WORKFORT_LOCAL_KEEPERS=login-keeper`
+  on macOS, or `$env:WORKFORT_LOCAL_KEEPERS="login-keeper"; & "<install folder>\WorkFort.exe"` in PowerShell on Windows. An
+  app that is already running must be quit first, and a tray or autostart launch doesn't have the variable.
 
 ### Onboarding agent (#workfort-product#208)
 

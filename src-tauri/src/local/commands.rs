@@ -502,6 +502,7 @@ pub struct ApplyNetworkResult {
 
 #[tauri::command]
 pub async fn local_apply_network_config(
+    app: AppHandle,
     local: State<'_, LocalState>,
     state: State<'_, AppState>,
     mut config: NetworkConfig,
@@ -514,6 +515,10 @@ pub async fn local_apply_network_config(
         network::keep_credentials(&mut config, &network::load(&secrets)?);
     }
     network::save(&secrets, &config)?;
+    // A running keeper reads these settings when its container is made.
+    // Recreated in the background, under the operation lock, so saving never
+    // waits for a long start or update.
+    spawn_recreate_keepers(app.clone());
     let mut pushed = Vec::new();
     if let Some(cfg) = local.config()?.filter(|c| c.initialized) {
         let fort = fort.unwrap_or_else(|| LOCAL_FORT_ID.into());
@@ -542,6 +547,41 @@ pub async fn local_apply_network_config(
         config: config.view(),
         pushed,
     })
+}
+
+/// Makes the sign-in keepers that have a container pick up the saved proxy and
+/// certificate settings. Does nothing while every keeper is off. A keeper that
+/// fails is reported through the progress events; saving the settings still works.
+fn spawn_recreate_keepers(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let local = app.state::<LocalState>();
+        let _op = local.op.lock().await;
+        // Checked and read after the lock: the newest saved settings win.
+        recreate_keepers(&app, &local).await;
+    });
+}
+
+/// The caller holds `local.op`.
+async fn recreate_keepers(app: &AppHandle, local: &LocalState) {
+    let manifest = local.manifest();
+    if !super::keeper::DEFS
+        .iter()
+        .any(|d| manifest.keeper_enabled(d.name))
+        || !local.config().ok().flatten().is_some_and(|c| c.initialized)
+    {
+        return;
+    }
+    let engine: Arc<dyn ContainerEngine> = match local.engine(None) {
+        Ok((_, e)) => e,
+        Err(e) => {
+            log::warn!("sign-in keepers were not restarted for the new network settings: {e}");
+            return;
+        }
+    };
+    let orch = local.orchestrator_for(app, engine, manifest, BOOT_PROGRESS_EVENT);
+    for (name, outcome) in orch.recreate_keepers_for_network().await {
+        log::info!("network settings changed: {name} {outcome:?}");
+    }
 }
 
 async fn network_runtime(

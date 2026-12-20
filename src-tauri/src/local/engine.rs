@@ -327,6 +327,8 @@ pub mod mock {
         pub removed_images: Vec<String>,
         /// `start_container` fails for these containers, with this message.
         pub start_failures: HashMap<String, String>,
+        /// `upload_files` fails for these containers, with this message.
+        pub upload_failures: HashMap<String, String>,
     }
 
     #[derive(Default)]
@@ -658,6 +660,9 @@ pub mod mock {
             self.with(|s| {
                 if !s.containers.contains_key(container) {
                     return Err(EngineError::NotFound(container.into()));
+                }
+                if let Some(m) = s.upload_failures.get(container) {
+                    return Err(EngineError::Other(m.clone()));
                 }
                 for f in files {
                     s.uploads

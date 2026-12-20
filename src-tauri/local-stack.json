@@ -64,7 +64,8 @@
     "tools_updater": { "image": "ghcr.io/work-fort/adjutant-tools-updater:v0.77.0", "digest": null }
   },
   "keepers": {
-    "auth-keeper": { "enabled": false }
+    "auth-keeper": { "enabled": false },
+    "login-keeper": { "enabled": false }
   },
   "tools": {
     "volume": "workfort-tools",

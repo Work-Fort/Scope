@@ -512,6 +512,8 @@ pub fn run() {
                     .app_config_dir()
                     .unwrap_or_else(|_| config::config_dir());
                 local::set_config_dir(config_dir.clone());
+                // Reads WORKFORT_LOCAL_KEEPERS (testing only) now, and logs it.
+                let _ = local::manifest::embedded();
                 app.manage(local::commands::LocalState::new(&config_dir));
                 app.manage(app_update::AppUpdateManager::new(config_dir.clone()));
                 app.manage(tray::TrayState::new(
