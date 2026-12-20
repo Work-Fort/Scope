@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check that a Go age program can decrypt what window.__WORKFORT_SEAL__ produces"
+set -euo pipefail
+
+cd web
+pnpm install --frozen-lockfile
+cd shell
+pnpm exec playwright install chromium
+SEAL_GO=1 pnpm exec playwright test e2e/seal.spec.ts --project chromium
