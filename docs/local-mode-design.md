@@ -237,9 +237,56 @@ Use the existing scoped keys (`sfk_` / `hvk_` / `flk_` / `cbk_`) over plain HTTP
    (`hive.keeper_key.auth-keeper`, `hive.keeper_key.login-keeper`). Parsing is strict: a missing or empty key fails the
    setup with a message that names the keeper, never a key, and nothing is stored until both seeds parse. The keys never
    appear in logs, events, errors or `Debug` output. `local_reset` deletes both. An install set up before this simply
-   has no keys; `secrets::keeper_keys_present` tells whether both are stored. The keeper containers, Hive's
-   `HIVE_DEFAULT_KEEPER` / `HIVE_DEFAULT_LOGIN_KEEPER` and Flow's keeper folders come in later items
-   (wi_3594b49c, wi_5ca2fd47).
+   has no keys; `secrets::keeper_key` tells whether a keeper's key is stored (`keeper_keys_present`: both). The
+   auth keeper's container, Hive's `HIVE_DEFAULT_KEEPER` and Flow's `FLOW_LOCAL_AUTH_KEEPER_DIR` are described in
+   [Sign-in keepers](#sign-in-keepers) below; the login keeper, `HIVE_DEFAULT_LOGIN_KEEPER` and
+   `FLOW_LOCAL_LOGIN_KEEPER_DIR` come in a later item (wi_5ca2fd47).
+
+### Sign-in keepers
+
+A keeper is an `adjutant-native` container that signs accounts in and keeps them signed in. The auth keeper
+(`ADJUTANT_AUTH_KEEPER`) serves ChatGPT subscriptions and API keys that Hive lists for it. The code is in
+`src-tauri/src/local/keeper.rs` and works for any `KeeperDef`, so the login keeper reuses it.
+
+**Built, but switched off.** `local-stack.json` has one switch per keeper: `keepers.auth-keeper.enabled`, default
+`false`. Everything below applies only to a keeper whose switch is on AND whose key this install has
+(`secrets::keeper_key`). While it is off there is no keeper container, no `HIVE_DEFAULT_KEEPER` on Hive, no
+`FLOW_LOCAL_AUTH_KEEPER_DIR` on Flow, and no new folder or volume. A later, small change turns the switch on, after Flow's
+check on a real Docker and rootless Podman (wi_78ae20dd).
+
+- **Container** `workfort-auth-keeper`: image `adjutant-native` (the manifest's), the `workfort-local` network (alias
+  `auth-keeper`), no published ports, `unless-stopped`, the `dev.workfort.local` and `dev.workfort.service=auth-keeper`
+  labels, `NET_RAW` and `NET_ADMIN` dropped, `no-new-privileges`. Settings (names from Adjutant `v0.77.0`,
+  `native/README.md`): `ADJUTANT_AUTH_KEEPER=true`, `ADJUTANT_AUTH_KEEPER_SHARE_DIR=/run/workfort-auth`,
+  `HIVE_URL=http://hive:<port>` (as in the seed's `peers.hive.base_url`), `HIVE_TOKEN_FILE=/state/hive-token`,
+  `ADJUTANT_STATE_DIR=/state`. Proxy and extra certificates as for the other Adjutant containers
+  (`ADJUTANT_PROXY_FILE`, `ADJUTANT_EXTRA_CA_FILE`, from `network.rs`), but from a volume of the keeper's own
+  (`workfort-auth-keeper-network`): the shared `workfort-network` volume is replaced on every tools download, which
+  can't happen while a container mounts it. The keeper reads its network settings when its container is made; a change
+  of the settings takes effect on its next recreation (update), as with Flow's workers started before it.
+- **The key** goes from the `SecretStore` into the private state volume `workfort-auth-keeper-state` through the
+  engine (`upload_files` into the created container, mode `0600`, owner `1000:1000`) before the first start, and again
+  whenever the container is recreated. It is never in the environment, a label, the command, a log, an event, an error
+  (errors are scrubbed) or the share folder. The state volume is mounted by this keeper only, is created with the
+  `dev.workfort.local` label, and survives restarts and updates; `local_reset` removes it.
+- **Folders.** The share folder is `<local-state>/auth-keeper` on the host (`<local-state>` is `<config>/local`), mode
+  `0700`, mounted writable at `/run/workfort-auth` (with `:z`, as Flow asks, for SELinux hosts). `<local-state>/login-keeper` is
+  left free next to it; neither is inside the other. A link or a file in its place is refused.
+  `local_reset` removes the folder without following links (a link is removed, never its target).
+- **Hive and Flow.** `HIVE_DEFAULT_KEEPER=auth-keeper` on Hive, and `FLOW_LOCAL_AUTH_KEEPER_DIR=<the folder as the host
+  sees it>` on Flow (Flow hands it to the engine). They are part of the services' settings fingerprint, so switching
+  the keeper on or off recreates just those two.
+- **Life cycle.** The keeper starts after Hive is healthy (`init`, `start` and the update, which also recreate it for a
+  new Adjutant version, with its volumes), stops before the services with the other containers, and is removed in
+  `local_reset` (container, volumes, folder). A keeper that doesn't start, or has no key, is reported (progress event
+  `keeper` with status `error`) and never stops the rest of Local WorkFort. `local_status` has a `keepers` list
+  (`enabled`, `has_key`, container `state`). The update check lists a running keeper as the component `auth-keeper`
+  and doesn't count it as an agent worker.
+- **Folder ownership.** The keeper runs as `1000:1000`. A `0700` folder of the host user can be written by it only
+  where uid 1000 is that user (Docker on most single-user Linux hosts, Docker Desktop's file sharing), not on rootless
+  Podman, whose container uid 1000 is a sub-uid. The app doesn't widen the mode. Making the folder writable there
+  (for example `userns=keep-id`, or a chown through the engine) is for the item that switches the keeper on, after the
+  check on real engines.
 
 ### Onboarding agent (#workfort-product#208)
 

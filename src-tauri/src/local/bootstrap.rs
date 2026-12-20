@@ -5,6 +5,7 @@ use super::engine::{
     ContainerEngine, ContainerSpec, ContainerSummary, EngineError, MountSpec, NetworkAttach,
     PortPublish,
 };
+use super::keeper::{self, KeeperPlan, KeeperStatus};
 use super::manifest::{ServiceSpec, StackManifest};
 use super::preflight::{engine_socket_bind_source, Platform};
 use super::secrets::oidc_client_secret_key;
@@ -80,7 +81,7 @@ impl HostPorts {
     }
 }
 
-fn svc<'a>(m: &'a StackManifest, name: &str) -> &'a ServiceSpec {
+pub(crate) fn svc<'a>(m: &'a StackManifest, name: &str) -> &'a ServiceSpec {
     m.service(name)
         .unwrap_or_else(|| panic!("manifest validated: {name}"))
 }
@@ -203,6 +204,9 @@ pub struct ServiceOptions {
     /// Host side of the engine socket Flow spawns workers with.
     pub engine_socket: Option<String>,
     pub max_workers: Option<u32>,
+    /// The keepers that run (switch on and this install has the key): Hive
+    /// and Flow are told about them. Empty while every switch is off.
+    pub keepers: Vec<KeeperPlan>,
 }
 
 /// The long-running container of `service`.
@@ -264,6 +268,9 @@ pub fn service_spec(
             env(&mut spec, "HIVE_LOCAL_MODE", "true".into());
             env(&mut spec, "HIVE_BIND", "0.0.0.0".into());
             env(&mut spec, "HIVE_DB", "/data/hive.db".into());
+            for k in &opts.keepers {
+                env(&mut spec, k.def.hive_env, k.def.name.into());
+            }
             spec.mounts
                 .push(MountSpec::volume(data_volume("hive"), "/data", false));
             seed(&mut spec);
@@ -297,6 +304,10 @@ pub fn service_spec(
             );
             if let Some(n) = opts.max_workers {
                 env(&mut spec, "FLOW_LOCAL_MAX_WORKERS", n.to_string());
+            }
+            // The keepers' folders, as the host sees them: Flow hands them to the engine.
+            for k in &opts.keepers {
+                env(&mut spec, k.def.flow_dir_env, k.share_host.clone());
             }
             spec.mounts
                 .push(MountSpec::volume(data_volume("flow"), "/data", false));
@@ -515,6 +526,9 @@ pub struct LocalStatus {
     pub pylon_url: Option<String>,
     pub fort: Option<LocalFortEntry>,
     pub services: Vec<ServiceStatus>,
+    /// The sign-in keepers: switch, key and container state.
+    #[serde(default)]
+    pub keepers: Vec<KeeperStatus>,
     /// Other Local WorkFort containers (agent workers, helpers).
     pub others: Vec<ContainerSummary>,
 }
@@ -586,6 +600,7 @@ impl Orchestrator {
                 &cfg.engine_endpoint,
             ),
             max_workers,
+            keepers: keeper::active(&self.manifest, &self.paths, &self.secrets),
         }
     }
 
@@ -753,6 +768,8 @@ impl Orchestrator {
         }
         self.wait_healthy(ports).await?;
         self.remove_seed_volumes().await?;
+        // A keeper that is switched on starts after Hive; it never fails the setup.
+        self.reconcile_keepers().await;
 
         let fort = LocalFortEntry::new(&pylon_url(m, ports));
         self.paths.write(&self.paths.fort(), &fort)?;
@@ -931,6 +948,8 @@ impl Orchestrator {
             }
         }
         self.wait_healthy(ports).await?;
+        // After Hive; a keeper that does not start does not stop the rest.
+        self.reconcile_keepers().await;
         self.emit("done", None, "done", "Local WorkFort is running");
         self.status().await
     }
@@ -998,7 +1017,9 @@ impl Orchestrator {
                 url,
             });
         }
-        let service_names: Vec<String> = SERVICES.iter().map(|s| container_name(s)).collect();
+        let mut service_names: Vec<String> = SERVICES.iter().map(|s| container_name(s)).collect();
+        let keepers = self.keeper_statuses(&all);
+        service_names.extend(keepers.iter().map(|k| k.container.clone()));
         let others = all
             .into_values()
             .filter(|c| !service_names.contains(&c.name))
@@ -1009,6 +1030,7 @@ impl Orchestrator {
             pylon_url: ports.map(|p| pylon_url(&self.manifest, p)),
             fort,
             services,
+            keepers,
             others,
         })
     }
@@ -1086,6 +1108,9 @@ impl Orchestrator {
         }
         // App Store apps: their containers and volumes went with the sweep.
         super::apps::forget_all(&self.paths, &self.secrets)
+            .map_err(|e| self.fail("reset", None, e))?;
+        // The keepers' share folders; links are removed, never followed.
+        self.remove_keeper_dirs()
             .map_err(|e| self.fail("reset", None, e))?;
         self.emit("reset", None, "done", "Local WorkFort was removed");
         Ok(())
@@ -1309,6 +1334,7 @@ pub mod tests {
             with_seed: true,
             engine_socket: Some("/var/run/docker.sock".into()),
             max_workers: Some(2),
+            keepers: Vec::new(),
         };
         for name in SERVICES {
             let s = service_spec(m, name, ports, &opts);
@@ -1370,11 +1396,11 @@ pub mod tests {
         assert_eq!(flow.env_value("XDG_STATE_HOME"), Some("/data"));
         assert_eq!(
             flow.env_value("FLOW_LOCAL_WORKER_IMAGE"),
-            Some("ghcr.io/work-fort/adjutant-acp:v0.58.0")
+            Some("ghcr.io/work-fort/adjutant-acp:v0.77.0")
         );
         assert_eq!(
             flow.env_value("FLOW_LOCAL_NATIVE_WORKER_IMAGE"),
-            Some("ghcr.io/work-fort/adjutant-native:v0.58.0")
+            Some("ghcr.io/work-fort/adjutant-native:v0.77.0")
         );
         assert_eq!(flow.env_value("FLOW_LOCAL_MAX_WORKERS"), Some("2"));
         let data: Vec<_> = flow

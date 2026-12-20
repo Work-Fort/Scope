@@ -23,14 +23,21 @@ pub fn keeper_key_name(keeper: &str) -> String {
     format!("hive.keeper_key.{keeper}")
 }
 
+/// The stored Hive key of `keeper`, if there is one. An install set up before
+/// Pylon `v0.21.0` has none. Errors never contain the value.
+pub fn keeper_key(store: &SecretStore, keeper: &str) -> Result<Option<String>, String> {
+    Ok(store
+        .get(&keeper_key_name(keeper))?
+        .filter(|v| !v.trim().is_empty()))
+}
+
 /// Whether both keepers' Hive keys are stored. False for an install set up
 /// before Pylon `v0.21.0`; those keys can't be made later without a reset.
 #[allow(dead_code)] // used by the keeper items (wi_3594b49c, wi_5ca2fd47)
 pub fn keeper_keys_present(store: &SecretStore) -> Result<bool, String> {
     for k in KEEPERS {
-        match store.get(&keeper_key_name(k))? {
-            Some(v) if !v.trim().is_empty() => {}
-            _ => return Ok(false),
+        if keeper_key(store, k)?.is_none() {
+            return Ok(false);
         }
     }
     Ok(true)

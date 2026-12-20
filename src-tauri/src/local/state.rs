@@ -40,6 +40,12 @@ impl LocalPaths {
     pub fn stack_channel(&self) -> PathBuf {
         self.dir.join("stack-channel.json")
     }
+    /// The folder a keeper shares its sign-ins in (`<local-state>/<keeper>`,
+    /// as the host sees it). The keepers' folders are siblings, so neither is
+    /// inside the other.
+    pub fn keeper_share_dir(&self, keeper: &str) -> PathBuf {
+        self.dir.join(keeper)
+    }
     pub fn secrets_dir(&self) -> PathBuf {
         self.dir.join("secrets")
     }

@@ -10,6 +10,7 @@ pub mod bollard_engine;
 pub mod bootstrap;
 pub mod commands;
 pub mod engine;
+pub mod keeper;
 pub mod llm_scan;
 pub mod manifest;
 pub mod network;
