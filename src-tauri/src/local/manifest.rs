@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(img("pylon"), "ghcr.io/work-fort/pylon:v0.21.0");
         assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.108.0");
         assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.71.0");
-        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.95.0");
+        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.95.1");
         assert_eq!(img("combine"), "ghcr.io/work-fort/combine:v0.22.0");
         assert_eq!(m.service("pylon").unwrap().owner, "10001:10001");
         assert_eq!(
