@@ -382,15 +382,15 @@ mod tests {
         );
         assert_eq!(
             m.adjutant.tools_updater.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.77.0"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.77.1"
         );
         assert_eq!(
             m.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.77.0"
+            "ghcr.io/work-fort/adjutant-acp:v0.77.1"
         );
         assert_eq!(
             m.adjutant.native.image,
-            "ghcr.io/work-fort/adjutant-native:v0.77.0"
+            "ghcr.io/work-fort/adjutant-native:v0.77.1"
         );
         assert_eq!(m.all_images().len(), 8);
     }
