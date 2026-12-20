@@ -32,7 +32,7 @@
 .shell-layout {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   grid-template-areas:
     "nav     nav"
     "sidebar content";
@@ -464,6 +464,24 @@ void-nav-bar {
   grid-area: sidebar;
   border-right: 1px solid var(--void-color-border);
   overflow-y: auto;
+  min-height: 0;
+}
+
+/* The resizable frame fills the aside; the mounted service sidebar scrolls
+   inside it and the separator (a flex item) is drawn on the inner edge. */
+.shell-sidebar-frame {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+.shell-sidebar-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
 }
 
 .shell-content {
@@ -687,6 +705,9 @@ void-nav-bar {
     border: 1px solid var(--void-color-border);
     transition: transform 0.2s ease;
     overflow-y: auto;
+  }
+  .shell-sidebar-frame {
+    width: 100%;
   }
   .shell-sidebar--left {
     left: 0;

@@ -1,4 +1,5 @@
 import { type Component, Show, For, onCleanup, createEffect } from 'solid-js';
+import { createSignal } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import NavBar from './nav-bar';
 import { sortedBanners, dismissBanner } from '../stores/banners';
@@ -12,10 +13,19 @@ import {
   sidebarSwipe,
   watchMediaQuery,
 } from '../lib/mobile-back';
+import {
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  readSidebarWidth,
+  saveSidebarWidth,
+  subscribeSidebarWidth,
+} from '../lib/sidebar-width';
 
 export interface SidebarMount {
   mount(el: HTMLElement): void;
   unmount(el: HTMLElement): void;
+  /** Service name; keys the persisted sidebar width. */
+  service?: string;
 }
 
 const ShellLayout: Component<{
@@ -47,7 +57,20 @@ const ShellLayout: Component<{
   const back = createShellBack({ closeSidebar });
   createEffect(sidebarOverlayOpen, (open) => back.setSidebarOpen(open));
 
+  // Desktop sidebar width, per service, from the `scope` preferences (sync read: no flash).
+  const service = () => props.sidebar?.service;
+  const [width, setWidth] = createSignal(readSidebarWidth(service()));
+  createEffect(service, (svc) => {
+    setWidth(readSidebarWidth(svc));
+  });
+  const stopPrefs = subscribeSidebarWidth(() => setWidth(readSidebarWidth(service())));
+  const onResize = (e: Event) => {
+    const px = saveSidebarWidth(service(), (e as CustomEvent<{ width?: string }>).detail?.width);
+    if (px !== undefined) setWidth(px);
+  };
+
   onCleanup(() => {
+    stopPrefs();
     media.dispose();
     back.dispose();
   });
@@ -118,7 +141,19 @@ const ShellLayout: Component<{
             closeSidebar();
           }}
         >
-          <div ref={sidebarRef} style="display:contents" />
+          <void-sidebar
+            class="shell-sidebar-frame"
+            resizable={!isMobile()}
+            width={isMobile() ? undefined : `${width()}px`}
+            min-width={`${SIDEBAR_MIN_WIDTH}px`}
+            max-width={`${SIDEBAR_MAX_WIDTH}px`}
+            ref={(el: HTMLElement) => el.addEventListener('void-resize', onResize)}
+          >
+            <div ref={sidebarRef} class="shell-sidebar-content" />
+            <Show when={!isMobile()}>
+              <void-sidebar-separator />
+            </Show>
+          </void-sidebar>
         </aside>
         <Show when={sidebarOpen()}>
           <div class="shell-sidebar-backdrop" onClick={() => closeSidebar()} />
