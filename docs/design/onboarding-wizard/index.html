@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-void-theme="void">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WorkFort onboarding wizard (mock-up)</title>
+  <link rel="stylesheet" href="./wizard.css">
+  <script type="module" src="./wizard.js"></script>
+</head>
+<body>
+<!-- Mock-up only: fake data, no network requests. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-openai" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3c.6 4.8 2.2 6.4 7 7-4.8.6-6.4 2.2-7 7-.6-4.8-2.2-6.4-7-7 4.8-.6 6.4-2.2 7-7Z"/><path d="M19 17v4M17 19h4"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 7"/></symbol>
+    <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  </defs>
+</svg>
+
+<main>
+  <div class="top">
+    <void-button variant="ghost" size="sm" id="back" hidden aria-label="Back">
+      <svg class="ic" aria-hidden="true"><use href="#i-back"/></svg>Back
+    </void-button>
+  </div>
+
+  <void-deck id="deck" value="welcome">
+
+    <!-- 1 welcome -->
+    <void-deck-item name="welcome" active>
+      <section class="screen center">
+        <img class="emblem" src="../../../src-tauri/icons/workfort-logo.svg" alt="WorkFort" width="96" height="96">
+        <h1 data-void-type="title">Welcome to WorkFort</h1>
+        <p class="muted">Your own team of AI agents, on this computer.</p>
+        <void-button variant="filled" size="lg" data-go="provider" autofocus>Start Local WorkFort</void-button>
+        <a href="#" class="quiet-link" data-go="provider">Connect to a team fort…</a>
+      </section>
+    </void-deck-item>
+
+    <!-- 2 provider -->
+    <void-deck-item name="provider">
+      <section class="screen">
+        <h1 data-void-type="title">Choose an AI provider</h1>
+        <void-rows class="choices">
+          <void-row role="button" tabindex="0" data-go="connect-key" data-provider="OpenAI">
+            <svg class="ic lead" aria-hidden="true"><use href="#i-openai"/></svg>
+            <void-row-text><span>OpenAI</span><span data-void-type="caption">Recommended</span></void-row-text>
+            <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </void-row>
+          <void-row role="button" tabindex="0" data-go="connect-download">
+            <svg class="ic lead" aria-hidden="true"><use href="#i-spark"/></svg>
+            <void-row-text><span>Antigravity</span><span data-void-type="caption">Recommended</span></void-row-text>
+            <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </void-row>
+          <void-row role="button" tabindex="0" data-go="connect-key" data-provider="Anthropic">
+            <svg class="ic lead" aria-hidden="true"><use href="#i-key"/></svg>
+            <void-row-text><span>Anthropic</span></void-row-text>
+            <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </void-row>
+          <void-row role="button" tabindex="0" data-go="connect-key" data-provider="GitHub Copilot">
+            <svg class="ic lead" aria-hidden="true"><use href="#i-branch"/></svg>
+            <void-row-text><span>GitHub Copilot</span></void-row-text>
+            <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </void-row>
+          <void-row role="button" tabindex="0" data-go="connect-claude">
+            <svg class="ic lead" aria-hidden="true"><use href="#i-person"/></svg>
+            <void-row-text><span>Claude subscription</span></void-row-text>
+            <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </void-row>
+          <void-row role="button" tabindex="0" data-go="connect-local">
+            <svg class="ic lead" aria-hidden="true"><use href="#i-server"/></svg>
+            <void-row-text><span>Local or compatible model</span></void-row-text>
+            <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </void-row>
+        </void-rows>
+        <a href="#" class="quiet-link" data-go="ready">Skip for now</a>
+      </section>
+    </void-deck-item>
+
+    <!-- 3 connect-key -->
+    <void-deck-item name="connect-key">
+      <form class="screen" data-go="ready" novalidate>
+        <h1 data-void-type="title">Connect <span id="key-provider">OpenAI</span></h1>
+        <p class="muted">Paste an API key. It stays on this computer.</p>
+        <void-field label="API key">
+          <void-input type="password" name="key" placeholder="sk-…" autocomplete="off" autofocus></void-input>
+        </void-field>
+        <void-button variant="filled" type="submit" size="lg">Next</void-button>
+      </form>
+    </void-deck-item>
+
+    <!-- 4 connect-download -->
+    <void-deck-item name="connect-download">
+      <section class="screen">
+        <h1 data-void-type="title">Connect Antigravity</h1>
+        <p class="muted">WorkFort downloads Antigravity from the official Google release site, about 150 MB.</p>
+        <p class="muted">Every agent using this account can read its sign-in folder.</p>
+        <void-button variant="filled" size="lg" data-go="starting">Download &amp; Sign In</void-button>
+      </section>
+    </void-deck-item>
+
+    <!-- 5 connect-claude -->
+    <void-deck-item name="connect-claude">
+      <section class="screen">
+        <h1 data-void-type="title">Connect Claude</h1>
+        <p class="muted">WorkFort downloads Claude from the official Anthropic release site, about 150 MB.</p>
+        <p class="muted">Every agent using this account can read its sign-in folder.</p>
+        <void-alert color="info">
+          <void-alert-description>We recommend an Anthropic API account for WorkFort agents; Claude subscription sign-in is available if you prefer it.</void-alert-description>
+        </void-alert>
+        <void-button variant="filled" size="lg" data-go="starting">Download &amp; Sign In</void-button>
+      </section>
+    </void-deck-item>
+
+    <!-- 6 connect-local -->
+    <void-deck-item name="connect-local">
+      <form class="screen" data-go="ready" novalidate>
+        <h1 data-void-type="title">Connect a local model</h1>
+        <void-button size="lg" data-go="connect-local-found" type="button">Scan for local servers</void-button>
+        <void-field label="Server address">
+          <void-input name="address" type="url" placeholder="http://localhost:11434" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="API key (optional)">
+          <void-input type="password" name="key" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="Model">
+          <void-input name="model" placeholder="llama3.1" autocomplete="off"></void-input>
+        </void-field>
+        <void-button variant="filled" type="submit" size="lg">Next</void-button>
+      </form>
+    </void-deck-item>
+
+    <!-- 6b connect-local-found -->
+    <void-deck-item name="connect-local-found">
+      <form class="screen" data-go="ready" novalidate>
+        <h1 data-void-type="title">Connect a local model</h1>
+        <p class="muted">Found 2 servers on this computer.</p>
+        <void-rows class="choices">
+          <void-row role="button" tabindex="0" data-fill="http://localhost:11434">
+            <svg class="ic lead" aria-hidden="true"><use href="#i-server"/></svg>
+            <void-row-text><span>Ollama</span><span data-void-type="caption">localhost:11434 · 3 models</span></void-row-text>
+            <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </void-row>
+          <void-row role="button" tabindex="0" data-fill="http://localhost:1234/v1">
+            <svg class="ic lead" aria-hidden="true"><use href="#i-server"/></svg>
+            <void-row-text><span>LM Studio</span><span data-void-type="caption">localhost:1234 · 1 model</span></void-row-text>
+            <svg class="ic chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </void-row>
+        </void-rows>
+        <void-field label="Server address">
+          <void-input name="address" type="url" placeholder="http://localhost:11434" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="API key (optional)">
+          <void-input type="password" name="key" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="Model">
+          <void-input name="model" placeholder="llama3.1" autocomplete="off"></void-input>
+        </void-field>
+        <void-button variant="filled" type="submit" size="lg">Next</void-button>
+      </form>
+    </void-deck-item>
+
+    <!-- 7 starting -->
+    <void-deck-item name="starting">
+      <section class="screen center">
+        <h1 data-void-type="title">Getting WorkFort ready</h1>
+        <p class="muted">This takes a minute or two.</p>
+        <void-progress value="45" aria-label="Setup progress"></void-progress>
+        <void-collapsible>
+          <void-collapsible-trigger>Details</void-collapsible-trigger>
+          <void-collapsible-content>
+            <void-rows>
+              <void-row><span>Local services</span><void-state color="success">Done</void-state></void-row>
+              <void-row><span>Agent tools</span><void-state color="info" pulse>Downloading</void-state></void-row>
+              <void-row><span>Sign-in</span><void-state>Waiting</void-state></void-row>
+            </void-rows>
+          </void-collapsible-content>
+        </void-collapsible>
+      </section>
+    </void-deck-item>
+
+    <!-- 8 ready -->
+    <void-deck-item name="ready">
+      <section class="screen center">
+        <svg class="ic big ok" aria-hidden="true"><use href="#i-check"/></svg>
+        <h1 data-void-type="title">WorkFort is ready</h1>
+        <p class="muted">Your first agent will say hello in #general.</p>
+        <void-button variant="filled" size="lg" data-go="welcome" data-restart>Open WorkFort</void-button>
+        <a href="#" class="quiet-link" data-go="provider">Add another provider</a>
+      </section>
+    </void-deck-item>
+
+    <!-- 9 fix-network -->
+    <void-deck-item name="fix-network">
+      <form class="screen" data-go="starting" novalidate>
+        <h1 data-void-type="title">WorkFort can’t reach the internet</h1>
+        <p class="muted">The download of agent tools failed. If this computer uses a proxy, enter it here.</p>
+        <void-field label="Proxy address">
+          <void-input name="proxy" placeholder="http://proxy.example:3128" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="User">
+          <void-input name="user" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="Password" helper="Agents can read this password because their commands use the proxy too.">
+          <void-input type="password" name="password" autocomplete="off"></void-input>
+        </void-field>
+        <void-field label="Certificate file">
+          <void-input name="cert" placeholder="/path/to/ca.pem" autocomplete="off"></void-input>
+        </void-field>
+        <void-button variant="filled" type="submit" size="lg">Try again</void-button>
+      </form>
+    </void-deck-item>
+
+  </void-deck>
+
+  <footer class="status">
+    <void-state id="status" color="info" pulse>Setting up in the background</void-state>
+  </footer>
+</main>
+</body>
+</html>
