@@ -157,7 +157,7 @@ Use the existing scoped keys (`sfk_` / `hvk_` / `flk_` / `cbk_`) over plain HTTP
 
 1. Preflight fixes the port block (see Network and ports). The orchestrator then creates the volumes and network
    and runs a **one-shot** `pylon local-init --seed-out /seed/` container with **one temporary volume per consumer**
-   mounted at `/seed/<consumer>/` (`workfort-seed-sharkfin`, `-hive`, `-flow`, `-combine`, `-scope`). It writes
+   mounted at `/seed/<consumer>/` (`workfort-seed-sharkfin`, `-hive`, `-flow`, `-combine`, `-scope`, plus `-auth-keeper` and `-login-keeper`). It writes
    `/seed/<consumer>/seed.json`. Separate volumes avoid needing volume-subpath support (Docker Engine 26+ /
    Podman `subpath=`), so older engines work. Pylon generates:
    - its signing key (written into its own data volume, not the seed),
@@ -176,6 +176,20 @@ Use the existing scoped keys (`sfk_` / `hvk_` / `flk_` / `cbk_`) over plain HTTP
 5. `--peer-url flow=http://flow:<port>` gives Hive a key that may only start and stop agents on Flow. Hive keeps it in
    its own data volume. The Flow, Hive and Pylon versions in `local-stack.json` must all support it. A fort
    initialized before this flag has no such key, so its Hive cannot wake agents until `local_reset`.
+
+6. **Sign-in keepers' keys (Pylon `v0.21.0`).** `local-init` runs with `--auth-keeper --owner auth-keeper=0:0` and
+   `--login-keeper --owner login-keeper=0:0`. Each creates its own Hive key (`hvk_`), which `local-init` writes only to
+   Hive's seed and to `/seed/<keeper>/seed.json` (`peers.hive.key`). Pylon creates these keys at first setup only, so an
+   install set up without them can't get them later without `local_reset`. The keepers have no service container: the
+   volumes `workfort-seed-auth-keeper` and `workfort-seed-login-keeper` are created, mounted into `local-init` and
+   removed with the other seed volumes. Before it removes the `local-init` container, the app reads both seeds as
+   root through the engine (like `scope`) and stores `peers.hive.key` of each in the `SecretStore`
+   (`hive.keeper_key.auth-keeper`, `hive.keeper_key.login-keeper`). Parsing is strict: a missing or empty key fails the
+   setup with a message that names the keeper, never a key, and nothing is stored until both seeds parse. The keys never
+   appear in logs, events, errors or `Debug` output. `local_reset` deletes both. An install set up before this simply
+   has no keys; `secrets::keeper_keys_present` tells whether both are stored. The keeper containers, Hive's
+   `HIVE_DEFAULT_KEEPER` / `HIVE_DEFAULT_LOGIN_KEEPER` and Flow's keeper folders come in later items
+   (wi_3594b49c, wi_5ca2fd47).
 
 ### Onboarding agent (#workfort-product#208)
 
