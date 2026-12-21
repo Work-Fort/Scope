@@ -4,7 +4,7 @@ import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { voidOn } from '../../lib/void-events';
 import { HOLDERS, type Capability, type Entry, type Holder, type Service } from './data';
 import {
-  addEntries, capability, direct, effective, entries, groupsOf, holder, KINDS, plural, removeEntry, teamsOf, type Reason,
+  addEntries, bundles, capability, direct, effective, entries, groupsOf, holder, isNew, KINDS, plural, removeEntry, teamsOf, type Reason,
 } from './model';
 import { Button, Choice, Described, Identity, Place, Source } from './parts';
 
@@ -120,11 +120,19 @@ export const TableEditor: Component<EditorProps> = (props) => {
 
 // --- Option B: capabilities down the side, holders across -------------------
 
-const Cell: Component<{ service: Service; who: Holder; cap: Capability; caption?: boolean }> = (props) => {
+const Cell: Component<{ service: Service; who: Holder; cap: Capability; }> = (props) => {
   const reasons = createMemo(() =>
-    direct(props.service.id, props.who.id).filter((r) => r.capability === props.cap.id));
-  const bundle = () => reasons().find((r) => r.bundle)?.bundle;
-  const local = () => reasons().filter((r) => r.entry).map((r) => r.entry!);
+    effective(props.service.id, props.who.id).filter((r) => r.capability === props.cap.id));
+  /** Given everywhere by a bundle or a team, so it can't be changed in this cell. */
+  const inherited = () => reasons().find((r) => !r.place && (r.bundle || r.team));
+  const local = () => reasons().filter((r) => r.entry && !r.team).map((r) => r.entry!);
+  const caption = () => {
+    const from = inherited();
+    if (from) return from.team ? `via ${from.team.name}` : from.bundle!.name;
+    if (local().length) return local().map((x) => x.place).filter(Boolean).join(', ');
+    const limited = reasons()[0];
+    return limited ? `${limited.place} via ${limited.team!.name}` : '';
+  };
   const toggle = (on: boolean) => {
     const entry: Entry = { holder: props.who.id, capability: props.cap.id, place: '' };
     if (on) addEntries(props.service.id, [entry]);
@@ -134,12 +142,11 @@ const Cell: Component<{ service: Service; who: Holder; cap: Capability; caption?
     <span class="cell">
       <void-checkbox
         aria-label={`${props.cap.label}: ${props.who.name}`}
-        prop:checked={reasons().length > 0}
-        prop:disabled={!!bundle()}
+        prop:checked={!!inherited() || local().length > 0}
+        prop:disabled={!!inherited()}
         ref={voidOn('void-checkbox', 'void-change', (e) => toggle(e.detail.checked))}
       />
-      <Show when={bundle()}>{(b) => <span data-void-type="caption">{b().name}</span>}</Show>
-      <Show when={!bundle() && local()[0]?.place}>{(p) => <span data-void-type="caption">{p()}</span>}</Show>
+      <Show when={caption()}>{(text) => <span data-void-type="caption">{text()}</span>}</Show>
     </span>
   );
 };
@@ -160,7 +167,7 @@ export const MatrixEditor: Component<EditorProps> = (props) => {
             {(k) => <void-segmented-control-item value={k.kind}>{k.label}</void-segmented-control-item>}
           </For>
         </void-segmented-control>
-        <p class="quiet">Ticks with a bundle name are inherited. Change them in the bundle.</p>
+        <p class="quiet">Faded ticks are inherited. The name below says which bundle or team gives them.</p>
       </div>
       <void-table class="matrix matrix-wide" scrollable sticky-column hoverable aria-label={`Who has each capability in ${props.service.name}`}>
         <table>
@@ -220,18 +227,31 @@ export const MatrixEditor: Component<EditorProps> = (props) => {
 
 // --- Option C: pick a holder, see all they can do ---------------------------
 
+interface Section {
+  title: string;
+  rows: Reason[];
+  empty?: string;
+  open?: { label: string; go: () => void };
+}
+
 export const PeopleEditor: Component<EditorProps> = (props) => {
   const [who, setWho] = createSignal('jonas');
   // Narrow screens show the list or the person, not both.
   const [inside, setInside] = createSignal(false);
   const [query, setQuery] = createSignal('');
   const reasons = createMemo(() => effective(props.service.id, who()));
-  const sections = createMemo(() => [
+  const sections = createMemo(() => ([
     { title: `Set in ${props.service.name}`, rows: reasons().filter((r) => r.entry && !r.team),
       empty: `Nothing is set for ${holder(who()).name} in ${props.service.name}.` },
-    { title: 'From bundles', rows: reasons().filter((r) => r.bundle && !r.team), empty: '' },
-    ...teamsOf(who()).map((t) => ({ title: `Through ${t.name}`, rows: reasons().filter((r) => r.team === t), empty: '' })),
-  ].filter((s) => s.rows.length || s.empty));
+    ...bundles().map((b) => ({
+      title: `${b.name} bundle`, rows: reasons().filter((r) => r.bundle === b && !r.team),
+      open: { label: 'Open bundle', go: () => props.onOpenBundle(b.id) },
+    })),
+    ...teamsOf(who()).map((t) => ({
+      title: `Through ${t.name}`, rows: reasons().filter((r) => r.team === t),
+      open: { label: 'Open team', go: () => { setWho(t.id); } },
+    })),
+  ] satisfies Section[] as Section[]).filter((s) => s.rows.length || s.empty));
   const count = (id: string) => new Set(effective(props.service.id, id).map((r) => r.capability)).size;
   const shown = (k: Holder['kind']) =>
     HOLDERS.filter((h) => h.kind === k && h.name.toLowerCase().includes(query().toLowerCase()));
@@ -244,7 +264,8 @@ export const PeopleEditor: Component<EditorProps> = (props) => {
         />
         <void-tree
           aria-label="Teams, people and agents" prop:value={who()}
-          ref={voidOn('void-tree', 'void-change', (e) => {
+          ref={voidOn('void-tree', 'void-select', (e) => {
+            // Not void-change: on a narrow screen the chosen person can be opened again.
             if (!e.detail.value) return;
             setWho(e.detail.value);
             setInside(true);
@@ -281,12 +302,17 @@ export const PeopleEditor: Component<EditorProps> = (props) => {
               `can use ${count(who())} of ${props.service.capabilities.length} capabilities`,
             ].join(', ')}
           />
-          <Button onPress={() => props.onAdd(who())}>Add access</Button>
+          <Button variant="filled" onPress={() => props.onAdd(who())}>Add access</Button>
         </div>
         <For each={sections()} keyed={(s) => s.title}>
           {(s) => (
             <section>
-              <h3>{s().title}</h3>
+              <div class="between section-head">
+                <h3>{s().title}</h3>
+                <Show when={s().open}>
+                  {(o) => <Button variant="ghost" size="sm" label={`${o().label}: ${s().title}`} onPress={() => o().go()}>{o().label}</Button>}
+                </Show>
+              </div>
               <Show when={s().rows.length} fallback={<p class="quiet">{s().empty}</p>}>
                 <void-rows>
                   <For each={s().rows}>
@@ -297,13 +323,11 @@ export const PeopleEditor: Component<EditorProps> = (props) => {
                           <void-row-text><Described label={c.label} description={c.description} /></void-row-text>
                           <div class="reason-end">
                             <Place service={props.service} reason={r} placeable={c.placeable} />
-                            <Show when={!r.entry || r.team}><Source service={props.service} reason={{ ...r, team: undefined }} /></Show>
-                            <Show
-                              when={!r.team}
-                              fallback={<Button variant="ghost" size="sm" onPress={() => setWho(r.team!.id)}>Open team</Button>}
-                            >
-                              <RowAction {...props} reason={r} />
+                            <Show when={r.team}><Source service={props.service} reason={{ ...r, team: undefined }} /></Show>
+                            <Show when={!r.team && r.entry && isNew(props.service.id, r.entry)}>
+                              <void-badge size="sm" color="success">Not saved</void-badge>
                             </Show>
+                            <Show when={r.entry && !r.team}><RowAction {...props} reason={r} /></Show>
                           </div>
                         </void-row>
                       );

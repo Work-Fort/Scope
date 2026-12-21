@@ -14,7 +14,7 @@ const tick = (p, name) => p.getByRole('checkbox', { name }).filter({ visible: tr
 /** Opens the picker for Jonas and adds two capabilities. */
 const pick = async (p) => {
   await press(p, 'Add access for Jonas Reed');
-  await p.getByLabel('Where', { exact: true }).selectOption('#design');
+  await p.locator('void-dialog').getByLabel('Where', { exact: true }).selectOption('#design');
   await tick(p, /Manage webhooks/);
   await tick(p, /Manage members/);
 };
@@ -57,7 +57,7 @@ const sizes = { desktop: { width: 1280, height: 860 }, mobile: { width: 390, hei
 
 const browser = await chromium.launch();
 const jobs = shots
-  .filter((s) => s.name.includes(process.argv[2] ?? ''))
+  .filter((s) => s.name.startsWith(process.argv[2] ?? ''))
   .flatMap((s) => Object.keys(sizes).filter((w) => !s.only || s.only === w)
     .flatMap((w) => ['dark', 'light'].map((theme) => ({ s, w, theme }))));
 let failed = 0;
@@ -65,7 +65,7 @@ async function worker() {
   for (let job = jobs.shift(); job; job = jobs.shift()) {
     const { s, w, theme } = job;
     const page = await browser.newPage({ viewport: sizes[w], hasTouch: w === 'mobile' });
-    page.setDefaultTimeout(8000);
+    page.setDefaultTimeout(4000);
     const file = `${s.name}-${w}-${theme}.png`;
     page.on('pageerror', (e) => console.log(file, 'page error:', e.message));
     try {
@@ -90,6 +90,6 @@ async function worker() {
     await page.close();
   }
 }
-await Promise.all([worker(), worker(), worker(), worker()]);
+await Promise.all([worker(), worker()]);
 await browser.close();
 process.exitCode = failed ? 1 : 0;

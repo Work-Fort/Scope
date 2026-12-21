@@ -35,7 +35,10 @@
   padding: var(--void-space-2) var(--void-space-4);
   border-block-end: 1px solid var(--void-color-border);
 }
-.mock-page { flex: 1; min-block-size: 0; overflow-y: auto; }
+.mock-page { flex: 1; min-block-size: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.mock-page > * { flex: none; }
+.mock-page > .change-bar { margin-block-start: auto; }
+.mock-page .stack > void-segmented-control { align-self: flex-start; }
 .mock-page void-tabs-content { padding-block-start: var(--void-space-5); }
 
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--void-space-3); }
@@ -43,7 +46,12 @@
 .filters void-select { flex: 0 0 auto; }
 
 /* Option A */
-.grouped .group-row th { padding-block-start: var(--void-space-5); text-align: start; font-weight: inherit; }
+.grouped .group-row th { padding-block-start: var(--void-space-5); text-align: start; }
+/* The theme sets header cells in small capitals, which changes names such as flow-lead. */
+.group-row th { font-size: var(--void-text-base); font-weight: 600; letter-spacing: normal; text-transform: none; color: var(--void-color-text); }
+.group-row [data-void-type='caption'] { font-weight: 400; }
+.grouped void-select, .reason-end void-select { max-inline-size: 11rem; }
+.grouped .group-row void-button { margin-inline-end: calc(-1 * var(--void-space-2h)); }
 .grouped td.end { text-align: end; }
 
 /* Option B */
@@ -54,12 +62,17 @@
 
 /* Option C */
 .people { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: var(--void-space-8); align-items: start; }
+.people-detail { gap: var(--void-space-6) !important; }
 .people-back { display: none; }
+.section-head { min-block-size: 2rem; }
+.section-head h3 { margin: 0; }
 .reason-end { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--void-space-3); }
 
 /* Picker, checker, history, bundles */
+.picker-list void-checkbox, .bundle-services void-checkbox { align-items: flex-start; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--void-space-4); }
-.picker-list { display: flex; flex-direction: column; gap: var(--void-space-5); block-size: 24rem; overflow-y: auto; }
+/* Positioned, so the hidden inputs of the checkboxes scroll with the list and not the dialog. */
+.picker-list { position: relative; display: flex; flex-direction: column; gap: var(--void-space-5); block-size: 24rem; overflow-y: auto; }
 .picker-list section, .bundle-services section { display: flex; flex-direction: column; gap: var(--void-space-3); }
 .question { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: var(--void-space-4); align-items: start; }
 .layers { display: flex; flex-direction: column; align-items: flex-start; gap: var(--void-space-2); }

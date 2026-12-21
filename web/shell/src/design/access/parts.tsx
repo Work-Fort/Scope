@@ -57,14 +57,14 @@ export const Described: Component<{ label: string; description: string }> = (pro
   </span>
 );
 
-/** Which layer an entry comes from. Outline: inherited. Filled: set in this service. */
+/** Which layer an entry comes from. Grey tag: inherited. Blue badge: set in this service. */
 export const Source: Component<{ service: Service; reason: Reason }> = (props) => (
   <span class="source">
     <Show
       when={props.reason.bundle}
-      fallback={<void-badge size="sm" color="info">Set in {props.service.name}</void-badge>}
+      fallback={<void-badge size="sm" variant="outline" color="info">Set in {props.service.name}</void-badge>}
     >
-      {(b) => <void-badge size="sm" variant="outline">{b().name} bundle</void-badge>}
+      {(b) => <void-tag size="sm">{b().name} bundle</void-tag>}
     </Show>
     <Show when={props.reason.team}>{(t) => <span data-void-type="caption">through {t().name}</span>}</Show>
     <Show when={props.reason.entry && isNew(props.service.id, props.reason.entry)}>

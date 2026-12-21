@@ -37,7 +37,7 @@ export const AccessSettings: Component<{ onOpen: (id: ServiceId) => void; onBund
                       <void-row-text>
                         <span>{s.name}</span>
                         <span data-void-type="caption">
-                          {s.about}. {plural(entries(s.id).length, 'entry', 'entries')} set here.
+                          {s.about}. {plural(entries(s.id).length, 'entry', 'entries')} set in {s.name}.
                         </span>
                       </void-row-text>
                       <Button size="sm" label={`Open access for ${s.name}`} onPress={() => props.onOpen(s.id)}>Open</Button>
@@ -282,6 +282,7 @@ const History: Component<{ service: Service; onRestore: (number: number) => void
         <For each={list()} keyed={(v) => v.number}>
           {(v) => (
             <void-list-item
+              interactive
               prop:selected={v().number === current().number}
               ref={voidOn('void-list-item', 'void-click', () => setPicked(v().number))}
             >
@@ -361,11 +362,13 @@ export const EditorPage: Component<{
   const editor = { onAdd: (who?: string) => setAdding(who ?? ''), onOpenBundle: (b: string) => props.onBundle(b) };
   return (
     <>
-      <void-page width={props.option === 'c' ? 'default' : 'wide'}>
+      <void-page width={props.option === 'b' ? 'wide' : 'default'}>
         <void-page-head flush>
           <Trail page={props.service.name} onBack={props.onBack} />
           <h1>Access to {props.service.name}</h1>
-          <void-actions><Button variant="filled" onPress={() => setAdding('')}>Add access</Button></void-actions>
+          <Show when={props.option !== 'c' && tab() === 'access'}>
+            <void-actions><Button variant="filled" onPress={() => setAdding('')}>Add access</Button></void-actions>
+          </Show>
         </void-page-head>
         <void-tabs variant="underline" prop:value={tab()} ref={voidOn('void-tabs', 'void-change', (e) => {
           if (e.target === e.currentTarget) setTab(e.detail.value);
