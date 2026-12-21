@@ -123,7 +123,8 @@ for local model servers (`local_scan_llm_servers`) only runs when "Scan for loca
 | Screen | What it does |
 |---|---|
 | `welcome` | Emblem, "Start Local WorkFort", quiet "Connect to a team fort…". |
-| `provider` | One row per provider in `lib/onboarding/providers.ts` (OpenAI, Anthropic, local or compatible model), then quiet "Skip for now". A row opens its screen at once. Antigravity, GitHub Copilot and Claude subscription follow with their sign-in service (`wi_0c4cd961`); adding one is a new row and a connect screen. |
+| `provider` | One row per provider in `lib/onboarding/providers.ts` (OpenAI, Antigravity, Claude, GitHub Copilot, local or compatible model), then quiet "Skip for now". A row opens its next screen at once (#workfort-product#232, approved #workfort-product#246). |
+| `connect-method` | For OpenAI, Antigravity and Claude: "How do you want to connect?" with **Subscription** (sign in with the ChatGPT, Google or Claude account) and **API key**. Copilot (sign-in only) and local skip it. |
 | `connect-key` | One key field, Enter or Next. When the provider answers `model_not_found`, the form comes back with the reason and one extra field, **Model**, filled with the model that was tried; Next tests again with what it holds. Never shown otherwise. |
 | `connect-local`, `connect-local-found` | "Scan for local servers" (click only) lists what answered; a click connects at once. Address, optional key and model are the manual way. |
 | `starting` | Progress, expandable Details, quiet Proxy settings. Shown while the stack comes up and while the provider is saved and tested. |

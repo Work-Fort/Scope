@@ -34,9 +34,15 @@ ok(await page.locator('#back').isVisible(), 'provider has Back');
 
 // provider order, then OpenAI key.
 const names = await page.locator('void-deck-item[name=provider] void-row-text > span:first-child').allTextContents();
-ok(names.join('|') === 'OpenAI|Antigravity|Anthropic|GitHub Copilot|Claude subscription|Local or compatible model', `provider order: ${names}`);
-await click('void-row:has-text("OpenAI")');
-ok(await cur() === 'connect-key', 'OpenAI opens the key screen');
+ok(names.join('|') === 'OpenAI|Antigravity|Claude|GitHub Copilot|Local or compatible model', `provider order: ${names}`);
+await click('void-deck-item[name=provider] void-row:has-text("OpenAI")');
+ok(await cur() === 'connect-method', 'OpenAI opens the connect-method screen');
+const methodRows = await page.locator('void-deck-item[name=connect-method] void-row-text > span:first-child').allTextContents();
+ok(methodRows.join('|') === 'Subscription|API key', `method rows: ${methodRows}`);
+ok(await page.getByText('Sign in with your ChatGPT account').isVisible() && await page.getByText('Paste a key from OpenAI').isVisible(), 'OpenAI method subtitles');
+await click('#method-key');
+ok(await cur() === 'connect-key', 'OpenAI API key opens the key screen');
+ok((await page.locator('#key-provider').textContent()) === 'OpenAI', 'key screen says OpenAI');
 ok((await page.locator('#key-input').getAttribute('placeholder')) === 'sk-…', 'OpenAI placeholder sk-…');
 ok(await page.getByText('It’s stored on this computer.').isVisible(), '7: key text');
 await page.locator('#key-input').click();
@@ -46,14 +52,41 @@ await page.waitForTimeout(150);
 ok(await cur() === 'ready', 'Enter submits the key screen');
 ok(!(await page.locator('#back').isVisible()), '5: ready has no Back');
 
-// 8 Anthropic placeholder.
+// 8 Claude: connect-method, API key with the Anthropic placeholder, subscription opens connect-claude.
 await open('?screen=provider');
-await click('void-row:has-text("Anthropic")');
-ok((await page.locator('#key-input').getAttribute('placeholder')) === 'sk-ant-…', '8: Anthropic placeholder sk-ant-…');
+await click('void-deck-item[name=provider] void-row:has-text("Claude")');
+ok(await cur() === 'connect-method', 'Claude opens the connect-method screen');
+ok(await page.getByText('Sign in with your Claude account').isVisible(), 'Claude subscription subtitle');
+ok(await page.getByText('Paste a key from Anthropic').isVisible(), 'Claude API key subtitle');
+await click('#method-key');
+ok((await page.locator('#key-provider').textContent()) === 'Claude', 'key screen says Claude');
+ok((await page.locator('#key-input').getAttribute('placeholder')) === 'sk-ant-…', '8: Claude placeholder sk-ant-…');
 await click('#back');
-ok(await cur() === 'provider', 'Back returns to provider');
+ok(await cur() === 'connect-method', 'Back from the key screen returns to connect-method');
+await click('#method-sub');
+ok(await cur() === 'connect-claude', 'Claude subscription opens connect-claude');
+await click('#back');
+await click('#back');
+ok(await cur() === 'provider', 'Back from connect-method returns to provider');
 await click('#back');
 ok(await cur() === 'welcome', 'Back returns to welcome');
+
+// OpenAI subscription downloads Codex from OpenAI; Antigravity API key.
+await open('?screen=provider');
+await click('void-deck-item[name=provider] void-row:has-text("OpenAI")');
+await click('#method-sub');
+ok(await cur() === 'connect-download' && await page.getByText('downloads Codex from the official OpenAI release site').isVisible(), 'OpenAI subscription downloads Codex');
+ok((await page.locator('#dl-name').textContent()) === 'OpenAI', 'OpenAI subscription title');
+await click('#back');
+await click('#back');
+await click('void-deck-item[name=provider] void-row:has-text("Antigravity")');
+ok(await page.getByText('Sign in with your Google account').isVisible() && await page.getByText('Paste a key from Google').isVisible(), 'Antigravity method subtitles');
+await click('#method-key');
+ok((await page.locator('#key-provider').textContent()) === 'Antigravity', 'key screen says Antigravity');
+await open('?screen=connect-method-claude');
+ok(await cur() === 'connect-method' && await page.getByText('Sign in with your Claude account').isVisible(), 'connect-method-claude opens directly');
+await click('#back');
+ok(await cur() === 'provider', 'Back from a directly opened connect-method goes to provider');
 
 // 3 Copilot: download screen with GitHub, no key field.
 await open('?screen=provider');
@@ -63,7 +96,9 @@ ok(await page.getByText('official GitHub release site').isVisible(), '3: Copilot
 ok(await page.getByRole('button', { name: /Download & Sign In/ }).first().isVisible(), '3: Download & Sign In button');
 ok(!(await page.locator('void-deck-item[name=connect-download] void-input').count()), '3: no key field on Copilot');
 await click('#back');
-await click('void-row:has-text("Antigravity")');
+ok(await cur() === 'provider', '3: Copilot skips connect-method');
+await click('void-deck-item[name=provider] void-row:has-text("Antigravity")');
+await click('#method-sub');
 ok(await page.getByText('official Google release site').isVisible(), 'Antigravity source is Google');
 await open('?screen=connect-copilot');
 ok(await cur() === 'connect-download' && (await page.locator('#dl-name').textContent()) === 'GitHub Copilot', 'connect-copilot opens directly');
@@ -110,7 +145,7 @@ const proxyVisible = () => page.evaluate(() => {
   const vis = (el) => el && el.getClientRects().length > 0 && !el.closest('[hidden]');
   return vis(document.getElementById('proxy-btn')) || [...item.querySelectorAll('void-button')].some((b) => b.textContent.trim() === 'Proxy settings' && vis(b));
 });
-for (const s of ['provider', 'connect-key', 'connect-download', 'connect-copilot', 'connect-claude', 'connect-local', 'connect-local-found', 'starting']) {
+for (const s of ['provider', 'connect-method', 'connect-key', 'connect-download', 'connect-copilot', 'connect-claude', 'connect-local', 'connect-local-found', 'starting']) {
   await open(`?screen=${s}`);
   ok(await proxyVisible(), `proxy button on ${s}`);
 }
