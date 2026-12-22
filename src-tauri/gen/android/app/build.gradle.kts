@@ -1,3 +1,4 @@
+import com.android.build.gradle.tasks.PackageAndroidArtifact
 import groovy.json.JsonSlurper
 import java.util.Properties
 
@@ -81,6 +82,18 @@ android {
 
 rust {
     rootDirRel = "../../../"
+}
+
+// Write every APK fresh. Updating an earlier one in place leaves the old space of a replaced
+// library behind as padding, which doubled the APK in a reused workspace (#nexus#1136).
+tasks.withType<PackageAndroidArtifact>().configureEach {
+    // Needed with the delete: an incremental run would package only the changed files.
+    outputs.upToDateWhen { false }
+    doFirst {
+        outputDirectory.get().asFile.listFiles { file -> file.extension == "apk" }?.forEach {
+            if (!it.delete()) throw GradleException("Could not delete the earlier APK $it")
+        }
+    }
 }
 
 dependencies {
