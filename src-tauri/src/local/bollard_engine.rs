@@ -251,7 +251,8 @@ impl ContainerEngine for BollardEngine {
                     "reference".to_string(),
                     vec![reference.to_string()],
                 )])),
-                digests: true,
+                // Not `digests: true`: Podman answers that with an empty body,
+                // and both engines list the digests without it.
                 ..Default::default()
             }))
             .await
@@ -517,8 +518,9 @@ impl ContainerEngine for BollardEngine {
                 container,
                 Some(UploadToContainerOptions {
                     path: dir.to_string(),
-                    // Keep the owner and mode written in the archive.
-                    copy_uidgid: Some("1".into()),
+                    // Not `copy_uidgid`: Docker then looks the container's user
+                    // up in its passwd file, which fails for a numeric user.
+                    // Without it the archive's owner and mode are kept.
                     ..Default::default()
                 }),
                 bollard::body_full(archive.into()),
@@ -570,6 +572,70 @@ pub(crate) fn first_file_in_tar(archive: &[u8]) -> EngineResult<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::local::engine::{MountSpec, PortPublish};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// An engine that answers one request with `body`; the task returns the
+    /// request line.
+    async fn one_request_engine(
+        body: &'static str,
+    ) -> (BollardEngine, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0, "the request ended early");
+                request.extend_from_slice(&buf[..n]);
+            }
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            // Take the rest of the upload, so closing does not reset it.
+            while matches!(socket.read(&mut buf).await, Ok(n) if n > 0) {}
+            let text = String::from_utf8_lossy(&request).into_owned();
+            text.lines().next().unwrap_or_default().to_string()
+        });
+        (BollardEngine::connect(&endpoint).unwrap(), server)
+    }
+
+    #[tokio::test]
+    async fn listing_images_does_not_ask_for_digests() {
+        let (engine, server) = one_request_engine("[]").await;
+        assert!(engine
+            .list_images("ghcr.io/x/flow")
+            .await
+            .unwrap()
+            .is_empty());
+        drop(engine);
+        let line = server.await.unwrap();
+        assert!(line.contains("/images/json"), "{line}");
+        assert!(!line.contains("digests=true"), "{line}");
+    }
+
+    #[tokio::test]
+    async fn uploading_does_not_ask_for_a_passwd_lookup() {
+        let (engine, server) = one_request_engine("").await;
+        let file = UploadFile {
+            name: "key".into(),
+            data: b"x".to_vec(),
+            mode: 0o600,
+            uid: 1000,
+            gid: 1000,
+        };
+        engine
+            .upload_files("keeper", "/state", &[file])
+            .await
+            .unwrap();
+        drop(engine);
+        let line = server.await.unwrap();
+        assert!(line.contains("/containers/keeper/archive"), "{line}");
+        assert!(!line.to_lowercase().contains("copyuidgid"), "{line}");
+    }
 
     #[test]
     fn create_body_binds_loopback_and_attaches_the_network() {
