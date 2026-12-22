@@ -293,7 +293,7 @@ mod tests {
             badges: Default::default(),
             badge_tx: tokio::sync::broadcast::channel(64).0,
             proxy: scope_core::infra::proxy::ProxyHandler::new(),
-            tokens: Mutex::new(HashMap::new()),
+            tokens: Default::default(),
             passport_urls: Mutex::new(HashMap::new()),
             metrics: Default::default(),
         });

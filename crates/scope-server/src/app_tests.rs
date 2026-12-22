@@ -31,7 +31,7 @@ fn state(store: Arc<dyn Store>) -> Arc<AppState> {
         badges: Default::default(),
         badge_tx: broadcast::channel(4).0,
         proxy: ProxyHandler::new(),
-        tokens: Mutex::new(HashMap::new()),
+        tokens: Default::default(),
         passport_urls: Mutex::new(HashMap::new()),
         metrics: Default::default(),
     })

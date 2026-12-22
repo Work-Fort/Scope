@@ -12,9 +12,11 @@ use scope_core::domain::Fort;
 use scope_core::infra::proxy::ProxyHandler;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, Mutex};
+
+/// The session the cached `fort-jwt` belongs to; sent with every request.
+const SESSION_COOKIE: &str = "better-auth.session_token=fort";
 
 async fn serve(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -37,16 +39,8 @@ async fn scope(pylon: Option<String>) -> String {
         })
         .await
         .unwrap();
-    let mut tokens = HashMap::new();
-    tokens.insert(
-        "default".to_string(),
-        scope_core::domain::session::FortTokens {
-            jwt: "fort-jwt".into(),
-            refresh_token: String::new(),
-            expiry: Instant::now() + Duration::from_secs(3600),
-            auth_url: String::new(),
-        },
-    );
+    let mut tokens = crate::tokens::TokenCache::default();
+    tokens.insert("default", SESSION_COOKIE, "fort-jwt");
     let state = Arc::new(AppState {
         store,
         discovery: Arc::new(scope_core::infra::discovery::ServiceDiscovery::new()),
@@ -67,7 +61,10 @@ async fn scope(pylon: Option<String>) -> String {
 }
 
 async fn get_theme(scope: &str) -> (StatusCode, String) {
-    let resp = reqwest::get(format!("{scope}/forts/default/api/theme"))
+    let resp = reqwest::Client::new()
+        .get(format!("{scope}/forts/default/api/theme"))
+        .header("cookie", SESSION_COOKIE)
+        .send()
         .await
         .unwrap();
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap();

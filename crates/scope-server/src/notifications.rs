@@ -27,8 +27,6 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const HEALTHY_CONNECTION: Duration = Duration::from_secs(30);
 /// How often discovery is re-read when no `services_tx` update arrives.
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
-/// A cached fort token this close to expiry is not attached.
-const TOKEN_EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
 /// Replay cursor per service name.
 type Cursors = Arc<Mutex<HashMap<String, i64>>>;
@@ -96,14 +94,10 @@ fn next_backoff(current: Duration) -> Duration {
     (current * 2).min(MAX_BACKOFF)
 }
 
-/// The fort's cached token, unless it is (nearly) expired.
+/// The fort's background token, unless it is (nearly) expired.
 async fn fort_token(state: &AppState, fort: &str) -> Option<String> {
-    let tokens = state.tokens.lock().await;
-    tokens
-        .get(fort)
-        .filter(|t| t.expiry > Instant::now() + TOKEN_EXPIRY_MARGIN)
-        .map(|t| t.jwt.clone())
-        .filter(|t| !t.is_empty())
+    let token = state.tokens.lock().await.fresh_background(fort);
+    token.filter(|t| !t.is_empty())
 }
 
 /// Spawns the supervisor; it runs for the life of the process.
@@ -372,7 +366,7 @@ mod tests {
             badges: Default::default(),
             badge_tx: tokio::sync::broadcast::channel(64).0,
             proxy: scope_core::infra::proxy::ProxyHandler::new(),
-            tokens: Mutex::new(HashMap::new()),
+            tokens: Default::default(),
             passport_urls: Mutex::new(HashMap::new()),
             metrics: Default::default(),
         }

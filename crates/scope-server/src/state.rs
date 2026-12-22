@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use scope_core::domain::session::FortTokens;
 use scope_core::domain::{Notification, NotificationsRead, Store, TrackedService};
 use scope_core::infra::discovery::ServiceDiscovery;
 use scope_core::infra::proxy::ProxyHandler;
@@ -19,7 +18,8 @@ pub struct AppState {
     /// Badge count changes, pushed to shell WS clients as `service_badge`.
     pub badge_tx: broadcast::Sender<ServiceBadge>,
     pub proxy: ProxyHandler,
-    pub tokens: Mutex<HashMap<String, FortTokens>>,
+    /// Passport JWTs, per session and per fort for background work.
+    pub tokens: Mutex<crate::tokens::TokenCache>,
     /// Passport URL per fort, set when Pylon returns a passport_url redirect.
     pub passport_urls: Mutex<HashMap<String, String>>,
     /// Prometheus counters and gauges (`/metrics`).

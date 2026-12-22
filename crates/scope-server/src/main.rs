@@ -13,6 +13,7 @@ mod metrics;
 mod notifications;
 mod routes;
 mod state;
+mod tokens;
 
 use state::AppState;
 
@@ -60,7 +61,7 @@ async fn main() {
         badges: Default::default(),
         badge_tx: tokio::sync::broadcast::channel(64).0,
         proxy,
-        tokens: Mutex::new(HashMap::new()),
+        tokens: Default::default(),
         passport_urls: Mutex::new(HashMap::new()),
         metrics: Default::default(),
     });
@@ -119,17 +120,18 @@ async fn main() {
                 loop {
                     let prev = state_clone.discovery.services().await;
                     if fort_clone.pylon.is_some() {
-                        let token = {
-                            let t = state_clone.tokens.lock().await;
-                            t.get(&fort_clone.name).map(|ft| ft.jwt.clone())
-                        };
+                        let token = state_clone.tokens.lock().await.background(&fort_clone.name);
                         let result = state_clone
                             .discovery
                             .probe_and_merge_pylon(&fort_clone, token.as_deref())
                             .await;
                         if let Some(url) = result {
                             if url == "__expired__" {
-                                state_clone.tokens.lock().await.remove(&fort_clone.name);
+                                state_clone
+                                    .tokens
+                                    .lock()
+                                    .await
+                                    .reject_background(&fort_clone.name);
                                 log::info!("cleared expired pylon token for '{}'", fort_clone.name);
                             } else {
                                 state_clone
@@ -154,17 +156,18 @@ async fn main() {
             tokio::spawn(async move {
                 loop {
                     let prev = state_clone.discovery.services().await;
-                    let token = {
-                        let t = state_clone.tokens.lock().await;
-                        t.get(&fort_clone.name).map(|ft| ft.jwt.clone())
-                    };
+                    let token = state_clone.tokens.lock().await.background(&fort_clone.name);
                     let result = state_clone
                         .discovery
                         .fetch_from_pylon(&fort_clone, token.as_deref())
                         .await;
                     if let Some(url) = result {
                         if url == "__expired__" {
-                            state_clone.tokens.lock().await.remove(&fort_clone.name);
+                            state_clone
+                                .tokens
+                                .lock()
+                                .await
+                                .reject_background(&fort_clone.name);
                             log::info!("cleared expired pylon token for '{}'", fort_clone.name);
                         } else {
                             state_clone
