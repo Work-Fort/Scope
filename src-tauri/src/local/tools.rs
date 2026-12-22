@@ -115,7 +115,9 @@ pub async fn run_as_root(
     }
 }
 
-/// Makes a volume's root writable by uid 1000 (a new volume belongs to root).
+/// Gives a volume and everything in it to uid 1000. A new volume belongs to
+/// root, and so does what an engine copies into it from the image of the first
+/// container that mounts it (the login keeper's `bin`). Links are not followed.
 pub async fn chown_volume(
     engine: &dyn ContainerEngine,
     container: &str,
@@ -128,6 +130,7 @@ pub async fn chown_volume(
         image,
         vec![
             "chown".into(),
+            "-hR".into(),
             format!("{HELPER_UID}:{HELPER_UID}"),
             "/target".into(),
         ],
@@ -727,7 +730,9 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 prep.entrypoint.as_ref().unwrap(),
-                &vec!["chown".to_string(), "1000:1000".into(), "/target".into()]
+                &["chown", "-hR", "1000:1000", "/target"]
+                    .map(String::from)
+                    .to_vec()
             );
             assert_eq!(prep.network, NetworkAttach::Default);
         });
