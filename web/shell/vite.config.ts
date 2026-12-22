@@ -24,12 +24,6 @@ export default defineConfig({
         // ESM-only packages. Remotes don't need router context (they receive
         // props from the host's router), so sharing is unnecessary.
         '@voidable/ui': { singleton: true, eager: true },
-        // Deprecated, load-time compatibility only: the shell signs in per fort
-        // with OIDC and never initialises this client, so getUser() is always
-        // null. Sharkfin's remote still imports it with `import: false` and
-        // fails to mount without it. Remove this entry and the dependency once
-        // no supported Sharkfin release imports it (docs/frontend/auth.md).
-        '@workfort/auth': { singleton: true, eager: true },
       },
     }),
   ],

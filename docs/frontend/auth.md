@@ -23,21 +23,13 @@ const username = res.ok ? (await res.json()).identity?.username : undefined;
 
 The path and the response shape belong to your service; other services have their own.
 
-## `@workfort/auth` is deprecated
+## `@workfort/auth` is no longer shared
 
-`@workfort/auth` is the email/password client from before per-fort OIDC. The shell never initialises it, so `getAuthClient().getUser()` (and any `useAuth()` built on it) always gives `null`, and `change` never fires.
+`@workfort/auth` is the email/password client from before per-fort OIDC. The shell never initialised it, so it never had a user, and the shell no longer provides it. A remote that imports it with `import: false` fails to mount.
 
-Don't add it to a remote. To migrate an existing one:
+To migrate a remote that still uses it:
 
 1. Get the user from your own service, as above.
 2. Remove every `@workfort/auth` import, the `shared` entry in `vite.config.ts`, and the dependency.
 
-The shell still shares the package because a remote that imports it with `import: false` fails to mount when the host doesn't provide it. Remotes on 2026-12-22:
-
-| Remote | Uses `@workfort/auth` | Without the shell's copy |
-|---|---|---|
-| Sharkfin | Imports `getAuthClient` (`web/src/lib/hooks.ts`) | Fails to mount |
-| Nexus | Only a `shared` entry in its Vite config | Works |
-| Flow, Hive, Combine | No | Not affected |
-
-The shell can drop it once Sharkfin no longer imports it and every fort runs that Sharkfin release or later. A desktop or Android shell can be newer than the Sharkfin it connects to, so a Sharkfin release alone is not enough.
+Sharkfin's UI needs `v0.132.1` or later: earlier releases import `@workfort/auth` and don't mount in this shell. Update the fort's Sharkfin before the desktop or Android app. Local WorkFort pins a compatible release.

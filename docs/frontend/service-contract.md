@@ -93,7 +93,7 @@ federation({
 
 `import: false` keeps a second copy, and so duplicate custom-element registration, out of your bundle. Omit the entry if you don't use Voidable components.
 
-`@workfort/auth` is **deprecated**: don't add it to a remote. The shell shares it only so that older remotes still load, and its `getUser()` is always `null`. Scope's proxy authenticates requests made through `apiBase`; to show who is signed in, ask your own service (see [Authentication](./auth.md)).
+The shell no longer shares `@workfort/auth`: a remote that imports it with `import: false` fails to mount. Scope's proxy authenticates requests made through `apiBase`; to show who is signed in, ask your own service (see [Authentication](./auth.md)).
 
 SolidJS is **not** shared (#workfort#1086): the shell runs Solid 2 (`solid-js` 2, `@solidjs/web`), and each remote bundles its own Solid runtime (1.x or 2.x) or other framework libraries. A remote must not declare `solid-js` as shared with `import: false`, since the shell provides no copy. Remotes mount into a host-provided element, so no reactive state crosses the boundary.
 
