@@ -382,15 +382,15 @@ mod tests {
         );
         assert_eq!(
             m.adjutant.tools_updater.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.84.2"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.84.3"
         );
         assert_eq!(
             m.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.84.2"
+            "ghcr.io/work-fort/adjutant-acp:v0.84.3"
         );
         assert_eq!(
             m.adjutant.native.image,
-            "ghcr.io/work-fort/adjutant-native:v0.84.2"
+            "ghcr.io/work-fort/adjutant-native:v0.84.3"
         );
         assert_eq!(m.all_images().len(), 8);
     }
@@ -528,7 +528,7 @@ mod tests {
                 ),
                 (
                     "adjutant-acp".into(),
-                    img("ghcr.io/work-fort/adjutant-acp:v0.84.2", Some(D1)),
+                    img("ghcr.io/work-fort/adjutant-acp:v0.84.4", Some(D1)),
                 ),
                 (
                     "flow".into(),
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!(out.service("flow").unwrap(), m.service("flow").unwrap());
         assert_eq!(
             out.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.84.2"
+            "ghcr.io/work-fort/adjutant-acp:v0.84.4"
         );
         let wrong = ChannelManifest {
             schema: "x".into(),
