@@ -131,3 +131,9 @@ form.wizard__screen > void-button { align-self: stretch; }
 .wizard void-button.wizard__proxy-btn[hidden] { display: none; }
 .wizard__file { display: none; }
 .wizard__caption { color: var(--void-color-text-tertiary); font-size: var(--void-text-sm); overflow-wrap: anywhere; }
+
+.wizard__stack { display: flex; flex-direction: column; gap: var(--void-space-2); align-items: flex-start; }
+.wizard__actions { display: flex; align-items: center; gap: var(--void-space-2); }
+.wizard__link { color: var(--void-color-text-link, var(--void-color-accent, currentColor)); overflow-wrap: anywhere; }
+.wizard__code { font-family: var(--void-font-mono, monospace); font-size: var(--void-text-lg, 1.25rem); letter-spacing: 0.08em; }
+.wizard__select { overflow-wrap: anywhere; user-select: all; font-family: var(--void-font-mono, monospace); }

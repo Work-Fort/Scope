@@ -97,6 +97,10 @@ function fakes(over: Partial<WizardDeps> = {}) {
     openFort: () => void calls.push('openFort'),
     openGeneral: () => void calls.push('openGeneral'),
     openTeamFort: () => void calls.push('openTeamFort'),
+    localStatus: async () => ({ initialized: true, port_base: 16180, pylon_url: null, services: [], keepers: [] }),
+    downloadTools: async () => ({ exit_code: 0, outcome: null }),
+    hive: {} as WizardDeps['hive'],
+    seal: async () => 'sealed',
     onBootProgress: async () => () => {},
     ...over,
   };

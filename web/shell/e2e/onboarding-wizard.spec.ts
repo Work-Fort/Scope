@@ -28,10 +28,12 @@ interface Options {
   engine?: boolean;
   servers?: unknown[];
   theme?: 'dark' | 'light';
+  /** The sign-in keeper is on (`local_status` lists it) and Hive is faked. */
+  hive?: HiveFake;
 }
 
 /** Tauri v2 IPC with the Local WorkFort commands the wizard calls; everything on `window.__wz`. */
-function installTauriMock(opts: { initFailures: number; engine: boolean; servers: unknown[] }): void {
+function installTauriMock(opts: { initFailures: number; engine: boolean; servers: unknown[]; keepers: boolean }): void {
   const w = window as any;
   const nativeFetch = window.fetch.bind(window);
   let next = 1;
@@ -125,6 +127,26 @@ function installTauriMock(opts: { initFailures: number; engine: boolean; servers
         }
         case 'local_start':
           return { initialized: true, port_base: 16180, pylon_url: 'http://127.0.0.1:16180', services: [] };
+        case 'local_status':
+          return {
+            initialized: wz.initialized,
+            port_base: 16180,
+            pylon_url: null,
+            services: [],
+            keepers: opts.keepers ? [{ name: 'login-keeper', enabled: true, has_key: true, state: 'running' }] : [],
+          };
+        case 'local_download_tools': {
+          const names = args.kind === 'claude' ? ['claude', 'claude-agent-acp'] : ['agy'];
+          return {
+            exit_code: 0,
+            outcome: {
+              ok: true,
+              interrupted: false,
+              network_problem: false,
+              tools: names.map((name) => ({ name, state: 'ok', ok: true })),
+            },
+          };
+        }
         case 'local_scan_llm_servers':
           return wz.servers;
         case 'local_get_network_config':
@@ -148,6 +170,107 @@ function installTauriMock(opts: { initFailures: number; engine: boolean; servers
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
 }
 
+const HIVE = '/forts/local/api/hive';
+/** The public key of a throw-away age identity: the answer is really encrypted to it. */
+const AGE_KEY = 'age1fwa53dqzy5fmfe4ham0hnalydd4vx0vs82z0whg9wkxwew889qssue55tq';
+const LINK = 'https://sign-in.example/oauth?state=LINK-SECRET-31';
+const USER_CODE = 'CODE-SECRET-7788';
+const ANSWER = 'ANSWER-SECRET-5502';
+const IN_TWO_HOURS = '2026-12-21T12:00:00Z';
+
+/** What Hive answers; the tests change `snap` to play the keeper. */
+interface HiveFake {
+  settings: Record<string, unknown>;
+  accounts: { name: string; kind: string; keeper?: string | null }[];
+  snap: Record<string, unknown>;
+  models: unknown[];
+  profile: Record<string, unknown> | null;
+  saved: Record<string, unknown> | null;
+  sealed: { request_id: string; sealed: string }[];
+  /** What happens when the answer arrives (the keeper checking it). */
+  onSealed?: (h: HiveFake) => void;
+  failProfile: boolean;
+  starts: string[];
+}
+
+const newHive = (): HiveFake => ({
+  settings: { default_login_keeper: 'login-keeper', local_worker_team_id: 'team-local' },
+  accounts: [],
+  snap: { state: 'sign_in_required', connected: false },
+  models: [],
+  profile: null,
+  saved: null,
+  sealed: [],
+  failProfile: false,
+  starts: [],
+});
+
+const signInRequest = (over: Record<string, unknown> = {}) => ({
+  request_id: 'req-1',
+  account_id: 'antigravity',
+  host_id: 'host-1',
+  public_key: AGE_KEY,
+  expires_at: IN_TWO_HOURS,
+  url: LINK,
+  user_code: USER_CODE,
+  needs_input: true,
+  ...over,
+});
+
+async function routeHive(page: Page, hive: HiveFake) {
+  await page.route(
+    (u) => u.pathname.startsWith(HIVE),
+    async (r) => {
+      const req = r.request();
+      const path = new URL(req.url()).pathname.slice(HIVE.length);
+      const m = req.method();
+      const json = (body: unknown, status = 200) => r.fulfill({ status, json: body });
+      if (path === '/v1/catalog/sign-in-settings') return json(hive.settings);
+      if (path === '/v1/catalog/accounts' && m === 'GET') return json(hive.accounts);
+      if (path === '/v1/catalog/accounts' && m === 'POST') {
+        hive.accounts.push(req.postDataJSON());
+        return json(req.postDataJSON(), 201);
+      }
+      const acct = path.match(/^\/v1\/catalog\/accounts\/([^/]+)\/(sign-in(?:\/start|\/sealed)?|models)$/);
+      if (acct) {
+        const [, name, what] = acct;
+        if (what === 'sign-in' && m === 'GET') return json(hive.snap);
+        if (what === 'sign-in/start' && m === 'POST') {
+          hive.starts.push(name);
+          return json({}, 202);
+        }
+        if (what === 'sign-in/sealed' && m === 'POST') {
+          hive.sealed.push(req.postDataJSON());
+          hive.onSealed?.(hive);
+          return json({}, 202);
+        }
+        if (what === 'models') return json(hive.models);
+      }
+      if (path === '/v1/teams/team-local/profile') {
+        // Like Hive: 200 with `{team_id, profile?, ...}`, also with no default.
+        if (m === 'GET') {
+          return json(
+            hive.profile
+              ? { team_id: 'team-local', profile: hive.profile, updated_at: 'then', updated_by: 'someone' }
+              : { team_id: 'team-local' },
+          );
+        }
+        if (m === 'PUT') {
+          if (hive.failProfile) return json({ title: 'Error', detail: 'Hive could not save the default' }, 500);
+          const body = req.postDataJSON() as Record<string, unknown>;
+          const extra = Object.keys(body).filter((k) => !['account', 'model', 'settings'].includes(k));
+          if (extra.length > 0) {
+            return json({ title: 'Unprocessable Entity', detail: `unexpected property: ${extra.join(', ')}` }, 422);
+          }
+          hive.saved = body;
+          return json({ team_id: 'team-local', profile: body });
+        }
+      }
+      return json({ title: 'Not Found', detail: 'no such route' }, 404);
+    },
+  );
+}
+
 interface Flow {
   providers: { id: string; body: any }[];
   tests: string[];
@@ -162,6 +285,7 @@ async function setup(page: Page, flow: Flow, opts: Options = {}) {
       initFailures: opts.initFailures ?? 0,
       engine: opts.engine ?? true,
       servers: opts.servers ?? [],
+      keepers: !!opts.hive,
     });
   }
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
@@ -178,7 +302,7 @@ async function setup(page: Page, flow: Flow, opts: Options = {}) {
   );
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
   await page.route(
-    (u) => u.pathname.startsWith('/forts/') && u.pathname.includes('/api/') && !u.pathname.includes('/flow/'),
+    (u) => u.pathname.startsWith('/forts/') && u.pathname.includes('/api/') && !u.pathname.includes('/flow/') && !u.pathname.includes('/hive/'),
     async (r) => {
       const path = new URL(r.request().url()).pathname.replace(/^\/forts\/[^/]+\/api/, '');
       if (path === '/services') return r.fulfill({ json: { fort: 'x', services: [], conflicts: [] } });
@@ -187,6 +311,7 @@ async function setup(page: Page, flow: Flow, opts: Options = {}) {
       return r.fulfill({ status: 404, body: 'not found' });
     },
   );
+  if (opts.hive) await routeHive(page, opts.hive);
   await page.route(
     (u) => u.pathname.startsWith(FLOW),
     async (r) => {
@@ -260,7 +385,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     await shot(page, 'provider', 'dark');
     // The list holds what part 1 can connect; no sign-in rows.
     await expect(page.locator('void-row[data-provider]')).toHaveCount(3);
-    await expect(page.getByText('Antigravity')).toHaveCount(0);
+    await expect(page.locator('void-row', { hasText: 'Antigravity' })).toHaveCount(0);
     await expect(page.getByText('GitHub Copilot')).toHaveCount(0);
 
     // Choosing a row goes straight on, with no extra click.
@@ -497,6 +622,136 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
   });
 });
 
+/** The page holds no secret of the sign-in once it is over: storage, URL, saved state. */
+async function noSignInSecretLeft(page: Page) {
+  const stored = await page.evaluate(() =>
+    JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + location.href + JSON.stringify((window as any).__wz.state),
+  );
+  for (const secret of [LINK, 'LINK-SECRET-31', USER_CODE, ANSWER]) expect(stored).not.toContain(secret);
+  expect(JSON.stringify(await calls(page))).not.toContain(ANSWER);
+}
+
+/** The keeper's side: connected once the answer arrived. */
+function keeperAccepts(hive: HiveFake) {
+  hive.onSealed = (h) => {
+    h.snap = { state: 'connected', connected: true, updated_at: 'u-done' };
+  };
+}
+
+test.describe('onboarding wizard, Antigravity and Claude', () => {
+  async function toList(page: Page, hive: HiveFake) {
+    await setup(page, newFlow(), { hive });
+    await page.goto('/');
+    await page.locator('[data-wizard-start]').click();
+    await screenIs(page, 'provider');
+  }
+
+  test('the list has the two sign-in rows in order, only when the keeper is on', async ({ page }) => {
+    await toList(page, newHive());
+    await expect(page.locator('void-row[data-provider]')).toHaveCount(5);
+    const ids = await page.locator('void-row[data-provider]').evaluateAll((rows) => rows.map((r) => (r as HTMLElement).dataset.provider));
+    expect(ids).toEqual(['openai', 'antigravity', 'anthropic', 'claude', 'local']);
+    await expect(page.locator('void-row[data-provider="antigravity"]')).toContainText('Recommended');
+    await expect(page.locator('void-row[data-provider="claude"]')).toContainText('Claude subscription');
+    await expect(page.locator('void-row[data-provider]', { hasText: /copilot/i })).toHaveCount(0);
+  });
+
+  test('no keeper: the list is as before', async ({ page }) => {
+    await setup(page, newFlow());
+    await page.goto('/');
+    await page.locator('[data-wizard-start]').click();
+    await screenIs(page, 'provider');
+    await expect(page.locator('void-row[data-provider]')).toHaveCount(3);
+  });
+
+  test('Antigravity: list to ready, nothing downloaded before the click, no secret kept', async ({ page }) => {
+    const hive = newHive();
+    keeperAccepts(hive);
+    await toList(page, hive);
+    await page.locator('void-row[data-provider="antigravity"]').click();
+    await screenIs(page, 'connect-download');
+    await expect(page.getByText('WorkFort downloads Antigravity from the official Google release site, about 150 MB.')).toBeVisible();
+    await expect(page.locator('[name="connect-download"]').getByText('Every agent using this account can read its sign-in folder.')).toBeVisible();
+    expect(await names(page)).not.toContain('local_download_tools');
+
+    await page.locator('[name="connect-download"] [data-wizard-download]').click();
+    await screenIs(page, 'sign-in');
+    expect((await calls(page)).filter((c) => c.cmd === 'local_download_tools').map((c) => c.args.kind)).toEqual(['antigravity']);
+    expect(hive.accounts).toEqual([{ name: 'antigravity', kind: 'agy-acp', keeper: 'login-keeper' }]);
+    expect(hive.starts).toEqual(['antigravity']);
+    await expect(page.locator('[data-signin-preparing]')).toBeVisible();
+
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: '2026-12-21T10:00:00Z', request: signInRequest() };
+    const link = page.locator('[data-signin-url]');
+    await expect(link).toBeVisible({ timeout: 10_000 });
+    await expect(link).toHaveAttribute('href', LINK);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    await expect(page.locator('[data-signin-user-code]')).toHaveText(USER_CODE);
+    await expect(page.getByText('The whole address of the last page also works', { exact: false })).toBeVisible();
+
+    await page.locator('[data-signin-answer] input').fill(`  ${ANSWER}  `);
+    await page.keyboard.press('Enter');
+    await screenIs(page, 'ready');
+    expect(hive.sealed).toHaveLength(1);
+    expect(hive.sealed[0].request_id).toBe('req-1');
+    // A real age file, which does not contain the answer.
+    const raw = Buffer.from(hive.sealed[0].sealed, 'base64').toString('latin1');
+    expect(raw.startsWith('age-encryption.org/v1')).toBe(true);
+    expect(raw).not.toContain(ANSWER);
+    expect(hive.saved).toMatchObject({ account: 'antigravity' });
+    await expect(page.locator('[data-signin-answer] input')).toHaveCount(0);
+    await noSignInSecretLeft(page);
+
+    await page.locator('[data-wizard-open]').click();
+    await expect.poll(() => page.url()).toContain('/forts/local/chat');
+    expect(await page.evaluate(() => (window as any).__wz.state)).toMatchObject({ done: true, providerSaved: true });
+  });
+
+  test('Claude: list to ready with the first listed model', async ({ page }) => {
+    const hive = newHive();
+    keeperAccepts(hive);
+    hive.models = [{ id: 'claude-opus-hidden', hidden: true }, { id: 'claude-listed-one' }, { id: 'claude-listed-two' }];
+    await toList(page, hive);
+    await page.locator('void-row[data-provider="claude"]').click();
+    await screenIs(page, 'connect-claude');
+    await expect(page.getByText('We recommend an Anthropic API account for WorkFort agents; Claude subscription sign-in is available if you prefer it.')).toBeVisible();
+    await page.locator('[name="connect-claude"] [data-wizard-download]').click();
+    await screenIs(page, 'sign-in');
+    expect((await calls(page)).filter((c) => c.cmd === 'local_download_tools').map((c) => c.args.kind)).toEqual(['claude']);
+    expect(hive.accounts).toEqual([{ name: 'claude', kind: 'claude-acp', keeper: 'login-keeper' }]);
+    await expect(page.getByText('The whole address of the last page also works', { exact: false })).toHaveCount(0);
+
+    hive.snap = {
+      state: 'sign_in_required',
+      connected: false,
+      start_requested_at: '2026-12-21T10:00:00Z',
+      request: signInRequest({ account_id: 'claude', user_code: null }),
+    };
+    await expect(page.locator('[data-signin-url]')).toBeVisible({ timeout: 10_000 });
+    await page.locator('[data-signin-answer] input').fill(ANSWER);
+    await page.locator('[data-signin-send]').click();
+    await screenIs(page, 'ready');
+    expect(hive.saved).toEqual({ account: 'claude', model: 'claude-listed-one' });
+    await noSignInSecretLeft(page);
+  });
+
+  test('a connected account skips the sign-in; Back from the sign-in screen returns to the connect screen', async ({ page }) => {
+    const hive = newHive();
+    hive.accounts = [{ name: 'antigravity', kind: 'agy-acp', keeper: 'login-keeper' }];
+    await toList(page, hive);
+    await page.locator('void-row[data-provider="antigravity"]').click();
+    await page.locator('[name="connect-download"] [data-wizard-download]').click();
+    await screenIs(page, 'sign-in');
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: '2026-12-21T10:00:00Z', request: signInRequest() };
+    await expect(page.locator('[data-signin-url]')).toBeVisible({ timeout: 10_000 });
+    await page.locator('void-button[aria-label="Back"]').click();
+    await screenIs(page, 'connect-download');
+    await expect(page.locator('[data-signin-url]')).toHaveCount(0);
+    await noSignInSecretLeft(page);
+  });
+});
+
 test.describe('no wizard', () => {
   test('someone who already has a fort goes to it', async ({ page }) => {
     await setup(page, newFlow(), { forts: ['home'] });
@@ -590,5 +845,94 @@ for (const theme of ['dark', 'light'] as const) {
     await page.locator('[data-wizard-start]').click();
     await screenIs(page, 'fix-engine');
     await shot(page, 'fix-engine', theme);
+  });
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`review screenshots, ${theme}: Antigravity and Claude`, async ({ page }) => {
+    test.skip(!SHOTS, 'set ONBOARDING_SCREENSHOTS=<dir>');
+    test.setTimeout(120_000);
+    const hive = newHive();
+    hive.models = [{ id: 'claude-listed-one' }];
+    await page.clock.install({ time: new Date('2026-12-21T10:00:00Z') });
+    await setup(page, newFlow(), { theme, hive });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/');
+    await page.locator('[data-wizard-start]').click();
+    await screenIs(page, 'provider');
+    await expect(page.locator('void-row[data-provider]')).toHaveCount(5);
+    await shot(page, 'provider-sign-in', theme);
+
+    await page.locator('void-row[data-provider="claude"]').click();
+    await screenIs(page, 'connect-claude');
+    await shot(page, 'connect-claude', theme);
+    await page.locator('void-button[aria-label="Back"]').click();
+    await page.locator('void-row[data-provider="antigravity"]').click();
+    await screenIs(page, 'connect-download');
+    await shot(page, 'connect-download', theme);
+
+    const waitFor = async (selector: string) => expect(page.locator(selector)).toBeVisible({ timeout: 15_000 });
+    const poll = () => page.clock.fastForward(3500);
+    await page.locator('[name="connect-download"] [data-wizard-download]').click();
+    await screenIs(page, 'sign-in');
+    await waitFor('[data-signin-preparing]');
+    await shot(page, 'sign-in-preparing', theme);
+
+    await page.clock.fastForward(61_000);
+    await waitFor('[data-signin-slow]');
+    await shot(page, 'sign-in-slow', theme);
+
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: '2026-12-21T10:00:00Z', request: signInRequest() };
+    await poll();
+    await waitFor('[data-signin-url]');
+    await shot(page, 'sign-in-link', theme);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, 'sign-in-link', theme, true);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    await page.locator('[data-signin-answer] input').fill('typed-code');
+    await page.locator('[data-signin-send]').click();
+    await waitFor('[data-signin-checking]');
+    // The link and the code are used up once the code is sent.
+    await expect(page.locator('[data-signin-url], [data-signin-copy-link], [data-signin-user-code], [data-signin-copy-code]')).toHaveCount(0);
+    await shot(page, 'sign-in-checking', theme);
+    await page.clock.fastForward(3 * 60_000 + 5000);
+    await waitFor('[data-signin-try-again]');
+    await expect(page.locator('[data-signin-checking]')).toContainText('taking longer than usual');
+    await shot(page, 'sign-in-checking-slow', theme);
+
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: '2026-12-21T10:00:00Z', request: signInRequest({ request_id: 'req-2', user_code: 'NEW-CODE-1' }) };
+    await poll();
+    await waitFor('[data-signin-new-link]');
+    await shot(page, 'sign-in-new-link', theme);
+
+    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: 'u1' };
+    await poll();
+    await waitFor('[data-signin-failed]');
+    await shot(page, 'sign-in-failed', theme);
+
+    hive.snap = { state: 'failed', connected: true, reason: 'the code was not accepted', updated_at: 'u2' };
+    await poll();
+    await waitFor('[data-signin-still-works]');
+    await shot(page, 'sign-in-still-works', theme);
+
+    // Try again, and let that start run out.
+    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: 'u3', start_requested_at: '2026-12-21T10:00:00Z' };
+    await page.locator('[data-signin-try-again]').click();
+    await waitFor('[data-signin-preparing]');
+    await page.clock.fastForward(5 * 60_000 + 5000);
+    await waitFor('[data-signin-expired]');
+    await shot(page, 'sign-in-expired', theme);
+
+    // The model cannot be saved: the reason and Try again, no new sign-in.
+    hive.failProfile = true;
+    hive.snap = { state: 'connected', connected: true, updated_at: 'u3' };
+    await page.locator('[data-signin-try-again]').click();
+    await waitFor('[data-signin-finish-error]');
+    await shot(page, 'sign-in-model-error', theme);
+    hive.failProfile = false;
+    await page.locator('[data-signin-retry-finish]').click();
+    await screenIs(page, 'ready');
+    await shot(page, 'ready-sign-in', theme);
   });
 }
