@@ -13,3 +13,5 @@ services, no credentials, no dependencies beyond Node 22 or later.
 - `.github/workflows/arcade-localhost-probe.yml` runs it on Linux, Windows and macOS.
 
 A green job means every browser was measured, not that every check passed: read the table.
+
+Results: [RESULTS.md](RESULTS.md).

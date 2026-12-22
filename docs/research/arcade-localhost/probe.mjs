@@ -161,9 +161,16 @@ async function measure(browser, server, ports, hostsEntry = false) {
       if (browser.keepsProfile) {
         await browser.quit();
         await browser.start();
-        const restart = await visit(auth(a), 'read');
+        let restart = await visit(auth(a), 'read');
+        if (restart.failure) {
+          // Seen once: Edge hung on its own new-tab page before opening ours.
+          detail.restartFirstTry = restart;
+          restart = await visit(auth(a), 'read');
+        }
         detail.restart = restart;
-        verdict.indexedDb = afterReload && restart.idbBefore === want ? 'pass' : 'FAIL';
+        if (!afterReload) verdict.indexedDb = 'FAIL';
+        else if (restart.failure) verdict.indexedDb = 'reload only, restart not measured';
+        else verdict.indexedDb = restart.idbBefore === want ? 'pass' : 'FAIL';
       } else {
         verdict.indexedDb = afterReload ? 'reload only' : 'FAIL';
         detail.restart = 'safaridriver sessions are private and thrown away, so a restart says nothing';
