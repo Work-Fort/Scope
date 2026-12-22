@@ -1,5 +1,7 @@
 # Getting Started: SolidJS Service Frontend
 
+> **Outdated:** this guide uses the retired `@workfort/ui*` packages and the deprecated `@workfort/auth`. Don't install or share them, and ignore the auth examples below: the user they read is always `null`. Follow the [Service Contract](../service-contract.md), [Shared Packages](../shared-packages.md) and [Authentication](../auth.md) instead.
+
 This guide walks you through building a service frontend in SolidJS. The result is a Module Federation remote that runs alongside the shell and other services.
 
 By the end, you'll have a working service with shared auth, UI components, and hot-reload development.

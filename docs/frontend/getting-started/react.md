@@ -1,5 +1,7 @@
 # React Getting Started
 
+> **Outdated:** this guide uses the retired `@workfort/ui*` packages and the deprecated `@workfort/auth`. Don't install or share them, and ignore the auth examples below: the user they read is always `null`. Follow the [Service Contract](../service-contract.md), [Shared Packages](../shared-packages.md) and [Authentication](../auth.md) instead.
+
 Build a React service frontend for WorkFort.
 
 ## 1. Scaffold

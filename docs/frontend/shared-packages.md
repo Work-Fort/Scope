@@ -1,6 +1,6 @@
 # Shared Packages
 
-Scope and all WorkFort service frontends (Sharkfin, Nexus, etc.) use **Voidable** (`https://voidable.dev`) for UI components and theming, shared alongside `@workfort/auth` via Module Federation singleton sharing.
+Scope and all WorkFort service frontends (Sharkfin, Nexus, etc.) use **Voidable** (`https://voidable.dev`) for UI components and theming, shared via Module Federation singleton sharing.
 
 > **Retired packages:** The legacy `@workfort/ui` (`wf-*`) and `@workfort/ui-{react,solid,svelte,vue}` packages have been retired and removed from this repository now that Scope, Sharkfin (`v0.11.0+`), and Nexus (`v0.13.0+`) have all migrated to Voidable.
 
@@ -8,12 +8,12 @@ Scope and all WorkFort service frontends (Sharkfin, Nexus, etc.) use **Voidable*
 
 ## Module Federation Singletons (`web/shell/vite.config.ts`)
 
-Scope's shell eagerly provides these shared singletons; service MF remotes should mark them `import: false` so they do not bundle duplicate copies:
+Scope's shell eagerly provides these shared singletons. Service MF remotes should mark `@voidable/ui` as `import: false` so they do not bundle a duplicate copy:
 
 | Package | Version | Role |
 |---|---|---|
 | `@voidable/ui` | `^0.30.0` | Custom elements (`void-*`, Light DOM Lit 3) |
-| `@workfort/auth` | `^0.1.0` | Shared auth client contract |
+| `@workfort/auth` | `^0.1.0` | **Deprecated**, for older remotes only: never has a user |
 
 SolidJS is not shared: the shell runs Solid 2, and SolidJS remotes bundle their own `solid-js` (1.x or 2.x).
 
@@ -54,6 +54,6 @@ voidable check <path...>  # Validate <void-*> markup against the manifest
 
 ---
 
-## `@workfort/auth`
+## `@workfort/auth` (deprecated)
 
-Shared auth client interface (`getAuthClient()`, `AuthClient`, `UserInfo`) for web BFF and Tauri sessions.
+The old email/password client. The shell never initialises it, so it has no user. Don't use it in new code; see [Authentication](./auth.md#workfortauth-is-deprecated).
