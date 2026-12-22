@@ -65,7 +65,7 @@
   },
   "keepers": {
     "auth-keeper": { "enabled": false },
-    "login-keeper": { "enabled": false }
+    "login-keeper": { "enabled": false, "kinds": ["claude-acp", "agy-acp"] }
   },
   "tools": {
     "volume": "workfort-tools",

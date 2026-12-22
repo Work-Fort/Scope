@@ -34,7 +34,7 @@ interface Options {
 }
 
 /** Tauri v2 IPC with the Local WorkFort commands the wizard calls; everything on `window.__wz`. */
-function installTauriMock(opts: { initFailures: number; engine: boolean; servers: unknown[]; keepers: boolean }): void {
+function installTauriMock(opts: { initFailures: number; engine: boolean; servers: unknown[]; keepers: boolean; kinds: string[] }): void {
   const w = window as any;
   const nativeFetch = window.fetch.bind(window);
   let next = 1;
@@ -135,11 +135,12 @@ function installTauriMock(opts: { initFailures: number; engine: boolean; servers
             pylon_url: null,
             services: [],
             keepers: opts.keepers
-              ? ['auth-keeper', 'login-keeper'].map((name) => ({ name, enabled: true, has_key: true, state: 'running' }))
+              ? ['auth-keeper', 'login-keeper'].map((name) => ({ name, enabled: true, has_key: true, state: 'running', kinds: name === 'login-keeper' ? opts.kinds : [] }))
               : [],
           };
         case 'local_download_tools': {
-          const names = args.kind === 'claude' ? ['claude', 'claude-agent-acp'] : ['agy'];
+          const byKind: Record<string, string[]> = { claude: ['claude', 'claude-agent-acp'], github_copilot: ['copilot'] };
+          const names = byKind[args.kind] ?? ['agy'];
           return {
             exit_code: 0,
             outcome: {
@@ -196,6 +197,8 @@ const IN_TWO_HOURS = new Date(STARTED.getTime() + 2 * 3_600_000).toISOString();
 
 /** What Hive answers; the tests change `snap` to play the keeper. */
 interface HiveFake {
+  /** The account kinds that the stack's login keeper serves (`local_status`). */
+  kinds: string[];
   settings: Record<string, unknown>;
   accounts: { name: string; kind: string; keeper?: string | null }[];
   snap: Record<string, unknown>;
@@ -210,6 +213,7 @@ interface HiveFake {
 }
 
 const newHive = (): HiveFake => ({
+  kinds: ['claude-acp', 'agy-acp', 'github-copilot'],
   settings: { default_keeper: 'auth-keeper', default_login_keeper: 'login-keeper', local_worker_team_id: 'team-local' },
   accounts: [],
   snap: { state: 'sign_in_required', connected: false },
@@ -232,6 +236,12 @@ const signInRequest = (over: Record<string, unknown> = {}) => ({
   needs_input: true,
   ...over,
 });
+
+/** A device sign-in: the code is typed on GitHub's page, nothing comes back. */
+const DEVICE_LINK = 'https://github.com/login/device';
+const DEVICE_CODE = 'WDJB-MJHT';
+const deviceRequest = () =>
+  signInRequest({ account_id: 'copilot', url: DEVICE_LINK, user_code: DEVICE_CODE, needs_input: false });
 
 async function routeHive(page: Page, hive: HiveFake) {
   await page.route(
@@ -302,6 +312,7 @@ async function setup(page: Page, flow: Flow, opts: Options = {}) {
       engine: opts.engine ?? true,
       servers: opts.servers ?? [],
       keepers: !!opts.hive,
+      kinds: opts.hive?.kinds ?? [],
     });
   }
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
@@ -672,6 +683,7 @@ test.describe('onboarding wizard, subscription or API key', () => {
       'OpenAI',
       'Antigravity',
       'Claude',
+      'GitHub Copilot',
       'Local or compatible model',
     ]);
     await expect(rows.nth(0)).toContainText('Recommended');
@@ -842,6 +854,57 @@ test.describe('onboarding wizard, subscription or API key', () => {
     await screenIs(page, 'ready');
     expect(hive.saved).toEqual({ account: 'claude', model: 'claude-listed-one' });
     await noSignInSecretLeft(page);
+  });
+
+  test('GitHub Copilot: a link and a one-time code, then ready by itself; nothing is typed here', async ({ page }) => {
+    const hive = newHive();
+    hive.models = [{ id: 'copilot-listed-one' }];
+    await page.addInitScript(() => {
+      const copied: string[] = ((window as any).__copied = []);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t: string) => void copied.push(t) } });
+    });
+    await toList(page, hive);
+    await page.locator('void-row[data-provider="copilot"]').click();
+    await screenIs(page, 'connect-copilot');
+    const connect = page.locator('[name="connect-copilot"]');
+    await expect(connect.getByRole('heading')).toHaveText('Connect GitHub Copilot');
+    await expect(connect.getByText('WorkFort downloads GitHub Copilot from the official GitHub release site, about 150 MB.')).toBeVisible();
+    await expect(connect.getByText('Every agent using this account can read its sign-in folder.')).toBeVisible();
+    expect(await names(page)).not.toContain('local_download_tools');
+
+    await connect.locator('[data-wizard-download]').click();
+    await screenIs(page, 'sign-in');
+    expect((await calls(page)).filter((c) => c.cmd === 'local_download_tools').map((c) => c.args.kind)).toEqual(['github_copilot']);
+    expect(hive.accounts).toEqual([{ name: 'copilot', kind: 'github-copilot', keeper: 'login-keeper' }]);
+    expect(hive.starts).toEqual(['copilot']);
+
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: STARTED_AT, request: deviceRequest() };
+    await expect(page.locator('[data-signin-url]')).toHaveAttribute('href', DEVICE_LINK, { timeout: 10_000 });
+    await expect(page.locator('[data-signin-user-code]')).toHaveText(DEVICE_CODE);
+    await expect(page.locator('[data-signin-waiting]')).toBeVisible();
+    await expect(page.locator('[data-signin-answer], [data-signin-send]')).toHaveCount(0);
+    await page.locator('[data-signin-copy-code]').click();
+    await expect(page.getByText('Code copied.')).toBeVisible();
+    expect(await page.evaluate(() => (window as any).__copied)).toEqual([DEVICE_CODE]);
+
+    // The person typed the code on GitHub's page; the keeper has the token.
+    hive.snap = { state: 'connected', connected: true };
+    await screenIs(page, 'ready');
+    expect(hive.saved).toEqual({ account: 'copilot', model: 'copilot-listed-one' });
+    expect(hive.sealed).toEqual([]);
+    const kept = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage, s: (window as any).__wz.state }));
+    expect(kept).not.toContain(DEVICE_CODE);
+  });
+
+  test('GitHub Copilot is not listed when the login keeper does not serve it', async ({ page }) => {
+    const hive = newHive();
+    hive.kinds = ['claude-acp', 'agy-acp'];
+    await toList(page, hive);
+    await expect(page.locator('void-row[data-provider="claude"]')).toBeVisible();
+    await page.locator('void-row[data-provider="claude"]').click();
+    await screenIs(page, 'connect-method');
+    await expect(page.locator('void-row[data-method="subscription"]')).toBeVisible();
+    await expect(page.locator('void-row[data-provider="copilot"]')).toHaveCount(0);
   });
 
   test('a connected account skips the sign-in; Back from the sign-in screen returns to the connect screen', async ({ page }) => {
@@ -1065,5 +1128,26 @@ for (const theme of ['dark', 'light'] as const) {
     await page.locator('[data-signin-retry-finish]').click();
     await screenIs(page, 'ready');
     await shot(page, 'ready-sign-in', theme);
+  });
+
+  test(`review screenshots, ${theme}: GitHub Copilot`, async ({ page }) => {
+    test.skip(!SHOTS, 'set ONBOARDING_SCREENSHOTS=<dir>');
+    const hive = newHive();
+    await page.clock.install({ time: STARTED });
+    await setup(page, newFlow(), { theme, hive });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/');
+    await page.locator('[data-wizard-start]').click();
+    await page.locator('void-row[data-provider="copilot"]').click();
+    await screenIs(page, 'connect-copilot');
+    await shot(page, 'connect-copilot', theme);
+    await page.locator('[name="connect-copilot"] [data-wizard-download]').click();
+    await screenIs(page, 'sign-in');
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: STARTED_AT, request: deviceRequest() };
+    await page.clock.fastForward(3500);
+    await expect(page.locator('[data-signin-waiting]')).toBeVisible({ timeout: 15_000 });
+    await shot(page, 'sign-in-copilot', theme);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot(page, 'sign-in-copilot', theme, true);
   });
 }

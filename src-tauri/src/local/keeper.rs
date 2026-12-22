@@ -308,6 +308,9 @@ pub struct KeeperStatus {
     /// This install has the keeper's key (an install set up before Pylon
     /// `v0.21.0` has none; only `local_reset` can fix that).
     pub has_key: bool,
+    /// The account kinds it signs in, from `local-stack.json`; empty when not listed.
+    #[serde(default)]
+    pub kinds: Vec<String>,
     /// Engine state (`running`, `exited`, …) or `missing`.
     pub state: String,
 }
@@ -351,6 +354,12 @@ impl Orchestrator {
                     name: d.name.into(),
                     enabled: self.manifest.keeper_enabled(d.name),
                     has_key,
+                    kinds: self
+                        .manifest
+                        .keepers
+                        .get(d.name)
+                        .map(|k| k.kinds.clone())
+                        .unwrap_or_default(),
                     state: containers
                         .get(&container)
                         .map(|c| c.state.clone())
@@ -705,17 +714,23 @@ mod tests {
     const LOGIN: &str = "workfort-login-keeper";
 
     fn set_switch(h: &mut Harness, enabled: bool) {
-        h.orch
-            .manifest
-            .keepers
-            .insert("auth-keeper".into(), KeeperSwitch { enabled });
+        h.orch.manifest.keepers.insert(
+            "auth-keeper".into(),
+            KeeperSwitch {
+                enabled,
+                ..Default::default()
+            },
+        );
     }
 
     fn set_login_switch(h: &mut Harness, enabled: bool) {
-        h.orch
-            .manifest
-            .keepers
-            .insert("login-keeper".into(), KeeperSwitch { enabled });
+        h.orch.manifest.keepers.insert(
+            "login-keeper".into(),
+            KeeperSwitch {
+                enabled,
+                ..Default::default()
+            },
+        );
     }
 
     /// An initialized Local WorkFort with the given switches.
@@ -808,6 +823,8 @@ mod tests {
         for k in &status.keepers {
             assert!(!k.enabled && k.has_key, "{k:?}");
             assert_eq!(k.state, "missing");
+            let kinds = &h.orch.manifest.keepers[&k.name].kinds;
+            assert_eq!(&k.kinds, kinds, "{}", k.name);
         }
         assert!(!login_dir(&h).exists());
         assert!(status.others.is_empty());

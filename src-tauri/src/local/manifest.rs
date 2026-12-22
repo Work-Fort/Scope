@@ -120,6 +120,11 @@ pub struct AdjutantImages {
 pub struct KeeperSwitch {
     #[serde(default)]
     pub enabled: bool,
+    /// Hive's account kinds that the pinned Adjutant image signs in. The wizard
+    /// offers GitHub Copilot only when `github-copilot` is listed: add it
+    /// together with the first image whose login keeper serves it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -402,6 +407,8 @@ mod tests {
         assert!(m.keepers.contains_key("auth-keeper"));
         assert!(m.keepers.contains_key("login-keeper"));
         assert!(m.keepers.values().all(|k| !k.enabled));
+        // Adjutant v0.84.3 signs in these two, not GitHub Copilot.
+        assert_eq!(m.keepers["login-keeper"].kinds, ["claude-acp", "agy-acp"]);
         assert!(!m.keeper_enabled("auth-keeper"));
         assert!(!m.keeper_enabled("login-keeper"));
     }

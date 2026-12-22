@@ -449,6 +449,8 @@ export interface LocalKeeperStatus {
   enabled: boolean;
   /** This install has the keeper's key. */
   has_key: boolean;
+  /** Hive's account kinds it signs in; empty or absent when the app doesn't say. */
+  kinds?: string[];
   state: string;
 }
 
@@ -546,8 +548,8 @@ export function localStatus(): Promise<LocalStatus> {
   return desktopOnly('local_status');
 }
 
-/** Downloads the vendor tools of a sign-in provider (`antigravity` or `claude`). */
-export function localDownloadTools(kind: 'antigravity' | 'claude'): Promise<LocalToolsRun> {
+/** Downloads the vendor tools of a sign-in provider (`antigravity`, `claude` or `github_copilot`). */
+export function localDownloadTools(kind: 'antigravity' | 'claude' | 'github_copilot'): Promise<LocalToolsRun> {
   return desktopOnly('local_download_tools', { kind });
 }
 

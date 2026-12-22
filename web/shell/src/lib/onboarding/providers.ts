@@ -35,42 +35,42 @@ export const GOOGLE_DEFAULT_MODEL = 'gemini-helium';
 /** The tools `local_download_tools` brings for a sign-in. */
 export interface ProgramTools {
   /** The `kind` of `local_download_tools`. */
-  kind: 'antigravity' | 'claude';
+  kind: 'antigravity' | 'claude' | 'github_copilot';
   /** What that download has to bring (`tools_for_kind` in `local/tools.rs`). */
   names: readonly string[];
 }
 
 /** A subscription: a Hive account that a sign-in keeper signs in. */
 export interface ProgramOption {
-  id: 'chatgpt' | 'antigravity' | 'claude';
+  id: 'chatgpt' | 'antigravity' | 'claude' | 'copilot';
   connect: 'program';
   /** Hive's account kind. */
-  accountKind: 'openai-chatgpt' | 'agy-acp' | 'claude-acp';
+  accountKind: 'openai-chatgpt' | 'agy-acp' | 'claude-acp' | 'github-copilot';
   /** The name of the account, with a number added when another account has it. */
-  accountName: 'chatgpt' | 'antigravity' | 'claude';
+  accountName: 'chatgpt' | 'antigravity' | 'claude' | 'copilot';
   /** The keeper that has to run for it, as `local_status` names it. */
   keeper: typeof AUTH_KEEPER | typeof LOGIN_KEEPER;
   /** The vendor's program, or null when the app itself signs in (ChatGPT). */
   download: ProgramTools | null;
   /** The product as the connect screen and the sign-in screen name it. */
   product: string;
-  screen: 'connect-chatgpt' | 'connect-download' | 'connect-claude';
+  screen: 'connect-chatgpt' | 'connect-download' | 'connect-claude' | 'connect-copilot';
 }
 
 /** One row of the provider screen: a provider and the ways to connect it. */
 export interface ProviderRow {
-  id: 'openai' | 'antigravity' | 'claude' | 'local';
+  id: 'openai' | 'antigravity' | 'claude' | 'copilot' | 'local';
   label: string;
   /** Short tag under the name, e.g. `Recommended`. */
   tag?: string;
   /** Icon symbol of the row (`#wz-...`). */
-  icon: 'openai' | 'spark' | 'claude' | 'server';
+  icon: 'openai' | 'spark' | 'claude' | 'branch' | 'server';
   /** Sign in with an account; missing when this install cannot do it. */
   subscription?: ProgramOption;
   /** The account to sign in with, as in "Sign in with your ChatGPT account". */
   account?: string;
-  /** An API key, or the local server. */
-  direct: ProviderOption;
+  /** An API key, or the local server; missing when an account is the only way (Copilot). */
+  direct?: ProviderOption;
   /** Who gives out the key, as in "Paste a key from OpenAI". */
   keyFrom?: string;
 }
@@ -78,7 +78,7 @@ export interface ProviderRow {
 /** The model of the Antigravity account: the keeper reports no models, and Hive refuses a team default without one. */
 export const ANTIGRAVITY_DEFAULT_MODEL = 'gemini-helium-medium';
 
-/** The keeper of the Antigravity and Claude sign-ins, as `local_status` names it. */
+/** The keeper of the Antigravity, Claude and Copilot sign-ins, as `local_status` names it. */
 export const LOGIN_KEEPER = 'login-keeper';
 /** The keeper of the ChatGPT sign-ins. */
 export const AUTH_KEEPER = 'auth-keeper';
@@ -92,6 +92,17 @@ export function offersSignIn(status: LocalStatus | null | undefined, name: strin
   const keeper = status?.keepers?.find((k) => k.name === name);
   if (!status || !keeper || keeper.enabled !== true) return false;
   return status.initialized !== true || keeper.has_key === true;
+}
+
+/**
+ * Whether this install can sign this account in: its keeper is offered and
+ * serves the kind. Copilot came later than the keepers, so it has to be listed:
+ * a keeper that doesn't know it would never send a link.
+ */
+export function offersProgram(status: LocalStatus | null | undefined, option: ProgramOption): boolean {
+  if (!offersSignIn(status, option.keeper)) return false;
+  const kinds = status?.keepers?.find((k) => k.name === option.keeper)?.kinds ?? [];
+  return kinds.length > 0 ? kinds.includes(option.accountKind) : option.id !== 'copilot';
 }
 
 export const CHATGPT: ProgramOption = {
@@ -127,7 +138,19 @@ export const CLAUDE: ProgramOption = {
   screen: 'connect-claude',
 };
 
-const PROGRAMS: readonly ProgramOption[] = [CHATGPT, ANTIGRAVITY, CLAUDE];
+/** Shows a link and a one-time code to type on GitHub's page; nothing is typed here. */
+export const COPILOT: ProgramOption = {
+  id: 'copilot',
+  connect: 'program',
+  accountKind: 'github-copilot',
+  accountName: 'copilot',
+  keeper: LOGIN_KEEPER,
+  download: { kind: 'github_copilot', names: ['copilot'] },
+  product: 'GitHub Copilot',
+  screen: 'connect-copilot',
+};
+
+const PROGRAMS: readonly ProgramOption[] = [CHATGPT, ANTIGRAVITY, CLAUDE, COPILOT];
 
 const OPENAI: ProviderOption = {
   id: 'openai',
@@ -172,10 +195,7 @@ const LOCAL: ProviderOption = {
 /** What is saved in Flow: the providers with an API key, and the local server. */
 export const PROVIDERS: readonly ProviderOption[] = [OPENAI, GOOGLE, ANTHROPIC, LOCAL];
 
-/**
- * The whole list in its order; nothing Hive returns adds a row. GitHub Copilot
- * comes with wi_e9265784, once Flow can run its workers.
- */
+/** The whole list in its order; nothing Hive returns adds a row. */
 export const ALL_ROWS: readonly ProviderRow[] = [
   {
     id: 'openai',
@@ -206,14 +226,15 @@ export const ALL_ROWS: readonly ProviderRow[] = [
     direct: ANTHROPIC,
     keyFrom: 'Anthropic',
   },
+  { id: 'copilot', label: 'GitHub Copilot', icon: 'branch', subscription: COPILOT, account: 'GitHub' },
   { id: 'local', label: 'Local or compatible model', icon: 'server', direct: LOCAL },
 ];
 
-/** The rows for this install: a subscription only where its keeper is on. */
+/** The rows for this install: a subscription only where its keeper is on, and no row without a way to connect. */
 export function rowsFor(status: LocalStatus | null | undefined): ProviderRow[] {
   return ALL_ROWS.map((row) =>
-    row.subscription && !offersSignIn(status, row.subscription.keeper) ? { ...row, subscription: undefined } : row,
-  );
+    row.subscription && !offersProgram(status, row.subscription) ? { ...row, subscription: undefined } : row,
+  ).filter((row) => row.subscription || row.direct);
 }
 
 export function programById(id: string | null | undefined): ProgramOption | undefined {

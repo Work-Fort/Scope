@@ -1,5 +1,5 @@
 /**
- * The sign-in step of Antigravity and Claude: what the person sees for each
+ * The sign-in step of Antigravity, Claude and Copilot: what the person sees for each
  * answer of Hive, as a pure function of what Hive said and when. No DOM, no
  * network (see `controller.ts` for the calls).
  *
@@ -22,7 +22,7 @@ export const MODELS_WAIT_MS = 60_000;
 
 /** What the sign-in screen shows. Holds secrets (link, code); never saved or logged. */
 export interface SignInView {
-  /** "ChatGPT", "Antigravity" or "Claude". */
+  /** "ChatGPT", "Antigravity", "Claude" or "GitHub Copilot". */
   product: string;
   /** No link yet. */
   preparing: boolean;
@@ -37,6 +37,8 @@ export interface SignInView {
   userCode: string | null;
   /** Show the field for the code. */
   needsInput: boolean;
+  /** A link is open and nothing is typed here (Copilot): the sign-in ends on the provider's page. */
+  waiting: boolean;
   /** The code was sent and is being checked. */
   checking: boolean;
   checkingSlow: boolean;
@@ -69,6 +71,7 @@ export function blankView(product: string, answerEpoch = 0): SignInView {
     unsafeLink: false,
     userCode: null,
     needsInput: false,
+    waiting: false,
     checking: false,
     checkingSlow: false,
     failedReason: null,
@@ -288,6 +291,7 @@ export class SignInTracker {
     view.userCode = !view.checking && req.user_code ? req.user_code : null;
     view.checkingSlow = view.checking && now - this.sentAt >= SIGN_IN_CHECK_SLOW_MS;
     view.needsInput = !!req.needs_input && !view.checking;
+    view.waiting = !!view.url && !view.needsInput;
     // No link yet: still preparing.
     view.preparing = !view.url && !view.unsafeLink && !view.checking && !view.needsInput;
     view.slow = view.preparing && now - this.startedAt >= SIGN_IN_SLOW_MS;
@@ -320,8 +324,16 @@ export function offeredModels(models: readonly HiveModel[]): string[] {
   return models.filter((m) => m && m.id && !m.unavailable_since && m.hidden !== true).map((m) => m.id);
 }
 
-/** Claude and ChatGPT: the default if the keeper lists it, else the first listed, else the default. */
+/**
+ * Claude and ChatGPT: the default if the keeper lists it, else the first listed,
+ * else the default. Copilot has no default, as its models depend on the plan:
+ * the first listed, or an error.
+ */
 export function listedModel(option: ProgramOption, listed: readonly string[]): string {
+  if (option.id === 'copilot') {
+    if (listed.length > 0) return listed[0];
+    throw new Error('You’re signed in, but the list of GitHub Copilot’s models has not arrived yet. Wait a moment, then try again.');
+  }
   const preferred = option.id === 'chatgpt' ? OPENAI_DEFAULT_MODEL : ANTHROPIC_DEFAULT_MODEL;
   if (listed.includes(preferred)) return preferred;
   return listed[0] ?? preferred;
