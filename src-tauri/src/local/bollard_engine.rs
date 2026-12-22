@@ -13,7 +13,7 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions,
-    ListContainersOptions, ListImagesOptions, ListVolumesOptions, LogsOptions, PruneImagesOptions,
+    ListContainersOptions, ListImagesOptions, ListVolumesOptions, LogsOptions,
     RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions, StopContainerOptions,
     UploadToContainerOptions, WaitContainerOptions,
 };
@@ -279,20 +279,6 @@ impl ContainerEngine for BollardEngine {
             .await
             .map(|_| ())
             .map_err(map_err)
-    }
-
-    async fn prune_dangling_images(&self) -> EngineResult<u64> {
-        let r = self
-            .docker
-            .prune_images(Some(PruneImagesOptions {
-                filters: Some(HashMap::from([(
-                    "dangling".to_string(),
-                    vec!["true".to_string()],
-                )])),
-            }))
-            .await
-            .map_err(map_err)?;
-        Ok(r.images_deleted.map(|d| d.len() as u64).unwrap_or(0))
     }
 
     async fn create_network(
