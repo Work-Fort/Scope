@@ -170,7 +170,7 @@ export const WhereFields: Component<{
     return values.filter(hit).slice(0, 8);
   };
   return (
-    <div class="where">
+    <div class="scope-fields">
       <div class="pair">
         <For each={props.service.scopeKeys}>
           {(k) => (

@@ -171,9 +171,8 @@ const AddDialog: Component<{ service: Service; who: string; onClose: () => void 
             {(g) => (
               <section>
                 <h3>{g().group}</h3>
-                <For each={g().items} keyed={(c) => c.id}>
-                  {(item) => {
-                    const c = item();
+                <For each={g().items}>
+                  {(c) => {
                     const has = () => held().get(c.id);
                     const cannot = () => !fits(c, scope());
                     const note = () => {
@@ -254,14 +253,14 @@ const Checker: Component<{ service: Service }> = (props) => {
   });
   /** What gives the access: each bundle, each team with an entry, then single people and agents. */
   const origins = createMemo((): Origin[] => {
-    const found = new Map<string, Origin & { teams: Set<string> }>();
+    const found = new Map<string, Origin & { teams: Set<string>; own: boolean }>();
     for (const hit of answer().can) {
       for (const r of hit.reasons) {
         const id = r.bundle ? `${r.bundle.id}/${r.entry ? 'here' : 'hive'}` : r.team ? r.team.id : 'direct';
         const title = r.bundle ? sourceName(props.service, r) : r.team ? `Through ${r.team.name}` : 'Given to them directly';
-        const o = found.get(id) ?? { id, title, caption: `Set in ${props.service.name}`, hits: [], teams: new Set<string>() };
-        if (r.team) o.teams.add(r.team.id);
-        if (r.bundle) o.caption = o.teams.size ? `Through ${plural(o.teams.size, 'team')}` : 'Given to them directly';
+        const o = found.get(id) ?? { id, title, caption: `Set in ${props.service.name}`, hits: [], teams: new Set<string>(), own: false };
+        if (r.team) o.teams.add(r.team.id); else o.own = true;
+        if (r.bundle) o.caption = !o.teams.size ? 'Given to them directly' : `Through ${plural(o.teams.size, 'team')}${o.own ? ' and directly' : ''}`;
         if (o.hits.at(-1) !== hit) o.hits.push(hit);
         found.set(id, o);
       }
@@ -313,12 +312,12 @@ const Checker: Component<{ service: Service }> = (props) => {
             aria-label="What gives the access" prop:value={origin()}
             ref={voidOn('void-tree', 'void-select', (e) => { if (e.detail.value) show(e.detail.value); })}
           >
-            <OriginItem id="all" title="Everyone who can" caption="From every source" count={answer().can.length} />
+            <OriginItem id="all" title="Everyone who can" caption="Some have it from several sources" count={answer().can.length} />
             <For each={pagesOfOrigins.items()} keyed={(o) => o.id}>
               {(o) => <OriginItem id={o().id} title={o().title} caption={o().caption} count={o().hits.length} />}
             </For>
             <Show when={answer().partly.length}>
-              <OriginItem id="partly" title="Only in some places" caption="Not counted above" count={answer().partly.length} />
+              <OriginItem id="partly" title="Only in some places" caption="Not counted in the total" count={answer().partly.length} />
             </Show>
           </void-tree>
           <Pager of={pagesOfOrigins} label="Pages of sources" />
@@ -441,23 +440,18 @@ const ReviewDialog: Component<{
 }> = (props) => {
   const [note, setNote] = createSignal(props.note);
   return (
-    <void-dialog prop:open={true} size="lg" ref={voidOn('void-dialog', 'void-close', (e) => {
-      if (e.target === e.currentTarget) props.onClose();
-    })}>
-      <void-dialog-title>Review changes to {props.name}</void-dialog-title>
-      <void-dialog-body>
-        <div class="stack">
-          <Lines title={plural(countChanges(props.groups), 'change')} groups={props.groups} empty="Nothing would change." />
-          <void-field label="Note" helper="Shown in the history. Optional.">
-            <void-input prop:value={note()} ref={voidOn('void-input', 'void-input', (e) => setNote(e.detail.value))} />
-          </void-field>
-        </div>
-      </void-dialog-body>
-      <void-dialog-actions>
+    <Dialog
+      title={`Review changes to ${props.name}`} onClose={props.onClose}
+      actions={<>
         <Button variant="ghost" onPress={props.onClose}>Keep editing</Button>
         <Button variant="filled" disabled={!props.groups.length} onPress={() => props.onSave(note())}>Save changes</Button>
-      </void-dialog-actions>
-    </void-dialog>
+      </>}
+    >
+      <Lines title={plural(countChanges(props.groups), 'change')} groups={props.groups} empty="Nothing would change." />
+      <void-field label="Note" helper="Shown in the history. Optional.">
+        <void-input prop:value={note()} ref={voidOn('void-input', 'void-input', (e) => setNote(e.detail.value))} />
+      </void-field>
+    </Dialog>
   );
 };
 
@@ -599,7 +593,7 @@ export const BundlesPage: Component<{ initial: string; onBack: () => void }> = (
             {bundle().about} A change here reaches {plural(reach(), 'person or agent', 'people and agents')}.
           </p>
           <section class="stack">
-            <h2>Given to {number(given().size)}</h2>
+            <h2>Given to {plural(given().size, 'team, person or agent', 'teams, people and agents')}</h2>
             <div class="filters">
               <Search label={`Search ${number(HOLDERS.length)} to give or remove it`} onInput={(q) => { setWho(q); pages.go(1); }} />
               <KindTabs value={kind()} onChange={(k) => { setKind(k); pages.go(1); }} />

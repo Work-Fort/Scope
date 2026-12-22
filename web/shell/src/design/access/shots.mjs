@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Screenshots of the mock-up. With the dev server running (`pnpm dev`):
-//   node src/design/access/shots.mjs [name-filter]
+//   node src/design/access/shots.mjs [name-pattern]
 import { mkdirSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
@@ -12,6 +12,11 @@ const tab = (name) => (p) => p.getByRole('tab', { name }).click();
 const press = (p, name) => p.getByRole('button', { name, exact: true }).click();
 const tick = (p, name) => p.getByRole('checkbox', { name }).filter({ visible: true }).first().click();
 const type = (p, label, text) => p.getByLabel(label).filter({ visible: true }).first().pressSequentially(text);
+/** The text field inside a combobox: its wrapper has the same label but can't take the focus. */
+const where = async (p, name, text) => {
+  await p.getByRole('combobox', { name }).filter({ visible: true }).pressSequentially(text);
+  await p.keyboard.press('Enter');
+};
 /** A phone shows the list first. */
 const open = async (p, w) => {
   if (w === 'mobile') await p.getByRole('treeitem', { name: /Jonas Reed/ }).click();
@@ -23,10 +28,9 @@ const enter = async (p, w) => {
 const pick = async (p, w) => {
   await enter(p, w);
   await press(p, 'Add access');
-  await type(p, 'Repository', 'payments-*');
-  await type(p, 'Branch', 'release/*');
-  await p.keyboard.press('Enter');
-  await tick(p, /^Push code/);
+  await where(p, 'Repository', 'payments-*');
+  await where(p, 'Branch', 'release/*');
+  await tick(p, /^Merge without checks/);
   await tick(p, /^Force-push/);
 };
 const edit = async (p, w) => {
@@ -34,11 +38,15 @@ const edit = async (p, w) => {
   await press(p, 'Add 2 capabilities');
   await press(p, 'Remove Manage check secrets');
 };
-const checker = async (p) => {
+const checker = (capability) => async (p) => {
   await tab('Who can do this?')(p);
-  await type(p, 'Repository', 'payments-api');
-  await type(p, 'Branch', 'main');
-  await p.keyboard.press('Enter');
+  if (capability) {
+    await p.getByRole('combobox', { name: 'Capability' }).click();
+    await p.getByRole('option', { name: capability }).click();
+  }
+  await where(p, 'Repository', 'payments-api');
+  // Reading code has no branch, so that field is off.
+  if (!capability) await where(p, 'Branch', 'main');
 };
 const rollback = async (p) => {
   await tab('History')(p);
@@ -66,14 +74,13 @@ const shots = [
   { name: '3-add-privileged', q: editor, fixed: true, act: async (p, w) => {
     await enter(p, w);
     await press(p, 'Add access');
-    await type(p, /^Search 37 capabilities/, 'admin');
+    await type(p, /^Search 40 capabilities/, 'admin');
     await tick(p, /^Manage agent keys/);
   } },
   { name: '3-add-bundle', q: editor, fixed: true, act: async (p, w) => {
     await enter(p, w);
     await press(p, 'Add access');
-    await type(p, 'Branch', 'release/*');
-    await p.keyboard.press('Enter');
+    await where(p, 'Branch', 'release/*');
     await p.getByRole('radio', { name: 'Bundle from Hive' }).click();
     await p.getByRole('radio', { name: /^Team lead/ }).click();
   } },
@@ -81,7 +88,12 @@ const shots = [
     await enter(p, w);
     await press(p, 'Change where: Push to protected branches');
   } },
-  { name: '4-checker', q: editor, act: checker },
+  { name: '4-checker', q: editor, act: checker(/^Read code/) },
+  { name: '4-checker-source', q: editor, act: async (p) => {
+    await checker()(p);
+    await p.getByRole('treeitem', { name: /^Release manager bundle, from Hive/ }).click();
+    await type(p, 'Search these results', 'release-');
+  } },
   { name: '5-unsaved-changes', q: editor, act: edit },
   { name: '6-diff-before-saving', q: editor, fixed: true, act: async (p, w) => {
     await edit(p, w);
@@ -101,7 +113,7 @@ const sizes = { desktop: { width: 1280, height: 860 }, mobile: { width: 390, hei
 
 const browser = await chromium.launch();
 const jobs = shots
-  .filter((s) => s.name.startsWith(process.argv[2] ?? ''))
+  .filter((s) => new RegExp(process.argv[2] ?? '').test(s.name))
   .flatMap((s) => Object.keys(sizes).filter((w) => !s.only || s.only === w)
     // Phones in dark only.
     .flatMap((w) => (w === 'mobile' ? ['dark'] : ['dark', 'light']).map((theme) => ({ s, w, theme }))));
@@ -135,6 +147,6 @@ async function worker() {
     await page.close();
   }
 }
-await Promise.all([worker(), worker(), worker()]);
+await Promise.all([worker(), worker(), worker(), worker(), worker()]);
 await browser.close();
 process.exitCode = failed ? 1 : 0;
