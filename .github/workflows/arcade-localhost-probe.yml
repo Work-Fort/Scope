@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Apache-2.0
+# Research only (docs/research/arcade-localhost): do <random>.localhost game
+# addresses work in real browsers? Uses no secrets and publishes nothing.
+name: Arcade localhost probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/arcade-localhost-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            browsers: chrome firefox edge
+          - os: windows-latest
+            browsers: chrome firefox edge
+          - os: macos-15
+            browsers: chrome firefox edge safari safari-opened
+          - os: macos-26
+            browsers: chrome firefox edge safari safari-opened
+    defaults:
+      run:
+        shell: bash
+        working-directory: docs/research/arcade-localhost
+    env:
+      PROBE_SYSTEM: ${{ matrix.os }}
+      # macOS only: if a name does not resolve, add it to this throwaway
+      # machine's hosts file and measure again as a separate, labelled row.
+      PROBE_HOSTS_DIAGNOSTIC: ${{ startsWith(matrix.os, 'macos') && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Allow Safari automation
+        if: runner.os == 'macOS'
+        run: sudo safaridriver --enable
+      - name: Run the probe (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node probe.mjs ${{ matrix.browsers }}
+      - name: Run the probe
+        if: runner.os != 'Linux'
+        run: node probe.mjs ${{ matrix.browsers }}
