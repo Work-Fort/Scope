@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>arcade localhost probe</title>
+<h1>Arcade localhost probe</h1>
+<pre id="out"></pre>
+<script>
+// Runs the checks itself and posts what it saw to its own origin, so the same
+// page works with WebDriver and with a browser that was simply opened.
+const q = new URLSearchParams(location.search);
+const run = q.get('run'), phase = q.get('phase'), peer = q.get('peer');
+const nav = performance.getEntriesByType('navigation')[0];
+
+const attempt = async (fn) => {
+  try { return await fn(); } catch (e) { return `error: ${e.name}: ${e.message}`; }
+};
+const openDb = () => new Promise((resolve, reject) => {
+  const r = indexedDB.open('game', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('saves');
+  r.onsuccess = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+});
+const idbGet = async () => {
+  const db = await openDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const r = db.transaction('saves').objectStore('saves').get('slot');
+      r.onsuccess = () => resolve(r.result ?? null);
+      r.onerror = () => reject(r.error);
+    });
+  } finally { db.close(); }
+};
+const idbPut = async (value) => {
+  const db = await openDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('saves', 'readwrite', { durability: 'strict' });
+      tx.objectStore('saves').put(value, 'slot');
+      tx.oncomplete = resolve;
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+  } finally { db.close(); }
+};
+
+(async () => {
+  const stage = nav?.type === 'reload' ? 'reload' : 'first';
+  const mine = `${location.host}|${run}`;
+  const r = { run, phase, stage, host: location.host, userAgent: navigator.userAgent };
+  r.isSecureContext = window.isSecureContext;
+  r.hasSubtleCrypto = !!globalThis.crypto?.subtle;
+  r.connectMs = nav ? Math.round(nav.connectEnd - nav.connectStart) : null;
+  // Before this page writes anything: what is already here?
+  r.idbBefore = await attempt(idbGet);
+  r.localStorageBefore = await attempt(() => localStorage.getItem('slot'));
+  r.cookieHeader = await attempt(async () => (await (await fetch('/cookies')).json()).cookie);
+  r.documentCookie = await attempt(() => document.cookie);
+  if (peer) {
+    r.peerFetch = await attempt(async () =>
+      `read: ${await (await fetch(`http://${peer}/cookies?run=${run}&from=peer`, { credentials: 'include' })).text()}`);
+  }
+  if (phase !== 'read' && stage === 'first') {
+    r.idbWrite = await attempt(async () => { await idbPut(mine); return 'ok'; });
+    r.localStorageWrite = await attempt(() => { localStorage.setItem('slot', mine); return 'ok'; });
+  }
+  document.getElementById('out').textContent = JSON.stringify(r, null, 2);
+  await fetch('/report', { method: 'POST', body: JSON.stringify(r) });
+  if (phase === 'write' && stage === 'first') location.reload();
+})();
+</script>
