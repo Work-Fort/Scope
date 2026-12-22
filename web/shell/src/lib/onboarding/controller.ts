@@ -18,6 +18,7 @@ import type {
   LocalNetworkConfigView,
   LocalPreflightReport,
   LocalStatus,
+  LocalToolsRun,
 } from '../mobile';
 import {
   describeTestFailure,
@@ -25,7 +26,32 @@ import {
   type ProviderTestOutcome,
   type SavedProvider,
 } from './flow-providers';
-import { providerById, type ProviderOption } from './providers';
+import {
+  programById,
+  providerById,
+  offersSignIn,
+  rowsFor,
+  type ProgramOption,
+  type ProviderOption,
+  type ProviderRow,
+} from './providers';
+import { HiveError, type HiveApi, type SignInSnapshot } from './hive-signin';
+import {
+  antigravityModel,
+  blankView,
+  checkAnswer,
+  claudeModel,
+  hiveProblem,
+  loginAnswerPayload,
+  offeredModels,
+  pickAccount,
+  scrub,
+  teamDefaultBody,
+  SignInTracker,
+  SIGN_IN_POLL_MS,
+  MODELS_WAIT_MS,
+  type SignInView,
+} from './program-sign-in';
 
 export type Screen =
   | 'welcome'
@@ -33,6 +59,9 @@ export type Screen =
   | 'connect-key'
   | 'connect-local'
   | 'connect-local-found'
+  | 'connect-download'
+  | 'connect-claude'
+  | 'sign-in'
   | 'starting'
   | 'ready'
   | 'fix-engine'
@@ -87,6 +116,14 @@ export interface WizardDeps {
   openGeneral(): void;
   /** Today's way of adding a fort. */
   openTeamFort(): void;
+  /** `local_status`: which keepers this install has. */
+  localStatus(): Promise<LocalStatus>;
+  /** `local_download_tools` for `antigravity` or `claude`. */
+  downloadTools(kind: ProgramOption['tool']): Promise<LocalToolsRun>;
+  /** Hive's catalog (accounts, sign-in, models, team default). */
+  hive: HiveApi;
+  /** Encrypts to an `age1...` key (`seal.ts`). */
+  seal(params: { publicKey: string; content: string }): Promise<string>;
   /** Calls back for each `local://boot-progress` event; returns the unsubscribe. */
   onBootProgress(handler: (p: LocalBootProgress) => void): Promise<() => void>;
 }
@@ -133,6 +170,12 @@ export interface WizardState {
   prefill: { address: string; model: string } | null;
   open: OpenState;
   openError: string | null;
+  /** The rows of the provider screen (the two sign-in ones only when offered). */
+  rows: ProviderRow[];
+  /** What the progress screen is doing for a sign-in provider. */
+  step: string | null;
+  /** The sign-in screen; secrets inside, never saved. */
+  signIn: SignInView | null;
   proxyError: string | null;
   proxyBusy: boolean;
   network: LocalNetworkConfigView | null;
@@ -193,6 +236,9 @@ export class WizardController {
     prefill: null,
     open: 'idle',
     openError: null,
+    rows: rowsFor(false),
+    step: null,
+    signIn: null,
     proxyError: null,
     proxyBusy: false,
     network: null,
@@ -213,6 +259,8 @@ export class WizardController {
   private booting: Promise<void> | null = null;
   private unlisten: (() => void) | null = null;
   private disposed = false;
+  /** The Antigravity or Claude connection that is under way. */
+  private program: ProgramRun | null = null;
 
   constructor(private readonly deps: WizardDeps) {}
 
@@ -232,6 +280,7 @@ export class WizardController {
 
   dispose(): void {
     this.disposed = true;
+    this.endProgram();
     this.unlisten?.();
     this.unlisten = null;
     this.listeners.clear();
@@ -307,6 +356,7 @@ export class WizardController {
       return;
     }
     this.started = true;
+    void this.refreshRows();
     this.set({ providerSaved: saved.providerSaved, skipped: saved.skipped });
     if (saved.providerSaved || saved.skipped) {
       this.waitingFor = 'ready';
@@ -324,6 +374,7 @@ export class WizardController {
     if (this.started) return;
     this.started = true;
     this.persist();
+    void this.refreshRows();
     void this.boot();
   }
 
@@ -383,6 +434,8 @@ export class WizardController {
     }
     if (this.disposed) return;
     this.set({ stack: 'ready', progress: 100, detail: '', blocker: null, networkError: null });
+    // Look again: a fresh install has its keepers' status only now.
+    await this.refreshRows();
     await this.afterStackReady();
   }
 
@@ -404,6 +457,15 @@ export class WizardController {
 
   /** "Try again" on a failure screen. */
   async retry(): Promise<void> {
+    const run = this.program;
+    if (run?.downloadFailed && this.s.stack !== 'failed') {
+      // The download of the tools failed: repeat it.
+      run.downloadFailed = false;
+      this.set({ networkError: null, step: `Downloading ${run.option.product}` });
+      this.go('starting');
+      await this.runProgram();
+      return;
+    }
     if (this.providerUnreachable && this.pendingProvider && this.s.stack !== 'failed') {
       // The hosted provider could not be reached: test it again with the same key.
       this.providerUnreachable = false;
@@ -413,12 +475,13 @@ export class WizardController {
       return;
     }
     if (this.s.stack !== 'failed') return;
-    if (this.waitingFor !== 'ready' && !this.pendingProvider) this.waitingFor = 'return';
+    if (this.waitingFor !== 'ready' && !this.pendingProvider && !this.program) this.waitingFor = 'return';
     this.go('starting');
     await this.boot();
   }
 
   private async afterStackReady(): Promise<void> {
+    if (this.program) return this.runProgram();
     if (this.pendingProvider) return this.saveProvider();
     if (this.waitingFor === 'ready') {
       this.waitingFor = null;
@@ -435,6 +498,13 @@ export class WizardController {
 
   /** A row on the provider screen: goes straight on, no extra click. */
   choose(providerId: string): void {
+    const program = programById(providerId);
+    if (program) {
+      if (!this.s.rows.includes(program)) return;
+      this.set({ providerId, formError: null, modelPrompt: null, prefill: null, signIn: null });
+      this.go(program.screen);
+      return;
+    }
     const option = providerById(providerId);
     if (!option) return;
     this.set({
@@ -579,6 +649,371 @@ export class WizardController {
     this.unwindLand(hosted ? 'connect-key' : 'connect-local');
   }
 
+  // ── Antigravity and Claude: download, sign in, choose the model ───────
+
+  /** Looks at the keepers of this install and shows or hides the two sign-in rows. */
+  private async refreshRows(): Promise<void> {
+    let offer = false;
+    try {
+      offer = offersSignIn(await this.deps.localStatus());
+    } catch {
+      offer = false;
+    }
+    if (this.disposed) return;
+    const rows = rowsFor(offer);
+    const same = rows.length === this.s.rows.length && rows.every((r, i) => r === this.s.rows[i]);
+    if (!same) this.set({ rows });
+  }
+
+  /** "Download & Sign In" on a connect screen. Nothing was downloaded before this click. */
+  downloadAndSignIn(): void {
+    const option = programById(this.s.providerId);
+    if (!option || this.program || this.s.screen !== option.screen) return;
+    this.program = { option, downloadFailed: false, running: false, done: false };
+    this.waitingFor = null;
+    this.set({
+      formError: null,
+      signIn: null,
+      step: 'Waiting for WorkFort to get ready',
+    });
+    this.go('starting');
+    if (this.s.stack === 'ready') void this.runProgram();
+    else if (this.s.stack === 'failed') this.go(this.s.blocker ? 'fix-engine' : 'fix-network');
+  }
+
+  private alive(run: ProgramRun): boolean {
+    return !this.disposed && this.program === run;
+  }
+
+  /** Back to the connect screen with a reason. */
+  private backToConnect(run: ProgramRun, reason: string): void {
+    if (!this.alive(run)) return;
+    this.program = null;
+    this.set({ formError: reason, step: null, signIn: null });
+    this.unwindLand(run.option.screen);
+  }
+
+  private async runProgram(): Promise<void> {
+    const run = this.program;
+    if (!run || run.running) return;
+    run.running = true;
+    try {
+      const { option } = run;
+      this.set({ step: `Downloading ${option.product}` });
+      const failure = await this.downloadFailure(option);
+      if (!this.alive(run)) return;
+      if (failure) {
+        run.downloadFailed = true;
+        this.set({ networkError: failure, step: null });
+        this.land('fix-network');
+        if (!this.s.network) void this.loadNetwork();
+        return;
+      }
+      this.set({ networkError: null, step: 'Reading the sign-in settings' });
+      let keeper = '';
+      let team = '';
+      try {
+        const settings = await this.deps.hive.settings();
+        keeper = (settings.default_login_keeper ?? '').trim();
+        team = (settings.local_worker_team_id ?? '').trim();
+      } catch (err) {
+        if (!this.alive(run)) return;
+        return this.backToConnect(run, hiveProblem(err, 'WorkFort could not read the sign-in settings.'));
+      }
+      if (!this.alive(run)) return;
+      if (!keeper || !team) {
+        return this.backToConnect(
+          run,
+          'Sign-in is not ready on this computer yet. Wait a moment, then try again.',
+        );
+      }
+      run.team = team;
+      this.set({ step: `Setting up the ${option.product} account` });
+      let before: SignInSnapshot;
+      try {
+        run.account = await pickAccount(this.deps.hive, option, keeper);
+        before = await this.deps.hive.getSignIn(run.account);
+        if (!(before.state === 'connected' && before.connected)) {
+          await this.deps.hive.startSignIn(run.account);
+        }
+      } catch (err) {
+        if (!this.alive(run)) return;
+        return this.backToConnect(run, hiveProblem(err, `WorkFort could not set up the ${option.product} sign-in.`));
+      }
+      if (!this.alive(run)) return;
+      if (before.state === 'connected' && before.connected) {
+        this.set({ step: 'Choosing the model' });
+        return await this.finishProgram(run);
+      }
+      run.tracker = new SignInTracker(option.product, Date.now());
+      this.set({ step: null, signIn: blankView(option.product, run.tracker.answerEpoch) });
+      this.land('sign-in');
+      void this.pollSignIn(run);
+    } finally {
+      run.running = false;
+    }
+  }
+
+  /** The error of a download, or null when every tool arrived. */
+  private async downloadFailure(option: ProgramOption): Promise<string | null> {
+    let out: LocalToolsRun;
+    try {
+      out = await this.deps.downloadTools(option.tool);
+    } catch (err) {
+      return message(err);
+    }
+    // The call can succeed while one tool failed: look at each of them.
+    const tools = out.outcome?.tools ?? [];
+    const bad = tools.filter((t) => !t.ok);
+    const missing = option.tools.filter((name) => !tools.some((t) => t.name === name && t.ok));
+    if (out.exit_code === 0 && out.outcome?.ok !== false && bad.length === 0 && missing.length === 0) return null;
+    const names = bad.length > 0 ? bad.map((t) => t.name) : missing;
+    const hint = bad.find((t) => t.recovery)?.recovery;
+    return `WorkFort could not download ${names.join(' and ')}.${hint ? ` ${hint}` : ''}`;
+  }
+
+  // The sign-in screen
+
+  private signInOpen(run: ProgramRun): boolean {
+    return this.alive(run) && !run.done && this.s.screen === 'sign-in' && !!run.tracker;
+  }
+
+  /** Reads the sign-in now and again every 3 seconds, while its screen is open. */
+  private async pollSignIn(run: ProgramRun): Promise<void> {
+    if (run.polling) return;
+    run.polling = true;
+    try {
+      while (this.signInOpen(run)) {
+        await this.readSignIn(run);
+        if (!this.signInOpen(run)) break;
+        await new Promise<void>((resolve) => {
+          run.wake = resolve;
+          run.timer = setTimeout(resolve, SIGN_IN_POLL_MS);
+        });
+        clearTimeout(run.timer);
+        run.wake = undefined;
+      }
+    } finally {
+      run.polling = false;
+    }
+  }
+
+  private async readSignIn(run: ProgramRun): Promise<void> {
+    const tracker = run.tracker;
+    if (!tracker || !run.account) return;
+    let snap: SignInSnapshot;
+    try {
+      snap = await this.deps.hive.getSignIn(run.account);
+    } catch (err) {
+      if (this.signInOpen(run) && err instanceof HiveError && err.status === 403) {
+        this.patchSignIn(run, { error: hiveProblem(err, '') });
+      }
+      return;
+    }
+    if (!this.signInOpen(run)) return;
+    this.applySnapshot(run, snap);
+  }
+
+  /** Decides what the screen shows from an answer of Hive. */
+  private applySnapshot(run: ProgramRun, snap: SignInSnapshot): void {
+    const tracker = run.tracker;
+    if (!tracker) return;
+    const decision = tracker.observe(snap, Date.now());
+    if (decision.done) {
+      this.set({ signIn: blankView(run.option.product, tracker.answerEpoch) });
+      void this.finishProgram(run);
+      return;
+    }
+    const keep = this.s.signIn;
+    const key = [
+      tracker.requestId,
+      snap.state,
+      snap.reason ?? '',
+      decision.view.expired,
+      decision.view.checking,
+      decision.view.failedReason ?? '',
+    ].join('|');
+    run.lastKey = key;
+    // An old error (409, 403, ...) goes when the sign-in changes. After a 409
+    // the first answer is the state the error explains: it is kept.
+    let error = keep?.error ?? null;
+    if (error) {
+      if (run.errorKey === ADOPT) run.errorKey = key;
+      else if (run.errorKey !== key) error = null;
+    }
+    this.set({
+      signIn: { ...decision.view, busy: keep?.busy ?? false, error },
+    });
+  }
+
+  private patchSignIn(run: ProgramRun, patch: Partial<SignInView>, adopt = false): void {
+    if (patch.error) run.errorKey = adopt ? ADOPT : run.lastKey;
+    const view = this.s.signIn ?? blankView(run.option.product);
+    this.set({ signIn: { ...view, ...patch } });
+  }
+
+  private wakePoll(run: ProgramRun): void {
+    run.wake?.();
+  }
+
+  /** "Try again" or "Start again": a new start; the old link and what was typed are dropped. */
+  async signInTryAgain(): Promise<void> {
+    const run = this.program;
+    if (!run?.tracker || !run.account || this.s.signIn?.busy) return;
+    this.patchSignIn(run, { busy: true, error: null });
+    try {
+      await this.deps.hive.startSignIn(run.account);
+    } catch (err) {
+      if (!this.alive(run)) return;
+      const conflict = err instanceof HiveError && err.status === 409;
+      this.patchSignIn(run, {
+        busy: false,
+        error: conflict
+          ? 'The sign-in changed while you were waiting. Here is where it stands now.'
+          : hiveProblem(err, 'The sign-in could not be started.'),
+      }, conflict);
+      if (conflict) this.wakePoll(run);
+      return;
+    }
+    if (!this.alive(run)) return;
+    run.tracker.restart(Date.now());
+    this.set({ signIn: { ...blankView(run.option.product, run.tracker.answerEpoch), preparing: true } });
+    this.wakePoll(run);
+    if (!run.polling) void this.pollSignIn(run);
+  }
+
+  /** "Continue" with the code (or the address) the person typed. */
+  async submitSignInAnswer(raw: string): Promise<void> {
+    const run = this.program;
+    const tracker = run?.tracker;
+    if (!run || !tracker || !run.account || this.s.signIn?.busy) return;
+    const request = tracker.answerable(Date.now());
+    if (!request) return;
+    const checked = checkAnswer(raw);
+    if (checked.error !== undefined) return this.patchSignIn(run, { error: checked.error });
+    const answer = checked.answer;
+    const secrets = [answer, request.url, request.user_code];
+    this.patchSignIn(run, { busy: true, error: null });
+    try {
+      const sealed = await this.deps.seal({
+        publicKey: request.public_key,
+        content: loginAnswerPayload(request, answer),
+      });
+      if (!this.alive(run)) return;
+      if (tracker.requestId !== request.request_id) {
+        // A new link appeared meanwhile: the answer is for the old one.
+        return this.patchSignIn(run, { busy: false });
+      }
+      await this.deps.hive.postSealed(run.account, { request_id: request.request_id, sealed });
+    } catch (err) {
+      if (!this.alive(run)) return;
+      const conflict = err instanceof HiveError && err.status === 409;
+      this.patchSignIn(run, {
+        busy: false,
+        error: conflict
+          ? 'That link has changed or run out, so the code was not accepted. Here is where it stands now.'
+          : scrub(hiveProblem(err, 'The code could not be sent.'), secrets),
+      }, conflict);
+      if (conflict) this.wakePoll(run);
+      return;
+    }
+    if (!this.alive(run)) return;
+    tracker.markSent(request.request_id, Date.now());
+    const decision = tracker.reobserve(Date.now());
+    if (decision && !decision.done) this.set({ signIn: { ...decision.view, busy: false, error: null } });
+    else this.patchSignIn(run, { busy: false });
+  }
+
+  /** "Continue with it" after a failed attempt while the earlier sign-in still works. */
+  async continueWithCurrentSignIn(): Promise<void> {
+    const run = this.program;
+    if (!run || !this.s.signIn?.stillWorks) return;
+    await this.finishProgram(run);
+  }
+
+  /** "Try again" after the model could not be chosen or saved: no new sign-in. */
+  async retryFinish(): Promise<void> {
+    const run = this.program;
+    if (!run || !this.s.signIn?.finishError) return;
+    await this.finishProgram(run);
+  }
+
+  // The model, then ready
+
+  private async finishProgram(run: ProgramRun): Promise<void> {
+    if (!this.alive(run) || run.finishing) return;
+    run.finishing = true;
+    run.done = true; // stops reading the sign-in
+    this.wakePoll(run);
+    const product = run.option.product;
+    this.set({ signIn: { ...blankView(product), finishing: true } });
+    try {
+      const model = await this.chooseModel(run);
+      if (!this.alive(run)) return;
+      await this.saveTeamDefault(run, model);
+    } catch (err) {
+      if (!this.alive(run)) return;
+      this.set({ signIn: { ...blankView(product), finishError: hiveProblem(err, 'The model could not be saved.') } });
+      this.land('sign-in');
+      return;
+    } finally {
+      run.finishing = false;
+    }
+    if (!this.alive(run)) return;
+    this.program = null;
+    this.history.length = 0;
+    this.set({
+      step: null,
+      signIn: null,
+      providerPhase: 'saved',
+      providerSaved: true,
+      skipped: false,
+      formError: null,
+    });
+    this.land('ready', 'forward', false);
+    this.persist();
+  }
+
+  private async chooseModel(run: ProgramRun): Promise<string> {
+    if (run.option.id === 'antigravity') {
+      // The keeper reports no models for Antigravity: use the constant.
+      return antigravityModel();
+    }
+    const account = run.account as string;
+    const deadline = Date.now() + MODELS_WAIT_MS;
+    for (;;) {
+      let listed: string[] = [];
+      try {
+        listed = offeredModels(await this.deps.hive.listModels(account));
+      } catch (err) {
+        // A 403 or a broken answer is not "no list yet".
+        if (err instanceof HiveError && err.status !== 404) throw err;
+      }
+      if (!this.alive(run)) return claudeModel([]);
+      if (listed.length > 0) return claudeModel(listed);
+      if (Date.now() + SIGN_IN_POLL_MS > deadline) return claudeModel([]);
+      await new Promise<void>((resolve) => setTimeout(resolve, SIGN_IN_POLL_MS));
+    }
+  }
+
+  private async saveTeamDefault(run: ProgramRun, model: string): Promise<void> {
+    const team = run.team as string;
+    const existing = await this.deps.hive.getTeamProfile(team);
+    await this.deps.hive.putTeamProfile(team, teamDefaultBody(existing, run.account as string, model));
+  }
+
+  /** Stops the connection under way and drops what it holds. */
+  private endProgram(): void {
+    const run = this.program;
+    if (!run) return;
+    this.program = null;
+    run.done = true;
+    clearTimeout(run.timer);
+    run.wake?.();
+    run.tracker = undefined;
+    if (!this.disposed) this.set({ signIn: null, step: null });
+  }
+
   // ── Local servers: only on a click ────────────────────────────────────
 
   async scan(): Promise<void> {
@@ -679,6 +1114,7 @@ export class WizardController {
   back(): void {
     if (!this.s.canGoBack) return;
     if (this.s.screen === 'proxy') return this.leaveProxy();
+    if (this.program && ['sign-in', 'fix-network', 'fix-engine'].includes(this.s.screen)) this.endProgram();
     if (this.s.screen === 'fix-network' && this.providerUnreachable) {
       // Back to the key form: the key is typed there, no need to keep a copy.
       this.providerUnreachable = false;
@@ -815,6 +1251,29 @@ export class WizardController {
   private persist(): void {
     void this.deps.saveState(this.snapshot()).catch(() => {});
   }
+}
+
+const ADOPT = '\u0000adopt';
+
+/** One connection of Antigravity or Claude that is under way. */
+interface ProgramRun {
+  option: ProgramOption;
+  /** The download failed: `fix-network`'s \"Try again\" repeats it. */
+  downloadFailed: boolean;
+  running: boolean;
+  /** Reading the sign-in is over. */
+  done: boolean;
+  finishing?: boolean;
+  polling?: boolean;
+  account?: string;
+  team?: string;
+  tracker?: SignInTracker;
+  /** What the sign-in looked like when the shown error was set (or `adopt`: the next answer). */
+  errorKey?: string;
+  /** The key of the last answer of Hive that was applied. */
+  lastKey?: string;
+  timer?: ReturnType<typeof setTimeout>;
+  wake?: () => void;
 }
 
 function withoutKind(body: NewProvider): Partial<NewProvider> {
