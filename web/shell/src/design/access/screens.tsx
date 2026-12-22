@@ -8,9 +8,7 @@ import {
   type DiffGroup, type Reason,
 } from './model';
 import { Button, ChangeBar, Choice, Described, Identity, Lines, Source } from './parts';
-import { MatrixEditor, PeopleEditor, TableEditor } from './editors';
-
-export type Option = 'a' | 'b' | 'c';
+import { PeopleEditor } from './editors';
 
 // --- Settings > Access ------------------------------------------------------
 
@@ -352,23 +350,19 @@ const Trail: Component<{ page: string; onBack: () => void }> = (props) => (
 );
 
 export const EditorPage: Component<{
-  service: Service; option: Option; onBack: () => void; onBundle: (id: string) => void;
+  service: Service; onBack: () => void; onBundle: (id: string) => void;
 }> = (props) => {
   const [tab, setTab] = createSignal('access');
   const [adding, setAdding] = createSignal<string | null>(null);
   const [review, setReview] = createSignal<string | null>(null);
   const id = () => props.service.id;
   const changes = createMemo(() => diffEntries(props.service, saved(id()), entries(id())));
-  const editor = { onAdd: (who?: string) => setAdding(who ?? ''), onOpenBundle: (b: string) => props.onBundle(b) };
   return (
     <>
-      <void-page width={props.option === 'b' ? 'wide' : 'default'}>
+      <void-page>
         <void-page-head flush>
           <Trail page={props.service.name} onBack={props.onBack} />
           <h1>Access to {props.service.name}</h1>
-          <Show when={props.option !== 'c' && tab() === 'access'}>
-            <void-actions><Button variant="filled" onPress={() => setAdding('')}>Add access</Button></void-actions>
-          </Show>
         </void-page-head>
         <void-tabs variant="underline" prop:value={tab()} ref={voidOn('void-tabs', 'void-change', (e) => {
           if (e.target === e.currentTarget) setTab(e.detail.value);
@@ -379,9 +373,7 @@ export const EditorPage: Component<{
             <void-tabs-trigger value="history">History</void-tabs-trigger>
           </void-tabs-list>
           <void-tabs-content value="access">
-            <Show when={props.option === 'a'}><TableEditor service={props.service} {...editor} /></Show>
-            <Show when={props.option === 'b'}><MatrixEditor service={props.service} {...editor} /></Show>
-            <Show when={props.option === 'c'}><PeopleEditor service={props.service} {...editor} /></Show>
+            <PeopleEditor service={props.service} onAdd={(who) => setAdding(who ?? '')} onOpenBundle={props.onBundle} />
           </void-tabs-content>
           <void-tabs-content value="check"><Checker service={props.service} /></void-tabs-content>
           <void-tabs-content value="history">

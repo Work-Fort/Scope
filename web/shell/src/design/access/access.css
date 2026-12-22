@@ -45,22 +45,9 @@
 .filters void-input { flex: 1 1 16rem; max-inline-size: 26rem; }
 .filters void-select { flex: 0 0 auto; }
 
-/* Option A */
-.grouped .group-row th { padding-block-start: var(--void-space-5); text-align: start; }
-/* The theme sets header cells in small capitals, which changes names such as flow-lead. */
-.group-row th { font-size: var(--void-text-base); font-weight: 600; letter-spacing: normal; text-transform: none; color: var(--void-color-text); }
-.group-row [data-void-type='caption'] { font-weight: 400; }
-.grouped void-select, .reason-end void-select { max-inline-size: 11rem; }
-.grouped .group-row void-button { margin-inline-end: calc(-1 * var(--void-space-2h)); }
-.grouped td.end { text-align: end; }
+.reason-end void-select { max-inline-size: 11rem; }
 
-/* Option B */
-.matrix .holder-col { text-align: center; }
-.matrix .group-row th { padding-block-start: var(--void-space-5); text-align: start; }
-.cell { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
-.matrix-narrow { display: none !important; }
-
-/* Option C */
+/* Editor */
 .people { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: var(--void-space-8); align-items: start; }
 .people-detail { gap: var(--void-space-6) !important; }
 .people-back { display: none; }
@@ -93,8 +80,6 @@
 }
 
 @media (max-width: 48rem) {
-  .matrix-wide { display: none !important; }
-  .matrix-narrow { display: flex !important; }
   .people, .history, .question, .pair { grid-template-columns: minmax(0, 1fr); }
   .people:not([data-inside]) .people-detail, .people[data-inside] .people-list { display: none; }
   .people-back { display: block; }

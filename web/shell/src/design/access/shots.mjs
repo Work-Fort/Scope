@@ -25,28 +25,25 @@ const edit = async (p) => {
 };
 
 const shots = [
-  { name: '1-editor-a-table', q: 'screen=editor&option=a' },
-  { name: '1-editor-b-matrix', q: 'screen=editor&option=b' },
-  { name: '1-editor-c-person', q: 'screen=editor&option=c', act: async (p, w) => {
+  { name: '1-editor-c-person', q: 'screen=editor', act: async (p, w) => {
     if (w === 'mobile') await p.getByRole('treeitem', { name: /Jonas/ }).click();
   } },
-  { name: '1-editor-c-person-list', q: 'screen=editor&option=c', only: 'mobile' },
-  { name: '1-editor-b-matrix-people', q: 'screen=editor&option=b', only: 'desktop', act: (p) => p.getByRole('radio', { name: 'People' }).click() },
+  { name: '1-editor-c-person-list', q: 'screen=editor', only: 'mobile' },
   { name: '2-settings-access', q: 'screen=access', fixed: true },
-  { name: '3-capability-picker', q: 'screen=editor&option=a', fixed: true, act: pick },
-  { name: '4-checker', q: 'screen=editor&option=a', act: async (p) => {
+  { name: '3-capability-picker', q: 'screen=editor', fixed: true, act: pick },
+  { name: '4-checker', q: 'screen=editor', act: async (p) => {
     await tab('Who can do this?')(p);
     await p.getByRole('combobox', { name: 'Capability' }).click();
     await p.getByRole('option', { name: /Archive channels/ }).click();
     await p.getByLabel('Where', { exact: true }).filter({ visible: true }).first().selectOption('#infrastructure');
   } },
-  { name: '5-unsaved-changes', q: 'screen=editor&option=a', act: edit },
-  { name: '6-diff-before-saving', q: 'screen=editor&option=a', fixed: true, act: async (p) => {
+  { name: '5-unsaved-changes', q: 'screen=editor', act: edit },
+  { name: '6-diff-before-saving', q: 'screen=editor', fixed: true, act: async (p) => {
     await edit(p);
     await press(p, 'Review and save');
   } },
-  { name: '7-history', q: 'screen=editor&option=a', act: tab('History') },
-  { name: '8-rollback', q: 'screen=editor&option=a', fixed: true, act: async (p) => {
+  { name: '7-history', q: 'screen=editor', act: tab('History') },
+  { name: '8-rollback', q: 'screen=editor', fixed: true, act: async (p) => {
     await tab('History')(p);
     await p.getByText('Release announcements').click();
     await press(p, 'Roll back to this version');
