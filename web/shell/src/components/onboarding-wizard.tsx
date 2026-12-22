@@ -20,7 +20,9 @@ const NO_STATUS: readonly Screen[] = ['welcome', 'starting', 'proxy'];
 /** Screens whose status line carries the quiet Proxy settings button. */
 const PROXY_BUTTON: readonly Screen[] = [
   'provider',
+  'connect-method',
   'connect-key',
+  'connect-chatgpt',
   'connect-download',
   'connect-claude',
   'connect-local',
@@ -144,6 +146,8 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
   const screen = () => st().screen;
   const provider = () => providerById(st().providerId);
   const program = () => programById(st().providerId);
+  /** The provider that `connect-method` is about. */
+  const row = () => st().rows.find((r) => r.id === st().rowId);
   /** Setup finished; only the hosted provider could not be reached. */
   const providerOnly = () => st().stack !== 'failed' && !!provider();
   const status = () => statusOf(st());
@@ -350,6 +354,9 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
             <circle cx="12" cy="8" r="4" />
             <path d="M4 21c1-4 4-6 8-6s7 2 8 6" />
           </symbol>
+          <symbol id="wz-claude" viewBox="0 0 24 24">
+            <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" />
+          </symbol>
           <symbol id="wz-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
         </defs>
       </svg>
@@ -424,6 +431,45 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
             </section>
           </void-deck-item>
 
+          {/* connect-method: OpenAI, Antigravity and Claude */}
+          <void-deck-item name="connect-method">
+            <section class="wizard__screen">
+              <h1 data-void-type="title">How do you want to connect?</h1>
+              <void-rows class="wizard__choices">
+                <Show when={row()?.subscription}>
+                  <void-row
+                    role="button"
+                    tabindex="0"
+                    data-method="subscription"
+                    onClick={() => ctl.connectWith('subscription')}
+                    onKeyDown={rowKeys}
+                  >
+                    <svg class="ic lead" aria-hidden="true"><use href="#wz-person" /></svg>
+                    <void-row-text>
+                      <span>Subscription</span>
+                      <span data-void-type="caption">{`Sign in with your ${row()?.account ?? ''} account`}</span>
+                    </void-row-text>
+                    <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
+                  </void-row>
+                </Show>
+                <void-row
+                  role="button"
+                  tabindex="0"
+                  data-method="key"
+                  onClick={() => ctl.connectWith('key')}
+                  onKeyDown={rowKeys}
+                >
+                  <svg class="ic lead" aria-hidden="true"><use href="#wz-key" /></svg>
+                  <void-row-text>
+                    <span>API key</span>
+                    <span data-void-type="caption">{`Paste a key from ${row()?.keyFrom ?? ''}`}</span>
+                  </void-row-text>
+                  <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
+                </void-row>
+              </void-rows>
+            </section>
+          </void-deck-item>
+
           {/* connect-key */}
           <void-deck-item name="connect-key">
             <form class="wizard__screen" novalidate onSubmit={submitKey}>
@@ -459,6 +505,24 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
             </form>
           </void-deck-item>
 
+          {/* connect-chatgpt: the app signs in through the browser, nothing is downloaded */}
+          <void-deck-item name="connect-chatgpt">
+            <section class="wizard__screen">
+              <h1 data-void-type="title">Connect OpenAI</h1>
+              <FormError screen="connect-chatgpt" />
+              <p class="wizard__muted">WorkFort opens your browser, where you sign in to ChatGPT.</p>
+              <p class="wizard__muted">Every agent using this account can read its sign-in folder.</p>
+              <void-button
+                variant="filled"
+                size="lg"
+                data-wizard-chatgpt
+                onClick={() => ctl.downloadAndSignIn()}
+              >
+                Continue with ChatGPT
+              </void-button>
+            </section>
+          </void-deck-item>
+
           {/* connect-download: Antigravity */}
           <void-deck-item name="connect-download">
             <section class="wizard__screen">
@@ -488,12 +552,6 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                 WorkFort downloads Claude from the official Anthropic release site, about 150 MB.
               </p>
               <p class="wizard__muted">Every agent using this account can read its sign-in folder.</p>
-              <void-alert color="info">
-                <void-alert-description>
-                  We recommend an Anthropic API account for WorkFort agents; Claude subscription sign-in is
-                  available if you prefer it.
-                </void-alert-description>
-              </void-alert>
               <void-button
                 variant="filled"
                 size="lg"
@@ -572,9 +630,16 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                         Preparing the sign-in
                       </p>
                     </Show>
+                    <Show when={v().inBrowser}>
+                      <p class="wizard__muted" role="status" data-signin-browser>
+                        Sign in to ChatGPT in the browser window that WorkFort opened, then come back here.
+                      </p>
+                    </Show>
                     <Show when={v().slow}>
                       <p class="wizard__muted" role="status" data-signin-slow>
-                        The sign-in service isn’t answering yet. If the link arrives later, it will show up here.
+                        {program()?.id === 'chatgpt'
+                          ? 'The sign-in service isn’t answering yet. Your browser opens as soon as it does.'
+                          : 'The sign-in service isn’t answering yet. If the link arrives later, it will show up here.'}
                       </p>
                     </Show>
                     <Show when={v().expired}>
@@ -676,22 +741,28 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                       <p class="wizard__muted" role="status" data-signin-checking>
                         <Show
                           when={v().checkingSlow}
-                          fallback="Checking the code. This can take up to 2 minutes."
+                          fallback={
+                            program()?.id === 'chatgpt'
+                              ? 'You’re signed in. Waiting for WorkFort to confirm it.'
+                              : 'Checking the code. This can take up to 2 minutes.'
+                          }
                         >
-                          Checking the code is taking longer than usual. You can keep waiting, or try again with a new link.
+                          {program()?.id === 'chatgpt'
+                            ? 'Confirming the sign-in is taking longer than usual. You can keep waiting, or try again.'
+                            : 'Checking the code is taking longer than usual. You can keep waiting, or try again with a new link.'}
                         </Show>
                       </p>
                     </Show>
-                    <Show when={v().slow || v().checkingSlow || v().expired || !!v().failedReason}>
+                    <Show when={v().inBrowser || v().slow || v().checkingSlow || v().expired || !!v().failedReason}>
                       <void-button
-                        variant={v().stillWorks ? 'outline' : 'filled'}
+                        variant={v().stillWorks || v().inBrowser ? 'outline' : 'filled'}
                         size="lg"
                         type="button"
                         disabled={v().busy}
                         data-signin-try-again
                         onClick={() => void ctl.signInTryAgain()}
                       >
-                        {v().expired ? 'Start again' : 'Try again'}
+                        {v().inBrowser ? 'Open the browser again' : v().expired ? 'Start again' : 'Try again'}
                       </void-button>
                     </Show>
                   </Show>

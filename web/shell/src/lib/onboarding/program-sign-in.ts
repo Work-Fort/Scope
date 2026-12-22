@@ -6,7 +6,7 @@
  * The link, the codes and the answer are secrets: nothing here logs them or
  * puts them in an error.
  */
-import { ANTHROPIC_DEFAULT_MODEL, ANTIGRAVITY_DEFAULT_MODEL, type ProgramOption } from './providers';
+import { ANTHROPIC_DEFAULT_MODEL, ANTIGRAVITY_DEFAULT_MODEL, OPENAI_DEFAULT_MODEL, type ProgramOption } from './providers';
 import { HiveError, type HiveApi, type HiveModel, type SignInRequest, type SignInSnapshot, type TeamProfile } from './hive-signin';
 
 /** How often the sign-in is read while its screen is open. */
@@ -17,17 +17,19 @@ export const SIGN_IN_SLOW_MS = 60_000;
 export const SIGN_IN_START_EXPIRES_MS = 5 * 60_000;
 /** A wrong code can take 2 minutes to be refused; after this long "Try again" is offered. */
 export const SIGN_IN_CHECK_SLOW_MS = 3 * 60_000;
-/** How long the model list of Claude is waited for. */
+/** How long the model list of Claude or ChatGPT is waited for. */
 export const MODELS_WAIT_MS = 60_000;
 
 /** What the sign-in screen shows. Holds secrets (link, code); never saved or logged. */
 export interface SignInView {
-  /** "Antigravity" or "Claude". */
+  /** "ChatGPT", "Antigravity" or "Claude". */
   product: string;
   /** No link yet. */
   preparing: boolean;
   /** No link after a minute. */
   slow: boolean;
+  /** ChatGPT: the app opened the browser and waits for the person there. */
+  inBrowser: boolean;
   /** A safe (`https:`) link to open. */
   url: string | null;
   /** The sign-in page sent a link that is not `https:`. */
@@ -62,6 +64,7 @@ export function blankView(product: string, answerEpoch = 0): SignInView {
     product,
     preparing: false,
     slow: false,
+    inBrowser: false,
     url: null,
     unsafeLink: false,
     userCode: null,
@@ -317,10 +320,11 @@ export function offeredModels(models: readonly HiveModel[]): string[] {
   return models.filter((m) => m && m.id && !m.unavailable_since && m.hidden !== true).map((m) => m.id);
 }
 
-/** Claude: the default if the keeper lists it, else the first listed, else the default. */
-export function claudeModel(listed: readonly string[]): string {
-  if (listed.includes(ANTHROPIC_DEFAULT_MODEL)) return ANTHROPIC_DEFAULT_MODEL;
-  return listed[0] ?? ANTHROPIC_DEFAULT_MODEL;
+/** Claude and ChatGPT: the default if the keeper lists it, else the first listed, else the default. */
+export function listedModel(option: ProgramOption, listed: readonly string[]): string {
+  const preferred = option.id === 'chatgpt' ? OPENAI_DEFAULT_MODEL : ANTHROPIC_DEFAULT_MODEL;
+  if (listed.includes(preferred)) return preferred;
+  return listed[0] ?? preferred;
 }
 
 export function antigravityModel(): string {
