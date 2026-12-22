@@ -1265,7 +1265,7 @@ mod tests {
             images: BTreeMap::from([(
                 "sharkfin".into(),
                 crate::local::manifest::ImageRef {
-                    image: "ghcr.io/work-fort/sharkfin:v0.119.2".into(),
+                    image: "ghcr.io/work-fort/sharkfin:v0.132.2".into(),
                     digest: Some(d.into()),
                 },
             )]),

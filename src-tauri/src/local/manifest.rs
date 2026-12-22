@@ -376,7 +376,7 @@ mod tests {
         let m = embedded();
         let img = |n: &str| m.service(n).unwrap().image.clone();
         assert_eq!(img("pylon"), "ghcr.io/work-fort/pylon:v0.21.0");
-        assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.119.1");
+        assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.132.1");
         assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.75.0");
         assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.98.2");
         assert_eq!(img("combine"), "ghcr.io/work-fort/combine:v0.33.1");
