@@ -16,4 +16,4 @@ for name in notification notification_minimal notification_dismissed; do
   cp "$proto/samples/common/v1/$name.json" "$out/$name.json"
 done
 cd web/shell
-UPDATE_SAMPLES=1 pnpm exec vitest run src/lib/android-samples.test.ts
+pnpm exec vitest run src/lib/android-samples.test.ts --update
