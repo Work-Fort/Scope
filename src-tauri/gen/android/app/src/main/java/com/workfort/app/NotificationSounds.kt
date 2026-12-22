@@ -97,13 +97,32 @@ class NotificationSoundStore(context: Context) {
         }
     }
 
-    /** The channel to post `service`'s notification on; `null` means the shared default channels. */
-    fun channelFor(service: String, isActive: Boolean): String? {
+    /**
+     * The channel to post `service`'s notification on; `null` means the shared default channels.
+     * A channel's sound is fixed once created, so an explicit [sound] other than the tier's own
+     * gets its own channel, created the first time it is used.
+     */
+    @Synchronized
+    fun channelFor(service: String, isActive: Boolean, sound: String? = null): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
         val state = load(service) ?: return null
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return null
+        val files = state.optJSONObject("files") ?: JSONObject()
+        val keys = files.keys().asSequence().toSet()
+        val tierKey = NotificationSoundRules.tierKey(isActive, keys)
+        val key = NotificationSoundRules.soundKey(sound, isActive, keys)
+        val hash = key?.let { files.optString(it) }
+        if (
+            state.optString("mode", NotificationSoundRules.MODE_APP) == NotificationSoundRules.MODE_APP &&
+            hash != null && hash != tierKey?.let { files.optString(it) }
+        ) {
+            val id = NotificationSoundRules.channelId(service, isActive, hash)
+            val label = state.optString("label", service)
+            if (ensureChannel(nm, service, id, "$label: $key (${NotificationSoundRules.tierName(isActive)})", hash)) return id
+            // The sound file is missing: use the tier's channel.
+        }
         val wanted = desiredChannels(service, state)
         val id = wanted.keys.firstOrNull { NotificationSoundRules.isTier(it, isActive) } ?: return null
-        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return null
         if (nm.getNotificationChannel(id) == null) {
             reconcile(service, state)
         } else {
@@ -117,12 +136,12 @@ class NotificationSoundStore(context: Context) {
     /** Whether any sound/mode state is stored for `service`. */
     fun hasService(service: String): Boolean = load(service) != null
 
-    /** Sound file of `service`'s tier for pre-O notifications; `null` for the system sound. */
-    fun legacySoundUri(service: String, isActive: Boolean): Uri? {
+    /** Sound file of `service`'s explicit [sound], else its tier, for pre-O notifications; `null` for the system sound. */
+    fun legacySoundUri(service: String, isActive: Boolean, sound: String? = null): Uri? {
         val state = load(service) ?: return null
         if (state.optString("mode") != NotificationSoundRules.MODE_APP) return null
         val files = state.optJSONObject("files") ?: return null
-        val key = NotificationSoundRules.tierKey(isActive, files.keys().asSequence().toSet()) ?: return null
+        val key = NotificationSoundRules.soundKey(sound, isActive, files.keys().asSequence().toSet()) ?: return null
         return fileUri(service, files.optString(key))
     }
 
@@ -168,29 +187,47 @@ class NotificationSoundStore(context: Context) {
         val label = state.optString("label", service)
         val wanted = desiredChannels(service, state)
         for ((id, hash) in wanted) {
-            if (nm.getNotificationChannel(id) != null) continue
             val active = NotificationSoundRules.isTier(id, true)
-            val channel = NotificationChannel(
-                id,
-                if (active) "$label: direct messages & alerts" else "$label: activity",
-                if (active) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT,
-            )
-            if (hash == null) {
-                channel.setSound(null, null)
-            } else {
-                val uri = fileUri(service, hash) ?: continue
-                channel.setSound(
-                    uri,
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build(),
-                )
-            }
-            nm.createNotificationChannel(channel)
+            ensureChannel(nm, service, id, if (active) "$label: direct messages & alerts" else "$label: activity", hash)
         }
-        deleteChannels(service, wanted.keys)
+        deleteChannels(service, wanted.keys + explicitChannels(service, state))
         pruneFiles(service, state)
+    }
+
+    /** Ids an explicit `sound` may have created that are still current; kept, but not created up front. */
+    private fun explicitChannels(service: String, state: JSONObject): Set<String> {
+        if (state.optString("mode", NotificationSoundRules.MODE_APP) != NotificationSoundRules.MODE_APP) return emptySet()
+        val files = state.optJSONObject("files") ?: return emptySet()
+        return files.keys().asSequence().flatMap { key ->
+            sequenceOf(true, false).map { NotificationSoundRules.channelId(service, it, files.optString(key)) }
+        }.toSet()
+    }
+
+    /** Creates channel `id` unless it exists (`null` hash: silent); `false` when its sound file is missing. */
+    private fun ensureChannel(nm: NotificationManager, service: String, id: String, name: String, hash: String?): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        // Also re-grants SystemUI read access: URI grants are revoked on reboot, channels persist.
+        val uri = hash?.let { fileUri(service, it) ?: return false }
+        if (nm.getNotificationChannel(id) != null) return true
+        val active = NotificationSoundRules.isTier(id, true)
+        val channel = NotificationChannel(
+            id,
+            name,
+            if (active) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT,
+        )
+        if (uri == null) {
+            channel.setSound(null, null)
+        } else {
+            channel.setSound(
+                uri,
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+        }
+        nm.createNotificationChannel(channel)
+        return true
     }
 
     private fun deleteChannels(service: String, keep: Set<String>) {

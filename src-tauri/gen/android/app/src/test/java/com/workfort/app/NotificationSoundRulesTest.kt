@@ -88,6 +88,18 @@ class NotificationSoundRulesTest {
     }
 
     @Test
+    fun explicitSoundWinsThenFallsBackToTier() {
+        val keys = setOf("urgent", "default", "deploy")
+        assertEquals("deploy", NotificationSoundRules.soundKey("deploy", true, keys))
+        assertEquals("urgent", NotificationSoundRules.soundKey("urgent", false, keys))
+        // Not declared by the app, or not sent: urgency, then default, then the system sound.
+        assertEquals("urgent", NotificationSoundRules.soundKey("nope", true, keys))
+        assertEquals("default", NotificationSoundRules.soundKey(null, false, keys))
+        assertEquals("default", NotificationSoundRules.soundKey("nope", true, setOf("default")))
+        assertNull(NotificationSoundRules.soundKey("nope", false, setOf("urgent")))
+    }
+
+    @Test
     fun channelIdsAreVersionedAndScopedPerApp() {
         val id = NotificationSoundRules.channelId("sharkfin", true, "0123456789abcdef0123")
         assertEquals("wf_snd.sharkfin.active.0123456789abcdef", id)

@@ -322,6 +322,9 @@ class SharkfinNotificationService : Service() {
                     IncomingFrame.Ignored -> {
                         Log.d(TAG, "Ignored non-notification frame (${stream.service})")
                     }
+                    is IncomingFrame.Malformed -> {
+                        Log.w(TAG, "Dropped unreadable frame (${stream.service}): ${frame.reason}")
+                    }
                     is IncomingFrame.Dismiss -> {
                         cancelNotificationsForChannel(stream.service, frame.channel, frame.upToId)
                     }
@@ -623,7 +626,7 @@ class SharkfinNotificationService : Service() {
         } else {
             streamService
         }
-        val channelId = soundStore.channelFor(service, isActive)
+        val channelId = soundStore.channelFor(service, isActive, msg.sound)
             ?: if (isActive) CHANNEL_URGENT else CHANNEL_PASSIVE
         val route = FortNotificationStreams.routeFor(streamService, msg)
         val notifId = FortNotificationStreams.notificationId(streamService, msg.id)
@@ -661,7 +664,7 @@ class SharkfinNotificationService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             when {
                 soundStore.isMuted(service) -> builder.setSilent(true)
-                else -> soundStore.legacySoundUri(service, isActive)?.let { builder.setSound(it) }
+                else -> soundStore.legacySoundUri(service, isActive, msg.sound)?.let { builder.setSound(it) }
             }
         }
 

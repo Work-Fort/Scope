@@ -36,6 +36,13 @@ object NotificationSoundRules {
         else -> null
     }
 
+    /**
+     * Sound key a notification plays: the explicit `sound` when the app has it, else the
+     * tier's [tierKey]; `null` for the system sound.
+     */
+    fun soundKey(explicit: String?, isActive: Boolean, keys: Set<String>): String? =
+        explicit?.takeIf { it in keys } ?: tierKey(isActive, keys)
+
     /** Service name as a channel-id / directory fragment (never contains `.`). */
     fun channelService(service: String): String =
         service.lowercase().map { c -> if (c in 'a'..'z' || c in '0'..'9' || c == '-' || c == '_') c else '-' }

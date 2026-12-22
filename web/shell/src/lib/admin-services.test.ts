@@ -36,6 +36,21 @@ describe('admin services client', () => {
     expect(JSON.parse(init.body as string)).toEqual({ url: 'http://a' });
   });
 
+  it('decodes the probed manifest with the shared contract', async () => {
+    const probe = { probe_url: 'http://a/ui/health', connected: true, ui: true, status_code: 200 };
+    stub(json({ ...probe, manifest: { name: 'wiki', admin_only: true, ws_paths: null, future: 1 } }));
+    const { manifest, ...rest } = await probeService('home', { url: 'http://a' });
+    expect(rest).toEqual(probe);
+    expect(manifest).toMatchObject({ name: 'wiki', adminOnly: true, label: '', route: '', display: '' });
+    expect(manifest?.version).toBeUndefined();
+
+    // Without a readable manifest the probe result itself still stands.
+    for (const bad of [undefined, null, 'x', { name: 5 }]) {
+      stub(json({ ...probe, manifest: bad }));
+      expect(await probeService('home', { url: 'http://a' })).toEqual(probe);
+    }
+  });
+
   it('registers and updates with ?wait=true', async () => {
     let f = stub(json({ id: 'svc_1', name: 'a', url: 'http://a' }, 201));
     await registerService('home', { name: 'a', url: 'http://a', label: '' });

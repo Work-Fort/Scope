@@ -57,7 +57,10 @@ class NotificationProtocolTest {
     fun parsesControlAndMessageFrames() {
         assertEquals(IncomingFrame.Ping, NotificationProtocol.parseIncomingFrame("""{"type":"ping"}"""))
         assertEquals(IncomingFrame.Pong, NotificationProtocol.parseIncomingFrame("""{"type":"pong"}"""))
-        assertEquals(IncomingFrame.Ignored, NotificationProtocol.parseIncomingFrame("not json"))
+        assertEquals(
+            IncomingFrame.Malformed("not a JSON object"),
+            NotificationProtocol.parseIncomingFrame("not json"),
+        )
 
         val frame = NotificationProtocol.parseIncomingFrame(
             """{"id":105,"channel":"general","channel_type":"channel","from":"alice","from_type":"user","title":"#general: alice","body":"hello there","urgency":"active","route":"/chat/general","sent_at":"2026-12-11T04:00:00Z"}""",
@@ -157,11 +160,11 @@ class NotificationProtocolTest {
             NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"scope","up_to_id":450}"""),
         )
         assertEquals(
-            IncomingFrame.Ignored,
+            IncomingFrame.Malformed("dismiss frame without channel"),
             NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"","up_to_id":450}"""),
         )
         assertEquals(
-            IncomingFrame.Ignored,
+            IncomingFrame.Malformed("dismiss frame without a valid up_to_id"),
             NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"scope","up_to_id":0}"""),
         )
     }
@@ -198,15 +201,15 @@ class NotificationProtocolTest {
             ),
         )
         assertEquals(
-            IncomingFrame.Ignored,
+            IncomingFrame.Malformed("dismiss frame without a valid up_to_id"),
             NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"scope","up_to_id":"abc"}"""),
         )
         assertEquals(
-            IncomingFrame.Ignored,
+            IncomingFrame.Malformed("dismiss frame without a valid up_to_id"),
             NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":"scope","up_to_id":null}"""),
         )
         assertEquals(
-            IncomingFrame.Ignored,
+            IncomingFrame.Malformed("dismiss frame without channel"),
             NotificationProtocol.parseIncomingFrame("""{"type":"dismiss","channel":null,"up_to_id":"5"}"""),
         )
     }
@@ -274,6 +277,91 @@ class NotificationProtocolTest {
         assertEquals(0, msg.attachmentCount)
         assertEquals("/chat", NotificationProtocol.buildDeepLinkRoute(msg))
 
-        assertEquals(IncomingFrame.Ignored, NotificationProtocol.parseIncomingFrame("""{"id":1,"title":null}"""))
+        assertEquals(
+            IncomingFrame.Malformed("notification without title, channel or from"),
+            NotificationProtocol.parseIncomingFrame("""{"id":1,"title":null}"""),
+        )
+    }
+
+    /** JSON written from the Proto types; regenerate with `mise run proto-samples`. */
+    private fun parseSample(name: String): IncomingFrame = NotificationProtocol.parseIncomingFrame(
+        javaClass.getResource("/samples/common/v1/$name.json")!!.readText(),
+    )
+
+    @Test
+    fun parsesProtoNotificationSamples() {
+        assertEquals(
+            IncomingFrame.Message(
+                id = 98765L,
+                channel = "flow",
+                channelType = "public",
+                from = "flow-lead",
+                fromType = "agent",
+                title = "#flow",
+                body = "@kaz the release is out",
+                urgency = "active",
+                route = "/sharkfin?channel=flow&seq=1234",
+                sentAt = "2026-12-17T08:30:00Z",
+                channelUuid = "0b7e1a52-2c1d-4c39-9d0e-3f5f2f6c1a10",
+                seq = 1234L,
+                sound = "urgent",
+            ),
+            parseSample("notification"),
+        )
+
+        val attachments = parseSample("notification_attachments") as IncomingFrame.Message
+        assertEquals(9_007_199_254_740_993L, attachments.id)
+        assertEquals(12L, attachments.seq)
+        assertEquals(2, attachments.attachmentCount)
+        assertNull(attachments.sound)
+    }
+
+    @Test
+    fun parsesProtoDismissSamples() {
+        assertEquals(IncomingFrame.Dismiss(channel = "flow", upToId = 98765L), parseSample("notification_dismissed"))
+        assertEquals(
+            IncomingFrame.Dismiss(
+                channel = "general",
+                upToId = 9_007_199_254_740_993L,
+                channelUuid = "3f2b8c1e-7d4a-4c9b-9e21-5a6f0d8b1c42",
+            ),
+            parseSample("notification_dismissed_uuid"),
+        )
+    }
+
+    @Test
+    fun untitledNotificationsFallBackToChannelThenSender() {
+        val minimal = parseSample("notification_minimal") as IncomingFrame.Message
+        assertEquals("#general", minimal.title)
+        assertEquals("hello", minimal.body)
+
+        val direct = NotificationProtocol.parseIncomingFrame("""{"id":"1","from":"kaz","title":""}""")
+        assertEquals("kaz", (direct as IncomingFrame.Message).title)
+    }
+
+    @Test
+    fun otherFrameTypesAreIgnoredNotMalformed() {
+        for (raw in listOf("""{"type":"badge","count":3}""", """{"type":"typing","channel":"general","from":"kaz"}""")) {
+            assertEquals(IncomingFrame.Ignored, NotificationProtocol.parseIncomingFrame(raw))
+        }
+    }
+
+    @Test
+    fun malformedReasonsNeverQuoteTheFrame() {
+        for (raw in listOf("secret text", """{"body":"secret text" oops}""", """{"body":"secret text"}""", """["secret text"]""")) {
+            val frame = NotificationProtocol.parseIncomingFrame(raw)
+            assertTrue("Expected malformed for $raw", frame is IncomingFrame.Malformed)
+            assertTrue("secret" !in (frame as IncomingFrame.Malformed).reason)
+        }
+    }
+
+    @Test
+    fun keepsOnlyValidSoundKeys() {
+        fun sound(json: String) =
+            (NotificationProtocol.parseIncomingFrame("""{"title":"t","sound":$json}""") as IncomingFrame.Message).sound
+        assertEquals("deploy", sound("\"deploy\""))
+        assertNull(sound("\"../x\""))
+        assertNull(sound("\"\""))
+        assertNull(sound("null"))
     }
 }
