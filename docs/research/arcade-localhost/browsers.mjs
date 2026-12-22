@@ -64,12 +64,12 @@ export class WebDriverBrowser {
     this.keepsProfile = name !== 'safari';
   }
 
-  async #call(method, path, body) {
+  async #call(method, path, body, timeout = 60_000) {
     const res = await fetch(`http://127.0.0.1:${this.port}${path}`, {
       method,
       headers: { 'Content-Type': 'application/json' },
       ...(body && { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(timeout),
     });
     const { value } = await res.json();
     if (!res.ok) throw new Error(`${value.error}: ${value.message}`.split('\n')[0]);
@@ -89,7 +89,7 @@ export class WebDriverBrowser {
     }
     const { sessionId, capabilities } = await this.#call('POST', '/session', {
       capabilities: { alwaysMatch: this.kind.caps(this.profile) },
-    });
+    }, 180_000); // the first start on a fresh macOS runner can take minutes
     this.session = `/session/${sessionId}`;
     this.version = capabilities.browserVersion;
     await this.#call('POST', `${this.session}/timeouts`, { pageLoad: 30_000 });

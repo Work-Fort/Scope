@@ -131,11 +131,13 @@ async function measure(browser, server, ports, hostsEntry = false) {
         const leaks = [];
         if (other.idbBefore !== null) leaks.push('IndexedDB');
         if (other.localStorageBefore !== null) leaks.push('localStorage');
-        if (`${other.cookieHeader} ${other.documentCookie}`.includes(a)) leaks.push('cookies');
+        if (`${other.cookieHeader} ${other.documentCookie}`.includes(a)) {
+          leaks.push(/(__Host-game|secure|plain)=/.test(`${other.cookieHeader} ${other.documentCookie}`) ? 'cookies' : 'Domain=localhost cookie only');
+        }
         if (detail.peerRequestCookieAtA.some((c) => c.includes(a))) detail.note = 'a request from the second name carried the first name\'s cookie';
         if (!other.peerFetch.startsWith('error:')) leaks.push('cross-origin response');
         detail.leaks = leaks;
-        verdict.isolation = leaks.length ? 'FAIL' : 'pass';
+        verdict.isolation = leaks.length ? `FAIL (${leaks.join(', ')})` : 'pass';
       }
     }
 
@@ -149,7 +151,9 @@ async function measure(browser, server, ports, hostsEntry = false) {
     detail.refusal = wrong;
     // A browser that cannot even connect to a wrong name got nothing either,
     // but that is not the server refusing it.
-    verdict.refusal = Object.values(wrong).every((w) => w.statuses.length && w.statuses.every((s) => s === 421)) ? 'pass' : 'FAIL';
+    const answers = Object.values(wrong);
+    if (answers.some((w) => w.statuses.some((s) => s !== 421))) verdict.refusal = 'FAIL';
+    else verdict.refusal = answers.every((w) => w.statuses.length) ? 'pass' : 'some never reached the server';
 
     if (!first.failure) {
       const want = `${auth(a)}|${run}`;
@@ -201,7 +205,7 @@ const results = (await Promise.all([...names.filter((n) => !n.startsWith('safari
 server.close();
 
 for (const r of results) {
-  if (r.verdict.refusal === 'pass' && !serverOk) r.verdict.refusal = 'FAIL';
+  if (!serverOk) r.verdict.refusal = 'FAIL';
 }
 console.log(JSON.stringify({ system, osLookup, serverChecks, results }, null, 1));
 const table = [

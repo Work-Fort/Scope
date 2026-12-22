@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   probe:
-    name: Probe (${{ matrix.os }})
+    name: Probe (${{ matrix.os }}, ${{ matrix.browsers }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     strategy:
@@ -26,8 +26,15 @@ jobs:
             browsers: chrome firefox edge
           - os: macos-15
             browsers: chrome firefox edge safari safari-opened
+          # One browser per job: started together here, none came up in time.
           - os: macos-26
-            browsers: chrome firefox edge safari safari-opened
+            browsers: chrome
+          - os: macos-26
+            browsers: firefox
+          - os: macos-26
+            browsers: edge
+          - os: macos-26
+            browsers: safari safari-opened
     defaults:
       run:
         shell: bash

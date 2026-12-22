@@ -63,6 +63,7 @@ export class ProbeServer {
           `__Host-game=${value}; Path=/; Max-Age=86400; Secure; HttpOnly; SameSite=Lax`,
           // Diagnostics only: does the browser keep any cookie here, and can
           // one name plant a cookie that all names receive?
+          `secure=${value}; Path=/; Max-Age=86400; Secure; SameSite=Lax`,
           `plain=${value}; Path=/; Max-Age=86400; SameSite=Lax`,
           `shared=${value}; Domain=localhost; Path=/; Max-Age=86400; SameSite=Lax`,
         ]);
