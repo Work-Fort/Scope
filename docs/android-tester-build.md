@@ -25,8 +25,9 @@ export WORKFORT_KEYSTORE_PASSWORD=... WORKFORT_KEY_ALIAS=... WORKFORT_KEY_PASSWO
 mise run build:android-tester   # writes build/workfort-preview.apk (arm64)
 ```
 
-It needs the Android SDK (platform 36), NDK 27.0.12077973 and JDK 21, with
-`ANDROID_HOME` and `NDK_HOME` set. The task fails without a key, and checks the
+It needs JDK 21 and the Android SDK (platform 36, build tools) with NDK
+27.0.12077973, at the paths `mise.toml` sets as `ANDROID_HOME` and `NDK_HOME`
+(mise overrides other values). The task fails without a key, and checks the
 signature at the end. Keep the keystore out of the repository, and use the same
 one for every tester APK: Android refuses an update signed with another key.
 
