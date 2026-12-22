@@ -660,14 +660,7 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur_key"
 
           git clone ssh://aur@aur.archlinux.org/workfort.git aur-repo
-          cp aur/PKGBUILD aur/.SRCINFO aur/workfort.install aur-repo/
-
-          cd aur-repo
-          git config user.name "Kaz Walker"
-          git config user.email "me@kazatron.com"
-          git add PKGBUILD .SRCINFO workfort.install
-          if ! git diff --cached --quiet; then
-            VERSION=$(echo "$TAG" | sed 's/^v//')
-            git commit -m "Update to v${VERSION}"
-            git push
-          fi
+          git -C aur-repo config user.name "Kaz Walker"
+          git -C aur-repo config user.email "me@kazatron.com"
+          # Skips the push when AUR already has a newer version.
+          aur/publish.sh "${TAG#v}" aur-repo

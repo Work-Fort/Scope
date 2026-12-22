@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Test that aur/publish.sh publishes new versions and never downgrades"
+#MISE sources=["aur/publish.sh"]
+set -euo pipefail
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+
+# A local bare repo stands in for AUR.
+git init -q --bare -b master "$work/aur.git"
+mkdir "$work/aur"
+cp aur/publish.sh "$work/aur/"
+echo "post_install() { :; }" > "$work/aur/workfort.install"
+
+# publish <version>: what one release run does, from a fresh clone.
+publish() {
+  printf 'pkgname=workfort\npkgver=%s\n' "$1" > "$work/aur/PKGBUILD"
+  printf 'pkgbase = workfort\n\tpkgver = %s\n' "$1" > "$work/aur/.SRCINFO"
+  rm -rf "$work/clone"
+  git clone -q "$work/aur.git" "$work/clone" 2>/dev/null
+  "$work/aur/publish.sh" "$1" "$work/clone" > "$work/log" 2>&1
+}
+
+# expect <label> <version on AUR> <commits on AUR>
+expect() {
+  local got
+  got="$(git -C "$work/aur.git" show master:PKGBUILD | sed -n 's/^pkgver=//p') $(git -C "$work/aur.git" rev-list --count master)"
+  if [ "$got" != "$2 $3" ]; then
+    echo "test-aur-publish: $1: want '$2 $3', got '$got'" >&2
+    cat "$work/log" >&2
+    exit 1
+  fi
+  echo "ok: $1"
+}
+
+publish 0.74.1; expect "first publish into an empty repo" 0.74.1 1
+publish 0.74.2; expect "newer version is published" 0.74.2 2
+publish 0.74.1; expect "older rerun is skipped" 0.74.2 2
+grep -q "skipping publish" "$work/log"
+publish 0.74.2; expect "same version without changes is a no-op" 0.74.2 2
+echo "# changed" >> "$work/aur/workfort.install"
+publish 0.74.2; expect "same version with changes is published" 0.74.2 3
+publish 0.74.10; expect "0.74.10 is newer than 0.74.2" 0.74.10 4
+publish 0.74.9; expect "0.74.9 is older than 0.74.10" 0.74.10 4
+publish 0.100.0; expect "0.100.0 is newer than 0.74.10" 0.100.0 5
+publish 0.99.9; expect "0.99.9 is older than 0.100.0" 0.100.0 5
+
+# An AUR PKGBUILD without a readable version must fail, not be overwritten.
+echo "pkgname=workfort" > "$work/clone/PKGBUILD"
+git -C "$work/clone" commit -qam "drop pkgver"
+git -C "$work/clone" push -q
+if publish 0.101.0; then
+  echo "test-aur-publish: unreadable pkgver was not refused" >&2
+  exit 1
+fi
+expect "unreadable AUR version is refused" "" 6
+
+echo "test-aur-publish: OK"

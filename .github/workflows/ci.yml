@@ -37,6 +37,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Compare aur/srcinfo.sh with makepkg output
         run: bash .mise/tasks/test-aur-srcinfo
+      - name: Check that aur/publish.sh never downgrades AUR
+        run: bash .mise/tasks/test-aur-publish
 
   aur-build:
     name: Build & verify AUR package
