@@ -4,7 +4,7 @@
  * micro-UIs (Flow's attachments: `<void-player lightbox-group
  * fullscreen="lightbox" media-session>`, `<void-image>`, `<void-file-chip>`)
  * use the custom elements the shell registered at boot. Guard that they are
- * defined, and that the player is the `@voidable/ui` 0.51.x one (its
+ * defined, and that the player is the `@voidable/ui` 0.53.x one (its
  * `fullscreen` and `mediaSession` properties).
  */
 import { expect, test } from '@playwright/test';
