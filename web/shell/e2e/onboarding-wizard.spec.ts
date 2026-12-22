@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The Local WorkFort onboarding wizard (part 1) in a real browser, with the
- * Tauri commands and Flow replaced by fakes: the OpenAI path, a found local
+ * The Local WorkFort onboarding wizard in a real browser, with the
+ * Tauri commands, Flow and Hive replaced by fakes: every provider by
+ * subscription and by API key, a found local
  * server, the proxy path, resume, and "already has a fort, no wizard".
  * Set `ONBOARDING_SCREENSHOTS=<dir>` to also save a screenshot of every screen.
  */
@@ -133,7 +134,9 @@ function installTauriMock(opts: { initFailures: number; engine: boolean; servers
             port_base: 16180,
             pylon_url: null,
             services: [],
-            keepers: opts.keepers ? [{ name: 'login-keeper', enabled: true, has_key: true, state: 'running' }] : [],
+            keepers: opts.keepers
+              ? ['auth-keeper', 'login-keeper'].map((name) => ({ name, enabled: true, has_key: true, state: 'running' }))
+              : [],
           };
         case 'local_download_tools': {
           const names = args.kind === 'claude' ? ['claude', 'claude-agent-acp'] : ['agy'];
@@ -147,6 +150,16 @@ function installTauriMock(opts: { initFailures: number; engine: boolean; servers
             },
           };
         }
+        case 'start_provider_sign_in':
+          wz.calls.push({ cmd, args });
+          // The person is in the browser until the test ends it.
+          return new Promise((resolve) => {
+            w.__wzBrowser = resolve;
+          });
+        case 'cancel_provider_sign_in':
+          wz.calls.push({ cmd, args });
+          w.__wzBrowser?.({ status: 'cancelled' });
+          return null;
         case 'local_scan_llm_servers':
           return wz.servers;
         case 'local_get_network_config':
@@ -197,7 +210,7 @@ interface HiveFake {
 }
 
 const newHive = (): HiveFake => ({
-  settings: { default_login_keeper: 'login-keeper', local_worker_team_id: 'team-local' },
+  settings: { default_keeper: 'auth-keeper', default_login_keeper: 'login-keeper', local_worker_team_id: 'team-local' },
   accounts: [],
   snap: { state: 'sign_in_required', connected: false },
   models: [],
@@ -346,6 +359,12 @@ async function setup(page: Page, flow: Flow, opts: Options = {}) {
 const newFlow = (): Flow => ({ providers: [], tests: [], testResult: 'ok' });
 const wizard = (page: Page) => page.locator('[data-onboarding-wizard]');
 const screenIs = (page: Page, name: string) => expect(wizard(page)).toHaveAttribute('data-screen', name);
+/** Chooses a provider and then how to connect it. */
+async function choose(page: Page, provider: string, method: 'subscription' | 'key') {
+  await page.locator(`void-row[data-provider="${provider}"]`).click();
+  await screenIs(page, 'connect-method');
+  await page.locator(`void-row[data-method="${method}"]`).click();
+}
 const calls = (page: Page) => page.evaluate(() => (window as any).__wz.calls as { cmd: string; args: any }[]);
 const names = async (page: Page) => (await calls(page)).map((c) => c.cmd);
 
@@ -386,12 +405,9 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     );
     expect(await names(page)).not.toContain('local_scan_llm_servers');
     await shot(page, 'provider', 'dark');
-    // The list holds what part 1 can connect; no sign-in rows.
-    await expect(page.locator('void-row[data-provider]')).toHaveCount(3);
-    await expect(page.locator('void-row', { hasText: 'Antigravity' })).toHaveCount(0);
-    await expect(page.getByText('GitHub Copilot')).toHaveCount(0);
+    await expect(page.locator('void-row[data-provider]')).toHaveCount(4);
 
-    // Choosing a row goes straight on, with no extra click.
+    // No sign-in keeper: the key is the only way, so nothing is asked.
     await page.locator('void-row[data-provider="openai"]').click();
     await screenIs(page, 'connect-key');
     // The deck focuses the field of the new screen.
@@ -425,7 +441,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     await setup(page, flow);
     await page.goto('/');
     await page.locator('[data-wizard-start]').click();
-    await page.locator('void-row[data-provider="anthropic"]').click();
+    await page.locator('void-row[data-provider="claude"]').click();
     await page.locator('[data-wizard-key] input').fill(KEY);
     await page.keyboard.press('Enter');
     await screenIs(page, 'connect-key');
@@ -641,7 +657,7 @@ function keeperAccepts(hive: HiveFake) {
   };
 }
 
-test.describe('onboarding wizard, Antigravity and Claude', () => {
+test.describe('onboarding wizard, subscription or API key', () => {
   async function toList(page: Page, hive: HiveFake) {
     await setup(page, newFlow(), { hive });
     await page.goto('/');
@@ -649,29 +665,118 @@ test.describe('onboarding wizard, Antigravity and Claude', () => {
     await screenIs(page, 'provider');
   }
 
-  test('the list has the two sign-in rows in order, only when the keeper is on', async ({ page }) => {
+  test('one row per provider, in order', async ({ page }) => {
     await toList(page, newHive());
-    await expect(page.locator('void-row[data-provider]')).toHaveCount(5);
-    const ids = await page.locator('void-row[data-provider]').evaluateAll((rows) => rows.map((r) => (r as HTMLElement).dataset.provider));
-    expect(ids).toEqual(['openai', 'antigravity', 'anthropic', 'claude', 'local']);
-    await expect(page.locator('void-row[data-provider="antigravity"]')).toContainText('Recommended');
-    await expect(page.locator('void-row[data-provider="claude"]')).toContainText('Claude subscription');
-    await expect(page.locator('void-row[data-provider]', { hasText: /copilot/i })).toHaveCount(0);
+    const rows = page.locator('void-row[data-provider]');
+    await expect(rows.locator('void-row-text > span:first-child')).toHaveText([
+      'OpenAI',
+      'Antigravity',
+      'Claude',
+      'Local or compatible model',
+    ]);
+    await expect(rows.nth(0)).toContainText('Recommended');
+    await expect(rows.nth(1)).toContainText('Recommended');
+    await expect(page.locator('footer .wizard__proxy-btn')).toBeVisible();
   });
 
-  test('no keeper: the list is as before', async ({ page }) => {
+  for (const p of [
+    { id: 'openai', account: 'ChatGPT', from: 'OpenAI', screen: 'connect-chatgpt', title: 'OpenAI', placeholder: 'sk-…',
+      saved: { name: 'openai', kind: 'openai_compatible', base_url: 'https://api.openai.com/v1' } },
+    { id: 'antigravity', account: 'Google', from: 'Google', screen: 'connect-download', title: 'Antigravity', placeholder: 'AIza…',
+      saved: { name: 'google', kind: 'openai_compatible', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' } },
+    { id: 'claude', account: 'Claude', from: 'Anthropic', screen: 'connect-claude', title: 'Claude', placeholder: 'sk-ant-…',
+      saved: { name: 'anthropic', kind: 'anthropic' } },
+  ]) {
+    test(`${p.id}: asks how to connect, Back returns, and an API key reaches ready`, async ({ page }) => {
+      const flow = newFlow();
+      await setup(page, flow, { hive: newHive() });
+      await page.goto('/');
+      await page.locator('[data-wizard-start]').click();
+      await page.locator(`void-row[data-provider="${p.id}"]`).click();
+      await screenIs(page, 'connect-method');
+      const item = page.locator('[name="connect-method"]');
+      await expect(item.locator('h1')).toHaveText('How do you want to connect?');
+      await expect(item.locator('void-row')).toHaveText([
+        `SubscriptionSign in with your ${p.account} account`,
+        `API keyPaste a key from ${p.from}`,
+      ]);
+      await expect(page.locator('footer .wizard__proxy-btn')).toBeVisible();
+
+      const back = page.locator('void-button[aria-label="Back"]');
+      await page.locator('void-row[data-method="subscription"]').click();
+      await screenIs(page, p.screen);
+      await back.click();
+      await screenIs(page, 'connect-method');
+      await back.click();
+      await screenIs(page, 'provider');
+
+      await choose(page, p.id, 'key');
+      await screenIs(page, 'connect-key');
+      await expect(page.locator('[name="connect-key"] h1')).toHaveText(`Connect ${p.title}`);
+      await expect(page.locator('[data-wizard-key] input')).toHaveAttribute('placeholder', p.placeholder);
+      await page.locator('[data-wizard-key] input').fill(KEY);
+      await page.keyboard.press('Enter');
+      await screenIs(page, 'ready');
+      expect(flow.providers.map((x) => x.body)).toMatchObject([{ ...p.saved, secret: KEY }]);
+      await noSecretLeft(page);
+    });
+  }
+
+  test('a local model skips the question', async ({ page }) => {
+    await toList(page, newHive());
+    await page.locator('void-row[data-provider="local"]').click();
+    await screenIs(page, 'connect-local');
+  });
+
+  test('no keeper: each provider goes straight to its key', async ({ page }) => {
     await setup(page, newFlow());
     await page.goto('/');
     await page.locator('[data-wizard-start]').click();
-    await screenIs(page, 'provider');
-    await expect(page.locator('void-row[data-provider]')).toHaveCount(3);
+    for (const id of ['openai', 'antigravity', 'claude']) {
+      await page.locator(`void-row[data-provider="${id}"]`).click();
+      await screenIs(page, 'connect-key');
+      await page.locator('void-button[aria-label="Back"]').click();
+      await screenIs(page, 'provider');
+    }
+  });
+
+  test('ChatGPT: signs in through the browser, downloads nothing, and is ready once confirmed', async ({ page }) => {
+    const hive = newHive();
+    hive.models = [{ id: 'gpt-listed-one' }];
+    await toList(page, hive);
+    await choose(page, 'openai', 'subscription');
+    await screenIs(page, 'connect-chatgpt');
+    await page.locator('[data-wizard-chatgpt]').click();
+    await screenIs(page, 'sign-in');
+    await expect(page.locator('[data-signin-preparing]')).toBeVisible();
+    expect(hive.accounts).toEqual([{ name: 'chatgpt', kind: 'openai-chatgpt', keeper: 'auth-keeper' }]);
+    expect(hive.starts).toEqual([]);
+
+    hive.snap = { state: 'sign_in_required', connected: false, request: signInRequest({ url: null, user_code: null, needs_input: false }) };
+    await expect(page.locator('[data-signin-browser]')).toBeVisible({ timeout: 10_000 });
+    const started = (await calls(page)).filter((c) => c.cmd === 'start_provider_sign_in');
+    expect(started.map((c) => c.args)).toEqual([{ fort: 'local', provider: 'openai-chatgpt', account: 'chatgpt' }]);
+
+    // Cancelled in the browser: the reason, then once more.
+    await page.evaluate(() => (window as any).__wzBrowser({ status: 'cancelled' }));
+    await expect(page.locator('[data-signin-failed]')).toContainText('cancelled');
+    await page.locator('[data-signin-try-again]').click();
+    await expect(page.locator('[data-signin-browser]')).toBeVisible();
+
+    hive.snap = { state: 'waiting_for_receiver', connected: false };
+    await page.evaluate(() => (window as any).__wzBrowser({ status: 'delivered' }));
+    await expect(page.locator('[data-signin-checking]')).toContainText('Waiting for WorkFort to confirm it.');
+    hive.snap = { state: 'connected', connected: true };
+    await screenIs(page, 'ready');
+    expect(hive.saved).toEqual({ account: 'chatgpt', model: 'gpt-listed-one' });
+    expect(await names(page)).not.toContain('local_download_tools');
   });
 
   test('Antigravity: list to ready, nothing downloaded before the click, no secret kept', async ({ page }) => {
     const hive = newHive();
     keeperAccepts(hive);
     await toList(page, hive);
-    await page.locator('void-row[data-provider="antigravity"]').click();
+    await choose(page, 'antigravity', 'subscription');
     await screenIs(page, 'connect-download');
     await expect(page.getByText('WorkFort downloads Antigravity from the official Google release site, about 150 MB.')).toBeVisible();
     await expect(page.locator('[name="connect-download"]').getByText('Every agent using this account can read its sign-in folder.')).toBeVisible();
@@ -716,9 +821,9 @@ test.describe('onboarding wizard, Antigravity and Claude', () => {
     keeperAccepts(hive);
     hive.models = [{ id: 'claude-opus-hidden', hidden: true }, { id: 'claude-listed-one' }, { id: 'claude-listed-two' }];
     await toList(page, hive);
-    await page.locator('void-row[data-provider="claude"]').click();
+    await choose(page, 'claude', 'subscription');
     await screenIs(page, 'connect-claude');
-    await expect(page.getByText('We recommend an Anthropic API account for WorkFort agents; Claude subscription sign-in is available if you prefer it.')).toBeVisible();
+    await expect(page.getByText('WorkFort downloads Claude from the official Anthropic release site, about 150 MB.')).toBeVisible();
     await page.locator('[name="connect-claude"] [data-wizard-download]').click();
     await screenIs(page, 'sign-in');
     expect((await calls(page)).filter((c) => c.cmd === 'local_download_tools').map((c) => c.args.kind)).toEqual(['claude']);
@@ -743,7 +848,7 @@ test.describe('onboarding wizard, Antigravity and Claude', () => {
     const hive = newHive();
     hive.accounts = [{ name: 'antigravity', kind: 'agy-acp', keeper: 'login-keeper' }];
     await toList(page, hive);
-    await page.locator('void-row[data-provider="antigravity"]').click();
+    await choose(page, 'antigravity', 'subscription');
     await page.locator('[name="connect-download"] [data-wizard-download]').click();
     await screenIs(page, 'sign-in');
     hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: STARTED_AT, request: signInRequest() };
@@ -796,9 +901,9 @@ for (const theme of ['dark', 'light'] as const) {
     await page.locator('form:has(h1:text("reach the internet")) void-button[type="submit"]').click();
     await screenIs(page, 'provider');
     await expect.poll(async () => (await page.evaluate(() => (window as any).__wz.initialized))).toBe(true);
-    await shot(page, 'provider', theme);
+    await shot(page, 'provider-no-keeper', theme);
     await page.setViewportSize({ width: 390, height: 844 });
-    await shot(page, 'provider', theme, true);
+    await shot(page, 'provider-no-keeper', theme, true);
     await page.setViewportSize({ width: 1280, height: 800 });
 
     await page.locator('footer .wizard__proxy-btn').click();
@@ -852,7 +957,7 @@ for (const theme of ['dark', 'light'] as const) {
 }
 
 for (const theme of ['dark', 'light'] as const) {
-  test(`review screenshots, ${theme}: Antigravity and Claude`, async ({ page }) => {
+  test(`review screenshots, ${theme}: how to connect and sign in`, async ({ page }) => {
     test.skip(!SHOTS, 'set ONBOARDING_SCREENSHOTS=<dir>');
     test.setTimeout(120_000);
     const hive = newHive();
@@ -863,16 +968,39 @@ for (const theme of ['dark', 'light'] as const) {
     await page.goto('/');
     await page.locator('[data-wizard-start]').click();
     await screenIs(page, 'provider');
-    await expect(page.locator('void-row[data-provider]')).toHaveCount(5);
-    await shot(page, 'provider-sign-in', theme);
-
-    await page.locator('void-row[data-provider="claude"]').click();
-    await screenIs(page, 'connect-claude');
-    await shot(page, 'connect-claude', theme);
-    await page.locator('void-button[aria-label="Back"]').click();
-    await page.locator('void-row[data-provider="antigravity"]').click();
-    await screenIs(page, 'connect-download');
-    await shot(page, 'connect-download', theme);
+    await shot(page, 'provider', theme);
+    const back = page.locator('void-button[aria-label="Back"]');
+    for (const [id, screen] of [['openai', 'connect-chatgpt'], ['claude', 'connect-claude'], ['antigravity', 'connect-download']]) {
+      await page.locator(`void-row[data-provider="${id}"]`).click();
+      await screenIs(page, 'connect-method');
+      await shot(page, `connect-method-${id}`, theme);
+      if (id === 'openai') {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await shot(page, `connect-method-${id}`, theme, true);
+        await page.setViewportSize({ width: 1280, height: 800 });
+      }
+      await page.locator('void-row[data-method="key"]').click();
+      await screenIs(page, 'connect-key');
+      await shot(page, `connect-key-${id}`, theme);
+      await back.click();
+      await page.locator('void-row[data-method="subscription"]').click();
+      await screenIs(page, screen);
+      await shot(page, screen, theme);
+      if (id === 'antigravity') break;
+      if (id === 'openai') {
+        hive.snap = { state: 'sign_in_required', connected: false, request: signInRequest({ url: null, user_code: null }) };
+        await page.locator('[data-wizard-chatgpt]').click();
+        await expect(page.locator('[data-signin-browser]')).toBeVisible();
+        await shot(page, 'sign-in-chatgpt', theme);
+        await back.click();
+        await screenIs(page, screen);
+        hive.snap = { state: 'sign_in_required', connected: false };
+      }
+      await back.click();
+      await screenIs(page, 'connect-method');
+      await back.click();
+      await screenIs(page, 'provider');
+    }
 
     const waitFor = async (selector: string) => expect(page.locator(selector)).toBeVisible({ timeout: 15_000 });
     const poll = () => page.clock.fastForward(3500);
