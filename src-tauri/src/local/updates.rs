@@ -735,8 +735,8 @@ pub async fn apply(
         }
     }
 
-    // 5. Prune superseded images of our repositories that nothing uses, and
-    // dangling ones. Images a container still uses are refused by the engine.
+    // 5. Prune superseded images of our repositories that nothing uses. Images
+    // a container still uses are refused by the engine.
     orch.emit("prune", None, "running", "Removing superseded images");
     match prune_superseded(engine, m).await {
         Ok(n) => orch.emit(
@@ -762,8 +762,11 @@ pub async fn apply(
     })
 }
 
-/// Removes images of the stack's repositories other than the targets, and
-/// dangling images. Returns how many went.
+/// Removes images of the stack's repositories other than the targets. Returns
+/// how many went. Other images on the engine are the user's and stay, also
+/// untagged ones. An image goes by its tags in our repository, so a tag the
+/// user gave it stays too (and Podman refuses an ID with several tags). One
+/// image that can't be removed does not stop the rest.
 pub async fn prune_superseded(
     engine: &dyn ContainerEngine,
     m: &StackManifest,
@@ -772,6 +775,7 @@ pub async fn prune_superseded(
     ids.extend(RUNTIME_IDS.iter().map(|s| s.to_string()));
     ids.push(TOOLS_UPDATER_ID.into());
     let mut removed = 0u64;
+    let mut failed = None;
     for id in ids {
         let Some(r) = m.component_image(&id) else {
             continue;
@@ -789,18 +793,39 @@ pub async fn prune_superseded(
             if Some(&image.id) == keep.as_ref() {
                 continue;
             }
-            match engine.remove_image(&image.id).await {
-                Ok(()) => removed += 1,
-                Err(EngineError::Conflict(_)) | Err(EngineError::NotFound(_)) => {}
-                Err(e) => return Err(e.to_string()),
+            let ours: Vec<&String> = image
+                .repo_tags
+                .iter()
+                .filter(|t| image_repo(t) == image_repo(&r.image))
+                .collect();
+            let names = if !ours.is_empty() {
+                ours
+            } else if image.repo_tags.iter().all(|t| t == "<none>:<none>") {
+                // Untagged, but its digest names our repository.
+                vec![&image.id]
+            } else {
+                continue;
+            };
+            let mut gone = true;
+            for name in names {
+                match engine.remove_image(name).await {
+                    Ok(()) | Err(EngineError::NotFound(_)) => {}
+                    Err(EngineError::Conflict(_)) => gone = false,
+                    Err(e) => {
+                        gone = false;
+                        failed.get_or_insert_with(|| e.to_string());
+                    }
+                }
+            }
+            if gone {
+                removed += 1;
             }
         }
     }
-    removed += engine
-        .prune_dangling_images()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(removed)
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(removed),
+    }
 }
 
 #[cfg(test)]
@@ -1021,7 +1046,9 @@ mod tests {
                 "ghcr.io/work-fort/adjutant-acp:v0.57.0".into(),
                 "sha256:acp-old".into(),
             );
-            s.dangling = 2;
+            // The user's own tag on that same image.
+            s.extra_images
+                .insert("localhost/mine:keep".into(), "sha256:acp-old".into());
         });
         let volumes_before = h
             .engine
@@ -1067,7 +1094,8 @@ mod tests {
         assert!(pulls.iter().all(|p| *p < create_pylon));
         assert!(create_pylon < create_flow && create_flow < create_combine);
         assert!(pos("remove workfort-pylon") < create_pylon);
-        assert!(pos("prune_dangling_images") > create_combine);
+        let old_acp = "ghcr.io/work-fort/adjutant-acp:v0.57.0";
+        assert!(pos(&format!("remove_image {old_acp}")) > create_combine);
         // Unchanged services and every volume stay.
         assert!(!calls
             .iter()
@@ -1090,13 +1118,18 @@ mod tests {
             .any(|m| m.source == "workfort-pylon-data" && m.target == "/data"));
         // Superseded images went; the targets and in-use images stayed.
         let removed = h.engine.with(|s| s.removed_images.clone());
-        assert!(
-            removed.contains(&"sha256:acp-old".to_string()),
-            "{removed:?}"
-        );
-        assert!(removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.21.0".to_string()));
-        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.20.1".to_string()));
-        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/hive:v0.75.0".to_string()));
+        assert!(removed.contains(&old_acp.to_string()), "{removed:?}");
+        assert!(removed.contains(&"ghcr.io/work-fort/pylon:v0.21.0".to_string()));
+        for kept in [
+            "ghcr.io/work-fort/pylon:v0.20.1",
+            "ghcr.io/work-fort/hive:v0.75.0",
+        ] {
+            let id = format!("sha256:{kept}");
+            assert!(!removed.iter().any(|r| r == kept || *r == id), "{kept}");
+        }
+        assert!(h
+            .engine
+            .with(|s| s.extra_images.contains_key("localhost/mine:keep")));
         let events = h.events.lock().unwrap();
         for step in [
             "check", "workers", "pull", "tools", "recreate", "health", "prune", "done",

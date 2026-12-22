@@ -200,8 +200,6 @@ pub trait ContainerEngine: Send + Sync {
     async fn list_images(&self, reference: &str) -> EngineResult<Vec<ImageSummary>>;
     /// Removes an image (never forced: images used by a container stay).
     async fn remove_image(&self, image: &str) -> EngineResult<()>;
-    /// Removes dangling (untagged) images; returns how many went.
-    async fn prune_dangling_images(&self) -> EngineResult<u64>;
 
     async fn create_network(
         &self,
@@ -322,8 +320,6 @@ pub mod mock {
         pub image_ids: HashMap<String, String>,
         /// Other local images (e.g. superseded versions) by reference.
         pub extra_images: BTreeMap<String, String>,
-        /// Dangling images `prune_dangling_images` removes.
-        pub dangling: u64,
         pub removed_images: Vec<String>,
         /// `start_container` fails for these containers, with this message.
         pub start_failures: HashMap<String, String>,
@@ -468,11 +464,6 @@ pub mod mock {
                 });
                 Ok(())
             })
-        }
-
-        async fn prune_dangling_images(&self) -> EngineResult<u64> {
-            self.log("prune_dangling_images".into());
-            Ok(self.with(|s| std::mem::take(&mut s.dangling)))
         }
 
         async fn create_network(
