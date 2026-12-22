@@ -6,6 +6,7 @@
  * server, the proxy path, resume, and "already has a fort, no wizard".
  * Set `ONBOARDING_SCREENSHOTS=<dir>` to also save a screenshot of every screen.
  */
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 const SHOTS = process.env.ONBOARDING_SCREENSHOTS;
@@ -212,8 +213,12 @@ interface HiveFake {
   starts: string[];
 }
 
+/** What the login keeper of this release serves, as `local_status` passes it on. */
+const SHIPPED_KINDS: string[] = JSON.parse(readFileSync(new URL('../../../src-tauri/local-stack.json', import.meta.url), 'utf8'))
+  .keepers['login-keeper'].kinds;
+
 const newHive = (): HiveFake => ({
-  kinds: ['claude-acp', 'agy-acp', 'github-copilot'],
+  kinds: [...SHIPPED_KINDS],
   settings: { default_keeper: 'auth-keeper', default_login_keeper: 'login-keeper', local_worker_team_id: 'team-local' },
   accounts: [],
   snap: { state: 'sign_in_required', connected: false },

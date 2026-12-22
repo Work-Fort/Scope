@@ -912,7 +912,7 @@ mod tests {
         let h = initialized("vol-outdated").await;
         let h = with_manifest(h, |m| {
             bump(m, "hive", "ghcr.io/work-fort/hive:v0.76.0");
-            m.adjutant.acp.image = "ghcr.io/work-fort/adjutant-acp:v0.85.0".into();
+            m.adjutant.acp.image = "ghcr.io/work-fort/adjutant-acp:v0.88.0".into();
         });
         let u = inspect(&h.orch, ChannelReport::default()).await.unwrap();
         assert!(u.pending);
@@ -933,9 +933,9 @@ mod tests {
         assert_eq!(acp.reason.as_deref(), Some("new_version"));
         assert_eq!(
             acp.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.84.3")
+            Some("v0.87.0")
         );
-        assert_eq!(acp.target.version.as_deref(), Some("v0.85.0"));
+        assert_eq!(acp.target.version.as_deref(), Some("v0.88.0"));
         assert!(u.fingerprint.is_some());
     }
 
@@ -961,7 +961,7 @@ mod tests {
         let h = initialized("vol-workers").await;
         let mut w = ContainerSpec::new(
             "workfort-adjutant-wi_1",
-            "ghcr.io/work-fort/adjutant-acp:v0.84.3",
+            "ghcr.io/work-fort/adjutant-acp:v0.87.0",
         );
         w.labels = crate::local::bootstrap::labels(&[(WORKER_LABEL, "wi_1")]);
         h.engine.create_container(&w).await.unwrap();
@@ -975,7 +975,7 @@ mod tests {
             vec![ActiveWorker {
                 name: "workfort-adjutant-wi_1".into(),
                 work_item: Some("wi_1".into()),
-                image: "ghcr.io/work-fort/adjutant-acp:v0.84.3".into(),
+                image: "ghcr.io/work-fort/adjutant-acp:v0.87.0".into(),
             }]
         );
     }
@@ -1056,7 +1056,7 @@ mod tests {
         let h = with_manifest(h, |m| {
             bump(m, "combine", "ghcr.io/work-fort/combine:v0.23.0");
             bump(m, "pylon", "ghcr.io/work-fort/pylon:v0.20.1");
-            m.adjutant.native.image = "ghcr.io/work-fort/adjutant-native:v0.85.0".into();
+            m.adjutant.native.image = "ghcr.io/work-fort/adjutant-native:v0.88.0".into();
         });
         let calls_before = h.engine.calls().len();
 
@@ -1086,7 +1086,7 @@ mod tests {
         let pulls = [
             pos("pull ghcr.io/work-fort/pylon:v0.20.1"),
             pos("pull ghcr.io/work-fort/combine:v0.23.0"),
-            pos("pull ghcr.io/work-fort/adjutant-native:v0.85.0"),
+            pos("pull ghcr.io/work-fort/adjutant-native:v0.88.0"),
         ];
         let create_pylon = pos("create workfort-pylon");
         let create_flow = pos("create workfort-flow");
@@ -1190,7 +1190,7 @@ mod tests {
         });
         let h = with_manifest(h, |m| {
             m.adjutant.tools_updater.image =
-                "ghcr.io/work-fort/adjutant-tools-updater:v0.85.0".into();
+                "ghcr.io/work-fort/adjutant-tools-updater:v0.88.0".into();
         });
         let u = inspect(&h.orch, ChannelReport::default()).await.unwrap();
         let t = u.component(TOOLS_ID).unwrap();
@@ -1200,7 +1200,7 @@ mod tests {
             t.current.as_ref().unwrap().version.as_deref(),
             Some("claude 2.1.0")
         );
-        assert_eq!(t.target.version.as_deref(), Some("v0.85.0"));
+        assert_eq!(t.target.version.as_deref(), Some("v0.88.0"));
 
         let out = apply(
             &h.orch,
@@ -1215,7 +1215,7 @@ mod tests {
         let spec = h.engine.created(tools::UPDATER_CONTAINER);
         assert_eq!(
             spec.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.85.0"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.88.0"
         );
         assert_eq!(spec.env_value("TOOLS_KEEP_VERSIONS"), Some("2"));
         assert_eq!(spec.env_value("TOOLS_ENABLED"), Some("claude"));
@@ -1247,8 +1247,8 @@ mod tests {
             images_to_pull(m, &u),
             vec![
                 "ghcr.io/work-fort/flow:v0.98.2",
-                "ghcr.io/work-fort/adjutant-acp:v0.84.3",
-                "ghcr.io/work-fort/adjutant-tools-updater:v0.84.3",
+                "ghcr.io/work-fort/adjutant-acp:v0.87.0",
+                "ghcr.io/work-fort/adjutant-tools-updater:v0.87.0",
             ]
         );
     }

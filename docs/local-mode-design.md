@@ -327,12 +327,12 @@ dropped capabilities, restart policy, the proxy settings from its own `workfort-
   removes it.
 - **Hive and Flow** hear of it only when it is on and this install has its key: `HIVE_DEFAULT_LOGIN_KEEPER=login-keeper`
   and `FLOW_LOCAL_LOGIN_KEEPER_DIR=<the folder as the host sees it>`.
-- **Account kinds:** `kinds` in `local-stack.json` lists what the pinned image signs in (`claude-acp`, `agy-acp`), and
-  `local_status` passes it on. **Copilot is not in it yet:** Adjutant `v0.84.3` reads a Copilot sign-in from
-  `<folder>/<credential_ref>/github-token`, but its login keeper skips `github-copilot` accounts, so nothing would show a
-  link or write that file. The wizard's side is built (wi_e9265784): a link and a one-time code from Hive's sign-in request
-  with `needs_input` false. To switch it on, pin the first Adjutant release whose login keeper serves `github-copilot`
-  (it also has to report the account's models to Hive) and add `github-copilot` to `kinds`.
+- **Account kinds:** `kinds` in `local-stack.json` lists what the pinned image signs in (`claude-acp`, `agy-acp`,
+  `github-copilot`), and `local_status` passes it on. The wizard shows the GitHub Copilot row only because the kind is
+  listed. The pin is Adjutant `v0.87.0`: its login keeper signs `github-copilot` accounts in since `v0.85.0` (a link and a
+  one-time code in Hive's sign-in request, with `needs_input` false; the token goes to
+  `<folder>/<credential_ref>/github-token`) and reports the account's models to Hive since `v0.87.0`. The wizard needs that
+  list, as Copilot has no default model. Don't pin an older Adjutant while the kind is listed.
 
 #### Switching keepers on for testing
 
