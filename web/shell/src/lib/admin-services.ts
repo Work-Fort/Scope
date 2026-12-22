@@ -3,6 +3,7 @@
  * through Scope at `/forts/{fort}/api/admin/services`. Needs the fort operator
  * role; anyone else gets 403 ({@link AdminApiError.forbidden}).
  */
+import { decodeServiceManifest, type ServiceManifest } from './wire';
 
 /** The writable part of a configured service. Only `url` is required. */
 export interface ServiceSpec {
@@ -22,16 +23,6 @@ export interface ServiceRecord extends ServiceSpec {
   updated_at?: string;
 }
 
-/** What a probed service's `/ui/health` returned. */
-export interface HealthManifest {
-  name?: string;
-  label?: string;
-  route?: string;
-  display?: string;
-  admin_only?: boolean;
-  version?: string;
-}
-
 export interface ProbeSpec {
   url?: string;
   probe_url?: string;
@@ -43,7 +34,8 @@ export interface ProbeResult {
   connected: boolean;
   ui: boolean;
   status_code?: number;
-  manifest?: HealthManifest;
+  /** What the service's `/ui/health` returned; unset when missing or malformed. */
+  manifest?: ServiceManifest;
   error?: string;
 }
 
@@ -104,8 +96,19 @@ export async function listAdminServices(fort: string): Promise<ServiceRecord[]> 
   return Array.isArray(res?.services) ? res.services : [];
 }
 
-export function probeService(fort: string, spec: ProbeSpec): Promise<ProbeResult> {
-  return call<ProbeResult>('POST', `${base(fort)}/probe`, cleanSpec(spec as ServiceSpec));
+export async function probeService(fort: string, spec: ProbeSpec): Promise<ProbeResult> {
+  const { manifest: raw, ...result } = await call<Omit<ProbeResult, 'manifest'> & { manifest?: unknown }>(
+    'POST',
+    `${base(fort)}/probe`,
+    cleanSpec(spec as ServiceSpec),
+  );
+  if (raw === undefined || raw === null) return result;
+  try {
+    return { ...result, manifest: decodeServiceManifest(raw) };
+  } catch {
+    // Still show the probe result; only the form pre-fill is lost.
+    return result;
+  }
 }
 
 /** Registers a service; Pylon probes it once before answering (`?wait=true`). */

@@ -1,6 +1,7 @@
 package com.workfort.app
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.net.URLEncoder
 
@@ -24,13 +25,18 @@ sealed class IncomingFrame {
         val seq: Long = 0L,
         /** Attachment count, from top-level `attachments` (legacy) or `metadata.attachments` (common.v1). */
         val attachmentCount: Int = 0,
+        /** Valid explicit sound key (`workfort.common.v1.Notification.sound`), else `null`. */
+        val sound: String? = null,
     ) : IncomingFrame()
     data class Dismiss(
         val channel: String,
         val upToId: Long,
         val channelUuid: String? = null,
     ) : IncomingFrame()
+    /** A known or future frame type that is not a notification, such as `badge`. */
     data object Ignored : IncomingFrame()
+    /** A frame that could not be read. [reason] is a fixed text, never frame content, so it can be logged. */
+    data class Malformed(val reason: String) : IncomingFrame()
 }
 
 /**
@@ -119,25 +125,41 @@ object NotificationProtocol {
 
     fun parseIncomingFrame(rawText: String): IncomingFrame {
         return try {
-            val obj = JSONObject(rawText)
-            when (optStringOrNull(obj, "type")) {
+            val obj = try {
+                JSONObject(rawText)
+            } catch (_: JSONException) {
+                // The exception message quotes the frame, so it must not reach the log.
+                return IncomingFrame.Malformed("not a JSON object")
+            }
+            val type = optStringOrNull(obj, "type")
+            when (type) {
                 "ping" -> return IncomingFrame.Ping
                 "pong" -> return IncomingFrame.Pong
                 "dismiss" -> {
                     val channel = optStringOrNull(obj, "channel")?.trim().orEmpty()
                     val upToId = parseId(obj, "up_to_id")
-                    return if (channel.isNotEmpty() && upToId > 0L) {
-                        IncomingFrame.Dismiss(
+                    return when {
+                        channel.isEmpty() -> IncomingFrame.Malformed("dismiss frame without channel")
+                        upToId <= 0L -> IncomingFrame.Malformed("dismiss frame without a valid up_to_id")
+                        else -> IncomingFrame.Dismiss(
                             channel = channel,
                             upToId = upToId,
                             channelUuid = optStringOrNull(obj, "channel_uuid"),
                         )
-                    } else {
-                        IncomingFrame.Ignored
                     }
                 }
+                "badge" -> return IncomingFrame.Ignored
             }
-            val title = optStringOrNull(obj, "title") ?: return IncomingFrame.Ignored
+            // ProtoJSON omits an empty title. Notifications carry no `type`, so an untitled
+            // frame of an unknown type is some other frame, not a notification.
+            val title = optStringOrNull(obj, "title")
+                ?: if (type != null) {
+                    return IncomingFrame.Ignored
+                } else {
+                    optStringOrNull(obj, "channel")?.let { "#$it" }
+                        ?: optStringOrNull(obj, "from")
+                        ?: return IncomingFrame.Malformed("notification without title, channel or from")
+                }
             val metadata = if (obj.isNull("metadata")) null else obj.optJSONObject("metadata")
 
             IncomingFrame.Message(
@@ -158,9 +180,10 @@ object NotificationProtocol {
                 attachmentCount = attachmentCount(obj)
                     ?: metadata?.let { attachmentCount(it) }
                     ?: 0,
+                sound = optStringOrNull(obj, "sound")?.trim()?.takeIf { NotificationSoundRules.isValidKey(it) },
             )
-        } catch (_: Exception) {
-            IncomingFrame.Ignored
+        } catch (e: Exception) {
+            IncomingFrame.Malformed(e.javaClass.simpleName)
         }
     }
 

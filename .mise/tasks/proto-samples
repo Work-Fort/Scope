@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Regenerate the Android notification samples from the pinned Proto release"
+set -euo pipefail
+
+# Proto ships no Kotlin, so the Android parser is tested against JSON written from the
+# Proto types: Proto's own samples, from the release scope-core pins, plus the ones
+# web/shell/src/lib/android-samples.test.ts writes with @workfort/proto.
+out=src-tauri/gen/android/app/src/test/resources/samples/common/v1
+manifest=$(cargo metadata --locked --format-version 1 |
+  node -pe 'JSON.parse(require("fs").readFileSync(0)).packages.find((p) => p.name === "workfort-proto").manifest_path')
+proto=$(git -C "$(dirname "$manifest")" rev-parse --show-toplevel)
+
+mkdir -p "$out"
+for name in notification notification_minimal notification_dismissed; do
+  cp "$proto/samples/common/v1/$name.json" "$out/$name.json"
+done
+cd web/shell
+UPDATE_SAMPLES=1 pnpm exec vitest run src/lib/android-samples.test.ts

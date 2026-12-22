@@ -301,7 +301,9 @@ On Android, each app gets two notification channels (active and passive)
 that play the `"urgent"` (else `"default"`) and `"default"` sounds; the
 channel ids are versioned by the sound's content hash, so changing a sound
 replaces the channel instead of leaving stale entries in the system
-settings. Muting an app in Scope gives it silent channels.
+settings. A notification with an explicit `sound` that differs from its
+urgency's sound gets a channel of its own, created the first time that sound
+is used. Muting an app in Scope gives it silent channels.
 
 ### Host bridge: `window.__WORKFORT_SOUNDS__`
 

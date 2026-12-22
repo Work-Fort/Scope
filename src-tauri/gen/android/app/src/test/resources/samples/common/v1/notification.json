@@ -1,0 +1,1 @@
+{"id":"98765","channel":"flow","channel_uuid":"0b7e1a52-2c1d-4c39-9d0e-3f5f2f6c1a10","channel_type":"public","from":"flow-lead","from_type":"agent","title":"#flow","body":"@kaz the release is out","urgency":"active","route":"/sharkfin?channel=flow&seq=1234","sent_at":"2026-12-17T08:30:00Z","metadata":{"seq":"1234"},"sound":"urgent"}

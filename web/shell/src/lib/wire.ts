@@ -22,11 +22,13 @@ import {
   NotificationSchema,
   ServiceEntrySchema,
   ServiceListSchema,
+  ServiceManifestSchema,
   ThemePayloadSchema,
   toWireJson,
   type Notification,
   type NotificationDismissed,
   type ServiceEntry,
+  type ServiceManifest,
   type ThemePayload,
 } from '@workfort/proto';
 import type { ShellNotification } from '../stores/notifications';
@@ -39,9 +41,10 @@ export {
   NotificationSchema,
   ServiceEntrySchema,
   ServiceListSchema,
+  ServiceManifestSchema,
   ThemePayloadSchema,
 };
-export type { Notification, NotificationDismissed, ServiceEntry, ThemePayload };
+export type { Notification, NotificationDismissed, ServiceEntry, ServiceManifest, ThemePayload };
 
 /** Keys holding an opaque `google.protobuf.Struct`, where `null` is a value. */
 const STRUCT_KEYS = new Set(['metadata', 'knobs']);
@@ -121,6 +124,12 @@ function displayOrDefault(display: string): ServiceDisplay {
 export function decodeServiceEntry(raw: unknown): ServiceEntry {
   if (!isObject(raw)) throw new Error('wire: service entry is not a JSON object');
   return fromWireJson(ServiceEntrySchema, stripNulls(raw));
+}
+
+/** Decodes a service's `/ui/health` body (`workfort.common.v1.ServiceManifest`); throws on a malformed one. */
+export function decodeServiceManifest(raw: unknown): ServiceManifest {
+  if (!isObject(raw)) throw new Error('wire: service manifest is not a JSON object');
+  return fromWireJson(ServiceManifestSchema, stripNulls(raw));
 }
 
 /** Maps a decoded `ServiceEntry` onto the BFF's snake_case JSON shape. */
