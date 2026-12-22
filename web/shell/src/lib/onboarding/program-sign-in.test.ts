@@ -14,6 +14,7 @@ import {
 } from './providers';
 import { checkAnswer, loginAnswerPayload, reasonText, safeLink, SIGN_IN_POLL_MS } from './program-sign-in';
 import type { LocalStatus, LocalToolsRun, ProviderSignInResult } from '../mobile';
+import stack from '../../../../../src-tauri/local-stack.json';
 
 const GIB = 2 ** 30;
 const MIN = 60_000;
@@ -306,6 +307,12 @@ describe('the rows', () => {
     expect(ids(copilotStatus({ enabled: false }))).toEqual(without);
     expect(ids(copilotStatus({ has_key: false }))).toEqual(without);
     expect(ids(null)).toEqual(without);
+  });
+
+  it('the kinds this release ships show every row, Copilot too', () => {
+    const { kinds } = stack.keepers['login-keeper'];
+    expect(kinds).toContain('github-copilot');
+    expect(rowsFor(copilotStatus({ kinds })).map((r) => r.id)).toEqual(['openai', 'antigravity', 'claude', 'copilot', 'local']);
   });
 
   it('a listed kind is needed for the others too, once a keeper lists any', () => {

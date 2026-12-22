@@ -121,8 +121,8 @@ pub struct KeeperSwitch {
     #[serde(default)]
     pub enabled: bool,
     /// Hive's account kinds that the pinned Adjutant image signs in. The wizard
-    /// offers GitHub Copilot only when `github-copilot` is listed: add it
-    /// together with the first image whose login keeper serves it.
+    /// offers GitHub Copilot only when `github-copilot` is listed, so
+    /// list a kind only when the pinned image serves it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
 }
@@ -387,15 +387,15 @@ mod tests {
         );
         assert_eq!(
             m.adjutant.tools_updater.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.84.3"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.87.0"
         );
         assert_eq!(
             m.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.84.3"
+            "ghcr.io/work-fort/adjutant-acp:v0.87.0"
         );
         assert_eq!(
             m.adjutant.native.image,
-            "ghcr.io/work-fort/adjutant-native:v0.84.3"
+            "ghcr.io/work-fort/adjutant-native:v0.87.0"
         );
         assert_eq!(m.all_images().len(), 8);
     }
@@ -407,8 +407,12 @@ mod tests {
         assert!(m.keepers.contains_key("auth-keeper"));
         assert!(m.keepers.contains_key("login-keeper"));
         assert!(m.keepers.values().all(|k| !k.enabled));
-        // Adjutant v0.84.3 signs in these two, not GitHub Copilot.
-        assert_eq!(m.keepers["login-keeper"].kinds, ["claude-acp", "agy-acp"]);
+        // The wizard offers GitHub Copilot because it is listed here. Adjutant signs
+        // it in since v0.85.0 and reports its models since v0.87.0.
+        assert_eq!(
+            m.keepers["login-keeper"].kinds,
+            ["claude-acp", "agy-acp", "github-copilot"]
+        );
         assert!(!m.keeper_enabled("auth-keeper"));
         assert!(!m.keeper_enabled("login-keeper"));
     }
@@ -535,7 +539,7 @@ mod tests {
                 ),
                 (
                     "adjutant-acp".into(),
-                    img("ghcr.io/work-fort/adjutant-acp:v0.84.4", Some(D1)),
+                    img("ghcr.io/work-fort/adjutant-acp:v0.87.1", Some(D1)),
                 ),
                 (
                     "flow".into(),
@@ -559,7 +563,7 @@ mod tests {
         assert_eq!(out.service("flow").unwrap(), m.service("flow").unwrap());
         assert_eq!(
             out.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.84.4"
+            "ghcr.io/work-fort/adjutant-acp:v0.87.1"
         );
         let wrong = ChannelManifest {
             schema: "x".into(),
