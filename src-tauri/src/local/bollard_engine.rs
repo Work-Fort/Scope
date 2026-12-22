@@ -336,9 +336,11 @@ impl ContainerEngine for BollardEngine {
             .map_err(map_err)
     }
 
+    /// Podman can answer for another volume whose name starts with `name`, so
+    /// only the exact name counts.
     async fn volume_exists(&self, name: &str) -> EngineResult<bool> {
         match self.docker.inspect_volume(name).await {
-            Ok(_) => Ok(true),
+            Ok(v) => Ok(v.name == name),
             Err(e) => match map_err(e) {
                 EngineError::NotFound(_) => Ok(false),
                 other => Err(other),
@@ -346,7 +348,12 @@ impl ContainerEngine for BollardEngine {
         }
     }
 
+    /// With no volume called `name`, Podman removes the only one whose name
+    /// starts with it, so look first.
     async fn remove_volume(&self, name: &str) -> EngineResult<()> {
+        if !self.volume_exists(name).await? {
+            return Err(EngineError::NotFound(format!("no such volume: {name}")));
+        }
         self.docker
             .remove_volume(name, None::<RemoveVolumeOptions>)
             .await
@@ -572,6 +579,7 @@ pub(crate) fn first_file_in_tar(archive: &[u8]) -> EngineResult<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::local::engine::{MountSpec, PortPublish};
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// An engine that answers one request with `body`; the task returns the
@@ -635,6 +643,121 @@ mod tests {
         let line = server.await.unwrap();
         assert!(line.contains("/containers/keeper/archive"), "{line}");
         assert!(!line.to_lowercase().contains("copyuidgid"), "{line}");
+    }
+
+    /// An engine that looks volumes up as Podman does: by the exact name, or
+    /// else by a prefix that only one volume has. Returns the volumes left.
+    async fn volume_engine(volumes: &[&str]) -> (BollardEngine, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let left = Arc::new(Mutex::new(
+            volumes.iter().map(|v| v.to_string()).collect::<Vec<_>>(),
+        ));
+        let state = left.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                }
+                let text = String::from_utf8_lossy(&request).into_owned();
+                let mut words = text.split_whitespace();
+                let method = words.next().unwrap_or_default();
+                let path = words.next().unwrap_or_default();
+                let path = path.split('?').next().unwrap_or_default();
+                let asked = path.rsplit('/').next().unwrap_or_default();
+                let (status, body) = {
+                    let mut vols = state.lock().unwrap();
+                    let found = vols.iter().position(|v| v == asked).or_else(|| {
+                        let mut hits = (0..vols.len()).filter(|&i| vols[i].starts_with(asked));
+                        hits.next().filter(|_| hits.next().is_none())
+                    });
+                    match (method, found) {
+                        ("GET", Some(i)) => (
+                            "200 OK",
+                            serde_json::json!({
+                                "Name": vols[i], "Driver": "local", "Mountpoint": "/v",
+                                "Labels": {}, "Scope": "local", "Options": {},
+                            })
+                            .to_string(),
+                        ),
+                        ("DELETE", Some(i)) => {
+                            vols.remove(i);
+                            ("204 No Content", String::new())
+                        }
+                        _ => (
+                            "404 Not Found",
+                            r#"{"message":"no such volume"}"#.to_string(),
+                        ),
+                    }
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        (BollardEngine::connect(&endpoint).unwrap(), left)
+    }
+
+    #[tokio::test]
+    async fn a_longer_volume_name_does_not_stand_in_for_a_missing_one() {
+        let longer = "workfort-app-notes-data-x";
+        let (engine, left) = volume_engine(&[longer]).await;
+        let missing = "workfort-app-notes-data";
+        assert!(!engine.volume_exists(missing).await.unwrap());
+        assert!(matches!(
+            engine.remove_volume(missing).await,
+            Err(EngineError::NotFound(_))
+        ));
+        assert_eq!(*left.lock().unwrap(), vec![longer]);
+    }
+
+    #[tokio::test]
+    async fn removes_the_volume_with_the_exact_name() {
+        let (engine, left) =
+            volume_engine(&["workfort-app-notes-data", "workfort-app-notes-data-x"]).await;
+        let name = "workfort-app-notes-data";
+        assert!(engine.volume_exists(name).await.unwrap());
+        engine.remove_volume(name).await.unwrap();
+        assert_eq!(*left.lock().unwrap(), vec!["workfort-app-notes-data-x"]);
+        assert!(!engine.volume_exists(name).await.unwrap());
+    }
+
+    /// The same against a real engine. It only touches volumes it creates.
+    #[tokio::test]
+    #[ignore = "needs an engine: set WORKFORT_TEST_ENGINE to its endpoint"]
+    async fn real_engine_removes_volumes_only_by_exact_name() {
+        let endpoint = std::env::var("WORKFORT_TEST_ENGINE").expect("WORKFORT_TEST_ENGINE");
+        let engine = BollardEngine::connect(&endpoint).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let name = format!("workfort-test-{}", now.as_nanos());
+        let longer = format!("{name}-x");
+        let labels = BTreeMap::new();
+        engine.create_volume(&longer, &labels).await.unwrap();
+
+        assert!(!engine.volume_exists(&name).await.unwrap());
+        assert!(matches!(
+            engine.remove_volume(&name).await,
+            Err(EngineError::NotFound(_))
+        ));
+        assert!(engine.volume_exists(&longer).await.unwrap());
+
+        engine.create_volume(&name, &labels).await.unwrap();
+        engine.remove_volume(&name).await.unwrap();
+        assert!(!engine.volume_exists(&name).await.unwrap());
+        assert!(engine.volume_exists(&longer).await.unwrap());
+        engine.remove_volume(&longer).await.unwrap();
+        assert!(!engine.volume_exists(&longer).await.unwrap());
     }
 
     #[test]
