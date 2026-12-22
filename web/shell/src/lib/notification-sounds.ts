@@ -19,6 +19,7 @@
  * Fallback chain: explicit `sound` -> urgency (`active` -> `"urgent"`,
  * `passive` -> `"default"`) -> `"default"` -> system default.
  */
+import { untrack } from 'solid-js';
 import { createSyncSignal } from './sync-signal';
 import { byteLength, joinUnder } from './command-manifests';
 
@@ -158,17 +159,21 @@ export type AppSoundMode = 'app' | 'system' | 'muted';
 export const APP_SOUND_MODES: readonly AppSoundMode[] = ['app', 'system', 'muted'];
 
 const MODES_STORAGE_KEY = 'wf-notification-sounds';
+/** The mode each muted app returns to when unmuted; absent means `app`. */
+const UNMUTED_STORAGE_KEY = 'wf-notification-sounds-unmuted';
+
+type ModeMap = Record<string, AppSoundMode>;
 
 function isMode(v: unknown): v is AppSoundMode {
   return v === 'app' || v === 'system' || v === 'muted';
 }
 
-function loadModes(): Record<string, AppSoundMode> {
+function loadModes(key: string): ModeMap {
   if (typeof localStorage === 'undefined') return {};
   try {
-    const raw = JSON.parse(localStorage.getItem(MODES_STORAGE_KEY) ?? '{}') as unknown;
+    const raw = JSON.parse(localStorage.getItem(key) ?? '{}') as unknown;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-    const out: Record<string, AppSoundMode> = {};
+    const out: ModeMap = {};
     for (const [k, v] of Object.entries(raw)) if (isMode(v) && v !== 'app') out[k] = v;
     return out;
   } catch {
@@ -176,33 +181,122 @@ function loadModes(): Record<string, AppSoundMode> {
   }
 }
 
-const [modes, setModes] = createSyncSignal<Record<string, AppSoundMode>>(loadModes());
-const modeListeners = new Set<(service: string, mode: AppSoundMode) => void>();
-
-/** The sound mode of `service` (default `app`). */
-export function appSoundMode(service: string): AppSoundMode {
-  return modes()[service] ?? 'app';
-}
-
-/** Sets and persists the sound mode of `service`. */
-export function setAppSoundMode(service: string, mode: AppSoundMode): void {
-  if (!isMode(mode)) return;
-  const next = { ...modes() };
-  if (mode === 'app') delete next[service];
-  else next[service] = mode;
-  setModes(next);
+function saveModes(key: string, value: ModeMap): void {
   try {
-    localStorage.setItem(MODES_STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // Ignore storage quota errors.
   }
-  for (const cb of [...modeListeners]) cb(service, mode);
 }
 
-/** Registers a listener for per-app mode changes (Android channel sync). */
+const [modes, setModes] = createSyncSignal<ModeMap>(loadModes(MODES_STORAGE_KEY));
+let unmutedModes = loadModes(UNMUTED_STORAGE_KEY);
+
+interface MutedSubscriber {
+  service: string;
+  cb: (muted: boolean) => void;
+  /** The value `cb` last knew. */
+  last: boolean;
+}
+
+const modeListeners = new Set<(service: string, mode: AppSoundMode) => void>();
+const mutedSubscribers = new Set<MutedSubscriber>();
+let notifyingModes = false;
+
+/**
+ * The names `service`'s setting may be stored under, preferred first: its
+ * catalog name, then the chat app's other name (saved before the catalog
+ * loaded, or in a fort that lists it differently).
+ */
+function settingNames(service: string): string[] {
+  const name = canonicalService(service);
+  if (!CHAT_NAMES.includes(name)) return [name];
+  const listed = sources.services();
+  return [name, ...CHAT_NAMES.filter((n) => n !== name && !listed.some((s) => s.name === n))];
+}
+
+function readMode(all: ModeMap, service: string): AppSoundMode {
+  return settingNames(service).map((n) => all[n]).find(isMode) ?? 'app';
+}
+
+/** `all` with `service` set to `mode` under its catalog name only (`app` is the default, so not stored). */
+function withMode(all: ModeMap, service: string, mode: AppSoundMode): ModeMap {
+  const names = settingNames(service);
+  const next = { ...all };
+  for (const n of names) delete next[n];
+  if (mode !== 'app') next[names[0]] = mode;
+  return next;
+}
+
+/** The sound mode of `service` (default `app`); `sharkfin` and `chat` share one. */
+export function appSoundMode(service: string): AppSoundMode {
+  return readMode(modes(), service);
+}
+
+/** Sets and persists the sound mode of `service`, remembering the mode a mute replaces. */
+export function setAppSoundMode(service: string, mode: AppSoundMode): void {
+  if (!isMode(mode)) return;
+  const before = appSoundMode(service);
+  const outermost = !notifyingModes;
+  if (outermost) for (const sub of mutedSubscribers) sub.last = isAppMuted(sub.service);
+
+  if (mode !== 'muted' || before !== 'muted') {
+    unmutedModes = withMode(unmutedModes, service, mode === 'muted' ? before : 'app');
+    saveModes(UNMUTED_STORAGE_KEY, unmutedModes);
+  }
+  const next = withMode(modes(), service, mode);
+  setModes(next);
+  saveModes(MODES_STORAGE_KEY, next);
+
+  notifyingModes = true;
+  try {
+    const name = canonicalService(service);
+    for (const cb of [...modeListeners]) callSafely(() => cb(name, mode));
+    for (const sub of [...mutedSubscribers]) {
+      // Read now, not before the loop: an earlier callback may have changed it again.
+      const muted = isAppMuted(sub.service);
+      if (muted === sub.last || !mutedSubscribers.has(sub)) continue;
+      sub.last = muted;
+      callSafely(() => sub.cb(muted));
+    }
+  } finally {
+    if (outermost) notifyingModes = false;
+  }
+}
+
+/** Runs a listener; an error it throws is logged and does not reach the others. */
+function callSafely(fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    console.error('[sounds] listener failed', err);
+  }
+}
+
+/** Registers a listener for per-app mode changes, by catalog name (Android channel sync). */
 export function onAppSoundModeChange(cb: (service: string, mode: AppSoundMode) => void): () => void {
   modeListeners.add(cb);
   return () => modeListeners.delete(cb);
+}
+
+/** Whether `service` itself is muted; the global mute and quiet hours do not count. */
+export function isAppMuted(service: string): boolean {
+  return appSoundMode(service) === 'muted';
+}
+
+/** Mutes `service`, or restores the mode it had before the mute. */
+export function setAppMuted(service: string, muted: boolean): void {
+  if (muted === isAppMuted(service)) return;
+  setAppSoundMode(service, muted ? 'muted' : readMode(unmutedModes, service));
+}
+
+/** Calls `cb` whenever `service` becomes muted or unmuted; returns an unsubscribe function. */
+export function onAppMutedChange(service: string, cb: (muted: boolean) => void): () => void {
+  const sub: MutedSubscriber = { service, cb, last: isAppMuted(service) };
+  mutedSubscribers.add(sub);
+  return () => {
+    mutedSubscribers.delete(sub);
+  };
 }
 
 // --- Sources: the current fort and its services -------------------------------
@@ -247,15 +341,6 @@ function findService(service: string): SoundService | undefined {
  */
 export function canonicalService(service: string): string {
   return findService(service)?.name ?? service;
-}
-
-/**
- * The effective sound mode of `service`: the setting stored under its catalog
- * name, else one stored under the raw name (saved before the catalog loaded).
- */
-function effectiveMode(service: string): AppSoundMode {
-  const all = modes();
-  return all[canonicalService(service)] ?? all[service] ?? 'app';
 }
 
 /** The validated sound map of `service` in the current fort. */
@@ -432,7 +517,7 @@ export interface SoundRequest {
 /** Whether Scope would play (or deliberately silence) this notification's sound, without playing it. */
 export function expectsScopeSound(req: SoundRequest): boolean {
   if (sources.suppressed()) return true;
-  const mode = effectiveMode(req.service);
+  const mode = appSoundMode(req.service);
   if (mode === 'muted') return true;
   if (mode === 'system') return false;
   return resolveSoundKey(req.sound, req.urgency, soundsFor(req.service)) !== null;
@@ -442,7 +527,7 @@ export function expectsScopeSound(req: SoundRequest): boolean {
 export async function playNotificationSound(req: SoundRequest, now: () => number = Date.now): Promise<SoundOutcome> {
   if (typeof req?.service !== 'string' || !req.service) return 'system';
   if (!req.preview && sources.suppressed()) return 'suppressed';
-  const mode = effectiveMode(req.service);
+  const mode = appSoundMode(req.service);
   if (mode === 'muted' && !req.preview) return 'muted';
   if (mode === 'system' && !req.preview) return 'system';
   const key = resolveSoundKey(req.sound, req.urgency, soundsFor(req.service));
@@ -458,6 +543,8 @@ export async function playNotificationSound(req: SoundRequest, now: () => number
     if (!req.preview) lastPlayed.delete(cooldownKey);
     return 'system';
   }
+  // Muted while the sound was loading.
+  if (!req.preview && isAppMuted(req.service)) return 'muted';
   if (await playBuffer(sound)) return 'played';
   if (!req.preview) lastPlayed.delete(cooldownKey);
   return 'system';
@@ -476,12 +563,22 @@ export interface WorkfortSoundsBridge {
    * (played, or deliberately silent), `false` when the caller may fall back.
    */
   play(service: string, key?: string): Promise<boolean>;
+  /** Whether the user muted `service` in Scope (not the global mute or quiet hours). */
+  isMuted(service: string): boolean;
+  /** Mutes `service`, or restores its earlier sound mode. Applies and persists at once, as Settings does. */
+  setMuted(service: string, muted: boolean): void;
+  /** Calls `cb` when `service`'s mute changes, from Settings or `setMuted`. Returns an unsubscribe function. */
+  onMutedChange(service: string, cb: (muted: boolean) => void): () => void;
 }
 
 declare global {
   interface Window {
     __WORKFORT_SOUNDS__?: WorkfortSoundsBridge;
   }
+}
+
+function isServiceName(v: unknown): v is string {
+  return typeof v === 'string' && v !== '';
 }
 
 let bridgeInstalled = false;
@@ -499,6 +596,16 @@ export function installSoundBridge(): void {
         (outcome) => handledByScope(outcome),
         () => false,
       );
+    },
+    isMuted(service: string): boolean {
+      return isServiceName(service) && untrack(() => isAppMuted(service));
+    },
+    setMuted(service: string, muted: boolean): void {
+      if (isServiceName(service) && typeof muted === 'boolean') untrack(() => setAppMuted(service, muted));
+    },
+    onMutedChange(service: string, cb: (muted: boolean) => void): () => void {
+      if (!isServiceName(service) || typeof cb !== 'function') return () => {};
+      return untrack(() => onAppMutedChange(service, cb));
     },
   });
   try {

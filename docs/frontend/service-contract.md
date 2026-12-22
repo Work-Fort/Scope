@@ -313,6 +313,9 @@ Scope installs a frozen object before remotes mount:
 window.__WORKFORT_SOUNDS__ = Object.freeze({
   handlesBackground: true,
   play(service: string, key?: string): Promise<boolean>,
+  isMuted(service: string): boolean,
+  setMuted(service: string, muted: boolean): void,
+  onMutedChange(service: string, cb: (muted: boolean) => void): () => void,
 });
 ```
 
@@ -338,6 +341,38 @@ async function chime(key: string) {
     return;
   }
   playLocalChime(key); // your own Web Audio fallback
+}
+```
+
+#### Your app's own mute
+
+`isMuted`, `setMuted` and `onMutedChange` read, set and follow the **Muted**
+choice your app has in Settings → Notifications, so a speaker button in your UI
+and Settings stay the same switch:
+
+- **`isMuted`** is synchronous.
+- **`setMuted`** applies and persists at once, on this device. Unmuting
+  restores the sound the user had before (**App sound** or **System default**),
+  also after a reload.
+- **`onMutedChange`** calls `cb` only when the value changes, from Settings or
+  from `setMuted` (yours included). It does not call `cb` with the current
+  value: read `isMuted` first. Call the returned function when you unmount.
+- Pass your own service name. The mute is strictly per app: it never changes
+  another app. `sharkfin` and `chat` name the same app and share one setting.
+- Muting silences the sound; notifications still appear.
+- The global mute and quiet hours are separate: `isMuted` does not include
+  them. Read `window.__WORKFORT_NOTIFICATIONS_MUTED__` for those.
+
+An older Scope has the bridge without these functions, so check for them:
+
+```ts
+const sounds = window.__WORKFORT_SOUNDS__;
+if (!sounds || typeof sounds.setMuted !== 'function') {
+  // Standalone or an older Scope: keep your own mute, for your own sounds only.
+} else {
+  render(sounds.isMuted('flow'));
+  const stop = sounds.onMutedChange('flow', render);
+  button.onclick = () => sounds.setMuted('flow', !sounds.isMuted('flow'));
 }
 ```
 

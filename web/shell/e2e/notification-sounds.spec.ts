@@ -89,3 +89,72 @@ test('Settings → Notifications sets a per-app sound and live notifications use
     .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('wf-notification-sounds') ?? '{}')))
     .toEqual({});
 });
+
+test('Settings and the per-app mute bridge follow each other', async ({ page }) => {
+  const h = new ShellHarness(page, 'web');
+  await h.install();
+  h.serviceEntries = () => [
+    {
+      name: 'chat',
+      label: 'Chat',
+      route: '/chat',
+      connected: true,
+      ui: true,
+      version: '1.0.0',
+      display: 'nav',
+      notification_path: '/notifications/subscribe',
+      notification_sounds: { default: '/ui/sounds/chime.wav' },
+    },
+    { name: 'flow', label: 'Flow', route: '/flow', connected: true, ui: false, display: 'nav', notification_path: '/n' },
+  ];
+  await page.goto(CHAT_PATH);
+  await h.waitForShell();
+
+  const follow = () =>
+    page.evaluate(() => {
+      const w = window as any;
+      w.__muteCalls = [];
+      for (const app of ['sharkfin', 'flow']) {
+        w.__WORKFORT_SOUNDS__.onMutedChange(app, (muted: boolean) => w.__muteCalls.push([app, muted]));
+      }
+    });
+  const calls = () => page.evaluate(() => (window as any).__muteCalls);
+  const isMuted = (app: string) => page.evaluate((a) => (window as any).__WORKFORT_SOUNDS__.isMuted(a), app);
+  const setMuted = (muted: boolean) =>
+    page.evaluate((m) => (window as any).__WORKFORT_SOUNDS__.setMuted('sharkfin', m), muted);
+  const globalMute = () => page.evaluate(() => !!(window as any).__WORKFORT_NOTIFICATIONS_MUTED__);
+
+  await follow();
+  await openNotificationsTab(page);
+  const chat = page.locator('void-segmented-control[aria-label="Chat notification sound"]');
+  const flow = page.locator('void-segmented-control[aria-label="Flow notification sound"]');
+
+  // Settings -> bridge.
+  await chat.locator('void-segmented-control-item[value="system"]').click();
+  await expect(chat).toHaveAttribute('value', 'system');
+  expect(await calls()).toEqual([]);
+  await chat.locator('void-segmented-control-item[value="muted"]').click();
+  await expect.poll(calls).toEqual([['sharkfin', true]]);
+  expect(await isMuted('sharkfin')).toBe(true);
+
+  // Bridge -> Settings, restoring the mode from before the mute.
+  await setMuted(false);
+  await expect(chat).toHaveAttribute('value', 'system');
+  await setMuted(true);
+  await expect(chat).toHaveAttribute('value', 'muted');
+  expect(await calls()).toEqual([['sharkfin', true], ['sharkfin', false], ['sharkfin', true]]);
+
+  // Only that app is muted.
+  await expect(flow).toHaveAttribute('value', 'system');
+  expect(await isMuted('flow')).toBe(false);
+  expect(await globalMute()).toBe(false);
+
+  // The mute and the mode it replaced survive a reload.
+  await page.reload();
+  await h.waitForShell();
+  expect(await isMuted('sharkfin')).toBe(true);
+  await setMuted(false);
+  await openNotificationsTab(page);
+  await expect(chat).toHaveAttribute('value', 'system');
+  await expect(flow).toHaveAttribute('value', 'system');
+});

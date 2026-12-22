@@ -20,6 +20,7 @@ import {
   validateWav,
   type SoundService,
 } from './notification-sounds';
+import { isNotificationsSuppressed } from '../stores/notifications';
 import { makeWav } from './wav.fixture';
 
 
@@ -331,5 +332,210 @@ describe('chat aliases and expectations', () => {
       expect(await playNotificationSound({ service: 'sharkfin' }, () => now)).toBe('muted');
       expect(started).toBe(2);
     });
+  });
+});
+
+describe('per-app mute bridge', () => {
+  let listed: SoundService[];
+  let started: number;
+  const stops: Array<() => void> = [];
+  const bridge = () => window.__WORKFORT_SOUNDS__!;
+  const stored = () => JSON.parse(localStorage.getItem('wf-notification-sounds') ?? '{}') as unknown;
+  const follow = (service: string, cb: (muted: boolean) => void = () => {}) => {
+    const spy = vi.fn(cb);
+    stops.push(bridge().onMutedChange(service, spy));
+    return spy;
+  };
+
+  beforeEach(() => {
+    installSoundBridge();
+    listed = [];
+    registerSoundSources({ fort: () => 'home', services: () => listed, suppressed: () => false });
+    for (const name of ['sharkfin', 'chat', 'flow', 'hive']) setAppSoundMode(name, 'app');
+    localStorage.clear();
+    listed = [
+      { name: 'sharkfin', notification_sounds: { default: '/ui/d.wav' } },
+      { name: 'flow', notification_sounds: { default: '/ui/d.wav' } },
+      { name: 'hive' },
+    ];
+    clearSoundCache();
+    resetSoundCooldowns();
+    started = 0;
+    window.fetch = vi.fn(async () => new Response(makeWav())) as unknown as typeof fetch;
+    (window as unknown as { AudioContext: unknown }).AudioContext = class {
+      state = 'running';
+      destination = {};
+      resume = async () => {};
+      createBuffer = () => ({ getChannelData: () => new Float32Array(800) });
+      createBufferSource = () => ({ connect: () => {}, start: () => (started += 1), buffer: null });
+    };
+    resetAudioContext();
+  });
+
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop();
+    (window as unknown as { AudioContext: unknown }).AudioContext = undefined;
+    resetAudioContext();
+    vi.restoreAllMocks();
+  });
+
+  it('applies and persists at once, and silences the sound', async () => {
+    expect(bridge().isMuted('flow')).toBe(false);
+    bridge().setMuted('flow', true);
+    expect(bridge().isMuted('flow')).toBe(true);
+    expect(appSoundMode('flow')).toBe('muted');
+    expect(stored()).toEqual({ flow: 'muted' });
+    expect(await bridge().play('flow')).toBe(true); // handled: deliberately silent
+    expect(started).toBe(0);
+    bridge().setMuted('flow', false);
+    expect(await bridge().play('flow')).toBe(true);
+    expect(started).toBe(1);
+  });
+
+  it('does not start a sound that was muted while it loaded', async () => {
+    const playing = playNotificationSound({ service: 'flow' });
+    bridge().setMuted('flow', true);
+    expect(await playing).toBe('muted');
+    expect(started).toBe(0);
+  });
+
+  it.each(['app', 'system'] as const)('unmuting restores %s, however it was muted', (mode) => {
+    setAppSoundMode('flow', mode);
+    bridge().setMuted('flow', true);
+    bridge().setMuted('flow', true); // a repeat must not forget the mode
+    bridge().setMuted('flow', false);
+    expect(appSoundMode('flow')).toBe(mode);
+    setAppSoundMode('flow', 'muted'); // Settings
+    setAppSoundMode('flow', 'muted');
+    bridge().setMuted('flow', false);
+    expect(appSoundMode('flow')).toBe(mode);
+  });
+
+  it('forgets the earlier mode once Settings picks another', () => {
+    setAppSoundMode('flow', 'system');
+    bridge().setMuted('flow', true);
+    setAppSoundMode('flow', 'app');
+    bridge().setMuted('flow', true);
+    bridge().setMuted('flow', false);
+    expect(appSoundMode('flow')).toBe('app');
+  });
+
+  it('restores the earlier mode after a reload', async () => {
+    setAppSoundMode('flow', 'system');
+    bridge().setMuted('flow', true);
+    bridge().setMuted('hive', true);
+    vi.resetModules();
+    const reloaded = await import('./notification-sounds');
+    expect(reloaded.isAppMuted('flow')).toBe(true);
+    reloaded.setAppMuted('flow', false);
+    reloaded.setAppMuted('hive', false);
+    expect(reloaded.appSoundMode('flow')).toBe('system');
+    expect(reloaded.appSoundMode('hive')).toBe('app');
+  });
+
+  it('calls back only on a change, from Settings or setMuted, until unsubscribed', () => {
+    const cb = vi.fn();
+    const stop = bridge().onMutedChange('flow', cb);
+    expect(cb).not.toHaveBeenCalled();
+    setAppSoundMode('flow', 'system');
+    bridge().setMuted('flow', false);
+    expect(cb).not.toHaveBeenCalled();
+    setAppSoundMode('flow', 'muted');
+    bridge().setMuted('flow', true);
+    bridge().setMuted('flow', false);
+    expect(cb.mock.calls).toEqual([[true], [false]]);
+    stop();
+    stop();
+    bridge().setMuted('flow', true);
+    expect(cb).toHaveBeenCalledTimes(2);
+  });
+
+  it('an error in one callback does not stop the others', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    follow('flow', () => {
+      throw new Error('boom');
+    });
+    const second = follow('flow');
+    expect(() => bridge().setMuted('flow', true)).not.toThrow();
+    expect(second.mock.calls).toEqual([[true]]);
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it('never leaves a callback with an outdated value when another one changes it back', () => {
+    const seen: boolean[] = [];
+    follow('flow', (muted) => {
+      if (muted) bridge().setMuted('flow', false);
+    });
+    let last = false;
+    follow('flow', (muted) => {
+      seen.push(muted);
+      last = muted;
+    });
+    bridge().setMuted('flow', true);
+    expect(bridge().isMuted('flow')).toBe(false);
+    expect(last).toBe(false);
+    expect(seen.every((v, i) => v !== (seen[i - 1] ?? false))).toBe(true);
+  });
+
+  it('muting Sharkfin leaves every other app and the global mute alone', async () => {
+    setAppSoundMode('hive', 'system');
+    const globalMute = window.__WORKFORT_NOTIFICATIONS_MUTED__;
+    const others = [follow('flow'), follow('hive')];
+    const own = follow('sharkfin');
+    bridge().setMuted('sharkfin', true);
+    expect(own.mock.calls).toEqual([[true]]);
+    for (const cb of others) expect(cb).not.toHaveBeenCalled();
+    expect([appSoundMode('flow'), appSoundMode('hive')]).toEqual(['app', 'system']);
+    expect([bridge().isMuted('flow'), bridge().isMuted('hive')]).toEqual([false, false]);
+    expect(isNotificationsSuppressed()).toBe(false);
+    expect(window.__WORKFORT_NOTIFICATIONS_MUTED__).toBe(globalMute);
+    expect(await playNotificationSound({ service: 'sharkfin' })).toBe('muted');
+    expect(await playNotificationSound({ service: 'flow' })).toBe('played');
+    expect(started).toBe(1);
+    bridge().setMuted('sharkfin', false);
+    for (const cb of others) expect(cb).not.toHaveBeenCalled();
+    expect([appSoundMode('flow'), appSoundMode('hive')]).toEqual(['app', 'system']);
+  });
+
+  it('does not count the global mute', () => {
+    registerSoundSources({ suppressed: () => true });
+    expect(bridge().isMuted('flow')).toBe(false);
+  });
+
+  it.each([
+    ['sharkfin', 'chat'],
+    ['chat', 'sharkfin'],
+  ])('shares one setting when the catalog lists %s', (name, other) => {
+    listed = [{ name }];
+    const cb = follow(other);
+    bridge().setMuted(other, true);
+    expect(stored()).toEqual({ [name]: 'muted' });
+    expect([bridge().isMuted(name), bridge().isMuted(other)]).toEqual([true, true]);
+    setAppSoundMode(name, 'system');
+    expect(cb.mock.calls).toEqual([[true], [false]]);
+    expect(appSoundMode(other)).toBe('system');
+  });
+
+  it('honours, then replaces, a value saved under the other name', () => {
+    listed = []; // before the catalog loads
+    setAppSoundMode('sharkfin', 'system');
+    bridge().setMuted('sharkfin', true);
+    expect(stored()).toEqual({ sharkfin: 'muted' });
+    listed = [{ name: 'chat' }];
+    expect(appSoundMode('chat')).toBe('muted');
+    bridge().setMuted('chat', false);
+    expect(stored()).toEqual({ chat: 'system' });
+    setAppSoundMode('chat', 'app');
+    expect(stored()).toEqual({});
+    expect(appSoundMode('sharkfin')).toBe('app');
+  });
+
+  it('ignores invalid arguments', () => {
+    const b = bridge() as unknown as Record<string, (...args: unknown[]) => unknown>;
+    expect(b.isMuted(undefined)).toBe(false);
+    b.setMuted('', true);
+    b.setMuted('flow', 'yes');
+    expect(appSoundMode('flow')).toBe('app');
+    expect(b.onMutedChange('flow', null)).toBeTypeOf('function');
   });
 });

@@ -82,6 +82,33 @@ describe('syncAndroidNotificationSounds', () => {
     expect(modes).toEqual([['flow', 'system']]);
   });
 
+  it('hands over a mute set under the other chat name before the catalog loaded', async () => {
+    const chat = { name: 'chat', label: 'Chat', ui_hash: 'h1', notification_sounds: { default: '/ui/d.wav' } };
+    svcs = [chat];
+    await syncAndroidNotificationSounds(svcs);
+    installAndroidSoundModeSync();
+    svcs = [];
+    setAppSoundMode('sharkfin', 'muted');
+    svcs = [chat];
+    modes = [];
+    await syncAndroidNotificationSounds(svcs);
+    await syncAndroidNotificationSounds(svcs);
+    expect(sent).toHaveLength(1);
+    expect(modes).toEqual([['chat', 'muted']]);
+    // Set under either name, Android gets the catalog name.
+    setAppSoundMode('sharkfin', 'app');
+    expect(modes.at(-1)).toEqual(['chat', 'app']);
+  });
+
+  it('sends the mode as it is after the sounds were downloaded', async () => {
+    window.fetch = vi.fn(async () => {
+      setAppSoundMode('flow', 'muted');
+      return new Response(makeWav());
+    }) as unknown as typeof fetch;
+    await syncAndroidNotificationSounds(svcs);
+    expect(sent[0][1]).toMatchObject({ mode: 'muted' });
+  });
+
   it('does nothing outside Android', async () => {
     delete (window as unknown as { WorkFortAndroid?: unknown }).WorkFortAndroid;
     await syncAndroidNotificationSounds(svcs);
