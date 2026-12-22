@@ -2,6 +2,7 @@
 mod android_bridge;
 #[cfg(desktop)]
 mod app_update;
+mod app_variant;
 #[cfg(target_os = "linux")]
 mod atk_guard;
 mod auth;

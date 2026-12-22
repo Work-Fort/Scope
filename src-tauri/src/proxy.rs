@@ -1,3 +1,4 @@
+use crate::app_variant::AppVariant;
 use scope_core::domain::session::FortTokens;
 use scope_core::domain::Store;
 use scope_core::infra::discovery::ServiceDiscovery;
@@ -144,6 +145,8 @@ pub struct AppState {
     /// Current app badge count per service of the default fort (the
     /// `{"type":"badge"}` notification frames); only non-zero counts are kept.
     pub service_badges: Arc<Mutex<HashMap<String, u64>>>,
+    /// Fort and app allowlist built into this binary, if any.
+    pub variant: Arc<AppVariant>,
 }
 
 /// Tauri event carrying one service's app badge count (`{ service, count }`).
@@ -186,6 +189,7 @@ impl AppState {
             oidc_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             services_last_refreshed: Arc::new(Mutex::new(HashMap::new())),
             service_badges: Arc::new(Mutex::new(HashMap::new())),
+            variant: Arc::new(AppVariant::built_in()),
         }
     }
 
@@ -231,11 +235,14 @@ impl AppState {
         self.data_dir.join(format!("services-{safe}.json"))
     }
 
+    /// Keeps the fort's services, without those this build doesn't show, and
+    /// returns what it kept.
     pub fn set_discovered_services(
         &self,
         fort: &str,
         services: Vec<scope_core::domain::TrackedService>,
-    ) {
+    ) -> Vec<scope_core::domain::TrackedService> {
+        let services = self.variant.filter_services(services);
         let path = self.services_cache_path(fort);
         if let Ok(json) = serde_json::to_string(&services) {
             let _ = std::fs::write(path, json);
@@ -243,7 +250,8 @@ impl AppState {
         self.discovered_services
             .lock()
             .unwrap()
-            .insert(fort.to_string(), services);
+            .insert(fort.to_string(), services.clone());
+        services
     }
 
     pub fn get_discovered_services(&self, fort: &str) -> Vec<scope_core::domain::TrackedService> {
@@ -264,7 +272,7 @@ impl AppState {
                 self.discovered_services
                     .lock()
                     .unwrap()
-                    .insert(fort.to_string(), services);
+                    .insert(fort.to_string(), self.variant.filter_services(services));
             }
         }
     }

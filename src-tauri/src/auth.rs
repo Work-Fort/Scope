@@ -547,7 +547,7 @@ pub async fn start_fort_login(
     redirect_uri: String,
     allow_insecure_http: Option<bool>,
 ) -> Result<StartFortLoginResponse, String> {
-    let parsed_endpoint = parse_fort_endpoint(&fort_url)?;
+    let parsed_endpoint = parse_fort_endpoint(&state.variant.fort_url_or(fort_url))?;
     let redirect_uri = redirect_uri.trim().to_string();
     if redirect_uri.is_empty() {
         return Err("redirect_uri is required".into());
@@ -673,6 +673,9 @@ pub async fn start_oidc_login(
     client_id: String,
     redirect_uri: String,
 ) -> Result<StartOidcResponse, String> {
+    if state.variant.fort_url.is_some() {
+        return Err("This app only signs in to its own fort".into());
+    }
     save_oidc_config(
         state.clone(),
         fort.clone(),
@@ -780,7 +783,7 @@ pub async fn complete_oidc_callback(
             let services = oidc::fetch_fort_services(&state.client, pylon_url, &oidc_tokens)
                 .await
                 .map_err(|e| e.to_string())?;
-            state.set_discovered_services(&fort, services.clone());
+            let services = state.set_discovered_services(&fort, services);
 
             let sharkfin_url = sharkfin_base_url(&services);
 
@@ -1080,7 +1083,7 @@ pub async fn refresh_fort_services(
 
     match oidc::fetch_fort_services_with_bearer(&state.client, &pylon_url, &jwt).await {
         Ok(Some(services)) => {
-            state.set_discovered_services(fort, services.clone());
+            let services = state.set_discovered_services(fort, services);
             state
                 .services_last_refreshed
                 .lock()
@@ -1094,7 +1097,7 @@ pub async fn refresh_fort_services(
                     oidc::fetch_fort_services_with_bearer(&state.client, &pylon_url, &fresh_jwt)
                         .await
                 {
-                    state.set_discovered_services(fort, services.clone());
+                    let services = state.set_discovered_services(fort, services);
                     state
                         .services_last_refreshed
                         .lock()

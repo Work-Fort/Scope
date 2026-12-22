@@ -1,6 +1,7 @@
 fn main() {
     // The update checker (src/app_update.rs) reads it with `option_env!`.
     println!("cargo:rerun-if-env-changed=SCOPE_VERSION");
+    app_variant();
     // Linux desktop: removal-safe ATK key listeners (see csrc/atk_key_listener_guard.c).
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "linux" {
@@ -63,4 +64,33 @@ fn windows_build() {
     let attributes = tauri_build::Attributes::new()
         .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
     tauri_build::try_build(attributes).expect("failed to run tauri-build");
+}
+
+/// `WORKFORT_VARIANT=<name>` builds the variant of `variants/<name>.json`
+/// (docs/android-tester-build.md). Its values reach `src/app_variant.rs` as
+/// compile-time variables; without it none are set and the app is the normal one.
+fn app_variant() {
+    println!("cargo:rerun-if-env-changed=WORKFORT_VARIANT");
+    println!("cargo:rerun-if-changed=variants");
+    let name = std::env::var("WORKFORT_VARIANT").unwrap_or_default();
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let path = format!("variants/{name}.json");
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("WORKFORT_VARIANT={name}: can't read {path}: {e}"));
+    let variant: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let fort_url = variant["fort_url"]
+        .as_str()
+        .filter(|u| u.starts_with("https://"))
+        .unwrap_or_else(|| panic!("{path}: fort_url must be an https:// URL"));
+    let apps: Vec<&str> = variant["apps"]
+        .as_array()
+        .map(|apps| apps.iter().filter_map(|a| a.as_str()).collect())
+        .unwrap_or_default();
+    assert!(!apps.is_empty(), "{path}: apps must name at least one app");
+    println!("cargo:rustc-env=WORKFORT_VARIANT_FORT_URL={fort_url}");
+    println!("cargo:rustc-env=WORKFORT_VARIANT_APPS={}", apps.join(","));
 }

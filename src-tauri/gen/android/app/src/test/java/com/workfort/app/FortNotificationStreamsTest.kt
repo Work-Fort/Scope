@@ -99,6 +99,15 @@ class FortNotificationStreamsTest {
         )
     }
 
+    @Test
+    fun wantedStreamsKeepsAServiceOnAPathOfSharkfinsHost() {
+        val wanted = FortNotificationStreams.wantedStreams(
+            listOf(svc("sharkfin", "https://fort.example"), svc("flow", "https://fort.example/flow")),
+            sharkfinUrl = "https://fort.example",
+        )
+        assertEquals(mapOf("flow" to "wss://fort.example/flow/notifications/subscribe"), wanted)
+    }
+
     // --- Reconciliation ---
 
     @Test

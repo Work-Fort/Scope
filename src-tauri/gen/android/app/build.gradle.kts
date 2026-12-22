@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -13,16 +14,40 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// WORKFORT_VARIANT=<name> builds src-tauri/variants/<name>.json (also read by
+// src-tauri/build.rs and web/shell/build-info.ts); see docs/android-tester-build.md.
+val variantName = providers.environmentVariable("WORKFORT_VARIANT").orNull?.trim().orEmpty()
+val appVariant: Map<*, *>? = variantName.takeIf { it.isNotEmpty() }?.let {
+    JsonSlurper().parse(rootProject.file("../../variants/$it.json")) as Map<*, *>
+}
+
+// Release signing key, from the environment only. Without it a release APK is unsigned.
+val releaseKeystore = providers.environmentVariable("WORKFORT_KEYSTORE").orNull?.takeIf { it.isNotBlank() }
+
 android {
     compileSdk = 36
     namespace = "com.workfort.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.workfort.app"
+        (appVariant?.get("application_id_suffix") as String?)?.let { applicationIdSuffix = it }
+        manifestPlaceholders["appLabel"] = appVariant?.get("app_name") ?: "@string/app_name"
         minSdk = 24
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        releaseKeystore?.let { path ->
+            create("release") {
+                fun secret(name: String) = providers.environmentVariable(name).orNull
+                    ?: throw GradleException("$name is required with WORKFORT_KEYSTORE")
+                storeFile = file(path)
+                storePassword = secret("WORKFORT_KEYSTORE_PASSWORD")
+                keyAlias = secret("WORKFORT_KEY_ALIAS")
+                keyPassword = secret("WORKFORT_KEY_PASSWORD")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -37,6 +62,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }

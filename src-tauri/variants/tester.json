@@ -1,0 +1,6 @@
+{
+  "app_name": "WorkFort Preview",
+  "application_id_suffix": ".tester",
+  "fort_url": "https://fort.kazatronics.com",
+  "apps": ["sharkfin", "flow"]
+}

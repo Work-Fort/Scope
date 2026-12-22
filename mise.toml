@@ -10,4 +10,6 @@ rust = "1.94.0"
 BINARY_NAME = "workfort"
 BUILD_DIR = "build"
 ANDROID_HOME = "{{env.HOME}}/.local/share/mise/installs/android-sdk/1.0"
+# mise's android-sdk tool sets this one too; Gradle fails when the two differ.
+ANDROID_SDK_ROOT = "{{env.HOME}}/.local/share/mise/installs/android-sdk/1.0"
 NDK_HOME = "{{env.HOME}}/.local/share/mise/installs/android-sdk/1.0/ndk/27.0.12077973"
