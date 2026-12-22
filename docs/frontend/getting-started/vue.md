@@ -1,6 +1,6 @@
 # Getting Started: Vue Service Frontend
 
-> **Outdated:** this guide uses the retired `@workfort/ui*` packages and the deprecated `@workfort/auth`. Don't install or share them, and ignore the auth examples below: the user they read is always `null`. Follow the [Service Contract](../service-contract.md), [Shared Packages](../shared-packages.md) and [Authentication](../auth.md) instead.
+> **Outdated:** this guide uses the retired `@workfort/ui*` packages and `@workfort/auth`, which the shell no longer shares. Don't install or share them, and ignore the auth examples below: they no longer work. Follow the [Service Contract](../service-contract.md), [Shared Packages](../shared-packages.md) and [Authentication](../auth.md) instead.
 
 This guide walks you through building a service frontend in Vue. The result is a Module Federation remote that runs alongside the shell and other services.
 

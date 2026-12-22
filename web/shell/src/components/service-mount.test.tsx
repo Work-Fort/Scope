@@ -72,6 +72,44 @@ describe('ServiceMount', () => {
     await vi.waitFor(() => expect(document.querySelector('void-error-fallback')).not.toBeNull());
   });
 
+  it('contains an error thrown by mount, so the rest of the shell keeps updating', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const mod = fakeModule();
+    vi.mocked(mod.mount).mockImplementation((el) => {
+      el.append('half rendered');
+      throw new TypeError('ey is not a function');
+    });
+    vi.mocked(loadServiceModule).mockResolvedValue(mod);
+    const onModule = vi.fn();
+    const [label, setLabel] = createSignal('Chat');
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute(
+      '/forts/home/chat',
+      () => (
+        <>
+          <p id="outside">{label()}</p>
+          <ServiceMount name="chat" label="Chat" connected onModule={onModule} />
+        </>
+      ),
+      root,
+    ));
+
+    await vi.waitFor(() => expect(document.querySelector('void-error-fallback')).not.toBeNull());
+    expect(document.body.textContent).not.toContain('half rendered');
+    expect(onModule).toHaveBeenLastCalledWith(null);
+    expect(error).toHaveBeenCalled();
+
+    // Solid stops every update after an uncaught effect error.
+    setLabel('Still live');
+    flush();
+    expect(document.querySelector('#outside')!.textContent).toBe('Still live');
+    dispose!();
+    dispose = undefined;
+    expect(mod.unmount).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
   it('does not reload or remount when the service object is replaced with the same name', async () => {
     const mod = fakeModule();
     vi.mocked(loadServiceModule).mockResolvedValue(mod);
