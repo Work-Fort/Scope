@@ -1,3 +1,4 @@
+import { markSignedOut } from './app-variant';
 import { clearFortLocation } from './last-location';
 
 export interface OidcSessionView {
@@ -659,6 +660,7 @@ export async function oidcLogout(fort: string): Promise<void> {
   // A signed-out fort opens at its first service next time.
   clearFortLocation(fort);
   if (!isTauri()) return;
+  markSignedOut();
   await invokeTauri('oidc_logout', { fort });
 }
 

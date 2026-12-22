@@ -11,6 +11,7 @@ import {
   startFortLogin,
   startOidcLogin,
 } from '../lib/mobile';
+import { builtInFortUrl, consumeSignedOut } from '../lib/app-variant';
 import { voidOn } from '../lib/void-events';
 
 interface SignInFormProps {
@@ -25,6 +26,9 @@ function defaultRedirect(): string {
 }
 
 const SignInForm: Component<SignInFormProps> = (props) => {
+  // The tester build signs in to one fort: no address field, no other methods.
+  const builtInFort = builtInFortUrl();
+
   // Primary Fort URL discovery state (Tauri / mobile)
   const [fortUrl, setFortUrl] = createSignal('');
   const [httpFallback, setHttpFallback] = createSignal<{
@@ -73,6 +77,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
 
   onSettled(() => {
     if (!isTauri()) return;
+    const signedOut = consumeSignedOut();
     let disposed = false;
     const onCallbackEvent = (ev: Event) => {
       const detail = (ev as CustomEvent<string>).detail;
@@ -102,6 +107,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
       }
       if (disposed) return;
       window.addEventListener('workfort:oidc-callback', onCallbackEvent);
+      if (builtInFort && !pending && !signedOut) await submitFortLogin(builtInFort, false);
     })();
 
     return () => {
@@ -255,28 +261,41 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           </form>
         }
       >
-        <form onSubmit={handleFortStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
-          <void-field label="Fort Address" helper="Enter a hostname or URL. HTTPS is tried first automatically." required>
-            <void-input
-              type="text"
-              inputmode="url"
-              autocapitalize="none"
-              autocomplete="url"
-              spellcheck="false"
-              name="fort_url"
-              placeholder="fort.example.com"
-              required
-              prop:value={fortUrl()}
-              ref={voidOn('void-input', 'void-input', (e) => {
-                setFortUrl(e.detail.value);
-                setHttpFallback(null);
-              })}
-            />
-          </void-field>
-          <void-button variant="filled" type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
-            {loading() ? 'Connecting...' : 'Sign In'}
-          </void-button>
-        </form>
+        <Show
+          when={!builtInFort}
+          fallback={
+            <void-button
+              variant="filled"
+              prop:disabled={loading()}
+              ref={voidOn('void-button', 'void-click', () => void submitFortLogin(builtInFort!, false))}
+            >
+              {loading() ? 'Connecting...' : 'Sign In'}
+            </void-button>
+          }
+        >
+          <form onSubmit={handleFortStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
+            <void-field label="Fort Address" helper="Enter a hostname or URL. HTTPS is tried first automatically." required>
+              <void-input
+                type="text"
+                inputmode="url"
+                autocapitalize="none"
+                autocomplete="url"
+                spellcheck="false"
+                name="fort_url"
+                placeholder="fort.example.com"
+                required
+                prop:value={fortUrl()}
+                ref={voidOn('void-input', 'void-input', (e) => {
+                  setFortUrl(e.detail.value);
+                  setHttpFallback(null);
+                })}
+              />
+            </void-field>
+            <void-button variant="filled" type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
+              {loading() ? 'Connecting...' : 'Sign In'}
+            </void-button>
+          </form>
+        </Show>
 
         <Show when={httpFallback()}>
           {(fb) => (
@@ -333,89 +352,91 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           </div>
         </Show>
 
-        <div style="margin-top: var(--void-space-xl);">
-          <void-accordion>
-            <void-accordion-item>
-              <void-accordion-trigger>Direct server / manual OIDC config</void-accordion-trigger>
-              <void-accordion-content>
-                <form onSubmit={handleOidcStart} style="display: flex; flex-direction: column; gap: var(--void-space-md); padding-top: var(--void-space-sm);">
-                  <void-field label="Sharkfin Server URL" required>
-                    <void-input
-                      type="url"
-                      name="server_url"
-                      placeholder="https://chat.example.com"
-                      required
-                      prop:value={serverUrl()}
-                      ref={voidOn('void-input', 'void-input', (e) => setServerUrl(e.detail.value))}
-                    />
-                  </void-field>
-                  <void-field label="OIDC Issuer URL" required>
-                    <void-input
-                      type="url"
-                      name="issuer_url"
-                      placeholder="https://id.example.com"
-                      required
-                      prop:value={issuerUrl()}
-                      ref={voidOn('void-input', 'void-input', (e) => setIssuerUrl(e.detail.value))}
-                    />
-                  </void-field>
-                  <void-field label="OIDC Public Client ID" required>
-                    <void-input
-                      type="text"
-                      name="client_id"
-                      placeholder="your-public-client-id"
-                      required
-                      prop:value={clientId()}
-                      ref={voidOn('void-input', 'void-input', (e) => setClientId(e.detail.value))}
-                    />
-                  </void-field>
-                  <void-field label="Redirect URI" required>
-                    <void-input
-                      type="text"
-                      name="redirect_uri"
-                      required
-                      prop:value={redirectUri()}
-                      ref={voidOn('void-input', 'void-input', (e) => setRedirectUri(e.detail.value))}
-                    />
-                  </void-field>
-                  <void-button variant="outline" type="submit" prop:disabled={loading()}>
-                    {loading() ? 'Connecting...' : 'Sign in with Manual OIDC'}
-                  </void-button>
-                </form>
-              </void-accordion-content>
-            </void-accordion-item>
-            <void-accordion-item>
-              <void-accordion-trigger>Legacy password sign-in</void-accordion-trigger>
-              <void-accordion-content>
-                <form onSubmit={handlePasswordSubmit} style="display: flex; flex-direction: column; gap: var(--void-space-md); padding-top: var(--void-space-sm);">
-                  <void-field label="Email" required>
-                    <void-input
-                      type="email"
-                      name="legacy_email"
-                      autocomplete="email"
-                      required
-                      prop:value={email()}
-                      ref={voidOn('void-input', 'void-input', (e) => setEmail(e.detail.value))}
-                    />
-                  </void-field>
-                  <void-field label="Password" required>
-                    <void-input
-                      type="password"
-                      name="legacy_password"
-                      autocomplete="current-password"
-                      required
-                      prop:value={password()}
-                      ref={voidOn('void-input', 'void-input', (e) => setPassword(e.detail.value))}
-                    />
-                  </void-field>
-                  <void-button variant="outline" type="submit" prop:disabled={loading()}>
-                    {loading() ? 'Signing in...' : 'Sign In with Password'}
-                  </void-button>
-                </form>
-              </void-accordion-content>
-            </void-accordion-item>
-          </void-accordion>
-        </div>
+        <Show when={!builtInFort}>
+          <div style="margin-top: var(--void-space-xl);">
+            <void-accordion>
+              <void-accordion-item>
+                <void-accordion-trigger>Direct server / manual OIDC config</void-accordion-trigger>
+                <void-accordion-content>
+                  <form onSubmit={handleOidcStart} style="display: flex; flex-direction: column; gap: var(--void-space-md); padding-top: var(--void-space-sm);">
+                    <void-field label="Sharkfin Server URL" required>
+                      <void-input
+                        type="url"
+                        name="server_url"
+                        placeholder="https://chat.example.com"
+                        required
+                        prop:value={serverUrl()}
+                        ref={voidOn('void-input', 'void-input', (e) => setServerUrl(e.detail.value))}
+                      />
+                    </void-field>
+                    <void-field label="OIDC Issuer URL" required>
+                      <void-input
+                        type="url"
+                        name="issuer_url"
+                        placeholder="https://id.example.com"
+                        required
+                        prop:value={issuerUrl()}
+                        ref={voidOn('void-input', 'void-input', (e) => setIssuerUrl(e.detail.value))}
+                      />
+                    </void-field>
+                    <void-field label="OIDC Public Client ID" required>
+                      <void-input
+                        type="text"
+                        name="client_id"
+                        placeholder="your-public-client-id"
+                        required
+                        prop:value={clientId()}
+                        ref={voidOn('void-input', 'void-input', (e) => setClientId(e.detail.value))}
+                      />
+                    </void-field>
+                    <void-field label="Redirect URI" required>
+                      <void-input
+                        type="text"
+                        name="redirect_uri"
+                        required
+                        prop:value={redirectUri()}
+                        ref={voidOn('void-input', 'void-input', (e) => setRedirectUri(e.detail.value))}
+                      />
+                    </void-field>
+                    <void-button variant="outline" type="submit" prop:disabled={loading()}>
+                      {loading() ? 'Connecting...' : 'Sign in with Manual OIDC'}
+                    </void-button>
+                  </form>
+                </void-accordion-content>
+              </void-accordion-item>
+              <void-accordion-item>
+                <void-accordion-trigger>Legacy password sign-in</void-accordion-trigger>
+                <void-accordion-content>
+                  <form onSubmit={handlePasswordSubmit} style="display: flex; flex-direction: column; gap: var(--void-space-md); padding-top: var(--void-space-sm);">
+                    <void-field label="Email" required>
+                      <void-input
+                        type="email"
+                        name="legacy_email"
+                        autocomplete="email"
+                        required
+                        prop:value={email()}
+                        ref={voidOn('void-input', 'void-input', (e) => setEmail(e.detail.value))}
+                      />
+                    </void-field>
+                    <void-field label="Password" required>
+                      <void-input
+                        type="password"
+                        name="legacy_password"
+                        autocomplete="current-password"
+                        required
+                        prop:value={password()}
+                        ref={voidOn('void-input', 'void-input', (e) => setPassword(e.detail.value))}
+                      />
+                    </void-field>
+                    <void-button variant="outline" type="submit" prop:disabled={loading()}>
+                      {loading() ? 'Signing in...' : 'Sign In with Password'}
+                    </void-button>
+                  </form>
+                </void-accordion-content>
+              </void-accordion-item>
+            </void-accordion>
+          </div>
+        </Show>
       </Show>
     </div>
   );

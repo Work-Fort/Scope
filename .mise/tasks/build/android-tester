@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the signed tester APK for the public preview fort (docs/android-tester-build.md)"
+set -euo pipefail
+
+export WORKFORT_VARIANT=tester
+: "${WORKFORT_KEYSTORE:?set it to the signing keystore file (docs/android-tester-build.md)}"
+: "${WORKFORT_KEYSTORE_PASSWORD:?}" "${WORKFORT_KEY_ALIAS:?}" "${WORKFORT_KEY_PASSWORD:?}"
+# Gradle resolves a relative path from its own project folder.
+WORKFORT_KEYSTORE=$(realpath -e "$WORKFORT_KEYSTORE")
+export WORKFORT_KEYSTORE
+
+rustup target add aarch64-linux-android
+(cd web && pnpm install --frozen-lockfile)
+
+rm -rf src-tauri/gen/android/app/build/outputs/apk/universal/release
+./web/shell/node_modules/.bin/tauri android build --apk --target aarch64 --ci
+
+apk=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+"$apksigner" verify --print-certs "$apk"
+
+mkdir -p build
+cp "$apk" build/workfort-preview.apk
+echo "Built build/workfort-preview.apk"

@@ -49,10 +49,23 @@ export function shellLibraryVersions(): Record<string, string> {
   return out;
 }
 
-/** Vite `define` entries read by src/lib/version.ts. */
+/**
+ * The fort built into this variant of the app (`WORKFORT_VARIANT`, read from
+ * `src-tauri/variants/<name>.json` like the Rust side does), or null.
+ */
+export function builtInFortUrl(): string | null {
+  const name = process.env.WORKFORT_VARIANT?.trim();
+  if (!name) return null;
+  const url = readJson(join(root, '../../src-tauri/variants', `${name}.json`))?.fort_url;
+  if (typeof url !== 'string') throw new Error(`WORKFORT_VARIANT=${name}: no fort_url in its variants file`);
+  return url;
+}
+
+/** Vite `define` entries read by src/lib/version.ts and src/lib/app-variant.ts. */
 export function buildInfoDefines(): Record<string, string> {
   return {
     __SCOPE_VERSION__: JSON.stringify(scopeVersion()),
     __SHELL_LIBRARIES__: JSON.stringify(shellLibraryVersions()),
+    __BUILT_IN_FORT_URL__: JSON.stringify(builtInFortUrl()),
   };
 }

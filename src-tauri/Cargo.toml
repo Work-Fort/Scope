@@ -11,6 +11,8 @@ crate-type = ["lib", "cdylib", "staticlib"]
 tauri-build = { version = "2", features = [] }
 cc = "1"
 pkg-config = "0.3"
+# Reads variants/<name>.json (WORKFORT_VARIANT).
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = [] }
