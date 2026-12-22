@@ -147,7 +147,7 @@ pub async fn fort_session(
 
     // If authenticated and we don't have a Pylon token yet, exchange the cookie for a JWT
     if result.get("authenticated") == Some(&serde_json::Value::Bool(true)) {
-        let has_token = state.tokens.lock().await.contains_key(&fort);
+        let has_token = state.tokens.lock().await.background(&fort).is_some();
         if !has_token {
             if let Some(token) =
                 super::proxy::exchange_cookie_for_token(&state, &fort, &headers).await

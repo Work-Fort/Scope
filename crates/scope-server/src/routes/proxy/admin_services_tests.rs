@@ -15,9 +15,11 @@ use scope_core::infra::proxy::ProxyHandler;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, Mutex};
+
+/// The session the cached `fort-jwt` belongs to; sent with every request.
+const SESSION_COOKIE: &str = "better-auth.session_token=fort";
 
 async fn serve(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -45,16 +47,8 @@ async fn scope_with_token(pylon: Option<String>, jwt: &str) -> String {
         })
         .await
         .unwrap();
-    let mut tokens = HashMap::new();
-    tokens.insert(
-        "default".to_string(),
-        scope_core::domain::session::FortTokens {
-            jwt: jwt.into(),
-            refresh_token: String::new(),
-            expiry: Instant::now() + Duration::from_secs(3600),
-            auth_url: String::new(),
-        },
-    );
+    let mut tokens = crate::tokens::TokenCache::default();
+    tokens.insert("default", SESSION_COOKIE, jwt);
     let state = Arc::new(AppState {
         store,
         discovery: Arc::new(scope_core::infra::discovery::ServiceDiscovery::new()),
@@ -147,7 +141,9 @@ async fn pylon() -> String {
 }
 
 async fn call(method: reqwest::Method, url: String, body: Option<Value>) -> (StatusCode, Value) {
-    let mut req = reqwest::Client::new().request(method, url);
+    let mut req = reqwest::Client::new()
+        .request(method, url)
+        .header("cookie", SESSION_COOKIE);
     if let Some(b) = body {
         req = req.json(&b);
     }

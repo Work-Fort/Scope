@@ -6,7 +6,6 @@ use axum::{
 };
 use futures_util::StreamExt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::state::AppState;
 
@@ -14,8 +13,9 @@ use crate::state::AppState;
 /// [`scope_core::infra::proxy::is_streaming_upload_request`]) have no cap here.
 const MAX_BODY_LEN: usize = scope_core::infra::proxy::MAX_BUFFERED_BODY_LEN;
 
-/// Exchange a session cookie for a JWT via Passport's /v1/token endpoint,
-/// without checking the cache. Used by fort_session to bootstrap Pylon auth.
+/// Exchange the request's session cookie for a JWT via Passport's /v1/token
+/// endpoint (Better Auth JWT plugin), without checking the cache, and cache it
+/// for that cookie. Also used by fort_session to bootstrap Pylon auth.
 pub async fn exchange_cookie_for_token(
     state: &AppState,
     fort: &str,
@@ -44,77 +44,19 @@ pub async fn exchange_cookie_for_token(
 
     let body: serde_json::Value = resp.json().await.ok()?;
     let jwt = body.get("token").and_then(|t| t.as_str())?.to_string();
-
-    {
-        let mut tokens = state.tokens.lock().await;
-        tokens.insert(
-            fort.to_string(),
-            scope_core::domain::session::FortTokens {
-                jwt: jwt.clone(),
-                refresh_token: String::new(),
-                expiry: std::time::Instant::now() + std::time::Duration::from_secs(15 * 60),
-                auth_url: auth_url.clone(),
-            },
-        );
-    }
-
+    state.tokens.lock().await.insert(fort, cookie, &jwt);
     Some(jwt)
 }
 
-/// Exchange a session cookie for a JWT via Passport's /v1/token endpoint.
-/// Caches the JWT in the tokens map for subsequent requests.
+/// The JWT of the request's own session: cached for its cookie, or newly
+/// exchanged. `None` for a request without a cookie.
 async fn get_or_refresh_token(state: &AppState, fort: &str, headers: &HeaderMap) -> Option<String> {
-    // Check cache first
-    {
-        let tokens = state.tokens.lock().await;
-        if let Some(t) = tokens.get(fort) {
-            // If token hasn't expired (with 1 minute buffer), use it
-            if t.expiry > Instant::now() + Duration::from_secs(60) {
-                return Some(t.jwt.clone());
-            }
-        }
-    }
-
-    // No cached token or expired — exchange session cookie for JWT
     let cookie = headers.get("cookie")?.to_str().ok()?;
-
-    // Find auth service URL
-    let services = state.discovery.services().await;
-    let auth_svc = services.iter().find(|s| s.name == "auth")?;
-    let auth_url = &auth_svc.base_url;
-
-    // Call Passport's /v1/token (Better Auth JWT plugin)
-    let client = reqwest::Client::new();
-    let resp = client
-        .get(format!("{auth_url}/v1/token"))
-        .header("cookie", cookie)
-        .send()
-        .await
-        .ok()?;
-
-    if !resp.status().is_success() {
-        log::warn!("token exchange failed: {}", resp.status());
-        return None;
+    let cached = state.tokens.lock().await.session(fort, cookie);
+    match cached {
+        Some(jwt) => Some(jwt),
+        None => exchange_cookie_for_token(state, fort, headers).await,
     }
-
-    let body: serde_json::Value = resp.json().await.ok()?;
-    let jwt = body.get("token").and_then(|t| t.as_str())?.to_string();
-
-    // Cache with 15 minute expiry (matching Passport's JWT lifetime)
-    {
-        let mut tokens = state.tokens.lock().await;
-        tokens.insert(
-            fort.to_string(),
-            scope_core::domain::session::FortTokens {
-                jwt: jwt.clone(),
-                refresh_token: String::new(),
-                expiry: Instant::now() + Duration::from_secs(15 * 60),
-                auth_url: auth_url.clone(),
-            },
-        );
-    }
-
-    Some(jwt)
 }
 
 fn build_ws_url(base_url: &str, service_path: &str, query: Option<&str>) -> String {
@@ -645,6 +587,9 @@ async fn handle_ws_pipe(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod session_token_tests;
 
 #[cfg(test)]
 mod media_tests;

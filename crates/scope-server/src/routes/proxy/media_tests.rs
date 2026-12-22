@@ -43,6 +43,9 @@ struct Seen {
     cookie: Option<String>,
 }
 
+/// The session the cached `fort-jwt` belongs to; sent with every request.
+const SESSION_COOKIE: &str = "better-auth.session_token=fort";
+
 async fn serve(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -135,16 +138,8 @@ async fn proxy_app(backend: &str, proxy: ProxyHandler) -> String {
     ]))
     .unwrap();
     discovery.set_services(svcs).await;
-    let mut tokens = HashMap::new();
-    tokens.insert(
-        "default".to_string(),
-        scope_core::domain::session::FortTokens {
-            jwt: "fort-jwt".into(),
-            refresh_token: String::new(),
-            expiry: Instant::now() + Duration::from_secs(3600),
-            auth_url: String::new(),
-        },
-    );
+    let mut tokens = crate::tokens::TokenCache::default();
+    tokens.insert("default", SESSION_COOKIE, "fort-jwt");
     let state = Arc::new(AppState {
         store,
         discovery,
@@ -198,7 +193,13 @@ async fn media_backend() -> (String, Arc<Mutex<Seen>>) {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_gzip().build().unwrap()
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("cookie", SESSION_COOKIE.parse().unwrap());
+    reqwest::Client::builder()
+        .no_gzip()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }
 
 #[tokio::test]
