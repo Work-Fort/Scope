@@ -371,10 +371,10 @@ mod tests {
         let m = embedded();
         let img = |n: &str| m.service(n).unwrap().image.clone();
         assert_eq!(img("pylon"), "ghcr.io/work-fort/pylon:v0.21.0");
-        assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.108.0");
-        assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.71.0");
-        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.95.1");
-        assert_eq!(img("combine"), "ghcr.io/work-fort/combine:v0.22.0");
+        assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.119.1");
+        assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.75.0");
+        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.98.2");
+        assert_eq!(img("combine"), "ghcr.io/work-fort/combine:v0.33.1");
         assert_eq!(m.service("pylon").unwrap().owner, "10001:10001");
         assert_eq!(
             m.service("combine").unwrap().port("ssh").unwrap().container,
@@ -382,15 +382,15 @@ mod tests {
         );
         assert_eq!(
             m.adjutant.tools_updater.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.77.1"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.84.3"
         );
         assert_eq!(
             m.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.77.1"
+            "ghcr.io/work-fort/adjutant-acp:v0.84.3"
         );
         assert_eq!(
             m.adjutant.native.image,
-            "ghcr.io/work-fort/adjutant-native:v0.77.1"
+            "ghcr.io/work-fort/adjutant-native:v0.84.3"
         );
         assert_eq!(m.all_images().len(), 8);
     }
@@ -524,11 +524,11 @@ mod tests {
             images: BTreeMap::from([
                 (
                     "hive".into(),
-                    img("ghcr.io/work-fort/hive:v0.71.2", Some(D1)),
+                    img("ghcr.io/work-fort/hive:v0.75.2", Some(D1)),
                 ),
                 (
                     "adjutant-acp".into(),
-                    img("ghcr.io/work-fort/adjutant-acp:v0.77.1", Some(D1)),
+                    img("ghcr.io/work-fort/adjutant-acp:v0.84.4", Some(D1)),
                 ),
                 (
                     "flow".into(),
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!(out.service("flow").unwrap(), m.service("flow").unwrap());
         assert_eq!(
             out.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.77.1"
+            "ghcr.io/work-fort/adjutant-acp:v0.84.4"
         );
         let wrong = ChannelManifest {
             schema: "x".into(),

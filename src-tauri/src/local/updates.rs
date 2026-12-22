@@ -735,8 +735,8 @@ pub async fn apply(
         }
     }
 
-    // 5. Prune superseded images of our repositories that nothing uses, and
-    // dangling ones. Images a container still uses are refused by the engine.
+    // 5. Prune superseded images of our repositories that nothing uses. Images
+    // a container still uses are refused by the engine.
     orch.emit("prune", None, "running", "Removing superseded images");
     match prune_superseded(engine, m).await {
         Ok(n) => orch.emit(
@@ -762,8 +762,11 @@ pub async fn apply(
     })
 }
 
-/// Removes images of the stack's repositories other than the targets, and
-/// dangling images. Returns how many went.
+/// Removes images of the stack's repositories other than the targets. Returns
+/// how many went. Other images on the engine are the user's and stay, also
+/// untagged ones. An image goes by its tags in our repository, so a tag the
+/// user gave it stays too (and Podman refuses an ID with several tags). One
+/// image that can't be removed does not stop the rest.
 pub async fn prune_superseded(
     engine: &dyn ContainerEngine,
     m: &StackManifest,
@@ -772,6 +775,7 @@ pub async fn prune_superseded(
     ids.extend(RUNTIME_IDS.iter().map(|s| s.to_string()));
     ids.push(TOOLS_UPDATER_ID.into());
     let mut removed = 0u64;
+    let mut failed = None;
     for id in ids {
         let Some(r) = m.component_image(&id) else {
             continue;
@@ -789,18 +793,39 @@ pub async fn prune_superseded(
             if Some(&image.id) == keep.as_ref() {
                 continue;
             }
-            match engine.remove_image(&image.id).await {
-                Ok(()) => removed += 1,
-                Err(EngineError::Conflict(_)) | Err(EngineError::NotFound(_)) => {}
-                Err(e) => return Err(e.to_string()),
+            let ours: Vec<&String> = image
+                .repo_tags
+                .iter()
+                .filter(|t| image_repo(t) == image_repo(&r.image))
+                .collect();
+            let names = if !ours.is_empty() {
+                ours
+            } else if image.repo_tags.iter().all(|t| t == "<none>:<none>") {
+                // Untagged, but its digest names our repository.
+                vec![&image.id]
+            } else {
+                continue;
+            };
+            let mut gone = true;
+            for name in names {
+                match engine.remove_image(name).await {
+                    Ok(()) | Err(EngineError::NotFound(_)) => {}
+                    Err(EngineError::Conflict(_)) => gone = false,
+                    Err(e) => {
+                        gone = false;
+                        failed.get_or_insert_with(|| e.to_string());
+                    }
+                }
+            }
+            if gone {
+                removed += 1;
             }
         }
     }
-    removed += engine
-        .prune_dangling_images()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(removed)
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(removed),
+    }
 }
 
 #[cfg(test)]
@@ -886,8 +911,8 @@ mod tests {
     async fn detects_outdated_services_and_worker_runtimes() {
         let h = initialized("vol-outdated").await;
         let h = with_manifest(h, |m| {
-            bump(m, "hive", "ghcr.io/work-fort/hive:v0.72.0");
-            m.adjutant.acp.image = "ghcr.io/work-fort/adjutant-acp:v0.78.0".into();
+            bump(m, "hive", "ghcr.io/work-fort/hive:v0.76.0");
+            m.adjutant.acp.image = "ghcr.io/work-fort/adjutant-acp:v0.85.0".into();
         });
         let u = inspect(&h.orch, ChannelReport::default()).await.unwrap();
         assert!(u.pending);
@@ -897,9 +922,9 @@ mod tests {
         assert_eq!(hive.reason.as_deref(), Some("new_version"));
         assert_eq!(
             hive.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.71.0")
+            Some("v0.75.0")
         );
-        assert_eq!(hive.target.version.as_deref(), Some("v0.72.0"));
+        assert_eq!(hive.target.version.as_deref(), Some("v0.76.0"));
         assert_eq!(
             u.component("flow").unwrap().reason.as_deref(),
             Some("settings_changed")
@@ -908,9 +933,9 @@ mod tests {
         assert_eq!(acp.reason.as_deref(), Some("new_version"));
         assert_eq!(
             acp.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.77.1")
+            Some("v0.84.3")
         );
-        assert_eq!(acp.target.version.as_deref(), Some("v0.78.0"));
+        assert_eq!(acp.target.version.as_deref(), Some("v0.85.0"));
         assert!(u.fingerprint.is_some());
     }
 
@@ -920,7 +945,7 @@ mod tests {
         // The same tag was pulled again and now names another image.
         h.engine.with(|s| {
             s.image_ids.insert(
-                "ghcr.io/work-fort/combine:v0.22.0".into(),
+                "ghcr.io/work-fort/combine:v0.33.1".into(),
                 "sha256:new".into(),
             )
         });
@@ -936,7 +961,7 @@ mod tests {
         let h = initialized("vol-workers").await;
         let mut w = ContainerSpec::new(
             "workfort-adjutant-wi_1",
-            "ghcr.io/work-fort/adjutant-acp:v0.77.1",
+            "ghcr.io/work-fort/adjutant-acp:v0.84.3",
         );
         w.labels = crate::local::bootstrap::labels(&[(WORKER_LABEL, "wi_1")]);
         h.engine.create_container(&w).await.unwrap();
@@ -950,7 +975,7 @@ mod tests {
             vec![ActiveWorker {
                 name: "workfort-adjutant-wi_1".into(),
                 work_item: Some("wi_1".into()),
-                image: "ghcr.io/work-fort/adjutant-acp:v0.77.1".into(),
+                image: "ghcr.io/work-fort/adjutant-acp:v0.84.3".into(),
             }]
         );
     }
@@ -962,7 +987,7 @@ mod tests {
         w.labels = crate::local::bootstrap::labels(&[(WORKER_LABEL, "wi_1")]);
         h.engine.create_container(&w).await.unwrap();
         h.engine.start_container(&w.name).await.unwrap();
-        let h = with_manifest(h, |m| bump(m, "hive", "ghcr.io/work-fort/hive:v0.72.0"));
+        let h = with_manifest(h, |m| bump(m, "hive", "ghcr.io/work-fort/hive:v0.76.0"));
         let calls_before = h.engine.calls().len();
 
         let out = apply(
@@ -1008,7 +1033,7 @@ mod tests {
         assert_eq!(out.status, ApplyStatus::Updated);
         assert_eq!(
             h.engine.created("workfort-hive").image,
-            "ghcr.io/work-fort/hive:v0.72.0"
+            "ghcr.io/work-fort/hive:v0.76.0"
         );
     }
 
@@ -1021,7 +1046,9 @@ mod tests {
                 "ghcr.io/work-fort/adjutant-acp:v0.57.0".into(),
                 "sha256:acp-old".into(),
             );
-            s.dangling = 2;
+            // The user's own tag on that same image.
+            s.extra_images
+                .insert("localhost/mine:keep".into(), "sha256:acp-old".into());
         });
         let volumes_before = h
             .engine
@@ -1029,7 +1056,7 @@ mod tests {
         let h = with_manifest(h, |m| {
             bump(m, "combine", "ghcr.io/work-fort/combine:v0.23.0");
             bump(m, "pylon", "ghcr.io/work-fort/pylon:v0.20.1");
-            m.adjutant.native.image = "ghcr.io/work-fort/adjutant-native:v0.78.0".into();
+            m.adjutant.native.image = "ghcr.io/work-fort/adjutant-native:v0.85.0".into();
         });
         let calls_before = h.engine.calls().len();
 
@@ -1059,7 +1086,7 @@ mod tests {
         let pulls = [
             pos("pull ghcr.io/work-fort/pylon:v0.20.1"),
             pos("pull ghcr.io/work-fort/combine:v0.23.0"),
-            pos("pull ghcr.io/work-fort/adjutant-native:v0.78.0"),
+            pos("pull ghcr.io/work-fort/adjutant-native:v0.85.0"),
         ];
         let create_pylon = pos("create workfort-pylon");
         let create_flow = pos("create workfort-flow");
@@ -1067,7 +1094,8 @@ mod tests {
         assert!(pulls.iter().all(|p| *p < create_pylon));
         assert!(create_pylon < create_flow && create_flow < create_combine);
         assert!(pos("remove workfort-pylon") < create_pylon);
-        assert!(pos("prune_dangling_images") > create_combine);
+        let old_acp = "ghcr.io/work-fort/adjutant-acp:v0.57.0";
+        assert!(pos(&format!("remove_image {old_acp}")) > create_combine);
         // Unchanged services and every volume stay.
         assert!(!calls
             .iter()
@@ -1090,13 +1118,18 @@ mod tests {
             .any(|m| m.source == "workfort-pylon-data" && m.target == "/data"));
         // Superseded images went; the targets and in-use images stayed.
         let removed = h.engine.with(|s| s.removed_images.clone());
-        assert!(
-            removed.contains(&"sha256:acp-old".to_string()),
-            "{removed:?}"
-        );
-        assert!(removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.21.0".to_string()));
-        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/pylon:v0.20.1".to_string()));
-        assert!(!removed.contains(&"sha256:ghcr.io/work-fort/hive:v0.71.0".to_string()));
+        assert!(removed.contains(&old_acp.to_string()), "{removed:?}");
+        assert!(removed.contains(&"ghcr.io/work-fort/pylon:v0.21.0".to_string()));
+        for kept in [
+            "ghcr.io/work-fort/pylon:v0.20.1",
+            "ghcr.io/work-fort/hive:v0.75.0",
+        ] {
+            let id = format!("sha256:{kept}");
+            assert!(!removed.iter().any(|r| r == kept || *r == id), "{kept}");
+        }
+        assert!(h
+            .engine
+            .with(|s| s.extra_images.contains_key("localhost/mine:keep")));
         let events = h.events.lock().unwrap();
         for step in [
             "check", "workers", "pull", "tools", "recreate", "health", "prune", "done",
@@ -1157,7 +1190,7 @@ mod tests {
         });
         let h = with_manifest(h, |m| {
             m.adjutant.tools_updater.image =
-                "ghcr.io/work-fort/adjutant-tools-updater:v0.78.0".into();
+                "ghcr.io/work-fort/adjutant-tools-updater:v0.85.0".into();
         });
         let u = inspect(&h.orch, ChannelReport::default()).await.unwrap();
         let t = u.component(TOOLS_ID).unwrap();
@@ -1167,7 +1200,7 @@ mod tests {
             t.current.as_ref().unwrap().version.as_deref(),
             Some("claude 2.1.0")
         );
-        assert_eq!(t.target.version.as_deref(), Some("v0.78.0"));
+        assert_eq!(t.target.version.as_deref(), Some("v0.85.0"));
 
         let out = apply(
             &h.orch,
@@ -1182,7 +1215,7 @@ mod tests {
         let spec = h.engine.created(tools::UPDATER_CONTAINER);
         assert_eq!(
             spec.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.78.0"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.85.0"
         );
         assert_eq!(spec.env_value("TOOLS_KEEP_VERSIONS"), Some("2"));
         assert_eq!(spec.env_value("TOOLS_ENABLED"), Some("claude"));
@@ -1213,9 +1246,9 @@ mod tests {
         assert_eq!(
             images_to_pull(m, &u),
             vec![
-                "ghcr.io/work-fort/flow:v0.95.1",
-                "ghcr.io/work-fort/adjutant-acp:v0.77.1",
-                "ghcr.io/work-fort/adjutant-tools-updater:v0.77.1",
+                "ghcr.io/work-fort/flow:v0.98.2",
+                "ghcr.io/work-fort/adjutant-acp:v0.84.3",
+                "ghcr.io/work-fort/adjutant-tools-updater:v0.84.3",
             ]
         );
     }
@@ -1232,7 +1265,7 @@ mod tests {
             images: BTreeMap::from([(
                 "sharkfin".into(),
                 crate::local::manifest::ImageRef {
-                    image: "ghcr.io/work-fort/sharkfin:v0.108.4".into(),
+                    image: "ghcr.io/work-fort/sharkfin:v0.119.2".into(),
                     digest: Some(d.into()),
                 },
             )]),

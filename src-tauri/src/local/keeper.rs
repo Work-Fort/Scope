@@ -821,7 +821,7 @@ mod tests {
     async fn switch_on_creates_the_keeper_after_hive_with_its_key_in_the_state_volume() {
         let h = init(true, "vol-kp-on").await;
         let spec = h.engine.created(KEEPER);
-        assert_eq!(spec.image, "ghcr.io/work-fort/adjutant-native:v0.77.1");
+        assert_eq!(spec.image, "ghcr.io/work-fort/adjutant-native:v0.84.3");
         assert_eq!(
             spec.network,
             NetworkAttach::Named {
@@ -838,7 +838,7 @@ mod tests {
         );
         assert_eq!(
             spec.labels.get(LABEL_VERSION).map(String::as_str),
-            Some("v0.77.1")
+            Some("v0.84.3")
         );
         assert_eq!(spec.env_value("ADJUTANT_AUTH_KEEPER"), Some("true"));
         assert_eq!(
@@ -975,7 +975,7 @@ mod tests {
             .adjutant
             .native
             .image
-            .replace("v0.77.1", "v0.77.2");
+            .replace("v0.84.3", "v0.84.4");
         h.orch.manifest.adjutant.native.image = native.clone();
         let u = updates::inspect(&h.orch, ChannelReport::default())
             .await
@@ -983,7 +983,7 @@ mod tests {
         let c = u.components.iter().find(|c| c.id == "auth-keeper").unwrap();
         assert!(c.pending);
         assert_eq!(c.reason.as_deref(), Some("new_version"));
-        assert_eq!(c.target.version.as_deref(), Some("v0.77.2"));
+        assert_eq!(c.target.version.as_deref(), Some("v0.84.4"));
         let out = updates::apply(
             &h.orch,
             &NetworkRuntime::default(),
@@ -1402,7 +1402,7 @@ mod tests {
     async fn the_login_keeper_alone_runs_adjutant_acp_with_the_tools_read_only() {
         let h = init_with(false, true, "vol-lk-alone").await;
         let spec = h.engine.created(LOGIN);
-        assert_eq!(spec.image, "ghcr.io/work-fort/adjutant-acp:v0.77.1");
+        assert_eq!(spec.image, "ghcr.io/work-fort/adjutant-acp:v0.84.3");
         assert_eq!(
             spec.network,
             NetworkAttach::Named {
@@ -1418,7 +1418,7 @@ mod tests {
         );
         assert_eq!(
             spec.labels.get(LABEL_VERSION).map(String::as_str),
-            Some("v0.77.1")
+            Some("v0.84.3")
         );
         assert_eq!(spec.env_value("ADJUTANT_AUTH_KEEPER"), Some("true"));
         assert_eq!(
@@ -1618,7 +1618,7 @@ mod tests {
             .adjutant
             .acp
             .image
-            .replace("v0.77.1", "v0.77.2");
+            .replace("v0.84.3", "v0.84.4");
         h.orch.manifest.adjutant.acp.image = acp.clone();
         let u = updates::inspect(&h.orch, ChannelReport::default())
             .await
@@ -1630,7 +1630,7 @@ mod tests {
             .unwrap();
         assert!(l.pending);
         assert_eq!(l.reason.as_deref(), Some("new_version"));
-        assert_eq!(l.target.version.as_deref(), Some("v0.77.2"));
+        assert_eq!(l.target.version.as_deref(), Some("v0.84.4"));
         let a = u.components.iter().find(|c| c.id == "auth-keeper").unwrap();
         assert!(!a.pending);
         assert!(u.active_workers.is_empty());

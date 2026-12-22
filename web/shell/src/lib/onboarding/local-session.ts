@@ -9,7 +9,7 @@ import {
   consumePendingCallbackUrl,
   getOidcSession,
   openOidcUrl,
-  startOidcLogin,
+  startFortLogin,
 } from '../mobile';
 import { LOCAL_FORT } from '../local-onboarding';
 
@@ -39,15 +39,16 @@ export async function ensureLocalSession(timeoutMs = CALLBACK_TIMEOUT_MS): Promi
   if (current.authenticated) return;
   const saved = await getOidcSession(LOCAL_FORT);
   if (!saved) throw new Error('Local WorkFort has no sign-in settings yet.');
-  const { auth_url } = await startOidcLogin({
+  // The issuer is Local WorkFort's Pylon. The saved server address is Pylon
+  // too until the first sign-in and Sharkfin after it, so it can't be used.
+  const started = await startFortLogin({
     fort: LOCAL_FORT,
-    server_url: saved.server_url,
-    issuer_url: saved.issuer_url,
-    client_id: saved.client_id,
-    redirect_uri: saved.redirect_uri,
+    fortUrl: saved.issuer_url,
+    redirectUri: saved.redirect_uri,
   });
+  if (started.status !== 'ready') throw new Error(started.reason);
   // Listen before the browser opens, so a quick callback is not missed.
   const callback = waitForCallback(timeoutMs);
-  openOidcUrl(auth_url);
+  openOidcUrl(started.auth_url);
   await completeOidcCallback(LOCAL_FORT, await callback);
 }
