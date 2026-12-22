@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
+import { createMemo, createSignal, For, Show, untrack, type Component } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { voidOn } from '../../lib/void-events';
 import { HOLDERS, SERVICES, type Bundle, type Entry, type Holder, type Scope, type Service, type ServiceId } from './data';
@@ -81,7 +81,7 @@ const Dialog: Component<{ title: string; class?: string; onClose: () => void; ch
 );
 
 const AddDialog: Component<{ service: Service; who: string; onClose: () => void }> = (props) => {
-  const [who, setWho] = createSignal(props.who);
+  const [who, setWho] = createSignal(untrack(() => props.who));
   const [what, setWhat] = createSignal<'capabilities' | 'bundle'>('capabilities');
   const [query, setQuery] = createSignal('');
   const [picked, setPicked] = createSignal<string[]>([]);
@@ -206,7 +206,7 @@ const AddDialog: Component<{ service: Service; who: string; onClose: () => void 
 };
 
 const WhereDialog: Component<{ service: Service; entry: Entry; onClose: () => void }> = (props) => {
-  const [where, setWhere] = createSignal<Scope>(props.entry.scope);
+  const [where, setWhere] = createSignal<Scope>(untrack(() => props.entry.scope));
   const keys = () => (props.entry.capability
     ? capability(props.service, props.entry.capability).scopes
     : props.service.scopeKeys.map((k) => k.key));
@@ -233,7 +233,7 @@ interface Origin { id: string; title: string; caption: string; hits: Hit[] }
 
 const Checker: Component<{ service: Service }> = (props) => {
   const first = () => props.service.capabilities.find((c) => c.id === 'pr:merge') ?? props.service.capabilities[0]!;
-  const [cap, setCap] = createSignal(first().id);
+  const [cap, setCap] = createSignal(untrack(first).id);
   const [where, setWhere] = createSignal<Scope>({});
   const [query, setQuery] = createSignal('');
   const [kind, setKind] = createSignal<KindFilter>('all');
@@ -438,7 +438,7 @@ const History: Component<{ service: Service; onRestore: (number: number) => void
 const ReviewDialog: Component<{
   name: string; note: string; groups: DiffGroup[]; onClose: () => void; onSave: (note: string) => void;
 }> = (props) => {
-  const [note, setNote] = createSignal(props.note);
+  const [note, setNote] = createSignal(untrack(() => props.note));
   return (
     <Dialog
       title={`Review changes to ${props.name}`} onClose={props.onClose}
@@ -524,7 +524,7 @@ export const EditorPage: Component<{
 
 /** Its own step with its own API call: it doesn't go through unsaved changes. */
 const RollbackDialog: Component<{ service: Service; number: number; unsaved: number; onClose: () => void }> = (props) => {
-  const [note, setNote] = createSignal(`Roll back to version ${props.number}`);
+  const [note, setNote] = createSignal(untrack(() => `Roll back to version ${props.number}`));
   const target = () => versions(props.service.id).find((v) => v.number === props.number)!.entries;
   const groups = createMemo(() => diffEntries(props.service, saved(props.service.id), target()));
   return (
@@ -555,7 +555,7 @@ const RollbackDialog: Component<{ service: Service; number: number; unsaved: num
 // --- Bundles ----------------------------------------------------------------
 
 export const BundlesPage: Component<{ initial: string; onBack: () => void }> = (props) => {
-  const [picked, setPicked] = createSignal(props.initial);
+  const [picked, setPicked] = createSignal(untrack(() => props.initial));
   const [review, setReview] = createSignal(false);
   const [who, setWho] = createSignal('');
   const [kind, setKind] = createSignal<KindFilter>('all');

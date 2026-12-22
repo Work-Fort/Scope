@@ -176,7 +176,7 @@ export const WhereFields: Component<{
           {(k) => (
             <void-field label={k.label}>
               <void-combobox
-                allow-custom placeholder={k.all[0]!.toUpperCase() + k.all.slice(1)}
+                allow-custom placeholder={!props.off && !usable(k.key) ? 'Doesn’t apply here' : k.all[0]!.toUpperCase() + k.all.slice(1)}
                 prop:value={props.value[k.key] ?? ''} prop:disabled={!usable(k.key)}
                 ref={[
                   voidOn('void-combobox', 'void-input', (e) => set(k.key, e.detail.value)),
@@ -201,7 +201,7 @@ export const WhereFields: Component<{
 // --- Changes ----------------------------------------------------------------
 
 export const Lines: Component<{ title: string; groups: DiffGroup[]; empty: string }> = (props) => {
-  const pages = paged(() => props.groups, 8);
+  const pages = paged(() => props.groups, 5);
   return (
     <Show when={props.groups.length} fallback={<p class="quiet">{props.empty}</p>}>
       <void-diff wrap>

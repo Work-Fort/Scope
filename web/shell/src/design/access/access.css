@@ -80,6 +80,9 @@
 .bundles { gap: var(--void-space-6) !important; }
 .bundles > void-field { max-inline-size: 20rem; }
 
+/* Long dialogs scroll; what they do stays in view. */
+.access-mock void-dialog-actions { position: sticky; inset-block-end: 0; z-index: 1; background: var(--void-color-bg-elevated); }
+
 .change-bar {
   position: sticky;
   inset-block-end: 0;

@@ -101,6 +101,14 @@ const EntryRow: Component<EditorProps & { entry: Entry }> = (props) => {
   );
 };
 
+const distinct = (rows: Reason[]) => new Set(rows.map((r) => r.capability)).size;
+/** Through a team, access is split by what gave it to the team; in a bundle, by the service's own groups. */
+const partsOf = (s: Service, rows: Reason[]) => groupsOf(rows.map((r) => {
+  const c = capability(s, r.capability);
+  const where = r.entry ? `, ${entryWhere(s, r.entry)}` : '';
+  return { label: c.label, group: r.team ? `${sourceName(s, r)}${where}` : c.group };
+}));
+
 interface Section { key: string; title: string; rows: Reason[]; open?: { label: string; go: () => void } }
 
 export const PeopleEditor: Component<EditorProps> = (props) => {
@@ -169,25 +177,18 @@ export const PeopleEditor: Component<EditorProps> = (props) => {
                     <void-accordion-trigger>
                       <span class="between trigger">
                         <span>{s().title}</span>
-                        <span data-void-type="caption">{plural(s().rows.length, 'capability', 'capabilities')}</span>
+                        <span data-void-type="caption">{plural(distinct(s().rows), 'capability', 'capabilities')}</span>
                       </span>
                     </void-accordion-trigger>
                     <void-accordion-content>
                       <div class="inherited">
-                        <For each={groupsOf(s().rows.map((r) => ({ ...capability(props.service, r.capability), r })))} keyed={(g) => g.group}>
+                        <For each={partsOf(props.service, s().rows)} keyed={(g) => g.group}>
                           {(g) => (
                             <div>
                               <span class="field-label">{g().group}</span>
                               <ul>
                                 <For each={g().items}>
-                                  {(c) => (
-                                    <li>
-                                      {c.label}
-                                      <Show when={c.r.entry}>
-                                        <span data-void-type="caption">{sourceName(props.service, c.r)}, {entryWhere(props.service, c.r.entry!)}</span>
-                                      </Show>
-                                    </li>
-                                  )}
+                                  {(c) => <li>{c.label}</li>}
                                 </For>
                               </ul>
                             </div>

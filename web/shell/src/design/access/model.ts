@@ -36,13 +36,18 @@ export function matcher(query: string): (text: string) => boolean {
   return (text) => { const t = plain(text); return words.every((w) => t.includes(w)); };
 }
 const holderText = new Map(HOLDERS.map((h) => [h.id, plain(h.name)]));
-/** Names that start with the query come first. */
+const teamText = new Map(HOLDERS.map((h) => [h.id, plain([h.name, ...teamsOf(h.id).map((t) => t.name)].join(' '))]));
+/** Finds names, and people and agents by their team. Names that start with the query come first, teams' members last. */
 export function findHolders(query: string, from: Holder[] = HOLDERS): Holder[] {
   const words = plain(query).split(/\s+/).filter(Boolean);
   if (!words.length) return from;
-  const hits = from.filter((h) => words.every((w) => holderText.get(h.id)!.includes(w)));
-  const first = (h: Holder) => (holderText.get(h.id)!.startsWith(words[0]!) ? 0 : 1);
-  return hits.sort((a, z) => first(a) - first(z));
+  const ranks: Holder[][] = [[], [], []];
+  for (const h of from) {
+    const name = holderText.get(h.id)!;
+    if (words.every((w) => name.includes(w))) ranks[name.startsWith(words[0]!) ? 0 : 1]!.push(h);
+    else if (words.every((w) => teamText.get(h.id)!.includes(w))) ranks[2]!.push(h);
+  }
+  return ranks.flat();
 }
 export const aboutHolder = (h: Holder): string => {
   if (h.kind === 'team') return `Team, ${plural(h.members!.length, 'member')}`;

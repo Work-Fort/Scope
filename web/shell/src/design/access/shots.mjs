@@ -62,6 +62,7 @@ const shots = [
   { name: '1-editor-inherited', q: editor, act: async (p, w) => {
     await enter(p, w);
     await type(p, 'Search what they can do', 'pull req');
+    await p.waitForTimeout(500); // The sections open with an animation.
   } },
   { name: '2-settings-access', q: 'screen=access', fixed: true },
   { name: '3-add-who', q: editor, fixed: true, act: async (p, w) => {
