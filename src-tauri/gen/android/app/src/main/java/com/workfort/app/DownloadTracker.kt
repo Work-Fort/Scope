@@ -13,6 +13,8 @@ class DownloadTracker {
         val name: String? = null,
         val downloaded: Long = 0,
         val total: Long? = null,
+        /** Smoothed speed; null while not measured, reconnecting or stalled. */
+        val bytesPerSec: Long? = null,
         val status: Status = Status.ACTIVE,
         val reason: String = "",
         val retryable: Boolean = false,
@@ -34,8 +36,13 @@ class DownloadTracker {
     fun named(id: String, name: String): Entry? = update(id) { it.copy(name = name) }
 
     /** Ignored once the download ended (a late update must not revive it). */
-    fun progress(id: String, downloaded: Long, total: Long?): Entry? = update(id) {
-        if (it.status != Status.ACTIVE) it else it.copy(downloaded = downloaded, total = total ?: it.total)
+    fun progress(id: String, downloaded: Long, total: Long?, bytesPerSec: Long? = null): Entry? = update(id) {
+        if (it.status != Status.ACTIVE) {
+            it
+        } else {
+            // Unlike the size, a missing speed is news: the old one no longer holds.
+            it.copy(downloaded = downloaded, total = total ?: it.total, bytesPerSec = bytesPerSec)
+        }
     }
 
     /** The transfer ended; the file is being copied to Downloads. */

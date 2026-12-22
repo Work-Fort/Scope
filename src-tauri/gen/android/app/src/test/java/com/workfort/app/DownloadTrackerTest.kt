@@ -27,6 +27,20 @@ class DownloadTrackerTest {
     }
 
     @Test
+    fun theSpeedFollowsEachReport() {
+        val t = DownloadTracker()
+        assertNull(t.start("1").bytesPerSec)
+        assertNull("not measured yet", t.progress("1", 10, 100)!!.bytesPerSec)
+        assertEquals(5L, t.progress("1", 20, 100, 5)!!.bytesPerSec)
+        assertEquals(7L, t.progress("1", 30, null, 7)!!.bytesPerSec)
+        // Reconnecting: the old speed goes, size and bytes stay.
+        val e = t.progress("1", 30, null, null)!!
+        assertNull(e.bytesPerSec)
+        assertEquals(30L, e.downloaded)
+        assertEquals(100L, e.total)
+    }
+
+    @Test
     fun cancelEndsADownloadOnce() {
         val t = DownloadTracker()
         t.start("1")

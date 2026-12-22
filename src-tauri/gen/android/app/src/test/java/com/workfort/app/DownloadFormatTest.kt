@@ -21,6 +21,38 @@ class DownloadFormatTest {
     }
 
     @Test
+    fun formatsSpeed() {
+        assertEquals("1 B/s", DownloadFormat.humanSpeed(1))
+        assertEquals("999 B/s", DownloadFormat.humanSpeed(999))
+        assertEquals("1.0 KB/s", DownloadFormat.humanSpeed(1000))
+        assertEquals("812 KB/s", DownloadFormat.humanSpeed(812_000))
+        assertEquals("1.0 MB/s", DownloadFormat.humanSpeed(999_999))
+        assertEquals("18.4 MB/s", DownloadFormat.humanSpeed(18_400_000))
+        assertEquals("99.9 MB/s", DownloadFormat.humanSpeed(99_940_000))
+        assertEquals("100 MB/s", DownloadFormat.humanSpeed(99_960_000))
+        assertEquals("1.2 GB/s", DownloadFormat.humanSpeed(1_200_000_000))
+        assertNull(DownloadFormat.humanSpeed(null))
+        assertNull(DownloadFormat.humanSpeed(0))
+        assertNull(DownloadFormat.humanSpeed(-5))
+    }
+
+    @Test
+    fun progressBodyShowsTheSpeedOnceKnown() {
+        assertEquals(
+            "33% • 142 MB / 427 MB • 18.4 MB/s • Saving to Downloads",
+            DownloadFormat.progressBody(142_000_000, 427_000_000, 18_400_000, 35),
+        )
+        assertEquals(
+            "142 MB • 18.4 MB/s • Saving to Downloads",
+            DownloadFormat.progressBody(142_000_000, null, 18_400_000, 35),
+        )
+        assertEquals(
+            "33% • 142 MB / 427 MB • Saving to Downloads",
+            DownloadFormat.progressBody(142_000_000, 427_000_000, 0, 35),
+        )
+    }
+
+    @Test
     fun percentIsBoundedAndNullWhenUnknown() {
         assertEquals(33, DownloadFormat.percent(142, 424))
         assertEquals(0, DownloadFormat.percent(0, 10))
@@ -43,9 +75,9 @@ class DownloadFormatTest {
         assertEquals("Saved to app Downloads", DownloadFormat.savedTo(24))
         assertEquals(
             "33% • 142 MB / 424 MB • Saving to Downloads",
-            DownloadFormat.progressBody(142_000_000, 424_000_000, 35),
+            DownloadFormat.progressBody(142_000_000, 424_000_000, null, 35),
         )
-        assertEquals("Saving to app Downloads", DownloadFormat.progressBody(0, null, 26))
+        assertEquals("Saving to app Downloads", DownloadFormat.progressBody(0, null, null, 26))
         assertEquals("Downloading file", DownloadFormat.titleOf(null))
         assertEquals("Downloading file", DownloadFormat.titleOf(" "))
         assertEquals("a.apk", DownloadFormat.titleOf("a.apk"))

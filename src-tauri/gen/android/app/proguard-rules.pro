@@ -24,7 +24,7 @@
     public void openExternalUrl(java.lang.String);
     public void downloadStarted(java.lang.String);
     public void downloadNamed(java.lang.String, java.lang.String);
-    public void downloadProgress(java.lang.String, java.lang.String, java.lang.String);
+    public void downloadProgress(java.lang.String, java.lang.String, java.lang.String, java.lang.String);
     public void downloadFinished(java.lang.String, java.lang.String, java.lang.String);
     public void downloadFailed(java.lang.String, java.lang.String, java.lang.String, java.lang.String);
     public void downloadCancelled(java.lang.String);

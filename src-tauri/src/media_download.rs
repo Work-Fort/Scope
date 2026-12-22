@@ -44,6 +44,13 @@ const PART_SUFFIX: &str = ".part";
 /// Least time between two progress events.
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 
+/// Bytes that moved are reported at least this often, even within the same
+/// percent: a large file would otherwise show an old speed for a long time.
+pub const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Without a byte for this long, the last speed no longer holds.
+pub const STALL_AFTER: Duration = Duration::from_secs(5);
+
 /// Saves the file behind a loopback media URL in the background. Ignores
 /// addresses that are not a signed media link.
 pub fn start<R: Runtime>(app: &AppHandle<R>, url: &url::Url) {
@@ -108,11 +115,13 @@ impl Cancel {
     }
 }
 
-/// Bytes written so far, and the full size when the server told it.
+/// Bytes written so far, the full size when the server told it, and the
+/// speed once measured (never 0; `None` while reconnecting or stalled).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
     pub downloaded: u64,
     pub total: Option<u64>,
+    pub bytes_per_sec: Option<u64>,
 }
 
 impl Progress {
@@ -131,8 +140,61 @@ pub enum Event {
     Progress(Progress),
 }
 
+/// Smoothed download speed: a moving average that weighs each sample by the
+/// time it covers, so the size and pace of the chunks don't matter.
+#[derive(Debug, Default)]
+pub struct SpeedMeter {
+    /// Start of the current sample: when, and the bytes written by then.
+    mark: Option<(Instant, u64)>,
+    rate: Option<f64>,
+}
+
+impl SpeedMeter {
+    /// Least time one sample covers; chunks arrive far more often.
+    const SAMPLE: Duration = Duration::from_millis(500);
+    /// Time constant of the average: how long an old speed keeps its weight.
+    const SMOOTHING: Duration = Duration::from_secs(3);
+
+    /// Records that `downloaded` bytes are written at `now`. The first call
+    /// (also after [`reset`](Self::reset)) only starts the clock, so waiting
+    /// for the server doesn't count.
+    pub fn record(&mut self, downloaded: u64, now: Instant) {
+        let Some((at, bytes)) = self.mark else {
+            self.mark = Some((now, downloaded));
+            return;
+        };
+        let elapsed = now.duration_since(at);
+        if elapsed < Self::SAMPLE {
+            return;
+        }
+        let secs = elapsed.as_secs_f64();
+        let sample = downloaded.saturating_sub(bytes) as f64 / secs;
+        self.rate = Some(match self.rate {
+            None => sample,
+            Some(rate) => {
+                let keep = (-secs / Self::SMOOTHING.as_secs_f64()).exp();
+                rate * keep + sample * (1.0 - keep)
+            }
+        });
+        self.mark = Some((now, downloaded));
+    }
+
+    /// Bytes per second, once measured and not 0.
+    pub fn bytes_per_sec(&self) -> Option<u64> {
+        self.rate.map(|r| r.round() as u64).filter(|r| *r > 0)
+    }
+
+    /// Forgets the speed (reconnecting, stalled). Returns whether one was known.
+    pub fn reset(&mut self) -> bool {
+        let known = self.bytes_per_sec().is_some();
+        *self = Self::default();
+        known
+    }
+}
+
 /// Limits progress events: at most one per `interval`, and with a known size
-/// only when the whole percentage moved (an unknown size reports the bytes).
+/// only when the whole percentage moved or [`REFRESH_INTERVAL`] passed (an
+/// unknown size reports the bytes).
 /// Notification updates beyond a few per second are dropped by Android anyway.
 #[derive(Debug)]
 pub struct Throttle {
@@ -154,11 +216,10 @@ impl Throttle {
         let emit = match self.last {
             None => true,
             Some((at, last_pct, last_bytes)) => {
-                now.duration_since(at) >= self.interval
-                    && match pct {
-                        Some(pct) => last_pct != Some(pct),
-                        None => last_bytes != p.downloaded,
-                    }
+                let since = now.duration_since(at);
+                since >= self.interval
+                    && last_bytes != p.downloaded
+                    && (pct.is_none() || last_pct != pct || since >= REFRESH_INTERVAL)
             }
         };
         if emit {
@@ -253,6 +314,8 @@ pub struct Saved {
 pub struct Options<'a> {
     pub cancel: Cancel,
     pub retry: Retry,
+    /// Normally [`STALL_AFTER`].
+    pub stall_after: Duration,
     pub on_event: &'a mut (dyn FnMut(Event) + Send),
 }
 
@@ -264,6 +327,7 @@ pub async fn save(state: &AppState, url: &url::Url, dir: &Path) -> Result<Saved,
     let opts = Options {
         cancel: Cancel::default(),
         retry: Retry::default(),
+        stall_after: STALL_AFTER,
         on_event: &mut ignore,
     };
     save_with(state, url, dir, opts).await
@@ -326,12 +390,14 @@ async fn run(
     let mut offset: u64 = 0;
     let mut failures: u32 = 0;
     let mut throttle = Throttle::new(PROGRESS_INTERVAL);
+    let mut speed = SpeedMeter::default();
     loop {
         if opts.cancel.is_cancelled() {
             return Err(SaveError::Cancelled);
         }
         let before = offset;
-        let attempt = request(state, url, dir, opts, part, &mut offset, &mut throttle).await?;
+        let meters = (&mut throttle, &mut speed);
+        let attempt = request(state, url, dir, opts, part, &mut offset, meters).await?;
         let reason = match attempt {
             Attempt::Done => return Ok(()),
             Attempt::Transient(reason) => reason,
@@ -344,6 +410,14 @@ async fn run(
             return Err(SaveError::Failed(reason));
         }
         log::info!("media download interrupted ({reason}); retry {failures} at byte {offset}");
+        // Take the speed off the notification while nothing arrives.
+        if speed.reset() {
+            (opts.on_event)(Event::Progress(Progress {
+                downloaded: offset,
+                total: part.as_ref().and_then(|p| p.total),
+                bytes_per_sec: None,
+            }));
+        }
         tokio::select! {
             _ = opts.cancel.cancelled() => return Err(SaveError::Cancelled),
             _ = tokio::time::sleep(opts.retry.delay(failures)) => {}
@@ -359,7 +433,7 @@ async fn request(
     opts: &mut Options<'_>,
     part: &mut Option<Part>,
     offset: &mut u64,
-    throttle: &mut Throttle,
+    (throttle, speed): (&mut Throttle, &mut SpeedMeter),
 ) -> Result<Attempt, SaveError> {
     let ranged = match part {
         Some(p) if *offset > 0 && p.resumable => {
@@ -435,6 +509,15 @@ async fn request(
         let chunk = tokio::select! {
             _ = opts.cancel.cancelled() => return Err(SaveError::Cancelled),
             c = body.next() => c,
+            _ = tokio::time::sleep(opts.stall_after), if speed.bytes_per_sec().is_some() => {
+                speed.reset();
+                (opts.on_event)(Event::Progress(Progress {
+                    downloaded: *offset,
+                    total: p.total,
+                    bytes_per_sec: None,
+                }));
+                continue;
+            }
         };
         match chunk {
             Some(Ok(chunk)) => {
@@ -443,11 +526,14 @@ async fn request(
                     .await
                     .map_err(|e| SaveError::Failed(e.to_string()))?;
                 *offset += chunk.len() as u64;
+                let now = Instant::now();
+                speed.record(*offset, now);
                 let progress = Progress {
                     downloaded: *offset,
                     total: p.total,
+                    bytes_per_sec: speed.bytes_per_sec(),
                 };
-                if throttle.should_emit(progress, Instant::now()) {
+                if throttle.should_emit(progress, now) {
                     (opts.on_event)(Event::Progress(progress));
                 }
             }
@@ -467,6 +553,7 @@ async fn request(
             (opts.on_event)(Event::Progress(Progress {
                 downloaded: *offset,
                 total: p.total,
+                bytes_per_sec: speed.bytes_per_sec(),
             }));
             Ok(Attempt::Done)
         }
@@ -832,13 +919,15 @@ pub mod android {
             }
             Event::Progress(p) => {
                 let total = p.total.map(|t| t.to_string()).unwrap_or_default();
-                let args = vec![sid.clone(), p.downloaded.to_string(), total];
+                let speed = p.bytes_per_sec.map(|s| s.to_string()).unwrap_or_default();
+                let args = vec![sid.clone(), p.downloaded.to_string(), total, speed];
                 notify(&app, "downloadProgress", args);
             }
         };
         let opts = Options {
             cancel,
             retry: Retry::default(),
+            stall_after: super::STALL_AFTER,
             on_event: &mut on_event,
         };
         let result = save_with(&state, &url, &dir, opts).await;
@@ -966,6 +1055,7 @@ mod tests {
         let p = |d| Progress {
             downloaded: d,
             total: Some(1000),
+            bytes_per_sec: None,
         };
         assert!(t.should_emit(p(0), t0), "the first event always goes out");
         // Within the interval: nothing, whatever moved.
@@ -980,6 +1070,7 @@ mod tests {
         let u = |d| Progress {
             downloaded: d,
             total: None,
+            bytes_per_sec: None,
         };
         assert!(t.should_emit(u(1), t0));
         assert!(!t.should_emit(u(1), t0 + Duration::from_secs(1)));
@@ -987,10 +1078,88 @@ mod tests {
     }
 
     #[test]
+    fn throttle_refreshes_within_a_percent_of_a_large_file() {
+        let mut t = Throttle::new(PROGRESS_INTERVAL);
+        let t0 = Instant::now();
+        let p = |d| Progress {
+            downloaded: d,
+            total: Some(10_000_000),
+            bytes_per_sec: None,
+        };
+        assert!(t.should_emit(p(1), t0));
+        assert!(!t.should_emit(p(2), t0 + Duration::from_millis(1900)));
+        assert!(!t.should_emit(p(1), t0 + REFRESH_INTERVAL), "nothing moved");
+        assert!(t.should_emit(p(2), t0 + REFRESH_INTERVAL));
+    }
+
+    #[test]
+    fn speed_is_unknown_until_a_sample_is_complete() {
+        let mut s = SpeedMeter::default();
+        let t0 = Instant::now();
+        assert_eq!(s.bytes_per_sec(), None);
+        s.record(64_000, t0);
+        assert_eq!(s.bytes_per_sec(), None, "the first chunk starts the clock");
+        s.record(128_000, t0 + Duration::from_millis(100));
+        assert_eq!(s.bytes_per_sec(), None);
+        // 1 MB in 500 ms, however it was split into chunks.
+        s.record(1_064_000, t0 + Duration::from_millis(500));
+        assert_eq!(s.bytes_per_sec(), Some(2_000_000));
+    }
+
+    #[test]
+    fn speed_is_smoothed_and_follows_a_lasting_change() {
+        let mut s = SpeedMeter::default();
+        let t0 = Instant::now();
+        let mut bytes = 0;
+        s.record(bytes, t0);
+        for i in 1..=10 {
+            bytes += 1_000_000;
+            s.record(bytes, t0 + Duration::from_secs(i));
+        }
+        assert_eq!(s.bytes_per_sec(), Some(1_000_000));
+        // One burst of 10 MB/s moves it only part of the way.
+        bytes += 10_000_000;
+        s.record(bytes, t0 + Duration::from_secs(11));
+        let burst = s.bytes_per_sec().unwrap();
+        assert!((1_000_001..5_000_000).contains(&burst), "{burst}");
+        // A lasting change wins.
+        for i in 12..=40 {
+            bytes += 4_000_000;
+            s.record(bytes, t0 + Duration::from_secs(i));
+        }
+        let settled = s.bytes_per_sec().unwrap();
+        assert!((3_990_000..=4_010_000).contains(&settled), "{settled}");
+    }
+
+    #[test]
+    fn speed_restarts_after_a_reset_and_hides_zero() {
+        let mut s = SpeedMeter::default();
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        assert!(!s.reset(), "nothing was known");
+        s.record(0, t0);
+        s.record(8_000_000, at(1));
+        assert!(s.reset());
+        assert_eq!(s.bytes_per_sec(), None);
+        // Resumed a minute later: neither the pause nor the bytes from
+        // before it (or a restart from byte 0) count.
+        s.record(100, at(61));
+        assert_eq!(s.bytes_per_sec(), None);
+        s.record(1_000_100, at(62));
+        assert_eq!(s.bytes_per_sec(), Some(1_000_000));
+
+        let mut s = SpeedMeter::default();
+        s.record(5, t0);
+        s.record(5, at(1));
+        assert_eq!(s.bytes_per_sec(), None, "0 B/s is not a speed");
+    }
+
+    #[test]
     fn percent_is_bounded() {
         let p = |d, t| Progress {
             downloaded: d,
             total: t,
+            bytes_per_sec: None,
         };
         assert_eq!(p(0, Some(10)).percent(), Some(0));
         assert_eq!(p(142, Some(424)).percent(), Some(33));
