@@ -1,4 +1,4 @@
-// Records screenshots/flow-dark.webm (1280x800, normal motion): welcome, provider, OpenAI key with fake text typed in,
+// Records screenshots/flow-dark.webm (1280x800, normal motion): welcome, provider, OpenAI, API key with fake text typed in,
 // ready; then provider, Back, welcome. About a second on each screen.
 // Run from the repo root: node docs/design/onboarding-wizard/recording.mjs
 import fs from 'node:fs';
@@ -38,7 +38,9 @@ await page.waitForFunction(() => customElements.get('void-deck') && customElemen
 await pause();
 await page.getByText('Start Local WorkFort').click();
 await pause();
-await page.locator('void-row:has-text("OpenAI")').click();
+await page.locator('void-deck-item[name=provider] void-row:has-text("OpenAI")').click();
+await pause(700);
+await page.locator('#method-key').click();
 await pause(700);
 await page.locator('#key-input').click();
 await page.keyboard.type('sk-proj-fake-example-key', { delay: 45 });

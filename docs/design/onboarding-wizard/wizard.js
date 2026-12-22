@@ -15,16 +15,34 @@ const history = [];
 
 // Where Back goes when a screen was opened directly with ?screen=.
 const parent = {
-  provider: 'welcome', 'connect-key': 'provider', 'connect-download': 'provider',
+  provider: 'welcome', 'connect-method': 'provider', 'connect-key': 'provider', 'connect-download': 'provider',
   'connect-claude': 'provider', 'connect-local': 'provider', 'connect-local-found': 'connect-local',
   starting: 'provider', ready: 'provider', 'fix-network': 'provider', proxy: 'provider',
 };
 // Screens with no status line: nothing may look like it is running before the user starts, and `starting` says it itself.
 const noStatus = ['welcome', 'starting', 'proxy'];
 // Screens whose status line carries the quiet Proxy settings button (`starting` has its own below Details).
-const proxyBtn = ['provider', 'connect-key', 'connect-download', 'connect-claude', 'connect-local', 'connect-local-found'];
+const proxyBtn = ['provider', 'connect-method', 'connect-key', 'connect-download', 'connect-claude', 'connect-local', 'connect-local-found'];
 const proxyBtnEl = document.getElementById('proxy-btn');
 const noBack = ['welcome', 'starting', 'ready'];
+// The "How do you want to connect?" screen: account to sign in with, where the key comes from, and the screen each row opens.
+const methods = {
+  openai: { account: 'ChatGPT', keyFrom: 'OpenAI', placeholder: 'sk-…',
+    sub: { go: 'connect-download', dlName: 'OpenAI', dlTool: 'Codex', dlSource: 'OpenAI' } },
+  antigravity: { account: 'Google', keyFrom: 'Google', placeholder: 'AIza…',
+    sub: { go: 'connect-download', dlName: 'Antigravity', dlTool: 'Antigravity', dlSource: 'Google' } },
+  claude: { account: 'Claude', keyFrom: 'Anthropic', placeholder: 'sk-ant-…', sub: { go: 'connect-claude' } },
+};
+const providerName = { openai: 'OpenAI', antigravity: 'Antigravity', claude: 'Claude' };
+function setMethod(id) {
+  const m = methods[id];
+  document.getElementById('method-account').textContent = m.account;
+  document.getElementById('method-key-from').textContent = m.keyFrom;
+  const sub = document.getElementById('method-sub');
+  for (const k of ['dlName', 'dlTool', 'dlSource']) delete sub.dataset[k];
+  Object.assign(sub.dataset, m.sub);
+  Object.assign(document.getElementById('method-key').dataset, { provider: providerName[id], placeholder: m.placeholder });
+}
 const statusText = {
   ready: ['success', 'Setup finished', false],
   'fix-network': ['error', 'Setup paused: no connection', false],
@@ -56,8 +74,9 @@ document.addEventListener('click', (e) => {
     document.getElementById('key-input').setAttribute('placeholder', go.dataset.placeholder || 'sk-…');
   }
   if (go.dataset.dlName) {
-    setDownload(go.dataset.dlName, go.dataset.dlSource);
+    setDownload(go.dataset.dlName, go.dataset.dlTool, go.dataset.dlSource);
   }
+  if (go.dataset.method) setMethod(go.dataset.method);
   if (go.hasAttribute('data-restart')) history.length = 0;
   show(go.dataset.go, { direction: go.hasAttribute('data-open-proxy') ? 'forward' : 'auto' });
 });
@@ -82,12 +101,15 @@ function leave() {
 }
 back.addEventListener('click', leave);
 
-function setDownload(name, source) {
+function setDownload(name, tool, source) {
   document.getElementById('dl-name').textContent = name;
-  document.getElementById('dl-name2').textContent = name;
+  document.getElementById('dl-tool').textContent = tool || name;
   document.getElementById('dl-source').textContent = source;
 }
 let first = params.get('screen');
 // `connect-copilot` is the download screen with GitHub as the source.
-if (first === 'connect-copilot') { setDownload('GitHub Copilot', 'GitHub'); first = 'connect-download'; }
+if (first === 'connect-copilot') { setDownload('GitHub Copilot', 'GitHub Copilot', 'GitHub'); first = 'connect-download'; }
+// `connect-method-<openai|antigravity|claude>` is the "How do you want to connect?" screen for that provider.
+const m = first?.match(/^connect-method(?:-(openai|antigravity|claude))?$/);
+if (m) { setMethod(m[1] || 'openai'); first = 'connect-method'; }
 show(names.includes(first) ? first : 'welcome', { push: false });

@@ -1,6 +1,7 @@
 import { completeLocalOnboarding, LOCAL_FORT, LOCAL_GENERAL_ROUTE } from '../local-onboarding';
 import { navigateDeepLink } from '../deep-link';
 import {
+  createWorkFortProviderSignIn,
   LOCAL_BOOT_PROGRESS_EVENT,
   listenTauri,
   localApplyNetworkConfig,
@@ -44,6 +45,8 @@ export function parsePersisted(raw: unknown): PersistedWizardState | null {
 
 /** The wizard's dependencies in the desktop app. */
 export function createWizardDeps(nav: WizardNavigation): WizardDeps {
+  // The wizard's own address names no fort: say that the account is in the local one.
+  const chatGpt = createWorkFortProviderSignIn({ pathname: `/forts/${LOCAL_FORT}` });
   return {
     preflight: () => localPreflight(),
     init: (p) => localInit(p),
@@ -70,6 +73,8 @@ export function createWizardDeps(nav: WizardNavigation): WizardDeps {
     downloadTools: (kind) => localDownloadTools(kind),
     hive: hiveApi,
     seal: (params) => seal(params),
+    signInChatGpt: (account) => chatGpt.start({ provider: 'openai-chatgpt', account }),
+    cancelChatGpt: () => void chatGpt.cancel(),
     onBootProgress: (handler) => listenTauri<LocalBootProgress>(LOCAL_BOOT_PROGRESS_EVENT, handler),
   };
 }

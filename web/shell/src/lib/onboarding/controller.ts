@@ -19,6 +19,7 @@ import type {
   LocalPreflightReport,
   LocalStatus,
   LocalToolsRun,
+  ProviderSignInResult,
 } from '../mobile';
 import {
   describeTestFailure,
@@ -29,9 +30,11 @@ import {
 import {
   programById,
   providerById,
-  offersSignIn,
+  connectScreen,
   rowsFor,
+  AUTH_KEEPER,
   type ProgramOption,
+  type ProgramTools,
   type ProviderOption,
   type ProviderRow,
 } from './providers';
@@ -40,15 +43,18 @@ import {
   antigravityModel,
   blankView,
   checkAnswer,
-  claudeModel,
+  listedModel,
   hiveProblem,
   loginAnswerPayload,
   offeredModels,
   pickAccount,
+  reasonText,
   scrub,
   teamDefaultBody,
   SignInTracker,
   SIGN_IN_POLL_MS,
+  SIGN_IN_CHECK_SLOW_MS,
+  SIGN_IN_SLOW_MS,
   MODELS_WAIT_MS,
   type SignInView,
 } from './program-sign-in';
@@ -56,9 +62,11 @@ import {
 export type Screen =
   | 'welcome'
   | 'provider'
+  | 'connect-method'
   | 'connect-key'
   | 'connect-local'
   | 'connect-local-found'
+  | 'connect-chatgpt'
   | 'connect-download'
   | 'connect-claude'
   | 'sign-in'
@@ -119,12 +127,15 @@ export interface WizardDeps {
   /** `local_status`: which keepers this install has. */
   localStatus(): Promise<LocalStatus>;
   /** `local_download_tools` for `antigravity` or `claude`. */
-  downloadTools(kind: ProgramOption['tool']): Promise<LocalToolsRun>;
+  downloadTools(kind: ProgramTools['kind']): Promise<LocalToolsRun>;
   /** Hive's catalog (accounts, sign-in, models, team default). */
   hive: HiveApi;
   /** Encrypts to an `age1...` key (`seal.ts`). */
   seal(params: { publicKey: string; content: string }): Promise<string>;
   /** Calls back for each `local://boot-progress` event; returns the unsubscribe. */
+  /** Signs a ChatGPT account in through the person's browser. Never rejects; a new call ends the one before. */
+  signInChatGpt(account: string): Promise<ProviderSignInResult>;
+  cancelChatGpt(): void;
   onBootProgress(handler: (p: LocalBootProgress) => void): Promise<() => void>;
 }
 
@@ -170,8 +181,10 @@ export interface WizardState {
   prefill: { address: string; model: string } | null;
   open: OpenState;
   openError: string | null;
-  /** The rows of the provider screen (the two sign-in ones only when offered). */
+  /** The rows of the provider screen, each with the ways to connect this install offers. */
   rows: ProviderRow[];
+  /** The row chosen last: what `connect-method` is about. */
+  rowId: ProviderRow['id'] | null;
   /** What the progress screen is doing for a sign-in provider. */
   step: string | null;
   /** The sign-in screen; secrets inside, never saved. */
@@ -236,7 +249,8 @@ export class WizardController {
     prefill: null,
     open: 'idle',
     openError: null,
-    rows: rowsFor(false),
+    rows: rowsFor(null),
+    rowId: null,
     step: null,
     signIn: null,
     proxyError: null,
@@ -496,25 +510,34 @@ export class WizardController {
 
   // ── Choosing a provider ───────────────────────────────────────────────
 
-  /** A row on the provider screen: goes straight on, no extra click. */
-  choose(providerId: string): void {
-    const program = programById(providerId);
-    if (program) {
-      if (!this.s.rows.includes(program)) return;
-      this.set({ providerId, formError: null, modelPrompt: null, prefill: null, signIn: null });
-      this.go(program.screen);
-      return;
-    }
-    const option = providerById(providerId);
-    if (!option) return;
+  /** A row on the provider screen: goes straight on, and asks how to connect only when there is a choice. */
+  choose(rowId: string): void {
+    const row = this.s.rows.find((r) => r.id === rowId);
+    if (!row) return;
+    this.set({ rowId: row.id });
+    if (row.subscription) this.go('connect-method');
+    else this.openDirect(row.direct);
+  }
+
+  /** A row on the "How do you want to connect?" screen. */
+  connectWith(method: 'subscription' | 'key'): void {
+    const row = this.s.rows.find((r) => r.id === this.s.rowId);
+    if (!row || this.s.screen !== 'connect-method') return;
+    if (method === 'key') return this.openDirect(row.direct);
+    if (!row.subscription) return;
+    this.set({ providerId: row.subscription.id, formError: null, modelPrompt: null, prefill: null, signIn: null });
+    this.go(row.subscription.screen);
+  }
+
+  private openDirect(option: ProviderOption): void {
     this.set({
-      providerId,
+      providerId: option.id,
       formError: null,
       modelPrompt: null,
       prefill: null,
       scan: { status: 'idle', servers: [], note: null },
     });
-    this.go(option.connect === 'key' ? 'connect-key' : 'connect-local');
+    this.go(connectScreen(option));
   }
 
   /** Enter or Next on the key screen. */
@@ -649,23 +672,23 @@ export class WizardController {
     this.unwindLand(hosted ? 'connect-key' : 'connect-local');
   }
 
-  // ── Antigravity and Claude: download, sign in, choose the model ───────
+  // ── Subscriptions: download, sign in, choose the model ───────────────
 
-  /** Looks at the keepers of this install and shows or hides the two sign-in rows. */
+  /** Looks at the keepers of this install and shows or hides the subscriptions. */
   private async refreshRows(): Promise<void> {
-    let offer = false;
+    let status: LocalStatus | null = null;
     try {
-      offer = offersSignIn(await this.deps.localStatus());
+      status = await this.deps.localStatus();
     } catch {
-      offer = false;
+      status = null;
     }
     if (this.disposed) return;
-    const rows = rowsFor(offer);
-    const same = rows.length === this.s.rows.length && rows.every((r, i) => r === this.s.rows[i]);
+    const rows = rowsFor(status);
+    const same = rows.every((r, i) => r.subscription === this.s.rows[i]?.subscription);
     if (!same) this.set({ rows });
   }
 
-  /** "Download & Sign In" on a connect screen. Nothing was downloaded before this click. */
+  /** "Download & Sign In" or "Continue with ChatGPT" on a connect screen. Nothing was downloaded before this click. */
   downloadAndSignIn(): void {
     const option = programById(this.s.providerId);
     if (!option || this.program || this.s.screen !== option.screen) return;
@@ -699,8 +722,8 @@ export class WizardController {
     run.running = true;
     try {
       const { option } = run;
-      this.set({ step: `Downloading ${option.product}` });
-      const failure = await this.downloadFailure(option);
+      if (option.download) this.set({ step: `Downloading ${option.product}` });
+      const failure = option.download ? await this.downloadFailure(option.download) : null;
       if (!this.alive(run)) return;
       if (failure) {
         run.downloadFailed = true;
@@ -714,7 +737,8 @@ export class WizardController {
       let team = '';
       try {
         const settings = await this.deps.hive.settings();
-        keeper = (settings.default_login_keeper ?? '').trim();
+        const named = option.keeper === AUTH_KEEPER ? settings.default_keeper : settings.default_login_keeper;
+        keeper = (named ?? '').trim();
         team = (settings.local_worker_team_id ?? '').trim();
       } catch (err) {
         if (!this.alive(run)) return;
@@ -733,7 +757,8 @@ export class WizardController {
       try {
         run.account = await pickAccount(this.deps.hive, option, keeper);
         before = await this.deps.hive.getSignIn(run.account);
-        if (!(before.state === 'connected' && before.connected)) {
+        // The ChatGPT keeper opens its request by itself: there is nothing to start.
+        if (option.id !== 'chatgpt' && !(before.state === 'connected' && before.connected)) {
           await this.deps.hive.startSignIn(run.account);
         }
       } catch (err) {
@@ -745,6 +770,12 @@ export class WizardController {
         this.set({ step: 'Choosing the model' });
         return await this.finishProgram(run);
       }
+      if (option.id === 'chatgpt') {
+        this.set({ step: null, signIn: { ...blankView(option.product), preparing: true } });
+        this.land('sign-in');
+        void this.followChatGpt(run);
+        return;
+      }
       run.tracker = new SignInTracker(option.product, Date.now());
       this.set({ step: null, signIn: blankView(option.product, run.tracker.answerEpoch) });
       this.land('sign-in');
@@ -755,21 +786,79 @@ export class WizardController {
   }
 
   /** The error of a download, or null when every tool arrived. */
-  private async downloadFailure(option: ProgramOption): Promise<string | null> {
+  private async downloadFailure(wanted: ProgramTools): Promise<string | null> {
     let out: LocalToolsRun;
     try {
-      out = await this.deps.downloadTools(option.tool);
+      out = await this.deps.downloadTools(wanted.kind);
     } catch (err) {
       return message(err);
     }
     // The call can succeed while one tool failed: look at each of them.
     const tools = out.outcome?.tools ?? [];
     const bad = tools.filter((t) => !t.ok);
-    const missing = option.tools.filter((name) => !tools.some((t) => t.name === name && t.ok));
+    const missing = wanted.names.filter((name) => !tools.some((t) => t.name === name && t.ok));
     if (out.exit_code === 0 && out.outcome?.ok !== false && bad.length === 0 && missing.length === 0) return null;
     const names = bad.length > 0 ? bad.map((t) => t.name) : missing;
     const hint = bad.find((t) => t.recovery)?.recovery;
     return `WorkFort could not download ${names.join(' and ')}.${hint ? ` ${hint}` : ''}`;
+  }
+
+  // The ChatGPT sign-in: the app opens the browser and delivers the result
+
+  /** Waits for the keeper's request, signs in through the browser, then waits for the keeper to confirm. */
+  private async followChatGpt(run: ProgramRun): Promise<void> {
+    const attempt = (run.attempt = (run.attempt ?? 0) + 1);
+    const current = () => this.alive(run) && !run.done && run.attempt === attempt;
+    const show = (patch: Partial<SignInView>) => this.set({ signIn: { ...blankView(run.option.product), ...patch } });
+    const account = run.account as string;
+    let since = Date.now();
+    let delivered = false;
+    show({ preparing: true });
+    while (current()) {
+      let snap: SignInSnapshot | null = null;
+      try {
+        snap = await this.deps.hive.getSignIn(account);
+      } catch (err) {
+        if (!current()) return;
+        // Anything but a refusal may pass: keep asking.
+        if (err instanceof HiveError && err.status === 403) return show({ failedReason: hiveProblem(err, '') });
+      }
+      if (!current()) return;
+      if (snap?.state === 'connected' && snap.connected) return this.finishProgram(run);
+      if (snap && delivered && snap.state !== 'waiting_for_receiver') {
+        return show({
+          failedReason: reasonText(snap.reason) || 'The sign-in was not confirmed.',
+          stillWorks: snap.connected,
+        });
+      }
+      if (snap && !delivered && snap.request) {
+        show({ inBrowser: true });
+        const result = await this.deps.signInChatGpt(account);
+        if (!current()) return;
+        if (result.status !== 'delivered') {
+          return show({
+            failedReason:
+              result.status === 'cancelled' ? 'The sign-in was cancelled.' : result.reason || 'The app could not sign in.',
+            stillWorks: snap.connected,
+          });
+        }
+        delivered = true;
+        since = Date.now();
+        show({ checking: true });
+        continue;
+      }
+      if (snap && !delivered && snap.state === 'failed' && snap.reason) {
+        // The keeper says why it opens no request.
+        return show({ failedReason: reasonText(snap.reason), stillWorks: snap.connected });
+      }
+      const waited = Date.now() - since;
+      if (delivered) show({ checking: true, checkingSlow: waited >= SIGN_IN_CHECK_SLOW_MS });
+      else show({ preparing: true, slow: waited >= SIGN_IN_SLOW_MS });
+      await new Promise<void>((resolve) => {
+        run.wake = resolve;
+        run.timer = setTimeout(resolve, SIGN_IN_POLL_MS);
+      });
+    }
   }
 
   // The sign-in screen
@@ -859,6 +948,11 @@ export class WizardController {
   /** "Try again" or "Start again": a new start; the old link and what was typed are dropped. */
   async signInTryAgain(): Promise<void> {
     const run = this.program;
+    if (run?.option.id === 'chatgpt' && !run.done) {
+      // Ends the wait of the attempt before; the app ends its browser sign-in.
+      clearTimeout(run.timer);
+      return this.followChatGpt(run);
+    }
     if (!run?.tracker || !run.account || this.s.signIn?.busy) return;
     this.patchSignIn(run, { busy: true, error: null });
     try {
@@ -989,9 +1083,9 @@ export class WizardController {
         // A 403 or a broken answer is not "no list yet".
         if (err instanceof HiveError && err.status !== 404) throw err;
       }
-      if (!this.alive(run)) return claudeModel([]);
-      if (listed.length > 0) return claudeModel(listed);
-      if (Date.now() + SIGN_IN_POLL_MS > deadline) return claudeModel([]);
+      if (!this.alive(run)) return listedModel(run.option, []);
+      if (listed.length > 0) return listedModel(run.option, listed);
+      if (Date.now() + SIGN_IN_POLL_MS > deadline) return listedModel(run.option, []);
       await new Promise<void>((resolve) => setTimeout(resolve, SIGN_IN_POLL_MS));
     }
   }
@@ -1007,6 +1101,7 @@ export class WizardController {
     const run = this.program;
     if (!run) return;
     this.program = null;
+    if (run.option.id === 'chatgpt' && this.s.signIn?.inBrowser) this.deps.cancelChatGpt();
     run.done = true;
     clearTimeout(run.timer);
     run.wake?.();
@@ -1255,7 +1350,7 @@ export class WizardController {
 
 const ADOPT = '\u0000adopt';
 
-/** One connection of Antigravity or Claude that is under way. */
+/** One subscription sign-in that is under way. */
 interface ProgramRun {
   option: ProgramOption;
   /** The download failed: `fix-network`'s \"Try again\" repeats it. */
@@ -1264,6 +1359,8 @@ interface ProgramRun {
   /** Reading the sign-in is over. */
   done: boolean;
   finishing?: boolean;
+  /** ChatGPT: which try is the current one. */
+  attempt?: number;
   polling?: boolean;
   account?: string;
   team?: string;

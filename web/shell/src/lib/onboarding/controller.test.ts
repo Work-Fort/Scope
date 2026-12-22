@@ -101,6 +101,8 @@ function fakes(over: Partial<WizardDeps> = {}) {
     downloadTools: async () => ({ exit_code: 0, outcome: null }),
     hive: {} as WizardDeps['hive'],
     seal: async () => 'sealed',
+    signInChatGpt: async () => ({ status: 'delivered' }),
+    cancelChatGpt: () => {},
     onBootProgress: async () => () => {},
     ...over,
   };
@@ -249,7 +251,7 @@ describe('a provider chosen after the stack is up', () => {
     const { c, providers } = await started();
     c.startLocal();
     await tick();
-    c.choose('anthropic');
+    c.choose('claude');
     c.submitKey(SECRET);
     await tick();
     expect(providers[0].body).toMatchObject({ name: 'anthropic', kind: 'anthropic', secret: SECRET });
@@ -277,7 +279,7 @@ describe('a provider chosen before the stack is up', () => {
     });
     c.startLocal();
     await tick();
-    c.choose('anthropic');
+    c.choose('claude');
     c.submitKey(SECRET);
     await tick();
     expect(c.state.screen).toBe('starting');
@@ -708,7 +710,7 @@ describe('connection failures and proxy settings', () => {
     const { c } = await started();
     c.startLocal();
     await tick();
-    c.choose('anthropic');
+    c.choose('claude');
     await c.openProxy();
     c.back();
     expect(c.state.screen).toBe('connect-key');

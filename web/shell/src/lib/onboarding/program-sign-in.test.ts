@@ -5,11 +5,15 @@ import {
   ANTHROPIC_DEFAULT_MODEL,
   ANTIGRAVITY_DEFAULT_MODEL,
   ALL_ROWS,
+  AUTH_KEEPER,
+  GOOGLE_DEFAULT_MODEL,
+  LOGIN_KEEPER,
+  OPENAI_DEFAULT_MODEL,
   offersSignIn,
   rowsFor,
 } from './providers';
 import { checkAnswer, loginAnswerPayload, reasonText, safeLink, SIGN_IN_POLL_MS } from './program-sign-in';
-import type { LocalStatus, LocalToolsRun } from '../mobile';
+import type { LocalStatus, LocalToolsRun, ProviderSignInResult } from '../mobile';
 
 const GIB = 2 ** 30;
 const MIN = 60_000;
@@ -25,7 +29,7 @@ function keeperStatus(over: Partial<LocalStatus> = {}, keeper: Record<string, un
     port_base: 16180,
     pylon_url: null,
     services: [],
-    keepers: [{ name: 'login-keeper', enabled: true, has_key: true, state: 'running', ...keeper }],
+    keepers: ['login-keeper', 'auth-keeper'].map((name) => ({ name, enabled: true, has_key: true, state: 'running', ...keeper })),
     ...over,
   } as LocalStatus;
 }
@@ -63,6 +67,7 @@ function makeWorld(over: { accounts?: HiveAccount[]; keeper?: string; team?: str
     calls: [] as string[],
     settings: {
       default_login_keeper: over.keeper ?? 'login-keeper',
+      default_keeper: 'auth-keeper',
       local_worker_team_id: over.team ?? 'team-1',
     } as Record<string, unknown>,
     accounts: over.accounts ?? ([] as HiveAccount[]),
@@ -163,6 +168,8 @@ function build(
     localStatus: typeof status === 'function' ? status : async () => status,
     downloadTools: async (kind) => (w.calls.push(`download:${kind}`), kind === 'claude' ? tools({}, ['claude', 'claude-agent-acp']) : tools()),
     hive,
+    signInChatGpt: async (a) => (w.calls.push(`chatgpt:${a}`), { status: 'delivered' }),
+    cancelChatGpt: () => void w.calls.push('chatgpt-cancel'),
     seal: async (p) => {
       w.sealInputs.push(p);
       return 'SEALED-BASE64';
@@ -177,17 +184,18 @@ function build(
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
-async function atConnect(id: 'antigravity' | 'claude', over: Parameters<typeof build>[1] = {}, world = makeWorld()) {
+async function atConnect(id: 'openai' | 'antigravity' | 'claude', over: Parameters<typeof build>[1] = {}, world = makeWorld()) {
   const b = build(world, over);
   await b.c.init();
   b.c.startLocal();
   await flush();
   b.c.choose(id);
+  b.c.connectWith('subscription');
   return { ...b, world };
 }
 
 /** Clicks "Download & Sign In" and runs to the sign-in screen. */
-async function atSignIn(id: 'antigravity' | 'claude' = 'antigravity', over: Parameters<typeof build>[1] = {}, world = makeWorld()) {
+async function atSignIn(id: 'openai' | 'antigravity' | 'claude' = 'antigravity', over: Parameters<typeof build>[1] = {}, world = makeWorld()) {
   const b = await atConnect(id, over, world);
   b.c.downloadAndSignIn();
   await flush();
@@ -208,32 +216,34 @@ afterEach(() => {
 });
 
 describe('the rows', () => {
-  const rowIds = (s: LocalStatus | null | undefined) => rowsFor(offersSignIn(s)).map((r) => r.id);
-  const four = ['openai', 'antigravity', 'anthropic', 'claude', 'local'];
-  const three = ['openai', 'anthropic', 'local'];
+  /** The rows whose subscription is offered. */
+  const subs = (rows: { id: string; subscription?: unknown }[]) => rows.filter((r) => r.subscription).map((r) => r.id);
+  const rowSubs = (s: LocalStatus | null | undefined) => subs(rowsFor(s));
+  const all = ['openai', 'antigravity', 'claude'];
 
-  it('keeps the order: OpenAI, Antigravity, Anthropic, Claude subscription, Local', () => {
-    expect(ALL_ROWS.map((r) => r.id)).toEqual(four);
-    expect(rowsFor(true).map((r) => r.label)).toEqual([
-      'OpenAI',
-      'Antigravity',
-      'Anthropic',
-      'Claude subscription',
-      'Local or compatible model',
-    ]);
-    expect(rowsFor(true).filter((r) => r.tag).map((r) => r.id)).toEqual(['openai', 'antigravity']);
+  it('one row per provider, in order, whatever the keepers are', () => {
+    const labels = ['OpenAI', 'Antigravity', 'Claude', 'Local or compatible model'];
+    expect(ALL_ROWS.map((r) => r.label)).toEqual(labels);
+    expect(rowsFor(null).map((r) => r.label)).toEqual(labels);
+    expect(ALL_ROWS.filter((r) => r.tag).map((r) => r.id)).toEqual(['openai', 'antigravity']);
   });
 
-  it('no status: no rows', () => expect(rowIds(null)).toEqual(three));
-  it('no entry for the keeper: no rows', () => expect(rowIds(keeperStatus({ keepers: [] }))).toEqual(three));
-  it('no keepers field at all: no rows', () => expect(rowIds(keeperStatus({ keepers: undefined }))).toEqual(three));
-  it('another keeper only: no rows', () =>
-    expect(rowIds(keeperStatus({ keepers: [{ name: 'other', enabled: true, has_key: true, state: 'running' }] }))).toEqual(three));
-  it('switched off: no rows', () => expect(rowIds(keeperStatus({}, { enabled: false }))).toEqual(three));
-  it('on without a key: no rows', () => expect(rowIds(keeperStatus({}, { has_key: false }))).toEqual(three));
-  it('on before setup: rows', () =>
-    expect(rowIds(keeperStatus({ initialized: false }, { has_key: false }))).toEqual(four));
-  it('on with the key: rows', () => expect(rowIds(keeperStatus())).toEqual(four));
+  it('each subscription needs its own keeper', () => {
+    const only = (name: string) => keeperStatus({ keepers: [{ name, enabled: true, has_key: true, state: 'running' }] });
+    expect(rowSubs(only(LOGIN_KEEPER))).toEqual(['antigravity', 'claude']);
+    expect(rowSubs(only(AUTH_KEEPER))).toEqual(['openai']);
+    expect(rowSubs(only('other'))).toEqual([]);
+    expect(offersSignIn(only(AUTH_KEEPER), LOGIN_KEEPER)).toBe(false);
+  });
+
+  it('no status: no subscription', () => expect(rowSubs(null)).toEqual([]));
+  it('no entry for the keeper: none', () => expect(rowSubs(keeperStatus({ keepers: [] }))).toEqual([]));
+  it('no keepers field at all: none', () => expect(rowSubs(keeperStatus({ keepers: undefined }))).toEqual([]));
+  it('switched off: none', () => expect(rowSubs(keeperStatus({}, { enabled: false }))).toEqual([]));
+  it('on without a key: none', () => expect(rowSubs(keeperStatus({}, { has_key: false }))).toEqual([]));
+  it('on before setup: all', () =>
+    expect(rowSubs(keeperStatus({ initialized: false }, { has_key: false }))).toEqual(all));
+  it('on with the key: all', () => expect(rowSubs(keeperStatus())).toEqual(all));
 
   it('reads the status only after the click, and again once the stack is ready', async () => {
     const status = vi.fn(async () => keeperStatus({ keepers: [] }));
@@ -244,13 +254,13 @@ describe('the rows', () => {
     status.mockResolvedValueOnce(keeperStatus({ keepers: [] }));
     status.mockResolvedValue(keeperStatus());
     c.startLocal();
-    expect(c.state.rows.map((r) => r.id)).toEqual(three);
+    expect(subs(c.state.rows)).toEqual([]);
     await flush();
     expect(status.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(c.state.rows.map((r) => r.id)).toEqual(four);
+    expect(subs(c.state.rows)).toEqual(all);
   });
 
-  it('an unreadable status leaves the rows out', async () => {
+  it('an unreadable status leaves the subscriptions out', async () => {
     const { c } = build(makeWorld(), {
       status: async () => {
         throw new Error('no engine');
@@ -259,15 +269,19 @@ describe('the rows', () => {
     await c.init();
     c.startLocal();
     await flush();
-    expect(c.state.rows.map((r) => r.id)).toEqual(three);
+    expect(subs(c.state.rows)).toEqual([]);
   });
 
-  it('a hidden row cannot be chosen', async () => {
+  it('without its keeper a provider goes straight to the key, and the subscription cannot be chosen', async () => {
     const { c } = build(makeWorld(), { status: keeperStatus({ keepers: [] }) });
     await c.init();
     c.startLocal();
     await flush();
     c.choose('antigravity');
+    expect(c.state.screen).toBe('connect-key');
+    c.connectWith('subscription');
+    expect(c.state.screen).toBe('connect-key');
+    c.back();
     expect(c.state.screen).toBe('provider');
   });
 
@@ -280,8 +294,187 @@ describe('the rows', () => {
     c.choose('github-copilot');
     expect(c.state.screen).toBe('connect-download');
     c.back();
+    c.back();
     c.choose('copilot');
     expect(c.state.screen).toBe('provider');
+  });
+});
+
+describe('how to connect', () => {
+  it.each([
+    ['openai', 'connect-chatgpt', 'openai'],
+    ['antigravity', 'connect-download', 'google'],
+    ['claude', 'connect-claude', 'anthropic'],
+  ])('%s asks first; Subscription opens %s, API key the key screen; Back returns', async (id, screen, key) => {
+    const { c } = build(makeWorld());
+    await c.init();
+    c.startLocal();
+    await flush();
+    c.choose(id);
+    expect(c.state.screen).toBe('connect-method');
+    c.connectWith('subscription');
+    expect(c.state.screen).toBe(screen);
+    c.back();
+    expect(c.state.screen).toBe('connect-method');
+    c.connectWith('key');
+    expect(c.state.screen).toBe('connect-key');
+    expect(c.state.providerId).toBe(key);
+    c.back();
+    c.back();
+    expect(c.state.screen).toBe('provider');
+  });
+
+  it('a local model skips the question', async () => {
+    const { c } = build(makeWorld());
+    await c.init();
+    c.startLocal();
+    await flush();
+    c.choose('local');
+    expect(c.state.screen).toBe('connect-local');
+  });
+
+  it('a Google key is saved with Google\'s address and model', async () => {
+    const saved: unknown[] = [];
+    const { c } = build(makeWorld(), { createProvider: async (p) => (saved.push(p), { id: 'prv', name: p.name }) });
+    await c.init();
+    c.startLocal();
+    await flush();
+    c.choose('antigravity');
+    c.connectWith('key');
+    c.submitKey('AIza-test');
+    await flush();
+    expect(saved).toEqual([
+      {
+        name: 'google',
+        kind: 'openai_compatible',
+        model: GOOGLE_DEFAULT_MODEL,
+        base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        secret: 'AIza-test',
+      },
+    ]);
+    expect(c.state.screen).toBe('ready');
+  });
+});
+
+describe('ChatGPT', () => {
+  const open = { state: 'sign_in_required', connected: false, request: request({ url: null, user_code: null }) } as SignInSnapshot;
+  const confirmed = { state: 'connected', connected: true } as SignInSnapshot;
+  /** The app's side of the browser sign-in, answered by the test. */
+  function browser(w: ReturnType<typeof makeWorld>['w']) {
+    const answers: ((r: ProviderSignInResult) => void)[] = [];
+    const signInChatGpt = (a: string) => {
+      w.calls.push(`chatgpt:${a}`);
+      return new Promise<ProviderSignInResult>((resolve) => answers.push(resolve));
+    };
+    return { answers, signInChatGpt };
+  }
+
+  it('downloads nothing, waits for the request, opens the browser once, and is ready when the keeper confirms', async () => {
+    const world = makeWorld();
+    const app = browser(world.w);
+    world.w.models = [{ id: 'gpt-listed' }];
+    const { c, w } = await atConnect('openai', { signInChatGpt: app.signInChatGpt }, world);
+    c.downloadAndSignIn();
+    await flush();
+    expect(c.state.screen).toBe('sign-in');
+    expect(c.state.signIn?.preparing).toBe(true);
+    expect(w.calls).toContain('createAccount:chatgpt:openai-chatgpt:auth-keeper');
+    expect(w.calls.filter((x) => /^(download|start|chatgpt):/.test(x))).toEqual([]);
+    w.snap = open;
+    await wait(SIGN_IN_POLL_MS);
+    expect(c.state.signIn?.inBrowser).toBe(true);
+    await wait(30_000);
+    expect(w.calls.filter((x) => x === 'chatgpt:chatgpt')).toHaveLength(1);
+    w.snap = { state: 'waiting_for_receiver', connected: false };
+    app.answers[0]({ status: 'delivered' });
+    await flush();
+    expect(c.state.signIn?.checking).toBe(true);
+    w.snap = confirmed;
+    await wait(SIGN_IN_POLL_MS);
+    expect(c.state.screen).toBe('ready');
+    expect(w.saved).toEqual({ account: 'chatgpt', model: 'gpt-listed' });
+  });
+
+  it('uses the default model when it is listed', async () => {
+    const world = makeWorld();
+    world.w.snap = confirmed;
+    world.w.models = [{ id: 'gpt-other' }, { id: OPENAI_DEFAULT_MODEL }];
+    const { c, w } = await atSignIn('openai', {}, world);
+    expect(c.state.screen).toBe('ready');
+    expect(w.saved).toEqual({ account: 'chatgpt', model: OPENAI_DEFAULT_MODEL });
+    expect(w.calls).not.toContain('chatgpt:chatgpt');
+  });
+
+  it.each([
+    [{ status: 'cancelled' } as ProviderSignInResult, 'The sign-in was cancelled.'],
+    [{ status: 'failed', reason: 'Not this account.' } as ProviderSignInResult, 'Not this account.'],
+  ])('%o shows the reason; Try again opens the browser again', async (result, text) => {
+    const world = makeWorld();
+    world.w.snap = open;
+    const app = browser(world.w);
+    const { c } = await atSignIn('openai', { signInChatGpt: app.signInChatGpt }, world);
+    app.answers[0](result);
+    await flush();
+    expect(c.state.signIn?.failedReason).toBe(text);
+    void c.signInTryAgain();
+    await flush();
+    expect(app.answers).toHaveLength(2);
+    expect(c.state.signIn?.inBrowser).toBe(true);
+  });
+
+  it('opening the browser again ignores the end of the attempt before', async () => {
+    const world = makeWorld();
+    world.w.snap = open;
+    const app = browser(world.w);
+    const { c } = await atSignIn('openai', { signInChatGpt: app.signInChatGpt }, world);
+    void c.signInTryAgain();
+    await flush();
+    app.answers[0]({ status: 'cancelled' });
+    await flush();
+    expect(c.state.signIn?.inBrowser).toBe(true);
+    expect(c.state.signIn?.failedReason).toBeNull();
+  });
+
+  it('a refusal of the keeper after the delivery is shown', async () => {
+    const world = makeWorld();
+    world.w.snap = open;
+    const app = browser(world.w);
+    const { c, w } = await atSignIn('openai', { signInChatGpt: app.signInChatGpt }, world);
+    w.snap = { state: 'failed', connected: false, reason: 'this plan has no access' };
+    app.answers[0]({ status: 'delivered' });
+    await flush();
+    expect(c.state.signIn?.failedReason).toBe('This plan has no access');
+  });
+
+  it('no request after a minute: slow, and it still goes on when one comes', async () => {
+    const { c, w } = await atSignIn('openai');
+    await wait(MIN + 5000);
+    expect(c.state.signIn?.slow).toBe(true);
+    w.snap = open;
+    await wait(SIGN_IN_POLL_MS);
+    expect(w.calls).toContain('chatgpt:chatgpt');
+  });
+
+  it('Back cancels the browser sign-in and returns to the connect screen', async () => {
+    const world = makeWorld();
+    world.w.snap = open;
+    const app = browser(world.w);
+    const { c, w } = await atSignIn('openai', { signInChatGpt: app.signInChatGpt }, world);
+    c.back();
+    expect(w.calls).toContain('chatgpt-cancel');
+    expect(c.state.screen).toBe('connect-chatgpt');
+    app.answers[0]({ status: 'cancelled' });
+    await wait(10_000);
+    expect(c.state.screen).toBe('connect-chatgpt');
+    expect(c.state.signIn).toBeNull();
+  });
+
+  it('without a ChatGPT keeper in the settings it returns to the connect screen', async () => {
+    const world = makeWorld();
+    world.w.settings.default_keeper = '';
+    const { c } = await atSignIn('openai', {}, world);
+    expect(c.state.screen).toBe('connect-chatgpt');
+    expect(c.state.formError).toContain('not ready');
   });
 });
 
@@ -290,7 +483,9 @@ describe('the connect screens', () => {
     const { c, w } = await atConnect('antigravity');
     expect(c.state.screen).toBe('connect-download');
     c.back();
+    c.back();
     c.choose('claude');
+    c.connectWith('subscription');
     expect(c.state.screen).toBe('connect-claude');
     await wait(10_000);
     expect(w.calls).toEqual([]);
@@ -765,7 +960,9 @@ describe('the sign-in screen', () => {
     expect(c.state.screen).toBe('connect-download');
     expect(c.state.signIn).toBeNull();
     c.back();
+    c.back();
     c.choose('antigravity');
+    c.connectWith('subscription');
     c.downloadAndSignIn();
     await flush();
     expect(c.state.screen).toBe('sign-in');

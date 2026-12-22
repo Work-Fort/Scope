@@ -20,6 +20,9 @@ export class HiveError extends Error {
 }
 
 export interface SignInSettings {
+  /** The keeper of ChatGPT sign-ins. */
+  default_keeper?: string | null;
+  /** The keeper of Antigravity and Claude sign-ins. */
   default_login_keeper?: string | null;
   local_worker_team_id?: string | null;
 }

@@ -123,7 +123,9 @@ for local model servers (`local_scan_llm_servers`) only runs when "Scan for loca
 | Screen | What it does |
 |---|---|
 | `welcome` | Emblem, "Start Local WorkFort", quiet "Connect to a team fort…". |
-| `provider` | One row per provider in `lib/onboarding/providers.ts` (OpenAI, Anthropic, local or compatible model), then quiet "Skip for now". A row opens its screen at once. Antigravity, GitHub Copilot and Claude subscription follow with their sign-in service (`wi_0c4cd961`); adding one is a new row and a connect screen. |
+| `provider` | One row per provider in `lib/onboarding/providers.ts` (OpenAI, Antigravity, Claude, local or compatible model), then quiet "Skip for now". A row opens its next screen at once (#workfort-product#232, approved #workfort-product#246). GitHub Copilot joins the list with wi_e9265784, once Flow can run its workers. |
+| `connect-method` | For OpenAI, Antigravity and Claude: "How do you want to connect?" with **Subscription** (sign in with the ChatGPT, Google or Claude account) and **API key**. Subscription is offered only while its keeper is on and has its key: the auth keeper for ChatGPT, the login keeper for the other two. Without it the row opens `connect-key` directly. Local skips the question. |
+| `connect-chatgpt` | The ChatGPT subscription. Nothing is downloaded: "Continue with ChatGPT" creates the Hive account (`openai-chatgpt`), and the app signs in through the browser ([provider sign-in](frontend/provider-sign-in.md)). |
 | `connect-key` | One key field, Enter or Next. When the provider answers `model_not_found`, the form comes back with the reason and one extra field, **Model**, filled with the model that was tried; Next tests again with what it holds. Never shown otherwise. |
 | `connect-local`, `connect-local-found` | "Scan for local servers" (click only) lists what answered; a click connects at once. Address, optional key and model are the manual way. |
 | `starting` | Progress, expandable Details, quiet Proxy settings. Shown while the stack comes up and while the provider is saved and tested. |
