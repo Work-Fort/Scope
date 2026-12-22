@@ -176,7 +176,10 @@ const AGE_KEY = 'age1fwa53dqzy5fmfe4ham0hnalydd4vx0vs82z0whg9wkxwew889qssue55tq'
 const LINK = 'https://sign-in.example/oauth?state=LINK-SECRET-31';
 const USER_CODE = 'CODE-SECRET-7788';
 const ANSWER = 'ANSWER-SECRET-5502';
-const IN_TWO_HOURS = '2026-12-21T12:00:00Z';
+/** When the fake sign-in started: now, or a fixed time so that review screenshots don't change. */
+const STARTED = SHOTS ? new Date('2026-12-21T10:00:00Z') : new Date();
+const STARTED_AT = STARTED.toISOString();
+const IN_TWO_HOURS = new Date(STARTED.getTime() + 2 * 3_600_000).toISOString();
 
 /** What Hive answers; the tests change `snap` to play the keeper. */
 interface HiveFake {
@@ -681,7 +684,7 @@ test.describe('onboarding wizard, Antigravity and Claude', () => {
     expect(hive.starts).toEqual(['antigravity']);
     await expect(page.locator('[data-signin-preparing]')).toBeVisible();
 
-    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: '2026-12-21T10:00:00Z', request: signInRequest() };
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: STARTED_AT, request: signInRequest() };
     const link = page.locator('[data-signin-url]');
     await expect(link).toBeVisible({ timeout: 10_000 });
     await expect(link).toHaveAttribute('href', LINK);
@@ -725,7 +728,7 @@ test.describe('onboarding wizard, Antigravity and Claude', () => {
     hive.snap = {
       state: 'sign_in_required',
       connected: false,
-      start_requested_at: '2026-12-21T10:00:00Z',
+      start_requested_at: STARTED_AT,
       request: signInRequest({ account_id: 'claude', user_code: null }),
     };
     await expect(page.locator('[data-signin-url]')).toBeVisible({ timeout: 10_000 });
@@ -743,7 +746,7 @@ test.describe('onboarding wizard, Antigravity and Claude', () => {
     await page.locator('void-row[data-provider="antigravity"]').click();
     await page.locator('[name="connect-download"] [data-wizard-download]').click();
     await screenIs(page, 'sign-in');
-    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: '2026-12-21T10:00:00Z', request: signInRequest() };
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: STARTED_AT, request: signInRequest() };
     await expect(page.locator('[data-signin-url]')).toBeVisible({ timeout: 10_000 });
     await page.locator('void-button[aria-label="Back"]').click();
     await screenIs(page, 'connect-download');
@@ -854,7 +857,7 @@ for (const theme of ['dark', 'light'] as const) {
     test.setTimeout(120_000);
     const hive = newHive();
     hive.models = [{ id: 'claude-listed-one' }];
-    await page.clock.install({ time: new Date('2026-12-21T10:00:00Z') });
+    await page.clock.install({ time: STARTED });
     await setup(page, newFlow(), { theme, hive });
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
@@ -882,7 +885,7 @@ for (const theme of ['dark', 'light'] as const) {
     await waitFor('[data-signin-slow]');
     await shot(page, 'sign-in-slow', theme);
 
-    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: '2026-12-21T10:00:00Z', request: signInRequest() };
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: STARTED_AT, request: signInRequest() };
     await poll();
     await waitFor('[data-signin-url]');
     await shot(page, 'sign-in-link', theme);
@@ -901,7 +904,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('[data-signin-checking]')).toContainText('taking longer than usual');
     await shot(page, 'sign-in-checking-slow', theme);
 
-    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: '2026-12-21T10:00:00Z', request: signInRequest({ request_id: 'req-2', user_code: 'NEW-CODE-1' }) };
+    hive.snap = { state: 'sign_in_required', connected: false, start_requested_at: STARTED_AT, request: signInRequest({ request_id: 'req-2', user_code: 'NEW-CODE-1' }) };
     await poll();
     await waitFor('[data-signin-new-link]');
     await shot(page, 'sign-in-new-link', theme);
@@ -917,7 +920,7 @@ for (const theme of ['dark', 'light'] as const) {
     await shot(page, 'sign-in-still-works', theme);
 
     // Try again, and let that start run out.
-    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: 'u3', start_requested_at: '2026-12-21T10:00:00Z' };
+    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: 'u3', start_requested_at: STARTED_AT };
     await page.locator('[data-signin-try-again]').click();
     await waitFor('[data-signin-preparing]');
     await page.clock.fastForward(5 * 60_000 + 5000);
