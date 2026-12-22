@@ -524,7 +524,7 @@ mod tests {
             images: BTreeMap::from([
                 (
                     "hive".into(),
-                    img("ghcr.io/work-fort/hive:v0.71.2", Some(D1)),
+                    img("ghcr.io/work-fort/hive:v0.75.2", Some(D1)),
                 ),
                 (
                     "adjutant-acp".into(),
