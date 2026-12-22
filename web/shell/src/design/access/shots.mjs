@@ -11,44 +11,91 @@ mkdirSync(out, { recursive: true });
 const tab = (name) => (p) => p.getByRole('tab', { name }).click();
 const press = (p, name) => p.getByRole('button', { name, exact: true }).click();
 const tick = (p, name) => p.getByRole('checkbox', { name }).filter({ visible: true }).first().click();
-/** Opens the picker for Jonas and adds two capabilities. */
-const pick = async (p) => {
-  await press(p, 'Add access for Jonas Reed');
-  await p.locator('void-dialog').getByLabel('Where', { exact: true }).selectOption('#design');
-  await tick(p, /Manage webhooks/);
-  await tick(p, /Manage members/);
+const type = (p, label, text) => p.getByLabel(label).filter({ visible: true }).first().pressSequentially(text);
+/** A phone shows the list first. */
+const open = async (p, w) => {
+  if (w === 'mobile') await p.getByRole('treeitem', { name: /Jonas Reed/ }).click();
 };
-const edit = async (p) => {
-  await pick(p);
+const find = (p) => type(p, /^Search 1,260/, 'jonas reed');
+const enter = async (p, w) => {
+  if (w === 'mobile') { await find(p); await open(p, w); }
+};
+const pick = async (p, w) => {
+  await enter(p, w);
+  await press(p, 'Add access');
+  await type(p, 'Repository', 'payments-*');
+  await type(p, 'Branch', 'release/*');
+  await p.keyboard.press('Enter');
+  await tick(p, /^Push code/);
+  await tick(p, /^Force-push/);
+};
+const edit = async (p, w) => {
+  await pick(p, w);
   await press(p, 'Add 2 capabilities');
-  await p.getByLabel('Where: release-bot').selectOption('#general');
+  await press(p, 'Remove Manage check secrets');
+};
+const checker = async (p) => {
+  await tab('Who can do this?')(p);
+  await type(p, 'Repository', 'payments-api');
+  await type(p, 'Branch', 'main');
+  await p.keyboard.press('Enter');
+};
+const rollback = async (p) => {
+  await tab('History')(p);
+  await p.getByRole('button', { name: 'Next page' }).filter({ visible: true }).first().click();
+  await p.locator('.versions void-list-item').nth(2).click();
 };
 
+const editor = 'screen=editor';
 const shots = [
-  { name: '1-editor-c-person', q: 'screen=editor', act: async (p, w) => {
-    if (w === 'mobile') await p.getByRole('treeitem', { name: /Jonas/ }).click();
+  { name: '1-editor', q: editor, act: enter },
+  { name: '1-editor-list', q: editor, only: 'mobile' },
+  { name: '1-editor-search', q: editor, act: (p) => type(p, /^Search 1,260/, 'pay rev') },
+  { name: '1-editor-inherited', q: editor, act: async (p, w) => {
+    await enter(p, w);
+    await type(p, 'Search what they can do', 'pull req');
   } },
-  { name: '1-editor-c-person-list', q: 'screen=editor', only: 'mobile' },
   { name: '2-settings-access', q: 'screen=access', fixed: true },
-  { name: '3-capability-picker', q: 'screen=editor', fixed: true, act: pick },
-  { name: '4-checker', q: 'screen=editor', act: async (p) => {
-    await tab('Who can do this?')(p);
-    await p.getByRole('combobox', { name: 'Capability' }).click();
-    await p.getByRole('option', { name: /Archive channels/ }).click();
-    await p.getByLabel('Where', { exact: true }).filter({ visible: true }).first().selectOption('#infrastructure');
+  { name: '3-add-who', q: editor, fixed: true, act: async (p, w) => {
+    await enter(p, w);
+    await press(p, 'Add access');
+    await press(p, 'Choose someone other than Jonas Reed');
+    await type(p, 'Who', 'mo');
   } },
-  { name: '5-unsaved-changes', q: 'screen=editor', act: edit },
-  { name: '6-diff-before-saving', q: 'screen=editor', fixed: true, act: async (p) => {
-    await edit(p);
+  { name: '3-add-capabilities', q: editor, fixed: true, act: pick },
+  { name: '3-add-privileged', q: editor, fixed: true, act: async (p, w) => {
+    await enter(p, w);
+    await press(p, 'Add access');
+    await type(p, /^Search 37 capabilities/, 'admin');
+    await tick(p, /^Manage agent keys/);
+  } },
+  { name: '3-add-bundle', q: editor, fixed: true, act: async (p, w) => {
+    await enter(p, w);
+    await press(p, 'Add access');
+    await type(p, 'Branch', 'release/*');
+    await p.keyboard.press('Enter');
+    await p.getByRole('radio', { name: 'Bundle from Hive' }).click();
+    await p.getByRole('radio', { name: /^Team lead/ }).click();
+  } },
+  { name: '3-change-where', q: editor, fixed: true, act: async (p, w) => {
+    await enter(p, w);
+    await press(p, 'Change where: Push to protected branches');
+  } },
+  { name: '4-checker', q: editor, act: checker },
+  { name: '5-unsaved-changes', q: editor, act: edit },
+  { name: '6-diff-before-saving', q: editor, fixed: true, act: async (p, w) => {
+    await edit(p, w);
     await press(p, 'Review and save');
   } },
-  { name: '7-history', q: 'screen=editor', act: tab('History') },
-  { name: '8-rollback', q: 'screen=editor', fixed: true, act: async (p) => {
-    await tab('History')(p);
-    await p.getByText('Release announcements').click();
+  { name: '7-history', q: editor, act: tab('History') },
+  { name: '8-rollback', q: editor, fixed: true, act: async (p) => {
+    await rollback(p);
     await press(p, 'Roll back to this version');
   } },
-  { name: '9-bundles', q: 'screen=bundles', act: (p) => tick(p, /Manage webhooks/) },
+  { name: '9-bundles', q: 'screen=bundles', act: async (p) => {
+    await type(p, /^Search 1,260/, 'support');
+    await p.getByRole('button', { name: /^Give to/ }).filter({ visible: true }).first().click();
+  } },
 ];
 const sizes = { desktop: { width: 1280, height: 860 }, mobile: { width: 390, height: 844 } };
 
@@ -56,7 +103,8 @@ const browser = await chromium.launch();
 const jobs = shots
   .filter((s) => s.name.startsWith(process.argv[2] ?? ''))
   .flatMap((s) => Object.keys(sizes).filter((w) => !s.only || s.only === w)
-    .flatMap((w) => ['dark', 'light'].map((theme) => ({ s, w, theme }))));
+    // Phones in dark only.
+    .flatMap((w) => (w === 'mobile' ? ['dark'] : ['dark', 'light']).map((theme) => ({ s, w, theme }))));
 let failed = 0;
 async function worker() {
   for (let job = jobs.shift(); job; job = jobs.shift()) {
@@ -87,6 +135,6 @@ async function worker() {
     await page.close();
   }
 }
-await Promise.all([worker(), worker()]);
+await Promise.all([worker(), worker(), worker()]);
 await browser.close();
 process.exitCode = failed ? 1 : 0;

@@ -27,7 +27,7 @@ installTheme(null);
 const Mockup = () => {
   const [screen, setScreen] = createSignal(query.get('screen') ?? 'access');
   const [theme, setTheme] = createSignal(root.dataset.theme!);
-  const [current, setCurrent] = createSignal((query.get('service') ?? 'sharkfin') as ServiceId);
+  const [current, setCurrent] = createSignal((query.get('service') ?? 'combine') as ServiceId);
   const [bundle, setBundle] = createSignal('contributor');
   const openBundle = (id: string) => { setBundle(id); setScreen('bundles'); };
   return (
