@@ -8543,7 +8543,7 @@ dependencies = [
 [[package]]
 name = "workfort-proto"
 version = "0.0.0"
-source = "git+https://github.com/Work-Fort/Proto?tag=v0.11.0#7f8f0c145965e34e7d8f2eb2a7c74deb26544715"
+source = "git+https://github.com/Work-Fort/Proto?tag=v0.22.0#c2a24b878742daf30ddad7881f5d7b54864af870"
 dependencies = [
  "chrono",
  "pbjson",

@@ -26,6 +26,8 @@ import SignInForm from './components/sign-in-form';
 import type { ServiceModule } from './lib/remotes';
 import ServiceStatus from './components/service-status';
 import AppStore from './components/app-store';
+import Arcade from './components/arcade';
+import { arcadeService } from './lib/arcade';
 import Redirect from './components/redirect';
 import type { SidebarMount } from './components/shell-layout';
 
@@ -45,6 +47,7 @@ const App: Component = () => {
         children: [
           { path: '/status', component: ServiceStatus },
           { path: '/apps', component: AppStore },
+          { path: '/arcade', component: ArcadePage },
           { path: '/:service/*rest', component: ServicePage },
           { path: '/', component: FortIndex },
         ],
@@ -167,11 +170,35 @@ const ServicePage: Component = () => {
   );
 };
 
-/** True when a saved sub-route still opens something: `/status`, `/apps` or an enabled service. */
-export function isRestorableSubRoute(subRoute: string, enabledRoutes: readonly string[]): boolean {
+/** Arcade, or like a service that is gone, the fort's first app when the fort serves no games. */
+const ArcadePage: Component = () => {
+  const params = useParams<{ fort: string }>();
+  return (
+    <Show when={arcadeService()} fallback={
+      <Show when={services().length > 0} fallback={
+        <div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--void-color-text-secondary)">Loading…</div>
+      }>
+        <Redirect href={`/forts/${params.fort}`} />
+      </Show>
+    }>
+      <Arcade />
+    </Show>
+  );
+};
+
+/**
+ * True when a saved sub-route still opens something: `/status`, `/apps`,
+ * `/arcade` on a fort that serves games, or an enabled service.
+ */
+export function isRestorableSubRoute(
+  subRoute: string,
+  enabledRoutes: readonly string[],
+  hasArcade = false,
+): boolean {
   const first = /^\/([^/?#]+)/.exec(subRoute)?.[1];
   if (!first) return false;
   if (first === 'status' || first === 'apps') return true;
+  if (first === 'arcade' && hasArcade) return true;
   return enabledRoutes.includes(`/${first}`);
 }
 
@@ -184,7 +211,7 @@ const FortIndex: Component = () => {
     const enabled = services().filter((s) => s.enabled);
     if (enabled.length === 0) return null;
     const saved = savedSubRoute(params.fort);
-    if (saved && isRestorableSubRoute(saved, enabled.map((s) => s.route))) {
+    if (saved && isRestorableSubRoute(saved, enabled.map((s) => s.route), Boolean(arcadeService()))) {
       return `/forts/${params.fort}${saved}`;
     }
     return `/forts/${params.fort}${enabled[0].route}`;

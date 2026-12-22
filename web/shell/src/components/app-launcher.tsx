@@ -2,7 +2,9 @@ import { For, Show, createMemo, createSignal, onFlush, type Component } from 'so
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import type { ServiceInfo } from '../lib/api';
 import { closeNotificationPanel } from '../stores/notifications';
+import { arcadeService } from '../lib/arcade';
 import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
+import { GamepadIcon } from './app-icon';
 import { closeSidebar } from '../stores/theme';
 import { voidOn } from '../lib/void-events';
 import { formatBadgeCount, serviceBadge, totalServiceBadges } from '../stores/service-badges';
@@ -105,6 +107,13 @@ const AppLauncher: Component = () => {
     }
   };
 
+  const arcadePath = () => `/forts/${params.fort}/arcade`;
+  const arcadeActive = () => location.pathname === arcadePath();
+  const handleArcadeClick = () => {
+    onFlush(() => setOpen(false));
+    if (!arcadeActive()) navigate(arcadePath());
+  };
+
   const handleAppStoreClick = () => {
     onFlush(() => setOpen(false));
     if (!location.pathname.endsWith('/apps')) {
@@ -171,7 +180,7 @@ const AppLauncher: Component = () => {
         </div>
 
         <Show
-          when={appServices().length > 0}
+          when={appServices().length > 0 || arcadeService()}
           fallback={<div class="app-launcher__empty">No apps available</div>}
         >
           <div class="app-launcher__grid">
@@ -204,6 +213,21 @@ const AppLauncher: Component = () => {
                 </button>
               )}
             </For>
+            {/* A page of the shell, not a service: shown when the fort serves web bundles. */}
+            <Show when={arcadeService()}>
+              <button
+                type="button"
+                class={['app-launcher__tile', { 'app-launcher__tile--active': arcadeActive() }]}
+                aria-current={arcadeActive() ? 'page' : undefined}
+                data-page="arcade"
+                onClick={handleArcadeClick}
+              >
+                <span class="app-launcher__icon">
+                  <GamepadIcon />
+                </span>
+                <span class="app-launcher__label">Arcade</span>
+              </button>
+            </Show>
           </div>
         </Show>
 

@@ -69,6 +69,8 @@ const fullEntry = {
   ui_hash: 'abc123',
   commands_path: '/v1/commands',
   notification_sounds: { default: '/ui/sounds/default.wav', urgent: '/ui/sounds/urgent.wav' },
+  capabilities: ['example'],
+  capability_base_paths: { example: '/api/v1/example' },
 };
 
 describe('workfort.pylon.v1.ServiceEntry', () => {

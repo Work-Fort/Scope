@@ -4,6 +4,7 @@ import AppLauncher from './app-launcher';
 import { handleShellWsMessage } from '../stores/services';
 import { clearServiceBadges, setServiceBadge } from '../stores/service-badges';
 import { flush } from 'solid-js';
+import { WEB_BUNDLE_CAPABILITY } from '../lib/arcade';
 
 const service = (name: string, label: string) => ({
   name,
@@ -110,5 +111,47 @@ describe('App launcher badges', () => {
     setServiceBadge('ghost', 5);
     flush();
     expect(document.querySelector('.app-launcher__trigger-badge')).toBeNull();
+  });
+});
+
+describe('Arcade tile', () => {
+  let dispose: () => void;
+  let history: ReturnType<typeof renderAtRoute>['history'];
+  const tile = () => document.querySelector<HTMLButtonElement>('.app-launcher__tile[data-page="arcade"]');
+  const games = { ...service('combine', 'Combine'), capabilities: [WEB_BUNDLE_CAPABILITY] };
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
+    setServices([games]);
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose, history } = renderAtRoute('/forts/home/combine', () => <AppLauncher />, root));
+  });
+
+  afterEach(() => {
+    dispose();
+    setServices([]);
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+  });
+
+  it('opens the page and marks it as current', () => {
+    expect(tile()!.textContent?.trim()).toBe('Arcade');
+    expect(tile()!.hasAttribute('aria-current')).toBe(false);
+    tile()!.click();
+    flush();
+    expect(history.get()).toBe('/forts/home/arcade');
+    expect(tile()!.getAttribute('aria-current')).toBe('page');
+    // It is a page, not a service: the online count leaves it out.
+    expect(document.querySelector('.app-launcher__count')?.textContent).toContain('1/1');
+  });
+
+  it('is there only while the fort serves web bundles', () => {
+    setServices([service('combine', 'Combine')]);
+    flush();
+    expect(tile()).toBeNull();
+    setServices([{ ...games, ui: false }]);
+    flush();
+    expect(tile()).not.toBeNull();
   });
 });

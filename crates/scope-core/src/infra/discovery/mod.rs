@@ -414,6 +414,8 @@ mod tests {
                 ui_hash: None,
                 commands_path: None,
                 notification_sounds: Default::default(),
+                capabilities: vec![],
+                capability_base_paths: Default::default(),
             });
             svcs.push(TrackedService {
                 name: "wiki".into(),
@@ -431,6 +433,8 @@ mod tests {
                 ui_hash: None,
                 commands_path: None,
                 notification_sounds: Default::default(),
+                capabilities: vec![],
+                capability_base_paths: Default::default(),
             });
         }
 
@@ -556,6 +560,8 @@ mod tests {
             ui_hash: None,
             commands_path: None,
             notification_sounds: Default::default(),
+            capabilities: vec![],
+            capability_base_paths: Default::default(),
         };
 
         // Set initial state
@@ -612,6 +618,8 @@ mod tests {
                 ui_hash: None,
                 commands_path: None,
                 notification_sounds: Default::default(),
+                capabilities: vec![],
+                capability_base_paths: Default::default(),
             });
         }
         assert!(discovery.has_changed_since(&snapshot).await);

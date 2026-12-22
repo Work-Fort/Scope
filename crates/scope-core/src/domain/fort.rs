@@ -63,6 +63,23 @@ pub struct TrackedService {
         deserialize_with = "deserialize_null_default"
     )]
     pub notification_sounds: BTreeMap<String, String>,
+    /// Shared contracts the service serves
+    /// (`workfort.common.v1.ServiceManifest.capabilities`), passed through to
+    /// the shell as-is.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub capabilities: Vec<String>,
+    /// Capability name to the base path its contract is served under, relative
+    /// to `base_url`; the shell validates a path before using it.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub capability_base_paths: BTreeMap<String, String>,
 }
 
 fn default_display() -> String {
@@ -109,6 +126,8 @@ mod tests {
             ui_hash: None,
             commands_path: None,
             notification_sounds: Default::default(),
+            capabilities: vec![],
+            capability_base_paths: Default::default(),
         }
     }
 

@@ -928,6 +928,128 @@ void-nav-bar {
   padding-inline-start: 1.25em;
 }
 
+/* --- Arcade --- */
+.arcade {
+  box-sizing: border-box;
+  padding: var(--void-space-lg);
+  max-width: 1200px;
+  width: 100%;
+  margin: 0 auto;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-md);
+}
+.arcade > * {
+  flex-shrink: 0;
+}
+.arcade__toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-sm);
+  flex-wrap: wrap;
+}
+.arcade__status {
+  margin: 0;
+  color: var(--void-color-text-muted);
+  font-size: var(--void-text-sm);
+}
+.arcade__grid[aria-busy='true'] {
+  opacity: 0.6;
+}
+.arcade__cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: var(--void-color-bg-hover);
+}
+.arcade__cover void-image,
+.arcade__cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  object-fit: cover;
+}
+.arcade void-card-body {
+  display: block;
+  padding: 0;
+}
+.arcade__placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--void-color-text-muted);
+}
+.arcade .arcade__info {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--void-space-xs);
+  padding: var(--void-space-md);
+}
+.arcade void-skeleton.arcade__cover {
+  height: auto;
+}
+.arcade__info > void-skeleton {
+  width: 100%;
+}
+.arcade .arcade__game-title {
+  margin: 0;
+  font-size: var(--void-text-md);
+  font-weight: var(--void-weight-semibold);
+  overflow-wrap: anywhere;
+}
+.arcade__controls {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  margin: 0;
+  font-size: var(--void-text-sm);
+}
+.arcade__controls > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--void-space-sm);
+}
+.arcade__controls dt {
+  color: var(--void-color-text-muted);
+}
+.arcade__controls dd {
+  margin: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+/* Ghost button: line its label up with the text above. */
+.arcade__more {
+  margin-inline-start: calc(-1 * var(--void-space-sm));
+}
+.arcade__date {
+  margin: 0;
+  color: var(--void-color-text-muted);
+  font-size: var(--void-text-xs);
+}
+.arcade__pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--void-space-md);
+  font-size: var(--void-text-sm);
+}
+
+@media (max-width: 640px) {
+  .arcade {
+    padding: var(--void-space-md);
+  }
+}
+
 /* --- App Store --- */
 .app-store {
   box-sizing: border-box;
