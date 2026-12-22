@@ -1,6 +1,9 @@
+import { create } from '@bufbuild/protobuf';
+import { EntityRefSchema, fromWireJson, ResolveRefsRequestSchema, toWireJson, type EntityRef } from '@workfort/proto';
 import { fetchServices, toServiceInfos, type ServiceInfo } from './api';
 import { OPEN_ROUTE_EVENT } from './deep-link';
 import { fortName, services } from '../stores/services';
+import { stripNulls } from './wire';
 
 /**
  * Host entity bridge exposed to service remotes as `window.__WORKFORT_ENTITIES__`.
@@ -111,8 +114,15 @@ export function abortError(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
 }
 
-const optionalString = (value: unknown): string | undefined =>
-  typeof value === 'string' && value ? value : undefined;
+/** Decodes one `workfort.common.v1.EntityRef`, or null when it is missing or malformed. */
+function decodeEntityRef(raw: unknown): EntityRef | null {
+  if (!raw || typeof raw !== 'object') return null;
+  try {
+    return fromWireJson(EntityRefSchema, stripNulls(raw));
+  } catch {
+    return null;
+  }
+}
 
 async function fetchRefs(
   fort: string,
@@ -128,7 +138,7 @@ async function fetchRefs(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify(toWireJson(ResolveRefsRequestSchema, create(ResolveRefsRequestSchema, { ids }))),
         signal,
       },
     );
@@ -138,22 +148,19 @@ async function fetchRefs(
     if (signal?.aborted) throw abortError(signal);
     return out;
   }
+  // `ResolveRefsResponse.refs`, decoded per entry so a malformed one doesn't drop the rest.
   const refs = (body as { refs?: unknown } | null)?.refs;
   if (!refs || typeof refs !== 'object') return out;
   for (const id of ids) {
-    const ref = (refs as Record<string, unknown>)[id];
-    if (!ref || typeof ref !== 'object') continue;
-    const { kind, title, url, status, subtitle, tone } = ref as Record<string, unknown>;
-    if (typeof kind !== 'string' || typeof title !== 'string') continue;
-    const route = entityRoute(url, fort);
+    const ref = decodeEntityRef((refs as Record<string, unknown>)[id]);
+    // The contract treats an empty field and a missing one the same.
+    if (!ref?.kind || !ref.title) continue;
+    const route = entityRoute(ref.url, fort);
     if (!route) continue;
-    const entity: ResolvedEntity = { id, kind, title, route };
-    const s = optionalString(status);
-    if (s) entity.status = s;
-    const sub = optionalString(subtitle);
-    if (sub) entity.subtitle = sub;
-    const t = optionalString(tone);
-    if (t) entity.tone = t;
+    const entity: ResolvedEntity = { id, kind: ref.kind, title: ref.title, route };
+    if (ref.status) entity.status = ref.status;
+    if (ref.subtitle) entity.subtitle = ref.subtitle;
+    if (ref.tone) entity.tone = ref.tone;
     out[id] = entity;
   }
   return out;

@@ -1,3 +1,5 @@
+import { create, type MessageInitShape } from '@bufbuild/protobuf';
+import { EntityRefSchema, fromWireJson, ResolveRefsRequestSchema, ResolveRefsResponseSchema, toWireJson } from '@workfort/proto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
@@ -20,13 +22,17 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
+/** A `workfort.common.v1.ResolveRefsResponse` answer. */
+const refsAnswer = (refs: Record<string, MessageInitShape<typeof EntityRefSchema>>): Response =>
+  json(toWireJson(ResolveRefsResponseSchema, create(ResolveRefsResponseSchema, { refs })));
+
 /** Echo handler: returns a ref for every requested ID. */
 function echo(service: string): Handler {
   return (_url, init) => {
-    const { ids } = JSON.parse(String(init.body)) as { ids: string[] };
-    const refs: Record<string, unknown> = {};
+    const { ids } = fromWireJson(ResolveRefsRequestSchema, JSON.parse(String(init.body)));
+    const refs: Record<string, MessageInitShape<typeof EntityRefSchema>> = {};
     for (const id of ids) refs[id] = { id, kind: service, title: `T ${id}`, url: `/${service}/x/${id}` };
-    return json({ refs });
+    return refsAnswer(refs);
   };
 }
 
@@ -68,11 +74,9 @@ describe('resolveEntities', () => {
     const id = 'mi_0123456789abcdef';
     const missing = 'mi_fedcba9876543210';
     routes['/forts/home/api/hive/v1/refs'] = () =>
-      json({
-        refs: {
-          doc_1: { kind: 'doc', title: 'Doc', url: '/hive/docs/doc_1' },
-          [id]: { kind: 'model_issue', title: 'claude-x', subtitle: 'acct · 2 agents, 1 team', url: `/hive/model-issues/${id}` },
-        },
+      refsAnswer({
+        doc_1: { kind: 'doc', title: 'Doc', url: '/hive/docs/doc_1' },
+        [id]: { kind: 'model_issue', title: 'claude-x', subtitle: 'acct · 2 agents, 1 team', url: `/hive/model-issues/${id}` },
       });
     routes['/forts/home/api/flow/v1/refs'] = echo('flow');
     const out = await resolveEntities(['wi_1', 'doc_1', id, missing]);
@@ -111,12 +115,10 @@ describe('resolveEntities', () => {
     const id = 'ins_f21c5e96';
     const url = `/flow/work-items?view=board&instance_id=${id}`;
     routes['/forts/home/api/flow/v1/refs'] = () =>
-      json({
-        refs: {
-          wi_1: { kind: 'work_item', title: 'One', url: '/flow/work-items/wi_1' },
-          [id]: { kind: 'instance', title: 'scope-sdlc', url },
-          ins_2: { kind: 'instance', title: 'other', url: '/flow/work-items?view=board&instance_id=ins_2&project_id=prj_1' },
-        },
+      refsAnswer({
+        wi_1: { kind: 'work_item', title: 'One', url: '/flow/work-items/wi_1' },
+        [id]: { kind: 'instance', title: 'scope-sdlc', url },
+        ins_2: { kind: 'instance', title: 'other', url: '/flow/work-items?view=board&instance_id=ins_2&project_id=prj_1' },
       });
     const out = await resolveEntities(['wi_1', id, 'ins_2', 'ins_']);
     expect(calls()).toEqual([['/forts/home/api/flow/v1/refs', { ids: ['wi_1', id, 'ins_2'] }]]);
@@ -174,11 +176,9 @@ describe('resolveEntities', () => {
 
   it('omits IDs the service leaves out (e.g. forbidden) and keeps optional fields', async () => {
     routes['/forts/home/api/flow/v1/refs'] = () =>
-      json({
-        refs: {
-          wi_1: { kind: 'work_item', title: 'One', url: '/flow/work-items/wi_1?project_id=prj_1', status: 'open', subtitle: 'Sub', tone: 'info' },
-          wi_9: { kind: 'work_item', title: 'Not asked', url: '/flow/x' },
-        },
+      refsAnswer({
+        wi_1: { kind: 'work_item', title: 'One', url: '/flow/work-items/wi_1?project_id=prj_1', status: 'open', subtitle: 'Sub', tone: 'info' },
+        wi_9: { kind: 'work_item', title: 'Not asked', url: '/flow/x' },
       });
     const out = await resolveEntities(['wi_1', 'wi_2']);
     expect(out).toEqual({
@@ -194,15 +194,31 @@ describe('resolveEntities', () => {
     });
   });
 
-  it('drops refs with unsafe URLs', async () => {
+  it('reads empty, null and missing fields the same, and skips only malformed entries', async () => {
+    // Raw JSON: Hive sends "" where Flow leaves the field out, and unknown fields are ignored.
     routes['/forts/home/api/flow/v1/refs'] = () =>
       json({
         refs: {
-          wi_1: { kind: 'k', title: 't', url: 'https://evil.com/x' },
-          wi_2: { kind: 'k', title: 't', url: 'javascript:alert(1)' },
-          wi_3: { kind: 'k', title: 't', url: '//evil.com' },
-          wi_4: { kind: 'k', title: 't', url: '/forts/home/flow/a' },
+          wi_1: { id: 'wi_1', kind: 'work_item', title: 'One', url: '/flow/a', status: '', subtitle: null, future: 1 },
+          wi_2: { kind: 'work_item', title: 7, url: '/flow/b' },
+          wi_3: { kind: 'work_item', title: '', url: '/flow/c' },
+          wi_4: { title: 'No kind', url: '/flow/d' },
+          wi_5: 'nope',
+          wi_6: null,
         },
+      });
+    expect(await resolveEntities(['wi_1', 'wi_2', 'wi_3', 'wi_4', 'wi_5', 'wi_6'])).toEqual({
+      wi_1: { id: 'wi_1', kind: 'work_item', title: 'One', route: '/forts/home/flow/a' },
+    });
+  });
+
+  it('drops refs with unsafe URLs', async () => {
+    routes['/forts/home/api/flow/v1/refs'] = () =>
+      refsAnswer({
+        wi_1: { kind: 'k', title: 't', url: 'https://evil.com/x' },
+        wi_2: { kind: 'k', title: 't', url: 'javascript:alert(1)' },
+        wi_3: { kind: 'k', title: 't', url: '//evil.com' },
+        wi_4: { kind: 'k', title: 't', url: '/forts/home/flow/a' },
       });
     const out = await resolveEntities(['wi_1', 'wi_2', 'wi_3', 'wi_4']);
     expect(out).toEqual({ wi_4: { id: 'wi_4', kind: 'k', title: 't', route: '/forts/home/flow/a' } });
