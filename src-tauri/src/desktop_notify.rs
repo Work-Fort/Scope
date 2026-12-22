@@ -626,6 +626,8 @@ mod tests {
             ui_hash: None,
             commands_path: None,
             notification_sounds: Default::default(),
+            capabilities: vec![],
+            capability_base_paths: Default::default(),
         }
     }
 

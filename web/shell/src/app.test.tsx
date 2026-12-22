@@ -118,6 +118,8 @@ describe('startup restore helpers', () => {
     expect(isRestorableSubRoute('/apps', routes)).toBe(true);
     expect(isRestorableSubRoute('/nexus#/vms', routes)).toBe(false);
     expect(isRestorableSubRoute('/', routes)).toBe(false);
+    expect(isRestorableSubRoute('/arcade?q=dash', routes, true)).toBe(true);
+    expect(isRestorableSubRoute('/arcade', routes, false)).toBe(false);
   });
 
   it('lets a pending notification route win over the saved sub-route', () => {

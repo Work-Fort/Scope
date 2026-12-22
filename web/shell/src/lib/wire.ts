@@ -78,6 +78,10 @@ export interface ServiceEntryWire {
    * `/ui/...` `.wav` path, already sanitized (see `notification-sounds.ts`).
    */
   notification_sounds?: Record<string, string>;
+  /** Shared contracts the service serves, for example `workfort.policy.v1`. */
+  capabilities?: string[];
+  /** Capability name to service-relative base path (untrusted; validated before use). */
+  capability_base_paths?: Record<string, string>;
 }
 
 /** `workfort.common.v1.ThemePayload` as snake_case ProtoJSON. */
@@ -139,6 +143,8 @@ export function serviceEntryToWire(e: ServiceEntry): ServiceEntryWire {
   if (e.commandsPath !== undefined) out.commands_path = e.commandsPath;
   const sounds = sanitizeNotificationSounds(e.notificationSounds);
   if (Object.keys(sounds).length > 0) out.notification_sounds = sounds;
+  if (e.capabilities.length > 0) out.capabilities = [...e.capabilities];
+  if (Object.keys(e.capabilityBasePaths).length > 0) out.capability_base_paths = { ...e.capabilityBasePaths };
   return out;
 }
 
@@ -160,6 +166,8 @@ export function serviceEntryFromWire(s: ServiceEntryWire): ServiceEntry {
     uiHash: s.ui_hash,
     commandsPath: s.commands_path,
     notificationSounds: { ...(s.notification_sounds ?? {}) },
+    capabilities: s.capabilities ?? [],
+    capabilityBasePaths: { ...(s.capability_base_paths ?? {}) },
   });
 }
 

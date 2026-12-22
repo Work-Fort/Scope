@@ -100,6 +100,8 @@ impl From<pylonv1::ServiceEntry> for TrackedService {
             ui_hash: e.ui_hash,
             commands_path: e.commands_path,
             notification_sounds: sanitize_notification_sounds(e.notification_sounds),
+            capabilities: e.capabilities,
+            capability_base_paths: e.capability_base_paths.into_iter().collect(),
         }
     }
 }
@@ -127,6 +129,12 @@ impl From<&TrackedService> for pylonv1::ServiceEntry {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             metadata: None,
+            capabilities: s.capabilities.clone(),
+            capability_base_paths: s
+                .capability_base_paths
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
         }
     }
 }
@@ -154,6 +162,8 @@ pub fn tracked_from_manifest(
         ui_hash: m.ui_hash,
         commands_path: m.commands_path,
         notification_sounds: sanitize_notification_sounds(m.notification_sounds),
+        capabilities: m.capabilities,
+        capability_base_paths: m.capability_base_paths.into_iter().collect(),
     }
 }
 
@@ -415,6 +425,36 @@ mod tests {
             .unwrap()
             .get("notification_sounds")
             .is_none());
+    }
+
+    #[test]
+    fn capabilities_pass_through_to_the_shell() {
+        let caps = json!(["workfort.policy.v1", "example.v1"]);
+        let paths = json!({ "example.v1": "/api/v1/example" });
+        let raw = json!({
+            "name": "store",
+            "capabilities": caps.clone(),
+            "capability_base_paths": paths.clone(),
+        });
+
+        // From a probed manifest and from Pylon's catalog.
+        let m: commonv1::ServiceManifest = decode(raw.clone()).unwrap();
+        let probed = tracked_from_manifest(m, "http://store", true);
+        let listed = decode_service_list(json!({ "services": [raw] })).unwrap();
+        for svc in [&probed, &listed[0]] {
+            let v = serde_json::to_value(svc).unwrap();
+            assert_eq!(v["capabilities"], caps);
+            assert_eq!(v["capability_base_paths"], paths);
+            let entry = to_wire_value(&pylonv1::ServiceEntry::from(svc)).unwrap();
+            assert_eq!(entry["capabilities"], caps);
+            assert_eq!(entry["capability_base_paths"], paths);
+        }
+
+        // Omitted when the service has none.
+        let m: commonv1::ServiceManifest = decode(json!({ "name": "x" })).unwrap();
+        let v = serde_json::to_value(tracked_from_manifest(m, "http://x", true)).unwrap();
+        assert!(v.get("capabilities").is_none());
+        assert!(v.get("capability_base_paths").is_none());
     }
 
     #[test]
