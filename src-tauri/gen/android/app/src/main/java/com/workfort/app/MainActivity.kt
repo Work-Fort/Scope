@@ -155,8 +155,14 @@ class MainActivity : TauriActivity() {
 
     fun downloadNamed(id: String, name: String) = MediaDownloadCenter.named(this, id, name)
 
-    fun downloadProgress(id: String, downloaded: String, total: String) =
-        MediaDownloadCenter.progress(this, id, downloaded.toLongOrNull() ?: 0L, total.toLongOrNull())
+    fun downloadProgress(id: String, downloaded: String, total: String, bytesPerSec: String) =
+        MediaDownloadCenter.progress(
+            this,
+            id,
+            downloaded.toLongOrNull() ?: 0L,
+            total.toLongOrNull(),
+            bytesPerSec.toLongOrNull(),
+        )
 
     /** The file is complete in the cache: move it to Downloads and say so. */
     fun downloadFinished(id: String, path: String, contentType: String) =

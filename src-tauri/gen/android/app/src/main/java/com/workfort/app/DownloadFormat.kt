@@ -14,7 +14,16 @@ object DownloadFormat {
     const val SHARED_DOWNLOADS_SDK = 29
 
     /** `142 MB`, `1.5 GB`, `812 KB`, `12 B` (decimal units, like Android's Files app). */
-    fun humanBytes(bytes: Long): String {
+    fun humanBytes(bytes: Long): String = human(bytes, oneDecimalBelow = 10.0)
+
+    /**
+     * `18.4 MB/s`, `812 KB/s`, `12 B/s`; null when there is no speed to show.
+     * One decimal more than sizes, so a changing speed is visible.
+     */
+    fun humanSpeed(bytesPerSec: Long?): String? =
+        bytesPerSec?.takeIf { it > 0 }?.let { "${human(it, oneDecimalBelow = 99.95)}/s" }
+
+    private fun human(bytes: Long, oneDecimalBelow: Double): String {
         if (bytes < 1000) return "${maxOf(bytes, 0)} B"
         val units = arrayOf("KB", "MB", "GB", "TB")
         var value = bytes / 1000.0
@@ -23,7 +32,7 @@ object DownloadFormat {
             value /= 1000.0
             unit++
         }
-        return if (value < 10) {
+        return if (value < oneDecimalBelow) {
             String.format(Locale.ROOT, "%.1f %s", value, units[unit])
         } else {
             String.format(Locale.ROOT, "%.0f %s", value, units[unit])
@@ -50,12 +59,16 @@ object DownloadFormat {
     fun savedTo(sdk: Int): String =
         if (sdk >= SHARED_DOWNLOADS_SDK) "Saved to Downloads" else "Saved to app Downloads"
 
-    /** Second line of the progress notification. */
-    fun progressBody(downloaded: Long, total: Long?, sdk: Int): String =
+    /**
+     * Second line of the progress notification:
+     * `33% • 142 MB / 424 MB • 18.4 MB/s • Saving to Downloads`.
+     */
+    fun progressBody(downloaded: Long, total: Long?, bytesPerSec: Long?, sdk: Int): String =
         if (downloaded <= 0 && total == null) {
             savingTo(sdk)
         } else {
-            "${progressText(downloaded, total)} • ${savingTo(sdk)}"
+            listOfNotNull(progressText(downloaded, total), humanSpeed(bytesPerSec), savingTo(sdk))
+                .joinToString(" • ")
         }
 
     /** Title of a download whose name is not known yet. */

@@ -1083,6 +1083,9 @@ type RangeLog = Arc<StdMutex<Vec<(Option<String>, Option<String>)>>>;
 /// - `gone`: like `drop`, then 410 (the signed link expired).
 /// - `flaky`: 503 first, then the whole file.
 /// - `stall`: some bytes, then nothing.
+/// - `paced`: two quarters 800 ms apart (enough to measure a speed), then the
+///   first answer breaks off.
+/// - `quiet`: like `paced`, but the rest follows after a second of silence.
 async fn download_stub() -> (String, RangeLog) {
     let log: RangeLog = Arc::default();
     let hits = Arc::new(AtomicUsize::new(0));
@@ -1119,6 +1122,33 @@ async fn download_stub() -> (String, RangeLog) {
                         axum::body::Bytes::from(data[..1000].to_vec()),
                     )])
                     .chain(futures_util::stream::pending());
+                    return b
+                        .header("content-length", MEDIA_LEN)
+                        .body(Body::from_stream(body))
+                        .unwrap();
+                }
+                "paced" | "quiet" if n == 0 => {
+                    let quarter = MEDIA_LEN / 4;
+                    let piece = |from: usize, to: usize, wait: u64, ok: bool| {
+                        let bytes = axum::body::Bytes::from(data[from..to].to_vec());
+                        futures_util::stream::once(async move {
+                            tokio::time::sleep(Duration::from_millis(wait)).await;
+                            if ok {
+                                Ok(bytes)
+                            } else {
+                                Err(std::io::Error::other("connection reset"))
+                            }
+                        })
+                    };
+                    let quiet = mode == "quiet";
+                    let body = piece(0, quarter, 0, true)
+                        .chain(piece(quarter, 2 * quarter, 800, true))
+                        .chain(piece(
+                            2 * quarter,
+                            MEDIA_LEN,
+                            if quiet { 1000 } else { 100 },
+                            quiet,
+                        ));
                     return b
                         .header("content-length", MEDIA_LEN)
                         .body(Body::from_stream(body))
@@ -1209,6 +1239,7 @@ async fn download_with(
             base_delay: Duration::from_millis(10),
             max_delay: Duration::from_millis(50),
         },
+        stall_after: Duration::from_millis(200),
         on_event: &mut on_event,
     };
     let result = save_with(&hx.state, &url, dir.path(), opts).await;
@@ -1252,9 +1283,44 @@ async fn dropped_download_resumes_with_range_and_if_range() {
         events.last(),
         Some(&Event::Progress(Progress {
             downloaded: MEDIA_LEN as u64,
-            total: Some(MEDIA_LEN as u64)
+            total: Some(MEDIA_LEN as u64),
+            bytes_per_sec: None,
         }))
     );
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn speed_is_reported_and_withdrawn_when_bytes_stop() {
+    use crate::media_download::{Cancel, Event, Progress};
+    let (paced, quiet) = tokio::join!(
+        download("paced", Cancel::default()),
+        download("quiet", Cancel::default())
+    );
+    for (mode, requests, (result, events, log, _dir)) in [("paced", 2, paced), ("quiet", 1, quiet)]
+    {
+        let saved = result.unwrap();
+        assert_eq!(std::fs::read(&saved.path).unwrap(), media_bytes(), "{mode}");
+        assert_eq!(log.lock().unwrap().len(), requests, "{mode}");
+        let progress: Vec<Progress> = events
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Progress(p) => Some(p),
+                Event::Named(_) => None,
+            })
+            .collect();
+        assert_eq!(progress[0].bytes_per_sec, None, "{mode}: not measured yet");
+        let known = progress
+            .iter()
+            .position(|p| p.bytes_per_sec.is_some())
+            .unwrap_or_else(|| panic!("{mode}: no speed in {progress:?}"));
+        // The same bytes again, now without the speed.
+        let withdrawn = Progress {
+            bytes_per_sec: None,
+            ..progress[known]
+        };
+        assert_eq!(progress[known + 1], withdrawn, "{mode}: {progress:?}");
+    }
 }
 
 #[cfg(desktop)]

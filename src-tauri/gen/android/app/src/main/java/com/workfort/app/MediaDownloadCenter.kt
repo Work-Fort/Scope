@@ -66,10 +66,11 @@ object MediaDownloadCenter {
         postRunning(ctx, id)
     }
 
-    fun progress(context: Context, id: String, downloaded: Long, total: Long?) = onMain(context) { ctx ->
-        tracker.progress(id, downloaded, total) ?: return@onMain
-        postRunning(ctx, id)
-    }
+    fun progress(context: Context, id: String, downloaded: Long, total: Long?, bytesPerSec: Long?) =
+        onMain(context) { ctx ->
+            tracker.progress(id, downloaded, total, bytesPerSec) ?: return@onMain
+            postRunning(ctx, id)
+        }
 
     fun finished(context: Context, id: String, path: String, contentType: String) = onMain(context) { ctx ->
         tracker.publishing(id) ?: return@onMain
@@ -260,7 +261,7 @@ object MediaDownloadCenter {
             b.setContentText(DownloadFormat.savingTo(sdk)).setProgress(0, 0, true)
         } else {
             val pct = DownloadFormat.percent(e.downloaded, e.total)
-            b.setContentText(DownloadFormat.progressBody(e.downloaded, e.total, sdk))
+            b.setContentText(DownloadFormat.progressBody(e.downloaded, e.total, e.bytesPerSec, sdk))
                 .setProgress(100, pct ?: 0, pct == null)
                 .addAction(0, "Cancel", actionIntent(ctx, DownloadActionReceiver.ACTION_CANCEL, e.id))
         }
