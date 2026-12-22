@@ -54,7 +54,7 @@ in place of Nexus.
   `check`, `workers` (running agent workers, labelled `dev.workfort.wi`, need the user's confirmation or a
   wait), `pull`, `tools` (one updater run with `TOOLS_KEEP_VERSIONS=2`), `recreate` (changed services only, in
   start order, named volumes kept), `health`, `prune` (superseded images of the stack's repositories that no
-  container uses, and dangling images).
+  container uses; other images on the engine stay).
   - **Update channel (optional):** `local-stack.json`'s `update_channel` may name an HTTPS document
     (`workfort.local-stack-channel/v1`, images by component ID). An entry replaces a pin only when it is the
     same repository, pinned by a `sha256` digest, and a newer release of the same `major.minor` line. The
