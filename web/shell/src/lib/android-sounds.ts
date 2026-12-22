@@ -13,6 +13,7 @@ import {
   loadSound,
   onAppSoundModeChange,
   sanitizeNotificationSounds,
+  type AppSoundMode,
   type SoundService,
 } from './notification-sounds';
 
@@ -49,6 +50,14 @@ function toBase64(bytes: ArrayBuffer): string {
 
 let syncing: Promise<void> = Promise.resolve();
 
+/** The mode last handed to Android per service, since this page loaded. */
+const sentModes = new Map<string, AppSoundMode>();
+
+function sendMode(b: AndroidSoundBridge, service: string, mode: AppSoundMode): void {
+  sentModes.set(service, mode);
+  b.setNotificationSoundMode?.(service, mode);
+}
+
 /**
  * Sends every changed service's sounds (and current mode) to Android, and
  * drops services that left the catalog. Calls are serialized.
@@ -65,15 +74,21 @@ export function syncAndroidNotificationSounds(
 async function syncNow(b: AndroidSoundBridge, services: readonly (SoundService & { label?: string })[]): Promise<void> {
   // An empty catalog is a fort switch or a failed load, not "every app left".
   if (services.length === 0) return;
-  b.retainNotificationSoundServices?.(JSON.stringify(services.map((s) => s.name)));
+  const names = services.map((s) => s.name);
+  b.retainNotificationSoundServices?.(JSON.stringify(names));
+  for (const name of [...sentModes.keys()]) if (!names.includes(name)) sentModes.delete(name);
   for (const svc of services) {
     const declared = sanitizeNotificationSounds(svc.notification_sounds);
-    const mode = appSoundMode(svc.name);
     const stored = b.getNotificationSoundSource?.(svc.name) ?? '';
     // Nothing declared, nothing stored, default mode: no channels to keep.
-    if (Object.keys(declared).length === 0 && mode === 'app' && stored === '') continue;
+    if (Object.keys(declared).length === 0 && appSoundMode(svc.name) === 'app' && stored === '') continue;
     const source = soundSource(svc);
-    if (stored === source) continue;
+    if (stored === source) {
+      // The mode may have been set under the chat app's other name, before the catalog loaded.
+      const mode = appSoundMode(svc.name);
+      if (sentModes.get(svc.name) !== mode) sendMode(b, svc.name, mode);
+      continue;
+    }
     const sounds: Record<string, string> = {};
     let complete = true;
     for (const key of Object.keys(declared)) {
@@ -81,6 +96,9 @@ async function syncNow(b: AndroidSoundBridge, services: readonly (SoundService &
       if (loaded) sounds[key] = toBase64(loaded.bytes);
       else complete = false;
     }
+    // Read after the downloads: the user may have changed it meanwhile.
+    const mode = appSoundMode(svc.name);
+    sentModes.set(svc.name, mode);
     // An incomplete set is stored without its stamp, so the next sync retries it.
     b.setNotificationSounds?.(
       svc.name,
@@ -91,9 +109,12 @@ async function syncNow(b: AndroidSoundBridge, services: readonly (SoundService &
 
 let modeSyncInstalled = false;
 
-/** Mirrors Settings' per-app mode changes to Android. */
+/** Mirrors per-app mode changes (Settings, `setMuted`) to Android. */
 export function installAndroidSoundModeSync(): void {
   if (modeSyncInstalled || !bridge()) return;
   modeSyncInstalled = true;
-  onAppSoundModeChange((service, mode) => bridge()?.setNotificationSoundMode?.(service, mode));
+  onAppSoundModeChange((service, mode) => {
+    const b = bridge();
+    if (b) sendMode(b, service, mode);
+  });
 }
