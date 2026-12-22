@@ -123,7 +123,7 @@ for local model servers (`local_scan_llm_servers`) only runs when "Scan for loca
 | Screen | What it does |
 |---|---|
 | `welcome` | Emblem, "Start Local WorkFort", quiet "Connect to a team fort…". |
-| `provider` | One row per provider in `lib/onboarding/providers.ts` (OpenAI, Antigravity, Claude, local or compatible model), then quiet "Skip for now". A row opens its next screen at once (#workfort-product#232, approved #workfort-product#246). GitHub Copilot joins the list with wi_e9265784, once Flow can run its workers. |
+| `provider` | One row per provider in `lib/onboarding/providers.ts` (OpenAI, Antigravity, Claude, GitHub Copilot, local or compatible model), then quiet "Skip for now". A row opens its next screen at once (#workfort-product#232, approved #workfort-product#246). GitHub Copilot has no API key, so its row opens `connect-copilot` directly, and it shows only when `kinds` of the login keeper in `local-stack.json` lists `github-copilot`. |
 | `connect-method` | For OpenAI, Antigravity and Claude: "How do you want to connect?" with **Subscription** (sign in with the ChatGPT, Google or Claude account) and **API key**. Subscription is offered only while its keeper is on and has its key: the auth keeper for ChatGPT, the login keeper for the other two. Without it the row opens `connect-key` directly. Local skips the question. |
 | `connect-chatgpt` | The ChatGPT subscription. Nothing is downloaded: "Continue with ChatGPT" creates the Hive account (`openai-chatgpt`), and the app signs in through the browser ([provider sign-in](frontend/provider-sign-in.md)). |
 | `connect-key` | One key field, Enter or Next. When the provider answers `model_not_found`, the form comes back with the reason and one extra field, **Model**, filled with the model that was tried; Next tests again with what it holds. Never shown otherwise. |
@@ -327,7 +327,12 @@ dropped capabilities, restart policy, the proxy settings from its own `workfort-
   removes it.
 - **Hive and Flow** hear of it only when it is on and this install has its key: `HIVE_DEFAULT_LOGIN_KEEPER=login-keeper`
   and `FLOW_LOCAL_LOGIN_KEEPER_DIR=<the folder as the host sees it>`.
-- Copilot is not part of it (wi_e9265784).
+- **Account kinds:** `kinds` in `local-stack.json` lists what the pinned image signs in (`claude-acp`, `agy-acp`), and
+  `local_status` passes it on. **Copilot is not in it yet:** Adjutant `v0.84.3` reads a Copilot sign-in from
+  `<folder>/<credential_ref>/github-token`, but its login keeper skips `github-copilot` accounts, so nothing would show a
+  link or write that file. The wizard's side is built (wi_e9265784): a link and a one-time code from Hive's sign-in request
+  with `needs_input` false. To switch it on, pin the first Adjutant release whose login keeper serves `github-copilot`
+  (it also has to report the account's models to Hive) and add `github-copilot` to `kinds`.
 
 #### Switching keepers on for testing
 

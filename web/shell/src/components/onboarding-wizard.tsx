@@ -25,6 +25,7 @@ const PROXY_BUTTON: readonly Screen[] = [
   'connect-chatgpt',
   'connect-download',
   'connect-claude',
+  'connect-copilot',
   'connect-local',
   'connect-local-found',
 ];
@@ -357,6 +358,12 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
           <symbol id="wz-claude" viewBox="0 0 24 24">
             <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" />
           </symbol>
+          <symbol id="wz-branch" viewBox="0 0 24 24">
+            <circle cx="6" cy="6" r="2" />
+            <circle cx="6" cy="18" r="2" />
+            <circle cx="18" cy="8" r="2" />
+            <path d="M6 8v8M18 10c0 4-6 3-10 7" />
+          </symbol>
           <symbol id="wz-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
         </defs>
       </svg>
@@ -563,6 +570,26 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
             </section>
           </void-deck-item>
 
+          {/* connect-copilot */}
+          <void-deck-item name="connect-copilot">
+            <section class="wizard__screen">
+              <h1 data-void-type="title">Connect GitHub Copilot</h1>
+              <FormError screen="connect-copilot" />
+              <p class="wizard__muted">
+                WorkFort downloads GitHub Copilot from the official GitHub release site, about 150 MB.
+              </p>
+              <p class="wizard__muted">Every agent using this account can read its sign-in folder.</p>
+              <void-button
+                variant="filled"
+                size="lg"
+                data-wizard-download
+                onClick={() => ctl.downloadAndSignIn()}
+              >
+                Download &amp; Sign In
+              </void-button>
+            </section>
+          </void-deck-item>
+
           {/* sign-in: not in the approved design */}
           <void-deck-item name="sign-in">
             <Show when={st().signIn}>
@@ -707,6 +734,11 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                           </div>
                         </div>
                       )}
+                    </Show>
+                    <Show when={v().waiting}>
+                      <p class="wizard__muted" role="status" data-signin-waiting>
+                        Waiting for you to finish there. WorkFort goes on by itself.
+                      </p>
                     </Show>
                     <Show when={copyFailed()}>
                       {(text) => (

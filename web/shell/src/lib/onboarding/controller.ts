@@ -69,6 +69,7 @@ export type Screen =
   | 'connect-chatgpt'
   | 'connect-download'
   | 'connect-claude'
+  | 'connect-copilot'
   | 'sign-in'
   | 'starting'
   | 'ready'
@@ -126,7 +127,7 @@ export interface WizardDeps {
   openTeamFort(): void;
   /** `local_status`: which keepers this install has. */
   localStatus(): Promise<LocalStatus>;
-  /** `local_download_tools` for `antigravity` or `claude`. */
+  /** `local_download_tools` for `antigravity`, `claude` or `github_copilot`. */
   downloadTools(kind: ProgramTools['kind']): Promise<LocalToolsRun>;
   /** Hive's catalog (accounts, sign-in, models, team default). */
   hive: HiveApi;
@@ -273,7 +274,7 @@ export class WizardController {
   private booting: Promise<void> | null = null;
   private unlisten: (() => void) | null = null;
   private disposed = false;
-  /** The Antigravity or Claude connection that is under way. */
+  /** The connection of a subscription that is under way. */
   private program: ProgramRun | null = null;
 
   constructor(private readonly deps: WizardDeps) {}
@@ -515,18 +516,22 @@ export class WizardController {
     const row = this.s.rows.find((r) => r.id === rowId);
     if (!row) return;
     this.set({ rowId: row.id });
-    if (row.subscription) this.go('connect-method');
-    else this.openDirect(row.direct);
+    if (row.subscription && row.direct) this.go('connect-method');
+    else if (row.subscription) this.openProgram(row.subscription);
+    else if (row.direct) this.openDirect(row.direct);
   }
 
   /** A row on the "How do you want to connect?" screen. */
   connectWith(method: 'subscription' | 'key'): void {
     const row = this.s.rows.find((r) => r.id === this.s.rowId);
     if (!row || this.s.screen !== 'connect-method') return;
-    if (method === 'key') return this.openDirect(row.direct);
-    if (!row.subscription) return;
-    this.set({ providerId: row.subscription.id, formError: null, modelPrompt: null, prefill: null, signIn: null });
-    this.go(row.subscription.screen);
+    if (method === 'key' && row.direct) this.openDirect(row.direct);
+    if (method === 'subscription' && row.subscription) this.openProgram(row.subscription);
+  }
+
+  private openProgram(option: ProgramOption): void {
+    this.set({ providerId: option.id, formError: null, modelPrompt: null, prefill: null, signIn: null });
+    this.go(option.screen);
   }
 
   private openDirect(option: ProviderOption): void {
@@ -684,7 +689,9 @@ export class WizardController {
     }
     if (this.disposed) return;
     const rows = rowsFor(status);
-    const same = rows.every((r, i) => r.subscription === this.s.rows[i]?.subscription);
+    const same =
+      rows.length === this.s.rows.length &&
+      rows.every((r, i) => r.id === this.s.rows[i].id && r.subscription === this.s.rows[i].subscription);
     if (!same) this.set({ rows });
   }
 
@@ -1083,7 +1090,7 @@ export class WizardController {
         // A 403 or a broken answer is not "no list yet".
         if (err instanceof HiveError && err.status !== 404) throw err;
       }
-      if (!this.alive(run)) return listedModel(run.option, []);
+      if (!this.alive(run)) return '';
       if (listed.length > 0) return listedModel(run.option, listed);
       if (Date.now() + SIGN_IN_POLL_MS > deadline) return listedModel(run.option, []);
       await new Promise<void>((resolve) => setTimeout(resolve, SIGN_IN_POLL_MS));

@@ -34,6 +34,15 @@ function keeperStatus(over: Partial<LocalStatus> = {}, keeper: Record<string, un
   } as LocalStatus;
 }
 
+/** A login keeper that also serves Copilot. */
+const copilotStatus = (keeper: Record<string, unknown> = {}) =>
+  keeperStatus({
+    keepers: [
+      { name: 'auth-keeper', enabled: true, has_key: true, state: 'running' },
+      { name: 'login-keeper', enabled: true, has_key: true, state: 'running', kinds: ['claude-acp', 'agy-acp', 'github-copilot'], ...keeper },
+    ],
+  });
+
 function request(over: Record<string, unknown> = {}) {
   return {
     request_id: 'req-1',
@@ -166,7 +175,7 @@ function build(
     openGeneral: () => {},
     openTeamFort: () => {},
     localStatus: typeof status === 'function' ? status : async () => status,
-    downloadTools: async (kind) => (w.calls.push(`download:${kind}`), kind === 'claude' ? tools({}, ['claude', 'claude-agent-acp']) : tools()),
+    downloadTools: async (kind) => (w.calls.push(`download:${kind}`), tools({}, { claude: ['claude', 'claude-agent-acp'], antigravity: ['agy'], github_copilot: ['copilot'] }[kind])),
     hive,
     signInChatGpt: async (a) => (w.calls.push(`chatgpt:${a}`), { status: 'delivered' }),
     cancelChatGpt: () => void w.calls.push('chatgpt-cancel'),
@@ -222,9 +231,10 @@ describe('the rows', () => {
   const all = ['openai', 'antigravity', 'claude'];
 
   it('one row per provider, in order, whatever the keepers are', () => {
-    const labels = ['OpenAI', 'Antigravity', 'Claude', 'Local or compatible model'];
+    const labels = ['OpenAI', 'Antigravity', 'Claude', 'GitHub Copilot', 'Local or compatible model'];
     expect(ALL_ROWS.map((r) => r.label)).toEqual(labels);
-    expect(rowsFor(null).map((r) => r.label)).toEqual(labels);
+    // Copilot has no API key: without its sign-in there is no row.
+    expect(rowsFor(null).map((r) => r.label)).toEqual(labels.filter((l) => l !== 'GitHub Copilot'));
     expect(ALL_ROWS.filter((r) => r.tag).map((r) => r.id)).toEqual(['openai', 'antigravity']);
   });
 
@@ -285,18 +295,142 @@ describe('the rows', () => {
     expect(c.state.screen).toBe('provider');
   });
 
-  it('never offers Copilot, whatever Hive returns', async () => {
+  it('Copilot shows only when its keeper lists the kind', () => {
+    const ids = (s: LocalStatus | null) => rowsFor(s).map((r) => r.id);
+    expect(ids(copilotStatus())).toEqual(['openai', 'antigravity', 'claude', 'copilot', 'local']);
+    const without = ['openai', 'antigravity', 'claude', 'local'];
+    // An app or a keeper that doesn't say, or that serves only the other two.
+    expect(ids(keeperStatus())).toEqual(without);
+    expect(ids(keeperStatus({}, { kinds: [] }))).toEqual(without);
+    expect(ids(keeperStatus({}, { kinds: ['claude-acp', 'agy-acp'] }))).toEqual(without);
+    expect(ids(copilotStatus({ enabled: false }))).toEqual(without);
+    expect(ids(copilotStatus({ has_key: false }))).toEqual(without);
+    expect(ids(null)).toEqual(without);
+  });
+
+  it('a listed kind is needed for the others too, once a keeper lists any', () => {
+    const s = keeperStatus({
+      keepers: [{ name: LOGIN_KEEPER, enabled: true, has_key: true, state: 'running', kinds: ['agy-acp'] }],
+    });
+    expect(rowSubs(s)).toEqual(['antigravity']);
+  });
+
+  it('nothing Hive returns offers Copilot', async () => {
     const world = makeWorld({ accounts: [{ name: 'copilot', kind: 'github-copilot', keeper: 'login-keeper' }] });
     world.w.settings = { default_login_keeper: 'login-keeper', local_worker_team_id: 'team-1', providers: ['github-copilot'] };
-    const { c } = await atConnect('antigravity', {}, world);
-    expect(c.state.rows.map((r) => r.id)).not.toContain('github-copilot');
-    expect(c.state.rows.map((r) => r.label.toLowerCase()).join()).not.toContain('copilot');
-    c.choose('github-copilot');
-    expect(c.state.screen).toBe('connect-download');
-    c.back();
-    c.back();
+    const { c } = build(world);
+    await c.init();
+    c.startLocal();
+    await flush();
+    expect(c.state.rows.map((r) => r.id)).not.toContain('copilot');
     c.choose('copilot');
     expect(c.state.screen).toBe('provider');
+  });
+});
+
+describe('GitHub Copilot', () => {
+  const CODE = 'WDJB-MJHT';
+  const deviceRequest = (over: Record<string, unknown> = {}) =>
+    request({ account_id: 'copilot', url: 'https://github.com/login/device', user_code: CODE, needs_input: false, ...over });
+  const pending = (over: Record<string, unknown> = {}): SignInSnapshot => ({
+    state: 'sign_in_required',
+    connected: false,
+    start_requested_at: START.toISOString(),
+    request: deviceRequest(over),
+  });
+
+  async function atCopilot(world = makeWorld()) {
+    const b = build(world, { status: copilotStatus() });
+    await b.c.init();
+    b.c.startLocal();
+    await flush();
+    b.c.choose('copilot');
+    return { ...b, world };
+  }
+  async function atCode(world = makeWorld()) {
+    const b = await atCopilot(world);
+    b.c.downloadAndSignIn();
+    await flush();
+    b.w.snap = pending();
+    await wait(SIGN_IN_POLL_MS);
+    return b;
+  }
+
+  it('opens its screen without asking how to connect, and downloads nothing yet; Back returns', async () => {
+    const { c, w } = await atCopilot();
+    expect(c.state.screen).toBe('connect-copilot');
+    expect(w.calls).toEqual([]);
+    c.back();
+    expect(c.state.screen).toBe('provider');
+  });
+
+  it('downloads copilot, creates its account and starts the sign-in', async () => {
+    const { c, w } = await atCopilot();
+    c.downloadAndSignIn();
+    await flush();
+    expect(w.calls.slice(0, 6)).toEqual([
+      'download:github_copilot',
+      'settings',
+      'listAccounts',
+      'createAccount:copilot:github-copilot:login-keeper',
+      'getSignIn',
+      'start:copilot',
+    ]);
+    expect(c.state.screen).toBe('sign-in');
+    expect(c.state.signIn).toMatchObject({ product: 'GitHub Copilot', preparing: true, waiting: false });
+  });
+
+  it('shows the link and the code, waits, and takes no answer', async () => {
+    const { c, w } = await atCode();
+    expect(c.state.signIn).toMatchObject({
+      url: 'https://github.com/login/device',
+      userCode: CODE,
+      waiting: true,
+      needsInput: false,
+      checking: false,
+      preparing: false,
+    });
+    await c.submitSignInAnswer('anything');
+    expect(w.sealed).toEqual([]);
+    // Still waiting as long as the request is open.
+    await wait(10 * MIN);
+    expect(c.state.signIn).toMatchObject({ waiting: true, userCode: CODE });
+  });
+
+  it('goes on by itself once the keeper has the token, with the first listed model', async () => {
+    const { c, w, states } = await atCode();
+    w.models = [{ id: 'hidden', hidden: true }, { id: 'copilot-listed-one' }, { id: 'copilot-listed-two' }];
+    w.snap = { state: 'connected', connected: true };
+    await wait(SIGN_IN_POLL_MS);
+    expect(c.state.screen).toBe('ready');
+    expect(w.saved).toEqual({ account: 'copilot', model: 'copilot-listed-one' });
+    expect(leaks(c, states)).not.toContain(CODE);
+  });
+
+  it('without a model list it says so and saves nothing; Try again needs no new sign-in', async () => {
+    const { c, w } = await atCode();
+    w.snap = { state: 'connected', connected: true };
+    await wait(SIGN_IN_POLL_MS + MIN);
+    expect(c.state.signIn?.finishError).toContain('models has not arrived yet');
+    expect(w.saved).toBeNull();
+    w.models = [{ id: 'late-model' }];
+    await c.retryFinish();
+    expect(c.state.screen).toBe('ready');
+    expect(w.saved?.model).toBe('late-model');
+    expect(w.calls.filter((x) => x.startsWith('start:'))).toEqual(['start:copilot']);
+  });
+
+  it('a refusal shows the reason, a code that ran out says so, and Try again gets a new code', async () => {
+    const { c, w } = await atCode();
+    w.snap = { state: 'failed', connected: false, reason: 'access was denied' };
+    await wait(SIGN_IN_POLL_MS);
+    expect(c.state.signIn).toMatchObject({ failedReason: 'Access was denied', waiting: false, userCode: null });
+    w.snap = { ...pending({ request_id: 'req-2', user_code: 'NEW1-CODE' }) };
+    await c.signInTryAgain();
+    await wait(SIGN_IN_POLL_MS);
+    expect(c.state.signIn).toMatchObject({ userCode: 'NEW1-CODE', waiting: true, failedReason: null });
+    await wait(31 * MIN);
+    expect(c.state.signIn).toMatchObject({ expired: true, waiting: false, userCode: null });
   });
 });
 
