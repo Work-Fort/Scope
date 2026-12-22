@@ -1,4 +1,4 @@
-import { createMemo, Loading, Errored, Show, onCleanup, createEffect, type Component } from 'solid-js';
+import { createMemo, createSignal, Loading, Errored, Show, onCleanup, createEffect, type Component } from 'solid-js';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { loadServiceModule, type ServiceModule } from '../lib/remotes';
 import {
@@ -26,6 +26,8 @@ const ServiceMount: Component<{
   const serviceName = createMemo(() => props.name);
   const mod = createMemo(() => loadServiceModule(serviceName()));
 
+  const [mountFailed, setMountFailed] = createSignal(false);
+
   let currentMod: ServiceModule | null = null;
 
   // Mount/unmount when the module changes (triggered by the service name
@@ -37,6 +39,7 @@ const ServiceMount: Component<{
       effect: (m) => {
         if (currentMod === m) return;
         props.onModule?.(m);
+        setMountFailed(false);
 
         // Unmount previous
         if (currentMod && containerRef) {
@@ -59,12 +62,22 @@ const ServiceMount: Component<{
           : `${pathname}${search}${location.hash}`;
 
         // Mount new
-        m.mount(containerRef, {
-          fort,
-          apiBase: `/forts/${fort}/api/${props.name}`,
-          connected: props.connected,
-          route,
-        });
+        try {
+          m.mount(containerRef, {
+            fort,
+            apiBase: `/forts/${fort}/api/${props.name}`,
+            connected: props.connected,
+            route,
+          });
+        } catch (e) {
+          // An uncaught error here would halt the whole shell, including the
+          // "Update containers" card that replaces an outdated service.
+          console.error(`${props.name}: its UI failed to mount`, e);
+          containerRef.innerHTML = '';
+          props.onModule?.(null);
+          setMountFailed(true);
+          return;
+        }
         currentMod = m;
 
         if (deliver) {
@@ -111,6 +124,12 @@ const ServiceMount: Component<{
             </void-banner>
           }
         >
+          <Show when={mountFailed()}>
+            <Unavailable
+              label={props.label}
+              message="Its interface failed to start. It may need an update: update the service, then reload."
+            />
+          </Show>
           <div ref={containerRef} style="display:contents" />
         </Show>
       </Loading>

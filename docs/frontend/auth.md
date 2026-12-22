@@ -32,4 +32,4 @@ To migrate a remote that still uses it:
 1. Get the user from your own service, as above.
 2. Remove every `@workfort/auth` import, the `shared` entry in `vite.config.ts`, and the dependency.
 
-Sharkfin's UI needs `v0.132.1` or later: earlier releases import `@workfort/auth` and don't mount in this shell. Update the fort's Sharkfin before the desktop or Android app. Local WorkFort pins a compatible release.
+Sharkfin's UI needs `v0.132.1` or later: earlier releases import `@workfort/auth` and don't mount in this shell. Update the fort's Sharkfin before the desktop or Android app. Local WorkFort pins a compatible release, but keeps the old one until the user clicks **Update containers**. Until then the shell shows Chat as unavailable.

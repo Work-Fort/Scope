@@ -57,11 +57,12 @@ function mockStackUpdates(data: { stale: unknown; current: unknown; workers: unk
 
 const card = (page: Page) => page.locator('.shell-banners > void-banner', { hasText: 'Local WorkFort' });
 
-async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark'): Promise<ShellHarness> {
+async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark', setup?: () => Promise<void>): Promise<ShellHarness> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
   await page.clock.install();
   const h = new ShellHarness(page, 'tauri');
   await h.install();
+  await setup?.();
   await page.addInitScript(mockStackUpdates, { stale: STALE, current: CURRENT, workers: WORKERS });
   await page.goto(CHAT_PATH);
   await h.waitForShell();
@@ -97,6 +98,32 @@ test('the card leads to a confirmed update with per-step progress', async ({ pag
   await expect(hive.locator('[data-local-stack-badge]')).toHaveText('Up to date');
   await expect(page.locator('[data-local-stack="status"]')).toContainText('Everything is up to date');
   expect(await page.evaluate(() => (window as any).__stackApplied)).toEqual([false, true]);
+});
+
+test('the card still appears when an outdated service UI throws at mount', async ({ page }) => {
+  // A UI that needs a share this shell no longer provides, as Sharkfin before
+  // v0.132.1 does. An uncaught mount error would halt the whole shell.
+  await openShell(page, 'dark', async () => {
+    await page.route(
+      (url) => url.pathname === '/forts/home/api/chat/ui/remoteEntry.js',
+      (route) =>
+        route.fulfill({
+          contentType: 'text/javascript',
+          body: `
+            const mod = {
+              manifest: { name: 'chat', label: 'Chat', route: '/chat', display: 'nav' },
+              mount() { throw new TypeError('getAuthClient is not a function'); },
+              unmount() {},
+            };
+            export const init = () => {};
+            export const get = async () => () => mod;
+          `,
+        }),
+    );
+  });
+  await expect(page.locator('void-error-fallback')).toContainText('Chat is unavailable');
+  await card(page).getByText('Update containers').click();
+  await expect(page.locator('[data-local-stack-confirm]')).toContainText('wi_42');
 });
 
 test('closing the card keeps it away for that set of updates', async ({ page }) => {
