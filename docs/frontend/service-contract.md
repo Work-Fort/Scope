@@ -497,6 +497,11 @@ the replay cursor, and the bell's **Mark all read** does not touch it. Scope
 forgets a service's count when the service goes away or offline, and on
 sign-out.
 
+Which items count is the service's decision. For Flow the user picks how soon
+an item must be due (Settings → Notifications: **Count items due within**);
+Flow stores it (`badge_due_within` on `GET`/`PATCH /v1/me/preferences`) and
+sends the badge again.
+
 ![9-dot launcher button with a badge, light theme](images/app-launcher-trigger-light.png)
 ![Launcher with Flow = 3, light theme](images/app-launcher-open-light.png)
 ![Launcher with Flow = 3, dark theme](images/app-launcher-open-dark.png)

@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { timestampDate } from '@bufbuild/protobuf/wkt';
 import type { ListPromotedWebBundlesResponse, PromotedWebBundle } from '@workfort/proto';
 import { ArcadeError, arcadeBase, arcadeService, coverUrl, listArcadeGames } from '../lib/arcade';
-import { AppLaunchError, launchApp } from '../lib/app-launch';
+import { AppLaunchError, launchApp, type AppBuild } from '../lib/app-launch';
 import { voidOn } from '../lib/void-events';
 import { GamepadIcon } from './app-icon';
 
@@ -12,7 +12,7 @@ const SEARCH_DELAY_MS = 250;
 const SHORT_CONTROLS = 3;
 
 /** What to tell the player when a game didn't start: title and explanation. */
-function launchProblem(code: string): [string, string] {
+export function launchProblem(code: string): [string, string] {
   switch (code) {
     case 'no_access':
       return ["You can't play this game", "It's gone, or you don't have access to it any more."];
@@ -41,23 +41,36 @@ function launchProblem(code: string): [string, string] {
   }
 }
 
-const PlayGame: Component<{ game: PromotedWebBundle; title: string; fort: string }> = (props) => {
-  const [starting, setStarting] = createSignal(false);
+/** Starts builds of games and keeps the last problem. */
+export function createPlayer<T extends AppBuild>(
+  fort: () => string,
+  explain: (code: string, build: T) => [string, string] = launchProblem,
+) {
+  const [starting, setStarting] = createSignal<T | null>(null);
   const [problem, setProblem] = createSignal<[string, string] | null>(null);
-
   // `launchApp` opens the tab, so nothing may be awaited before it.
-  const play = () => {
-    const p = props.game.promotion;
-    if (starting() || !p) return;
-    setStarting(true);
+  const play = (build: T, title: string) => {
+    if (starting()) return;
+    setStarting(() => build);
     setProblem(null);
-    launchApp(props.fort, { projectId: p.projectId, appId: p.appId, digest: p.digest }, props.title)
+    launchApp(fort(), { projectId: build.projectId, appId: build.appId, digest: build.digest }, title)
       .catch((e) => {
         const code = e instanceof AppLaunchError ? e.code : '';
         console.warn(`Could not start a game: ${code || 'unknown error'}`);
-        setProblem(launchProblem(code));
+        setProblem(explain(code, build));
       })
-      .finally(() => setStarting(false));
+      .finally(() => setStarting(null));
+  };
+  return { starting, problem, play };
+}
+
+export const PlayGame: Component<{ game: PromotedWebBundle; title: string; fort: string }> = (props) => {
+  const player = createPlayer(() => props.fort);
+  const { problem } = player;
+  const starting = () => player.starting() !== null;
+  const play = () => {
+    const p = props.game.promotion;
+    if (p) player.play(p, props.title);
   };
 
   return (
@@ -85,7 +98,7 @@ const PlayGame: Component<{ game: PromotedWebBundle; title: string; fort: string
   );
 };
 
-const GameCover: Component<{ src?: string }> = (props) => {
+export const GameCover: Component<{ src?: string }> = (props) => {
   const [failed, setFailed] = createSignal(false);
   return (
     <div class="arcade__cover">
@@ -106,9 +119,24 @@ const GameCover: Component<{ src?: string }> = (props) => {
   );
 };
 
+/** What a game is called: its build's title, else its project. */
+export const gameTitle = (game: PromotedWebBundle | undefined): string =>
+  game?.launch?.title || game?.projectName || 'Untitled game';
+
 const GameCard: Component<{ game: PromotedWebBundle; base: string; fort: string; onTeam: (id: string) => void }> = (props) => {
+  const navigate = useNavigate();
+  const page = () => {
+    const p = props.game.promotion;
+    return p && `/forts/${[props.fort, 'arcade', p.projectId, p.appId].map(encodeURIComponent).join('/')}`;
+  };
+  const open = (e: MouseEvent) => {
+    const href = page();
+    if (!href || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    navigate(href);
+  };
   const [allControls, setAllControls] = createSignal(false);
-  const title = () => props.game.launch?.title || props.game.projectName || 'Untitled game';
+  const title = () => gameTitle(props.game);
   const team = () => props.game.teamDisplayName || props.game.teamId;
   const controls = () => props.game.launch?.controls ?? [];
   const shown = () => (allControls() ? controls() : controls().slice(0, SHORT_CONTROLS));
@@ -121,7 +149,9 @@ const GameCard: Component<{ game: PromotedWebBundle; base: string; fort: string;
       <void-card-body>
         <GameCover src={coverUrl(props.base, props.game)} />
         <div class="arcade__info">
-          <h3 class="arcade__game-title">{title()}</h3>
+          <h3 class="arcade__game-title">
+            <a href={page()} onClick={open} data-action="open">{title()}</a>
+          </h3>
           <PlayGame game={props.game} title={title()} fort={props.fort} />
           <Show when={props.game.teamId}>
             <void-button

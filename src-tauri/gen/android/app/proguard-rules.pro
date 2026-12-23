@@ -35,3 +35,8 @@
 -keepclasseswithmembernames class com.workfort.app.MediaDownloadNative {
     native <methods>;
 }
+
+# Notification frames for the bell, implemented in Rust (android_bell.rs).
+-keepclasseswithmembernames class com.workfort.app.BellNative {
+    native <methods>;
+}

@@ -5,7 +5,7 @@
  * screenshots.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { answerRead, bundlesBody, FORT, HIVE, LONG_VERSION, serviceEntry } from '../src/access/fixture';
+import { answerRead, bundleBody, bundlesBody, FORT, HIVE, LONG_VERSION, serviceEntry } from '../src/access/fixture';
 
 const SHOTS = process.env.ACCESS_SHOTS;
 const EDITOR = `/forts/${FORT}/access/service/combine`;
@@ -115,6 +115,20 @@ for (const theme of ['dark', 'light'] as const) {
   });
 }
 
+for (const theme of ['dark', 'light'] as const) {
+  test(`a service that keeps no history yet says so quietly (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await stub(page, theme);
+    await page.route((u) => u.pathname.endsWith('/policy/shared/revisions'), (r) => r.fulfill({ status: 404, body: 'no such route' }));
+    await page.goto(EDITOR);
+    await page.getByRole('tab', { name: 'History' }).click();
+    await expect(page.getByText('Combine doesn’t keep a history here yet.')).toBeVisible();
+    await expect(page.locator('void-banner[color="error"]')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    await shot(page, `no-history-${theme}`);
+  });
+}
+
 test('lists stay short and typing stays quick with 1,200 people and agents', async ({ page }) => {
   await stub(page);
   await page.goto(EDITOR);
@@ -174,13 +188,46 @@ test('the bundles page shows who has a bundle and what it allows', async ({ page
   await expect(page.getByText(/Role auditor/)).toBeVisible();
 });
 
-interface Write { method: string; path: string; body: any }
+for (const theme of ['dark', 'light'] as const) {
+  test(`a bundle the caller may not change is read-only (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 860 });
+    const writes = await stub(page, theme);
+    // Hive leaves a false `can_replace` out.
+    await page.route((u) => u.pathname === `${HIVE}/policy/bundles/service-admin`, (r) => r.fulfill({ json: bundleBody('service-admin', false) }));
+    await page.goto(`/forts/${FORT}/access/bundles?name=service-admin`);
+    const banner = page.getByText('bundle and what it allows, but not change it.');
+    const change = page.getByRole('button', { name: /^(Give to|Remove|Create|New)/ });
+    await expect(banner).toBeVisible();
+    await expect(page.getByText('Combine: Act for another person')).toBeVisible();
+    await expect(change).toHaveCount(0);
+    await shot(page, `bundle-read-only-${theme}`);
+    await search(page, /Search 1,2\d\d teams/).fill('kaia ito');
+    await expect(page.getByText('kaia-ito', { exact: true })).toBeVisible();
+    await expect(change).toHaveCount(0);
+    await search(page, 'Search capabilities in every service').fill('push code');
+    const push = page.getByRole('checkbox', { name: /^Push code/ });
+    await expect(push).toBeVisible();
+    await expect(push).toBeDisabled();
+    await push.scrollIntoViewIfNeeded();
+    await shot(page, `bundle-read-only-allows-${theme}`);
+
+    // Another bundle has its own answer.
+    await page.getByRole('combobox', { name: 'Bundle' }).selectOption('reader');
+    await expect(page.getByRole('button', { name: 'Give to kaia-ito' })).toBeVisible();
+    await expect(banner).toHaveCount(0);
+    await expect(push).toBeEnabled();
+    expect(writes).toEqual([]);
+  });
+}
+
+interface Write { method: string; path: string; body: any; tag?: string }
 async function writable(page: Page, answer: (w: Write) => { status?: number; json?: unknown } | undefined): Promise<Write[]> {
   const writes: Write[] = [];
   await page.route((u) => /\/(policy\/shared|v1\/policy)/.test(u.pathname), (route) => {
     const request = route.request();
     if (request.method() === 'GET') return route.fallback();
-    const write = { method: request.method(), path: new URL(request.url()).pathname, body: request.postDataJSON() };
+    const tag = request.headers()['if-match'];
+    const write = { method: request.method(), path: new URL(request.url()).pathname, body: request.postDataJSON(), ...(tag ? { tag } : {}) };
     writes.push(write);
     const { status = 200, json = {} } = answer(write) ?? {};
     return route.fulfill(status === 204 ? { status } : { status, json });
@@ -287,6 +334,7 @@ test('gives, takes and changes a bundle, one update at a time', async ({ page })
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
   const hive = `/forts/${FORT}/api/hive/v1/policy`;
+  // This Hive sends no ETag, as before v0.98.0, so no update has an If-Match.
   expect(writes).toEqual([
     { method: 'PUT', path: `${hive}/bundles/reader`, body: expect.objectContaining({ grants: [{ permission: '*:*:read' }, { permission: 'combine:repo:write' }] }) },
     { method: 'POST', path: `${hive}/assignments`, body: { bundle: 'reader', principals: ['kaia-ito'] } },
@@ -294,34 +342,51 @@ test('gives, takes and changes a bundle, one update at a time', async ({ page })
   ]);
 });
 
-/** Hive that keeps what it is sent. `before` can change it first, and answer with an error or 'lost': saved, but no answer. */
+/**
+ * Hive that keeps what it is sent. `before` can change it first, and answer
+ * with an error or 'lost': saved, but no answer. As the real one, it has a tag
+ * for all bundles, which the shared listing doesn't send. `theirs` saves as
+ * another admin.
+ */
 async function hive(page: Page, before: (w: Write, n: number) => number | 'lost' | undefined) {
   const state = structuredClone(bundlesBody) as { bundles: any[]; assignments: any[] };
   const writes: Write[] = [];
+  let revision = 7;
+  const headers = () => ({ etag: `"${revision}"` });
+  const theirs = (change: () => void) => { change(); revision += 1; };
   await page.route((u) => u.pathname.startsWith(`${HIVE}/policy/`), (route) => {
     const request = route.request();
-    if (request.method() === 'GET') return route.fulfill({ json: state });
-    const write = { method: request.method(), path: new URL(request.url()).pathname, body: request.postDataJSON() };
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'GET') {
+      if (path.endsWith('/shared/bundles')) return route.fulfill({ json: state });
+      const one = state.bundles.find((b) => path === `${HIVE}/policy/bundles/${b.name}`);
+      return route.fulfill({ json: one ? { ...one, can_replace: true, revision } : { bundles: state.bundles }, headers: headers() });
+    }
+    const write = { method: request.method(), path, body: request.postDataJSON(), tag: request.headers()['if-match'] };
     writes.push(write);
     const refused = before(write, writes.length);
     if (typeof refused === 'number') return route.fulfill({ status: refused, json: { error: 'Hive is busy.' } });
+    if (write.tag !== `"${revision}"`) return route.fulfill({ status: 409, json: { detail: 'stale revision' }, headers: headers() });
+    revision += 1;
     const id = decodeURIComponent(write.path.split('/').at(-1)!);
     if (write.method === 'PUT') state.bundles = state.bundles.map((b) => (b.name === id ? write.body : b));
     if (write.method === 'POST') state.assignments.push({ ...write.body, id: `new-${writes.length}` });
     if (write.method === 'DELETE') state.assignments = state.assignments.filter((a) => a.id !== id);
-    return refused === 'lost' ? route.abort() : route.fulfill({ json: {} });
+    return refused === 'lost' ? route.abort() : route.fulfill({ json: {}, headers: headers() });
   });
-  return { state, writes };
+  return { state, writes, theirs };
 }
 
 test('trying a partly saved change again keeps what someone else changed in between', async ({ page }) => {
   await stub(page);
-  const { state, writes } = await hive(page, (_, n) => {
+  const { state, writes, theirs } = await hive(page, (_, n) => {
     if (n !== 2) return undefined;
     // Another admin changes the same bundle and its holders, and then this update fails.
-    const reader = state.bundles.find((b) => b.name === 'reader');
-    reader.grants = [...reader.grants, { permission: 'combine:issue:write' }];
-    state.assignments = [...state.assignments.filter((a) => a.id !== 'reader-team-support-tools'), { id: 'theirs', bundle: 'reader', principals: ['noor-vega'] }];
+    theirs(() => {
+      const reader = state.bundles.find((b) => b.name === 'reader');
+      reader.grants = [...reader.grants, { permission: 'combine:issue:write' }];
+      state.assignments = [...state.assignments.filter((a) => a.id !== 'reader-team-support-tools'), { id: 'theirs', bundle: 'reader', principals: ['noor-vega'] }];
+    });
     return 503;
   });
   const holders = () => state.assignments.filter((a) => a.bundle === 'reader').flatMap((a) => a.principals);
@@ -354,10 +419,10 @@ test('trying a partly saved change again keeps what someone else changed in betw
 
 test('a save starts from what Hive has now, and says so when nothing was saved', async ({ page }) => {
   await stub(page);
-  const { state, writes } = await hive(page, (_, n) => (n === 1 ? 503 : undefined));
+  const { state, writes, theirs } = await hive(page, (_, n) => (n === 1 ? 503 : undefined));
   await page.goto(`/forts/${FORT}/access/bundles?name=reader`);
   await page.getByRole('checkbox', { name: /^Push code/ }).click();
-  state.bundles.find((b) => b.name === 'reader').grants.push({ permission: 'combine:issue:write' });
+  theirs(() => state.bundles.find((b) => b.name === 'reader').grants.push({ permission: 'combine:issue:write' }));
   await page.getByRole('button', { name: 'Review and save' }).click();
   const review = dialogOf(page, 'Review changes to bundles');
   await review.getByRole('button', { name: 'Save changes' }).click();
@@ -367,6 +432,61 @@ test('a save starts from what Hive has now, and says so when nothing was saved',
   expect(writes).toHaveLength(2);
   expect(state.bundles.find((b) => b.name === 'reader').grants).toHaveLength(3);
 });
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`a bundle someone else saves at the same time isn’t overwritten (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await stub(page, theme);
+    const reader = () => state.bundles.find((b) => b.name === 'reader');
+    const { state, writes, theirs } = await hive(page, (_, n) => {
+      // Between what this save read and its first update, and again before the third.
+      if (n === 1) theirs(() => reader().grants.push({ permission: 'combine:issue:write' }));
+      if (n === 3) theirs(() => state.assignments.push({ id: 'theirs', bundle: 'reader', principals: ['noor-vega'] }));
+      return undefined;
+    });
+    const allows = () => reader().grants.map((g: any) => g.permission);
+    const has = (who: string) => state.assignments.some((a) => a.bundle === 'reader' && a.principals.includes(who));
+    await page.goto(`/forts/${FORT}/access/bundles?name=reader`);
+    await expect(page.getByRole('searchbox', { name: /Search 1,2\d\d teams/ })).toBeVisible();
+    await page.getByRole('checkbox', { name: /^Push code/ }).click();
+    await search(page, /Search 1,2\d\d teams/).fill('kaia ito');
+    await page.getByRole('button', { name: 'Give to kaia-ito' }).click();
+    await page.getByRole('button', { name: 'Review and save' }).click();
+    const review = dialogOf(page, 'Review changes to bundles');
+    const saveButton = review.getByRole('button', { name: 'Save changes' });
+    await saveButton.click();
+    await expect(review).toContainText('Someone else changed this in the meantime, so nothing was saved.');
+    await expect(review).toContainText('2 changes');
+    await expect(saveButton).toBeDisabled();
+    expect(allows()).toEqual(['*:*:read', 'combine:issue:write']);
+    expect(writes).toHaveLength(1);
+    await shot(page, `bundle-conflict-${theme}`);
+
+    // Loading keeps both changes, on top of theirs.
+    await review.getByRole('button', { name: 'Load the new version' }).click();
+    await expect(review).toBeHidden();
+    await expect(page.getByRole('region', { name: 'Unsaved changes' })).toContainText('2 unsaved changes');
+    await page.getByRole('button', { name: 'Review and save' }).click();
+    await saveButton.click();
+    await expect(review).toContainText('Someone else changed this in the meantime. 1 of 2 updates were saved. The rest are still here.');
+    await expect(review).not.toContainText('nothing was saved');
+    // Only the one that didn't run is left.
+    await expect(review).toContainText('1 change in 1 place');
+    await expect(review).toContainText('Given to kaia-ito');
+    await expect(review).not.toContainText('Push code');
+    expect([allows(), has('kaia-ito'), has('noor-vega')]).toEqual([['*:*:read', 'combine:issue:write', 'combine:repo:write'], false, true]);
+    await shot(page, `bundle-conflict-partly-${theme}`);
+
+    await review.getByRole('button', { name: 'Load the new version' }).click();
+    await expect(page.getByRole('region', { name: 'Unsaved changes' })).toContainText('1 unsaved change');
+    await page.getByRole('button', { name: 'Review and save' }).click();
+    await saveButton.click();
+    await expect(review).toBeHidden();
+    await expect(page.getByRole('region', { name: 'Unsaved changes' })).toBeHidden();
+    expect([has('kaia-ito'), has('noor-vega')]).toEqual([true, true]);
+    expect(writes.map((w) => [w.method, w.tag])).toEqual([['PUT', '"7"'], ['PUT', '"8"'], ['POST', '"9"'], ['POST', '"10"']]);
+  });
+}
 
 test('an update that was saved without an answer counts as saved', async ({ page }) => {
   await stub(page);

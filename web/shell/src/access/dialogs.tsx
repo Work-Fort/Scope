@@ -165,8 +165,8 @@ export type SaveResult = { report?: ValidationReport } | undefined;
 
 /** Some of the changes were saved before one failed. The message says how many. */
 export class PartlySaved extends AccessError {
-  constructor(message: string) {
-    super(0, message);
+  constructor(message: string, status = 0) {
+    super(status, message);
     this.name = 'PartlySaved';
   }
 }
@@ -178,6 +178,8 @@ export const ReviewDialog: Component<{
   check?: () => Promise<ValidationReport | undefined>;
   onSave: (note: string) => Promise<SaveResult>;
   onClose: () => void; onReload: () => void;
+  /** `onReload` puts the unsaved changes on top of the new version, instead of dropping them. */
+  reloadKeeps?: boolean;
 }> = (props) => {
   const [note, setNote] = createSignal(untrack(() => props.note ?? ''));
   const [report, setReport] = createSignal<ValidationReport | undefined>();
@@ -210,7 +212,8 @@ export const ReviewDialog: Component<{
       <Show when={error()}>
         <Banner color="error">
           <Show when={conflict()} fallback={error() instanceof PartlySaved ? errorText(error()) : `Nothing was saved. ${errorText(error())}`}>
-            Someone else changed this in the meantime, so nothing was saved. Load the new version, then make your changes again.
+            Someone else changed this in the meantime{error() instanceof PartlySaved ? `. ${errorText(error())}` : ', so nothing was saved.'}
+            {props.reloadKeeps ? ' Load the new version, then review your changes again: they are kept.' : ' Load the new version, then make your changes again.'}
           </Show>
         </Banner>
         <Show when={conflict()}>

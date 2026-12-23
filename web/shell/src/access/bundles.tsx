@@ -6,8 +6,9 @@ import {
   BundleAssignmentSchema, BundleSchema, GrantSchema, PolicySchema, type Bundle, type BundleAssignment, type Grant, type TeamDirectory,
 } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
-import { AccessError, getBundles, getCapabilities, getDirectory, giveBundle, saveBundle, takeBundle } from './api';
-import { applyChanges, changesBetween, grantKey, inSteps, isRole, type Changes, type Sets } from './bundle-changes';
+import { AccessError, getBundle, getBundles, getCapabilities, getDirectory } from './api';
+import { applyChanges, changesBetween, grantKey, inSteps, isRole, type Sets } from './bundle-changes';
+import { saveChanges } from './bundle-save';
 import {
   aboutHolder, buildWorld, bundleCapabilities, byCategory, capabilityText, countChanges, findCapability, isUnscoped, isWildcard, matcher,
   number, permissionLabel, plural, scopeText, toService, type DiffGroup, type DiffLine, type Service, type World,
@@ -64,6 +65,26 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
     }) : null;
   });
   const bundle = createMemo(() => draft()?.bundles.find((b) => b.name === picked()) ?? draft()?.bundles[0]);
+  const shown = createMemo(() => bundle()?.name);
+  /** Hive's last answer about one bundle: why it can't be changed, or empty when it can. */
+  const [answer, setAnswer] = createSignal<{ name: string; lock: string } | null>(null);
+  createEffect(
+    // Asks again after each load, since the caller's own access may have changed.
+    () => ({ name: shown(), at: loaded() }),
+    ({ name }) => {
+      if (!name) return undefined;
+      const abort = new AbortController();
+      const say = (lock: string) => { if (!abort.signal.aborted) setAnswer({ name, lock }); };
+      getBundle(untrack(() => props.fort), name, abort.signal).then(
+        (b) => say(b.canReplace ? '' : `You can see who has the ${b.label || name} bundle and what it allows, but not change it.`),
+        () => say('Hive couldn’t say whether you can change this bundle, so nothing in it can be changed for now.'),
+      );
+      return () => abort.abort();
+    },
+  );
+  /** Undefined until Hive has answered for the bundle that is shown. */
+  const lock = () => (answer()?.name === shown() ? answer()?.lock : undefined);
+  const editable = () => lock() === '';
   const mine = createMemo(() => (draft()?.assignments ?? []).filter((a) => a.bundle === bundle()?.name));
   const given = createMemo(() => {
     const map = new Map<string, BundleAssignment[]>();
@@ -119,35 +140,25 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
   });
   const count = () => countChanges(groups());
 
-  const send = (change: Changes, sets: Sets) => {
-    const [b, given, taken] = [change.bundles[0], change.given[0], change.taken[0]];
-    if (b) return saveBundle(props.fort, sets.bundles.find((x) => x.name === b.name)!);
-    return given ? giveBundle(props.fort, given) : takeBundle(props.fort, taken!.id);
-  };
-  /**
-   * Hive takes one change at a time, and a bundle only as a whole. So start
-   * from what it has now, to keep what others changed since the page loaded.
-   * When one fails, the ones before it stay saved and the rest stay unsaved.
-   */
+  /** When an update fails, the ones before it stay saved and the rest stay unsaved. */
   const save = async () => {
-    const hive = await getBundles(props.fort);
-    let now: Sets = { bundles: hive.bundles, assignments: hive.assignments };
-    const wanted = applyChanges(now, difference()!);
-    const steps = inSteps(changesBetween(now, wanted));
-    let done = 0;
-    try {
-      for (const step of steps) { await send(step, wanted); now = applyChanges(now, step); done += 1; }
-    } catch (e) {
+    const { now, wanted, steps, done: saved, error: e } = await saveChanges(props.fort, difference()!);
+    let done = saved;
+    if (e !== undefined) {
       // Known without asking again, in case loading fails too.
       setLoaded((l) => l && ({ ...l, sets: now }));
       setDraft(wanted);
-      const fresh = await load(true);
+      const conflict = e instanceof AccessError && e.conflict;
+      // After someone else's save, the user decides when to load it.
+      const fresh = conflict ? undefined : await load(true);
       // Without an answer, the update may have gone through all the same: look.
       const answered = e instanceof AccessError && e.status > 0;
       if (!answered && fresh && !inSteps(changesBetween(fresh, applyChanges(fresh, steps[done]!))).length) done += 1;
       if (done === steps.length) return undefined;
-      if (!done) throw new AccessError(0, errorText(e));
-      throw new PartlySaved(`${number(done)} of ${number(steps.length)} updates were saved. The rest are still here. ${errorText(e)}`);
+      const status = conflict ? e.status : 0;
+      if (!done) throw new AccessError(status, errorText(e));
+      const count = `${number(done)} of ${number(steps.length)} updates were saved. The rest are still here.`;
+      throw new PartlySaved(conflict ? count : `${count} ${errorText(e)}`, status);
     }
     await load();
     return undefined;
@@ -175,6 +186,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
       <Show when={world() && !bundle()}><p class="quiet">Hive has no bundles yet.</p></Show>
       <Show when={world() && bundle()}>
         <div class="stack bundles">
+          <Show when={lock()}>{(text) => <Banner>{text()}</Banner>}</Show>
           <Show when={!loaded()!.directory}><Banner color="warning">Teams couldn’t be loaded from Hive, so only those who have a bundle are listed.</Banner></Show>
           <Show when={loaded()!.missing.length}>
             <Banner color="warning">What bundles allow in {loaded()!.missing.join(', ')} couldn’t be loaded.</Banner>
@@ -185,7 +197,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
               options={draft()!.bundles.map((b) => ({ value: b.name, label: b.label || b.name }))}
             />
           </void-field>
-          <p class="quiet">{bundle()!.description} A change here reaches {plural(reach(), 'person or agent', 'people and agents')}.</p>
+          <p class="quiet">{bundle()!.description} {editable() ? 'A change here' : 'It'} reaches {plural(reach(), 'person or agent', 'people and agents')}.</p>
           <section class="stack">
             <h2>Given to {plural(given().size, 'team, person or agent', 'teams, people and agents')}</h2>
             <div class="filters">
@@ -210,9 +222,13 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                         <void-row-text><Identity world={world()!} who={h} caption={caption()} /></void-row-text>
                         <Show
                           when={has().length}
-                          fallback={<Button size="sm" label={`Give to ${h.name}`} onPress={() => give(h.id)}>Give</Button>}
+                          fallback={
+                            <Show when={editable()}>
+                              <Button size="sm" label={`Give to ${h.name}`} onPress={() => give(h.id)}>Give</Button>
+                            </Show>
+                          }
                         >
-                          <Show when={has().some((a) => !isRole(a))}>
+                          <Show when={editable() && has().some((a) => !isRole(a))}>
                             <Button variant="ghost" size="sm" label={`Remove from ${h.name}`} onPress={() => take(h.id)}>Remove</Button>
                           </Show>
                         </Show>
@@ -244,17 +260,19 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                           {(c) => (
                             <Described
                               label={grantText(g)} privileged={c().privileged}
-                              description="Gives nothing here: only a rule in the service itself can give this. You can remove it."
+                              description={`Gives nothing here: only a rule in the service itself can give this.${editable() ? ' You can remove it.' : ''}`}
                             />
                           )}
                         </Show>
                       </void-row-text>
-                      <Button
-                        variant="ghost" size="sm" label={`Remove ${g.permission}`}
-                        onPress={() => { const key = grantKey(g); changeBundle((b) => { b.grants = b.grants.filter((x) => grantKey(x) !== key); }); }}
-                      >
-                        Remove
-                      </Button>
+                      <Show when={editable()}>
+                        <Button
+                          variant="ghost" size="sm" label={`Remove ${g.permission}`}
+                          onPress={() => { const key = grantKey(g); changeBundle((b) => { b.grants = b.grants.filter((x) => grantKey(x) !== key); }); }}
+                        >
+                          Remove
+                        </Button>
+                      </Show>
                     </void-row>
                   )}
                 </For>
@@ -292,7 +310,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                                       ].filter(Boolean).join(' ');
                                       return (
                                         <void-checkbox
-                                          prop:checked={allowed().has(c())} prop:disabled={byWildcard()}
+                                          prop:checked={allowed().has(c())} prop:disabled={!editable() || byWildcard()}
                                           ref={voidOn('void-checkbox', 'void-change', (e) => {
                                             const [on, permission] = [e.detail.checked, c().name];
                                             changeBundle((b) => {
@@ -328,7 +346,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
         <ReviewDialog
           title="Review changes to bundles" action="Save changes" back="Keep editing" groups={groups()}
           intro="Bundles work in every service. Services pick up the change within about 15 minutes."
-          onSave={save} onClose={() => setReview(false)} onReload={() => void load()}
+          onSave={save} onClose={() => setReview(false)} onReload={() => void load(true)} reloadKeeps
         />
       </Show>
     </div>

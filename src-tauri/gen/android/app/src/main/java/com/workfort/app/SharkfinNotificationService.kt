@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * `notification_path` (Flow, ...). Those streams authenticate with the fort's OIDC
  * access token and resume from their own replay cursors; on an auth failure the
  * service asks Scope's shell for a refreshed token (`workfort:android-notification-auth`).
+ * Notifications and dismissals also go to the shell's bell ([BellNative]).
  */
 class SharkfinNotificationService : Service() {
     private data class PostedNotification(
@@ -326,9 +327,10 @@ class SharkfinNotificationService : Service() {
                         Log.w(TAG, "Dropped unreadable frame (${stream.service}): ${frame.reason}")
                     }
                     is IncomingFrame.Dismiss -> {
+                        BellNative.apply(this@SharkfinNotificationService, stream.service, text)
                         cancelNotificationsForChannel(stream.service, frame.channel, frame.upToId)
                     }
-                    is IncomingFrame.Message -> handleMessage(stream, frame)
+                    is IncomingFrame.Message -> handleMessage(stream, frame, text)
                 }
             }
 
@@ -378,7 +380,7 @@ class SharkfinNotificationService : Service() {
         })
     }
 
-    private fun handleMessage(stream: Stream, frame: IncomingFrame.Message) {
+    private fun handleMessage(stream: Stream, frame: IncomingFrame.Message, text: String) {
         if (frame.id > 0L) {
             val prevId = if (stream.isSharkfin) {
                 sessionStore.getLastNotificationId()
@@ -389,6 +391,11 @@ class SharkfinNotificationService : Service() {
                 Log.d(TAG, "Skipping duplicate notification ${stream.service} id=${frame.id} <= $prevId")
                 return
             }
+        }
+        // Before the cursor moves, so a kill in between replays the message instead of
+        // losing it; and before suppression, which only silences the tray.
+        BellNative.apply(this, stream.service, text)
+        if (frame.id > 0L) {
             if (stream.isSharkfin) {
                 sessionStore.updateLastNotificationId(frame.id)
             } else {
