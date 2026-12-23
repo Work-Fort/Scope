@@ -1,0 +1,187 @@
+/**
+ * Mock Combine and Flow for one game with a long history: 1,200 builds, two
+ * releases waiting for the user among 40 other approvals.
+ */
+import { create } from '@bufbuild/protobuf';
+import { timestampFromDate } from '@bufbuild/protobuf/wkt';
+import {
+  fromWireJson,
+  GetWebBundleVisibilityResponseSchema,
+  ItemGateSchema,
+  ListWebBundleBuildsResponseSchema,
+  SearchWorkItemsResponseSchema,
+  SetWebBundleVisibilityRequestSchema,
+  SetWebBundleVisibilityResponseSchema,
+  toWireJson,
+  WebBundleErrorSchema,
+  WebBundlePromotionSchema,
+  type PromotedWebBundle,
+} from '@workfort/proto';
+import { answerPromoted, GAMES } from './arcade.fixture';
+
+export const GAME = GAMES[0];
+export const APP = { projectId: GAME.promotion!.projectId, appId: GAME.promotion!.appId };
+export const COMBINE = '/forts/home/api/combine/api/v1/bundles';
+export const FLOW = '/forts/home/api/flow/v1';
+
+/** Stable hex text that looks like a hash. */
+function hex(seed: number, length: number): string {
+  let x = (seed + 1) * 2654435761;
+  let out = '';
+  while (out.length < length) {
+    x = (Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9) >>> 0;
+    out += x.toString(16).padStart(8, '0');
+  }
+  return out.slice(0, length);
+}
+
+export interface MockBuild { sourceSha: string; digest: string; jobId: string; uploadedAt: Date }
+/** Newest first. */
+export const BUILDS: MockBuild[] = Array.from({ length: 1200 }, (_, i) => ({
+  sourceSha: hex(i, 40),
+  digest: hex(i + 50_000, 64),
+  jobId: `job_${1200 - i}`,
+  uploadedAt: new Date(Date.UTC(2026, 11, 23, 15) - i * 5 * 3_600_000),
+}));
+
+interface Waiting { build: MockBuild; channel: string; prior: number; subject: number }
+interface Answer { status: number; body: unknown }
+
+export class MockFort {
+  mayBuild = true;
+  mayApprove = true;
+  canChange = true;
+  visibility = 'team';
+  /** Channel to live build and revision. */
+  live: Record<string, { build: MockBuild; revision: number }> = {
+    live: { build: BUILDS[4], revision: 412 },
+    preview: { build: BUILDS[1], revision: 890 },
+  };
+  waiting: Record<string, Waiting> = {
+    wi_promote: { build: BUILDS[0], channel: 'live', prior: 412, subject: 1 },
+    wi_rollback: { build: BUILDS[700], channel: 'live', prior: 412, subject: 2 },
+  };
+  others = 40;
+  /** Answers instead of the usual ones, by `METHOD path`. */
+  override: Record<string, Answer> = {};
+  approvals: { item: string; body: any }[] = [];
+  requests: string[] = [];
+
+  /** Someone else's release goes live. */
+  release(channel: string, build: MockBuild) {
+    this.live[channel] = { build, revision: this.live[channel].revision + 1 };
+  }
+
+  channels(): PromotedWebBundle[] {
+    return Object.entries(this.live).map(([channel, l]) => ({
+      ...GAME,
+      visibility: channel === 'live' ? this.visibility : 'team',
+      promotion: this.promotion(channel, l),
+    }));
+  }
+
+  private promotion(channel: string, l: { build: MockBuild; revision: number }) {
+    return create(WebBundlePromotionSchema, {
+      ...APP,
+      channel,
+      digest: l.build.digest,
+      sourceSha: l.build.sourceSha,
+      revision: BigInt(l.revision),
+      promotedAt: timestampFromDate(new Date(Date.UTC(2026, 11, 22, 18))),
+    });
+  }
+
+  private error(status: number, code: string): Answer {
+    return { status, body: toWireJson(WebBundleErrorSchema, create(WebBundleErrorSchema, { code, message: code })) };
+  }
+
+  /** Null for a request it doesn't know. */
+  answer(method: string, url: string, body?: any): Answer | null {
+    const { pathname: path, searchParams: query } = new URL(url, 'http://fort.test');
+    this.requests.push(`${method} ${path}`);
+    const set = this.override[`${method} ${path}`];
+    if (set) return set;
+    const app = `${APP.projectId}/${APP.appId}`;
+
+    if (method === 'POST' && path === `${COMBINE}/promoted`) {
+      return answerPromoted(body, body.project_ids ? [...this.channels(), ...GAMES.slice(1)] : GAMES);
+    }
+    if (path === `${COMBINE}/builds/${app}`) {
+      if (!this.mayBuild) return this.error(404, 'not_found');
+      const start = Number((query.get('page_token') ?? 'p0').slice(1));
+      const end = start + Number(query.get('page_size') ?? 50);
+      const page = create(ListWebBundleBuildsResponseSchema, {
+        builds: BUILDS.slice(start, end).map((b) => ({
+          receipt: { ...APP, sourceSha: b.sourceSha, digest: b.digest, jobId: b.jobId, uploadedAt: timestampFromDate(b.uploadedAt) },
+          liveChannels: Object.keys(this.live).filter((c) => this.live[c].build === b),
+        })),
+        nextPageToken: end < BUILDS.length ? `p${end}` : '',
+      });
+      return { status: 200, body: toWireJson(ListWebBundleBuildsResponseSchema, page) };
+    }
+    const channel = path.split('/').at(-1)!;
+    if (path === `${COMBINE}/promotions/${app}/${channel}`) {
+      const l = this.live[channel];
+      return l
+        ? { status: 200, body: toWireJson(WebBundlePromotionSchema, this.promotion(channel, l)) }
+        : this.error(404, 'not_promoted');
+    }
+    const visibility = () => ({ visibility: { ...APP, channel: 'live', visibility: this.visibility, canChange: this.canChange } });
+    if (path === `${COMBINE}/visibility/${app}/live`) {
+      return { status: 200, body: toWireJson(GetWebBundleVisibilityResponseSchema, create(GetWebBundleVisibilityResponseSchema, visibility())) };
+    }
+    if (method === 'POST' && path === `${COMBINE}/visibility`) {
+      this.visibility = fromWireJson(SetWebBundleVisibilityRequestSchema, body).visibility;
+      return { status: 200, body: toWireJson(SetWebBundleVisibilityResponseSchema, create(SetWebBundleVisibilityResponseSchema, visibility())) };
+    }
+
+    if (path === `${FLOW}/items`) {
+      const ids = this.mayApprove ? [...Array.from({ length: this.others }, (_, i) => `wi_other${i}`), ...Object.keys(this.waiting)] : [];
+      const rows = ids.slice(0, Number(query.get('limit') ?? 15)).map((id) => ({ id, title: `Release ${GAME.launch!.title}`, stepType: 'gate', isTerminal: false }));
+      return { status: 200, body: toWireJson(SearchWorkItemsResponseSchema, create(SearchWorkItemsResponseSchema, { items: rows, total: ids.length })) };
+    }
+    const [, item, action] = /\/items\/([^/]+)\/(gate|approve)$/.exec(path) ?? [];
+    const w = this.waiting[item];
+    if (action === 'gate') {
+      const gate = w
+        ? this.gate(w, `${APP.projectId} / ${APP.appId}`)
+        : item.startsWith('wi_other')
+          ? this.gate({ build: BUILDS[9], channel: 'live', prior: 1, subject: 9 }, 'prj_x / app_x')
+          : create(ItemGateSchema, {});
+      return { status: 200, body: toWireJson(ItemGateSchema, gate) };
+    }
+    if (action === 'approve') {
+      this.approvals.push({ item, body });
+      if (!w) return { status: 422, body: { title: 'Unprocessable Entity' } };
+      if (body.subject_digest !== hex(w.subject, 64)) return { status: 409, body: { title: 'Conflict' } };
+      if (this.live[w.channel].revision !== w.prior) {
+        // As Flow does: back at the gate with a new subject.
+        w.prior = this.live[w.channel].revision;
+        w.subject += 100;
+        return { status: 409, body: { title: 'Conflict' } };
+      }
+      delete this.waiting[item];
+      this.release(w.channel, w.build);
+      return { status: 200, body: { id: item } };
+    }
+    return null;
+  }
+
+  private gate(w: Waiting, destination: string) {
+    return create(ItemGateSchema, {
+      canApprove: this.mayApprove,
+      canReject: this.mayApprove,
+      subject: {
+        kind: 'web-bundle-release',
+        ref: w.build.sourceSha,
+        digest: hex(w.subject, 64),
+        details: [
+          { key: 'destination', label: 'Destination', value: destination },
+          { key: 'channel', label: 'Channel', value: w.channel },
+          { key: 'artifact_digest', label: 'Bundle digest', value: w.build.digest },
+          { key: 'expected_prior_revision', label: 'Replaces revision', value: String(w.prior) },
+        ],
+      },
+    });
+  }
+}
