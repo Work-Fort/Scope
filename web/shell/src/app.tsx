@@ -27,6 +27,7 @@ import type { ServiceModule } from './lib/remotes';
 import ServiceStatus from './components/service-status';
 import AppStore from './components/app-store';
 import Arcade from './components/arcade';
+import ArcadeGame from './components/arcade-game';
 import { arcadeService } from './lib/arcade';
 import { BundlesPage, ServiceAccessPage } from './access/pages';
 import Redirect from './components/redirect';
@@ -49,6 +50,7 @@ const App: Component = () => {
           { path: '/status', component: ServiceStatus },
           { path: '/apps', component: AppStore },
           { path: '/arcade', component: ArcadePage },
+          { path: '/arcade/:project/:app', component: ArcadeGamePage },
           { path: '/access/service/:service', component: ServiceAccessPage },
           { path: '/access/bundles', component: BundlesPage },
           { path: '/:service/*rest', component: ServicePage },
@@ -174,7 +176,7 @@ const ServicePage: Component = () => {
 };
 
 /** Arcade, or like a service that is gone, the fort's first app when the fort serves no games. */
-const ArcadePage: Component = () => {
+const WithArcade: Component<{ children: JSX.Element }> = (props) => {
   const params = useParams<{ fort: string }>();
   return (
     <Show when={arcadeService()} fallback={
@@ -184,10 +186,13 @@ const ArcadePage: Component = () => {
         <Redirect href={`/forts/${params.fort}`} />
       </Show>
     }>
-      <Arcade />
+      {props.children}
     </Show>
   );
 };
+
+const ArcadePage: Component = () => <WithArcade><Arcade /></WithArcade>;
+const ArcadeGamePage: Component = () => <WithArcade><ArcadeGame /></WithArcade>;
 
 /**
  * True when a saved sub-route still opens something: `/status`, `/apps`, `/access/…`,

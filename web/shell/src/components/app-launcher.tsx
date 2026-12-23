@@ -108,10 +108,10 @@ const AppLauncher: Component = () => {
   };
 
   const arcadePath = () => `/forts/${params.fort}/arcade`;
-  const arcadeActive = () => location.pathname === arcadePath();
+  const arcadeActive = () => location.pathname === arcadePath() || location.pathname.startsWith(`${arcadePath()}/`);
   const handleArcadeClick = () => {
     onFlush(() => setOpen(false));
-    if (!arcadeActive()) navigate(arcadePath());
+    if (location.pathname !== arcadePath()) navigate(arcadePath());
   };
 
   const handleAppStoreClick = () => {
