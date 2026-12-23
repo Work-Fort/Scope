@@ -12,7 +12,7 @@ One editor shows who can do what in every service that serves `workfort.policy.v
 ## What a service has to do
 
 1. List `workfort.policy.v1` in `capabilities` of its `/ui/health` manifest, and its base path in `capability_base_paths`. Scope never guesses the path: without it, the service is listed but can't be opened.
-2. Serve `GET <base>`, `GET <base>/capabilities` and `GET <base>/revisions`, `GET <base>/revisions/{revision}`.
+2. Serve `GET <base>`, `GET <base>/capabilities` and `GET <base>/revisions`, `GET <base>/revisions/{revision}`. While a service answers `404`, `405` or `501` to `GET <base>/revisions`, the History tab says that it doesn't keep a history yet; other errors are shown as errors.
 3. To let people change access, also serve `PUT <base>`, `POST <base>/validate` and `POST <base>/rollback`, and answer `can_replace`.
 
 Bundles come from Hive's `/v1/policy/shared/bundles` and people from its `/v1/directory/teams`. When either fails, the editor says what is missing and shows the rest.

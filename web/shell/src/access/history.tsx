@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, For, Show, type Component } fro
 import { timestampDate } from '@bufbuild/protobuf/wkt';
 import type { Policy, PolicyRevision } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
-import { getRevision, listRevisions, rollbackPolicy } from './api';
+import { AccessError, getRevision, listRevisions, rollbackPolicy } from './api';
 import { ReviewDialog } from './dialogs';
 import { countChanges, diffPolicies, matcher, number, plural, type World } from './model';
 import { Banner, Button, Lines, paged, Pager, Search } from './parts';
@@ -21,6 +21,8 @@ export const History: Component<{
   const [next, setNext] = createSignal<bigint | undefined>();
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal('');
+  /** The service serves its policy but no versions of it. Not an error. */
+  const [unserved, setUnserved] = createSignal(false);
   const [query, setQuery] = createSignal('');
   const [picked, setPicked] = createSignal<bigint | undefined>();
   const [policies, setPolicies] = createSignal<ReadonlyMap<bigint, Policy | null>>(new Map());
@@ -30,6 +32,7 @@ export const History: Component<{
   const load = (before?: bigint) => {
     setLoading(true);
     setError('');
+    setUnserved(false);
     listRevisions(props.base, before).then(
       (page) => {
         if (!alive) return;
@@ -37,13 +40,23 @@ export const History: Component<{
         setNext(page.nextBefore);
         setLoading(false);
       },
-      (e) => { if (alive) { setError(errorText(e)); setLoading(false); } },
+      (e) => {
+        if (!alive) return;
+        // Once a page has loaded, the route exists, so a later 404 is a real error.
+        if (e instanceof AccessError && e.notServed && !revisions().length) setUnserved(true);
+        else setError(errorText(e));
+        setLoading(false);
+      },
     );
   };
   // A saved change is a new version.
   createEffect(() => props.revision, () => { setPicked(undefined); load(); });
   createEffect(() => undefined, () => () => { alive = false; });
 
+  const empty = () => {
+    if (loading()) return 'Loading versions…';
+    return unserved() ? `${props.world.service.label} doesn’t keep a history here yet.` : 'No version has been saved yet.';
+  };
   const list = createMemo(() => {
     const hit = matcher(query());
     return revisions().filter((r) => hit(`${noteOf(r)} ${r.createdBy} version ${r.revision}`));
@@ -86,7 +99,7 @@ export const History: Component<{
       </Show>
       <Show
         when={revisions().length}
-        fallback={<Show when={!error()}><p class="quiet">{loading() ? 'Loading versions…' : 'No version has been saved yet.'}</p></Show>}
+        fallback={<Show when={!error()}><p class="quiet">{empty()}</p></Show>}
       >
         <div class="history">
           <div class="stack">
