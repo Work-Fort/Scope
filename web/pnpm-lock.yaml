@@ -38,8 +38,8 @@ importers:
         specifier: 0.55.0
         version: 0.55.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       '@workfort/proto':
-        specifier: ^0.46.0
-        version: 0.46.0
+        specifier: ^0.48.0
+        version: 0.48.0
       age-encryption:
         specifier: 0.3.1
         version: 0.3.1
@@ -1021,8 +1021,8 @@ packages:
   '@workfort/auth@0.1.1':
     resolution: {integrity: sha512-mD65LQj9Jj8Evmt+o50tBy676Qc1oJAwce1ZXQ8Yt/UzVRMQZPlLky/IfQpfeCjefxMjL1JRmDRj3/JzJiWC0g==}
 
-  '@workfort/proto@0.46.0':
-    resolution: {integrity: sha512-MFURa3uYtdTXR0XoRf5cfXUvP5fIh4Ii9nTvZt364H1C+bdiuMARRJUCjDJJySJvOfwIwVciNCkW96+73jOjzA==}
+  '@workfort/proto@0.48.0':
+    resolution: {integrity: sha512-bPRG8EpSwkIBXYgMhMyHhP3TVt3zYu2S/SoPHp3NLSr1cxmKHxwL+wQ39H95uezeA+I3M98sbte4FTeWO9ks4A==}
 
   acorn@8.16.0:
     resolution: {integrity: sha512-UVJyE9MttOsBQIDKw1skb9nAwQuR5wuGD3+82K6JgJlm/Y+KI92oNsMNGZCYdDsVtRHSak0pcV5Dno5+4jh9sw==}
@@ -2659,7 +2659,7 @@ snapshots:
 
   '@workfort/auth@0.1.1': {}
 
-  '@workfort/proto@0.46.0':
+  '@workfort/proto@0.48.0':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 

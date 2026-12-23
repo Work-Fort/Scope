@@ -20,7 +20,7 @@ import {
   type AppRef,
   type Visibility,
 } from '../lib/arcade';
-import { approvalsBlocked, approveRelease, FlowError, flowService, listReleases, readRelease, type Release } from '../lib/app-release';
+import { approveRelease, FlowError, flowService, listReleases, readRelease, type Release } from '../lib/app-release';
 import { voidOn } from '../lib/void-events';
 import { GamepadIcon } from './app-icon';
 import { createPlayer, GameCover, gameTitle, launchProblem, PlayGame } from './arcade';
@@ -517,7 +517,6 @@ const Builds: Component<{
                       <void-button
                         variant="filled"
                         size="sm"
-                        prop:disabled={approvalsBlocked() !== null}
                         aria-label={`${rollback(r()) ? 'Roll back' : 'Promote'} ${r().channel} to build ${short(r().sourceSha)}`}
                         ref={voidOn('void-button', 'void-click', () => { setDone(''); setApproving(() => r()); })}
                         data-action="release"
@@ -528,7 +527,6 @@ const Builds: Component<{
                   )}
                 </For>
               </ul>
-              <Show when={approvalsBlocked()}>{(why) => <p class="arcade-game__quiet" data-approvals-blocked>{why()}</p>}</Show>
             </section>
           </Show>
           <Show when={waiting.error()}>

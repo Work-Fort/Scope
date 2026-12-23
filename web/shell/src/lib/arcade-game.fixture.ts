@@ -5,6 +5,7 @@
 import { create } from '@bufbuild/protobuf';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import {
+  ApproveWorkItemRequestSchema,
   fromWireJson,
   GetWebBundleVisibilityResponseSchema,
   ItemGateSchema,
@@ -153,7 +154,7 @@ export class MockFort {
     if (action === 'approve') {
       this.approvals.push({ item, body });
       if (!w) return { status: 422, body: { title: 'Unprocessable Entity' } };
-      if (body.subject_digest !== hex(w.subject, 64)) return { status: 409, body: { title: 'Conflict' } };
+      if (fromWireJson(ApproveWorkItemRequestSchema, body).subjectDigest !== hex(w.subject, 64)) return { status: 409, body: { title: 'Conflict' } };
       if (this.live[w.channel].revision !== w.prior) {
         // As Flow does: back at the gate with a new subject.
         w.prior = this.live[w.channel].revision;

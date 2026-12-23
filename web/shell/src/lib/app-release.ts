@@ -6,10 +6,13 @@
  * Flow decides who may approve and froze exactly what is approved. Scope shows
  * that and sends the approval; it never changes what is live in Combine itself.
  */
+import { create } from '@bufbuild/protobuf';
 import {
+  ApproveWorkItemRequestSchema,
   fromWireJson,
   ItemGateSchema,
   SearchWorkItemsResponseSchema,
+  toWireJson,
   type ItemGate,
   type WorkItemRow,
 } from '@workfort/proto';
@@ -130,18 +133,16 @@ export async function listReleases(fort: string, app: AppRef, signal?: AbortSign
 }
 
 /**
- * Why approvals can't be sent, or null when they can. Proto has no message yet
- * for the body of `POST /v1/items/{id}/approve` (wi_373c0b4b), and Scope only
- * sends generated types. With that type, send it below and make this null.
+ * Approves exactly the target the user saw. Flow then has Combine make the
+ * build live, once the gate has all its approvals. Throws a {@link FlowError};
+ * 409 means the target is not the current one any more.
  */
-export const approvalsBlocked = (): string | null => "Promote needs Flow's approve type (Proto)";
-
-/**
- * Approves exactly the target the user saw ({@link Release.subjectDigest}).
- * Flow then has Combine make the build live, once the gate has all its
- * approvals. Throws a {@link FlowError}; 409 means the target is not the
- * current one any more.
- */
-export async function approveRelease(_fort: string, _release: Release): Promise<void> {
-  throw new Error(approvalsBlocked() ?? 'not implemented');
+export async function approveRelease(fort: string, release: Release): Promise<void> {
+  const body = create(ApproveWorkItemRequestSchema, { subjectDigest: release.subjectDigest });
+  const res = await fetch(`${flowRoot(fort)}/items/${encodeURIComponent(release.itemId)}/approve`, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify(toWireJson(ApproveWorkItemRequestSchema, body)),
+  });
+  if (!res.ok) throw new FlowError(res.status);
 }

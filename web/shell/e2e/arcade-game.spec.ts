@@ -49,31 +49,6 @@ async function stub(page: Page, theme: 'dark' | 'light'): Promise<MockFort> {
   return fort;
 }
 
-/**
- * Scope can't send approvals until Proto has Flow's request type, so the
- * buttons are disabled. This swaps only the sending for one the mock Flow
- * takes, to try the confirmation in a real browser.
- */
-async function letApprovalsThrough(page: Page) {
-  await page.route((u) => u.pathname === '/src/lib/app-release.ts', async (route) => {
-    const res = await route.fetch();
-    const code = (await res.text())
-      .replace('export const approvalsBlocked', 'const blocked')
-      .replace('export async function approveRelease', 'async function unsent');
-    await route.fulfill({
-      response: res,
-      body: `${code}
-export const approvalsBlocked = () => null;
-export async function approveRelease(fort, release) {
-  const res = await fetch('/forts/' + fort + '/api/flow/v1/items/' + release.itemId + '/approve', {
-    method: 'POST', body: JSON.stringify({ subject_digest: release.subjectDigest }),
-  });
-  if (!res.ok) throw new FlowError(res.status);
-}`,
-    });
-  });
-}
-
 const shot = async (page: Page, name: string) => {
   if (!SHOTS) return;
   await page.waitForTimeout(400);
@@ -92,7 +67,6 @@ for (const [name, theme, viewport] of [
 ] as const) {
   test(`${name}: builds, test play, a stale approval and who can play`, async ({ page }) => {
     const fort = await stub(page, theme);
-    await letApprovalsThrough(page);
     await page.setViewportSize(viewport);
     // From the list, by the game's title.
     await page.goto('/forts/home/arcade');
@@ -145,15 +119,6 @@ for (const [name, theme, viewport] of [
     await shot(page, `${name}-who-can-play`);
   });
 }
-
-test('Promote and Roll back are disabled while approvals can not be sent', async ({ page }) => {
-  await stub(page, 'dark');
-  await page.setViewportSize({ width: 1280, height: 860 });
-  await page.goto(URL_PATH);
-  await expect(page.locator('[data-approvals-blocked]')).toBeVisible(FIRST_LOAD);
-  for (const b of await page.locator('[data-action="release"]').all()) await expect(b).toBeDisabled();
-  await shot(page, 'desktop-dark-blocked');
-});
 
 test('says plainly that some approvals were not checked', async ({ page }) => {
   const fort = await stub(page, 'dark');
