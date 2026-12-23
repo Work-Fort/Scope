@@ -275,3 +275,77 @@ describe('Arcade states', () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe('Play', () => {
+  let launches: Body[];
+  let refusal: { status: number; code: string } | null;
+  let went: string[];
+
+  beforeEach(() => {
+    launches = [];
+    went = [];
+    refusal = null;
+    answer = (body) => {
+      if (!body.app_id) return json(answerPromoted(body));
+      launches.push(body);
+      if (refusal) return json({ status: refusal.status, body: { code: refusal.code } });
+      return json({ status: 200, body: { launch_url: 'https://a.martianmoose.games/#t', app_domain: 'martianmoose.games' } });
+    };
+    vi.stubGlobal('open', () => {
+      const tab = document.implementation.createHTMLDocument();
+      tab.addEventListener('click', (e) => {
+        went.push((e.target as HTMLAnchorElement).href);
+        e.preventDefault();
+      });
+      return { document: tab, close() {} };
+    });
+  });
+
+  it('starts the build on the card and says how saves are kept', async () => {
+    mount();
+    await idle();
+    expect(cards()[0].textContent).toContain('Saves are kept separately for each build.');
+    const play = cards()[0].querySelector('[data-action="play"]')!;
+    expect(play.getAttribute('aria-label')).toBe(`Play ${GAMES[0].launch!.title}`);
+    click(play);
+    click(play); // A double click starts one game.
+    await vi.waitFor(() => expect(went).toEqual(['https://a.martianmoose.games/#t']));
+    const { projectId, appId, digest } = GAMES[0].promotion!;
+    expect(launches).toEqual([{ project_id: projectId, app_id: appId, digest }]);
+  });
+
+  it.each([
+    [404, 'no_access', "You can't play this game"],
+    [403, 'people_only', 'Only signed-in people can play'],
+    [409, 'build_not_available', 'This build is no longer available'],
+    [502, '', "Can't reach the fort's Pylon"],
+    [502, 'upstream_unreachable', "A service it needs can't be reached"],
+    [429, 'rate_limited', 'Wait a moment, then try again.'],
+    [401, 'session_expired', "The game didn't start"],
+    [500, 'internal', "The game didn't start"],
+    [400, 'invalid_request', "The game didn't start"],
+  ])('explains %i %s on that card, and Play asks again', async (status, code, text) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    refusal = { status, code };
+    mount();
+    await idle();
+    const play = cards()[1].querySelector('[data-action="play"]');
+    click(play);
+    await vi.waitFor(() => {
+      flush();
+      expect($('[data-play-error]')?.textContent).toContain(text);
+    });
+    expect(cards()[1].contains($('[data-play-error]'))).toBe(true);
+    expect(cards()).toHaveLength(ARCADE_PAGE_SIZE);
+    expect(launches).toHaveLength(1); // No automatic retry.
+
+    refusal = null;
+    click(play);
+    await vi.waitFor(() => {
+      flush();
+      expect(went).toHaveLength(1);
+      expect($('[data-play-error]')).toBeNull();
+    });
+    expect(launches).toHaveLength(2);
+  });
+});
