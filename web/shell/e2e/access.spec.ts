@@ -5,7 +5,7 @@
  * screenshots.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { answerRead, bundlesBody, FORT, HIVE, LONG_VERSION, serviceEntry } from '../src/access/fixture';
+import { answerRead, bundleBody, bundlesBody, FORT, HIVE, LONG_VERSION, serviceEntry } from '../src/access/fixture';
 
 const SHOTS = process.env.ACCESS_SHOTS;
 const EDITOR = `/forts/${FORT}/access/service/combine`;
@@ -157,6 +157,38 @@ test('the bundles page shows who has a bundle and what it allows', async ({ page
   await expect(page.getByText(/Role auditor/)).toBeVisible();
 });
 
+for (const theme of ['dark', 'light'] as const) {
+  test(`a bundle the caller may not change is read-only (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 860 });
+    const writes = await stub(page, theme);
+    // Hive leaves a false `can_replace` out.
+    await page.route((u) => u.pathname === `${HIVE}/policy/bundles/service-admin`, (r) => r.fulfill({ json: bundleBody('service-admin', false) }));
+    await page.goto(`/forts/${FORT}/access/bundles?name=service-admin`);
+    const banner = page.getByText('bundle and what it allows, but not change it.');
+    const change = page.getByRole('button', { name: /^(Give to|Remove|Create|New)/ });
+    await expect(banner).toBeVisible();
+    await expect(page.getByText('Combine: Act for another person')).toBeVisible();
+    await expect(change).toHaveCount(0);
+    await shot(page, `bundle-read-only-${theme}`);
+    await search(page, /Search 1,2\d\d teams/).fill('kaia ito');
+    await expect(page.getByText('kaia-ito', { exact: true })).toBeVisible();
+    await expect(change).toHaveCount(0);
+    await search(page, 'Search capabilities in every service').fill('push code');
+    const push = page.getByRole('checkbox', { name: /^Push code/ });
+    await expect(push).toBeVisible();
+    await expect(push).toBeDisabled();
+    await push.scrollIntoViewIfNeeded();
+    await shot(page, `bundle-read-only-allows-${theme}`);
+
+    // Another bundle has its own answer.
+    await page.getByRole('combobox', { name: 'Bundle' }).selectOption('reader');
+    await expect(page.getByRole('button', { name: 'Give to kaia-ito' })).toBeVisible();
+    await expect(banner).toHaveCount(0);
+    await expect(push).toBeEnabled();
+    expect(writes).toEqual([]);
+  });
+}
+
 interface Write { method: string; path: string; body: any; tag?: string }
 async function writable(page: Page, answer: (w: Write) => { status?: number; json?: unknown } | undefined): Promise<Write[]> {
   const writes: Write[] = [];
@@ -294,7 +326,11 @@ async function hive(page: Page, before: (w: Write, n: number) => number | 'lost'
   await page.route((u) => u.pathname.startsWith(`${HIVE}/policy/`), (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    if (request.method() === 'GET') return route.fulfill(path.endsWith('/shared/bundles') ? { json: state } : { json: { bundles: state.bundles }, headers: headers() });
+    if (request.method() === 'GET') {
+      if (path.endsWith('/shared/bundles')) return route.fulfill({ json: state });
+      const one = state.bundles.find((b) => path === `${HIVE}/policy/bundles/${b.name}`);
+      return route.fulfill({ json: one ? { ...one, can_replace: true, revision } : { bundles: state.bundles }, headers: headers() });
+    }
     const write = { method: request.method(), path, body: request.postDataJSON(), tag: request.headers()['if-match'] };
     writes.push(write);
     const refused = before(write, writes.length);

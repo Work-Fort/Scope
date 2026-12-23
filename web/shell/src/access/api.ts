@@ -5,11 +5,11 @@
  */
 import { clone, create, type DescMessage, type MessageShape } from '@bufbuild/protobuf';
 import {
-  BundleAssignmentSchema, BundleSchema, fromWireJson, GetPolicyResponseSchema, GetPolicyRevisionResponseSchema,
+  BundleAssignmentSchema, BundleSchema, fromWireJson, GetBundleResponseSchema, GetPolicyResponseSchema, GetPolicyRevisionResponseSchema,
   ListBundlesResponseSchema, ListCapabilitiesResponseSchema, ListPolicyRevisionsResponseSchema, PolicyDraftSchema,
   PolicySchema, ReplacePolicyRequestSchema, ReplacePolicyResponseSchema, RollbackPolicyRequestSchema,
   RollbackPolicyResponseSchema, TeamDirectorySchema, toWireJson, ValidatePolicyRequestSchema, ValidatePolicyResponseSchema,
-  type Bundle, type BundleAssignment, type GetPolicyResponse, type ListBundlesResponse, type ListCapabilitiesResponse,
+  type Bundle, type BundleAssignment, type GetBundleResponse, type GetPolicyResponse, type ListBundlesResponse, type ListCapabilitiesResponse,
   type ListPolicyRevisionsResponse, type Policy, type PolicySnapshot, type ReplacePolicyResponse,
   type RollbackPolicyResponse, type TeamDirectory, type ValidationReport,
 } from '@workfort/proto';
@@ -135,6 +135,13 @@ export function rollbackPolicy(base: string, to: bigint, revision: bigint | unde
 }
 
 // --- Bundles, in Hive -------------------------------------------------------
+
+/**
+ * One bundle, with whether the caller may change it. The generated type of the
+ * listing doesn't have that. Hive leaves it out when it is false.
+ */
+export const getBundle = (fort: string, name: string, signal?: AbortSignal): Promise<GetBundleResponse> =>
+  call(GetBundleResponseSchema, 'GET', `${hiveRoot(fort)}/policy/bundles/${encodeURIComponent(name)}`, undefined, { signal });
 
 /** Answers with the `ETag` of the bundles, if Hive sent one. With `tag`, Hive refuses (409) a write once they have another. */
 async function send(method: string, url: string, body?: unknown, tag?: string): Promise<string | undefined> {
