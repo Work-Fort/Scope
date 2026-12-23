@@ -33,7 +33,7 @@ export const GAMES: PromotedWebBundle[] = Array.from({ length: 1200 }, (_, i) =>
   return create(PromotedWebBundleSchema, {
     promotion: {
       projectId: `prj_${pad(i, 4)}`,
-      gameId: `game_${pad(i, 4)}`,
+      appId: `app_${pad(i, 4)}`,
       channel: 'live',
       digest: pad(i, 64),
       revision: 1n,

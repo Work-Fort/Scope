@@ -42,7 +42,7 @@ const GameCard: Component<{ game: PromotedWebBundle; base: string; onTeam: (id: 
     return at ? timestampDate(at) : undefined;
   };
   return (
-    <void-card variant="bordered" padding="none" data-game={props.game.promotion?.gameId}>
+    <void-card variant="bordered" padding="none" data-game={props.game.promotion?.appId}>
       <void-card-body>
         <GameCover src={coverUrl(props.base, props.game)} />
         <div class="arcade__info">
@@ -219,7 +219,7 @@ const Arcade: Component = () => {
       </header>
 
       <Show
-        when={base()}
+        when={!error()?.notServed && base()}
         fallback={
           <void-empty bordered data-arcade-unavailable>
             <GamepadIcon size={32} />

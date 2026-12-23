@@ -12,6 +12,8 @@ const BASE = `/forts/${FORT}/api/combine/api/v1/bundles`;
 const CAPABILITY = 'workfort.combine.v1.web-bundle';
 const PNG_COLORS = ['#7c4dff', '#00897b', '#ef6c00', '#3949ab', '#c2185b', '#558b2f'];
 
+const coverGone = (n: number) => n % 11 === 5;
+
 interface Mock {
   lists: Record<string, any>[];
   covers: string[];
@@ -66,9 +68,13 @@ async function stub(page: Page, theme: 'dark' | 'light', capabilities = [CAPABIL
       }
       if (path.startsWith(`${BASE}/covers/`)) {
         mock.covers.push(path);
-        const n = Number(path.split('/').at(-1));
-        // One build whose cover file is gone.
-        if (n % 11 === 5) return route.fulfill({ status: 404 });
+        const [projectId, appId, digest] = path.slice(`${BASE}/covers/`.length).split('/');
+        const n = Number(digest);
+        const known = GAMES.some(
+          ({ promotion: p }) => p!.projectId === projectId && p!.appId === appId && p!.digest === digest,
+        );
+        // Not a promoted build, or one whose cover file is gone.
+        if (!known || coverGone(n)) return route.fulfill({ status: 404 });
         return route.fulfill({ body: Buffer.from(pngs[(n + Math.floor(n / 120)) % pngs.length], 'base64'), contentType: 'image/png' });
       }
       if (path.startsWith(`/forts/${FORT}/api/hive/v1/`) && /teams|projects/.test(path)) mock.hive += 1;
@@ -107,6 +113,13 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(cards).toHaveCount(24);
     await expect(cards.first().locator('h3')).toHaveText(GAMES[0].launch!.title);
     await expect.poll(() => page.locator('.arcade__cover img').first().evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(640);
+    // A cover Combine answers with 404 becomes the placeholder.
+    const gone = GAMES.slice(0, 24).find((g) => g.launch!.cover && coverGone(Number(g.promotion!.digest)))!;
+    const goneCard = page.locator(`[data-game="${gone.promotion!.appId}"]`);
+    await goneCard.scrollIntoViewIfNeeded();
+    await expect(goneCard.locator('[data-cover-placeholder]')).toBeVisible();
+    expect(mock.covers.some((c) => c.includes(`/${gone.promotion!.appId}/`))).toBe(true);
+    await page.locator('.arcade').evaluate((e) => (e.scrollTop = 0));
     expect(await noSidewaysScroll(page)).toBe(true);
     await shot(page, `desktop-${theme}-arcade`);
 
