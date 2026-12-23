@@ -6,8 +6,9 @@ import {
   BundleAssignmentSchema, BundleSchema, GrantSchema, PolicySchema, type Bundle, type BundleAssignment, type Grant, type TeamDirectory,
 } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
-import { AccessError, getBundles, getCapabilities, getDirectory, giveBundle, saveBundle, takeBundle } from './api';
-import { applyChanges, changesBetween, grantKey, inSteps, isRole, type Changes, type Sets } from './bundle-changes';
+import { AccessError, getBundles, getCapabilities, getDirectory } from './api';
+import { applyChanges, changesBetween, grantKey, inSteps, isRole, type Sets } from './bundle-changes';
+import { saveChanges } from './bundle-save';
 import {
   aboutHolder, buildWorld, bundleCapabilities, byCategory, capabilityText, countChanges, findCapability, isUnscoped, isWildcard, matcher,
   number, permissionLabel, plural, scopeText, toService, type DiffGroup, type DiffLine, type Service, type World,
@@ -119,35 +120,25 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
   });
   const count = () => countChanges(groups());
 
-  const send = (change: Changes, sets: Sets) => {
-    const [b, given, taken] = [change.bundles[0], change.given[0], change.taken[0]];
-    if (b) return saveBundle(props.fort, sets.bundles.find((x) => x.name === b.name)!);
-    return given ? giveBundle(props.fort, given) : takeBundle(props.fort, taken!.id);
-  };
-  /**
-   * Hive takes one change at a time, and a bundle only as a whole. So start
-   * from what it has now, to keep what others changed since the page loaded.
-   * When one fails, the ones before it stay saved and the rest stay unsaved.
-   */
+  /** When an update fails, the ones before it stay saved and the rest stay unsaved. */
   const save = async () => {
-    const hive = await getBundles(props.fort);
-    let now: Sets = { bundles: hive.bundles, assignments: hive.assignments };
-    const wanted = applyChanges(now, difference()!);
-    const steps = inSteps(changesBetween(now, wanted));
-    let done = 0;
-    try {
-      for (const step of steps) { await send(step, wanted); now = applyChanges(now, step); done += 1; }
-    } catch (e) {
+    const { now, wanted, steps, done: saved, error: e } = await saveChanges(props.fort, difference()!);
+    let done = saved;
+    if (e !== undefined) {
       // Known without asking again, in case loading fails too.
       setLoaded((l) => l && ({ ...l, sets: now }));
       setDraft(wanted);
-      const fresh = await load(true);
+      const conflict = e instanceof AccessError && e.conflict;
+      // After someone else's save, the user decides when to load it.
+      const fresh = conflict ? undefined : await load(true);
       // Without an answer, the update may have gone through all the same: look.
       const answered = e instanceof AccessError && e.status > 0;
       if (!answered && fresh && !inSteps(changesBetween(fresh, applyChanges(fresh, steps[done]!))).length) done += 1;
       if (done === steps.length) return undefined;
-      if (!done) throw new AccessError(0, errorText(e));
-      throw new PartlySaved(`${number(done)} of ${number(steps.length)} updates were saved. The rest are still here. ${errorText(e)}`);
+      const status = conflict ? e.status : 0;
+      if (!done) throw new AccessError(status, errorText(e));
+      const count = `${number(done)} of ${number(steps.length)} updates were saved. The rest are still here.`;
+      throw new PartlySaved(conflict ? count : `${count} ${errorText(e)}`, status);
     }
     await load();
     return undefined;
@@ -328,7 +319,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
         <ReviewDialog
           title="Review changes to bundles" action="Save changes" back="Keep editing" groups={groups()}
           intro="Bundles work in every service. Services pick up the change within about 15 minutes."
-          onSave={save} onClose={() => setReview(false)} onReload={() => void load()}
+          onSave={save} onClose={() => setReview(false)} onReload={() => void load(true)} reloadKeeps
         />
       </Show>
     </div>

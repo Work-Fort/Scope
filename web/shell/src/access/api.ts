@@ -41,12 +41,16 @@ export class AccessError extends Error {
   get notServed() { return this.status === 404 || this.status === 405 || this.status === 501; }
 }
 
-async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+async function request(method: string, url: string, body?: unknown, signal?: AbortSignal, ifMatch?: string): Promise<Response> {
   try {
     return await fetch(url, {
       method,
       signal,
-      headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      headers: {
+        accept: 'application/json',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(ifMatch ? { 'if-match': ifMatch } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (e) {
@@ -132,18 +136,26 @@ export function rollbackPolicy(base: string, to: bigint, revision: bigint | unde
 
 // --- Bundles, in Hive -------------------------------------------------------
 
-async function send(method: string, url: string, body?: unknown): Promise<void> {
-  const res = await request(method, url, body);
+/** Answers with the `ETag` of the bundles, if Hive sent one. With `tag`, Hive refuses (409) a write once they have another. */
+async function send(method: string, url: string, body?: unknown, tag?: string): Promise<string | undefined> {
+  const res = await request(method, url, body, undefined, tag);
   if (!res.ok) throw await failure(res);
+  return res.headers.get('etag') ?? undefined;
 }
-export const saveBundle = (fort: string, bundle: Bundle) => {
+/**
+ * One tag covers all bundles and assignments. The shared listing that
+ * `getBundles` reads has none, so it comes from Hive's own listing.
+ * Undefined before Hive v0.98.0, which doesn't check.
+ */
+export const getBundlesTag = (fort: string) => send('GET', `${hiveRoot(fort)}/policy/bundles`);
+export const saveBundle = (fort: string, bundle: Bundle, tag?: string) => {
   const body = clone(BundleSchema, bundle);
   body.privileged = false; // Hive works it out.
-  return send('PUT', `${hiveRoot(fort)}/policy/bundles/${encodeURIComponent(bundle.name)}`, toWireJson(BundleSchema, body));
+  return send('PUT', `${hiveRoot(fort)}/policy/bundles/${encodeURIComponent(bundle.name)}`, toWireJson(BundleSchema, body), tag);
 };
-export const giveBundle = (fort: string, assignment: BundleAssignment) => send(
-  'POST', `${hiveRoot(fort)}/policy/assignments`, toWireJson(BundleAssignmentSchema, assignment),
+export const giveBundle = (fort: string, assignment: BundleAssignment, tag?: string) => send(
+  'POST', `${hiveRoot(fort)}/policy/assignments`, toWireJson(BundleAssignmentSchema, assignment), tag,
 );
-export const takeBundle = (fort: string, id: string) => send(
-  'DELETE', `${hiveRoot(fort)}/policy/assignments/${encodeURIComponent(id)}`,
+export const takeBundle = (fort: string, id: string, tag?: string) => send(
+  'DELETE', `${hiveRoot(fort)}/policy/assignments/${encodeURIComponent(id)}`, undefined, tag,
 );
