@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Shared pieces of the Access screens. Lists show one page at a time, whatever their size. */
-import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
+import { createMemo, createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { ValidationReport } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
@@ -106,6 +106,37 @@ export const Identity: Component<{ world: World; who: Holder; caption?: string }
     </span>
   </span>
 );
+
+/**
+ * A tree with a count beside each entry, and what is counted above the counts.
+ * Each entry also says its own count in full, so the heading is only for the eye.
+ */
+export const CountedTree: Component<{ label: string; counts: string; value: string; onChange: (id: string) => void; children: JSX.Element }> = (props) => (
+  <div>
+    <div class="count-heading" data-void-type="caption" aria-hidden="true">{props.counts}</div>
+    <void-tree
+      aria-label={props.label} prop:value={props.value}
+      ref={voidOn('void-tree', 'void-select', (e) => { if (e.detail.value) props.onChange(e.detail.value); })}
+    >
+      {props.children}
+    </void-tree>
+  </div>
+);
+
+/** `unit` is one and several of what is counted. The tree names an entry by its label alone, so the count is its description. */
+export const CountedItem: Component<{ id: string; title: string; caption: string; count: number; unit: [one: string, many: string] }> = (props) => {
+  const count = createUniqueId();
+  return (
+    <void-tree-item value={props.id} aria-describedby={count}>
+      <void-tree-item-label>
+        <span class="two-line"><span>{props.title}</span><span data-void-type="caption">{props.caption}</span></span>
+      </void-tree-item-label>
+      <void-tree-item-meta id={count}>
+        {number(props.count)}<span class="sr-only"> {props.count === 1 ? props.unit[0] : props.unit[1]}</span>
+      </void-tree-item-meta>
+    </void-tree-item>
+  );
+};
 
 const FILTERS = [
   { value: 'all', label: 'All' }, { value: 'team', label: 'Teams' }, { value: 'person', label: 'People' }, { value: 'agent', label: 'Agents' },

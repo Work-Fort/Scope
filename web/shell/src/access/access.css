@@ -46,6 +46,11 @@
 :is(.access, .access-dialog) .bundle-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--void-space-8); }
 
 :is(.access, .access-dialog) .people h3 { margin-block-end: var(--void-space-2); }
+/* What the counts of a tree are, right above them. */
+:is(.access, .access-dialog) .count-heading { padding: 0 var(--void-space-1) var(--void-space-1); text-align: end; }
+/* For screen readers only. */
+:is(.access, .access-dialog) void-tree-item-meta { position: relative; }
+:is(.access, .access-dialog) .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Room for a second line: the tree is made for one. */
 :is(.access, .access-dialog) .people void-tree { --void-tree-item-height: 3rem; }
 :is(.access, .access-dialog) .people void-tree-item-label { display: flex; align-items: center; line-height: 1.5; }

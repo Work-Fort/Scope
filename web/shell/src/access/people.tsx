@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Pick a team, person or agent; see all they can do and where it comes from. */
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
-import { voidOn } from '../lib/void-events';
 import {
   aboutHolder, alwaysEverywhere, bundleCapabilities, bundleLabel, capabilityText, changeEntry, entryId, entryLabel, findCapability,
   groupBy, isWildcard, matcher, number, plural, scopesText, scopeText, sourceName, throughText,
   type Entry, type Reason, type World,
 } from './model';
-import { Button, Choice, Described, Identity, KindTabs, ofKind, paged, Pager, Search } from './parts';
+import { Button, Choice, CountedItem, CountedTree, Described, Identity, KindTabs, ofKind, paged, Pager, Search } from './parts';
 
 export interface PeopleProps {
   world: World;
@@ -54,24 +53,16 @@ const HolderList: Component<{ world: World; value: string; onChange: (id: string
         />
       </Show>
       <Show when={list().length} fallback={<p class="quiet">{query().trim() ? 'No name matches. Check the spelling or the filter.' : 'Nobody here.'}</p>}>
-        <void-tree
-          aria-label="Teams, people and agents" prop:value={props.value}
-          ref={voidOn('void-tree', 'void-select', (e) => { if (e.detail.value) props.onChange(e.detail.value); })}
-        >
+        <CountedTree label="Teams, people and agents" counts="Capabilities" value={props.value} onChange={props.onChange}>
           <For each={pages.items()}>
             {(h) => (
-              <void-tree-item value={h.id}>
-                <void-tree-item-label>
-                  <span class="two-line">
-                    <span>{h.name}</span>
-                    <span data-void-type="caption">{aboutHolder(props.world, h)}</span>
-                  </span>
-                </void-tree-item-label>
-                <void-tree-item-meta title="Capabilities they can use">{distinct(props.world.effective(h.id))}</void-tree-item-meta>
-              </void-tree-item>
+              <CountedItem
+                id={h.id} title={h.name} caption={aboutHolder(props.world, h)}
+                count={distinct(props.world.effective(h.id))} unit={['capability', 'capabilities']}
+              />
             )}
           </For>
-        </void-tree>
+        </CountedTree>
       </Show>
       <Pager of={pages} label="Pages of teams, people and agents" />
     </div>
