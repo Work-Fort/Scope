@@ -56,6 +56,11 @@ export class ArcadeError extends Error {
   get noAccess(): boolean {
     return this.status === 401 || this.status === 403;
   }
+
+  /** The service has no promoted list, for example a Combine older than it. */
+  get notServed(): boolean {
+    return this.status === 404;
+  }
 }
 
 export interface ArcadeQuery {
@@ -102,11 +107,10 @@ export async function listArcadeGames(
 
 /**
  * Address of a game's cover, or undefined when the build has none:
- * `covers/{project_id}/{app_id}/{digest}`. Proto v0.22 calls the app ID
- * `game_id`; read `app_id` first once a release has it.
+ * `covers/{project_id}/{app_id}/{digest}`.
  */
 export function coverUrl(base: string, game: PromotedWebBundle): string | undefined {
   const p = game.promotion;
-  if (!game.launch?.cover || !p?.projectId || !p.gameId || !p.digest) return undefined;
-  return `${base}/covers/${[p.projectId, p.gameId, p.digest].map(encodeURIComponent).join('/')}`;
+  if (!game.launch?.cover || !p?.projectId || !p.appId || !p.digest) return undefined;
+  return `${base}/covers/${[p.projectId, p.appId, p.digest].map(encodeURIComponent).join('/')}`;
 }

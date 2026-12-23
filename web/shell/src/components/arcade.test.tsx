@@ -94,7 +94,7 @@ describe('Arcade', () => {
     expect(card.querySelector('[data-action="team"]')?.textContent).toBe(teamDisplayName);
     expect(card.querySelector('time')?.getAttribute('datetime')).toMatch(/^2026-/);
     expect(card.querySelector('img')?.getAttribute('src')).toBe(
-      `/forts/home/api/combine/api/v1/bundles/covers/${promotion!.projectId}/${promotion!.gameId}/${promotion!.digest}`,
+      `/forts/home/api/combine/api/v1/bundles/covers/${promotion!.projectId}/${promotion!.appId}/${promotion!.digest}`,
     );
     expect(card.querySelectorAll('dt')).toHaveLength(3);
     click(card.querySelector('[data-action="controls"]'));
@@ -108,13 +108,13 @@ describe('Arcade', () => {
     await idle();
     expect(calls[1].body.page_token).toBe(`p${ARCADE_PAGE_SIZE}`);
     expect(cards().map((c) => c.dataset.game)).toEqual(
-      GAMES.slice(ARCADE_PAGE_SIZE, 2 * ARCADE_PAGE_SIZE).map((g) => g.promotion!.gameId),
+      GAMES.slice(ARCADE_PAGE_SIZE, 2 * ARCADE_PAGE_SIZE).map((g) => g.promotion!.appId),
     );
     expect($('.arcade__pager')?.textContent).toContain('Page 2');
     click($('[data-action="previous"]'));
     await idle();
     expect(calls[2].body.page_token).toBeUndefined();
-    expect(cards()[0].dataset.game).toBe(GAMES[0].promotion!.gameId);
+    expect(cards()[0].dataset.game).toBe(GAMES[0].promotion!.appId);
   });
 
   it('searches on the server once typing stops, from the first page', async () => {
@@ -253,6 +253,16 @@ describe('Arcade states', () => {
       expect($('[data-arcade-no-access]')).not.toBeNull();
     });
     expect($('[data-arcade-search]')).toBeNull();
+  });
+
+  it('is unavailable when Combine does not serve the list yet', async () => {
+    answer = () => new Response('404 page not found', { status: 404 });
+    mount();
+    await vi.waitFor(() => {
+      flush();
+      expect($('[data-arcade-unavailable]')).not.toBeNull();
+    });
+    expect($('[data-arcade-error]')).toBeNull();
   });
 
   it.each([
