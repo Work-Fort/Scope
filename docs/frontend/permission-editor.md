@@ -1,0 +1,57 @@
+# Permission editor and Access page
+
+One editor shows who can do what in every service that serves `workfort.policy.v1` (Proto `docs/policy-v1.md`). The design is in [`docs/design/permission-editor`](../design/permission-editor/README.md); the code is in `web/shell/src/access`.
+
+| Where | What |
+|---|---|
+| Settings > Access | Every service that advertises the contract, and Hive's bundles |
+| `/forts/{fort}/access/service/{name}` | The editor for one service |
+| `/forts/{fort}/access/bundles?name={bundle}` | Hive's bundles: who has them, and what they allow in every service |
+| `shell/permission-editor` | The same editor, for an app to embed |
+
+## What a service has to do
+
+1. List `workfort.policy.v1` in `capabilities` of its `/ui/health` manifest, and its base path in `capability_base_paths`. Scope never guesses the path: without it, the service is listed but can't be opened.
+2. Serve `GET <base>`, `GET <base>/capabilities` and `GET <base>/revisions`, `GET <base>/revisions/{revision}`.
+3. To let people change access, also serve `PUT <base>`, `POST <base>/validate` and `POST <base>/rollback`, and answer `can_replace`.
+
+Bundles come from Hive's `/v1/policy/shared/bundles` and people from its `/v1/directory/teams`. When either fails, the editor says what is missing and shows the rest.
+
+## When access can be changed
+
+Both of these have to hold for a service. Otherwise its editor is read-only and says why.
+
+- The service answers `can_replace: true`.
+- `POST <base>/validate` exists. A service that only serves reading can still answer `can_replace: true`, as Combine does until its wi_8d24b9f3. Editing turns on by itself once the service serves it.
+
+Hive's bundles have no such answer, so everyone who can see them is offered changes. Hive refuses what the caller may not change, and the review then says that nothing was saved.
+
+Hive takes one change at a time, and a bundle only as a whole. So saving first reads what Hive has now and puts only the user's own changes on top (`src/access/bundle-changes.ts`). When an update fails, the ones before it stay saved, and only those that hadn't run stay unsaved. Hive has no version check for bundles, so two saves at the same moment can still overwrite each other.
+
+## How answers are worked out
+
+`src/access/model.ts` works out who has what from the policy, the bundles and the teams, so that it covers unsaved changes and can say which layer gave each capability. It doesn't call `eval`, and doesn't know about administrators built into a service. The service always has the last word.
+
+- A scope whose every value is `*` counts as none. It is shown as "Everywhere (unscoped)", also before saving.
+- An `explicit_only` capability comes only from a rule that names it, never from a wildcard or a bundle. The bundle page doesn't offer these; one that a bundle names anyway is shown as giving nothing.
+- A team that Hive doesn't list gives access to nobody in the counts, and is named instead.
+
+## Embedding it in an app
+
+The shell exposes `./permission-editor` from its own `/remoteEntry.js`. It needs Scope's page around it (Voidable, the theme and the styles come from the shell), so it works in a mounted service UI, not on its own.
+
+```ts
+import { loadRemote, registerRemotes } from '@module-federation/runtime';
+
+registerRemotes([{ name: 'shell', entry: new URL('/remoteEntry.js', location.origin).href, type: 'module' }]);
+const editor = await loadRemote('shell/permission-editor');
+
+editor.mount(el, { fort: props.fort, service: 'combine' }); // `fort` from your own mount props
+editor.unmount(el);
+```
+
+`service` is the name in your `/ui/health` manifest. The editor finds the base path itself.
+
+## Tests
+
+`src/access/fixture.ts` has 960 people, 240 agents and 60 teams; every screen is tested with them. Version 122 in its history adds a group of all 1,200, for a long difference. Set `ACCESS_SHOTS=<dir>` when running `e2e/access.spec.ts` to save screenshots.

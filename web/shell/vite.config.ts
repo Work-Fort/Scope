@@ -16,6 +16,10 @@ export default defineConfig({
     federation({
       name: 'shell',
       remotes: {},
+      // For apps that show their own permissions (docs/frontend/permission-editor.md).
+      filename: 'remoteEntry.js',
+      exposes: { './permission-editor': './src/access/embed.tsx' },
+      dts: false,
       shared: {
         // solid-js / @solidjs/web are intentionally NOT shared (Solid 2,
         // #workfort#1086 Option A): each remote bundles its own Solid runtime.

@@ -13,6 +13,7 @@ import '@voidable/theme/themes/void.css';
 import '@voidable/theme/skins/loft.css';
 import '@voidable/theme/skins/slab.css';
 import './global.css';
+import './access/access.css';
 import { render } from '@solidjs/web';
 import { installDesktopBridge } from './lib/desktop-bridge';
 import { installTauriShims, tauriShimsReady } from './lib/mobile';

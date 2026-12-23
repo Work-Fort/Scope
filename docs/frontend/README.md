@@ -11,4 +11,5 @@
    - [Svelte](./getting-started/svelte.md)
    - [Web Components / Vanilla JS](./getting-started/web-components.md)
 6. [Provider Sign-In](./provider-sign-in.md) — Starting a ChatGPT sign-in from a service page (desktop app)
-7. [Dev Workflow](./dev-workflow.md) — Running in development, troubleshooting
+7. [Permission Editor](./permission-editor.md) — The Access page, and embedding the editor in your app
+8. [Dev Workflow](./dev-workflow.md) — Running in development, troubleshooting

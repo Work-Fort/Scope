@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Test data on the wire: the design's 960 people, 240 agents and 60 teams
+ * (`design/access/data.ts`, a fixed seed), as a service and Hive send them.
+ */
+import { BUNDLES, HISTORY, HOLDERS, SERVICES, type Entry, type ServiceId } from '../design/access/data';
+
+export const FORT = 'home';
+export const BASE = `/forts/${FORT}/api/combine/api/v1/policy/shared`;
+export const HIVE = `/forts/${FORT}/api/hive/v1`;
+export const PEOPLE_AND_AGENTS = HOLDERS.filter((h) => h.kind !== 'team').length;
+
+/** Given only by a rule that names it. The service-admin bundle names it too, which gives nothing. */
+export const EXPLICIT = 'combine:web:act';
+/** This version adds a group of everyone, for a difference of over 1,000 lines. The next one drops it. */
+export const LONG_VERSION = 122;
+
+const long = (service: ServiceId, id: string) => `${service}:${id}`;
+const combine = SERVICES[0]!;
+
+export const capabilitiesBody = {
+  service: 'combine',
+  capabilities: [
+    ...combine.capabilities.map((c) => ({
+      name: long('combine', c.id), label: c.label, description: c.description, aliases: [c.id],
+      ...(c.privileged ? { privileged: true } : {}), scope_keys: c.scopes, category: c.group,
+    })),
+    {
+      name: EXPLICIT, label: 'Act for another person', description: 'Do anything that person can do, in their name.',
+      privileged: true, explicit_only: true, category: 'Administration',
+    },
+  ],
+  scope_keys: combine.scopeKeys.map((k) => ({
+    key: k.key, label: k.label, description: `${k.label} name pattern.`, value_syntax: 'glob', examples: [k.example, '*'],
+  })),
+};
+
+const rule = (e: Entry) => ({ principals: [e.holder], grants: [{ permission: long('combine', e.capability!), scope: e.scope }] });
+const assignment = (e: Entry) => ({ bundle: e.bundle!, principals: [e.holder], scope: e.scope });
+/** What only the build has to show: a shared rule, a group, everyone, "*", and a team Hive doesn't know. */
+const special = [
+  { id: 'leads', principals: ['group:leads', 'team:left-hive'], grants: [{ permission: 'pr:merge', scope: { branch: 'release/*' } }], description: 'Leads merge releases' },
+  { id: 'owner', principals: ['ada-chen'], grants: [{ permission: '*', scope: { repo: '*' } }] },
+  { id: 'all-read', principals: ['*'], grants: [{ permission: 'combine:package:read' }] },
+];
+export const policyBody = (entries: Entry[]) => ({
+  groups: [{ name: 'leads', members: ['jonas-reed', 'release-core-release'] }],
+  bundle_assignments: entries.filter((e) => e.bundle).map(assignment),
+  rules: [...special, ...entries.filter((e) => e.capability).map(rule)],
+  tests: [{ name: 'Jonas can’t delete repositories', principal: 'jonas-reed', deny: ['combine:repo:delete'] }],
+  service_settings: { limits: { size: '1GiB' } },
+});
+const versions = HISTORY.combine;
+const revisionBody = (v: (typeof versions)[number]) => ({
+  revision: String(v.number), sha256: 'ab'.repeat(32), created_by: v.by, note: v.note, created_at: v.at,
+});
+export const getPolicyBody = (canReplace: boolean) => ({
+  snapshot: { revision: revisionBody(versions.at(-1)!), policy: policyBody(versions.at(-1)!.entries), hujson: '{}' },
+  ...(canReplace ? { can_replace: true } : {}),
+});
+export const revisionsBody = (before = Infinity, limit = 50) => {
+  const older = versions.filter((v) => v.number < before).reverse();
+  const page = older.slice(0, limit).map(revisionBody);
+  return { revisions: page, ...(older.length > limit ? { next_before: page.at(-1)!.revision } : {}) };
+};
+export const revisionSnapshotBody = (n: number) => {
+  const v = versions.find((x) => x.number === n)!;
+  const policy = policyBody(v.entries);
+  if (n === LONG_VERSION) policy.groups.push({ name: 'all-hands', members: HOLDERS.filter((h) => h.kind !== 'team').map((h) => h.id) });
+  return { snapshot: { revision: revisionBody(v), policy, hujson: '{}' } };
+};
+
+export const bundlesBody = {
+  version: 'bv-1',
+  max_age: '900s',
+  bundles: BUNDLES.map((b) => ({
+    name: b.id, label: b.name, description: b.about,
+    grants: b.id === 'reader'
+      ? [{ permission: '*:*:read' }]
+      : [
+        ...SERVICES.flatMap((s) => b.capabilities[s.id].map((c) => ({ permission: long(s.id, c) }))),
+        ...(b.id === 'service-admin' ? [{ permission: EXPLICIT }] : []),
+      ],
+    ...(b.id === 'service-admin' ? { privileged: true } : {}),
+  })),
+  assignments: [
+    ...BUNDLES.flatMap((b) => b.holders.map((h) => ({ id: `${b.id}-${h.replace(':', '-')}`, bundle: b.id, principals: [h] }))),
+    { id: 'role-auditor', bundle: 'reader', principals: ['ada-chen', 'mira-okafor'], description: 'Role auditor' },
+  ],
+};
+const kinds = new Map(HOLDERS.map((h) => [h.id, h.kind === 'agent' ? 'agent' : 'user']));
+const member = (id: string) => ({ kind: kinds.get(id), principal: kinds.get(id) === 'user' ? `sub-${id}` : id, username: id });
+/** Forty people are in no team: they join the last one, since the directory lists people by team. */
+const inTeams = new Set(HOLDERS.flatMap((h) => h.members ?? []));
+const loose = HOLDERS.filter((h) => h.kind === 'person' && !inTeams.has(h.id)).map((h) => h.id);
+export const directoryBody = {
+  etag: 'd-1',
+  teams: [
+    ...HOLDERS.filter((h) => h.kind === 'team').map((t) => ({
+      id: `tm_${t.id.slice(5)}`, slug: t.id.slice(5), display_name: t.name, members: t.members!.map(member),
+    })),
+    { id: 'tm_newcomers', slug: 'newcomers', display_name: 'Newcomers', members: loose.map(member) },
+  ],
+};
+export const serviceEntry = {
+  name: 'combine', label: 'Combine', route: '/combine', connected: true, ui: true, display: 'nav',
+  capabilities: ['workfort.policy.v1'], capability_base_paths: { 'workfort.policy.v1': '/api/v1/policy/shared' },
+};
+
+/** The answer to a read, or undefined for a path that isn't one. `url` has no origin. */
+export function answerRead(url: string, canReplace = true): unknown {
+  const { pathname, searchParams } = new URL(url, 'http://fort.invalid');
+  if (pathname === BASE) return getPolicyBody(canReplace);
+  if (pathname === `${BASE}/capabilities`) return capabilitiesBody;
+  if (pathname === `${BASE}/revisions`) {
+    return revisionsBody(Number(searchParams.get('before') ?? Infinity), Number(searchParams.get('limit') ?? 50));
+  }
+  if (pathname.startsWith(`${BASE}/revisions/`)) return revisionSnapshotBody(Number(pathname.split('/').at(-1)));
+  if (pathname === `${HIVE}/policy/shared/bundles`) return bundlesBody;
+  if (pathname === `${HIVE}/directory/teams`) return directoryBody;
+  return undefined;
+}
