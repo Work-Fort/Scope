@@ -276,6 +276,13 @@ mod tests {
     }
 
     #[test]
+    fn an_app_launch_ticket_survives_parsing() {
+        let launch = "https://k7q2m9.apps.example/.well-known/workfort/app-launch/#aB3_-x.Y~9";
+        assert_eq!(Url::parse(launch).unwrap().as_str(), launch);
+        assert_eq!(navigation(launch), LinkAction::OpenExternal);
+    }
+
+    #[test]
     fn other_schemes_are_blocked() {
         for url in [
             "javascript:alert(1)",

@@ -237,6 +237,10 @@ fn build_app(state: Arc<AppState>, spa_dir: &str) -> Router {
             get(routes::proxy::fort_theme).layer(track()),
         )
         .route(
+            "/forts/{fort}/api/apps/launch",
+            post(routes::proxy::launch_app).layer(track()),
+        )
+        .route(
             "/forts/{fort}/api/admin/services",
             any(routes::proxy::admin_services).layer(track()),
         )

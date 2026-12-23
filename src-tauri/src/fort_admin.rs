@@ -60,7 +60,14 @@ pub async fn handle(
             Some(q) => format!("{base}{pylon_path}?{q}"),
             None => format!("{base}{pylon_path}"),
         };
-        send(state, method, url, token, body.map(<[u8]>::to_vec))
+        send(
+            state,
+            method,
+            url,
+            token,
+            body.map(<[u8]>::to_vec),
+            ADMIN_TIMEOUT,
+        )
     };
     let mut result = call(token).await;
     if matches!(result, Ok((401, _, _))) {
@@ -84,12 +91,14 @@ pub async fn handle(
     })
 }
 
-async fn send(
+/// Sends one JSON request to Pylon: `(status, content type, body)`.
+pub async fn send(
     state: &AppState,
     method: &str,
     url: String,
     token: Option<String>,
     body: Option<Vec<u8>>,
+    timeout: Duration,
 ) -> Result<(u16, String, String), reqwest::Error> {
     let method = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
         .unwrap_or(reqwest::Method::GET);
@@ -97,7 +106,7 @@ async fn send(
         .client
         .request(method, url)
         .header("accept", "application/json")
-        .timeout(ADMIN_TIMEOUT);
+        .timeout(timeout);
     if let Some(t) = token {
         req = req.bearer_auth(t);
     }

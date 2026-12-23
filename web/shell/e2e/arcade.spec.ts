@@ -3,7 +3,7 @@
  * Arcade in a real browser against a mock Combine with 1,200 games. Set
  * `ARCADE_SHOTS=<dir>` to save review screenshots.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import { answerPromoted, GAMES } from '../src/lib/arcade.fixture';
 
 const SHOTS = process.env.ARCADE_SHOTS;
@@ -206,4 +206,114 @@ test('loading, error and no-access states', async ({ page }) => {
   status = 200;
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.locator('[data-game]')).toHaveCount(24);
+});
+
+const DOMAIN = 'martianmoose.games';
+const LAUNCH_PAGE = `https://k7q2m9.${DOMAIN}/.well-known/workfort/app-launch/`;
+
+/** A mock Pylon: launches games, and serves the launch page on the game's own host. */
+async function stubPylon(page: Page) {
+  const pylon = {
+    launches: [] as Record<string, any>[],
+    opened: [] as Request[],
+    /** Answers instead of a ticket. */
+    refusal: null as { status: number; code: string } | null,
+    /** Launch URL to answer with instead of the right one. */
+    url: '',
+    delay: 0,
+  };
+  await page.route(
+    (u) => u.pathname === `/forts/${FORT}/api/apps/launch`,
+    async (route) => {
+      pylon.launches.push(route.request().postDataJSON());
+      await new Promise((r) => setTimeout(r, pylon.delay));
+      if (pylon.refusal) return route.fulfill({ status: pylon.refusal.status, json: { code: pylon.refusal.code } });
+      const url = pylon.url || `${LAUNCH_PAGE}#ticket-${pylon.launches.length}`;
+      return route.fulfill({ json: { launch_url: url, app_domain: DOMAIN } });
+    },
+  );
+  // The context, not the page: this one is for the game's own tab.
+  await page.context().route(
+    (u) => !['localhost', '127.0.0.1'].includes(u.hostname) && u.protocol.startsWith('http'),
+    (route) => {
+      if (route.request().isNavigationRequest()) pylon.opened.push(route.request());
+      return route.fulfill({ contentType: 'text/html', body: '<title>Launch page</title><h1>Game</h1>' });
+    },
+  );
+  return pylon;
+}
+
+test('Play opens the game once in its own tab, with the ticket and nothing of Scope', async ({ page, context }) => {
+  await stub(page, 'dark');
+  const pylon = await stubPylon(page);
+  // Longer than a click counts as one in WebKit, so a late window.open would be blocked.
+  pylon.delay = 6_000;
+  const logs: string[] = [];
+  page.on('console', (m) => logs.push(m.text()));
+  await page.goto(`/forts/${FORT}/arcade`);
+  await context.addCookies([{ name: 'session', value: 'scope-secret', url: page.url() }]);
+  const card = page.locator('[data-game]').first();
+  await expect(card).toContainText('Saves are kept separately for each build.', FIRST_LOAD);
+
+  const opening = page.waitForEvent('popup');
+  await card.getByRole('button', { name: `Play ${GAMES[0].launch!.title}` }).click();
+  const game = await opening;
+  await expect(game.locator('body')).toContainText(`Starting ${GAMES[0].launch!.title}`);
+  await shot(page, 'desktop-dark-starting');
+  await expect(game).toHaveURL(`${LAUNCH_PAGE}#ticket-1`, { timeout: 15_000 });
+  expect(await game.evaluate(() => [window.opener, document.referrer])).toEqual([null, '']);
+  expect(pylon.opened).toHaveLength(1);
+  const headers = await pylon.opened[0].allHeaders();
+  expect(headers.referer).toBeUndefined();
+  expect(headers.authorization).toBeUndefined();
+  expect(JSON.stringify(headers)).not.toContain('scope-secret');
+  const { projectId, appId, digest } = GAMES[0].promotion!;
+  expect(pylon.launches).toEqual([{ project_id: projectId, app_id: appId, digest }]);
+
+  // Playing again asks for a new ticket.
+  pylon.delay = 0;
+  const again = page.waitForEvent('popup');
+  await card.locator('[data-action="play"]').click();
+  await expect(await again).toHaveURL(`${LAUNCH_PAGE}#ticket-2`);
+
+  // The ticket is in no log, address or store of Scope.
+  const kept = await page.evaluate(() => JSON.stringify([location.href, { ...localStorage }, { ...sessionStorage }]));
+  expect(kept + logs.join()).not.toContain('ticket-');
+});
+
+test('Play explains a refusal, closes the tab and works again', async ({ page, context }) => {
+  await stub(page, 'dark');
+  const pylon = await stubPylon(page);
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto(`/forts/${FORT}/arcade`);
+  const card = page.locator('[data-game]').first();
+  const play = card.locator('[data-action="play"]');
+  await expect(play).toBeVisible(FIRST_LOAD);
+  const error = card.locator('[data-play-error]');
+
+  for (const [status, code, text] of [
+    [404, 'no_access', "You can't play this game"],
+    [409, 'build_not_available', 'This build is no longer available'],
+    [502, '', "Can't reach the fort's Pylon"],
+    [429, 'rate_limited', 'Wait a moment'],
+  ] as const) {
+    pylon.refusal = { status, code };
+    await play.click();
+    await expect(error).toContainText(text);
+    await expect.poll(() => context.pages().length).toBe(1);
+    await shot(page, `desktop-dark-play-${code || 'unreachable'}`);
+  }
+
+  pylon.refusal = null;
+  pylon.url = `https://k7q2m9.${DOMAIN}.evil.example/#ticket`;
+  await play.click();
+  await expect(error).toContainText("The game wasn't opened");
+  await expect.poll(() => context.pages().length).toBe(1);
+  expect(pylon.opened).toHaveLength(0);
+
+  pylon.url = '';
+  const opening = page.waitForEvent('popup');
+  await play.click();
+  await expect(await opening).toHaveURL(`${LAUNCH_PAGE}#ticket-6`);
+  await expect(error).toHaveCount(0);
 });
