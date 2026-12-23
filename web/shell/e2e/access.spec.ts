@@ -4,7 +4,7 @@
  * people, 240 agents and 60 teams. Set `ACCESS_SHOTS=<dir>` to save review
  * screenshots.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { answerRead, bundleBody, bundlesBody, FORT, HIVE, LONG_VERSION, serviceEntry } from '../src/access/fixture';
 
 const SHOTS = process.env.ACCESS_SHOTS;
@@ -43,6 +43,17 @@ const shot = async (page: Page, name: string) => {
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
 };
 const search = (page: Page, label: string | RegExp) => page.getByRole('searchbox', { name: label });
+/** The heading over the counts is seen, right above them, and each entry says what its count is. */
+const countsAreLabelled = async (tree: Locator, heading: string, unit: RegExp) => {
+  const head = tree.locator('xpath=..').getByText(heading, { exact: true });
+  await expect(head).toBeInViewport();
+  for (const item of await tree.getByRole('treeitem').all()) await expect(item).toHaveAccessibleDescription(unit);
+  const [over, count] = [(await head.boundingBox())!, (await tree.locator('void-tree-item-meta').first().boundingBox())!];
+  expect(over.y + over.height).toBeLessThanOrEqual(count.y);
+  expect(Math.abs(over.x + over.width - (count.x + count.width))).toBeLessThan(8);
+};
+const CAPABILITIES = /^(1 capability|(0|[2-9]|\d{2,}) capabilities)$/;
+const ACTORS = /^(1 person or agent|(0|[2-9]|[\d,]{2,}) people and agents)$/;
 const noSideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth
   && [...document.querySelectorAll('.access-page')].every((e) => e.scrollWidth <= e.clientWidth));
 
@@ -59,6 +70,7 @@ for (const theme of ['dark', 'light'] as const) {
     await page.getByRole('button', { name: 'Open access to Combine' }).click();
     await expect(page).toHaveURL(new RegExp(`${EDITOR}$`));
     await expect(page.getByRole('tree', { name: 'Teams, people and agents' }).getByRole('treeitem')).toHaveCount(8);
+    await countsAreLabelled(page.getByRole('tree', { name: 'Teams, people and agents' }), 'Capabilities', CAPABILITIES);
     await shot(page, `locked-${theme}`);
 
     await search(page, /Search 1,2\d\d teams/).fill('jonas reed');
@@ -74,6 +86,7 @@ for (const theme of ['dark', 'light'] as const) {
 
     await page.getByRole('tab', { name: 'Who can do this?' }).click();
     await expect(page.getByRole('heading', { name: /of 1,200 people and agents have/ })).toBeVisible();
+    await countsAreLabelled(page.getByRole('tree', { name: 'What gives the access' }), 'People and agents', ACTORS);
     await shot(page, `checker-${theme}`);
     await page.getByRole('tab', { name: 'History' }).click();
     await expect(page.getByRole('heading', { name: 'Version 128' })).toBeVisible();
@@ -146,6 +159,7 @@ test('a phone shows the list or the person, with nothing cut off', async ({ page
   const tree = page.getByRole('tree', { name: 'Teams, people and agents' });
   await expect(tree).toBeVisible();
   expect(await noSideways(page)).toBe(true);
+  await countsAreLabelled(tree, 'Capabilities', CAPABILITIES);
   await shot(page, 'list-phone');
   await tree.getByRole('treeitem').nth(3).click();
   await expect(tree).toBeHidden();
@@ -156,6 +170,9 @@ test('a phone shows the list or the person, with nothing cut off', async ({ page
   await page.getByRole('tab', { name: 'Who can do this?' }).click();
   await expect(page.getByRole('heading', { name: /of 1,200/ })).toBeVisible();
   expect(await noSideways(page)).toBe(true);
+  const sources = page.getByRole('tree', { name: 'What gives the access' });
+  await sources.scrollIntoViewIfNeeded();
+  await countsAreLabelled(sources, 'People and agents', ACTORS);
   await shot(page, 'checker-phone');
   await page.goto(`/forts/${FORT}/access/bundles?name=team-lead`);
   await expect(page.getByRole('heading', { name: /^Given to 5\d teams, people and agents$/ })).toBeVisible();
