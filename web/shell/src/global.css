@@ -1006,6 +1006,18 @@ void-nav-bar {
   font-weight: var(--void-weight-semibold);
   overflow-wrap: anywhere;
 }
+.arcade__play {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--void-space-xs);
+  width: 100%;
+}
+.arcade__saves {
+  margin: 0;
+  color: var(--void-color-text-muted);
+  font-size: var(--void-text-xs);
+}
 .arcade__controls {
   display: flex;
   flex-direction: column;
