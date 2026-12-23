@@ -38,11 +38,21 @@ export type SettingsTab = 'general' | 'notifications' | 'theme' | 'access' | 'lo
 const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab?: SettingsTab }> = (props) => {
   const [tab, setTab] = createSignal<string>(props.initialTab ?? 'general');
 
-  // Opening shows the tab the caller asked for (Settings… or About…).
+  const [shown, setShown] = createSignal(false);
+  let tabs: HTMLElementTagNameMap['void-tabs'] | undefined;
+
+  // Opening shows the tab the caller asked for (Settings… or About…). The
+  // dialog focuses the selected tab as it opens, so select first and open
+  // after: in one update the focus would land on the tab used last.
   createEffect(
     () => [props.open, props.initialTab] as const,
     ([open, initial]) => {
-      if (open) setTab(initial ?? 'general');
+      if (open) {
+        const next = initial ?? 'general';
+        if (tabs) tabs.value = next;
+        setTab(next);
+      }
+      setShown(open);
     },
   );
 
@@ -77,16 +87,19 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
       <void-dialog
         ref={[(el) => (dialog = el), voidOn('void-dialog', 'void-close', () => props.onClose())]}
         class="settings"
-        prop:open={props.open}
+        prop:open={shown()}
       >
         <void-dialog-title>Settings</void-dialog-title>
         <void-dialog-body>
           <void-tabs
             prop:value={tab()}
-            ref={voidOn('void-tabs', 'void-change', (e) => {
-              // Controls inside the panels fire void-change too, and it bubbles.
-              if (e.target === e.currentTarget) setTab(e.detail.value);
-            })}
+            ref={[
+              (el) => (tabs = el),
+              voidOn('void-tabs', 'void-change', (e) => {
+                // Controls inside the panels fire void-change too, and it bubbles.
+                if (e.target === e.currentTarget) setTab(e.detail.value);
+              }),
+            ]}
           >
             <void-tabs-list ref={trackTabStrip()}>
               <void-tabs-trigger value="general">General</void-tabs-trigger>
