@@ -24,9 +24,9 @@ Both of these have to hold for a service. Otherwise its editor is read-only and 
 - The service answers `can_replace: true`.
 - `POST <base>/validate` exists. A service that only serves reading can still answer `can_replace: true`, as Combine does until its wi_8d24b9f3. Editing turns on by itself once the service serves it.
 
-Hive's bundles have no such answer, so everyone who can see them is offered changes. Hive refuses what the caller may not change, and the review then says that nothing was saved.
+For Hive's bundles, the page reads the bundle that is shown from `/v1/policy/bundles/{name}`, which answers `can_replace` for the caller (Hive v0.99.0). Without `can_replace: true` the bundle is read-only and the page says why. Hive leaves a false value out, so a missing one means false, from an older Hive too. The page can't create bundles.
 
-Hive takes one change at a time, and a bundle only as a whole. So saving first reads what Hive has now and puts only the user's own changes on top (`src/access/bundle-changes.ts`). When an update fails, the ones before it stay saved, and only those that hadn't run stay unsaved. Hive has no version check for bundles, so two saves at the same moment can still overwrite each other.
+Hive takes one change at a time, and a bundle only as a whole. So saving first reads what Hive has now and puts only the user's own changes on top (`src/access/bundle-changes.ts`). When an update fails, the ones before it stay saved, and only those that hadn't run stay unsaved. Each update names the revision it is based on (`If-Match`), so Hive refuses it when someone else saved in between.
 
 ## How answers are worked out
 
