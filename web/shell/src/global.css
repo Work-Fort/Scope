@@ -1170,6 +1170,9 @@ void-nav-bar {
   border: 1px solid var(--void-color-border);
   border-radius: var(--void-radius-md);
 }
+.arcade-game__dialog void-alert ul {
+  padding-inline-start: 1.25em;
+}
 .arcade-game__facts dl > div {
   display: flex;
   justify-content: space-between;
@@ -1180,6 +1183,10 @@ void-nav-bar {
 }
 .arcade-game__facts dd {
   margin: 0;
+}
+/* A stacked row pulls its buttons out to the edge, meant for ones without a border. */
+.arcade-game void-table [data-stack='actions'] {
+  margin-inline: 0;
 }
 @media (max-width: 800px) {
   .arcade-game__header {

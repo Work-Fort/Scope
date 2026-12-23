@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { For, Show, createEffect, createMemo, createSignal, type Component } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, untrack, type Component } from 'solid-js';
 import { useNavigate, useParams } from '@solidjs/router';
 import { timestampDate, type Timestamp } from '@bufbuild/protobuf/wkt';
 import type { PromotedWebBundle, WebBundleBuild, WebBundlePromotion, WebBundleVisibility } from '@workfort/proto';
@@ -20,7 +20,7 @@ import {
   type AppRef,
   type Visibility,
 } from '../lib/arcade';
-import { approveRelease, FlowError, flowService, listReleases, readRelease, type Release } from '../lib/app-release';
+import { approvalsBlocked, approveRelease, FlowError, flowService, listReleases, readRelease, type Release } from '../lib/app-release';
 import { voidOn } from '../lib/void-events';
 import { GamepadIcon } from './app-icon';
 import { createPlayer, GameCover, gameTitle, launchProblem, PlayGame } from './arcade';
@@ -172,9 +172,10 @@ const ApproveDialog: Component<{
   const [problem, setProblem] = createSignal<[string, string] | null>(null);
   const [gone, setGone] = createSignal(false);
   let closed = false;
+  // The dialog is for this one item; what it shows is read again from Flow.
+  const app = untrack(() => props.release);
 
   const compare = async (): Promise<Comparison | null> => {
-    const app = props.release;
     const release = await readRelease(props.fort, { id: app.itemId, title: app.itemTitle }, app);
     if (!release) return null;
     const live = await getPromotion(props.base, app, release.channel);
@@ -202,7 +203,7 @@ const ApproveDialog: Component<{
       if (!closed) setBusy(false);
     }
   };
-  createEffect(() => props.release.itemId, () => {
+  createEffect(() => app.itemId, () => {
     void load(null);
     return () => { closed = true; };
   });
@@ -268,7 +269,7 @@ const ApproveDialog: Component<{
       })}
       data-approve-dialog
     >
-      <void-dialog-title>{gone() ? 'Release no longer waiting' : `${verb()} ${props.title} on ${(seen()?.release ?? props.release).channel}?`}</void-dialog-title>
+      <void-dialog-title>{gone() ? 'Release no longer waiting' : `${verb()} ${props.title} on ${(seen()?.release ?? app).channel}?`}</void-dialog-title>
       <void-dialog-body>
         <div class="arcade-game__confirm">
           <Show when={gone()}>
@@ -447,7 +448,12 @@ const Builds: Component<{
   const [done, setDone] = createSignal('');
   const player = createPlayer<TestBuild>(() => props.fort, (code, b) => testProblem(code, b.live));
 
+  let top: HTMLElement | undefined;
   const page = () => tokens().length;
+  const goTo = (next: string[]) => {
+    setTokens(next);
+    top?.scrollIntoView?.({ block: 'start' });
+  };
   const next = () => list.data()?.nextPageToken ?? '';
   const reload = () => {
     // A page token the server no longer takes: start over.
@@ -511,6 +517,7 @@ const Builds: Component<{
                       <void-button
                         variant="filled"
                         size="sm"
+                        prop:disabled={approvalsBlocked() !== null}
                         aria-label={`${rollback(r()) ? 'Roll back' : 'Promote'} ${r().channel} to build ${short(r().sourceSha)}`}
                         ref={voidOn('void-button', 'void-click', () => { setDone(''); setApproving(() => r()); })}
                         data-action="release"
@@ -521,6 +528,7 @@ const Builds: Component<{
                   )}
                 </For>
               </ul>
+              <Show when={approvalsBlocked()}>{(why) => <p class="arcade-game__quiet" data-approvals-blocked>{why()}</p>}</Show>
             </section>
           </Show>
           <Show when={waiting.error()}>
@@ -541,7 +549,8 @@ const Builds: Component<{
           </p>
           <Show when={player.problem()}>
             {(text) => (
-              <void-alert color="error" data-play-error>
+              // The pressed row can be far below.
+              <void-alert color="error" ref={(el) => queueMicrotask(() => el.scrollIntoView?.({ block: 'nearest' }))} data-play-error>
                 <void-alert-title>{text()[0]}</void-alert-title>
                 <void-alert-description>{text()[1]}</void-alert-description>
               </void-alert>
@@ -557,7 +566,7 @@ const Builds: Component<{
             </void-alert>
           </Show>
 
-          <void-table stack="40rem" aria-label="Builds, newest first" aria-busy={list.loading() ? 'true' : 'false'}>
+          <void-table ref={(el) => (top = el)} stack="40rem" aria-label="Builds, newest first" aria-busy={list.loading() ? 'true' : 'false'}>
             <table>
               <thead>
                 <tr>
@@ -608,11 +617,11 @@ const Builds: Component<{
           </void-table>
           <Show when={page() > 1 || next()}>
             <nav class="arcade__pager" aria-label="Pages of builds">
-              <void-button prop:disabled={list.loading() || page() === 1} ref={voidOn('void-button', 'void-click', () => setTokens((t) => t.slice(0, -1)))} data-action="previous">
+              <void-button prop:disabled={list.loading() || page() === 1} ref={voidOn('void-button', 'void-click', () => goTo(tokens().slice(0, -1)))} data-action="previous">
                 Previous
               </void-button>
               <span>Page {page()}</span>
-              <void-button prop:disabled={list.loading() || !next()} ref={voidOn('void-button', 'void-click', () => setTokens((t) => [...t, next()]))} data-action="next">
+              <void-button prop:disabled={list.loading() || !next()} ref={voidOn('void-button', 'void-click', () => goTo([...tokens(), next()]))} data-action="next">
                 Next
               </void-button>
             </nav>

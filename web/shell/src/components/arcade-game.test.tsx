@@ -5,8 +5,19 @@ import { renderAtRoute } from '../test-router';
 import ArcadeGame from './arcade-game';
 import { BUILDS_PAGE_SIZE, WEB_BUNDLE_CAPABILITY } from '../lib/arcade';
 import { APP, BUILDS, COMBINE, FLOW, GAME, MockFort } from '../lib/arcade-game.fixture';
-import { MAX_GATES } from '../lib/app-release';
+import { FlowError, MAX_GATES, type Release } from '../lib/app-release';
 import { handleShellWsMessage } from '../stores/services';
+
+// Sending waits for Flow's request type in Proto; everything around it is real.
+const sending = vi.hoisted(() => ({ blocked: null as string | null, approve: async (_release: unknown): Promise<void> => {} }));
+vi.mock('../lib/app-release', async (original) => {
+  const real = await original<typeof import('../lib/app-release')>();
+  return {
+    ...real,
+    approvalsBlocked: () => (sending.blocked === 'real' ? real.approvalsBlocked() : sending.blocked),
+    approveRelease: (_fort: string, release: Release) => sending.approve(release),
+  };
+});
 
 const SERVICES = [
   { name: 'combine', label: 'Combine', route: '/combine', ui: true, connected: true, capabilities: [WEB_BUNDLE_CAPABILITY] },
@@ -45,6 +56,12 @@ const enabled = (sel: string) => ($(sel) as any).disabled === false;
 beforeEach(() => {
   fort = new MockFort();
   sent = [];
+  sending.blocked = null;
+  sending.approve = async (release) => {
+    const { itemId, subjectDigest } = release as Release;
+    const a = fort.answer('POST', `${FLOW}/items/${itemId}/approve`, { subject_digest: subjectDigest })!;
+    if (a.status !== 200) throw new FlowError(a.status);
+  };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     if (init.method === 'POST') sent.push({ url, body });
@@ -131,12 +148,21 @@ describe('Game page', () => {
 });
 
 describe('Promote and roll back', () => {
+  it('are disabled with the reason while approvals can not be sent', async () => {
+    sending.blocked = 'real';
+    mount();
+    await ready();
+    expect(all('[data-action="release"]').map((b) => (b as any).disabled)).toEqual([true, true]);
+    expect($('[data-approvals-blocked]')!.textContent).toBe("Promote needs Flow's approve type (Proto)");
+  });
+
   it('offers nothing when Flow says the user may not approve', async () => {
     fort.mayApprove = false;
     mount();
     await until(() => expect(fort.requests).toContain(`GET ${FLOW}/items`));
     await until(() => expect(all('[data-build]').length).toBeGreaterThan(0));
     expect($('[data-action="release"]')).toBeNull();
+    expect($('[data-approvals-blocked]')).toBeNull();
   });
 
   it('works without Flow', async () => {

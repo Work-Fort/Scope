@@ -122,16 +122,18 @@ export async function listReleases(fort: string, app: AppRef, signal?: AbortSign
 }
 
 /**
- * Approves exactly the target the user saw. Flow then has Combine make the
- * build live, once the gate has all its approvals. Throws a {@link FlowError};
- * 409 means the target is not the current one any more.
+ * Why approvals can't be sent, or null when they can. Proto has no message yet
+ * for the body of `POST /v1/items/{id}/approve` (wi_373c0b4b), and Scope only
+ * sends generated types. With that type, send it below and make this null.
  */
-export async function approveRelease(fort: string, release: Release): Promise<void> {
-  const res = await fetch(`${flowRoot(fort)}/items/${encodeURIComponent(release.itemId)}/approve`, {
-    method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json' },
-    // TODO: use the generated type once Proto has a message for this request (it has none up to v0.46.0).
-    body: JSON.stringify({ subject_digest: release.subjectDigest }),
-  });
-  if (!res.ok) throw new FlowError(res.status);
+export const approvalsBlocked = (): string | null => "Promote needs Flow's approve type (Proto)";
+
+/**
+ * Approves exactly the target the user saw ({@link Release.subjectDigest}).
+ * Flow then has Combine make the build live, once the gate has all its
+ * approvals. Throws a {@link FlowError}; 409 means the target is not the
+ * current one any more.
+ */
+export async function approveRelease(_fort: string, _release: Release): Promise<void> {
+  throw new Error(approvalsBlocked() ?? 'not implemented');
 }
