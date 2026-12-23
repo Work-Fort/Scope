@@ -6,7 +6,7 @@ import {
   BundleAssignmentSchema, BundleSchema, GrantSchema, PolicySchema, type Bundle, type BundleAssignment, type Grant, type TeamDirectory,
 } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
-import { AccessError, getBundles, getCapabilities, getDirectory } from './api';
+import { AccessError, getBundle, getBundles, getCapabilities, getDirectory } from './api';
 import { applyChanges, changesBetween, grantKey, inSteps, isRole, type Sets } from './bundle-changes';
 import { saveChanges } from './bundle-save';
 import {
@@ -65,6 +65,26 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
     }) : null;
   });
   const bundle = createMemo(() => draft()?.bundles.find((b) => b.name === picked()) ?? draft()?.bundles[0]);
+  const shown = createMemo(() => bundle()?.name);
+  /** Hive's last answer about one bundle: why it can't be changed, or empty when it can. */
+  const [answer, setAnswer] = createSignal<{ name: string; lock: string } | null>(null);
+  createEffect(
+    // Asks again after each load, since the caller's own access may have changed.
+    () => ({ name: shown(), at: loaded() }),
+    ({ name }) => {
+      if (!name) return undefined;
+      const abort = new AbortController();
+      const say = (lock: string) => { if (!abort.signal.aborted) setAnswer({ name, lock }); };
+      getBundle(untrack(() => props.fort), name, abort.signal).then(
+        (b) => say(b.canReplace ? '' : `You can see who has the ${b.label || name} bundle and what it allows, but not change it.`),
+        () => say('Hive couldn’t say whether you can change this bundle, so nothing in it can be changed for now.'),
+      );
+      return () => abort.abort();
+    },
+  );
+  /** Undefined until Hive has answered for the bundle that is shown. */
+  const lock = () => (answer()?.name === shown() ? answer()?.lock : undefined);
+  const editable = () => lock() === '';
   const mine = createMemo(() => (draft()?.assignments ?? []).filter((a) => a.bundle === bundle()?.name));
   const given = createMemo(() => {
     const map = new Map<string, BundleAssignment[]>();
@@ -166,6 +186,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
       <Show when={world() && !bundle()}><p class="quiet">Hive has no bundles yet.</p></Show>
       <Show when={world() && bundle()}>
         <div class="stack bundles">
+          <Show when={lock()}>{(text) => <Banner>{text()}</Banner>}</Show>
           <Show when={!loaded()!.directory}><Banner color="warning">Teams couldn’t be loaded from Hive, so only those who have a bundle are listed.</Banner></Show>
           <Show when={loaded()!.missing.length}>
             <Banner color="warning">What bundles allow in {loaded()!.missing.join(', ')} couldn’t be loaded.</Banner>
@@ -176,7 +197,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
               options={draft()!.bundles.map((b) => ({ value: b.name, label: b.label || b.name }))}
             />
           </void-field>
-          <p class="quiet">{bundle()!.description} A change here reaches {plural(reach(), 'person or agent', 'people and agents')}.</p>
+          <p class="quiet">{bundle()!.description} {editable() ? 'A change here' : 'It'} reaches {plural(reach(), 'person or agent', 'people and agents')}.</p>
           <section class="stack">
             <h2>Given to {plural(given().size, 'team, person or agent', 'teams, people and agents')}</h2>
             <div class="filters">
@@ -201,9 +222,13 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                         <void-row-text><Identity world={world()!} who={h} caption={caption()} /></void-row-text>
                         <Show
                           when={has().length}
-                          fallback={<Button size="sm" label={`Give to ${h.name}`} onPress={() => give(h.id)}>Give</Button>}
+                          fallback={
+                            <Show when={editable()}>
+                              <Button size="sm" label={`Give to ${h.name}`} onPress={() => give(h.id)}>Give</Button>
+                            </Show>
+                          }
                         >
-                          <Show when={has().some((a) => !isRole(a))}>
+                          <Show when={editable() && has().some((a) => !isRole(a))}>
                             <Button variant="ghost" size="sm" label={`Remove from ${h.name}`} onPress={() => take(h.id)}>Remove</Button>
                           </Show>
                         </Show>
@@ -235,17 +260,19 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                           {(c) => (
                             <Described
                               label={grantText(g)} privileged={c().privileged}
-                              description="Gives nothing here: only a rule in the service itself can give this. You can remove it."
+                              description={`Gives nothing here: only a rule in the service itself can give this.${editable() ? ' You can remove it.' : ''}`}
                             />
                           )}
                         </Show>
                       </void-row-text>
-                      <Button
-                        variant="ghost" size="sm" label={`Remove ${g.permission}`}
-                        onPress={() => { const key = grantKey(g); changeBundle((b) => { b.grants = b.grants.filter((x) => grantKey(x) !== key); }); }}
-                      >
-                        Remove
-                      </Button>
+                      <Show when={editable()}>
+                        <Button
+                          variant="ghost" size="sm" label={`Remove ${g.permission}`}
+                          onPress={() => { const key = grantKey(g); changeBundle((b) => { b.grants = b.grants.filter((x) => grantKey(x) !== key); }); }}
+                        >
+                          Remove
+                        </Button>
+                      </Show>
                     </void-row>
                   )}
                 </For>
@@ -283,7 +310,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                                       ].filter(Boolean).join(' ');
                                       return (
                                         <void-checkbox
-                                          prop:checked={allowed().has(c())} prop:disabled={byWildcard()}
+                                          prop:checked={allowed().has(c())} prop:disabled={!editable() || byWildcard()}
                                           ref={voidOn('void-checkbox', 'void-change', (e) => {
                                             const [on, permission] = [e.detail.checked, c().name];
                                             changeBundle((b) => {

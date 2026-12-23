@@ -1062,6 +1062,151 @@ void-nav-bar {
   }
 }
 
+/* A game's own page. */
+.arcade__game-title a {
+  color: inherit;
+  text-decoration: none;
+}
+.arcade__game-title a:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+.arcade-game__header {
+  display: grid;
+  grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+  gap: var(--void-space-lg);
+  align-items: start;
+}
+.arcade-game .arcade-game__header .arcade__info {
+  padding: 0;
+}
+/* Each input right next to what it does. */
+.arcade-game__header .arcade__controls {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px var(--void-space-md);
+}
+.arcade-game__header .arcade__controls > div {
+  display: contents;
+}
+.arcade-game__header .arcade__controls dd {
+  text-align: start;
+}
+.arcade-game__header .arcade__cover {
+  border-radius: var(--void-radius-md);
+}
+.arcade-game__placeholder {
+  height: 180px;
+}
+.arcade-game__builds {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-md);
+}
+.arcade-game :is(h3, h4, p, ul),
+.arcade-game__dialog :is(h4, p, ul, dl) {
+  margin: 0;
+}
+.arcade-game__row {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-sm);
+}
+.arcade-game__builds > header {
+  justify-content: space-between;
+}
+.arcade-game__quiet {
+  color: var(--void-color-text-muted);
+  font-size: var(--void-text-sm);
+}
+.arcade-game__done:empty {
+  display: none;
+}
+.arcade-game__live,
+.arcade-game__waiting ul {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-xs);
+}
+.arcade-game__live li,
+.arcade-game__badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--void-space-xs);
+}
+.arcade-game__waiting,
+.arcade-game__visibility {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-sm);
+  padding: var(--void-space-md);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md);
+}
+.arcade-game__waiting li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--void-space-sm);
+}
+.arcade-game__digest {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-xs);
+}
+.arcade-game__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.arcade-game__confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-md);
+}
+.arcade-game__compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--void-space-md);
+}
+.arcade-game__facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-xs);
+  padding: var(--void-space-md);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md);
+}
+.arcade-game__dialog void-alert ul {
+  padding-inline-start: 1.25em;
+}
+.arcade-game__facts dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--void-space-sm);
+}
+.arcade-game__facts dt {
+  color: var(--void-color-text-muted);
+}
+.arcade-game__facts dd {
+  margin: 0;
+}
+/* A stacked row pulls its buttons out to the edge, meant for ones without a border. */
+.arcade-game void-table [data-stack='actions'] {
+  margin-inline: 0;
+}
+@media (max-width: 800px) {
+  .arcade-game__header {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--void-space-md);
+  }
+}
+
 /* --- App Store --- */
 .app-store {
   box-sizing: border-box;

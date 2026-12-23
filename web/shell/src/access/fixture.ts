@@ -88,6 +88,11 @@ export const bundlesBody = {
     { id: 'role-auditor', bundle: 'reader', principals: ['ada-chen', 'mira-okafor'], description: 'Role auditor' },
   ],
 };
+/** One bundle, as Hive sends it: `can_replace` is left out when it is false. */
+export const bundleBody = (name: string, canReplace = true) => {
+  const bundle = bundlesBody.bundles.find((b) => b.name === name);
+  return bundle && { ...bundle, ...(canReplace ? { can_replace: true } : {}), revision: 7 };
+};
 const kinds = new Map(HOLDERS.map((h) => [h.id, h.kind === 'agent' ? 'agent' : 'user']));
 const member = (id: string) => ({ kind: kinds.get(id), principal: kinds.get(id) === 'user' ? `sub-${id}` : id, username: id });
 /** Forty people are in no team: they join the last one, since the directory lists people by team. */
@@ -118,6 +123,7 @@ export function answerRead(url: string, canReplace = true): unknown {
   if (pathname.startsWith(`${BASE}/revisions/`)) return revisionSnapshotBody(Number(pathname.split('/').at(-1)));
   if (pathname === `${HIVE}/policy/shared/bundles`) return bundlesBody;
   if (pathname === `${HIVE}/policy/bundles`) return { bundles: bundlesBody.bundles };
+  if (pathname.startsWith(`${HIVE}/policy/bundles/`)) return bundleBody(decodeURIComponent(pathname.split('/').at(-1)!));
   if (pathname === `${HIVE}/directory/teams`) return directoryBody;
   return undefined;
 }
