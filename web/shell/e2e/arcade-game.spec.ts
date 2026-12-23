@@ -101,6 +101,10 @@ for (const [name, theme, viewport] of [
     await expect(page.locator('[data-build]')).toHaveCount(25);
     await expect(page.locator('[data-release]')).toHaveCount(2);
     expect(await noSidewaysScroll(page)).toBe(true);
+    const play = (await page.locator('.arcade-game__header [data-action="play"]').boundingBox())!;
+    const legend = (await page.locator('.arcade-game__header .arcade__controls').boundingBox())!;
+    expect(legend.x).toBeCloseTo(play.x, 0);
+    expect(legend.y).toBeGreaterThan(play.y);
     await shot(page, `${name}-game`);
 
     await page.locator('[data-build]').nth(4).scrollIntoViewIfNeeded();
@@ -149,6 +153,15 @@ test('Promote and Roll back are disabled while approvals can not be sent', async
   await expect(page.locator('[data-approvals-blocked]')).toBeVisible(FIRST_LOAD);
   for (const b of await page.locator('[data-action="release"]').all()) await expect(b).toBeDisabled();
   await shot(page, 'desktop-dark-blocked');
+});
+
+test('says plainly that some approvals were not checked', async ({ page }) => {
+  const fort = await stub(page, 'dark');
+  fort.others = 1000;
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto(URL_PATH);
+  await expect(page.locator('[data-unchecked]')).toContainText("may be missing here: 902 items in Flow weren't checked", FIRST_LOAD);
+  await shot(page, 'desktop-dark-not-all-checked');
 });
 
 test('a player sees the game and no builds', async ({ page }) => {

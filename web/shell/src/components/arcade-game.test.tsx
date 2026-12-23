@@ -269,7 +269,7 @@ describe('Promote and roll back', () => {
   it('says how many approvals were not checked', async () => {
     fort.others = 1000;
     mount();
-    await until(() => expect($('[data-unchecked]')?.textContent).toContain(`${1002 - MAX_GATES} more items`));
+    await until(() => expect($('[data-unchecked]')?.textContent).toContain(`${1002 - MAX_GATES} items in Flow weren't checked`));
     expect(fort.requests.filter((r) => r.endsWith('/gate'))).toHaveLength(MAX_GATES);
   });
 });

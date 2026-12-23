@@ -1072,12 +1072,24 @@ void-nav-bar {
 }
 .arcade-game__header {
   display: grid;
-  grid-template-columns: minmax(0, 320px) minmax(0, 1fr) minmax(0, 260px);
+  grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
   gap: var(--void-space-lg);
   align-items: start;
 }
 .arcade-game .arcade-game__header .arcade__info {
   padding: 0;
+}
+/* Each input right next to what it does. */
+.arcade-game__header .arcade__controls {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px var(--void-space-md);
+}
+.arcade-game__header .arcade__controls > div {
+  display: contents;
+}
+.arcade-game__header .arcade__controls dd {
+  text-align: start;
 }
 .arcade-game__header .arcade__cover {
   border-radius: var(--void-radius-md);

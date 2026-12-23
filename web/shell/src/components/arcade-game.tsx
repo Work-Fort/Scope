@@ -539,7 +539,7 @@ const Builds: Component<{
           </Show>
           <Show when={!waiting.error() && (waiting.data()?.unchecked ?? 0) > 0}>
             <p class="arcade-game__quiet" data-unchecked>
-              {waiting.data()!.unchecked} more items wait for your approval in Flow and weren't checked. A release of this game can be among them.
+              A release of this game that waits for your approval may be missing here: {waiting.data()!.unchecked === 1 ? "1 item in Flow wasn't" : `${waiting.data()!.unchecked} items in Flow weren't`} checked. Open Flow to see everything that waits for you.
             </p>
           </Show>
 
@@ -690,12 +690,12 @@ const GameView: Component<{ base: string; fort: string; app: AppRef }> = (props)
                 <Show when={live()} fallback={<p class="arcade-game__quiet" data-not-live>There's no released version you can play here.</p>}>
                   {(g) => <PlayGame game={g()} title={title()} fort={props.fort} />}
                 </Show>
+                <Show when={live()?.launch?.controls.length}>
+                  <dl class="arcade__controls" aria-label="Controls">
+                    <For each={live()!.launch!.controls}>{(c) => <div><dt>{c.input}</dt><dd>{c.action}</dd></div>}</For>
+                  </dl>
+                </Show>
               </div>
-              <Show when={live()?.launch?.controls.length}>
-                <dl class="arcade__controls" aria-label="Controls">
-                  <For each={live()!.launch!.controls}>{(c) => <div><dt>{c.input}</dt><dd>{c.action}</dd></div>}</For>
-                </dl>
-              </Show>
             </header>
             <Builds base={props.base} fort={props.fort} app={props.app} title={title()} channels={entries()} onReload={again} />
           </>
