@@ -17,7 +17,7 @@ import {
   type PromotedWebBundle,
 } from '@workfort/proto';
 import type { ServiceInfo } from './api';
-import { joinUnder } from './command-manifests';
+import { capabilityBase } from './capability-base';
 import { stripNulls } from './wire';
 import { services } from '../stores/services';
 
@@ -34,12 +34,8 @@ export const arcadeService = (): ServiceInfo | undefined =>
   services().find((s) => s.enabled && s.capabilities?.includes(WEB_BUNDLE_CAPABILITY));
 
 /** URL prefix of the contract through Scope, or null when its base path is unsafe. */
-export function arcadeBase(fort: string, svc: ServiceInfo | undefined): string | null {
-  if (!svc) return null;
-  const path = svc.capability_base_paths?.[WEB_BUNDLE_CAPABILITY] ?? DEFAULT_WEB_BUNDLE_BASE;
-  if (/[?#]/.test(path) || path.endsWith('/')) return null;
-  return joinUnder(`/forts/${encodeURIComponent(fort)}/api/${encodeURIComponent(svc.name)}`, path);
-}
+export const arcadeBase = (fort: string, svc: ServiceInfo | undefined): string | null =>
+  capabilityBase(fort, svc, WEB_BUNDLE_CAPABILITY, DEFAULT_WEB_BUNDLE_BASE);
 
 /** A refused or failed list request. */
 export class ArcadeError extends Error {

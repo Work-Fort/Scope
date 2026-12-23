@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * `workfort.policy.v1` over REST, through Scope's proxy, for any service that
+ * advertises it; and Hive's bundles and team directory.
+ */
+import { clone, create, type DescMessage, type MessageShape } from '@bufbuild/protobuf';
+import {
+  BundleAssignmentSchema, BundleSchema, fromWireJson, GetPolicyResponseSchema, GetPolicyRevisionResponseSchema,
+  ListBundlesResponseSchema, ListCapabilitiesResponseSchema, ListPolicyRevisionsResponseSchema, PolicyDraftSchema,
+  PolicySchema, ReplacePolicyRequestSchema, ReplacePolicyResponseSchema, RollbackPolicyRequestSchema,
+  RollbackPolicyResponseSchema, TeamDirectorySchema, toWireJson, ValidatePolicyRequestSchema, ValidatePolicyResponseSchema,
+  type Bundle, type BundleAssignment, type GetPolicyResponse, type ListBundlesResponse, type ListCapabilitiesResponse,
+  type ListPolicyRevisionsResponse, type Policy, type PolicySnapshot, type ReplacePolicyResponse,
+  type RollbackPolicyResponse, type TeamDirectory, type ValidationReport,
+} from '@workfort/proto';
+import type { ServiceInfo } from '../lib/api';
+import { capabilityBase } from '../lib/capability-base';
+import { stripNulls } from '../lib/wire';
+
+export const POLICY_CAPABILITY = 'workfort.policy.v1';
+/** The most that services return at once. */
+export const REVISIONS_PAGE = 200;
+
+export const servesPolicy = (s: ServiceInfo) => !!s.capabilities?.includes(POLICY_CAPABILITY);
+/** Null when the service doesn't say where it serves the contract, which it must. */
+export const policyBase = (fort: string, svc: ServiceInfo | undefined) => capabilityBase(fort, svc, POLICY_CAPABILITY);
+
+/** Hive serves the bundles and the directory. It may not advertise the whole contract. */
+const HIVE = 'hive';
+const hiveRoot = (fort: string) => `/forts/${encodeURIComponent(fort)}/api/${HIVE}/v1`;
+
+export class AccessError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = 'AccessError';
+  }
+  get noAccess() { return this.status === 401 || this.status === 403; }
+  /** Someone else saved in the meantime. */
+  get conflict() { return this.status === 409; }
+  /** The service doesn't have this route. */
+  get notServed() { return this.status === 404 || this.status === 405 || this.status === 501; }
+}
+
+async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+  try {
+    return await fetch(url, {
+      method,
+      signal,
+      headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new AccessError(0, 'Could not reach the fort.');
+  }
+}
+/** Each service has its own error format; most have one of these fields. */
+async function failure(res: Response): Promise<AccessError> {
+  let message = '';
+  try {
+    const body = await res.json();
+    message = [body?.detail, body?.message, body?.error].find((m) => typeof m === 'string' && m) ?? '';
+  } catch {
+    // Not JSON, for example a proxy's own answer.
+  }
+  return new AccessError(res.status, message || `The fort answered with an error (${res.status}).`);
+}
+async function call<S extends DescMessage>(
+  schema: S, method: string, url: string, body?: unknown, options: { signal?: AbortSignal; also?: number } = {},
+): Promise<MessageShape<S>> {
+  const res = await request(method, url, body, options.signal);
+  if (!res.ok && res.status !== options.also) throw await failure(res);
+  try {
+    return fromWireJson(schema, stripNulls(await res.json()));
+  } catch {
+    throw new AccessError(res.status, 'The fort sent an answer that Scope can’t read.');
+  }
+}
+
+export const getCapabilities = (base: string, signal?: AbortSignal): Promise<ListCapabilitiesResponse> =>
+  call(ListCapabilitiesResponseSchema, 'GET', `${base}/capabilities`, undefined, { signal });
+export const getPolicy = (base: string, signal?: AbortSignal): Promise<GetPolicyResponse> =>
+  call(GetPolicyResponseSchema, 'GET', base, undefined, { signal });
+export const getBundles = (fort: string, signal?: AbortSignal): Promise<ListBundlesResponse> =>
+  call(ListBundlesResponseSchema, 'GET', `${hiveRoot(fort)}/policy/shared/bundles`, undefined, { signal });
+export const getDirectory = (fort: string, signal?: AbortSignal): Promise<TeamDirectory> =>
+  call(TeamDirectorySchema, 'GET', `${hiveRoot(fort)}/directory/teams`, undefined, { signal });
+
+export const listRevisions = (base: string, before?: bigint): Promise<ListPolicyRevisionsResponse> =>
+  call(ListPolicyRevisionsResponseSchema, 'GET', `${base}/revisions?limit=${REVISIONS_PAGE}${before ? `&before=${before}` : ''}`);
+export const getRevision = async (base: string, revision: bigint): Promise<PolicySnapshot | undefined> =>
+  (await call(GetPolicyRevisionResponseSchema, 'GET', `${base}/revisions/${revision}`)).snapshot;
+
+/** Other settings are read-only here; the service keeps its own, whatever a draft says. */
+const draftOf = (policy: Policy) => {
+  const value = clone(PolicySchema, policy);
+  value.serviceSettings = undefined;
+  return create(PolicyDraftSchema, { source: { case: 'policy', value } });
+};
+/** Revision 0 is a policy that was never saved, so there is nothing to base on. */
+const baseRevision = (revision: bigint | undefined) => revision || undefined;
+
+export async function validatePolicy(base: string, policy: Policy): Promise<ValidationReport | undefined> {
+  const body = create(ValidatePolicyRequestSchema, { draft: draftOf(policy) });
+  return (await call(
+    ValidatePolicyResponseSchema, 'POST', `${base}/validate`, toWireJson(ValidatePolicyRequestSchema, body),
+  )).report;
+}
+/**
+ * Whether the service can save: some serve only the reading part, and still
+ * say that the caller may replace the policy. Validating never saves, and
+ * comes with saving.
+ */
+export async function servesWriting(base: string, policy: Policy): Promise<boolean> {
+  try {
+    await validatePolicy(base, policy);
+    return true;
+  } catch (e) {
+    if (e instanceof AccessError && e.notServed) return false;
+    throw e;
+  }
+}
+/** A draft that doesn't pass (422) is an answer too: `saved` is false and `report` says why. */
+export function replacePolicy(base: string, policy: Policy, revision: bigint | undefined, note: string): Promise<ReplacePolicyResponse> {
+  const body = create(ReplacePolicyRequestSchema, { draft: draftOf(policy), baseRevision: baseRevision(revision), note });
+  return call(ReplacePolicyResponseSchema, 'PUT', base, toWireJson(ReplacePolicyRequestSchema, body), { also: 422 });
+}
+export function rollbackPolicy(base: string, to: bigint, revision: bigint | undefined, note: string): Promise<RollbackPolicyResponse> {
+  const body = create(RollbackPolicyRequestSchema, { revision: to, baseRevision: baseRevision(revision), note });
+  return call(RollbackPolicyResponseSchema, 'POST', `${base}/rollback`, toWireJson(RollbackPolicyRequestSchema, body), { also: 422 });
+}
+
+// --- Bundles, in Hive -------------------------------------------------------
+
+async function send(method: string, url: string, body?: unknown): Promise<void> {
+  const res = await request(method, url, body);
+  if (!res.ok) throw await failure(res);
+}
+export const saveBundle = (fort: string, bundle: Bundle) => {
+  const body = clone(BundleSchema, bundle);
+  body.privileged = false; // Hive works it out.
+  return send('PUT', `${hiveRoot(fort)}/policy/bundles/${encodeURIComponent(bundle.name)}`, toWireJson(BundleSchema, body));
+};
+export const giveBundle = (fort: string, assignment: BundleAssignment) => send(
+  'POST', `${hiveRoot(fort)}/policy/assignments`, toWireJson(BundleAssignmentSchema, assignment),
+);
+export const takeBundle = (fort: string, id: string) => send(
+  'DELETE', `${hiveRoot(fort)}/policy/assignments/${encodeURIComponent(id)}`,
+);

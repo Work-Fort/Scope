@@ -27,11 +27,12 @@ import TraySettings from './tray-settings';
 import DeviceBridgeSettings from './device-bridge-settings';
 import LocalStackSettings from './local-stack-settings';
 import { localStack } from '../stores/local-stack';
+import { AccessSettings } from '../access/pages';
 import { voidOn } from '../lib/void-events';
 
 const percent = (scale: number) => Math.round(scale * 100);
 
-export type SettingsTab = 'general' | 'notifications' | 'theme' | 'local' | 'about';
+export type SettingsTab = 'general' | 'notifications' | 'theme' | 'access' | 'local' | 'about';
 
 /** Shell preferences. Every change applies and persists immediately. */
 const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab?: SettingsTab }> = (props) => {
@@ -91,6 +92,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
               <void-tabs-trigger value="general">General</void-tabs-trigger>
               <void-tabs-trigger value="notifications">Notifications</void-tabs-trigger>
               <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
+              <void-tabs-trigger value="access">Access</void-tabs-trigger>
               <Show when={localStack().updates?.initialized}>
                 <void-tabs-trigger value="local" data-settings-tab="local">Local WorkFort</void-tabs-trigger>
               </Show>
@@ -161,6 +163,11 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
               {/* Built when first shown: a dozen live controls the General tab does not need. */}
               <Show when={tab() === 'theme'}>
                 <ThemeSettings />
+              </Show>
+            </void-tabs-content>
+            <void-tabs-content value="access">
+              <Show when={tab() === 'access'}>
+                <AccessSettings onLeave={props.onClose} />
               </Show>
             </void-tabs-content>
             <Show when={localStack().updates?.initialized}>

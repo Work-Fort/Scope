@@ -28,6 +28,7 @@ import ServiceStatus from './components/service-status';
 import AppStore from './components/app-store';
 import Arcade from './components/arcade';
 import { arcadeService } from './lib/arcade';
+import { BundlesPage, ServiceAccessPage } from './access/pages';
 import Redirect from './components/redirect';
 import type { SidebarMount } from './components/shell-layout';
 
@@ -48,6 +49,8 @@ const App: Component = () => {
           { path: '/status', component: ServiceStatus },
           { path: '/apps', component: AppStore },
           { path: '/arcade', component: ArcadePage },
+          { path: '/access/service/:service', component: ServiceAccessPage },
+          { path: '/access/bundles', component: BundlesPage },
           { path: '/:service/*rest', component: ServicePage },
           { path: '/', component: FortIndex },
         ],
@@ -187,7 +190,7 @@ const ArcadePage: Component = () => {
 };
 
 /**
- * True when a saved sub-route still opens something: `/status`, `/apps`,
+ * True when a saved sub-route still opens something: `/status`, `/apps`, `/access/…`,
  * `/arcade` on a fort that serves games, or an enabled service.
  */
 export function isRestorableSubRoute(
@@ -197,7 +200,7 @@ export function isRestorableSubRoute(
 ): boolean {
   const first = /^\/([^/?#]+)/.exec(subRoute)?.[1];
   if (!first) return false;
-  if (first === 'status' || first === 'apps') return true;
+  if (first === 'status' || first === 'apps' || /^\/access\/(service\/[^/?#]+|bundles)(?=$|[?#])/.test(subRoute)) return true;
   if (first === 'arcade' && hasArcade) return true;
   return enabledRoutes.includes(`/${first}`);
 }

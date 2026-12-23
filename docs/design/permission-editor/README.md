@@ -1,6 +1,7 @@
 # Permission editor and Access page: design
 
-Design for wi_5cbcdbc2. The build is wi_98af52aa. Sample data only; nothing here calls an API.
+Design for wi_5cbcdbc2. Sample data only; nothing here calls an API. What was built (wi_98af52aa) is described in
+[`docs/frontend/permission-editor.md`](../../frontend/permission-editor.md).
 
 Kaz chose the layout by person (#scope#1676): pick a team, person or agent, and see all they can do and why.
 Every screen has to work with at least 1,000 users and agents (#scope#1681).
