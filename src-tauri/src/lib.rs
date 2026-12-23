@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "android", test))]
+mod android_bell;
 #[cfg(target_os = "android")]
 mod android_bridge;
 #[cfg(desktop)]
@@ -6,7 +8,9 @@ mod app_variant;
 #[cfg(target_os = "linux")]
 mod atk_guard;
 mod auth;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
+mod bell_events;
+#[cfg(any(desktop, target_os = "android"))]
 mod bell_routes;
 #[cfg(desktop)]
 mod desktop_notify;
@@ -477,9 +481,12 @@ pub fn run() {
             let db_url = db_path.to_string_lossy().to_string();
 
             let (state, stored_default) = tauri::async_runtime::block_on(async {
-                let store = scope_core::open_store(&db_url)
-                    .await
-                    .expect("Failed to open SQLite store");
+                // Android: the notification service may have opened it already.
+                #[cfg(target_os = "android")]
+                let store = android_bell::BELL.store(&db_url).await;
+                #[cfg(not(target_os = "android"))]
+                let store = scope_core::open_store(&db_url).await;
+                let store = store.expect("Failed to open SQLite store");
                 let state = AppState::new(&api_base_url(), store, data_dir.clone());
                 state.hydrate_discovered_services("default");
                 if let Err(e) = proxy::start_ws_proxy(state.clone()).await {
@@ -531,6 +538,8 @@ pub fn run() {
             let refresh_state = state.clone();
             #[cfg(desktop)]
             desktop_notify::start(app.handle().clone(), state.clone());
+            #[cfg(target_os = "android")]
+            android_bell::BELL.attach(app.handle().clone(), state.clone());
             app.manage(state);
             // No download runs yet: `.part` files are leftovers of a killed run.
             #[cfg(target_os = "android")]
@@ -784,7 +793,7 @@ async fn try_handle_direct_oidc_route_parts(
 }
 
 /// Answers a request from local state when possible: the bell endpoints on
-/// desktop, then the direct OIDC fort routes.
+/// desktop and Android, then the direct OIDC fort routes.
 async fn try_handle_local_route_parts(
     state: &AppState,
     method: &str,
@@ -792,7 +801,7 @@ async fn try_handle_local_route_parts(
     query: Option<&str>,
     body: Option<&[u8]>,
 ) -> Option<(u16, String, String)> {
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "android"))]
     if let Some(resp) = bell_routes::handle(state.store.as_ref(), method, path, query, body).await {
         return Some(resp);
     }
