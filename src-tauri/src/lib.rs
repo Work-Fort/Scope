@@ -33,6 +33,8 @@ mod time_zone;
 #[cfg(desktop)]
 mod tray;
 #[cfg(target_os = "linux")]
+mod webkit_crash;
+#[cfg(target_os = "linux")]
 mod webkit_extension;
 #[cfg(target_os = "linux")]
 mod webkit_fullscreen;
@@ -584,6 +586,8 @@ fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
         #[cfg(target_os = "linux")]
         let builder = webkit_extension::install(builder, app.handle());
         let _window = external_links::install(builder, app.handle()).build()?;
+        #[cfg(target_os = "linux")]
+        webkit_crash::install(&_window);
         #[cfg(target_os = "linux")]
         webkit_fullscreen::install(&_window);
     }
