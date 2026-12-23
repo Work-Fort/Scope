@@ -11,9 +11,8 @@ import { builtInNote } from './people';
 
 const OriginItem: Component<{ id: string; title: string; caption: string; count: number }> = (props) => (
   <void-tree-item value={props.id}>
-    <void-tree-item-label>
-      <span class="two-line"><span>{props.title}</span><span data-void-type="caption">{props.caption}</span></span>
-    </void-tree-item-label>
+    <void-tree-item-label>{props.title}</void-tree-item-label>
+    <void-tree-item-description>{props.caption}</void-tree-item-description>
     <void-tree-item-meta>{number(props.count)}</void-tree-item-meta>
   </void-tree-item>
 );

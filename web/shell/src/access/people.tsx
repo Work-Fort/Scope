@@ -61,12 +61,8 @@ const HolderList: Component<{ world: World; value: string; onChange: (id: string
           <For each={pages.items()}>
             {(h) => (
               <void-tree-item value={h.id}>
-                <void-tree-item-label>
-                  <span class="two-line">
-                    <span>{h.name}</span>
-                    <span data-void-type="caption">{aboutHolder(props.world, h)}</span>
-                  </span>
-                </void-tree-item-label>
+                <void-tree-item-label>{h.name}</void-tree-item-label>
+                <void-tree-item-description>{aboutHolder(props.world, h)}</void-tree-item-description>
                 <void-tree-item-meta title="Capabilities they can use">{distinct(props.world.effective(h.id))}</void-tree-item-meta>
               </void-tree-item>
             )}

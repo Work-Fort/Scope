@@ -277,6 +277,40 @@ test('adds, limits, reviews and saves; a refused draft says why', async ({ page 
   });
 });
 
+for (const [width, height] of [[1280, 700], [390, 844]] as const) {
+  test(`a long dialog keeps its actions in view and its list scrolls by itself (${width}x${height})`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await stub(page);
+    await writable(page, () => ({ json: { report: { valid: true } } }));
+    await page.goto(EDITOR);
+    await openPerson(page, 'kaia-ito');
+    await page.getByRole('button', { name: 'Add access' }).click();
+    const add = dialogOf(page, 'Add access to Combine');
+    const list = add.locator('.picker-list');
+    const body = add.locator('void-dialog-body');
+    const cancel = add.getByRole('button', { name: 'Cancel' });
+    await expect(list.locator('void-checkbox').first()).toBeVisible();
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await shot(page, `add-top-${width}`);
+    expect(await body.evaluate((e) => e.scrollHeight > e.clientHeight)).toBe(true);
+    await body.evaluate((e) => { e.scrollTop = e.scrollHeight; });
+    await list.evaluate((e) => { e.scrollTop = e.scrollHeight; });
+    await expect.poll(() => list.evaluate((e) => e.scrollTop)).toBeGreaterThan(0);
+    // The hidden inputs moved with their checkboxes.
+    const strays = await list.evaluate((e) => [...e.querySelectorAll('void-checkbox')].filter((box) => {
+      const input = (box.shadowRoot ?? box).querySelector('input') ?? box.querySelector('input');
+      if (!input) return true;
+      const [inner, outer] = [input.getBoundingClientRect(), box.getBoundingClientRect()];
+      return inner.top < outer.top - 1 || inner.bottom > outer.bottom + 1;
+    }).length);
+    expect(strays).toBe(0);
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await shot(page, `add-end-${width}`);
+    await cancel.click();
+    await expect(add).toBeHidden();
+  });
+}
+
 test('someone else’s save is never overwritten, and a rollback is its own step', async ({ page }) => {
   await stub(page);
   const writes = await writable(page, (w) => (w.method === 'PUT' ? { status: 409, json: { error: 'conflict' } } : w.path.endsWith('/rollback')
