@@ -165,6 +165,16 @@ describe('Promote and roll back', () => {
     expect($('[data-approvals-blocked]')).toBeNull();
   });
 
+  it.each([[403, false], [500, true]])('when Flow answers %i, says it could not ask: %s', async (status, told) => {
+    fort.override[`GET ${FLOW}/items`] = { status, body: {} };
+    mount();
+    await until(() => expect(fort.requests).toContain(`GET ${FLOW}/items`));
+    await new Promise((r) => setTimeout(r, 10));
+    flush();
+    expect(all('[data-build]').length).toBeGreaterThan(0);
+    expect($('[data-flow-error]') !== null).toBe(told);
+  });
+
   it('works without Flow', async () => {
     setServices([SERVICES[0]]);
     mount();

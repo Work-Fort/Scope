@@ -101,7 +101,15 @@ export async function listReleases(fort: string, app: AppRef, signal?: AbortSign
     step_type: 'gate',
     limit: String(MAX_GATES),
   });
-  const page = fromWireJson(SearchWorkItemsResponseSchema, await read(`${flowRoot(fort)}/items?${query}`, signal));
+  let answer;
+  try {
+    answer = await read(`${flowRoot(fort)}/items?${query}`, signal);
+  } catch (e) {
+    // Someone without access to Flow has nothing to approve there.
+    if (e instanceof FlowError && (e.status === 401 || e.status === 403)) return { releases: [], unchecked: 0 };
+    throw e;
+  }
+  const page = fromWireJson(SearchWorkItemsResponseSchema, answer);
   const found: (Release | null)[] = page.items.map(() => null);
   let unchecked = Math.max(0, (page.total ?? 0) - page.items.length);
   let next = 0;
