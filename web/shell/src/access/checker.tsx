@@ -7,7 +7,7 @@ import {
   type Scope, type World,
 } from './model';
 import { Banner, Described, Identity, KindTabs, ofKind, paged, Pager, Search, WhereFields } from './parts';
-import { onlyByWildcard, WILDCARD_NOTE } from './people';
+import { builtInNote, onlyByWildcard, WILDCARD_NOTE } from './people';
 
 const OriginItem: Component<{ id: string; title: string; caption: string; count: number }> = (props) => (
   <void-tree-item value={props.id}>
@@ -138,7 +138,7 @@ export const Checker: Component<{ world: World; unsaved: boolean }> = (props) =>
       </div>
       <p class="quiet">
         {props.unsaved ? 'This answer includes your unsaved changes. ' : ''}
-        It comes from the rules, bundles and teams. Administrators built into {service().label} itself aren’t included.
+        It comes from the rules, bundles and teams. {builtInNote(service())}
         {answer().can.some((h) => onlyByWildcard(h.reasons)) ? ` ${WILDCARD_NOTE}` : ''}
       </p>
     </div>

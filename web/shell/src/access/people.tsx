@@ -130,6 +130,8 @@ interface Section { key: string; title: string; rows: Reason[]; open?: { label: 
 /** Said wherever a privileged capability comes only from a wildcard, until services can mark the exceptions. */
 export const WILDCARD_NOTE = 'A few privileged capabilities are only given by a rule that names them. Scope can’t tell which yet, '
   + 'so someone with everything may be shown with one they don’t have.';
+/** The contract doesn't say who a service's own administrators are; only the service knows. */
+export const builtInNote = (service: World['service']) => `Administrators built into ${service.label} itself aren’t included.`;
 export const onlyByWildcard = (rows: Reason[]) =>
   !readsExplicitOnly() && rows.some((r) => r.capability.privileged && isWildcard(r.permission)
     && !rows.some((x) => x.capability === r.capability && !isWildcard(x.permission)));
@@ -198,7 +200,10 @@ export const PeopleEditor: Component<PeopleProps> = (props) => {
           <p>
             Can use <span class="strong">{usable()} of {service().capabilities.length}</span> capabilities in {service().label}.
           </p>
-          <Show when={onlyByWildcard(reasons())}><p class="quiet">{WILDCARD_NOTE}</p></Show>
+          <p class="quiet">
+            This comes from the rules, bundles and teams. {builtInNote(service())}
+            {onlyByWildcard(reasons()) ? ` ${WILDCARD_NOTE}` : ''}
+          </p>
           <Show when={reasons().length > 6}>
             <Search label="Search what they can do" onInput={setQuery} />
           </Show>
