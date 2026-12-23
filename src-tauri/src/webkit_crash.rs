@@ -35,9 +35,20 @@ fn send_to_journal(socket: &Path, message: &str) -> std::io::Result<()> {
         .map(drop)
 }
 
-/// Reports every end of `webview`'s web process.
-pub fn configure(webview: &webkit2gtk::WebView) {
-    webview.connect_web_process_terminated(|_, reason| {
+/// Writes `message` to the journal, and to stderr when that is a terminal or
+/// there is no journal. The desktop app installs no logger, so `log::error!`
+/// would be lost.
+fn report(message: &str) {
+    let sent = send_to_journal(Path::new(JOURNAL_SOCKET), message).is_ok();
+    if !sent || std::io::stderr().is_terminal() {
+        // Not `eprintln!`, which panics when stderr is a closed pipe.
+        let _ = writeln!(std::io::stderr(), "{message}");
+    }
+}
+
+/// Calls `report` with one line each time `webview`'s web process ends.
+pub fn configure(webview: &webkit2gtk::WebView, report: impl Fn(&str) + 'static) {
+    webview.connect_web_process_terminated(move |_, reason| {
         // SAFETY: plain getters of the linked library's version.
         let version = unsafe {
             (
@@ -46,19 +57,13 @@ pub fn configure(webview: &webkit2gtk::WebView) {
                 webkit2gtk::ffi::webkit_get_micro_version(),
             )
         };
-        let message = message(reason, version);
-        // The desktop app installs no logger, so `log::error!` would be lost.
-        let sent = send_to_journal(Path::new(JOURNAL_SOCKET), &message).is_ok();
-        if !sent || std::io::stderr().is_terminal() {
-            // Not `eprintln!`, which panics when stderr is a closed pipe.
-            let _ = writeln!(std::io::stderr(), "{message}");
-        }
+        report(&message(reason, version));
     });
 }
 
 /// Applies [`configure`] to a built window's webview.
 pub fn install<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
-    if let Err(e) = window.with_webview(|wv| configure(&wv.inner())) {
+    if let Err(e) = window.with_webview(|wv| configure(&wv.inner(), report)) {
         log::warn!("web process crashes won't be reported: {e}");
     }
 }
@@ -88,5 +93,61 @@ mod tests {
             "PRIORITY=3\nSYSLOG_IDENTIFIER=workfort\nMESSAGE=it crashed\n"
         );
         assert!(send_to_journal(&tmp.path().join("missing"), "x").is_err());
+    }
+
+    /// A real web process that ends is reported. GTK wants the main thread,
+    /// so this re-runs itself as a child; skipped without a display.
+    #[test]
+    fn reports_a_web_process_that_ended() {
+        const CHILD: &str = "WORKFORT_TEST_WEB_PROCESS_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            use std::time::{Duration, Instant};
+            if gtk::init().is_err() {
+                println!("CHILD-SKIP no display");
+                return;
+            }
+            let webview = webkit2gtk::WebView::new();
+            let (tx, rx) = std::sync::mpsc::channel();
+            configure(&webview, move |line| tx.send(line.to_owned()).unwrap());
+            webview.load_html("<title>up</title>", None);
+            let end = Instant::now() + Duration::from_secs(20);
+            let mut ended = false;
+            while Instant::now() < end {
+                while gtk::events_pending() {
+                    gtk::main_iteration_do(false);
+                }
+                if !ended && webview.title().as_deref() == Some("up") {
+                    ended = true;
+                    webview.terminate_web_process();
+                }
+                if let Ok(line) = rx.try_recv() {
+                    println!("CHILD-REPORT {line}");
+                    // WebKit's exit handlers abort when they run on another
+                    // thread than GTK's, as they would under the test harness.
+                    std::io::stdout().flush().unwrap();
+                    // SAFETY: ends the child at once, running no handlers.
+                    unsafe { libc::_exit(0) };
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no report");
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "webkit_crash::tests::reports_a_web_process_that_ended",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
+        assert!(
+            stdout.contains("CHILD-SKIP")
+                || stdout.contains("CHILD-REPORT WorkFort web process was ended by the app"),
+            "{stdout}"
+        );
     }
 }
