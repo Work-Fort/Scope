@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Settings > Access and the permission editor in a real browser, with 960
+ * people, 240 agents and 60 teams. Set `ACCESS_SHOTS=<dir>` to save review
+ * screenshots.
+ */
+import { expect, test, type Page } from '@playwright/test';
+import { answerRead, bundlesBody, FORT, HIVE, LONG_VERSION, serviceEntry } from '../src/access/fixture';
+
+const SHOTS = process.env.ACCESS_SHOTS;
+const EDITOR = `/forts/${FORT}/access/service/combine`;
+
+async function stub(page: Page, theme: 'dark' | 'light' = 'dark'): Promise<string[]> {
+  const writes: string[] = [];
+  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+  await page.routeWebSocket(/\/ws\/shell$/, () => {});
+  await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true }] }));
+  await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
+  await page.route((u) => u.pathname.startsWith(`/forts/${FORT}/api/`), (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() !== 'GET') writes.push(`${route.request().method()} ${url.pathname}`);
+    if (url.pathname === `/forts/${FORT}/api/services`) {
+      return route.fulfill({
+        json: {
+          fort: FORT, conflicts: [],
+          services: [
+            serviceEntry,
+            { name: 'hive', label: 'Hive', route: '/hive', connected: true, ui: true, display: 'nav' },
+            { ...serviceEntry, name: 'flow', label: 'Flow', route: '/flow', capability_base_paths: {} },
+          ],
+        },
+      });
+    }
+    if (url.pathname === `/forts/${FORT}/api/session`) return route.fulfill({ json: { authenticated: true, role: 'user' } });
+    const body = route.request().method() === 'GET' ? answerRead(url.pathname + url.search) : undefined;
+    return body ? route.fulfill({ json: body }) : route.fulfill({ status: 404, body: 'not stubbed' });
+  });
+  return writes;
+}
+const shot = async (page: Page, name: string) => {
+  if (!SHOTS) return;
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${SHOTS}/${name}.png` });
+};
+const search = (page: Page, label: string | RegExp) => page.getByRole('searchbox', { name: label });
+const noSideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth
+  && [...document.querySelectorAll('.access-page')].every((e) => e.scrollWidth <= e.clientWidth));
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`from Settings to who has access (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 860 });
+    const writes = await stub(page, theme);
+    await page.goto(`/forts/${FORT}/access/bundles`);
+    await page.getByRole('link', { name: 'Access' }).click();
+    await expect(page.locator('[data-access-service="combine"]')).toBeVisible();
+    // Flow says that it serves the contract, but not where.
+    await expect(page.locator('[data-access-service="flow"]')).toContainText('can’t be opened');
+    await shot(page, `settings-${theme}`);
+    await page.getByRole('button', { name: 'Open access to Combine' }).click();
+    await expect(page).toHaveURL(new RegExp(`${EDITOR}$`));
+    await expect(page.getByRole('tree', { name: 'Teams, people and agents' }).getByRole('treeitem')).toHaveCount(8);
+    await shot(page, `locked-${theme}`);
+
+    await search(page, /Search 1,2\d\d teams/).fill('jonas reed');
+    await page.getByRole('treeitem', { name: /jonas-reed/ }).click();
+    const person = page.getByRole('region', { name: 'Access of jonas-reed' });
+    await expect(person).toContainText('repository payments-api, branch release/*');
+    await expect(person).toContainText('Through Payments Core');
+    await shot(page, `person-${theme}`);
+    // Combine says that the caller may change its policy, but doesn't answer `validate`: nothing offers a change.
+    await expect(page.getByText('Combine can’t save changes from this page yet.')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Add access|Remove|Change where/ })).toHaveCount(0);
+    expect([...new Set(writes)]).toEqual([`POST /forts/${FORT}/api/combine/api/v1/policy/shared/validate`]);
+
+    await page.getByRole('tab', { name: 'Who can do this?' }).click();
+    await expect(page.getByRole('heading', { name: /of 1,200 people and agents have/ })).toBeVisible();
+    await shot(page, `checker-${theme}`);
+    await page.getByRole('tab', { name: 'History' }).click();
+    await expect(page.getByRole('heading', { name: 'Version 128' })).toBeVisible();
+    await expect(page.getByText('Changed since version 127')).toBeVisible();
+    await search(page, /Search 1\d\d versions/).fill(`version ${LONG_VERSION}`);
+    await page.getByRole('listitem').filter({ hasText: `Version ${LONG_VERSION}` }).click();
+    // A group with 1,200 new members is one group of lines, shown a page at a time.
+    const long = page.getByRole('region', { name: `Version ${LONG_VERSION}` });
+    const lines = long.locator('void-diff-line');
+    const pager = long.getByRole('group', { name: 'Pages of changes' });
+    await expect(long).toContainText('Changed since version 121');
+    await expect.poll(async () => {
+      if (!(await long.textContent())!.includes('Group all-hands, 1,200 changes')) await pager.getByRole('button', { name: /next/i }).click();
+      return lines.count();
+    }).toBe(25);
+    await expect(long).toContainText('Group all-hands, 1,200 changes');
+    const first = (await lines.last().textContent())!;
+    await pager.getByRole('button', { name: /next/i }).click();
+    await expect(lines.last()).not.toHaveText(first);
+    await expect(lines).toHaveCount(25);
+    await shot(page, `history-${theme}`);
+
+    await page.goto(`/forts/${FORT}/access/bundles?name=team-lead`);
+    await expect(page.getByRole('heading', { name: /^Given to 5\d teams, people and agents$/ })).toBeVisible();
+    await shot(page, `bundles-${theme}`);
+  });
+}
+
+test('lists stay short and typing stays quick with 1,200 people and agents', async ({ page }) => {
+  await stub(page);
+  await page.goto(EDITOR);
+  const tree = page.getByRole('tree', { name: 'Teams, people and agents' });
+  await expect(tree.getByRole('treeitem')).toHaveCount(8);
+  await page.getByRole('combobox', { name: 'Show' }).selectOption('all');
+  await expect(tree.getByRole('treeitem')).toHaveCount(8);
+  const slowest = await search(page, /Search 1,2\d\d teams/).evaluate(async (input: HTMLInputElement) => {
+    let max = 0;
+    for (const text of ['a', 'an', 'ana', 'an', 'a', 'payments core']) {
+      const from = performance.now();
+      input.value = text;
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true }));
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      max = Math.max(max, performance.now() - from);
+    }
+    return max;
+  });
+  test.info().annotations.push({ type: 'slowest key press', description: `${Math.round(slowest)} ms` });
+  expect(slowest).toBeLessThan(1000);
+  await expect(tree.getByRole('treeitem').first()).toContainText('Payments Core');
+});
+
+test('a phone shows the list or the person, with nothing cut off', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await stub(page);
+  await page.goto(EDITOR);
+  const tree = page.getByRole('tree', { name: 'Teams, people and agents' });
+  await expect(tree).toBeVisible();
+  expect(await noSideways(page)).toBe(true);
+  await shot(page, 'list-phone');
+  await tree.getByRole('treeitem').nth(3).click();
+  await expect(tree).toBeHidden();
+  expect(await noSideways(page)).toBe(true);
+  await shot(page, 'person-phone');
+  await page.getByRole('button', { name: 'Back to the list' }).click();
+  await expect(tree).toBeVisible();
+  await page.getByRole('tab', { name: 'Who can do this?' }).click();
+  await expect(page.getByRole('heading', { name: /of 1,200/ })).toBeVisible();
+  expect(await noSideways(page)).toBe(true);
+  await shot(page, 'checker-phone');
+  await page.goto(`/forts/${FORT}/access/bundles?name=team-lead`);
+  await expect(page.getByRole('heading', { name: /^Given to 5\d teams, people and agents$/ })).toBeVisible();
+  expect(await noSideways(page)).toBe(true);
+  await shot(page, 'bundles-phone');
+});
+
+test('the bundles page shows who has a bundle and what it allows', async ({ page }) => {
+  await stub(page);
+  await page.goto(`/forts/${FORT}/access/bundles?name=reader`);
+  await expect(page.getByText('Every ordinary “read” capability')).toBeVisible();
+  await search(page, /Search 1,2\d\d teams/).fill('ada chen');
+  await expect(page.getByText(/Role auditor/)).toBeVisible();
+});
+
+interface Write { method: string; path: string; body: any }
+async function writable(page: Page, answer: (w: Write) => { status?: number; json?: unknown } | undefined): Promise<Write[]> {
+  const writes: Write[] = [];
+  await page.route((u) => /\/(policy\/shared|v1\/policy)/.test(u.pathname), (route) => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fallback();
+    const write = { method: request.method(), path: new URL(request.url()).pathname, body: request.postDataJSON() };
+    writes.push(write);
+    const { status = 200, json = {} } = answer(write) ?? {};
+    return route.fulfill(status === 204 ? { status } : { status, json });
+  });
+  return writes;
+}
+/** By its light DOM: the element with the dialog role is in the shadow root, without the text. */
+const dialogOf = (page: Page, title: string) => page.locator('void-dialog.access-dialog', { hasText: title });
+const openPerson = async (page: Page, name: string) => {
+  await search(page, /Search 1,2\d\d teams/).fill(name);
+  await page.getByRole('treeitem', { name: new RegExp(name) }).first().click();
+};
+
+test('adds, limits, reviews and saves; a refused draft says why', async ({ page }) => {
+  await stub(page);
+  let refuse = true;
+  const writes = await writable(page, (w) => {
+    if (w.path.endsWith('/validate')) return { json: { report: { valid: true, comments_dropped: 2 } } };
+    if (!refuse) return { json: { saved: true, revision: { revision: '129' }, report: { valid: true } } };
+    return {
+      status: 422,
+      json: { report: { tests: [{ test_name: 'No deleting', principal: 'kaia-ito', permission: 'combine:repo:delete', allowed: true }] } },
+    };
+  });
+  await page.goto(EDITOR);
+  await openPerson(page, 'kaia-ito');
+  await page.getByRole('button', { name: 'Add access' }).click();
+  const add = dialogOf(page, 'Add access to Combine');
+  await expect(add).toContainText('Will apply to: Everywhere (unscoped)');
+  await add.getByRole('combobox', { name: 'Repository' }).fill('payments-*');
+  await expect(add).toContainText('Will apply to: repository payments-*');
+  await add.getByRole('checkbox', { name: /^Delete repositories/ }).click();
+  await shot(page, 'add');
+  await add.getByRole('button', { name: 'Add 1 capability' }).click();
+  await expect(page.getByText('Not saved')).toBeVisible();
+
+  // The draft is still there after leaving the page and coming back.
+  await page.getByRole('link', { name: 'Access' }).click();
+  await page.getByRole('button', { name: 'Open bundles' }).click();
+  await expect(page.getByRole('heading', { name: 'Bundles', level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toContainText('1 unsaved change');
+
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  const review = dialogOf(page, 'Review changes to Combine');
+  await expect(review).toContainText('Delete repositories: repository payments-*');
+  await expect(review).toContainText('2 comments in the policy file will be lost');
+  await shot(page, 'review');
+  await review.getByRole('button', { name: 'Save changes' }).click();
+  await expect(review).toContainText('Test “No deleting” fails: kaia-ito gets combine:repo:delete.');
+  await expect(review.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+  await review.getByRole('button', { name: 'Keep editing' }).click();
+
+  refuse = false;
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  await review.getByRole('textbox', { name: 'Note' }).fill('Clean-up');
+  await review.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toBeHidden();
+  const put = writes.filter((w) => w.method === 'PUT').at(-1)!;
+  expect(put.body).toMatchObject({ base_revision: '128', note: 'Clean-up' });
+  expect(put.body.draft.policy.service_settings).toBeUndefined();
+  expect(put.body.draft.policy.rules.at(-1)).toEqual({
+    principals: ['kaia-ito'], grants: [{ permission: 'combine:repo:delete', scope: { repo: 'payments-*' } }],
+  });
+});
+
+test('someone else’s save is never overwritten, and a rollback is its own step', async ({ page }) => {
+  await stub(page);
+  const writes = await writable(page, (w) => (w.method === 'PUT' ? { status: 409, json: { error: 'conflict' } } : w.path.endsWith('/rollback')
+    ? { json: { saved: true, revision: { revision: '129' } } } : { json: { report: { valid: true } } }));
+  await page.goto(EDITOR);
+  await openPerson(page, 'jonas-reed');
+  await page.getByRole('button', { name: 'Remove Manage check secrets' }).click();
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Someone else changed this in the meantime')).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+
+  await page.getByRole('tab', { name: 'History' }).click();
+  await page.getByRole('listitem').filter({ hasText: 'Version 126' }).click();
+  await page.getByRole('button', { name: 'Roll back to this version' }).click();
+  const dialog = dialogOf(page, 'Roll back Combine to version 126');
+  await expect(dialog).toContainText('Your 1 unsaved change will be lost.');
+  await dialog.getByRole('button', { name: 'Roll back' }).click();
+  await expect(dialog).toBeHidden();
+  expect(writes.find((w) => w.path.endsWith('/rollback'))!.body).toEqual({ revision: '126', base_revision: '128', note: 'Roll back to version 126' });
+});
+
+test('gives, takes and changes a bundle, one update at a time', async ({ page }) => {
+  await stub(page);
+  const writes = await writable(page, (w) => ({ status: w.method === 'DELETE' ? 204 : 200 }));
+  await page.goto(`/forts/${FORT}/access/bundles?name=reader`);
+  await search(page, /Search 1,2\d\d teams/).fill('kaia ito');
+  await page.getByRole('button', { name: 'Give to kaia-ito' }).click();
+  await search(page, /Search 1,2\d\d teams/).fill('support core');
+  await page.getByRole('button', { name: 'Remove from Support Core' }).click();
+  // Someone who has it through a role can't lose it here.
+  await search(page, /Search 1,2\d\d teams/).fill('ada chen');
+  await expect(page.getByText(/Role auditor/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove from ada-chen' })).toHaveCount(0);
+  await page.getByRole('checkbox', { name: /^Push code/ }).click();
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  await shot(page, 'bundle-review');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  const hive = `/forts/${FORT}/api/hive/v1/policy`;
+  expect(writes).toEqual([
+    { method: 'PUT', path: `${hive}/bundles/reader`, body: expect.objectContaining({ grants: [{ permission: '*:*:read' }, { permission: 'combine:repo:write' }] }) },
+    { method: 'POST', path: `${hive}/assignments`, body: { bundle: 'reader', principals: ['kaia-ito'] } },
+    { method: 'DELETE', path: `${hive}/assignments/reader-team-support-core`, body: null },
+  ]);
+});
+
+/** Hive that keeps what it is sent. `before` can change it first, and answer with an error or 'lost': saved, but no answer. */
+async function hive(page: Page, before: (w: Write, n: number) => number | 'lost' | undefined) {
+  const state = structuredClone(bundlesBody) as { bundles: any[]; assignments: any[] };
+  const writes: Write[] = [];
+  await page.route((u) => u.pathname.startsWith(`${HIVE}/policy/`), (route) => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ json: state });
+    const write = { method: request.method(), path: new URL(request.url()).pathname, body: request.postDataJSON() };
+    writes.push(write);
+    const refused = before(write, writes.length);
+    if (typeof refused === 'number') return route.fulfill({ status: refused, json: { error: 'Hive is busy.' } });
+    const id = decodeURIComponent(write.path.split('/').at(-1)!);
+    if (write.method === 'PUT') state.bundles = state.bundles.map((b) => (b.name === id ? write.body : b));
+    if (write.method === 'POST') state.assignments.push({ ...write.body, id: `new-${writes.length}` });
+    if (write.method === 'DELETE') state.assignments = state.assignments.filter((a) => a.id !== id);
+    return refused === 'lost' ? route.abort() : route.fulfill({ json: {} });
+  });
+  return { state, writes };
+}
+
+test('trying a partly saved change again keeps what someone else changed in between', async ({ page }) => {
+  await stub(page);
+  const { state, writes } = await hive(page, (_, n) => {
+    if (n !== 2) return undefined;
+    // Another admin changes the same bundle and its holders, and then this update fails.
+    const reader = state.bundles.find((b) => b.name === 'reader');
+    reader.grants = [...reader.grants, { permission: 'combine:issue:write' }];
+    state.assignments = [...state.assignments.filter((a) => a.id !== 'reader-team-support-tools'), { id: 'theirs', bundle: 'reader', principals: ['noor-vega'] }];
+    return 503;
+  });
+  const holders = () => state.assignments.filter((a) => a.bundle === 'reader').flatMap((a) => a.principals);
+  const were = holders();
+  await page.goto(`/forts/${FORT}/access/bundles?name=reader`);
+  await search(page, /Search 1,2\d\d teams/).fill('kaia ito');
+  await page.getByRole('button', { name: 'Give to kaia-ito' }).click();
+  await search(page, /Search 1,2\d\d teams/).fill('support core');
+  await page.getByRole('button', { name: 'Remove from Support Core' }).click();
+  await page.getByRole('checkbox', { name: /^Push code/ }).click();
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  const review = dialogOf(page, 'Review changes to bundles');
+  await expect(review).toContainText('3 changes');
+  await review.getByRole('button', { name: 'Save changes' }).click();
+  await expect(review).toContainText('1 of 3 updates were saved. The rest are still here. Hive is busy.');
+  await expect(review).not.toContainText('Nothing was saved');
+  // Only their own two that hadn't run are left, and nothing of the other admin's.
+  await expect(review).toContainText('2 changes');
+  await shot(page, 'bundle-partly-saved');
+  await review.getByRole('button', { name: 'Save changes' }).click();
+  await expect(review).toBeHidden();
+  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toBeHidden();
+  expect(writes.map((w) => w.method)).toEqual(['PUT', 'POST', 'POST', 'DELETE']);
+  expect(state.bundles.find((b) => b.name === 'reader').grants.map((g: any) => g.permission))
+    .toEqual(['*:*:read', 'combine:repo:write', 'combine:issue:write']);
+  expect(new Set(holders())).toEqual(new Set([
+    ...were.filter((p) => p !== 'team:support-core' && p !== 'team:support-tools'), 'noor-vega', 'kaia-ito',
+  ]));
+});
+
+test('a save starts from what Hive has now, and says so when nothing was saved', async ({ page }) => {
+  await stub(page);
+  const { state, writes } = await hive(page, (_, n) => (n === 1 ? 503 : undefined));
+  await page.goto(`/forts/${FORT}/access/bundles?name=reader`);
+  await page.getByRole('checkbox', { name: /^Push code/ }).click();
+  state.bundles.find((b) => b.name === 'reader').grants.push({ permission: 'combine:issue:write' });
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  const review = dialogOf(page, 'Review changes to bundles');
+  await review.getByRole('button', { name: 'Save changes' }).click();
+  await expect(review).toContainText('Nothing was saved. Hive is busy.');
+  await review.getByRole('button', { name: 'Save changes' }).click();
+  await expect(review).toBeHidden();
+  expect(writes).toHaveLength(2);
+  expect(state.bundles.find((b) => b.name === 'reader').grants).toHaveLength(3);
+});
+
+test('an update that was saved without an answer counts as saved', async ({ page }) => {
+  await stub(page);
+  const { state, writes } = await hive(page, (_, n) => (n === 1 ? 'lost' : undefined));
+  await page.goto(`/forts/${FORT}/access/bundles?name=reader`);
+  await page.getByRole('checkbox', { name: /^Push code/ }).click();
+  await search(page, /Search 1,2\d\d teams/).fill('kaia ito');
+  await page.getByRole('button', { name: 'Give to kaia-ito' }).click();
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  const review = dialogOf(page, 'Review changes to bundles');
+  await review.getByRole('button', { name: 'Save changes' }).click();
+  await expect(review).toContainText('1 of 2 updates were saved.');
+  await review.getByRole('button', { name: 'Save changes' }).click();
+  await expect(review).toBeHidden();
+  expect(writes.map((w) => w.method)).toEqual(['PUT', 'POST']);
+  expect(state.assignments.filter((a) => a.principals[0] === 'kaia-ito')).toHaveLength(1);
+});
+
+test('a bundle doesn’t offer a capability that only a rule can give, and lets one be removed', async ({ page }) => {
+  await stub(page);
+  const { writes } = await hive(page, () => undefined);
+  await page.goto(`/forts/${FORT}/access/bundles?name=reader`);
+  await search(page, 'Search capabilities in every service').fill('act for another');
+  await expect(page.getByRole('checkbox', { name: /Act for another person/ })).toHaveCount(0);
+  await expect(page.getByText('only a rule in the service itself can give aren’t listed')).toBeVisible();
+  await page.goto(`/forts/${FORT}/access/bundles?name=service-admin`);
+  await expect(page.getByText('Combine: Act for another person')).toBeVisible();
+  await page.getByRole('button', { name: 'Remove combine:web:act' }).click();
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect(writes[0]!.body.grants.map((g: any) => g.permission)).not.toContain('combine:web:act');
+});
+
+test('someone with everything isn’t shown with a capability that has to be added by name', async ({ page }) => {
+  await stub(page);
+  await writable(page, () => ({ json: { report: { valid: true } } }));
+  await page.goto(EDITOR);
+  await openPerson(page, 'ada-chen');
+  const person = page.getByRole('region', { name: 'Access of ada-chen' });
+  await expect(person).toContainText('except those that have to be added by name');
+  await page.getByRole('button', { name: 'Add access' }).click();
+  const act = dialogOf(page, 'Add access to Combine').getByRole('checkbox', { name: /^Act for another person/ });
+  await expect(act).not.toBeChecked();
+  await act.click();
+  await page.getByRole('button', { name: 'Add 1 capability' }).click();
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  await expect(dialogOf(page, 'Review changes to Combine')).toContainText('Act for another person: Everywhere (unscoped)');
+});
+
+test('an app can embed the editor from the shell’s remoteEntry.js', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await stub(page);
+  await page.goto(`/forts/${FORT}/status`);
+  await expect(page.locator('void-page, .shell-layout, main').first()).toBeAttached();
+  await page.evaluate(async (fort) => {
+    const container = await import(/* @vite-ignore */ `${location.origin}/remoteEntry.js`);
+    await container.init({});
+    const editor = (await container.get('./permission-editor'))();
+    const el = Object.assign(document.createElement('div'), { id: 'embed' });
+    document.body.prepend(el);
+    editor.mount(el, { fort, service: 'combine' });
+    Object.assign(window, { unmountEditor: () => editor.unmount(el) });
+  }, FORT);
+  const embed = page.locator('#embed');
+  await expect(embed.getByRole('heading', { name: 'Set in Combine' })).toBeVisible();
+  await expect(embed.getByRole('treeitem')).toHaveCount(8);
+  await page.evaluate(() => (window as unknown as { unmountEditor: () => void }).unmountEditor());
+  await expect(embed).toBeEmpty();
+  expect(errors).toEqual([]);
+});

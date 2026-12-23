@@ -123,6 +123,7 @@ describe('SettingsDialog', () => {
       ['general', 'General'],
       ['notifications', 'Notifications'],
       ['theme', 'Theme'],
+      ['access', 'Access'],
       ['about', 'About'],
     ]);
     expect(tabs.value).toBe('general');
