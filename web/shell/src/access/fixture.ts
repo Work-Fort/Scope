@@ -117,6 +117,7 @@ export function answerRead(url: string, canReplace = true): unknown {
   }
   if (pathname.startsWith(`${BASE}/revisions/`)) return revisionSnapshotBody(Number(pathname.split('/').at(-1)));
   if (pathname === `${HIVE}/policy/shared/bundles`) return bundlesBody;
+  if (pathname === `${HIVE}/policy/bundles`) return { bundles: bundlesBody.bundles };
   if (pathname === `${HIVE}/directory/teams`) return directoryBody;
   return undefined;
 }
