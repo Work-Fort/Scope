@@ -1,7 +1,7 @@
 //! The shell bell's HTTP endpoints, served from the local store.
 //!
-//! On desktop the notification feed ([`crate::desktop_notify`]) writes to the
-//! local store, so the starting list, "mark all read" and click-to-read must use
+//! The notification feed (desktop: [`crate::desktop_notify`], Android:
+//! `android_bell.rs`) writes to the local store, so the starting list, "mark all read" and click-to-read must use
 //! that store too, not the remote server's. Responses match scope-server's
 //! `/api/notifications*` routes (`crates/scope-server/src/routes/api.rs`).
 
