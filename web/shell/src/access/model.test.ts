@@ -1,18 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { create, fromJson, type JsonValue } from '@bufbuild/protobuf';
 import {
   BundleSchema, CapabilitySchema, fromWireJson, ListBundlesResponseSchema, ListCapabilitiesResponseSchema, PolicySchema,
   TeamDirectorySchema,
 } from '@workfort/proto';
-import { bundlesBody, capabilitiesBody, directoryBody, getPolicyBody, PEOPLE_AND_AGENTS } from './fixture';
+import { bundlesBody, capabilitiesBody, directoryBody, EXPLICIT, getPolicyBody, PEOPLE_AND_AGENTS } from './fixture';
 import {
-  addAccess, buildWorld, changeEntry, cleanScope, covers, countChanges, diffPolicies, gives, isUnscoped, permissionLabel,
+  addAccess, buildWorld, bundleCapabilities, changeEntry, cleanScope, covers, countChanges, diffPolicies, gives, isUnscoped, permissionLabel,
   scopeText, toService, whoCan, type Scope, type World,
 } from './model';
-
-const explicit = vi.hoisted(() => new Set<string>());
-vi.mock('./contract', () => ({ readsExplicitOnly: () => true, isExplicitOnly: (c: { name: string }) => explicit.has(c.name) }));
-beforeEach(() => explicit.clear());
 
 const service = toService('Combine', fromWireJson(ListCapabilitiesResponseSchema, capabilitiesBody as JsonValue));
 const cap = (name: string) => service.capabilities.find((c) => c.name === `combine:${name}`)!;
@@ -21,7 +17,7 @@ describe('what a permission gives', () => {
   const read = cap('repo:read');
   const write = cap('repo:write');
   const admin = cap('policy:admin');
-  const secret = create(CapabilitySchema, { name: 'combine:web:act', privileged: true });
+  const secret = service.capabilities.find((c) => c.name === EXPLICIT)!;
   const narrow = create(CapabilitySchema, { name: 'combine:web:upload', privileged: true, scopeKeys: ['repo'] });
 
   it('matches names, aliases and wildcards', () => {
@@ -58,10 +54,13 @@ describe('what a permission gives', () => {
     expect(gives('*:web:upload', [{ repo: 'web' }], narrow, false)).toBe(false);
   });
 
-  it('leaves explicit-only capabilities out of every wildcard', () => {
-    explicit.add(secret.name);
+  it('gives an explicit-only capability only by name in a rule, never by a wildcard or a bundle', () => {
+    expect(secret.explicitOnly).toBe(true);
     for (const p of ['*', '*:web:act', 'combine:*:act']) expect(gives(p, [], secret, false)).toBe(false);
-    expect(gives('combine:web:act', [], secret, false)).toBe(true);
+    expect(gives(EXPLICIT, [], secret, false)).toBe(true);
+    expect(gives(EXPLICIT, [], secret, true)).toBe(false);
+    const bundle = create(BundleSchema, { name: 'b', grants: [{ permission: EXPLICIT }, { permission: 'combine:repo:read' }] });
+    expect(bundleCapabilities(service, bundle).map((c) => c.name)).toEqual(['combine:repo:read']);
   });
 
   it('says what a grant is in words', () => {
@@ -114,7 +113,8 @@ describe('with 1,200 people and agents', () => {
     expect(via('pr:merge')).toContain('leads');
     expect(via('repo:read')).toContain('Payments Core');
     expect(via('package:read')).toContain('Everyone');
-    expect(names('ada-chen').size).toBe(service.capabilities.length);
+    expect(names('ada-chen').size).toBe(service.capabilities.length - 1);
+    expect(names('ada-chen')).not.toContain(EXPLICIT);
   });
 
   it('finds people by name and by team, names first', () => {

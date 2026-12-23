@@ -1,11 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { answerRead, BASE, FORT, serviceEntry } from './fixture';
 import { policyBase } from './api';
 import { mount, unmount } from './embed';
-
-const gate = vi.hoisted(() => ({ open: true }));
-vi.mock('./contract', () => ({ readsExplicitOnly: () => gate.open, isExplicitOnly: () => false }));
 
 type Answer = { status: number; body?: unknown };
 let el: HTMLElement;
@@ -27,7 +24,6 @@ const show = (service = 'combine') => { el = document.createElement('div'); docu
 const until = (text: string) => vi.waitFor(() => { flush(); expect(el.textContent).toContain(text); }, { timeout: 5000 });
 const adds = () => [...el.querySelectorAll('void-button')].some((b) => b.textContent === 'Add access');
 
-beforeEach(() => { gate.open = true; });
 afterEach(() => { unmount(el); el.remove(); vi.unstubAllGlobals(); });
 
 describe('when access can be changed', () => {
@@ -47,14 +43,6 @@ describe('when access can be changed', () => {
     fort(undefined, false);
     show();
     await until('but not change it');
-    expect(adds()).toBe(false);
-    expect(calls.some((c) => c.startsWith('POST'))).toBe(false);
-  });
-  it('does not until the contract can mark explicit-only capabilities', async () => {
-    gate.open = false;
-    fort(() => undefined);
-    show();
-    await until('isn’t available in this version of Scope yet');
     expect(adds()).toBe(false);
     expect(calls.some((c) => c.startsWith('POST'))).toBe(false);
   });

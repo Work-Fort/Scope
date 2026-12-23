@@ -19,19 +19,21 @@ Bundles come from Hive's `/v1/policy/shared/bundles` and people from its `/v1/di
 
 ## When access can be changed
 
-All of these have to hold. Otherwise the editor is read-only and says why.
+Both of these have to hold for a service. Otherwise its editor is read-only and says why.
 
 - The service answers `can_replace: true`.
-- `@workfort/proto` has `Capability.explicit_only` (Proto wi_0b5121f8). No wildcard includes these capabilities, so without the field Scope would show people as having them who don't. `src/access/contract.ts` looks for the field, so updating the dependency turns editing on. Run the editing tests in `e2e/access.spec.ts` against the real field then.
-- `POST <base>/validate` exists. A service that only serves reading can still answer `can_replace: true`, as Combine does until its wi_8d24b9f3.
+- `POST <base>/validate` exists. A service that only serves reading can still answer `can_replace: true`, as Combine does until its wi_8d24b9f3. Editing turns on by itself once the service serves it.
 
-Bundles need only the second one; Hive refuses what the caller may not change.
+Hive's bundles have no such answer, so everyone who can see them is offered changes. Hive refuses what the caller may not change, and the review then says that nothing was saved.
+
+Hive takes one change at a time, and a bundle only as a whole. So saving first reads what Hive has now and puts only the user's own changes on top (`src/access/bundle-changes.ts`). When an update fails, the ones before it stay saved, and only those that hadn't run stay unsaved. Hive has no version check for bundles, so two saves at the same moment can still overwrite each other.
 
 ## How answers are worked out
 
 `src/access/model.ts` works out who has what from the policy, the bundles and the teams, so that it covers unsaved changes and can say which layer gave each capability. It doesn't call `eval`, and doesn't know about administrators built into a service. The service always has the last word.
 
 - A scope whose every value is `*` counts as none. It is shown as "Everywhere (unscoped)", also before saving.
+- An `explicit_only` capability comes only from a rule that names it, never from a wildcard or a bundle. The bundle page doesn't offer these; one that a bundle names anyway is shown as giving nothing.
 - A team that Hive doesn't list gives access to nobody in the counts, and is named instead.
 
 ## Embedding it in an app
@@ -52,4 +54,4 @@ editor.unmount(el);
 
 ## Tests
 
-`src/access/fixture.ts` has 960 people, 240 agents and 60 teams; every screen is tested with them. Set `ACCESS_SHOTS=<dir>` when running `e2e/access.spec.ts` to save screenshots.
+`src/access/fixture.ts` has 960 people, 240 agents and 60 teams; every screen is tested with them. Version 122 in its history adds a group of all 1,200, for a long difference. Set `ACCESS_SHOTS=<dir>` when running `e2e/access.spec.ts` to save screenshots.

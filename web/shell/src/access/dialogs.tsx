@@ -4,12 +4,11 @@ import { createEffect, createMemo, createSignal, For, Show, untrack, type Compon
 import type { Bundle, ValidationReport } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
 import { AccessError } from './api';
-import { isExplicitOnly } from './contract';
 import {
   addAccess, alwaysEverywhere, bundleCapabilities, byCategory, capabilityText, changeEntry, cleanScope, countChanges, entryLabel,
   findCapability, fits, isUnscoped, matcher, plural, scopeText, sourceName, type DiffGroup, type Entry, type Scope, type World,
 } from './model';
-import { Banner, Button, Described, Dialog, HolderPicker, Identity, Lines, Report, Search, Segments, WhereFields } from './parts';
+import { Banner, Button, BY_NAME_ONLY, Described, Dialog, HolderPicker, Identity, Lines, Report, Search, Segments, WhereFields } from './parts';
 import { errorText } from './state';
 
 interface EditProps { world: World; onChange: (policy: World['policy']) => void; onClose: () => void }
@@ -114,7 +113,7 @@ export const AddDialog: Component<EditProps & { who: string }> = (props) => {
                       const r = has();
                       if (r) return `Already given${r.via ? ` through ${r.via.name}` : ''}: ${sourceName(service(), r)}.`;
                       if (cannot()) return alwaysEverywhere(c) ? 'Can’t be limited. Clear the fields above to give it.' : `Can’t be limited by ${missing(c.scopeKeys)}.`;
-                      return isExplicitOnly(c) ? `${c.description} Not included in “everything”, so it has to be added by name.` : c.description;
+                      return c.explicitOnly ? `${c.description} ${BY_NAME_ONLY}` : c.description;
                     };
                     return (
                       <void-checkbox
@@ -164,6 +163,14 @@ export const WhereDialog: Component<EditProps & { entry: Entry }> = (props) => {
 /** What saving answered: nothing when it is saved, else why not. */
 export type SaveResult = { report?: ValidationReport } | undefined;
 
+/** Some of the changes were saved before one failed. The message says how many. */
+export class PartlySaved extends AccessError {
+  constructor(message: string) {
+    super(0, message);
+    this.name = 'PartlySaved';
+  }
+}
+
 /** Reviews changes before `onSave`, which answers with a report when the service refuses them. */
 export const ReviewDialog: Component<{
   title: string; groups: DiffGroup[]; note?: string; hasNote?: boolean; intro?: string; action: string; back: string;
@@ -202,7 +209,7 @@ export const ReviewDialog: Component<{
       <Show when={props.intro}><p class="quiet">{props.intro}</p></Show>
       <Show when={error()}>
         <Banner color="error">
-          <Show when={conflict()} fallback={`Nothing was saved. ${errorText(error())}`}>
+          <Show when={conflict()} fallback={error() instanceof PartlySaved ? errorText(error()) : `Nothing was saved. ${errorText(error())}`}>
             Someone else changed this in the meantime, so nothing was saved. Load the new version, then make your changes again.
           </Show>
         </Banner>

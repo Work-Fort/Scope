@@ -5,7 +5,6 @@ import type { Policy, PolicyRevision } from '@workfort/proto';
 import {
   AccessError, getBundles, getCapabilities, getDirectory, getPolicy, servesWriting,
 } from './api';
-import { readsExplicitOnly } from './contract';
 import { buildWorld, countChanges, diffPolicies, toService, type DiffGroup, type Source, type World } from './model';
 
 interface Loaded {
@@ -27,11 +26,8 @@ const orGap = <T,>(p: Promise<T>, signal: AbortSignal): Promise<T | undefined> =
   return undefined;
 });
 
-export const SCOPE_LOCK = 'You can look at everything here. Changing it isn’t available in this version of Scope yet.';
-
 async function lockOf(base: string, label: string, policy: Policy, canReplace: boolean): Promise<string | undefined> {
   if (!canReplace) return `You can see who has access to ${label}, but not change it.`;
-  if (!readsExplicitOnly()) return SCOPE_LOCK;
   try {
     if (await servesWriting(base, policy)) return undefined;
     return `You can look at everything here. ${label} can’t save changes from this page yet.`;

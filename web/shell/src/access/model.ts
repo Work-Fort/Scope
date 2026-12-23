@@ -11,7 +11,6 @@ import {
   type Bundle, type BundleAssignment, type Capability, type Grant, type ListCapabilitiesResponse, type Policy,
   type ScopeKey, type TeamDirectory,
 } from '@workfort/proto';
-import { isExplicitOnly } from './contract';
 
 /** Scope key to value pattern. A missing key means everything. */
 export type Scope = Record<string, string>;
@@ -134,15 +133,16 @@ export const findCapability = (service: Service, permission: string) =>
 /**
  * Whether `permission` gives `c`, where `scopes` all apply.
  *   - A limited privileged capability comes only from a rule that names it.
- *   - No wildcard includes an explicit-only capability.
+ *   - An explicit-only capability comes only from a rule that names it: never
+ *     from a wildcard, nor from a bundle, even one that names it.
  *   - A wildcard resource leaves privileged capabilities out; a wildcard
  *     service doesn't. The bare `*` is everything the service has.
  */
 export function gives(permission: string, scopes: Scope[], c: Capability, inBundle: boolean): boolean {
   if (!scopes.every((s) => fits(c, s))) return false;
   const limited = !scopes.every(isUnscoped);
-  if (isNamed(c, permission)) return !(c.privileged && limited && inBundle);
-  if (isExplicitOnly(c)) return false;
+  if (isNamed(c, permission)) return !inBundle || !(c.explicitOnly || (c.privileged && limited));
+  if (c.explicitOnly) return false;
   if (permission === '*') return !inBundle && !(c.privileged && limited);
   const [service, resource, action, ...more] = permission.split(':');
   const [cs, cr, ca] = c.name.split(':');

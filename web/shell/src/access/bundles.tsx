@@ -3,41 +3,22 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack, type Component } from 'solid-js';
 import { clone, create } from '@bufbuild/protobuf';
 import {
-  BundleAssignmentSchema, BundleSchema, GrantSchema, PolicySchema, type Bundle, type BundleAssignment, type TeamDirectory,
+  BundleAssignmentSchema, BundleSchema, GrantSchema, PolicySchema, type Bundle, type BundleAssignment, type Grant, type TeamDirectory,
 } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
 import { AccessError, getBundles, getCapabilities, getDirectory, giveBundle, saveBundle, takeBundle } from './api';
-import { readsExplicitOnly } from './contract';
+import { applyChanges, changesBetween, grantKey, inSteps, isRole, type Changes, type Sets } from './bundle-changes';
 import {
   aboutHolder, buildWorld, bundleCapabilities, byCategory, capabilityText, countChanges, findCapability, isUnscoped, isWildcard, matcher,
   number, permissionLabel, plural, scopeText, toService, type DiffGroup, type DiffLine, type Service, type World,
 } from './model';
 import { Banner, Button, ChangeBar, Choice, Described, Identity, KindTabs, ofKind, paged, Pager, Search } from './parts';
-import { ReviewDialog } from './dialogs';
-import { errorText, SCOPE_LOCK } from './state';
+import { PartlySaved, ReviewDialog } from './dialogs';
+import { errorText } from './state';
 
 export interface PolicyService { name: string; label: string; base: string }
-interface Sets { bundles: Bundle[]; assignments: BundleAssignment[] }
 interface Loaded { sets: Sets; services: Service[]; missing: string[]; directory?: TeamDirectory }
 
-/** Hive writes a role's holders into one assignment. Only Hive can change who holds a role. */
-const isRole = (a: BundleAssignment) => a.principals.length !== 1 || /^Role /.test(a.description);
-const assignmentKey = (a: BundleAssignment) => JSON.stringify([a.bundle, a.principals, Object.entries(a.scope).sort()]);
-const grantKey = (g: Bundle['grants'][number]) => JSON.stringify([g.permission, Object.entries(g.scope).sort()]);
-const byKey = <T,>(items: T[], key: (item: T) => string) => new Map(items.map((x) => [key(x), x]));
-const without = <T,>(from: Map<string, T>, other: Map<string, T>) => [...from].filter(([k]) => !other.has(k)).map(([, v]) => v);
-
-const compare = (before: Sets, after: Sets) => {
-  const [was, now] = [byKey(before.assignments, assignmentKey), byKey(after.assignments, assignmentKey)];
-  return {
-    taken: without(was, now), given: without(now, was),
-    bundles: after.bundles.filter((b) => b !== before.bundles.find((x) => x.name === b.name)).map((b) => {
-      const old = before.bundles.find((x) => x.name === b.name);
-      const [had, has] = [byKey(old?.grants ?? [], grantKey), byKey(b.grants, grantKey)];
-      return { bundle: b, removed: without(had, has), added: without(has, had) };
-    }).filter((b) => b.removed.length || b.added.length),
-  };
-};
 
 export const Bundles: Component<{ fort: string; services: PolicyService[]; initial?: string }> = (props) => {
   const [loaded, setLoaded] = createSignal<Loaded | null>(null);
@@ -50,28 +31,30 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
   const [query, setQuery] = createSignal('');
   let alive = true;
 
-  /** `keep`: the draft stays, to try the rest of it again. */
-  const load = async (keep = false) => {
+  /** `keep`: unsaved changes stay, on top of what Hive has now. Answers with that, unless it failed. */
+  const load = async (keep = false): Promise<Sets | undefined> => {
     const list = untrack(() => props.services);
     try {
       const [hive, directory, ...found] = await Promise.all([
         getBundles(untrack(() => props.fort)), getDirectory(untrack(() => props.fort)).catch(() => undefined),
         ...list.map((s) => getCapabilities(s.base).then((c) => toService(s.label, c), () => undefined)),
       ]);
-      if (!alive) return;
+      if (!alive) return undefined;
       const sets = { bundles: hive.bundles, assignments: hive.assignments };
+      const [before, edited] = [loaded(), draft()];
       setLoaded({
         sets, directory, services: found.filter((s) => s !== undefined), missing: list.filter((_, i) => !found[i]).map((s) => s.label),
       });
-      setDraft((d) => (keep && d ? d : sets));
+      setDraft(keep && before && edited ? applyChanges(sets, changesBetween(before.sets, edited)) : sets);
       setError(null);
+      return sets;
     } catch (e) {
       if (alive) setError(e instanceof AccessError ? e : new AccessError(0, errorText(e)));
+      return undefined;
     }
   };
   createEffect(() => undefined, () => { void load(); return () => { alive = false; }; });
 
-  const editable = readsExplicitOnly;
   const world = createMemo((): World | null => {
     const [now, sets] = [loaded(), draft()];
     // Only the names and teams are used here, so no service's own policy.
@@ -109,7 +92,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
     const gone = new Set((given().get(id) ?? []).filter((a) => !isRole(a)));
     setDraft((d) => d && ({ ...d, assignments: d.assignments.filter((a) => !gone.has(a)) }));
   };
-  const difference = createMemo(() => (loaded() && draft() ? compare(loaded()!.sets, draft()!) : undefined));
+  const difference = createMemo(() => (loaded() && draft() ? changesBetween(loaded()!.sets, draft()!) : undefined));
   const allScopes = () => world()!.service;
   /** A capability in the words of the service that has it. */
   const grantText = ({ permission, scope }: Bundle['grants'][number]) => {
@@ -120,13 +103,13 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
   const groups = createMemo((): DiffGroup[] => {
     const d = difference();
     if (!d) return [];
-    const names = [...new Set([...d.bundles.map((b) => b.bundle.name), ...d.taken.map((a) => a.bundle), ...d.given.map((a) => a.bundle)])];
+    const names = [...new Set([...d.bundles.map((b) => b.name), ...d.taken.map((a) => a.bundle), ...d.given.map((a) => a.bundle)])];
     return names.map((name) => {
       const own = (kindOf: 'add' | 'del', from: BundleAssignment[]) => from.filter((a) => a.bundle === name).map((a): DiffLine => ({
         kind: kindOf, text: 'Given to ', mark: a.principals.map((p) => world()!.holder(p).name).join(', ') + (isUnscoped(a.scope) ? '' : `, ${scopeText(allScopes(), a.scope)}`),
       }));
       const grants = (kindOf: 'add' | 'del', from: Bundle['grants']) => from.map((g): DiffLine => ({ kind: kindOf, text: 'Allows ', mark: grantText(g) }));
-      const changed = d.bundles.find((b) => b.bundle.name === name);
+      const changed = d.bundles.find((b) => b.name === name);
       const label = draft()!.bundles.find((b) => b.name === name)?.label || name;
       return {
         title: `${label} bundle`,
@@ -136,26 +119,45 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
   });
   const count = () => countChanges(groups());
 
-  /** Hive takes one change at a time. When one fails, the ones before it stay saved and the rest stay in the draft. */
+  const send = (change: Changes, sets: Sets) => {
+    const [b, given, taken] = [change.bundles[0], change.given[0], change.taken[0]];
+    if (b) return saveBundle(props.fort, sets.bundles.find((x) => x.name === b.name)!);
+    return given ? giveBundle(props.fort, given) : takeBundle(props.fort, taken!.id);
+  };
+  /**
+   * Hive takes one change at a time, and a bundle only as a whole. So start
+   * from what it has now, to keep what others changed since the page loaded.
+   * When one fails, the ones before it stay saved and the rest stay unsaved.
+   */
   const save = async () => {
-    const d = difference()!;
-    const steps = [
-      ...d.bundles.map((b) => () => saveBundle(props.fort, b.bundle)),
-      ...d.given.map((a) => () => giveBundle(props.fort, a)),
-      ...d.taken.map((a) => () => takeBundle(props.fort, a.id)),
-    ];
+    const hive = await getBundles(props.fort);
+    let now: Sets = { bundles: hive.bundles, assignments: hive.assignments };
+    const wanted = applyChanges(now, difference()!);
+    const steps = inSteps(changesBetween(now, wanted));
     let done = 0;
     try {
-      for (const step of steps) { await step(); done += 1; }
+      for (const step of steps) { await send(step, wanted); now = applyChanges(now, step); done += 1; }
     } catch (e) {
-      if (done) await load(true);
-      throw new AccessError(0, `${done ? `${number(done)} of ${number(steps.length)} updates went through before one failed. The rest are still here: ` : ''}${errorText(e)}`);
+      // Known without asking again, in case loading fails too.
+      setLoaded((l) => l && ({ ...l, sets: now }));
+      setDraft(wanted);
+      const fresh = await load(true);
+      // Without an answer, the update may have gone through all the same: look.
+      const answered = e instanceof AccessError && e.status > 0;
+      if (!answered && fresh && !inSteps(changesBetween(fresh, applyChanges(fresh, steps[done]!))).length) done += 1;
+      if (done === steps.length) return undefined;
+      if (!done) throw new AccessError(0, errorText(e));
+      throw new PartlySaved(`${number(done)} of ${number(steps.length)} updates were saved. The rest are still here. ${errorText(e)}`);
     }
     await load();
     return undefined;
   };
   const hit = createMemo(() => matcher(query()));
-  const wildcards = () => bundle()!.grants.filter((g) => isWildcard(g.permission));
+  /** A capability that only a service's own rule can give. A bundle that names one still doesn't give it. */
+  const explicit = (permission: string) =>
+    loaded()!.services.flatMap((s) => findCapability(s, permission) ?? []).find((c) => c.explicitOnly);
+  /** What the checkboxes below can't show: wildcards, and names that give nothing. */
+  const rules = () => bundle()!.grants.filter((g) => isWildcard(g.permission) || explicit(g.permission));
 
   return (
     <div class="access-editor">
@@ -173,7 +175,6 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
       <Show when={world() && !bundle()}><p class="quiet">Hive has no bundles yet.</p></Show>
       <Show when={world() && bundle()}>
         <div class="stack bundles">
-          <Show when={!editable()}><Banner>{SCOPE_LOCK}</Banner></Show>
           <Show when={!loaded()!.directory}><Banner color="warning">Teams couldn’t be loaded from Hive, so only those who have a bundle are listed.</Banner></Show>
           <Show when={loaded()!.missing.length}>
             <Banner color="warning">What bundles allow in {loaded()!.missing.join(', ')} couldn’t be loaded.</Banner>
@@ -207,14 +208,12 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                     return (
                       <void-row>
                         <void-row-text><Identity world={world()!} who={h} caption={caption()} /></void-row-text>
-                        <Show when={editable()}>
-                          <Show
-                            when={has().length}
-                            fallback={<Button size="sm" label={`Give to ${h.name}`} onPress={() => give(h.id)}>Give</Button>}
-                          >
-                            <Show when={has().some((a) => !isRole(a))}>
-                              <Button variant="ghost" size="sm" label={`Remove from ${h.name}`} onPress={() => take(h.id)}>Remove</Button>
-                            </Show>
+                        <Show
+                          when={has().length}
+                          fallback={<Button size="sm" label={`Give to ${h.name}`} onPress={() => give(h.id)}>Give</Button>}
+                        >
+                          <Show when={has().some((a) => !isRole(a))}>
+                            <Button variant="ghost" size="sm" label={`Remove from ${h.name}`} onPress={() => take(h.id)}>Remove</Button>
                           </Show>
                         </Show>
                       </void-row>
@@ -227,22 +226,35 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
           </section>
           <section class="stack">
             <h2>What it allows</h2>
-            <Show when={wildcards().length}>
+            <Show when={rules().length}>
               <void-rows>
-                <For each={wildcards()}>
+                <For each={rules()}>
                   {(g) => (
                     <void-row>
                       <void-row-text>
-                        <Described label={permissionLabel(allScopes(), g.permission)} description={`${g.permission}: covers every service that has it, later ones too.`} />
-                      </void-row-text>
-                      <Show when={editable()}>
-                        <Button
-                          variant="ghost" size="sm" label={`Remove ${g.permission}`}
-                          onPress={() => { const key = grantKey(g); changeBundle((b) => { b.grants = b.grants.filter((x) => grantKey(x) !== key); }); }}
+                        <Show
+                          when={explicit(g.permission)}
+                          fallback={
+                            <Described
+                              label={permissionLabel(allScopes(), g.permission)}
+                              description={`${g.permission}: covers every service that has it, later ones too.`}
+                            />
+                          }
                         >
-                          Remove
-                        </Button>
-                      </Show>
+                          {(c) => (
+                            <Described
+                              label={grantText(g)} privileged={c().privileged}
+                              description="Gives nothing here: only a rule in the service itself can give this. You can remove it."
+                            />
+                          )}
+                        </Show>
+                      </void-row-text>
+                      <Button
+                        variant="ghost" size="sm" label={`Remove ${g.permission}`}
+                        onPress={() => { const key = grantKey(g); changeBundle((b) => { b.grants = b.grants.filter((x) => grantKey(x) !== key); }); }}
+                      >
+                        Remove
+                      </Button>
                     </void-row>
                   )}
                 </For>
@@ -252,7 +264,8 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
             <void-accordion multiple>
               <For each={loaded()!.services}>
                 {(s) => {
-                  const found = createMemo(() => s.capabilities.filter((c) => hit()(capabilityText(c))));
+                  const offered = s.capabilities.filter((c) => !c.explicitOnly);
+                  const found = createMemo(() => offered.filter((c) => hit()(capabilityText(c))));
                   const allowed = createMemo(() => new Set(bundleCapabilities(s, bundle()!)));
                   const named = (name: string) => bundle()!.grants.filter((g) => g.permission === name);
                   return (
@@ -261,7 +274,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                         <void-accordion-trigger>
                           <span class="between trigger">
                             <span>{s.label}</span>
-                            <span data-void-type="caption">{allowed().size} of {s.capabilities.length} allowed</span>
+                            <span data-void-type="caption">{allowed().size} of {offered.length} allowed</span>
                           </span>
                         </void-accordion-trigger>
                         <void-accordion-content>
@@ -279,7 +292,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                                       ].filter(Boolean).join(' ');
                                       return (
                                         <void-checkbox
-                                          prop:checked={allowed().has(c())} prop:disabled={!editable() || byWildcard()}
+                                          prop:checked={allowed().has(c())} prop:disabled={byWildcard()}
                                           ref={voidOn('void-checkbox', 'void-change', (e) => {
                                             const [on, permission] = [e.detail.checked, c().name];
                                             changeBundle((b) => {
@@ -304,6 +317,9 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                 }}
               </For>
             </void-accordion>
+            <Show when={loaded()!.services.some((s) => s.capabilities.some((c) => c.explicitOnly))}>
+              <p class="quiet">Capabilities that only a rule in the service itself can give aren’t listed.</p>
+            </Show>
           </section>
         </div>
         <ChangeBar count={count()} onDiscard={() => setDraft(loaded()!.sets)} onReview={() => setReview(true)} />

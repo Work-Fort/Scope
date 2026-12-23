@@ -10,6 +10,11 @@ export const BASE = `/forts/${FORT}/api/combine/api/v1/policy/shared`;
 export const HIVE = `/forts/${FORT}/api/hive/v1`;
 export const PEOPLE_AND_AGENTS = HOLDERS.filter((h) => h.kind !== 'team').length;
 
+/** Given only by a rule that names it. The service-admin bundle names it too, which gives nothing. */
+export const EXPLICIT = 'combine:web:act';
+/** This version adds a group of everyone, for a difference of over 1,000 lines. The next one drops it. */
+export const LONG_VERSION = 122;
+
 const long = (service: ServiceId, id: string) => `${service}:${id}`;
 const combine = SERVICES[0]!;
 
@@ -20,6 +25,10 @@ export const capabilitiesBody = {
       name: long('combine', c.id), label: c.label, description: c.description, aliases: [c.id],
       ...(c.privileged ? { privileged: true } : {}), scope_keys: c.scopes, category: c.group,
     })),
+    {
+      name: EXPLICIT, label: 'Act for another person', description: 'Do anything that person can do, in their name.',
+      privileged: true, explicit_only: true, category: 'Administration',
+    },
   ],
   scope_keys: combine.scopeKeys.map((k) => ({
     key: k.key, label: k.label, description: `${k.label} name pattern.`, value_syntax: 'glob', examples: [k.example, '*'],
@@ -56,7 +65,9 @@ export const revisionsBody = (before = Infinity, limit = 50) => {
 };
 export const revisionSnapshotBody = (n: number) => {
   const v = versions.find((x) => x.number === n)!;
-  return { snapshot: { revision: revisionBody(v), policy: policyBody(v.entries), hujson: '{}' } };
+  const policy = policyBody(v.entries);
+  if (n === LONG_VERSION) policy.groups.push({ name: 'all-hands', members: HOLDERS.filter((h) => h.kind !== 'team').map((h) => h.id) });
+  return { snapshot: { revision: revisionBody(v), policy, hujson: '{}' } };
 };
 
 export const bundlesBody = {
@@ -66,7 +77,10 @@ export const bundlesBody = {
     name: b.id, label: b.name, description: b.about,
     grants: b.id === 'reader'
       ? [{ permission: '*:*:read' }]
-      : SERVICES.flatMap((s) => b.capabilities[s.id].map((c) => ({ permission: long(s.id, c) }))),
+      : [
+        ...SERVICES.flatMap((s) => b.capabilities[s.id].map((c) => ({ permission: long(s.id, c) }))),
+        ...(b.id === 'service-admin' ? [{ permission: EXPLICIT }] : []),
+      ],
     ...(b.id === 'service-admin' ? { privileged: true } : {}),
   })),
   assignments: [

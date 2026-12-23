@@ -4,7 +4,7 @@ import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { ValidationReport } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
-import { aboutHolder, matcher, number, type DiffGroup, type Holder, type Scope, type Service, type World } from './model';
+import { aboutHolder, matcher, number, type DiffGroup, type DiffLine, type Holder, type Scope, type Service, type World } from './model';
 
 const initials = (name: string) =>
   name.split(/[\s_:.-]+/).filter(Boolean).map((w) => w[0]!.toUpperCase()).slice(0, 2).join('') || '*';
@@ -170,6 +170,9 @@ export const HolderPicker: Component<{ world: World; label: string; value: strin
 
 // --- Capabilities and places ------------------------------------------------
 
+/** Said of an explicit-only capability, wherever someone could expect a wildcard to include it. */
+export const BY_NAME_ONLY = 'Not included in “everything” or in bundles, so it has to be added by name.';
+
 export const Described: Component<{ label: string; description: string; privileged?: boolean }> = (props) => (
   <span class="two-line">
     <span class="source">
@@ -224,13 +227,26 @@ export const WhereFields: Component<{
 
 // --- Changes ----------------------------------------------------------------
 
+/**
+ * A difference, a page of lines at a time. Pages count lines, not groups: one
+ * group can have 1,000s of them, for example the members of a new group.
+ */
 export const Lines: Component<{ title: string; groups: DiffGroup[]; empty: string }> = (props) => {
-  const pages = paged(() => props.groups, 5);
+  const lines = createMemo(() => props.groups.flatMap((group) => group.lines.map((line) => ({ group, line }))));
+  const pages = paged(lines, 25);
+  /** The groups on this page, each with its lines on this page. */
+  const shown = createMemo(() => {
+    const map = new Map<DiffGroup, DiffLine[]>();
+    for (const { group, line } of pages.items()) map.set(group, [...(map.get(group) ?? []), line]);
+    return [...map].map(([group, own]) => ({
+      title: own.length < group.lines.length ? `${group.title}, ${number(group.lines.length)} changes` : group.title, lines: own,
+    }));
+  });
   return (
-    <Show when={props.groups.length} fallback={<p class="quiet">{props.empty}</p>}>
+    <Show when={lines().length} fallback={<p class="quiet">{props.empty}</p>}>
       <void-diff wrap>
         <void-diff-title>{props.title}</void-diff-title>
-        <For each={pages.items()}>
+        <For each={shown()}>
           {(g) => (
             <void-diff-hunk>
               <void-diff-header>{g.title}</void-diff-header>

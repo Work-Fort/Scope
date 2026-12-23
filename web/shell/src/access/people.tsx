@@ -2,7 +2,6 @@
 /** Pick a team, person or agent; see all they can do and where it comes from. */
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { voidOn } from '../lib/void-events';
-import { readsExplicitOnly } from './contract';
 import {
   aboutHolder, alwaysEverywhere, bundleCapabilities, bundleLabel, capabilityText, changeEntry, entryId, entryLabel, findCapability,
   groupBy, isWildcard, matcher, number, plural, scopesText, scopeText, sourceName, throughText,
@@ -85,7 +84,9 @@ const EntryRow: Component<PeopleProps & { entry: Entry }> = (props) => {
   const cap = () => (props.entry.permission ? findCapability(service(), props.entry.permission) : undefined);
   const bundle = () => props.world.bundles.find((b) => b.name === props.entry.bundle);
   const about = () => {
-    if (props.entry.permission === '*') return 'Every capability, privileged ones included.';
+    if (props.entry.permission === '*') {
+      return `Every capability, privileged ones included${service().capabilities.some((c) => c.explicitOnly) ? ', except those that have to be added by name' : ''}.`;
+    }
     if (props.entry.permission) {
       if (cap()) return cap()!.description;
       return isWildcard(props.entry.permission) ? props.entry.permission : `${service().label} doesn’t have this capability, so it gives nothing.`;
@@ -127,14 +128,8 @@ const EntryRow: Component<PeopleProps & { entry: Entry }> = (props) => {
 
 interface Section { key: string; title: string; rows: Reason[]; open?: { label: string; go: () => void } }
 
-/** Said wherever a privileged capability comes only from a wildcard, until services can mark the exceptions. */
-export const WILDCARD_NOTE = 'A few privileged capabilities are only given by a rule that names them. Scope can’t tell which yet, '
-  + 'so someone with everything may be shown with one they don’t have.';
 /** The contract doesn't say who a service's own administrators are; only the service knows. */
 export const builtInNote = (service: World['service']) => `Administrators built into ${service.label} itself aren’t included.`;
-export const onlyByWildcard = (rows: Reason[]) =>
-  !readsExplicitOnly() && rows.some((r) => r.capability.privileged && isWildcard(r.permission)
-    && !rows.some((x) => x.capability === r.capability && !isWildcard(x.permission)));
 
 export const PeopleEditor: Component<PeopleProps> = (props) => {
   const service = () => props.world.service;
@@ -202,7 +197,6 @@ export const PeopleEditor: Component<PeopleProps> = (props) => {
           </p>
           <p class="quiet">
             This comes from the rules, bundles and teams. {builtInNote(service())}
-            {onlyByWildcard(reasons()) ? ` ${WILDCARD_NOTE}` : ''}
           </p>
           <Show when={reasons().length > 6}>
             <Search label="Search what they can do" onInput={setQuery} />

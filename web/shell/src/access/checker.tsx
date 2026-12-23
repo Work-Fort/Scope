@@ -6,8 +6,8 @@ import {
   alwaysEverywhere, byCategory, cleanScope, isUnscoped, number, plural, scopesText, scopeText, sourceName, throughText, whoCan,
   type Scope, type World,
 } from './model';
-import { Banner, Described, Identity, KindTabs, ofKind, paged, Pager, Search, WhereFields } from './parts';
-import { builtInNote, onlyByWildcard, WILDCARD_NOTE } from './people';
+import { Banner, BY_NAME_ONLY, Described, Identity, KindTabs, ofKind, paged, Pager, Search, WhereFields } from './parts';
+import { builtInNote } from './people';
 
 const OriginItem: Component<{ id: string; title: string; caption: string; count: number }> = (props) => (
   <void-tree-item value={props.id}>
@@ -47,7 +47,7 @@ export const Checker: Component<{ world: World; unsaved: boolean }> = (props) =>
   return (
     <div class="stack">
       <div class="question">
-        <void-field label="Capability" helper={cap().description}>
+        <void-field label="Capability" helper={`${cap().description}${cap().explicitOnly ? ` ${BY_NAME_ONLY}` : ''}`}>
           <void-combobox
             prop:value={cap().name}
             ref={voidOn('void-combobox', 'void-change', (e) => { if (e.detail.value) { setPicked(e.detail.value); reset(); } })}
@@ -139,7 +139,6 @@ export const Checker: Component<{ world: World; unsaved: boolean }> = (props) =>
       <p class="quiet">
         {props.unsaved ? 'This answer includes your unsaved changes. ' : ''}
         It comes from the rules, bundles and teams. {builtInNote(service())}
-        {answer().can.some((h) => onlyByWildcard(h.reasons)) ? ` ${WILDCARD_NOTE}` : ''}
       </p>
     </div>
   );
