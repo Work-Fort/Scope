@@ -48,6 +48,44 @@ describe('when access can be changed', () => {
   });
 });
 
+describe('the History tab', () => {
+  const NONE = 'Combine doesn’t keep a history here yet.';
+  const open = async (answer: () => Answer | undefined) => {
+    fort((_, path) => (path.startsWith(`${BASE}/revisions?`) ? answer() : undefined));
+    show();
+    await until('Can use');
+    pick('history');
+  };
+  const pick = (value: string) => {
+    el.querySelector('void-tabs')!.dispatchEvent(new CustomEvent('void-change', { detail: { value } }));
+    flush();
+  };
+  const errors = () => el.querySelectorAll('void-banner[color="error"]').length;
+
+  it.each([404, 405, 501])('says quietly that the service keeps no history (%i)', async (status) => {
+    await open(() => ({ status }));
+    await until(NONE);
+    expect(errors()).toBe(0);
+    expect(el.textContent).not.toContain('Try again');
+  });
+  it.each([403, 500, 502])('still shows a real error (%i)', async (status) => {
+    await open(() => ({ status }));
+    await until('Try again');
+    expect(errors()).toBe(1);
+    expect(el.textContent).not.toContain(NONE);
+  });
+  it('fills by itself once the service keeps one', async () => {
+    let served = false;
+    await open(() => (served ? undefined : { status: 404 }));
+    await until(NONE);
+    served = true;
+    pick('access');
+    pick('history');
+    await until('Version 128');
+    expect(el.textContent).not.toContain(NONE);
+  });
+});
+
 describe('when something is missing', () => {
   it('says that it needs permission', async () => {
     fort((_, path) => (path === BASE ? { status: 403 } : undefined));

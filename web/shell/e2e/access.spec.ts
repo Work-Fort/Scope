@@ -102,6 +102,20 @@ for (const theme of ['dark', 'light'] as const) {
   });
 }
 
+for (const theme of ['dark', 'light'] as const) {
+  test(`a service that keeps no history yet says so quietly (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await stub(page, theme);
+    await page.route((u) => u.pathname.endsWith('/policy/shared/revisions'), (r) => r.fulfill({ status: 404, body: 'no such route' }));
+    await page.goto(EDITOR);
+    await page.getByRole('tab', { name: 'History' }).click();
+    await expect(page.getByText('Combine doesn’t keep a history here yet.')).toBeVisible();
+    await expect(page.locator('void-banner[color="error"]')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    await shot(page, `no-history-${theme}`);
+  });
+}
+
 test('lists stay short and typing stays quick with 1,200 people and agents', async ({ page }) => {
   await stub(page);
   await page.goto(EDITOR);
