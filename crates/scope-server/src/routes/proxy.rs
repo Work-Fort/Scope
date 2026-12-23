@@ -259,6 +259,52 @@ pub async fn fort_theme(
     }
 }
 
+/// POST /forts/{fort}/api/apps/launch
+///
+/// Asks Pylon to open an app for the signed-in user (`POST /api/apps/launch`,
+/// `workfort.pylon.v1` `CreateAppLaunchRequest`), with the user's bearer.
+/// Status and JSON body pass through unchanged. The answer carries a single-use
+/// ticket: never log it. 404 for a fort without Pylon.
+pub async fn launch_app(
+    State(state): State<Arc<AppState>>,
+    Path(fort): Path<String>,
+    req: Request,
+) -> Response {
+    let pylon = match state.store.get_fort(&fort).await {
+        Ok(f) => f.pylon.filter(|u| !u.trim().is_empty()),
+        Err(_) => None,
+    };
+    let Some(pylon) = pylon else {
+        return (StatusCode::NOT_FOUND, "fort has no pylon").into_response();
+    };
+    let base = pylon.trim().trim_end_matches('/').to_string();
+    let token = get_or_refresh_token(&state, &fort, req.headers()).await;
+    let forward = [
+        ("accept".to_string(), "application/json".to_string()),
+        ("content-type".to_string(), "application/json".to_string()),
+    ];
+    let body = match read_body(req).await {
+        Ok(b) => b,
+        Err(resp) => return *resp,
+    };
+    match state
+        .proxy
+        .forward_stream(
+            &base,
+            "POST",
+            "/api/apps/launch",
+            None,
+            &forward,
+            body,
+            token.as_deref(),
+        )
+        .await
+    {
+        Ok(resp) => streamed_response(resp),
+        Err(e) => proxy_failure(e.status(), e.to_string()),
+    }
+}
+
 /// ANY /forts/{fort}/api/admin/services[/{probe|id}]
 ///
 /// Pylon's service-admin API (`/api/admin/services`, Pylon `v0.13.0`), passed
@@ -599,6 +645,9 @@ mod theme_tests;
 
 #[cfg(test)]
 mod admin_services_tests;
+
+#[cfg(test)]
+mod launch_app_tests;
 
 #[cfg(test)]
 mod preferences_tests;

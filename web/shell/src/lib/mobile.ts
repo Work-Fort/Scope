@@ -593,6 +593,14 @@ export function openExternalUrl(url: string): void {
   }
 }
 
+/**
+ * Opens an http(s) URL in the system browser from the desktop or Android app.
+ * Rejects when that fails; unlike {@link openExternalUrl}, never tries twice.
+ */
+export function openInSystemBrowser(url: string): Promise<void> {
+  return invokeTauri<void>('open_external_url', { url });
+}
+
 export async function getOidcSession(fort: string): Promise<OidcSessionView | null> {
   if (!isTauri()) return null;
   return invokeTauri<OidcSessionView | null>('get_oidc_session', { fort });

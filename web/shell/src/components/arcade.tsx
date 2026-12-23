@@ -3,12 +3,87 @@ import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { timestampDate } from '@bufbuild/protobuf/wkt';
 import type { ListPromotedWebBundlesResponse, PromotedWebBundle } from '@workfort/proto';
 import { ArcadeError, arcadeBase, arcadeService, coverUrl, listArcadeGames } from '../lib/arcade';
+import { AppLaunchError, launchApp } from '../lib/app-launch';
 import { voidOn } from '../lib/void-events';
 import { GamepadIcon } from './app-icon';
 
 const SEARCH_DELAY_MS = 250;
 /** Controls shown on a card before "Show all". */
 const SHORT_CONTROLS = 3;
+
+/** What to tell the player when a game didn't start: title and explanation. */
+function launchProblem(code: string): [string, string] {
+  switch (code) {
+    case 'no_access':
+      return ["You can't play this game", "It's gone, or you don't have access to it any more."];
+    case 'people_only':
+      return ["You can't play this game", 'Only signed-in people can play, not services or agents.'];
+    case 'build_not_available':
+      return ['This build is no longer available', 'Reload Arcade to get the current build.'];
+    case 'unreachable':
+      return ["Can't reach the fort's Pylon", 'Pylon starts the games. Check your connection, then try again.'];
+    case 'upstream_unreachable':
+      return ["The game can't start right now", "A service it needs can't be reached. Try again later."];
+    case 'rate_limited':
+      return ['Too many games started', 'Wait a moment, then try again.'];
+    case 'not_served':
+      return ["Games can't be played on this fort yet", "Its Pylon isn't set up to start them."];
+    case 'signed_out':
+      return ["The fort didn't accept your sign-in", 'Sign in to the fort again, then press Play.'];
+    case 'unsafe_url':
+      return ["The game wasn't opened", "Its address isn't on this fort's domain for games. Tell a fort operator."];
+    case 'tab_blocked':
+      return ['Your browser blocked the new tab', 'Allow pop-ups for this site, then try again.'];
+    case 'browser_failed':
+      return ["Couldn't open your browser", 'Check that a default browser is set, then try again.'];
+    default:
+      return ["The game didn't start", 'Something went wrong. Try again.'];
+  }
+}
+
+const PlayGame: Component<{ game: PromotedWebBundle; title: string; fort: string }> = (props) => {
+  const [starting, setStarting] = createSignal(false);
+  const [problem, setProblem] = createSignal<[string, string] | null>(null);
+
+  // `launchApp` opens the tab, so nothing may be awaited before it.
+  const play = () => {
+    const p = props.game.promotion;
+    if (starting() || !p) return;
+    setStarting(true);
+    setProblem(null);
+    launchApp(props.fort, { projectId: p.projectId, appId: p.appId, digest: p.digest }, props.title)
+      .catch((e) => {
+        const code = e instanceof AppLaunchError ? e.code : '';
+        console.warn(`Could not start a game: ${code || 'unknown error'}`);
+        setProblem(launchProblem(code));
+      })
+      .finally(() => setStarting(false));
+  };
+
+  return (
+    <div class="arcade__play">
+      <void-button
+        variant="filled"
+        aria-label={`Play ${props.title}`}
+        aria-busy={starting() ? 'true' : 'false'}
+        prop:disabled={!props.game.promotion}
+        ref={voidOn('void-button', 'void-click', play)}
+        data-action="play"
+      >
+        {starting() ? 'Starting…' : 'Play'}
+      </void-button>
+      <p class="arcade__saves">Saves are kept separately for each build.</p>
+      <Show when={problem()}>
+        {(text) => (
+          <void-alert color="error" data-play-error>
+            <void-alert-title>{text()[0]}</void-alert-title>
+            <void-alert-description>{text()[1]}</void-alert-description>
+          </void-alert>
+        )}
+      </Show>
+    </div>
+  );
+};
 
 const GameCover: Component<{ src?: string }> = (props) => {
   const [failed, setFailed] = createSignal(false);
@@ -31,7 +106,7 @@ const GameCover: Component<{ src?: string }> = (props) => {
   );
 };
 
-const GameCard: Component<{ game: PromotedWebBundle; base: string; onTeam: (id: string) => void }> = (props) => {
+const GameCard: Component<{ game: PromotedWebBundle; base: string; fort: string; onTeam: (id: string) => void }> = (props) => {
   const [allControls, setAllControls] = createSignal(false);
   const title = () => props.game.launch?.title || props.game.projectName || 'Untitled game';
   const team = () => props.game.teamDisplayName || props.game.teamId;
@@ -47,6 +122,7 @@ const GameCard: Component<{ game: PromotedWebBundle; base: string; onTeam: (id: 
         <GameCover src={coverUrl(props.base, props.game)} />
         <div class="arcade__info">
           <h3 class="arcade__game-title">{title()}</h3>
+          <PlayGame game={props.game} title={title()} fort={props.fort} />
           <Show when={props.game.teamId}>
             <void-button
               variant="outline"
@@ -320,7 +396,7 @@ const Arcade: Component = () => {
               >
                 <void-card-grid class="arcade__grid" aria-busy={loading() ? 'true' : 'false'}>
                   <For each={games()}>
-                    {(game) => <GameCard game={game} base={url()} onTeam={(id) => setFilter({ team: id })} />}
+                    {(game) => <GameCard game={game} base={url()} fort={params.fort} onTeam={(id) => setFilter({ team: id })} />}
                   </For>
                 </void-card-grid>
               </Show>

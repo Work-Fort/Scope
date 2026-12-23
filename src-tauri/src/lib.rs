@@ -14,6 +14,7 @@ mod desktop_notify;
 mod device_bridge;
 mod external_links;
 mod fort_admin;
+mod fort_apps;
 mod fort_theme;
 mod hour_cycle;
 mod last_location;
@@ -695,6 +696,9 @@ async fn try_handle_direct_oidc_route_parts(
         match service {
             "theme" if rest == "/" && method.eq_ignore_ascii_case("GET") => {
                 return Some(fort_theme::fetch(state, fort, &stored).await);
+            }
+            "apps" if rest == "/launch" && method.eq_ignore_ascii_case("POST") => {
+                return Some(fort_apps::launch(state, fort, &stored, body).await);
             }
             "admin" => {
                 // The raw path: `..%2F` or `%2e%2e` fail the service-name check.
