@@ -75,7 +75,8 @@ in place of Nexus.
 
 - Network: user-defined bridge `workfort-local`. Each container's alias is its service name (`pylon`, `sharkfin`,
   `hive`, `flow`, `combine`), and services reach each other at `http://<name>:<port>`.
-- Each service listens on `0.0.0.0` inside its container. **Published ports bind to `127.0.0.1` only.** Scope's
+- Each service listens on `0.0.0.0` inside its container. **Published ports bind to `127.0.0.1` only** (games also
+  to `::1`, see [Games](#games)). Scope's
   proxy reaches services through those published ports, because it already connects directly to each service's
   `base_url` (see `pylon-integration-design.md`).
 - Proposed host port block: `127.0.0.1:16180–16189`, one port per service. Port 16199 stays reserved for the OIDC
@@ -84,6 +85,26 @@ in place of Nexus.
   (see Auth), so preflight chooses the block (default, or the first free alternative), records it, and only then runs
   `local-init`. If the block later has to change (for example another app took the port), that means `local_reset`
   and a re-init. There's no silent remap.
+
+### Games
+
+Pylon serves Arcade games on a listener of its own, at `http://<label>.localhost:<game port>`. Sign-in and the API stay
+on `127.0.0.1`, never under `.localhost`, because a game must be on another site than they are.
+
+- **Versions:** only with Pylon `v0.39.0` and Combine `v0.54.0` or later in the manifest (`local/games.rs`). With older
+  ones nothing below happens, and the Arcade shows no Play.
+- **Port:** the last free port of the frozen block that no service uses (`16189` by default), saved as `game_port` in
+  `<config>/local/config.json`. It never changes afterwards, because game addresses, and with them what the browser
+  stores for a game, contain it. If another program has it, starting fails and names the port.
+- **Published** on `127.0.0.1` and `::1` only (`::1` only if the computer has it): browsers try `::1` first.
+- **Pylon's key for Combine:** a new install runs `local-init --app-gateway`. An existing one gets the key with the
+  update or start that brings the versions: Pylon and Combine stop, `local-init --app-gateway` runs with an empty seed
+  volume for Combine, Combine starts with it, then without it, and the volume is deleted. `app_gateway` in `config.json`
+  is set last. Until then every start or update begins again, so an interrupted one is repaired by repeating it.
+- **Browser check:** before the first game opens in a browser, the shell starts a check at Pylon (`/v1/browser-checks`),
+  opens its page in the default browser (`local_open_game`) and reads the result. If the browser fails, the player can
+  try another installed one, which is checked too and then used for games. The app remembers browsers that passed.
+  Games never open in the app's own window or at another kind of address.
 
 ### Fort integration
 

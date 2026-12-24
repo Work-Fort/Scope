@@ -34,6 +34,15 @@ function mockGames(games: unknown): void {
   w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
     if (cmd === 'local_games') return games;
     if (cmd === 'local_open_game') return void w.__opened.push([args.url, args.browser]);
+    // Rust sends everything but reads: XHR passes the fetch shim by.
+    if (cmd === 'proxy_http') {
+      return new Promise((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open(args.method, args.path);
+        xhr.onload = () => resolve({ status: xhr.status, content_type: 'application/json', body: xhr.responseText });
+        xhr.send(args.body);
+      });
+    }
     return invoke(cmd, args);
   };
 }
