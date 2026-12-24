@@ -184,6 +184,7 @@ const ShellLayout: Component<{
             <void-toast
               color={toast.variant}
               duration={toast.sticky ? 0 : toast.duration}
+              close-on-right-click
               ref={voidOn('void-toast', 'void-close', () => dismissToast(toast.id))}
             >
               <void-toast-description>{toast.message}</void-toast-description>

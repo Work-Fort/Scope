@@ -279,6 +279,12 @@ export class ShellHarness {
     this.wsSend(frame);
   }
 
+  /** Reports the Nexus service as connected or not, the way the server pushes it. */
+  setNexusConnected(connected: boolean): void {
+    this.nexusConnected = connected;
+    this.wsSend({ type: 'services_changed', data: this.serviceEntries() });
+  }
+
   private wsSend(frame: unknown): void {
     const ws = this.sockets.at(-1);
     if (!ws) throw new Error('no /ws/shell socket');
