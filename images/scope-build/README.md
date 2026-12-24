@@ -29,6 +29,7 @@ From a work item's own worker, on a pushed commit:
 ```sh
 flow jobs run 'mise run web:job'     # typecheck, unit tests, browser tests, screenshots of the Access page
 flow jobs run 'mise run web:test'    # one part
+flow jobs run 'mise run web:e2e access.spec.ts'
 ```
 
 Screenshots that are compared must come from the same job, because machines draw text differently. Give all the commands
@@ -37,8 +38,8 @@ in one call. For example, the Access page before and after a change:
 ```sh
 flow jobs run \
   'git clone -q --depth 1 https://github.com/Work-Fort/Scope.git /tmp/base' \
-  'ACCESS_SHOTS=$PWD/screenshots/base; export ACCESS_SHOTS; (cd /tmp/base && mise run web:e2e)' \
-  'ACCESS_SHOTS=$PWD/screenshots/head; export ACCESS_SHOTS; mise run web:e2e'
+  'ACCESS_SHOTS=$PWD/screenshots/base; export ACCESS_SHOTS; (cd /tmp/base && mise run web:e2e access.spec.ts)' \
+  'ACCESS_SHOTS=$PWD/screenshots/head; export ACCESS_SHOTS; mise run web:e2e access.spec.ts'
 flow jobs artifacts <job-id> -o /tmp/shots
 ```
 
@@ -67,9 +68,10 @@ The job keeps the files in `screenshots/`, as `screenshots.tar.gz`, if all its c
   "cpus": 4,
   "memory_gib": 8,
   "disk_gib": 30,
-  "timeout_min": 30
+  "timeout_min": 90
 }
 ```
 
 `params` needs `script1` to `script16`, all alike (Flow's README, "Jobs of workers"). `artifacts` names one archive that
 always exists, because Nexus fails a job when a glob matches no file or matches a directory.
+`timeout_min` includes the time a job waits for a machine.
