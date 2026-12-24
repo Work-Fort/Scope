@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Test that only jobs GitHub gave no runner are re-run"
+#MISE sources=[".github/scripts/rerun-unassigned-jobs.sh"]
+set -euo pipefail
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# Stands in for `gh api`: answers from files and records re-runs.
+mkdir "$work/bin"
+cat > "$work/bin/gh" <<'GH'
+#!/usr/bin/env bash
+args="$*"
+case "$args" in
+  *"-X POST"*"/actions/runs/7/rerun-failed-jobs") echo rerun >> "$FAKE/reruns" ;;
+  *"/check-runs/"*"/annotations") id="${args##*check-runs/}"; cat "$FAKE/annotations-${id%%/*}" ;;
+  *"/actions/workflows/3/runs"*) cat "$FAKE/runs" ;;
+  *"/actions/runs/7/attempts/"*"/jobs"*) cat "$FAKE/jobs" ;;
+  *"/actions/runs/7") cat "$FAKE/run" ;;
+  *) echo "unexpected: gh $*" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$work/bin/gh"
+
+ok='{"id":1,"name":"web","conclusion":"success","runner_name":"r1","steps":[{"name":"s"}]}'
+skipped='{"id":2,"name":"aur","conclusion":"skipped","runner_name":null,"steps":[]}'
+starved='{"id":3,"name":"macos","conclusion":"cancelled","runner_name":"","steps":[]}'
+starved2='{"id":4,"name":"macos 2","conclusion":"cancelled","runner_name":"","steps":[]}'
+by_hand='{"id":5,"name":"queued","conclusion":"cancelled","runner_name":"","steps":[]}'
+stopped='{"id":6,"name":"running","conclusion":"cancelled","runner_name":"r2","steps":[{"name":"s"}]}'
+failed='{"id":8,"name":"windows","conclusion":"failure","runner_name":"r3","steps":[{"name":"s"}]}'
+
+# check <label> <rerun|skip> <event> <attempt> <newest run number> <job>...
+check() {
+  local label="$1" want="$2" event="$3" attempt="$4" newest="$5" got=skip
+  shift 5
+  export FAKE="$work/fake"
+  rm -rf "$FAKE"; mkdir "$FAKE"
+  echo "{\"status\":\"${STATUS:-completed}\",\"event\":\"$event\",\"run_attempt\":$attempt,\"run_number\":10,\"workflow_id\":3,\"head_branch\":\"b\",\"head_repository\":{\"id\":1}}" > "$FAKE/run"
+  echo "{\"workflow_runs\":[{\"run_number\":$newest,\"head_repository\":{\"id\":1}},{\"run_number\":99,\"head_repository\":{\"id\":2}}]}" > "$FAKE/runs"
+  (IFS=,; echo "{\"jobs\":[$*]}") > "$FAKE/jobs"
+  local message='[{"message":"Due to capacity constraints"},{"message":"The job was not acquired by Runner of type hosted even after multiple attempts"}]'
+  echo "$message" > "$FAKE/annotations-3"
+  echo "$message" > "$FAKE/annotations-4"
+  echo '[]' > "$FAKE/annotations-5"
+  if ! PATH="$work/bin:$PATH" REPO=o/r RUN_ID=7 MAX_ATTEMPTS=6 \
+    bash .github/scripts/rerun-unassigned-jobs.sh > "$work/log" 2>&1; then
+    got=error
+  elif [ -e "$FAKE/reruns" ]; then
+    got=rerun
+  fi
+  if [ "$got" != "$want" ]; then
+    echo "test-rerun-unassigned: $label: want $want, got $got" >&2
+    cat "$work/log" >&2
+    exit 1
+  fi
+  echo "ok: $label"
+}
+
+check "job without a runner" rerun push 1 10 "$ok" "$skipped" "$starved"
+check "two jobs without a runner" rerun push 1 10 "$starved" "$starved2"
+check "fifth attempt" rerun push 5 10 "$starved"
+check "sixth attempt is the last" skip push 6 10 "$starved"
+check "real failure" skip push 1 10 "$failed"
+check "real failure next to a job without a runner" skip push 1 10 "$starved" "$failed"
+check "queued job cancelled by hand" skip push 1 10 "$by_hand"
+check "running job cancelled by hand" skip push 1 10 "$starved" "$stopped"
+check "every job passed" skip push 1 10 "$ok" "$skipped"
+check "newest run of a pull request" rerun pull_request 1 10 "$starved"
+check "pull request with a newer run" skip pull_request 1 11 "$starved"
+check "master with a newer run" rerun push 1 11 "$starved"
+STATUS=in_progress check "already re-run by someone" skip push 2 10 "$starved"
+
+echo "test-rerun-unassigned: OK"
