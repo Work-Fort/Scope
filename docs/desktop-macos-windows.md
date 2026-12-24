@@ -19,6 +19,7 @@ checked on real machines before GA.
 | Media (`window.__WORKFORT_MEDIA__`, loopback proxy) | yes | yes | yes |
 | OIDC callback | loopback `http://127.0.0.1:<port>/auth/callback` (RFC 8252) | same | same (binding `127.0.0.1` raises no firewall prompt) |
 | Native toasts | `notify-rust`, click opens the route | plugin toast, click not routed (gap) | plugin toast, click not routed (gap) |
+| Critical notifications | pinned toast (critical urgency, no timeout) until clicked, closed or read elsewhere; window attention; repeats | plugin toast, not pinned (gap); Dock icon bounces until focused; repeats | plugin toast, not pinned (gap); taskbar button flashes until focused; repeats |
 | Clock hour cycle | GNOME `clock-format`, else `LC_TIME` `t_fmt` | `AppleICUForce24HourTime` / `AppleICUForce12HourTime`, else the locale's short time pattern (CoreFoundation) | `LOCALE_STIMEFORMAT` of the user locale |
 | Time zone offsets | libc `localtime_r` (system tzdata) | libc `localtime_r` (system tzdata) | `SystemTimeToTzSpecificLocalTimeEx` on the active dynamic zone (Windows Update rules) |
 | Time zone name | `$TZ`, else `/etc/localtime` → `zoneinfo/...` | `$TZ`, else `/etc/localtime` → `/var/db/timezone/zoneinfo/...` | zone key name (e.g. `Mountain Standard Time`) → IANA via CLDR `windowsZones` (territory `001`) |
