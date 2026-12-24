@@ -653,3 +653,107 @@ async fn notification_cursors_are_per_service_and_monotonic() {
         99
     );
 }
+
+fn critical(source_id: i64) -> Notification {
+    Notification {
+        urgency: Urgency::Critical,
+        ..sourced("ops", None, Some(source_id), "2026-12-24T10:00:00Z")
+    }
+}
+
+#[tokio::test]
+async fn mark_all_read_leaves_critical_notifications_unread() {
+    let store = mem_store().await;
+    let first = store.insert_notification(&critical(1)).await.unwrap();
+    let plain = insert_sourced(&store, "sharkfin", "ops", None, 2).await;
+    let second = store.insert_notification(&critical(3)).await.unwrap();
+
+    store.mark_read(second).await.unwrap();
+    let ids = |all: Vec<Notification>| all.into_iter().filter_map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(store.list_unread_critical(10).await.unwrap()),
+        vec![second, first]
+    );
+    assert_eq!(ids(store.list_unread_critical(1).await.unwrap()), [second]);
+    assert_eq!(store.unread_count().await.unwrap(), 2);
+    assert!(!store.mark_one_read(plain).await.unwrap());
+
+    // Opened or dismissed by itself, on this device or by its message id.
+    assert!(store.mark_one_read(first).await.unwrap());
+    let other_service = store.mark_source_read("flow", 3).await.unwrap();
+    assert!(other_service.is_empty());
+    assert_eq!(
+        store.mark_source_read("sharkfin", 3).await.unwrap(),
+        vec![second]
+    );
+    assert!(store.list_unread_critical(10).await.unwrap().is_empty());
+
+    // Read elsewhere (a `dismiss` frame).
+    let third = store.insert_notification(&critical(4)).await.unwrap();
+    let ops = SourceChannel {
+        name: "ops",
+        uuid: None,
+    };
+    let read = store.mark_read_by_source("sharkfin", ops, 4).await.unwrap();
+    assert_eq!(read, vec![third]);
+}
+
+#[tokio::test]
+async fn a_database_limited_to_two_urgencies_is_opened_without_losing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scope.db");
+    let path = path.to_str().unwrap();
+    {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap();
+        for stmt in include_str!("../../../migrations/sqlite/001_initial.sql").split(';') {
+            if !stmt.trim().is_empty() {
+                sqlx::query(stmt).execute(&pool).await.unwrap();
+            }
+        }
+        for (title, read) in [("one", 1), ("two", 0), ("gone", 0)] {
+            sqlx::query(
+                "INSERT INTO notifications (service, title, urgency, read) VALUES ('flow', ?, 'active', ?)",
+            )
+            .bind(title)
+            .bind(read)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // Row ids are never reused, also not across the rebuild.
+        sqlx::query("DELETE FROM notifications WHERE title = 'gone'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+    for expected in [4, 5] {
+        let store = SqliteStore::open(path).await.unwrap();
+        let id = store
+            .insert_notification(&critical(expected))
+            .await
+            .unwrap();
+        assert_eq!(id, expected);
+        let rows = store.list_notifications(10, None).await.unwrap();
+        let old: Vec<_> = rows
+            .iter()
+            .rev()
+            .take(2)
+            .map(|n| (n.id.unwrap(), n.title.as_str(), n.read, n.urgency))
+            .collect();
+        assert_eq!(
+            old,
+            vec![
+                (1, "one", true, Urgency::Active),
+                (2, "two", false, Urgency::Active)
+            ]
+        );
+        store.pool.close().await;
+    }
+}

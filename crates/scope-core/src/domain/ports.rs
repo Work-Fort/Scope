@@ -45,10 +45,17 @@ pub trait Store: Send + Sync {
         limit: i64,
         before_id: Option<i64>,
     ) -> Result<Vec<Notification>>;
+    /// Unread `critical` notifications, newest first, however old they are.
+    async fn list_unread_critical(&self, limit: i64) -> Result<Vec<Notification>>;
     async fn unread_count(&self) -> Result<i64>;
+    /// Mark everything up to `up_to_id` read, except `critical` notifications:
+    /// those stay unread until they are opened or dismissed one by one.
     async fn mark_read(&self, up_to_id: i64) -> Result<()>;
     /// Mark one notification read. Returns `true` if it was unread before.
     async fn mark_one_read(&self, id: i64) -> Result<bool>;
+    /// Mark the notification(s) of one upstream message of `service` read.
+    /// Returns the local IDs changed.
+    async fn mark_source_read(&self, service: &str, source_id: i64) -> Result<Vec<i64>>;
     /// Mark unread notifications from `service` in `channel` whose upstream
     /// source ID is `<= up_to_source_id` as read. Returns the local IDs changed.
     async fn mark_read_by_source(

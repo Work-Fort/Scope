@@ -1,11 +1,37 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// How much attention a notification asks for, lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Urgency {
     Passive,
     Active,
+    /// Needs a person's attention soon: stays visible, and unread, until it is
+    /// opened or dismissed by itself ("mark all read" leaves it).
+    Critical,
+}
+
+impl Urgency {
+    /// Reads `workfort.common.v1.Notification.urgency`, an open string: unset
+    /// is `Passive`, and a value this version does not know is `Active`, so a
+    /// tier added later still reaches the user.
+    pub fn from_wire(value: &str) -> Self {
+        match value {
+            "" | "passive" => Self::Passive,
+            "critical" => Self::Critical,
+            _ => Self::Active,
+        }
+    }
+
+    /// The wire and database form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passive => "passive",
+            Self::Active => "active",
+            Self::Critical => "critical",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

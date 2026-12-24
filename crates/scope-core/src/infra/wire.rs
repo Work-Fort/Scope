@@ -129,6 +129,8 @@ impl From<&TrackedService> for pylonv1::ServiceEntry {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             metadata: None,
+            // Not tracked by Scope, as `metadata`.
+            project_id: Default::default(),
             capabilities: s.capabilities.clone(),
             capability_base_paths: s
                 .capability_base_paths

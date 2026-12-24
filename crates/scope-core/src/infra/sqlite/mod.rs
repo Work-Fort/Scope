@@ -94,6 +94,8 @@ impl SqliteStore {
                     .await?;
             }
         }
+        open_urgency_column(&pool).await?;
+
         // Name and UUID matches are separate OR arms, so each gets an index.
         for stmt in [
             "CREATE INDEX IF NOT EXISTS idx_notifications_source \
@@ -108,6 +110,30 @@ impl SqliteStore {
 
         Ok(Self { pool })
     }
+}
+
+/// Databases from before the `critical` tier limit `urgency` to `passive` and
+/// `active`. SQLite cannot drop a CHECK, so rebuild the table without it, once.
+async fn open_urgency_column(pool: &SqlitePool) -> Result<(), Error> {
+    let sql: String = sqlx::query(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notifications'",
+    )
+    .fetch_one(pool)
+    .await?
+    .get(0);
+    if !sql.contains("CHECK (urgency") {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    for stmt in
+        include_str!("../../../migrations/sqlite/004_notification_urgency_open.sql").split(';')
+    {
+        if !stmt.trim().is_empty() {
+            sqlx::query(stmt).execute(&mut *tx).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// `PRAGMA user_version` once the one-time data fix-ups below have run.
@@ -137,17 +163,25 @@ async fn mark_unsourced_sharkfin_read(pool: &SqlitePool) -> Result<(), Error> {
     Ok(())
 }
 
-fn urgency_to_str(u: Urgency) -> &'static str {
-    match u {
-        Urgency::Passive => "passive",
-        Urgency::Active => "active",
-    }
-}
+fn notification_from_row(row: &sqlx::sqlite::SqliteRow) -> Notification {
+    let created_str: String = row.get("created_at");
+    let created_at = chrono::DateTime::parse_from_rfc3339(&created_str)
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|_| chrono::Utc::now());
 
-fn str_to_urgency(s: &str) -> Urgency {
-    match s {
-        "active" => Urgency::Active,
-        _ => Urgency::Passive,
+    Notification {
+        id: Some(row.get("id")),
+        service: row.get("service"),
+        title: row.get("title"),
+        body: row.get("body"),
+        urgency: Urgency::from_wire(row.get("urgency")),
+        route: row.get("route"),
+        read: row.get::<i32, _>("read") != 0,
+        created_at,
+        source_id: row.get("source_id"),
+        source_channel: row.get("source_channel"),
+        source_channel_uuid: row.get("source_channel_uuid"),
+        sound: None,
     }
 }
 
@@ -298,7 +332,7 @@ impl Store for SqliteStore {
         .bind(&n.service)
         .bind(&n.title)
         .bind(&n.body)
-        .bind(urgency_to_str(n.urgency))
+        .bind(n.urgency.as_str())
         .bind(&n.route)
         .bind(&created)
         .bind(n.source_id)
@@ -328,7 +362,7 @@ impl Store for SqliteStore {
         .bind(&n.service)
         .bind(&n.title)
         .bind(&n.body)
-        .bind(urgency_to_str(n.urgency))
+        .bind(n.urgency.as_str())
         .bind(&n.route)
         .bind(n.created_at.to_rfc3339())
         .bind(n.source_id)
@@ -366,29 +400,23 @@ impl Store for SqliteStore {
             .await?
         };
 
-        let mut notifications = Vec::with_capacity(rows.len());
-        for row in rows {
-            let created_str: String = row.get("created_at");
-            let created_at = chrono::DateTime::parse_from_rfc3339(&created_str)
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|_| chrono::Utc::now());
+        Ok(rows.iter().map(notification_from_row).collect())
+    }
 
-            notifications.push(Notification {
-                id: Some(row.get("id")),
-                service: row.get("service"),
-                title: row.get("title"),
-                body: row.get("body"),
-                urgency: str_to_urgency(row.get("urgency")),
-                route: row.get("route"),
-                read: row.get::<i32, _>("read") != 0,
-                created_at,
-                source_id: row.get("source_id"),
-                source_channel: row.get("source_channel"),
-                source_channel_uuid: row.get("source_channel_uuid"),
-                sound: None,
-            });
-        }
-        Ok(notifications)
+    async fn list_unread_critical(
+        &self,
+        limit: i64,
+    ) -> crate::domain::ports::Result<Vec<Notification>> {
+        let rows = sqlx::query(
+            "SELECT id, service, title, body, urgency, route, read, created_at, \
+             source_id, source_channel, source_channel_uuid \
+             FROM notifications WHERE read = 0 AND urgency = 'critical' \
+             ORDER BY id DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(notification_from_row).collect())
     }
 
     async fn unread_count(&self) -> crate::domain::ports::Result<i64> {
@@ -399,7 +427,7 @@ impl Store for SqliteStore {
     }
 
     async fn mark_read(&self, up_to_id: i64) -> crate::domain::ports::Result<()> {
-        sqlx::query("UPDATE notifications SET read = 1 WHERE id <= ? AND read = 0")
+        sqlx::query("UPDATE notifications SET read = 1 WHERE id <= ? AND read = 0 AND urgency <> 'critical'")
             .bind(up_to_id)
             .execute(&self.pool)
             .await?;
@@ -412,6 +440,22 @@ impl Store for SqliteStore {
             .execute(&self.pool)
             .await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn mark_source_read(
+        &self,
+        service: &str,
+        source_id: i64,
+    ) -> crate::domain::ports::Result<Vec<i64>> {
+        let rows = sqlx::query(
+            "UPDATE notifications SET read = 1 \
+             WHERE read = 0 AND service = ?1 AND source_id = ?2 RETURNING id",
+        )
+        .bind(service)
+        .bind(source_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| r.get("id")).collect())
     }
 
     async fn mark_read_by_source(
