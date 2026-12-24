@@ -123,7 +123,7 @@ for (const [name, theme, viewport] of [
 
 test('says plainly that some approvals were not checked', async ({ page }) => {
   const fort = await stub(page, 'dark');
-  fort.others = 1000;
+  fort.moreReleases = 1000;
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(URL_PATH);
   await expect(page.locator('[data-unchecked]')).toContainText("may be missing here: 902 items in Flow weren't checked", FIRST_LOAD);

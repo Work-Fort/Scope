@@ -13,7 +13,7 @@ import {
   ItemGateSchema,
   SearchWorkItemsResponseSchema,
   toWireJson,
-  type ItemGate,
+  type ApprovalSubject,
   type WorkItemRow,
 } from '@workfort/proto';
 import type { ServiceInfo } from './api';
@@ -23,9 +23,8 @@ import { services } from '../stores/services';
 
 /** The kind of approval that puts one build of a web bundle live. */
 export const RELEASE_KIND = 'web-bundle-release';
-/** Flow can't search by app, so each waiting item's gate is read. This many at most. */
-export const MAX_GATES = 100;
-const GATES_AT_ONCE = 6;
+/** The most waiting releases of one app that are asked for. */
+export const MAX_RELEASES = 100;
 
 export class FlowError extends Error {
   constructor(readonly status: number) {
@@ -56,10 +55,9 @@ async function read(url: string, signal?: AbortSignal) {
   return stripNulls(await res.json());
 }
 
-/** The release of `app` this gate is for, or null when it is for something else or not the user's to approve. */
-export function releaseOf(gate: ItemGate, item: Pick<WorkItemRow, 'id' | 'title'>, app: AppRef): Release | null {
-  const subject = gate.subject;
-  if (!gate.canApprove || subject?.kind !== RELEASE_KIND) return null;
+/** The release of `app` this frozen subject is for, or null when it is missing, incomplete or for something else. */
+export function releaseOf(subject: ApprovalSubject | undefined, item: Pick<WorkItemRow, 'id' | 'title'>, app: AppRef): Release | null {
+  if (subject?.kind !== RELEASE_KIND) return null;
   const detail = (key: string) => subject.details.find((d) => d.key === key)?.value ?? '';
   const channel = detail('channel');
   const digest = detail('artifact_digest');
@@ -87,12 +85,13 @@ export async function readRelease(
   signal?: AbortSignal,
 ): Promise<Release | null> {
   const answer = await read(`${flowRoot(fort)}/items/${encodeURIComponent(item.id)}/gate`, signal);
-  return releaseOf(fromWireJson(ItemGateSchema, answer), item, app);
+  const gate = fromWireJson(ItemGateSchema, answer);
+  return gate.canApprove ? releaseOf(gate.subject, item, app) : null;
 }
 
 export interface WaitingReleases {
   releases: Release[];
-  /** Items that wait for the user but whose gate wasn't read. */
+  /** Releases that wait for the user but didn't fit in Flow's answer. */
   unchecked: number;
 }
 
@@ -102,8 +101,13 @@ export async function listReleases(fort: string, app: AppRef, signal?: AbortSign
     needs_my_action: 'true',
     action_kind: 'approval',
     step_type: 'gate',
-    limit: String(MAX_GATES),
+    subject_kind: RELEASE_KIND,
+    include: 'subject',
+    limit: String(MAX_RELEASES),
   });
+  // Flow matches items that have all of these.
+  query.append('subject_action', `project_id:${app.projectId}`);
+  query.append('subject_action', `app_id:${app.appId}`);
   let answer;
   try {
     answer = await read(`${flowRoot(fort)}/items?${query}`, signal);
@@ -113,23 +117,10 @@ export async function listReleases(fort: string, app: AppRef, signal?: AbortSign
     throw e;
   }
   const page = fromWireJson(SearchWorkItemsResponseSchema, answer);
-  const found: (Release | null)[] = page.items.map(() => null);
-  let unchecked = Math.max(0, (page.total ?? 0) - page.items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < page.items.length) {
-      const i = next++;
-      try {
-        found[i] = await readRelease(fort, page.items[i], app, signal);
-      } catch (e) {
-        if (signal?.aborted) throw e;
-        // The item is gone or not readable any more: not the user's to approve.
-        if (!(e instanceof FlowError && (e.status === 403 || e.status === 404))) unchecked += 1;
-      }
-    }
+  return {
+    releases: page.items.map((row) => releaseOf(row.subject, row, app)).filter((r) => r !== null),
+    unchecked: Math.max(0, (page.total ?? 0) - page.items.length),
   };
-  await Promise.all(Array.from({ length: GATES_AT_ONCE }, worker));
-  return { releases: found.filter((r) => r !== null), unchecked };
 }
 
 /**
