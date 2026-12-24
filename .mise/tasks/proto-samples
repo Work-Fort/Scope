@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Regenerate the Android notification samples from the pinned Proto release"
+#MISE description="Copy the JSON samples the tests decode from the pinned Proto release"
 set -euo pipefail
 
 # Proto ships no Kotlin, so the Android parser is tested against JSON written from the
@@ -15,5 +15,11 @@ mkdir -p "$out"
 for name in notification notification_minimal notification_critical notification_dismissed; do
   cp "$proto/samples/common/v1/$name.json" "$out/$name.json"
 done
+
+# The samples that scope-core and web/shell decode.
+for file in testdata/proto/*/v1/*.json; do
+  cp "$proto/samples/${file#testdata/proto/}" "$file"
+done
+
 cd web/shell
 pnpm exec vitest run src/lib/android-samples.test.ts --update

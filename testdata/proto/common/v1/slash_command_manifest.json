@@ -1,0 +1,1 @@
+{"version":1,"commands":[{"name":"cluster","description":"Show Nexus cluster, queue, and node status summary","usage":"/cluster","shareable":true,"action":{"kind":"markdown","endpoint":"/v1/commands/cluster"}},{"name":"machines","description":"Open Nexus machines and hardware overview","usage":"/machines","shareable":false,"action":{"kind":"navigate","route":"/machines"}}]}

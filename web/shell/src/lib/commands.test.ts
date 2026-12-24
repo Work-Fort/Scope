@@ -63,7 +63,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 const POOLS = {
-  at: '2026-12-18T12:00:00Z',
+  at: Date.parse('2026-12-18T12:00:00Z'),
   freshForSeconds: 60,
   recommended: 'claude-max',
   pools: [
@@ -80,8 +80,8 @@ const POOLS = {
           remaining: 57.5,
           lengthSeconds: 18000,
           active: true,
-          startedAt: '2026-12-18T10:00:00Z',
-          resetsAt: '2026-12-18T15:00:00Z',
+          startedAt: Date.parse('2026-12-18T10:00:00Z'),
+          resetsAt: Date.parse('2026-12-18T15:00:00Z'),
           pacePercent: 40,
           paceDelta: 2.5,
           paceStatus: 'on_pace',
@@ -306,11 +306,8 @@ describe('quotasMarkdown', () => {
             { shortLabel: 'weekly', percent: 0, active: false, resetsAt: 0 },
             { shortLabel: '5h', percent: 0, active: false },
             { shortLabel: 'neg', active: false, resetsAt: -1 },
-            { shortLabel: 'nan', active: false, resetsAt: Number.NaN },
-            { shortLabel: 'inf', active: false, resetsAt: Number.POSITIVE_INFINITY },
-            { shortLabel: 'epoch', active: false, resetsAt: '1970-01-01T00:00:00Z' },
-            { shortLabel: 'empty', active: false, resetsAt: '  ' },
-            { shortLabel: 'bad', active: false, resetsAt: 'not a date' },
+            { shortLabel: 'none', active: false, resetsAt: null },
+            { shortLabel: 'bad', active: false, resetsAt: 'not a time' },
           ],
         },
       ],
@@ -319,8 +316,9 @@ describe('quotasMarkdown', () => {
     expect(md).not.toContain('resets');
     expect(md).toContain('  - weekly: 0% · idle');
     expect(md).toContain('  - 5h: 0% · idle');
-    expect(md).toContain('  - epoch: — · idle');
-    expect(md).toContain('  - empty: — · idle');
+    expect(md).toContain('  - none: — · idle');
+    // Only the malformed window is left out.
+    expect(md).not.toContain('bad');
   });
 
   it('renders real reset timestamps as ISO UTC', () => {
@@ -330,14 +328,14 @@ describe('quotasMarkdown', () => {
         {
           provider: 'claude',
           windows: [
-            { shortLabel: 'num', percent: 42.25, paceStatus: 'on_track', resetsAt: ms },
-            { shortLabel: 'str', percent: 10, paceStatus: 'ahead', resetsAt: '2026-12-20T12:00:00Z' },
+            { shortLabel: 'num', percent: 42.25, active: true, paceStatus: 'on', resetsAt: ms },
+            { shortLabel: 'str', percent: 10, active: true, paceStatus: 'over', resetsAt: String(ms) },
           ],
         },
       ],
     });
-    expect(md).toContain('  - num: 42.3% · on_track · resets 2026-12-20T12:00:00.000Z');
-    expect(md).toContain('  - str: 10% · ahead · resets 2026-12-20T12:00:00.000Z');
+    expect(md).toContain('  - num: 42.3% · on · resets 2026-12-20T12:00:00.000Z');
+    expect(md).toContain('  - str: 10% · over · resets 2026-12-20T12:00:00.000Z');
   });
 });
 
@@ -687,17 +685,17 @@ describe('constellation portals', () => {
       routes['/forts/home/api/hive/v1/agents'] = () =>
         json({
           agents: [
-            { id: 'agt_1', name: 'scope-dev', role: 'developer', project: 'scope', status: 'online' },
-            { id: 'agt_2', name: 'flow-lead', role: 'lead', project: 'flow', status: 'offline' },
+            { ID: 'agt_1', Name: 'scope-dev', AssignedRole: 'developer', Project: 'scope', LeaseExpiresAt: '0001-01-01T00:00:00Z' },
+            { id: 'agt_2', name: 'flow-lead', assigned_role: 'lead', project: 'flow' },
           ],
         });
     });
 
-    it('filters on name, id, role, project and status', async () => {
+    it('reads Go and snake_case field names, and filters on name, id, role and project', async () => {
       expect(await completeCommand('agent', 'lead')).toEqual([
-        { id: 'agt_2', label: 'flow-lead', subtitle: 'agt_2 · lead · flow', badge: 'offline' },
+        { id: 'agt_2', label: 'flow-lead', subtitle: 'agt_2 · lead · flow' },
       ]);
-      expect((await completeCommand('agent', 'ONLINE')).map((c) => c.id)).toEqual(['agt_1']);
+      expect((await completeCommand('agent', 'DEVELOPER')).map((c) => c.id)).toEqual(['agt_1']);
       expect((await completeCommand('agent', 'scope')).map((c) => c.id)).toEqual(['agt_1']);
       expect(await executeCommand('agent', 'scope-dev')).toMatchObject({ route: '/forts/home/hive/agents/agt_1' });
     });
@@ -746,7 +744,7 @@ describe('constellation portals', () => {
     });
 
     it('looks up <repo>#<number> directly (closed PRs too)', async () => {
-      routes['/forts/home/api/combine/api/v1/repos/work-fort/scope/pulls/3'] = () => json({ ...PR, number: 3, status: 'merged' });
+      routes['/forts/home/api/combine/api/v1/repos/work-fort/scope/pulls/3'] = () => json({ number: 3, title: 'Add armory', status: 'merged', author: { id: 'u1', username: 'scope-dev' } });
       expect(await executeCommand('pr', 'work-fort/scope#3')).toEqual({
         ok: true,
         kind: 'navigate',
@@ -765,10 +763,10 @@ describe('constellation portals', () => {
 
   describe('/job', () => {
     const LIST = '/forts/home/api/nexus/v1/jobs?limit=50';
-    const JOB = { id: 'job_1', owner: 'showrunner', state: 'running', kind: 'render', labels: { gpu: 'a100' } };
+    const JOB = { id: 'job_1', owner: 'showrunner', state: 'running', spec: { kind: 'render', labels: { gpu: 'a100' } } };
 
     it('filters on id, owner, state, kind, lane and labels', async () => {
-      routes[LIST] = () => json({ jobs: [JOB, { id: 'job_2', owner: 'ci', state: 'done', lane: 'build', server: 'n1' }] });
+      routes[LIST] = () => json({ jobs: [JOB, { id: 'job_2', owner: 'ci', state: 'done', spec: { lane: 'build' } }] });
       expect(await completeCommand('job', 'a100')).toEqual([{ id: 'job_1', label: 'job_1', subtitle: 'showrunner · render', badge: 'running' }]);
       expect(await completeCommand('job', 'build')).toEqual([{ id: 'job_2', label: 'job_2', subtitle: 'ci · build', badge: 'done' }]);
     });
