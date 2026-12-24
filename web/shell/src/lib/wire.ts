@@ -85,6 +85,8 @@ export interface ServiceEntryWire {
   capabilities?: string[];
   /** Capability name to service-relative base path (untrusted; validated before use). */
   capability_base_paths?: Record<string, string>;
+  /** Hive project of a hosted service; missing for a fort-wide one. For grouping only: Pylon filters by access. */
+  project_id?: string;
 }
 
 /** `workfort.common.v1.ThemePayload` as snake_case ProtoJSON. */
@@ -154,6 +156,7 @@ export function serviceEntryToWire(e: ServiceEntry): ServiceEntryWire {
   if (Object.keys(sounds).length > 0) out.notification_sounds = sounds;
   if (e.capabilities.length > 0) out.capabilities = [...e.capabilities];
   if (Object.keys(e.capabilityBasePaths).length > 0) out.capability_base_paths = { ...e.capabilityBasePaths };
+  if (e.projectId) out.project_id = e.projectId;
   return out;
 }
 
@@ -177,6 +180,7 @@ export function serviceEntryFromWire(s: ServiceEntryWire): ServiceEntry {
     notificationSounds: { ...(s.notification_sounds ?? {}) },
     capabilities: s.capabilities ?? [],
     capabilityBasePaths: { ...(s.capability_base_paths ?? {}) },
+    projectId: s.project_id,
   });
 }
 

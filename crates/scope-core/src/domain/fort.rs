@@ -80,6 +80,11 @@ pub struct TrackedService {
         deserialize_with = "deserialize_null_default"
     )]
     pub capability_base_paths: BTreeMap<String, String>,
+    /// Hive project of a hosted service; `None` for a fort-wide one. Pylon
+    /// lists a hosted service only for callers who can access its project, so
+    /// a list with one belongs to that caller. The shell groups by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 fn default_display() -> String {
@@ -128,6 +133,7 @@ mod tests {
             notification_sounds: Default::default(),
             capabilities: vec![],
             capability_base_paths: Default::default(),
+            project_id: None,
         }
     }
 
