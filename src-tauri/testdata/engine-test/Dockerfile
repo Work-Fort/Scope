@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Builds and runs the tests of src-tauri/src/local/rehearsal.rs; see
+# Builds and runs the tests of src-tauri/src/local/rehearsal_tests.rs; see
 # .mise/tasks/test-local-engine. The source is mounted at /src.
 FROM docker.io/library/debian:trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \

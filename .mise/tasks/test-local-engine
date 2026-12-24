@@ -3,7 +3,7 @@
 #MISE description="Rehearse Local WorkFort updates on a real Docker or rootless Podman"
 #USAGE arg "<engine>" help="docker or podman"
 #
-# Runs the ignored tests of src-tauri/src/local/rehearsal.rs. Works without mise
+# Runs the ignored tests of src-tauri/src/local/rehearsal_tests.rs. Works without mise
 # and without Rust: `bash .mise/tasks/test-local-engine docker` (or podman).
 #
 # The tests set up, update and delete a Local WorkFort, so the engine must not

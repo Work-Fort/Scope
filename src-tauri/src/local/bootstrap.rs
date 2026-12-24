@@ -1373,7 +1373,7 @@ impl Orchestrator {
 }
 
 #[cfg(test)]
-#[path = "rehearsal.rs"]
+#[path = "rehearsal_tests.rs"]
 mod rehearsal;
 
 #[cfg(test)]
