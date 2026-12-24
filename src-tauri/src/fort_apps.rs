@@ -6,6 +6,10 @@
 //! (`routes::proxy::launch_app`); without it, the app calls Pylon itself with
 //! the fort's OIDC token, refreshed once on a 401. Status and JSON body pass
 //! through unchanged. The answer carries a single-use ticket: never log it.
+//!
+//! `/forts/{fort}/api/browser-checks` is Pylon's `/v1/browser-checks`
+//! (`CreateBrowserCheckRequest`, `GetBrowserCheckRequest`), which only Local
+//! WorkFort's Pylon has. `scope-server` doesn't serve it.
 
 use std::time::Duration;
 
@@ -25,6 +29,45 @@ pub async fn launch(
     stored: &StoredOidcSession,
     body: Option<&[u8]>,
 ) -> (u16, String, String) {
+    call_pylon(state, fort, stored, "POST", "/api/apps/launch", body).await
+}
+
+/// Starts a check of a browser (`POST /`) or reads one (`GET /{id}`). `None`
+/// for anything else.
+pub async fn browser_checks(
+    state: &AppState,
+    fort: &str,
+    stored: &StoredOidcSession,
+    method: &str,
+    rest: &str,
+    body: Option<&[u8]>,
+) -> Option<(u16, String, String)> {
+    let id = rest.strip_prefix('/')?;
+    let path = match method.to_ascii_uppercase().as_str() {
+        "POST" if id.is_empty() => "/v1/browser-checks".to_string(),
+        "GET" if is_check_id(id) => format!("/v1/browser-checks/{id}"),
+        _ => return None,
+    };
+    let method = if id.is_empty() { "POST" } else { "GET" };
+    Some(call_pylon(state, fort, stored, method, &path, body).await)
+}
+
+/// IDs are opaque, but can't change the path.
+fn is_check_id(id: &str) -> bool {
+    (1..=256).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+async fn call_pylon(
+    state: &AppState,
+    fort: &str,
+    stored: &StoredOidcSession,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+) -> (u16, String, String) {
     let Some(base) = pylon_base(stored) else {
         return text(404, "fort has no pylon");
     };
@@ -37,8 +80,8 @@ pub async fn launch(
     let call = |token: Option<String>| {
         send(
             state,
-            "POST",
-            format!("{base}/api/apps/launch"),
+            method,
+            format!("{base}{path}"),
             token,
             body.map(<[u8]>::to_vec),
             LAUNCH_TIMEOUT,
@@ -51,7 +94,7 @@ pub async fn launch(
         }
     }
     result.unwrap_or_else(|e| {
-        log::warn!("app launch call to Pylon failed for {fort}: {e}");
+        log::warn!("call to Pylon ({path}) failed for {fort}: {e}");
         text(502, "pylon unreachable")
     })
 }
@@ -63,6 +106,7 @@ fn text(status: u16, msg: &str) -> (u16, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::Path;
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     use axum::routing::{get, post};
@@ -91,6 +135,22 @@ mod tests {
                 }),
             )
             .route(
+                "/v1/browser-checks",
+                post(|headers: HeaderMap, Json(_): Json<Value>| async move {
+                    if headers.get("authorization").unwrap() != "Bearer good" {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    let check = json!({ "id": "chk_1", "state": "BROWSER_CHECK_STATE_PENDING" });
+                    (StatusCode::CREATED, Json(json!({ "check": check }))).into_response()
+                }),
+            )
+            .route(
+                "/v1/browser-checks/{id}",
+                get(|Path(id): Path<String>| async move {
+                    Json(json!({ "check": { "id": id, "state": "BROWSER_CHECK_STATE_PASSED" } }))
+                }),
+            )
+            .route(
                 "/.well-known/openid-configuration",
                 get(move || async move {
                     Json(json!({
@@ -109,6 +169,19 @@ mod tests {
 
     /// Sends a launch request the way the shell does, through the app's routes.
     async fn play(pylon: Option<&str>, token: &str, app: &str) -> (u16, Value) {
+        let body = json!({ "project_id": "prj", "app_id": app }).to_string();
+        ask(pylon, token, "POST", "apps/launch", Some(&body))
+            .await
+            .unwrap()
+    }
+
+    async fn ask(
+        pylon: Option<&str>,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> Option<(u16, Value)> {
         let dir = tempfile::tempdir().unwrap();
         let store = scope_core::open_store(":memory:").await.unwrap();
         let state = AppState::new("http://127.0.0.1:9", store, dir.path().to_path_buf());
@@ -120,17 +193,39 @@ mod tests {
         }))
         .unwrap();
         state.store.upsert_oidc_session(&stored).await.unwrap();
-        let body = json!({ "project_id": "prj", "app_id": app }).to_string();
         let (status, _, body) = crate::try_handle_direct_oidc_route_parts(
             &state,
-            "POST",
-            "/forts/default/api/apps/launch",
+            method,
+            &format!("/forts/default/api/{path}"),
             None,
-            Some(body.as_bytes()),
+            body.map(str::as_bytes),
         )
-        .await
-        .unwrap();
-        (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+        .await?;
+        Some((status, serde_json::from_str(&body).unwrap_or(Value::Null)))
+    }
+
+    #[tokio::test]
+    async fn starts_and_reads_browser_checks() {
+        let pylon = stub().await;
+        for token in ["good", "stale"] {
+            let (status, body) = ask(Some(&pylon), token, "POST", "browser-checks", Some("{}"))
+                .await
+                .unwrap();
+            assert_eq!((status, &body["check"]["id"]), (201, &json!("chk_1")));
+        }
+        let (status, body) = ask(Some(&pylon), "good", "GET", "browser-checks/chk_1", None)
+            .await
+            .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body["check"]["state"], "BROWSER_CHECK_STATE_PASSED");
+    }
+
+    #[test]
+    fn a_check_id_cannot_change_the_path() {
+        assert!(is_check_id("chk_3f9a-B"));
+        for id in ["", "..", "a/b", "a%2Fb", "a?b", "a#b"] {
+            assert!(!is_check_id(id), "{id}");
+        }
     }
 
     #[tokio::test]

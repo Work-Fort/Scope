@@ -23,7 +23,7 @@ import {
 import { approveRelease, FlowError, flowService, listReleases, readRelease, type Release } from '../lib/app-release';
 import { voidOn } from '../lib/void-events';
 import { GamepadIcon } from './app-icon';
-import { createPlayer, GameCover, gameTitle, launchProblem, PlayGame } from './arcade';
+import { createPlayer, GameCover, gameTitle, launchProblem, LocalGamesNote, PlayGame, PlayMessages } from './arcade';
 
 const short = (hex: string) => hex.slice(0, 10);
 
@@ -545,15 +545,7 @@ const Builds: Component<{
             Test builds share browser storage with the live build, so each can see what the other left there. Saves are kept
             separately for each build.
           </p>
-          <Show when={player.problem()}>
-            {(text) => (
-              // The pressed row can be far below.
-              <void-alert color="error" ref={(el) => queueMicrotask(() => el.scrollIntoView?.({ block: 'nearest' }))} data-play-error>
-                <void-alert-title>{text()[0]}</void-alert-title>
-                <void-alert-description>{text()[1]}</void-alert-description>
-              </void-alert>
-            )}
-          </Show>
+          <PlayMessages player={player} reveal />
           <Show when={list.error()}>
             <void-alert color="error" data-builds-error>
               <void-alert-title>Couldn't load the builds</void-alert-title>
@@ -594,17 +586,19 @@ const Builds: Component<{
                           </span>
                         </td>
                         <td>
-                          <void-button
-                            variant="outline"
-                            size="sm"
-                            aria-label={`Play build ${short(r.sourceSha)}`}
-                            aria-busy={player.starting() === build ? 'true' : 'false'}
-                            prop:disabled={player.starting() !== null}
-                            ref={voidOn('void-button', 'void-click', () => player.play(build, `${props.title} (build ${short(r.sourceSha)})`))}
-                            data-action="play-build"
-                          >
-                            {player.starting() === build ? 'Starting…' : 'Play'}
-                          </void-button>
+                          <Show when={player.canPlay() === 'yes'}>
+                            <void-button
+                              variant="outline"
+                              size="sm"
+                              aria-label={`Play build ${short(r.sourceSha)}`}
+                              aria-busy={player.starting() === build ? 'true' : 'false'}
+                              prop:disabled={player.starting() !== null}
+                              ref={voidOn('void-button', 'void-click', () => player.play(build, `${props.title} (build ${short(r.sourceSha)})`))}
+                              data-action="play-build"
+                            >
+                              {player.starting() === build ? 'Starting…' : 'Play'}
+                            </void-button>
+                          </Show>
                         </td>
                       </tr>
                     );
@@ -680,6 +674,7 @@ const GameView: Component<{ base: string; fort: string; app: AppRef }> = (props)
       <Show when={channels.data()}>
         {(entries) => (
           <>
+            <LocalGamesNote fort={props.fort} />
             <header class="arcade-game__header">
               <Show when={live()}>{(g) => <GameCover src={coverUrl(props.base, g())} />}</Show>
               <div class="arcade__info">

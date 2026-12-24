@@ -6,7 +6,9 @@ use super::apps::{
 };
 use super::bollard_engine::BollardEngine;
 use super::bootstrap::{BootProgress, LocalStatus, LocalUser, Orchestrator, ReqwestProbe};
+use super::browsers;
 use super::engine::ContainerEngine;
+use super::games::{self, LocalGames, SystemLoopback};
 use super::manifest::{self, ChannelManifest, StackManifest};
 use super::network::{self, NetworkConfig, NetworkConfigView, PushResult};
 use super::onboarding::{self, AgentProfile, OnboardingAgent};
@@ -129,6 +131,7 @@ impl LocalState {
             paths: self.paths.clone(),
             secrets: self.secrets(),
             probe: Arc::new(ReqwestProbe(self.client.clone())),
+            loopback: Arc::new(SystemLoopback),
             progress: Arc::new(move |p: BootProgress| {
                 let _ = app.emit(event, p);
             }),
@@ -312,6 +315,8 @@ pub async fn local_init(
         initialized: false,
         initialized_at: None,
         max_workers,
+        game_port: None,
+        app_gateway: false,
     };
     let orch = local.orchestrator(&app, engine);
     let fort = orch.init(cfg, &user, max_workers).await?;
@@ -408,6 +413,52 @@ pub(crate) async fn clear_local_session(state: &AppState) {
     }
     state.tokens.remove(LOCAL_FORT_ID);
     state.clear_discovered_services(LOCAL_FORT_ID);
+}
+
+// ── Games ───────────────────────────────────────────────────────────────
+
+/// Whether games can open here, on which port and in which browsers.
+#[tauri::command]
+pub async fn local_games(local: State<'_, LocalState>) -> Result<LocalGames, String> {
+    let port = games::ready_port(&local.manifest(), local.config()?.as_ref());
+    let found = if port.is_some() {
+        tauri::async_runtime::spawn_blocking(browsers::installed)
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        browsers::Installed::default()
+    };
+    Ok(LocalGames {
+        ready: port.is_some(),
+        port,
+        browsers: found.browsers,
+        default_browser: found.default_id,
+    })
+}
+
+/// Opens the address of a game or a browser check in `browser` (an ID from
+/// `local_games`), or in the default browser. Never in the app's own window.
+/// The address can hold a single-use ticket: never log it.
+#[tauri::command]
+pub async fn local_open_game(
+    app: AppHandle,
+    local: State<'_, LocalState>,
+    url: String,
+    browser: Option<String>,
+) -> Result<(), String> {
+    let port = games::ready_port(&local.manifest(), local.config()?.as_ref())
+        .ok_or("Local WorkFort isn't set up for games")?;
+    let url = games::checked_url(&url, port).ok_or("this isn't the address of a game")?;
+    match browser {
+        Some(id) => {
+            tauri::async_runtime::spawn_blocking(move || browsers::open_in(&id, url.as_str()))
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        // The opener's error may quote the address, so it isn't passed on.
+        None => crate::external_links::open_external(&app, &url)
+            .map_err(|_| "the default browser could not be opened".to_string()),
+    }
 }
 
 // ── Stack & runtime updates ─────────────────────────────────────────────

@@ -129,13 +129,15 @@ pub(crate) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
     for p in &spec.ports {
         let key = format!("{}/tcp", p.container_port);
         exposed.insert(key.clone(), HashMap::new());
-        bindings.insert(
-            key,
-            Some(vec![PortBinding {
+        // One container port can be published on several host addresses.
+        bindings
+            .entry(key)
+            .or_default()
+            .get_or_insert_default()
+            .push(PortBinding {
                 host_ip: Some(p.host_ip.clone()),
                 host_port: Some(p.host_port.to_string()),
-            }]),
-        );
+            });
     }
 
     let (network_mode, networking_config) = match &spec.network {
@@ -788,6 +790,30 @@ mod tests {
         assert_eq!(
             eps["workfort-local"].aliases.clone().unwrap(),
             vec!["pylon"]
+        );
+    }
+
+    #[test]
+    fn create_body_publishes_one_port_on_several_addresses() {
+        let mut spec = ContainerSpec::new("workfort-pylon", "img");
+        for host_ip in ["127.0.0.1", "::1"] {
+            spec.ports.push(PortPublish {
+                container_port: 17000,
+                host_ip: host_ip.into(),
+                host_port: 16189,
+            });
+        }
+        let bindings = create_body(&spec).host_config.unwrap().port_bindings;
+        let ips: Vec<_> = bindings.unwrap()["17000/tcp"]
+            .clone()
+            .unwrap()
+            .into_iter()
+            .map(|b| (b.host_ip.unwrap(), b.host_port.unwrap()))
+            .collect();
+        let port = || "16189".to_string();
+        assert_eq!(
+            ips,
+            vec![("127.0.0.1".into(), port()), ("::1".into(), port())]
         );
     }
 

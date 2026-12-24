@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { launchApp } from './app-launch';
+import { BrowserUnfitError, canPlay, refreshLocalGames, resetLocalGames } from './local-games';
+
+const PORT = 16189;
+const CHECK_URL = `http://pylon-check-3f9a.localhost:${PORT}/.well-known/workfort/browser-check/`;
+const GAME_URL = `http://k7q2m9.localhost:${PORT}/.well-known/workfort/app-launch/#ticket`;
+const BUILD = { projectId: 'prj_1', appId: 'app_1', digest: 'a'.repeat(64) };
+const CHROME = { id: 'chrome', name: 'Google Chrome' };
+const FIREFOX = { id: 'firefox', name: 'Firefox' };
+const SAFARI = { id: 'safari', name: 'Safari' };
+
+/** What happened, in order. */
+let log: string[];
+let games: Record<string, unknown>;
+/** The verdict on the browser that opened the last check page. */
+let verdict: (browser: string) => Record<string, unknown>;
+let gameUrl: string;
+let created: () => Response;
+let checked: string;
+
+const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const play = (browser?: string) => launchApp('local', BUILD, 'Moose Dash', { browser, onCheck: () => log.push('checking') });
+const run = async (browser?: string) => {
+  const done = play(browser).then(
+    () => null,
+    (e) => e,
+  );
+  await vi.runAllTimersAsync();
+  return done;
+};
+
+// `mobile.ts` loads this on demand, which fake timers don't wait for.
+beforeAll(async () => void (await import('@tauri-apps/api/core')));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  resetLocalGames();
+  log = [];
+  games = { ready: true, port: PORT, browsers: [CHROME, FIREFOX, SAFARI], default_browser: 'chrome' };
+  verdict = () => ({ state: 'BROWSER_CHECK_STATE_PASSED' });
+  gameUrl = GAME_URL;
+  created = () => answer({ check: { id: 'chk_1', url: CHECK_URL, state: 'BROWSER_CHECK_STATE_PENDING' } }, 201);
+  window.__TAURI_INTERNALS__ = {
+    invoke: vi.fn(async (cmd: string, args: any) => {
+      if (cmd === 'local_games') return games;
+      if (cmd !== 'local_open_game') throw new Error(`unexpected ${cmd}`);
+      checked = args.browser ?? 'default';
+      log.push(`open ${args.url === CHECK_URL ? 'check' : args.url === GAME_URL ? 'game' : args.url} in ${checked}`);
+    }),
+  } as unknown as typeof window.__TAURI_INTERNALS__;
+  vi.stubGlobal('open', vi.fn(() => { throw new Error('never in the app window'); }));
+  let reads = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (url === '/forts/local/api/browser-checks' && init.method === 'POST') return (reads = 0), created();
+      if (url === '/forts/local/api/browser-checks/chk_1') {
+        const state = ++reads < 2 ? { state: 'BROWSER_CHECK_STATE_RUNNING' } : verdict(checked);
+        return answer({ check: { id: 'chk_1', url: CHECK_URL, ...state } });
+      }
+      if (url === '/forts/local/api/apps/launch') {
+        log.push('ticket');
+        return answer({ launch_url: gameUrl, app_domain: 'localhost' });
+      }
+      throw new Error(`unexpected ${url}`);
+    }),
+  );
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  delete window.__TAURI_INTERNALS__;
+});
+
+describe('games on Local WorkFort', () => {
+  it('checks the default browser before the first game only', async () => {
+    expect(await run()).toBeNull();
+    // The ticket comes after the check, so it can't run out meanwhile.
+    expect(log).toEqual(['checking', 'open check in chrome', 'ticket', 'open game in chrome']);
+    log = [];
+    expect(await run()).toBeNull();
+    expect(log).toEqual(['ticket', 'open game in chrome']);
+  });
+
+  it('opens no game in a browser that failed, and offers the others', async () => {
+    games.default_browser = 'safari';
+    verdict = (b) =>
+      b === 'safari'
+        ? { state: 'BROWSER_CHECK_STATE_FAILED', failures: ['cookie_dropped'] }
+        : { state: 'BROWSER_CHECK_STATE_PASSED' };
+    const e = (await run()) as BrowserUnfitError;
+    expect(e).toBeInstanceOf(BrowserUnfitError);
+    expect([e.browser, e.failures, e.others]).toEqual([SAFARI, ['cookie_dropped'], [CHROME, FIREFOX]]);
+    expect(log).toEqual(['checking', 'open check in safari']);
+
+    // The picked one is checked too, and used from then on.
+    log = [];
+    expect(await run('firefox')).toBeNull();
+    expect(log).toEqual(['checking', 'open check in firefox', 'ticket', 'open game in firefox']);
+    log = [];
+    expect(await run()).toBeNull();
+    expect(log).toEqual(['ticket', 'open game in firefox']);
+  });
+
+  it('offers nothing when every browser failed, and never Safari', async () => {
+    verdict = () => ({ state: 'BROWSER_CHECK_STATE_EXPIRED', failures: ['not_reached'] });
+    expect(((await run()) as BrowserUnfitError).others).toEqual([FIREFOX]);
+    expect(((await run('firefox')) as BrowserUnfitError).others).toEqual([]);
+    expect(log.some((l) => l === 'ticket')).toBe(false);
+  });
+
+  it('checks a default browser it does not know every time', async () => {
+    games.default_browser = null;
+    await run();
+    await run();
+    expect(log.filter((l) => l === 'open check in default')).toHaveLength(2);
+    expect(log.at(-1)).toBe('open game in default');
+  });
+
+  it('goes back to the default browser when the picked one is gone', async () => {
+    await run('firefox');
+    games.browsers = [CHROME];
+    log = [];
+    await run();
+    expect(log.at(-1)).toBe('open game in chrome');
+  });
+
+  it('gives up on a check that never ends', async () => {
+    verdict = () => ({ state: 'BROWSER_CHECK_STATE_RUNNING' });
+    expect(await run()).toBeInstanceOf(BrowserUnfitError);
+    expect(log).toEqual(['checking', 'open check in chrome']);
+  });
+
+  it.each([
+    ['no_apps', () => answer({ code: 'no_apps' }, 409)],
+    ['rate_limited', () => answer({ code: 'rate_limited' }, 429)],
+    ['signed_out', () => answer({ error: 'authentication required' }, 401)],
+    ['unreachable', () => new Response('pylon unreachable', { status: 502 })],
+    ['', () => answer({ check: null }, 201)],
+  ] as [string, () => Response][])('reports %j when the check cannot start', async (code, response) => {
+    created = response;
+    expect((await run()).code).toBe(code);
+    expect(log).toEqual(['checking']);
+  });
+
+  it.each([
+    'http://127.0.0.1:16189/#ticket',
+    'http://k7q2m9.localhost:16180/#ticket',
+    `http://localhost:${PORT}/#ticket`,
+  ])('refuses a game at %s', async (url) => {
+    gameUrl = url;
+    expect((await run()).code).toBe('unsafe_url');
+    expect(log).toEqual(['checking', 'open check in chrome', 'ticket']);
+  });
+
+  it('asks for an update when the versions cannot open games', async () => {
+    games = { ready: false, port: null, browsers: [], default_browser: null };
+    expect(canPlay('local')).toBe('unknown');
+    await refreshLocalGames();
+    expect(canPlay('local')).toBe('no');
+    expect(canPlay('home')).toBe('yes');
+    expect((await run()).code).toBe('local_not_ready');
+    expect(log).toEqual([]);
+  });
+});

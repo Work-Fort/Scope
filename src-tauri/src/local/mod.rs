@@ -8,8 +8,10 @@
 pub mod apps;
 pub mod bollard_engine;
 pub mod bootstrap;
+pub mod browsers;
 pub mod commands;
 pub mod engine;
+pub mod games;
 pub mod keeper;
 pub mod llm_scan;
 pub mod manifest;

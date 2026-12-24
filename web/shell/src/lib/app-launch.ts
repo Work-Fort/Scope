@@ -14,8 +14,12 @@ import {
   toWireJson,
   type CreateAppLaunchResponse,
 } from '@workfort/proto';
+import { AppLaunchError } from './app-launch-error';
+import { openGameUrl, opensLocally, readyBrowser } from './local-games';
 import { isTauri, openInSystemBrowser } from './mobile';
 import { stripNulls } from './wire';
+
+export { AppLaunchError };
 
 const LAUNCH_TIMEOUT_MS = 30_000;
 
@@ -24,21 +28,6 @@ export interface AppBuild {
   projectId: string;
   appId: string;
   digest: string;
-}
-
-/**
- * `AppAccessError.code`, or a code of Scope's own:
- * - `unreachable`: no answer from the fort or its Pylon;
- * - `not_served`: the fort's Pylon doesn't launch apps;
- * - `signed_out`: Pylon didn't take the sign-in;
- * - `unsafe_url`: the launch URL failed the check;
- * - `tab_blocked`, `browser_failed`: nothing could be opened.
- */
-export class AppLaunchError extends Error {
-  constructor(readonly code: string) {
-    super(`App launch failed: ${code || 'unknown'}`);
-    this.name = 'AppLaunchError';
-  }
 }
 
 const LABEL = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?';
@@ -132,12 +121,27 @@ function follow(tab: Window, url: string): void {
  * Opens a build in a new tab, or in the system browser from the desktop and
  * Android apps. Call it directly from the click. Every call asks for a new
  * ticket. Throws an {@link AppLaunchError}.
+ *
+ * On Local WorkFort the browser is checked before its first game; `local` says
+ * which one the player picked, if any, and hears when a check starts.
  */
-export async function launchApp(fort: string, build: AppBuild, title: string): Promise<void> {
+export async function launchApp(
+  fort: string,
+  build: AppBuild,
+  title: string,
+  local: { browser?: string; onCheck?: () => void } = {},
+): Promise<void> {
+  if (opensLocally(fort)) {
+    // Before the ticket is made: it would run out during the check.
+    const { port, browser } = await readyBrowser(fort, local.browser, () => local.onCheck?.());
+    const launch = await requestLaunch(fort, build);
+    const url = checkedLaunchUrl(launch.launchUrl, launch.appDomain, port);
+    if (!url) throw new AppLaunchError('unsafe_url');
+    return openGameUrl(url, browser);
+  }
   const tab = isTauri() ? null : openTab(title);
   try {
     const launch = await requestLaunch(fort, build);
-    // Local WorkFort has no app port yet, so its http addresses are refused.
     const url = checkedLaunchUrl(launch.launchUrl, launch.appDomain);
     if (!url) throw new AppLaunchError('unsafe_url');
     if (tab) {

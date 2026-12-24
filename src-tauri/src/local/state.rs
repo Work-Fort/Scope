@@ -107,6 +107,12 @@ pub struct LocalConfig {
     /// Agents Flow runs at once (from preflight's concurrency hint).
     #[serde(default)]
     pub max_workers: Option<u32>,
+    /// The host port games open on, chosen once. Game addresses contain it.
+    #[serde(default)]
+    pub game_port: Option<u16>,
+    /// `true` once Pylon and Combine share the key that games need.
+    #[serde(default)]
+    pub app_gateway: bool,
 }
 
 /// The fort entry Local WorkFort registers (see `local-mode-design.md`, Fort integration).
