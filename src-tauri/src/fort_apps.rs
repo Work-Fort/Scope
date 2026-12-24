@@ -32,9 +32,9 @@ pub async fn launch(
     call_pylon(state, fort, stored, "POST", "/api/apps/launch", body).await
 }
 
-/// `GET` and `POST /forts/local/api/routes`: lists and creates routes on Local
-/// WorkFort's Pylon (`workfort.pylon.v1` `route.proto`). Changing and deleting
-/// them isn't offered.
+/// `GET` and `POST /forts/local/api/routes`, `PATCH /forts/local/api/routes/{id}`:
+/// lists, creates and changes routes on Local WorkFort's Pylon
+/// (`workfort.pylon.v1` `route.proto`). Deleting them isn't offered.
 pub async fn routes(
     state: &AppState,
     fort: &str,
@@ -44,10 +44,10 @@ pub async fn routes(
     query: Option<&str>,
     body: Option<&[u8]>,
 ) -> Option<(u16, String, String)> {
-    if rest != "/" {
-        return None;
-    }
+    let id = rest.strip_prefix('/')?;
     let (method, path) = match method.to_ascii_uppercase().as_str() {
+        "PATCH" if is_id(id) => ("PATCH", format!("/v1/routes/{id}")),
+        _ if !id.is_empty() => return None,
         "GET" => match query.filter(|q| !q.is_empty()) {
             Some(q) => ("GET", format!("/v1/routes?{q}")),
             None => ("GET", "/v1/routes".to_string()),
@@ -71,7 +71,7 @@ pub async fn browser_checks(
     let id = rest.strip_prefix('/')?;
     let path = match method.to_ascii_uppercase().as_str() {
         "POST" if id.is_empty() => "/v1/browser-checks".to_string(),
-        "GET" if is_check_id(id) => format!("/v1/browser-checks/{id}"),
+        "GET" if is_id(id) => format!("/v1/browser-checks/{id}"),
         _ => return None,
     };
     let method = if id.is_empty() { "POST" } else { "GET" };
@@ -79,7 +79,7 @@ pub async fn browser_checks(
 }
 
 /// IDs are opaque, but can't change the path.
-fn is_check_id(id: &str) -> bool {
+fn is_id(id: &str) -> bool {
     (1..=256).contains(&id.len())
         && id
             .bytes()
@@ -178,6 +178,14 @@ mod tests {
                     }),
             )
             .route(
+                "/v1/routes/{id}",
+                axum::routing::patch(
+                    |Path(id): Path<String>, Json(body): Json<Value>| async move {
+                        Json(json!({ "id": id, "sent": body }))
+                    },
+                ),
+            )
+            .route(
                 "/v1/browser-checks/{id}",
                 get(|Path(id): Path<String>| async move {
                     Json(json!({ "check": { "id": id, "state": "BROWSER_CHECK_STATE_PASSED" } }))
@@ -252,7 +260,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_and_creates_routes_on_local_workfort_only() {
+    async fn lists_creates_and_changes_routes_on_local_workfort_only() {
         let pylon = stub().await;
         let route = json!({ "route": { "project_id": "prj" } }).to_string();
         let ask =
@@ -264,11 +272,18 @@ mod tests {
         assert_eq!(body["next_page_token"], "project_id=prj&limit=100");
         let (status, body) = ask("local", "POST", "routes", Some(&route)).await.unwrap();
         assert_eq!((status, &body["route"]["project_id"]), (201, &json!("prj")));
+        let (status, body) = ask("local", "PATCH", "routes/rte_1", Some(&route))
+            .await
+            .unwrap();
+        assert_eq!((status, &body["id"]), (200, &json!("rte_1")));
+        assert_eq!(body["sent"]["route"]["project_id"], "prj");
         for (fort, method, path) in [
             ("default", "GET", "routes"),
             ("default", "POST", "routes"),
             ("local", "DELETE", "routes/rte_1"),
             ("local", "PATCH", "routes"),
+            ("local", "GET", "routes/rte_1"),
+            ("default", "PATCH", "routes/rte_1"),
         ] {
             let answer = ask(fort, method, path, Some(&route)).await;
             assert!(
@@ -296,9 +311,9 @@ mod tests {
 
     #[test]
     fn a_check_id_cannot_change_the_path() {
-        assert!(is_check_id("chk_3f9a-B"));
+        assert!(is_id("chk_3f9a-B"));
         for id in ["", "..", "a/b", "a%2Fb", "a?b", "a#b"] {
-            assert!(!is_check_id(id), "{id}");
+            assert!(!is_id(id), "{id}");
         }
     }
 

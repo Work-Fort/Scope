@@ -17,6 +17,7 @@
   "dependencies": {
     "@bufbuild/protobuf": "^2.17.0",
     "@module-federation/runtime": "^2.9.7",
+    "@noble/hashes": "2.5.1",
     "@solidjs/router": "^2.0.1",
     "@solidjs/web": "^2.0.5",
     "@voidable/theme": "0.55.0",

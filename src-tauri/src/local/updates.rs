@@ -702,11 +702,14 @@ pub async fn apply(
         base: cfg.port_base,
     };
     let games_setup = orch.needs_games_setup(&cfg);
-    let cfg = if games_setup {
-        orch.begin_games_setup(cfg).await?
+    let cfg = if games_setup || before.is_pending("pylon") {
+        orch.reserve_game_port(cfg).await?
     } else {
         cfg
     };
+    if games_setup {
+        orch.begin_games_setup(&cfg).await?;
+    }
     let sopts = ServiceOptions {
         combine_seed: games_setup,
         ..orch.service_options(&cfg, false, cfg.max_workers)
@@ -1182,6 +1185,33 @@ mod tests {
         assert_eq!(out.updated, vec!["pylon", "combine"]);
         assert!(!out.updates.pending, "{:?}", pending_ids(&out.updates));
         assert!(ready_for_games(&h));
+    }
+
+    #[tokio::test]
+    async fn a_taken_game_port_stops_the_update_before_the_services() {
+        let (h, net) = updated_to_games().await;
+        let mut cfg = h.orch.require_config().unwrap();
+        cfg.game_port = Some(16189);
+        h.orch.paths.save_config(&cfg).unwrap();
+        net.taken.lock().unwrap().push(16189);
+        let calls = h.engine.calls().len();
+        let err = apply(
+            &h.orch,
+            &NetworkRuntime::default(),
+            &ApplyOptions::default(),
+            ChannelReport::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Port 16189"), "{err}");
+        let calls = h.engine.calls()[calls..].to_vec();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("stop ") || c.starts_with("remove ")),
+            "{calls:?}"
+        );
+        assert!(h.engine.with(|s| s.containers["workfort-pylon"].running));
     }
 
     #[tokio::test]

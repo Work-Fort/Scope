@@ -353,16 +353,18 @@ describe('Play', () => {
 
 describe('Play on Local WorkFort', () => {
   let ready: boolean;
+  let broken: boolean;
   const local = '/forts/local/arcade';
 
   beforeEach(() => {
     resetLocalGames();
+    broken = false;
     window.__TAURI_INTERNALS__ = {
-      invoke: vi.fn(async (cmd: string) =>
-        cmd === 'local_games'
-          ? { ready, port: ready ? 16189 : null, browsers: [], default_browser: null }
-          : null,
-      ),
+      invoke: vi.fn(async (cmd: string) => {
+        if (cmd !== 'local_games') return null;
+        if (broken) throw 'config.json is damaged';
+        return { ready, port: ready ? 16189 : null, browsers: [], default_browser: null };
+      }),
     } as unknown as typeof window.__TAURI_INTERNALS__;
     handleShellWsMessage('local', { type: 'services_changed', data: [combine()] });
   });
@@ -379,6 +381,26 @@ describe('Play on Local WorkFort', () => {
       expect(document.querySelectorAll('[data-action="play"]')).toHaveLength(can ? cards().length : 0);
       // Said once, not on every card.
       expect(document.querySelectorAll('[data-play-update]')).toHaveLength(can ? 0 : 1);
+      expect($('[data-play-unknown]')).toBeNull();
+    });
+  });
+
+  it('says why Play is missing when Local WorkFort cannot answer', async () => {
+    broken = true;
+    ready = true;
+    mount(local);
+    await vi.waitFor(() => {
+      flush();
+      expect(cards().length).toBeGreaterThan(0);
+      expect($('[data-play-unknown]')?.textContent).toContain('config.json is damaged');
+      expect($('[data-action="play"]')).toBeNull();
+    });
+    broken = false;
+    $('[data-action="local-retry"]')!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    await vi.waitFor(() => {
+      flush();
+      expect($('[data-play-unknown]')).toBeNull();
+      expect($('[data-action="play"]')).not.toBeNull();
     });
   });
 });

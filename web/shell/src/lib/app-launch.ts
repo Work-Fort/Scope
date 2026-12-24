@@ -15,7 +15,7 @@ import {
   type CreateAppLaunchResponse,
 } from '@workfort/proto';
 import { AppLaunchError } from './app-launch-error';
-import { openGameUrl, opensLocally, readyBrowser } from './local-games';
+import { openGameUrl, opensLocally, readyBrowser, type LocalPlay } from './local-games';
 import { isTauri, openInSystemBrowser } from './mobile';
 import { stripNulls } from './wire';
 
@@ -122,18 +122,17 @@ function follow(tab: Window, url: string): void {
  * Android apps. Call it directly from the click. Every call asks for a new
  * ticket. Throws an {@link AppLaunchError}.
  *
- * On Local WorkFort the browser is checked before its first game; `local` says
- * which one the player picked, if any, and hears when a check starts.
+ * On Local WorkFort the browser is checked before its first game; see `local`.
  */
 export async function launchApp(
   fort: string,
   build: AppBuild,
   title: string,
-  local: { browser?: string; onCheck?: () => void } = {},
+  local: LocalPlay = {},
 ): Promise<void> {
   if (opensLocally(fort)) {
     // Before the ticket is made: it would run out during the check.
-    const { port, browser } = await readyBrowser(fort, build, local.browser, () => local.onCheck?.());
+    const { port, browser } = await readyBrowser(fort, build, local);
     const launch = await requestLaunch(fort, build);
     const url = checkedLaunchUrl(launch.launchUrl, launch.appDomain, port);
     if (!url) throw new AppLaunchError('unsafe_url');

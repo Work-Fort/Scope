@@ -17,9 +17,13 @@ import {
   RouteAccessMode,
   RouteProtocol,
   toWireJson,
+  UpdateRouteRequestSchema,
   type BrowserCheck,
+  type Route,
 } from '@workfort/proto';
 import { create, type JsonValue } from '@bufbuild/protobuf';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import type { AppBuild } from './app-launch';
 import { AppLaunchError } from './app-launch-error';
 import { LOCAL_FORT } from './local-onboarding';
@@ -40,11 +44,23 @@ export const opensLocally = (fort: string): boolean => fort === LOCAL_FORT && is
 
 const [games, setGames] = createSyncSignal<LocalGames | null>(null);
 
+const [gamesError, setGamesError] = createSyncSignal('');
+
+/** Why Local WorkFort couldn't say whether it opens games, if it couldn't. */
+export { gamesError };
+
 /** Reads again whether Local WorkFort can open games. */
 export async function refreshLocalGames(): Promise<LocalGames> {
-  const now = await localGames();
-  setGames(now);
-  return now;
+  try {
+    const now = await localGames();
+    setGames(now);
+    setGamesError('');
+    return now;
+  } catch (e) {
+    // Tauri rejects with the command's error string.
+    setGamesError((e instanceof Error ? e.message : String(e)) || 'Unknown error');
+    throw e;
+  }
 }
 
 /** `unknown` until Local WorkFort answered. Other forts decide when asked. */
@@ -129,12 +145,8 @@ async function askPylon(fort: string, path: string, init: RequestInit): Promise<
   throw new AppLaunchError(code);
 }
 
-/**
- * Pylon opens a game only at the address in the game's route. On other forts an
- * operator makes the routes; here the first Play does. A route stays as it is:
- * the browser keeps what a game stores under its address.
- */
-async function ensureRoute(fort: string, build: AppBuild, port: number): Promise<void> {
+/** The route that opens `build`'s game, if there is one. Pylon allows only one. */
+async function findRoute(fort: string, build: AppBuild): Promise<Route | undefined> {
   let pageToken = '';
   do {
     const query = new URLSearchParams({ project_id: build.projectId, limit: '100' });
@@ -146,7 +158,7 @@ async function ensureRoute(fort: string, build: AppBuild, port: number): Promise
     } catch {
       throw new AppLaunchError('');
     }
-    const found = page.routes.some((r) => {
+    const found = page.routes.find((r) => {
       const to = r.upstream?.kind;
       return (
         r.projectId === build.projectId &&
@@ -155,27 +167,74 @@ async function ensureRoute(fort: string, build: AppBuild, port: number): Promise
         to.value.appId === build.appId
       );
     });
-    if (found) return;
+    if (found) return found;
     pageToken = page.nextPageToken;
   } while (pageToken);
+  return undefined;
+}
 
-  const label = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  const request = create(CreateRouteRequestSchema, {
-    route: {
-      projectId: build.projectId,
-      listener: { protocol: RouteProtocol.HTTP, port, match: { host: `app-${label}.localhost` } },
-      upstream: { kind: { case: 'staticBundle', value: { appId: build.appId, digest: build.digest } } },
-      access: { mode: RouteAccessMode.TICKET },
-    },
-  });
-  await askPylon(fort, '/routes', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(toWireJson(CreateRouteRequestSchema, request)),
-  }).catch((e) => {
-    // Another window made it first.
-    if (!(e instanceof AppLaunchError && e.code === 'listener_conflict')) throw e;
-  });
+/**
+ * A game's host. The same for every build and every time, because the browser
+ * keeps what a game stores under its address.
+ */
+function gameHost(build: AppBuild): string {
+  const name = new TextEncoder().encode(JSON.stringify([build.projectId, build.appId]));
+  return `app-${bytesToHex(sha256(name).slice(0, 16))}.localhost`;
+}
+
+const sendJson = (method: string, body: JsonValue): RequestInit => ({
+  method,
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+const hasCode = (e: unknown, code: string) => e instanceof AppLaunchError && e.code === code;
+
+/**
+ * Pylon opens a game only at the address in the game's route. On other forts an
+ * operator makes the routes; here the first Play does.
+ *
+ * The route also names the released build. Pylon opens any other build only for
+ * members of the game's team, so playing a newer release (`released`) moves the
+ * route to it. Test builds leave the route alone. The address never changes.
+ */
+async function ensureRoute(fort: string, build: AppBuild, port: number, released: boolean): Promise<void> {
+  let route = await findRoute(fort, build);
+  if (!route) {
+    const request = create(CreateRouteRequestSchema, {
+      route: {
+        projectId: build.projectId,
+        listener: { protocol: RouteProtocol.HTTP, port, match: { host: gameHost(build) } },
+        upstream: { kind: { case: 'staticBundle', value: { appId: build.appId, digest: build.digest } } },
+        access: { mode: RouteAccessMode.TICKET },
+      },
+    });
+    try {
+      await askPylon(fort, '/routes', sendJson('POST', toWireJson(CreateRouteRequestSchema, request)));
+      return;
+    } catch (e) {
+      if (!hasCode(e, 'listener_conflict')) throw e;
+      // Another window made it first. Anything else at that address is an error.
+      route = await findRoute(fort, build);
+      if (!route) throw e;
+    }
+  }
+  if (!released) return;
+  for (let last = false; ; last = true) {
+    const to = route?.upstream?.kind;
+    if (!route || to?.case !== 'staticBundle' || to.value.digest === build.digest) return;
+    to.value.digest = build.digest;
+    const request = create(UpdateRouteRequestSchema, { id: route.id, route, baseRevision: route.revision });
+    try {
+      const path = `/routes/${encodeURIComponent(route.id)}`;
+      await askPylon(fort, path, sendJson('PATCH', toWireJson(UpdateRouteRequestSchema, request)));
+      return;
+    } catch (e) {
+      // Another window changed it first: look again, once.
+      if (last || !hasCode(e, 'stale_revision')) throw e;
+      route = await findRoute(fort, build);
+    }
+  }
 }
 
 function decoded(read: () => BrowserCheck | undefined): BrowserCheck {
@@ -202,11 +261,7 @@ export async function openGameUrl(url: string, browser: LocalBrowser | undefined
 /** Opens the check page and waits for Pylon's verdict. */
 async function check(fort: string, browser: LocalBrowser | undefined): Promise<BrowserCheck> {
   const request = toWireJson(CreateBrowserCheckRequestSchema, create(CreateBrowserCheckRequestSchema));
-  const made = await askPylon(fort, '/browser-checks', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(request),
-  });
+  const made = await askPylon(fort, '/browser-checks', sendJson('POST', request));
   let now = decoded(() => fromWireJson(CreateBrowserCheckResponseSchema, made).check);
   await openGameUrl(now.url, browser);
   for (let n = 0; n < MAX_POLLS && running(now); n++) {
@@ -217,16 +272,25 @@ async function check(fort: string, browser: LocalBrowser | undefined): Promise<B
   return now;
 }
 
+/** How a game is started on Local WorkFort. */
+export interface LocalPlay {
+  /** The browser the player picked, if any. */
+  browser?: string;
+  /** The build is the game's current release, not a test build. */
+  released?: boolean;
+  /** Hears when a check of the browser starts. */
+  onCheck?: () => void;
+}
+
 /**
- * The game port and a browser that can open games on it: `picked`, else the one
+ * The game port and a browser that can open games on it: the picked one, else the one
  * picked before, else the default. A browser is checked before its first game.
  * Throws a {@link BrowserUnfitError} when it fails.
  */
 export async function readyBrowser(
   fort: string,
   build: AppBuild,
-  picked: string | undefined,
-  onCheck: () => void,
+  { browser: picked, released = false, onCheck }: LocalPlay,
 ): Promise<{ port: number; browser: LocalBrowser | undefined }> {
   const now = await refreshLocalGames().catch(() => {
     throw new AppLaunchError('');
@@ -234,7 +298,7 @@ export async function readyBrowser(
   if (!now.ready || now.port === null) throw new AppLaunchError('local_not_ready');
   const { port } = now;
   // Also before a check: without any route Pylon refuses to check.
-  await ensureRoute(fort, build, now.listen_port);
+  await ensureRoute(fort, build, now.listen_port, released);
   const find = (id: string | null | undefined) => now.browsers.find((b) => b.id === id);
   const { passed, chosen } = remembered();
   const browser = picked ? find(picked) : (find(chosen) ?? find(now.default_browser));
@@ -244,7 +308,7 @@ export async function readyBrowser(
     return { port, browser };
   }
 
-  onCheck();
+  onCheck?.();
   const result = await check(fort, browser);
   if (result.state === BrowserCheckState.PASSED) {
     // An unknown default can change without Scope noticing: check it every time.
@@ -261,5 +325,6 @@ export async function readyBrowser(
 /** For tests. */
 export function resetLocalGames(): void {
   setGames(null);
+  setGamesError('');
   failed.clear();
 }

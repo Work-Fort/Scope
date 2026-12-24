@@ -32,7 +32,10 @@ function mockGames(games: unknown): void {
   const invoke = w.__TAURI_INTERNALS__.invoke;
   w.__opened = [] as string[][];
   w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-    if (cmd === 'local_games') return games;
+    if (cmd === 'local_games') {
+      if (typeof games === 'string') throw games;
+      return games;
+    }
     if (cmd === 'local_open_game') return void w.__opened.push([args.url, args.browser]);
     // Rust sends everything but reads: XHR passes the fetch shim by.
     if (cmd === 'proxy_http') {
@@ -50,11 +53,12 @@ function mockGames(games: unknown): void {
 const opened = (page: Page) => page.evaluate(() => (window as any).__opened as string[][]);
 
 /** `verdict` answers each read of a check, for the browser its page opened in. */
-async function openArcade(page: Page, theme: string, games: Games, verdict: (browser: string) => object) {
+async function openArcade(page: Page, theme: string, games: Games | string, verdict: (browser: string) => object) {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
   await page.addInitScript(installTauriMock);
-  await page.addInitScript(mockGames, { ...games, port: games.ready ? PORT : null, listen_port: 17000 });
+  const answer = typeof games === 'string' ? games : { ...games, port: games.ready ? PORT : null, listen_port: 17000 };
+  await page.addInitScript(mockGames, answer);
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
   await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: 'local', local: false }] }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
@@ -151,5 +155,12 @@ for (const theme of ['dark', 'light']) {
     await expect(page.locator('[data-play-update]')).toContainText('Update Local WorkFort to play');
     await expect(page.locator('[data-action="play"]')).toHaveCount(0);
     await shot(page, `local-games-${theme}-update`);
+  });
+
+  test(`${theme}: Local WorkFort can't say whether games open`, async ({ page }) => {
+    await openArcade(page, theme, 'The Local WorkFort settings could not be read', () => FAILED);
+    await expect(page.locator('[data-play-unknown]')).toContainText('settings could not be read');
+    await expect(page.locator('[data-action="play"]')).toHaveCount(0);
+    await shot(page, `local-games-${theme}-unknown`);
   });
 }

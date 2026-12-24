@@ -95,14 +95,19 @@ on `127.0.0.1`, never under `.localhost`, because a game must be on another site
   ones nothing below happens, and the Arcade shows no Play.
 - **Port:** the last free port of the frozen block that no service uses (`16189` by default), saved as `game_port` in
   `<config>/local/config.json`. It never changes afterwards, because game addresses, and with them what the browser
-  stores for a game, contain it. If another program has it, starting fails and names the port.
+  stores for a game, contain it. If another program has it, a start or update fails and names the port before it stops
+  or removes anything, so a running stack keeps running.
 - **Published** on `127.0.0.1` and `::1` only (`::1` only if the computer has it): browsers try `::1` first.
 - **Pylon's key for Combine:** a new install runs `local-init --app-gateway`. An existing one gets the key with the
   update or start that brings the versions: Pylon and Combine stop, `local-init --app-gateway` runs with an empty seed
   volume for Combine, Combine starts with it, then without it, and the volume is deleted. `app_gateway` in `config.json`
-  is set last. Until then every start or update begins again, so an interrupted one is repaired by repeating it.
+  is set last. Until then every start or update begins again, so an interrupted one is repaired by repeating it; it first
+  removes containers that still mount a seed (label `dev.workfort.seed`). If `local-init` can't be started, the old Pylon
+  and Combine run again. Once it started, the old Pylon stays off: `local-init` upgrades the database when it opens it.
 - **Addresses:** Pylon opens a game only through a `ticket` route (`<label>.localhost`, the game port, the build). The first
-  Play of a game makes its route with a random label (`/v1/routes`), and it stays: the browser stores data per address.
+  Play of a game makes its route (`/v1/routes`). The label is a hash of the project and app IDs, so a game always has the
+  same address: the browser stores data per address. The route also names the released build. Pylon opens any other build
+  only for members of the game's team, so playing a newer release moves the route to it. Test builds don't.
 - **Browser check:** before the first game opens in a browser, the shell starts a check at Pylon (`/v1/browser-checks`),
   opens its page in the default browser (`local_open_game`) and reads the result. If the browser fails, the player can
   try another installed one, which is checked too and then used for games. The app remembers browsers that passed.

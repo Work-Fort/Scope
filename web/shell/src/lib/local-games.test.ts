@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launchApp } from './app-launch';
-import { BrowserUnfitError, canPlay, refreshLocalGames, resetLocalGames } from './local-games';
+import { BrowserUnfitError, canPlay, gamesError, refreshLocalGames, resetLocalGames } from './local-games';
 
 const PORT = 16189;
 const CHECK_URL = `http://pylon-check-3f9a.localhost:${PORT}/.well-known/workfort/browser-check/`;
@@ -12,6 +12,8 @@ const FIREFOX = { id: 'firefox', name: 'Firefox' };
 const ROUTE = {
   id: 'rte_1',
   project_id: 'prj_1',
+  listener: { protocol: 'ROUTE_PROTOCOL_HTTP', port: 17000, match: { host: 'app-1.localhost' } },
+  revision: '3',
   upstream: { static_bundle: { app_id: 'app_1', digest: 'b'.repeat(64) } },
   access: { mode: 'ROUTE_ACCESS_MODE_TICKET' },
 };
@@ -26,12 +28,13 @@ let gameUrl: string;
 let created: () => Response;
 let routes: (query: string) => Response;
 let made: () => Response;
+let changed: () => Response;
 let checked: string;
 
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-const play = (browser?: string) => launchApp('local', BUILD, 'Moose Dash', { browser, onCheck: () => log.push('checking') });
-const run = async (browser?: string) => {
-  const done = play(browser).then(
+const play = (browser?: string, released = false) => launchApp('local', BUILD, 'Moose Dash', { browser, released, onCheck: () => log.push('checking') });
+const run = async (browser?: string, released?: boolean) => {
+  const done = play(browser, released).then(
     () => null,
     (e) => e,
   );
@@ -53,6 +56,7 @@ beforeEach(() => {
   created = () => answer({ check: { id: 'chk_1', url: CHECK_URL, state: 'BROWSER_CHECK_STATE_PENDING' } }, 201);
   routes = () => answer({ routes: [ROUTE] });
   made = () => answer({ route: ROUTE }, 201);
+  changed = () => answer({ route: ROUTE });
   window.__TAURI_INTERNALS__ = {
     invoke: vi.fn(async (cmd: string, args: any) => {
       if (cmd === 'local_games') return games;
@@ -78,6 +82,10 @@ beforeEach(() => {
       if (url === '/forts/local/api/routes') {
         log.push(`route ${String(init.body)}`);
         return made();
+      }
+      if (url === '/forts/local/api/routes/rte_1' && init.method === 'PATCH') {
+        log.push(`change ${String(init.body)}`);
+        return changed();
       }
       if (url.startsWith('/forts/local/api/routes?')) return routes(url.split('?')[1]);
       throw new Error(`unexpected ${url}`);
@@ -150,7 +158,7 @@ describe('games on Local WorkFort', () => {
         listener: {
           protocol: 'ROUTE_PROTOCOL_HTTP',
           port: 17000,
-          match: { host: expect.stringMatching(/^app-[0-9a-f]{16}\.localhost$/) },
+          match: { host: expect.stringMatching(/^app-[0-9a-f]{32}\.localhost$/) },
         },
         upstream: { static_bundle: { app_id: 'app_1', digest: BUILD.digest } },
         access: { mode: 'ROUTE_ACCESS_MODE_TICKET' },
@@ -165,13 +173,72 @@ describe('games on Local WorkFort', () => {
   });
 
   it('goes on when another window made the address, and stops at any other refusal', async () => {
-    routes = () => answer({});
+    let lists = 0;
+    routes = () => answer(lists++ ? { routes: [ROUTE] } : {});
     made = () => answer({ code: 'listener_conflict' }, 409);
     expect(await run()).toBeNull();
+    expect(lists).toBe(2);
+    // Something else has the address.
+    routes = () => answer({});
+    expect((await run()).code).toBe('listener_conflict');
     made = () => answer({ code: 'not_allowed' }, 403);
     log = [];
     expect((await run()).code).toBe('not_allowed');
     expect(log).toHaveLength(1);
+  });
+
+  it('gives a game the same address every time, and each game its own', async () => {
+    routes = () => answer({});
+    const hosts = [];
+    for (const build of [BUILD, { ...BUILD, digest: 'c'.repeat(64) }, { ...BUILD, appId: 'app_2' }]) {
+      log = [];
+      const done = launchApp('local', build, 'Moose Dash');
+      await vi.runAllTimersAsync();
+      await done;
+      hosts.push(JSON.parse(log[0].slice('route '.length)).route.listener.match.host);
+    }
+    expect(hosts[1]).toBe(hosts[0]);
+    expect(hosts[2]).not.toBe(hosts[0]);
+  });
+
+  it('moves the address to a new release, but not to a test build', async () => {
+    await run();
+    expect(log.filter((l) => l.startsWith('change'))).toEqual([]);
+    log = [];
+    expect(await run(undefined, true)).toBeNull();
+    const sent = JSON.parse(log[0].slice('change '.length));
+    expect(sent.base_revision).toBe('3');
+    expect(sent.route.upstream.static_bundle).toEqual({ app_id: 'app_1', digest: BUILD.digest });
+    expect(sent.route.listener.match.host).toBe('app-1.localhost');
+    expect(log.slice(1)).toEqual(['ticket', 'open game in chrome']);
+
+    // Already there.
+    routes = () => answer({ routes: [{ ...ROUTE, upstream: { static_bundle: { app_id: 'app_1', digest: BUILD.digest } } }] });
+    log = [];
+    await run(undefined, true);
+    expect(log).toEqual(['ticket', 'open game in chrome']);
+  });
+
+  it('looks again once when another window changed the address first', async () => {
+    let refusals = 1;
+    changed = () => (refusals-- > 0 ? answer({ code: 'stale_revision' }, 409) : answer({ route: ROUTE }));
+    expect(await run(undefined, true)).toBeNull();
+    expect(log.filter((l) => l.startsWith('change'))).toHaveLength(2);
+    refusals = 2;
+    log = [];
+    expect((await run(undefined, true)).code).toBe('stale_revision');
+    expect(log).toHaveLength(2);
+  });
+
+  it('keeps the reason when Local WorkFort cannot answer', async () => {
+    const tauri = window.__TAURI_INTERNALS__ as unknown as { invoke: unknown };
+    const { invoke } = tauri;
+    tauri.invoke = async () => { throw 'config.json is damaged'; };
+    await expect(refreshLocalGames()).rejects.toBe('config.json is damaged');
+    expect([canPlay('local'), gamesError()]).toEqual(['unknown', 'config.json is damaged']);
+    tauri.invoke = invoke;
+    await refreshLocalGames();
+    expect([canPlay('local'), gamesError()]).toEqual(['yes', '']);
   });
 
   it('goes back to the default browser when the picked one is gone', async () => {

@@ -13,8 +13,8 @@ use super::secrets::oidc_client_secret_key;
 use super::secrets::{keeper_key_name, SecretStore, KEEPERS};
 use super::state::{LocalConfig, LocalFortEntry, LocalPaths, LOCAL_FORT_ID};
 use super::{
-    LABEL_LOCAL, LABEL_SEED, LABEL_SERVICE, LABEL_SPEC, LABEL_VERSION, NETWORK, SEED_CONSUMERS,
-    SERVICES,
+    LABEL_GAME_PORT, LABEL_LOCAL, LABEL_SEED, LABEL_SERVICE, LABEL_SPEC, LABEL_VERSION, NETWORK,
+    SEED_CONSUMERS, SERVICES,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -261,6 +261,8 @@ pub fn service_spec(
         if opts.with_seed || (opts.combine_seed && service == "combine") {
             spec.mounts
                 .push(MountSpec::volume(seed_volume(service), "/seed", true));
+            // Found by it when the volume has to go.
+            spec.labels.insert(LABEL_SEED.into(), "1".into());
         }
     };
     let env = |spec: &mut ContainerSpec, k: &str, v: String| spec.env.push((k.into(), v));
@@ -286,6 +288,8 @@ pub fn service_spec(
                     g.port.to_string(),
                 ]);
                 spec.ports.extend(g.publish());
+                spec.labels
+                    .insert(LABEL_GAME_PORT.into(), g.port.to_string());
             }
             spec.mounts
                 .push(MountSpec::volume(data_volume("pylon"), "/data", false));
@@ -847,16 +851,40 @@ impl Orchestrator {
         games::supported(&self.manifest) && (cfg.game_port.is_none() || !cfg.app_gateway)
     }
 
-    /// First half of preparing an existing install for games. Pylon and Combine
-    /// are removed (their data stays) and Combine's seed volume holds Pylon's
-    /// key. The caller creates both with `combine_seed`, waits until they are
-    /// healthy and calls [`Self::finish_games_setup`]. Until that succeeded,
-    /// every run starts over, so an interrupted one only has to be repeated.
-    pub(crate) async fn begin_games_setup(&self, cfg: LocalConfig) -> Result<LocalConfig, String> {
+    /// `cfg` with a game port that is saved and usable. Call it before stopping
+    /// or removing anything: if another program has the port, this fails and
+    /// what runs keeps running. Our own Pylon may have it.
+    pub(crate) async fn reserve_game_port(&self, cfg: LocalConfig) -> Result<LocalConfig, String> {
+        if !games::supported(&self.manifest) {
+            return Ok(cfg);
+        }
+        let chosen = cfg.game_port.is_none();
+        let cfg = self.with_game_port(cfg)?;
+        if chosen {
+            self.paths.save_config(&cfg)?;
+        }
+        let Some(port) = cfg.game_port else {
+            return Ok(cfg);
+        };
+        let all = self.containers_by_name().await?;
+        let ours = all.get(&container_name("pylon")).is_some_and(|c| {
+            c.state == "running" && c.labels.get(LABEL_GAME_PORT) == Some(&port.to_string())
+        });
+        if !ours {
+            self.wait_port_free(port).await?;
+        }
+        Ok(cfg)
+    }
+
+    /// First half of preparing an existing install for games, after
+    /// [`Self::reserve_game_port`]. Pylon and Combine are removed (their data
+    /// stays) and Combine's seed volume holds Pylon's key. The caller creates
+    /// both with `combine_seed`, waits until they are healthy and calls
+    /// [`Self::finish_games_setup`]. Until that succeeded, every run starts
+    /// over, so an interrupted one only has to be repeated.
+    pub(crate) async fn begin_games_setup(&self, cfg: &LocalConfig) -> Result<(), String> {
         let step = "games";
         self.emit(step, Some("pylon"), "running", "Setting up games");
-        let cfg = self.with_game_port(cfg)?;
-        self.paths.save_config(&cfg)?;
         let ports = HostPorts {
             base: cfg.port_base,
         };
@@ -871,32 +899,58 @@ impl Orchestrator {
                     .map_err(|e| self.fail("pull", Some(name), e))?;
             }
         }
-        for name in ["combine", "pylon"] {
-            let container = container_name(name);
-            ignore_missing(self.engine.stop_container(&container).await)
-                .map_err(|e| self.fail(step, Some(name), e))?;
-        }
-        if let Err(e) = self.write_gateway_seed(ports).await {
-            // Nothing was replaced yet, so what ran before can run again.
-            for name in ["pylon", "combine"] {
-                let _ = self.engine.start_container(&container_name(name)).await;
+        let before = self.containers_by_name().await?;
+        let running: Vec<&str> = ["pylon", "combine"]
+            .into_iter()
+            .filter(|n| {
+                before
+                    .get(&container_name(n))
+                    .is_some_and(|c| c.state == "running")
+            })
+            .collect();
+        if let Err(e) = self.start_gateway_init(ports).await {
+            // `local-init` didn't run, so Pylon's database is as it was and
+            // what ran before can run again.
+            let mut msg = e;
+            for name in running {
+                if let Err(e) = self.engine.start_container(&container_name(name)).await {
+                    let e = self.fail(
+                        step,
+                        Some(name),
+                        format!("{name} could not be started again: {e}"),
+                    );
+                    msg = format!("{msg}; {e}");
+                }
             }
-            return Err(e);
+            return Err(msg);
         }
+        // From here on the old Pylon must not run again: `local-init` upgrades
+        // the database as soon as it opens it, even if it fails afterwards.
+        self.finish_gateway_init().await?;
         for name in ["combine", "pylon"] {
             ignore_missing(self.engine.remove_container(&container_name(name)).await)
                 .map_err(|e| self.fail(step, Some(name), e))?;
         }
-        Ok(cfg)
+        Ok(())
     }
 
-    /// Runs `local-init` for an existing install, with Pylon and Combine
-    /// stopped. Afterwards Combine's seed volume holds Pylon's key.
-    async fn write_gateway_seed(&self, ports: HostPorts) -> Result<(), String> {
+    /// Stops Pylon and Combine and starts `local-init` for an existing install,
+    /// with an empty seed volume for Combine.
+    async fn start_gateway_init(&self, ports: HostPorts) -> Result<(), String> {
         let step = "games";
-        // Left over from an interrupted run. The volume must be empty.
+        for name in ["combine", "pylon"] {
+            ignore_missing(self.engine.stop_container(&container_name(name)).await)
+                .map_err(|e| self.fail(step, Some(name), e))?;
+        }
+        // Left over from an interrupted run. The volume must be empty, and
+        // engines keep a volume while a container uses it, also a stopped one.
         ignore_missing(self.engine.remove_container(LOCAL_INIT_CONTAINER).await)
             .map_err(|e| self.fail(step, Some("pylon"), e))?;
+        let seeded = self.engine.list_containers(LABEL_SEED, "1").await;
+        for c in seeded.map_err(|e| self.fail(step, None, e))? {
+            ignore_missing(self.engine.remove_container(&c.name).await)
+                .map_err(|e| self.fail(step, None, e))?;
+        }
         self.remove_seed_volumes().await?;
         self.engine
             .create_volume(&seed_volume("combine"), &labels(&[(LABEL_SEED, "1")]))
@@ -908,19 +962,26 @@ impl Orchestrator {
             .create_container(&init)
             .await
             .map_err(|e| self.fail(step, Some("pylon"), e))?;
-        let ran = match self.engine.start_container(&init.name).await {
-            Ok(()) => self.engine.wait_container(&init.name).await,
-            Err(e) => Err(e),
-        };
+        if let Err(e) = self.engine.start_container(&init.name).await {
+            let _ = self.engine.remove_container(&init.name).await;
+            return Err(self.fail(step, Some("pylon"), e));
+        }
+        Ok(())
+    }
+
+    /// Waits for `local-init`. Afterwards Combine's seed volume holds Pylon's key.
+    async fn finish_gateway_init(&self) -> Result<(), String> {
+        let step = "games";
+        let ran = self.engine.wait_container(LOCAL_INIT_CONTAINER).await;
         let logs = match ran {
             Ok(0) => String::new(),
             _ => self
                 .engine
-                .logs(&init.name, LOG_TAIL_ON_ERROR)
+                .logs(LOCAL_INIT_CONTAINER, LOG_TAIL_ON_ERROR)
                 .await
                 .unwrap_or_default(),
         };
-        let _ = self.engine.remove_container(&init.name).await;
+        let _ = self.engine.remove_container(LOCAL_INIT_CONTAINER).await;
         match ran.map_err(|e| self.fail(step, Some("pylon"), e))? {
             0 => Ok(()),
             code => Err(self.fail(
@@ -951,12 +1012,9 @@ impl Orchestrator {
         Ok(cfg)
     }
 
-    /// Fails with a clear message if another program has the game port that
-    /// `spec` publishes. Engines free a port a moment after its container stops.
-    async fn check_game_port(&self, spec: &ContainerSpec) -> Result<(), String> {
-        let Some(port) = games::published_port(spec) else {
-            return Ok(());
-        };
+    /// Fails with a clear message if another program has the game port. Engines
+    /// free a port a moment after its container stops.
+    async fn wait_port_free(&self, port: u16) -> Result<(), String> {
         for _ in 0..GAME_PORT_TRIES {
             if self.loopback.is_free(port) {
                 return Ok(());
@@ -969,7 +1027,9 @@ impl Orchestrator {
     async fn create_and_start(&self, spec: &ContainerSpec) -> Result<(), String> {
         let service = spec.labels.get(LABEL_SERVICE).cloned();
         let service = service.as_deref();
-        self.check_game_port(spec).await?;
+        if let Some(port) = games::published_port(spec) {
+            self.wait_port_free(port).await?;
+        }
         self.emit(
             "start",
             service,
@@ -1087,11 +1147,10 @@ impl Orchestrator {
                 .map_err(|e| self.fail("network", None, e))?;
         }
         let games_setup = self.needs_games_setup(&cfg);
-        let cfg = if games_setup {
-            self.begin_games_setup(cfg).await?
-        } else {
-            cfg
-        };
+        let cfg = self.reserve_game_port(cfg).await?;
+        if games_setup {
+            self.begin_games_setup(&cfg).await?;
+        }
         let existing = self.containers_by_name().await?;
         let opts = ServiceOptions {
             combine_seed: games_setup,
@@ -1102,7 +1161,6 @@ impl Orchestrator {
             match existing.get(&spec.name) {
                 Some(c) if !needs_recreate(c, &spec) => {
                     if c.state != "running" {
-                        self.check_game_port(&spec).await?;
                         self.emit("start", Some(name), "running", format!("Starting {name}"));
                         self.engine
                             .start_container(&spec.name)
@@ -2037,15 +2095,9 @@ pub mod tests {
         let err = h.orch.start().await.unwrap_err();
         assert!(err.contains("local-init exited with 1"), "{err}");
         assert!(!ready_for_games(&h));
-        // What ran before runs again.
+        // It may have upgraded the database, so the old Pylon stays off.
         h.engine.with(|s| {
-            for (name, version) in [
-                ("workfort-pylon", "v0.21.0"),
-                ("workfort-combine", "v0.33.1"),
-            ] {
-                let c = &s.containers[name];
-                assert!(c.running && c.spec.as_ref().unwrap().image.ends_with(version));
-            }
+            assert!(!s.containers["workfort-pylon"].running);
             s.exit_codes.clear();
         });
         let calls = h.engine.calls().len();
@@ -2058,13 +2110,73 @@ pub mod tests {
         h.orch.probe = Arc::new(NeverHealthy);
         h.orch.start().await.unwrap_err();
         assert!(!ready_for_games(&h));
-        assert!(h
-            .engine
-            .with(|s| s.volumes.contains_key("workfort-seed-combine")));
+        // The stopped container keeps the volume from being removed.
+        h.orch.stop().await.unwrap();
+        let err = h.engine.remove_volume("workfort-seed-combine").await;
+        assert!(matches!(err, Err(EngineError::Conflict(_))), "{err:?}");
         h.orch.probe = Arc::new(AlwaysHealthy);
         let calls = h.engine.calls().len();
         h.orch.start().await.unwrap();
         assert_games_set_up(&h, calls);
+    }
+
+    #[tokio::test]
+    async fn what_ran_before_runs_again_when_local_init_never_started() {
+        let (h, _) = updated_to_games().await;
+        let fail = |name: &str| {
+            h.engine
+                .with(|s| s.start_failures.insert(name.into(), format!("no {name}")))
+        };
+        fail(LOCAL_INIT_CONTAINER);
+        let err = h.orch.start().await.unwrap_err();
+        assert_eq!(err, "no workfort-pylon-init");
+        h.engine.with(|s| {
+            for (name, version) in [
+                ("workfort-pylon", "v0.21.0"),
+                ("workfort-combine", "v0.33.1"),
+            ] {
+                let c = &s.containers[name];
+                assert!(c.running && c.spec.as_ref().unwrap().image.ends_with(version));
+            }
+        });
+        // A failed restart is reported too.
+        fail("workfort-pylon");
+        let err = h.orch.start().await.unwrap_err();
+        assert!(err.contains("no workfort-pylon-init"), "{err}");
+        assert!(
+            err.contains("pylon could not be started again: no workfort-pylon"),
+            "{err}"
+        );
+        h.engine.with(|s| s.start_failures.clear());
+        h.orch.start().await.unwrap();
+        assert!(ready_for_games(&h));
+    }
+
+    #[tokio::test]
+    async fn a_taken_game_port_leaves_the_running_stack_alone() {
+        // In use by our own Pylon: nothing to report.
+        let (h, net) = updated_to_games().await;
+        h.orch.start().await.unwrap();
+        net.taken.lock().unwrap().push(16189);
+        h.orch.start().await.unwrap();
+
+        // An install that saved its port, but whose Pylon doesn't have it yet.
+        let (h, net) = updated_to_games().await;
+        let mut cfg = h.orch.require_config().unwrap();
+        cfg.game_port = Some(16189);
+        h.orch.paths.save_config(&cfg).unwrap();
+        net.taken.lock().unwrap().push(16189);
+        let calls = h.engine.calls().len();
+        let err = h.orch.start().await.unwrap_err();
+        assert!(err.contains("Port 16189"), "{err}");
+        let calls = h.engine.calls()[calls..].to_vec();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("stop ") || c.starts_with("remove ")),
+            "{calls:?}"
+        );
+        assert!(h.engine.with(|s| s.containers.values().all(|c| c.running)));
     }
 
     #[tokio::test]

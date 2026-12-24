@@ -4,7 +4,7 @@ import { timestampDate } from '@bufbuild/protobuf/wkt';
 import type { ListPromotedWebBundlesResponse, PromotedWebBundle } from '@workfort/proto';
 import { ArcadeError, arcadeBase, arcadeService, coverUrl, listArcadeGames } from '../lib/arcade';
 import { AppLaunchError, launchApp, type AppBuild } from '../lib/app-launch';
-import { BrowserUnfitError, canPlay, opensLocally, refreshLocalGames } from '../lib/local-games';
+import { BrowserUnfitError, canPlay, gamesError, opensLocally, refreshLocalGames } from '../lib/local-games';
 import type { LocalBrowser } from '../lib/mobile';
 import { localStack } from '../stores/local-stack';
 import { requestOpenSettings } from '../stores/settings-request';
@@ -65,10 +65,14 @@ export function browserProblem(e: BrowserUnfitError): [string, string] {
   return [`${name} can't open games`, `${why()} ${next}`];
 }
 
-/** Starts builds of games and keeps the last problem. */
+/**
+ * Starts builds of games and keeps the last problem. `released`: they are the
+ * games' current releases, not test builds.
+ */
 export function createPlayer<T extends AppBuild>(
   fort: () => string,
   explain: (code: string, build: T) => [string, string] = launchProblem,
+  released = false,
 ) {
   const [starting, setStarting] = createSignal<T | null>(null);
   const [problem, setProblem] = createSignal<[string, string] | null>(null);
@@ -83,7 +87,7 @@ export function createPlayer<T extends AppBuild>(
     setProblem(null);
     setBrowsers([]);
     const app = { projectId: build.projectId, appId: build.appId, digest: build.digest };
-    launchApp(fort(), app, title, { browser, onCheck: () => setChecking(true) })
+    launchApp(fort(), app, title, { browser, released, onCheck: () => setChecking(true) })
       .catch((e) => {
         if (e instanceof BrowserUnfitError) {
           console.warn(`A browser can't open games: ${e.failures.join(', ') || 'no result'}`);
@@ -114,25 +118,42 @@ type Player = Pick<ReturnType<typeof createPlayer>, 'checking' | 'problem' | 'br
  * Play buttons follow the answer. Once per page.
  */
 export const LocalGamesNote: Component<{ fort: string }> = (props) => {
+  // The note below shows the reason.
+  const refresh = () => void refreshLocalGames().catch(() => {});
   createEffect(
     // Again after an update of Local WorkFort.
     () => opensLocally(props.fort) && !localStack().applying,
     (ask) => {
-      if (ask) refreshLocalGames().catch(() => console.warn('Could not ask Local WorkFort about games'));
+      if (ask) refresh();
     },
   );
   return (
-    <Show when={canPlay(props.fort) === 'no'}>
-      <void-alert color="info" data-play-update>
-        <void-alert-title>Update Local WorkFort to play</void-alert-title>
-        <void-alert-description>This version can't open games yet.</void-alert-description>
-        <void-alert-actions>
-          <void-button size="sm" ref={voidOn('void-button', 'void-click', () => requestOpenSettings('local'))} data-action="local-update">
-            Open settings
-          </void-button>
-        </void-alert-actions>
-      </void-alert>
-    </Show>
+    <>
+      <Show when={canPlay(props.fort) === 'no'}>
+        <void-alert color="info" data-play-update>
+          <void-alert-title>Update Local WorkFort to play</void-alert-title>
+          <void-alert-description>This version can't open games yet.</void-alert-description>
+          <void-alert-actions>
+            <void-button size="sm" ref={voidOn('void-button', 'void-click', () => requestOpenSettings('local'))} data-action="local-update">
+              Open settings
+            </void-button>
+          </void-alert-actions>
+        </void-alert>
+      </Show>
+      <Show when={canPlay(props.fort) === 'unknown' && gamesError()}>
+        {(reason) => (
+          <void-alert color="error" data-play-unknown>
+            <void-alert-title>Games can't open yet</void-alert-title>
+            <void-alert-description>Local WorkFort reported a problem: {reason()}</void-alert-description>
+            <void-alert-actions>
+              <void-button size="sm" ref={voidOn('void-button', 'void-click', refresh)} data-action="local-retry">
+                Try again
+              </void-button>
+            </void-alert-actions>
+          </void-alert>
+        )}
+      </Show>
+    </>
   );
 };
 
@@ -180,7 +201,7 @@ export const PlayMessages: Component<{ player: Player; reveal?: boolean }> = (pr
 };
 
 export const PlayGame: Component<{ game: PromotedWebBundle; title: string; fort: string }> = (props) => {
-  const player = createPlayer(() => props.fort);
+  const player = createPlayer(() => props.fort, launchProblem, true);
   const starting = () => player.starting() !== null;
   const play = () => {
     const p = props.game.promotion;
