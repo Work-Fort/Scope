@@ -403,7 +403,7 @@ export interface LocalStackApplyOutcome {
 
 /** One `local://update-progress` event. */
 export interface LocalStackProgress {
-  step: 'check' | 'workers' | 'pull' | 'tools' | 'recreate' | 'health' | 'prune' | 'done' | string;
+  step: 'check' | 'workers' | 'pull' | 'tools' | 'recreate' | 'health' | 'agents' | 'prune' | 'done' | string;
   service?: string;
   status: 'running' | 'done' | 'error' | 'waiting';
   message: string;

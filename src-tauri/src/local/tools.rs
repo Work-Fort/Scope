@@ -658,7 +658,7 @@ mod tests {
             )],
         };
         let s = updater_spec(m, &["claude".into(), "claude-agent-acp".into()], &net);
-        assert_eq!(s.image, "ghcr.io/work-fort/adjutant-tools-updater:v0.87.0");
+        assert_eq!(s.image, "ghcr.io/work-fort/adjutant-tools-updater:v0.117.2");
         assert_eq!(s.network, NetworkAttach::Default);
         assert_eq!(s.cap_drop, vec!["NET_RAW", "NET_ADMIN"]);
         assert_eq!(s.security_opt, vec!["no-new-privileges"]);

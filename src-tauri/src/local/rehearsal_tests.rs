@@ -11,9 +11,13 @@
 //! our repositories.
 
 use super::*;
+use crate::local::agents::{self, AGENT_LABEL};
 use crate::local::bollard_engine::BollardEngine;
+use crate::local::engine::{image_repo, UploadFile};
 use crate::local::games::SystemLoopback;
+use crate::local::manifest::ImageRef;
 use crate::local::network::NetworkRuntime;
+use crate::local::onboarding::{self, AgentProfile};
 use crate::local::state::{LOCAL_CLIENT_ID, LOCAL_REDIRECT_URI};
 use crate::local::updates::{self, ApplyOptions, ApplyStatus, ChannelReport};
 use crate::local::{manifest, preflight};
@@ -41,7 +45,23 @@ const BEFORE_PROTO_NUMBERS: &[(&str, &str)] = &[
     ("flow", "v0.98.2"),
     ("combine", "v0.69.3"),
 ];
+/// What it ran before the image that holds both Adjutant runtimes.
+const BEFORE_BOTH_RUNTIMES: &[(&str, &str)] = &[
+    ("hive", "v0.75.0"),
+    ("flow", "v0.140.1"),
+    ("adjutant-native", "v0.87.0"),
+    ("adjutant-acp", "v0.87.0"),
+    ("adjutant-tools-updater", "v0.87.0"),
+];
 const REPO: &str = "rehearsal";
+/// Hive accounts: one with an API, one with a Claude subscription. Nothing
+/// listens at the first one's address, and the second has no sign-in.
+const API_ACCOUNT: &str = "rehearsal-api";
+const PLAN_ACCOUNT: &str = "rehearsal-plan";
+const NO_MODEL_SERVER: &str = "http://127.0.0.1:9/v1";
+/// A file in each of the agent's volumes: its workspace and its runner data.
+const KEPT: &str = "rehearsal-kept";
+const AGENT_FOLDERS: [&str; 2] = ["/workspace", "/state"];
 
 /// The cases share one engine and one set of container names.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -89,12 +109,15 @@ struct Before {
     head: String,
 }
 
-/// The embedded manifest with other versions of some services.
+/// The embedded manifest with other versions of some components.
 fn manifest_with(versions: &[(&str, &str)]) -> StackManifest {
     let mut m = target();
     for (name, version) in versions {
-        let s = m.services.iter_mut().find(|s| s.name == *name).unwrap();
-        s.image = format!("ghcr.io/work-fort/{name}:{version}");
+        let r = ImageRef {
+            image: format!("ghcr.io/work-fort/{name}:{version}"),
+            digest: None,
+        };
+        m.set_component_image(name, r);
     }
     m
 }
@@ -243,13 +266,109 @@ impl Rehearsal {
     }
 
     async fn update(&self) -> Result<updates::ApplyOutcome, String> {
+        self.update_with(&ApplyOptions::default()).await
+    }
+
+    async fn update_with(&self, opts: &ApplyOptions) -> Result<updates::ApplyOutcome, String> {
+        let control = agents::Services {
+            client: &self.client,
+            flow_url: self.url("flow", ""),
+            hive_url: self.url("hive", ""),
+            bearer: Box::new(|| Box::pin(async { Ok(self.sign_in().await.0) })),
+        };
         updates::apply(
             &self.updated_app(),
             &NetworkRuntime::default(),
-            &ApplyOptions::default(),
+            opts,
             ChannelReport::default(),
+            &control,
         )
         .await
+    }
+
+    /// Registers an agent on the API account, as the app does, and starts it.
+    async fn start_agent(&self, t: &str) {
+        let provider = json!({
+            "name": "rehearsal", "kind": "openai_compatible", "model": "none", "base_url": NO_MODEL_SERVER,
+        });
+        self.ask(t, Method::POST, "flow", "/v1/agent-providers", provider)
+            .await;
+        for account in [
+            json!({ "name": API_ACCOUNT, "kind": "openai-compatible", "base_url": NO_MODEL_SERVER }),
+            json!({ "name": PLAN_ACCOUNT, "kind": "claude-acp", "credential_ref": "rehearsal-claude" }),
+        ] {
+            self.ask(t, Method::POST, "hive", "/v1/catalog/accounts", account)
+                .await;
+        }
+        let profile = AgentProfile {
+            account: API_ACCOUNT.into(),
+            preset: None,
+            model: Some("none".into()),
+        };
+        onboarding::bootstrap(&self.client, &self.url("hive", ""), t, Some(&profile))
+            .await
+            .unwrap();
+    }
+
+    /// The agent's container.
+    async fn agent_container(&self) -> crate::local::engine::ContainerSummary {
+        let engine = &self.orch.engine;
+        let found = engine.list_containers(AGENT_LABEL, onboarding::AGENT_ID);
+        let mut found = found.await.unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
+    }
+
+    /// Saves the agent's profile with another account and applies it at once.
+    async fn switch_account(&self, t: &str, account: &str) {
+        let path = format!("/v1/agents/{}/profile", onboarding::AGENT_ID);
+        let body = json!({ "account": account, "model": "none", "apply_immediately": true });
+        let saved = self.ask(t, Method::PUT, "hive", &path, body).await;
+        say(format!(
+            "switched to {account}: pending {}, warnings {}",
+            saved["pending_reason"], saved["warnings"]
+        ));
+    }
+
+    /// Waits until the agent says that it runs its current profile on `runtime`.
+    async fn agent_applied(&self, t: &str, runtime: &str) -> Value {
+        let path = format!("/v1/agents/{}/profile", onboarding::AGENT_ID);
+        let mut last = Value::Null;
+        for _ in 0..90 {
+            last = self.get(t, "hive", &path).await;
+            let e = &last["effective"];
+            let applied = e["applied_profile_revision"].as_i64();
+            if applied.is_some()
+                && applied >= e["profile_revision"].as_i64()
+                && e["applied_runtime"] == runtime
+            {
+                say(format!("the agent runs revision {applied:?} on {runtime}"));
+                return last;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let name = self.agent_container().await.name;
+        let logs = self.orch.engine.logs(&name, LOG_TAIL_ON_ERROR).await;
+        panic!("the agent doesn't run its profile on {runtime}: {last}\n{logs:?}");
+    }
+
+    /// Waits until the agent's container handed over to `runtime`.
+    async fn agent_handed_over_to(&self, runtime: &str) {
+        let name = self.agent_container().await.name;
+        let line = format!("to {runtime}");
+        let mut logs = String::new();
+        for _ in 0..60 {
+            logs = self.orch.engine.logs(&name, 500).await.unwrap();
+            if logs
+                .lines()
+                .any(|l| l.contains("adjutant-supervise: switching from") && l.ends_with(&line))
+            {
+                say(format!("{name} handed over to {runtime}"));
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        panic!("{name} didn't hand over to {runtime}:\n{logs}");
     }
 
     fn url(&self, service: &str, path: &str) -> String {
@@ -761,6 +880,104 @@ async fn case_6_the_update_from_the_last_versions_keeps_the_data() {
         assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
         r.assert_updated().await;
         assert_eq!(r.orch.require_config().unwrap().game_port, port);
+        r.assert_data_kept(&before).await;
+    })
+    .await;
+}
+
+/// An agent moves from an API account to a subscription and back. There is no
+/// subscription here, so `adjutant-acp` can't start a session and doesn't
+/// report the profile; that it was started shows in the container's log.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real container engine: see .mise/tasks/test-local-engine"]
+async fn case_7_a_new_install_switches_an_agent_between_the_runtimes() {
+    rehearse("case 7", &[], |r| async move {
+        r.assert_updated().await;
+        let (token, _) = r.sign_in().await;
+        let t = token.as_str();
+        r.start_agent(t).await;
+        let both = r.orch.manifest.adjutant.native.reference();
+        assert_eq!(r.agent_container().await.image, both);
+        let profile = r.agent_applied(t, "adjutant-native").await;
+        assert_eq!(profile["runtime_switchable"], true, "{profile}");
+        let served = profile["served_runtimes"].as_array().unwrap();
+        for runtime in ["adjutant-native", "adjutant-acp"] {
+            assert!(served.contains(&json!(runtime)), "{profile}");
+        }
+
+        r.switch_account(t, PLAN_ACCOUNT).await;
+        r.agent_handed_over_to("adjutant-acp").await;
+
+        r.switch_account(t, API_ACCOUNT).await;
+        // Without a sign-in the agent may have been down, and Hive leaves such
+        // an agent asleep.
+        let path = format!("/v1/agents/{}/wake", onboarding::AGENT_ID);
+        r.ask(
+            t,
+            Method::POST,
+            "hive",
+            &path,
+            json!({ "reason": "rehearsal" }),
+        )
+        .await;
+        r.agent_applied(t, "adjutant-native").await;
+        assert_eq!(r.agent_container().await.image, both);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real container engine: see .mise/tasks/test-local-engine"]
+async fn case_8_the_update_moves_a_running_agent_to_the_image_with_both_runtimes() {
+    rehearse("case 8", BEFORE_BOTH_RUNTIMES, |r| async move {
+        let before = r.use_it().await;
+        let (token, _) = r.sign_in().await;
+        r.start_agent(&token).await;
+        r.agent_applied(&token, "adjutant-native").await;
+        let old = r.agent_container().await;
+        let old_image = r.orch.manifest.adjutant.native.reference();
+        assert_eq!(old.image, old_image);
+        let engine = &r.orch.engine;
+        for folder in AGENT_FOLDERS {
+            let file = UploadFile {
+                name: KEPT.into(),
+                data: folder.into(),
+                mode: 0o600,
+                uid: 1000,
+                gid: 1000,
+            };
+            engine
+                .upload_files(&old.name, folder, &[file])
+                .await
+                .unwrap();
+        }
+
+        // The agent runs, so the user is asked first.
+        let asked = r.update().await.unwrap();
+        assert_eq!(asked.status, ApplyStatus::NeedsConfirmation);
+        let outcome = r
+            .update_with(&ApplyOptions {
+                allow_active_workers: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, ApplyStatus::Updated);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        r.assert_updated().await;
+
+        let new = r.agent_container().await;
+        assert_eq!(new.image, target().adjutant.native.reference());
+        for folder in AGENT_FOLDERS {
+            let path = format!("{folder}/{KEPT}");
+            let kept = engine.read_file(&new.name, &path).await.unwrap();
+            assert_eq!(kept, folder.as_bytes(), "{path}");
+        }
+        let (token, _) = r.sign_in().await;
+        r.agent_applied(&token, "adjutant-native").await;
+        for old in [&old_image, &r.orch.manifest.adjutant.acp.reference()] {
+            let left = engine.list_images(image_repo(old)).await.unwrap();
+            assert!(left.is_empty(), "{left:?}");
+        }
         r.assert_data_kept(&before).await;
     })
     .await;

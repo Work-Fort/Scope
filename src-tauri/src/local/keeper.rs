@@ -31,12 +31,13 @@ use super::{LABEL_SERVICE, LABEL_SPEC, LABEL_VERSION, NETWORK};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Which Adjutant image a keeper runs.
+/// Which Adjutant image of the manifest a keeper runs. Each holds both runtimes;
+/// `ADJUTANT_RUNTIME` in [`KeeperDef::mode_env`] says which one starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeeperImage {
-    /// `adjutant-native`.
+    /// `adjutant.native`.
     Native,
-    /// `adjutant-acp`.
+    /// `adjutant.acp`.
     Acp,
 }
 
@@ -81,7 +82,10 @@ pub const AUTH_KEEPER: KeeperDef = KeeperDef {
     image: KeeperImage::Native,
     tools: false,
     tool_paths: &[],
-    mode_env: &[("ADJUTANT_AUTH_KEEPER", "true")],
+    mode_env: &[
+        ("ADJUTANT_RUNTIME", "adjutant-native"),
+        ("ADJUTANT_AUTH_KEEPER", "true"),
+    ],
     share_env: "ADJUTANT_AUTH_KEEPER_SHARE_DIR",
     hive_env: "HIVE_DEFAULT_KEEPER",
     flow_dir_env: "FLOW_LOCAL_AUTH_KEEPER_DIR",
@@ -93,7 +97,10 @@ pub const LOGIN_KEEPER: KeeperDef = KeeperDef {
     image: KeeperImage::Acp,
     tools: true,
     tool_paths: &[("CLAUDE_CODE_EXECUTABLE", "bin/claude")],
-    mode_env: &[("ADJUTANT_AUTH_KEEPER", "true")],
+    mode_env: &[
+        ("ADJUTANT_RUNTIME", "adjutant-acp"),
+        ("ADJUTANT_AUTH_KEEPER", "true"),
+    ],
     share_env: "ADJUTANT_AUTH_KEEPER_SHARE_DIR",
     hive_env: "HIVE_DEFAULT_LOGIN_KEEPER",
     flow_dir_env: "FLOW_LOCAL_LOGIN_KEEPER_DIR",
@@ -690,6 +697,7 @@ impl Orchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local::agents::tests::FakeControl;
     use crate::local::bootstrap::tests::{
         harness, test_config, AlwaysHealthy, Harness, AUTH_KEEPER_KEY, LOGIN_KEEPER_KEY,
     };
@@ -838,7 +846,7 @@ mod tests {
     async fn switch_on_creates_the_keeper_after_hive_with_its_key_in_the_state_volume() {
         let h = init(true, "vol-kp-on").await;
         let spec = h.engine.created(KEEPER);
-        assert_eq!(spec.image, "ghcr.io/work-fort/adjutant-native:v0.87.0");
+        assert_eq!(spec.image, "ghcr.io/work-fort/adjutant:v0.117.2");
         assert_eq!(
             spec.network,
             NetworkAttach::Named {
@@ -855,8 +863,9 @@ mod tests {
         );
         assert_eq!(
             spec.labels.get(LABEL_VERSION).map(String::as_str),
-            Some("v0.87.0")
+            Some("v0.117.2")
         );
+        assert_eq!(spec.env_value("ADJUTANT_RUNTIME"), Some("adjutant-native"));
         assert_eq!(spec.env_value("ADJUTANT_AUTH_KEEPER"), Some("true"));
         assert_eq!(
             spec.env_value("ADJUTANT_AUTH_KEEPER_SHARE_DIR"),
@@ -992,7 +1001,7 @@ mod tests {
             .adjutant
             .native
             .image
-            .replace("v0.87.0", "v0.87.1");
+            .replace("v0.117.2", "v0.117.3");
         h.orch.manifest.adjutant.native.image = native.clone();
         let u = updates::inspect(&h.orch, ChannelReport::default())
             .await
@@ -1000,12 +1009,13 @@ mod tests {
         let c = u.components.iter().find(|c| c.id == "auth-keeper").unwrap();
         assert!(c.pending);
         assert_eq!(c.reason.as_deref(), Some("new_version"));
-        assert_eq!(c.target.version.as_deref(), Some("v0.87.1"));
+        assert_eq!(c.target.version.as_deref(), Some("v0.117.3"));
         let out = updates::apply(
             &h.orch,
             &NetworkRuntime::default(),
             &ApplyOptions::default(),
             ChannelReport::default(),
+            &FakeControl::running(),
         )
         .await
         .unwrap();
@@ -1110,6 +1120,7 @@ mod tests {
             &NetworkRuntime::default(),
             &ApplyOptions::default(),
             ChannelReport::default(),
+            &FakeControl::running(),
         )
         .await
         .unwrap();
@@ -1419,7 +1430,7 @@ mod tests {
     async fn the_login_keeper_alone_runs_adjutant_acp_with_the_tools_read_only() {
         let h = init_with(false, true, "vol-lk-alone").await;
         let spec = h.engine.created(LOGIN);
-        assert_eq!(spec.image, "ghcr.io/work-fort/adjutant-acp:v0.87.0");
+        assert_eq!(spec.image, "ghcr.io/work-fort/adjutant:v0.117.2");
         assert_eq!(
             spec.network,
             NetworkAttach::Named {
@@ -1435,8 +1446,9 @@ mod tests {
         );
         assert_eq!(
             spec.labels.get(LABEL_VERSION).map(String::as_str),
-            Some("v0.87.0")
+            Some("v0.117.2")
         );
+        assert_eq!(spec.env_value("ADJUTANT_RUNTIME"), Some("adjutant-acp"));
         assert_eq!(spec.env_value("ADJUTANT_AUTH_KEEPER"), Some("true"));
         assert_eq!(
             spec.env_value("ADJUTANT_AUTH_KEEPER_SHARE_DIR"),
@@ -1531,18 +1543,14 @@ mod tests {
         let mut h = init_with(true, true, "vol-lk-both").await;
         h.engine.with(|s| {
             assert!(s.containers[KEEPER].running && s.containers[LOGIN].running);
-            assert!(s.containers[KEEPER]
-                .spec
-                .as_ref()
-                .unwrap()
-                .image
-                .contains("native"));
-            assert!(s.containers[LOGIN]
-                .spec
-                .as_ref()
-                .unwrap()
-                .image
-                .contains("acp"));
+            // One image; each keeper starts its own runtime of it.
+            let runtime = |n: &str| {
+                let spec = s.containers[n].spec.as_ref().unwrap();
+                assert!(spec.image.contains("/adjutant:"), "{}", spec.image);
+                spec.env_value("ADJUTANT_RUNTIME").map(String::from)
+            };
+            assert_eq!(runtime(KEEPER).as_deref(), Some("adjutant-native"));
+            assert_eq!(runtime(LOGIN).as_deref(), Some("adjutant-acp"));
             // The auth keeper gets no tools.
             let a = s.containers[KEEPER].spec.as_ref().unwrap();
             assert!(a.mounts.iter().all(|m| m.source != "vol-lk-both"));
@@ -1635,7 +1643,7 @@ mod tests {
             .adjutant
             .acp
             .image
-            .replace("v0.87.0", "v0.87.1");
+            .replace("v0.117.2", "v0.117.3");
         h.orch.manifest.adjutant.acp.image = acp.clone();
         let u = updates::inspect(&h.orch, ChannelReport::default())
             .await
@@ -1647,7 +1655,7 @@ mod tests {
             .unwrap();
         assert!(l.pending);
         assert_eq!(l.reason.as_deref(), Some("new_version"));
-        assert_eq!(l.target.version.as_deref(), Some("v0.87.1"));
+        assert_eq!(l.target.version.as_deref(), Some("v0.117.3"));
         let a = u.components.iter().find(|c| c.id == "auth-keeper").unwrap();
         assert!(!a.pending);
         assert!(u.active_workers.is_empty());
@@ -1657,6 +1665,7 @@ mod tests {
             &NetworkRuntime::default(),
             &ApplyOptions::default(),
             ChannelReport::default(),
+            &FakeControl::running(),
         )
         .await
         .unwrap();
@@ -1785,6 +1794,7 @@ mod tests {
             &NetworkRuntime::default(),
             &ApplyOptions::default(),
             ChannelReport::default(),
+            &FakeControl::running(),
         )
         .await
         .unwrap();

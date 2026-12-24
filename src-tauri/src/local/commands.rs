@@ -1,5 +1,6 @@
 //! Tauri commands of Local WorkFort (desktop only).
 
+use super::agents;
 use super::apps::{
     self, AppInstallInputs, AppInstallSpec, AppManager, AppStatus, InstallResult, OidcContext,
     PylonProbe,
@@ -488,6 +489,7 @@ pub async fn get_local_stack_updates(
 pub async fn apply_local_stack_updates(
     app: AppHandle,
     local: State<'_, LocalState>,
+    state: State<'_, AppState>,
     allow_active_workers: Option<bool>,
 ) -> Result<ApplyOutcome, String> {
     let _op = local.op.lock().await;
@@ -498,7 +500,18 @@ pub async fn apply_local_stack_updates(
     let opts = ApplyOptions {
         allow_active_workers: allow_active_workers.unwrap_or(false),
     };
-    let outcome = updates::apply(&orch, &net, &opts, channel).await?;
+    let (flow_url, hive_url) = match local.config()? {
+        Some(cfg) => (service_url(&cfg, "flow"), service_url(&cfg, "hive")),
+        None => Default::default(), // `apply` refuses without an install
+    };
+    let state: &AppState = &state;
+    let control = agents::Services {
+        client: &local.client,
+        flow_url,
+        hive_url,
+        bearer: Box::new(move || Box::pin(bearer(state, LOCAL_FORT_ID))),
+    };
+    let outcome = updates::apply(&orch, &net, &opts, channel, &control).await?;
     if outcome.status == ApplyStatus::Updated {
         if let Some(c) = fetched {
             // Later starts keep the channel's images.

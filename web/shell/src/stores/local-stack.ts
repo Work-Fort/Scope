@@ -29,6 +29,7 @@ export const UPDATE_STEPS = [
   { step: 'tools', label: 'Update agent tools' },
   { step: 'recreate', label: 'Recreate containers' },
   { step: 'health', label: 'Health checks' },
+  { step: 'agents', label: 'Restart agents' },
   { step: 'prune', label: 'Remove old images' },
 ] as const;
 
