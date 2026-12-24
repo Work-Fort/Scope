@@ -50,6 +50,7 @@ export function installTauriMock(): void {
   const callbacks = new Map<number, (data: unknown) => unknown>();
   const listeners = new Map<string, { eventId: number; handler: number }[]>();
   w.__tauriInvokes = [] as string[];
+  w.__tauriCalls = [] as { cmd: string; args: any }[];
   w.__TAURI_INTERNALS__ = {
     metadata: {
       currentWindow: { label: 'main' },
@@ -69,6 +70,7 @@ export function installTauriMock(): void {
     convertFileSrc: (path: string) => path,
     async invoke(cmd: string, args: any) {
       w.__tauriInvokes.push(cmd);
+      w.__tauriCalls.push({ cmd, args });
       switch (cmd) {
         case 'plugin:event|listen': {
           const eventId = next++;
@@ -88,7 +90,9 @@ export function installTauriMock(): void {
           return { port: 9, secret: 'test' };
         case 'check_oidc_session':
           return { authenticated: true, identity: { role: 'user' } };
+        // The shell sends writes through Rust: the stand-in server has to see them.
         case 'proxy_http':
+          await w.__serverMarkRead(args.path);
           return { status: 204, content_type: '', body: '' };
         // Stand-in for the crash-safe `last-location.json`: kept apart from
         // the shell's own `localStorage` key so specs can drop one of them.
@@ -125,7 +129,7 @@ interface ServerNotification {
   service: string;
   title: string;
   body?: string;
-  urgency: 'passive' | 'active';
+  urgency: 'passive' | 'active' | 'critical';
   route?: string;
   read: boolean;
   created_at: string;
@@ -169,7 +173,10 @@ export class ShellHarness {
     const { page } = this;
     await page.clock.install();
     await page.addInitScript(installProbes);
-    if (this.mode === 'tauri') await page.addInitScript(installTauriMock);
+    if (this.mode === 'tauri') {
+      await page.exposeFunction('__serverMarkRead', (path: string) => this.serverMarkRead(path));
+      await page.addInitScript(installTauriMock);
+    }
 
     await page.routeWebSocket(/\/ws\/shell$/, (ws) => {
       this.sockets.push(ws);
@@ -184,13 +191,20 @@ export class ShellHarness {
       (route) => {
         const unread = this.notifications.filter((n) => !n.read).length;
         return route.fulfill({
-          json: { notifications: [...this.notifications].reverse().slice(0, 20), unread },
+          json: {
+            notifications: [...this.notifications].reverse().slice(0, 20),
+            unread,
+            critical: this.notifications.filter((n) => !n.read && n.urgency === 'critical').reverse(),
+          },
         });
       },
     );
     await page.route(
       (url) => /^\/api\/notifications\/.+\/read$|^\/api\/notifications\/read$/.test(url.pathname),
-      (route) => route.fulfill({ status: 204 }),
+      (route) => {
+        this.serverMarkRead(new URL(route.request().url()).pathname);
+        return route.fulfill({ status: 204 });
+      },
     );
     await page.route(
       (url) => url.pathname.startsWith(`/forts/${FORT}/api/`),
@@ -229,9 +243,13 @@ export class ShellHarness {
   /** Waits until the shell shows its nav bar and opened `/ws/shell` (and, in tauri mode, its listeners). */
   async waitForShell(): Promise<void> {
     await expect(this.page.locator('.notification-bell')).toBeVisible();
-    await expect.poll(() => this.sockets.length).toBeGreaterThan(0);
+    const android = await this.page.evaluate(() => 'WorkFortAndroid' in window);
+    // Android gets its notifications from the service, not from `/ws/shell`.
+    if (!android) {
+      await expect.poll(() => this.sockets.length).toBeGreaterThan(0);
+    }
     if (this.mode === 'tauri') {
-      for (const ev of ['workfort://notification', 'workfort://notifications-read', 'workfort://open-route']) {
+      for (const ev of ['workfort://notification', 'workfort://notifications-read', ...(android ? [] : ['workfort://open-route'])]) {
         await expect
           .poll(() => this.page.evaluate((e) => (window as any).__tauriListening(e), ev))
           .toBe(true);
@@ -265,6 +283,50 @@ export class ShellHarness {
     const ws = this.sockets.at(-1);
     if (!ws) throw new Error('no /ws/shell socket');
     ws.send(JSON.stringify(frame));
+  }
+
+  /** Delivers one critical notification the way this mode receives them. */
+  async sendCritical(title: string, body: string): Promise<number> {
+    const n: ServerNotification = {
+      id: this.nextId++,
+      service: 'sharkfin',
+      title,
+      body,
+      urgency: 'critical',
+      route: '/chat?channel=A&seq=7',
+      read: false,
+      created_at: new Date().toISOString(),
+    };
+    this.notifications.push(n);
+    if (this.mode === 'tauri') {
+      await this.page.evaluate((p) => (window as any).__tauriEmit('workfort://notification', p), {
+        ...n,
+        source_id: n.id + 5000,
+        channel: 'A',
+      });
+    } else {
+      this.wsSend({ type: 'notification', data: n });
+    }
+    return n.id;
+  }
+
+  /** Handles a read request as the server does: "mark all read" leaves the critical ones. */
+  private serverMarkRead(path: string): void {
+    const match = /^\/api\/notifications\/(?:(\d+)\/)?read$/.exec(path);
+    if (!match) return;
+    for (const n of this.notifications) {
+      if (match[1] ? n.id === Number(match[1]) : n.urgency !== 'critical') n.read = true;
+    }
+  }
+
+  /** Whether the server has the notification as read. */
+  isReadOnServer(id: number): boolean {
+    return this.notifications.some((n) => n.id === id && n.read);
+  }
+
+  /** Marks a notification read on the server only, as another device does. */
+  markReadElsewhere(id: number): void {
+    for (const n of this.notifications) if (n.id === id) n.read = true;
   }
 
   private newNotification(channel: string, seq: number): ServerNotification {

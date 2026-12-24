@@ -16,6 +16,8 @@ object BellNative {
 
     @JvmStatic private external fun applyFrame(db: String, service: String, frame: String): Boolean
 
+    @JvmStatic private external fun markRead(db: String, service: String, sourceId: Long): Boolean
+
     /** The service also runs without the Tauri activity, which otherwise loads the library. */
     private val loaded: Boolean by lazy {
         try {
@@ -35,6 +37,20 @@ object BellNative {
         if (!loaded) return false
         return try {
             applyFrame(File(context.dataDir, DB_NAME).path, service, frame)
+        } catch (e: UnsatisfiedLinkError) {
+            Log.w(TAG, "bell unavailable")
+            false
+        }
+    }
+
+    /**
+     * Marks the notification of [service]'s message [sourceId] read, and updates the bell
+     * if the shell runs. Blocks on the database: call it off the main thread.
+     */
+    fun markRead(context: Context, service: String, sourceId: Long): Boolean {
+        if (!loaded) return false
+        return try {
+            markRead(File(context.dataDir, DB_NAME).path, service, sourceId)
         } catch (e: UnsatisfiedLinkError) {
             Log.w(TAG, "bell unavailable")
             false

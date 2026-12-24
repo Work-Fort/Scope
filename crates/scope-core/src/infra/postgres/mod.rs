@@ -23,6 +23,7 @@ impl PostgresStore {
             include_str!("../../../migrations/postgres/003_oidc_pylon_tokens.sql"),
             include_str!("../../../migrations/postgres/004_notification_source.sql"),
             include_str!("../../../migrations/postgres/005_notification_cursors.sql"),
+            include_str!("../../../migrations/postgres/006_notification_urgency_open.sql"),
         ] {
             for statement in migration.split(';') {
                 let stmt = statement.trim();
@@ -36,17 +37,22 @@ impl PostgresStore {
     }
 }
 
-fn urgency_to_str(u: Urgency) -> &'static str {
-    match u {
-        Urgency::Passive => "passive",
-        Urgency::Active => "active",
-    }
-}
+fn notification_from_row(row: &sqlx::postgres::PgRow) -> Notification {
+    let created_at: chrono::DateTime<chrono::Utc> = row.get("created_at");
 
-fn str_to_urgency(s: &str) -> Urgency {
-    match s {
-        "active" => Urgency::Active,
-        _ => Urgency::Passive,
+    Notification {
+        id: Some(row.get("id")),
+        service: row.get("service"),
+        title: row.get("title"),
+        body: row.get("body"),
+        urgency: Urgency::from_wire(row.get("urgency")),
+        route: row.get("route"),
+        read: row.get("read"),
+        created_at,
+        source_id: row.get("source_id"),
+        source_channel: row.get("source_channel"),
+        source_channel_uuid: row.get("source_channel_uuid"),
+        sound: None,
     }
 }
 
@@ -199,7 +205,7 @@ impl Store for PostgresStore {
         .bind(&n.service)
         .bind(&n.title)
         .bind(&n.body)
-        .bind(urgency_to_str(n.urgency))
+        .bind(n.urgency.as_str())
         .bind(&n.route)
         .bind(n.created_at)
         .bind(n.source_id)
@@ -230,7 +236,7 @@ impl Store for PostgresStore {
         .bind(&n.service)
         .bind(&n.title)
         .bind(&n.body)
-        .bind(urgency_to_str(n.urgency))
+        .bind(n.urgency.as_str())
         .bind(&n.route)
         .bind(n.created_at)
         .bind(n.source_id)
@@ -268,26 +274,23 @@ impl Store for PostgresStore {
             .await?
         };
 
-        let mut notifications = Vec::with_capacity(rows.len());
-        for row in rows {
-            let created_at: chrono::DateTime<chrono::Utc> = row.get("created_at");
+        Ok(rows.iter().map(notification_from_row).collect())
+    }
 
-            notifications.push(Notification {
-                id: Some(row.get("id")),
-                service: row.get("service"),
-                title: row.get("title"),
-                body: row.get("body"),
-                urgency: str_to_urgency(row.get("urgency")),
-                route: row.get("route"),
-                read: row.get("read"),
-                created_at,
-                source_id: row.get("source_id"),
-                source_channel: row.get("source_channel"),
-                source_channel_uuid: row.get("source_channel_uuid"),
-                sound: None,
-            });
-        }
-        Ok(notifications)
+    async fn list_unread_critical(
+        &self,
+        limit: i64,
+    ) -> crate::domain::ports::Result<Vec<Notification>> {
+        let rows = sqlx::query(
+            "SELECT id, service, title, body, urgency, route, read, created_at, \
+             source_id, source_channel, source_channel_uuid \
+             FROM notifications WHERE read = false AND urgency = 'critical' \
+             ORDER BY id DESC LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(notification_from_row).collect())
     }
 
     async fn unread_count(&self) -> crate::domain::ports::Result<i64> {
@@ -298,7 +301,7 @@ impl Store for PostgresStore {
     }
 
     async fn mark_read(&self, up_to_id: i64) -> crate::domain::ports::Result<()> {
-        sqlx::query("UPDATE notifications SET read = true WHERE id <= $1 AND read = false")
+        sqlx::query("UPDATE notifications SET read = true WHERE id <= $1 AND read = false AND urgency <> 'critical'")
             .bind(up_to_id)
             .execute(&self.pool)
             .await?;
@@ -312,6 +315,22 @@ impl Store for PostgresStore {
                 .execute(&self.pool)
                 .await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn mark_source_read(
+        &self,
+        service: &str,
+        source_id: i64,
+    ) -> crate::domain::ports::Result<Vec<i64>> {
+        let rows = sqlx::query(
+            "UPDATE notifications SET read = true \
+             WHERE read = false AND service = $1 AND source_id = $2 RETURNING id",
+        )
+        .bind(service)
+        .bind(source_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| r.get("id")).collect())
     }
 
     async fn mark_read_by_source(
@@ -658,5 +677,45 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn critical_stays_unread_until_read_by_itself() {
+        let _db = DB.lock().await;
+        let Some(store) = store().await else {
+            eprintln!("SCOPE_TEST_POSTGRES_URL unset; skipping");
+            return;
+        };
+        let plain = insert(&store, "sharkfin", "ops", None, 1).await;
+        let mut ids = Vec::new();
+        for source_id in [2, 3] {
+            let critical = Notification {
+                id: None,
+                service: "sharkfin".into(),
+                title: "t".into(),
+                body: None,
+                urgency: Urgency::Critical,
+                route: None,
+                read: false,
+                created_at: Utc::now(),
+                source_id: Some(source_id),
+                source_channel: Some("ops".into()),
+                source_channel_uuid: None,
+                sound: None,
+            };
+            let id = store.insert_notification_if_new(&critical).await.unwrap();
+            ids.push(id.unwrap());
+        }
+        store.mark_read(ids[1]).await.unwrap();
+        assert!(!store.mark_one_read(plain).await.unwrap());
+        let unread = store.list_unread_critical(10).await.unwrap();
+        assert!(unread.iter().all(|n| n.urgency == Urgency::Critical));
+        let unread: Vec<_> = unread.into_iter().filter_map(|n| n.id).collect();
+        assert_eq!(unread, vec![ids[1], ids[0]]);
+
+        let read = store.mark_source_read("sharkfin", 3).await.unwrap();
+        assert_eq!(read, vec![ids[1]]);
+        assert!(store.mark_one_read(ids[0]).await.unwrap());
+        assert_eq!(store.unread_count().await.unwrap(), 0);
     }
 }

@@ -212,6 +212,7 @@ class MainActivity : TauriActivity() {
                 }
             }
             "open" -> {
+                CriticalRef.from(intent.extras)?.let { CriticalDismissReceiver.handled(this, it) }
                 val route = data.getQueryParameter("route") ?: return
                 // Kept until the page takes it: a page that isn't loaded yet
                 // misses the event and reads it with consumePendingRoute(). A

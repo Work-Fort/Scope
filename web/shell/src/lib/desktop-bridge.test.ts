@@ -36,6 +36,14 @@ describe('shouldShowNative', () => {
 });
 
 describe('toShellNotification', () => {
+  it('keeps the urgency tier; an unknown one is active', () => {
+    const urgency = (u: string) =>
+      toShellNotification({ service: 's', title: 't', urgency: u, created_at: '' }, -1).urgency;
+    expect(['passive', 'active', 'critical', 'later', ''].map(urgency)).toEqual([
+      'passive', 'active', 'critical', 'active', 'passive',
+    ]);
+  });
+
   const base = { service: 'flow', title: 'Deploy', urgency: 'active' as const, created_at: '2026-12-18T10:00:00Z' };
   it('keeps a valid sound key and drops anything else', () => {
     expect(toShellNotification({ ...base, id: 3, sound: 'deploy' }, -1)).toMatchObject({ id: 3, sound: 'deploy' });

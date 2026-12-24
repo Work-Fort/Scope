@@ -17,7 +17,7 @@ async function openNotificationsTab(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Menu' }).click();
   await page.getByText('Settings…').click();
   await page.locator('void-tabs-trigger[value="notifications"]').click();
-  await expect(page.locator('void-tabs-content[value="notifications"] void-rows')).toBeVisible();
+  await expect(page.locator('void-tabs-content[value="notifications"] void-rows').last()).toBeVisible();
 }
 
 async function setScheme(page: Page, scheme: 'light' | 'dark'): Promise<void> {

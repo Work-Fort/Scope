@@ -8607,13 +8607,14 @@ dependencies = [
  "url",
  "webkit2gtk",
  "windows-sys 0.61.2",
+ "zbus 5.14.0",
  "zeroize",
 ]
 
 [[package]]
 name = "workfort-proto"
 version = "0.0.0"
-source = "git+https://github.com/Work-Fort/Proto?tag=v0.62.0#574d5460067445ada2070be7983178323dbe0ab8"
+source = "git+https://github.com/Work-Fort/Proto?tag=v0.67.0#ab0befc204156920f11486a01beeabf8a3bb32e1"
 dependencies = [
  "chrono",
  "pbjson",

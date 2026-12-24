@@ -13,6 +13,48 @@ const n = (id: number, read = false): ReadableNotification => ({ id, read });
 const seeded = () =>
   applySnapshot(emptyBellState<ReadableNotification>(), [n(3), n(2), n(1, true)], 30);
 
+describe('critical notifications', () => {
+  const crit = (id: number, read = false): ReadableNotification => ({ id, read, urgency: 'critical' });
+  const ids = (list: ReadableNotification[]) => list.map((x) => x.id);
+  const withCritical = () => applyNotification(applyNotification(seeded(), crit(4)), n(5));
+
+  it('stay unread, and counted, through "mark all read"', () => {
+    const all = applyMarkAllRead(withCritical());
+    expect(ids(all.critical)).toEqual([4]);
+    expect(all.unread).toBe(1);
+    expect(all.list.filter((x) => !x.read).map((x) => x.id)).toEqual([4]);
+
+    const read = applyReadUpdate(all, { read_ids: [4] });
+    expect(read.critical).toEqual([]);
+    expect(read.unread).toBe(0);
+    expect(applyReadUpdate(read, { read_ids: [4] }).unread).toBe(0);
+  });
+
+  it('are kept when newer ones push them out of the list page', () => {
+    const page = [n(30), n(29)];
+    const s = applySnapshot(withCritical(), page, 3, [crit(4)]);
+    expect(ids(s.critical)).toEqual([4]);
+    const read = applyReadUpdate(s, { read_ids: [4] });
+    expect(read.critical).toEqual([]);
+    expect(read.unread).toBe(2);
+  });
+
+  it('take the snapshot as the truth but keep the object already shown', () => {
+    const s = withCritical();
+    const next = applySnapshot(s, [n(5), crit(4)], 2, [crit(6), crit(4)]);
+    expect(ids(next.critical)).toEqual([6, 4]);
+    expect(next.critical[1]).toBe(s.critical[0]);
+    expect(applySnapshot(next, [n(5)], 1, []).critical).toEqual([]);
+    // A server that sends no `critical` list: the page's own unread ones.
+    expect(ids(applySnapshot(s, [crit(8), crit(7, true)], 1).critical)).toEqual([8]);
+  });
+
+  it('do not appear when they were read before they arrived', () => {
+    const early = applyReadUpdate(seeded(), { read_ids: [9] });
+    expect(applyNotification(early, crit(9)).critical).toEqual([]);
+  });
+});
+
 describe('bell reducer', () => {
   it('decrements once per newly read id', () => {
     const next = applyReadUpdate(seeded(), { read_ids: [2] });

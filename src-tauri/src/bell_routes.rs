@@ -12,6 +12,8 @@ pub type RouteResponse = (u16, String, String);
 
 const LIST_PATH: &str = "/api/notifications";
 const DEFAULT_LIMIT: i64 = 20;
+/// Most unread critical notifications sent with a list.
+const MAX_CRITICAL: i64 = 100;
 
 /// Handles a bell request, or returns `None` when `path` is not a bell endpoint.
 pub async fn handle(
@@ -71,6 +73,7 @@ async fn list(store: &dyn Store, query: Option<&str>) -> RouteResponse {
         Ok(notifications) => json(serde_json::json!({
             "notifications": notifications,
             "unread": store.unread_count().await.unwrap_or(0),
+            "critical": store.list_unread_critical(MAX_CRITICAL).await.unwrap_or_default(),
         })),
         Err(e) => text(500, e.to_string()),
     }
