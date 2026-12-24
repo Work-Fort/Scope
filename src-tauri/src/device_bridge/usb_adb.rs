@@ -231,7 +231,7 @@ fn usb_error(step: &str, e: nusb::Error) -> io::Error {
 /// Whether a program holds a USB interface through usbfs, from the driver bound
 /// to it in sysfs: `<device>/<device>:<configuration>.<interface>/driver`.
 /// Only reads links, so it neither claims nor disturbs the interface.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 fn claimed_through_usbfs(device: &std::path::Path, interface: u8) -> Option<bool> {
     let prefix = format!("{}:", device.file_name()?.to_str()?);
     let suffix = format!(".{interface}");
