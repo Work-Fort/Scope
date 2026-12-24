@@ -10,12 +10,17 @@ import {
   BrowserCheckState,
   CreateBrowserCheckRequestSchema,
   CreateBrowserCheckResponseSchema,
+  CreateRouteRequestSchema,
   fromWireJson,
   GetBrowserCheckResponseSchema,
+  ListRoutesResponseSchema,
+  RouteAccessMode,
+  RouteProtocol,
   toWireJson,
   type BrowserCheck,
 } from '@workfort/proto';
 import { create, type JsonValue } from '@bufbuild/protobuf';
+import type { AppBuild } from './app-launch';
 import { AppLaunchError } from './app-launch-error';
 import { LOCAL_FORT } from './local-onboarding';
 import { isTauriDesktop, localGames, localOpenGame, type LocalBrowser, type LocalGames } from './mobile';
@@ -95,13 +100,13 @@ export class BrowserUnfitError extends AppLaunchError {
   }
 }
 
-// --- The check ---------------------------------------------------------------
+// --- Pylon -------------------------------------------------------------------
 
 async function askPylon(fort: string, path: string, init: RequestInit): Promise<JsonValue> {
   let res: Response;
   let body: unknown;
   try {
-    res = await fetch(`/forts/${encodeURIComponent(fort)}/api/browser-checks${path}`, {
+    res = await fetch(`/forts/${encodeURIComponent(fort)}/api${path}`, {
       cache: 'no-store',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       ...init,
@@ -122,6 +127,55 @@ async function askPylon(fort: string, path: string, init: RequestInit): Promise<
     else if (res.status >= 502 && res.status <= 504) code = 'unreachable';
   }
   throw new AppLaunchError(code);
+}
+
+/**
+ * Pylon opens a game only at the address in the game's route. On other forts an
+ * operator makes the routes; here the first Play does. A route stays as it is:
+ * the browser keeps what a game stores under its address.
+ */
+async function ensureRoute(fort: string, build: AppBuild, port: number): Promise<void> {
+  let pageToken = '';
+  do {
+    const query = new URLSearchParams({ project_id: build.projectId, limit: '100' });
+    if (pageToken) query.set('page_token', pageToken);
+    const answer = await askPylon(fort, `/routes?${query}`, {});
+    let page;
+    try {
+      page = fromWireJson(ListRoutesResponseSchema, answer);
+    } catch {
+      throw new AppLaunchError('');
+    }
+    const found = page.routes.some((r) => {
+      const to = r.upstream?.kind;
+      return (
+        r.projectId === build.projectId &&
+        r.access?.mode === RouteAccessMode.TICKET &&
+        to?.case === 'staticBundle' &&
+        to.value.appId === build.appId
+      );
+    });
+    if (found) return;
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+
+  const label = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const request = create(CreateRouteRequestSchema, {
+    route: {
+      projectId: build.projectId,
+      listener: { protocol: RouteProtocol.HTTP, port, match: { host: `app-${label}.localhost` } },
+      upstream: { kind: { case: 'staticBundle', value: { appId: build.appId, digest: build.digest } } },
+      access: { mode: RouteAccessMode.TICKET },
+    },
+  });
+  await askPylon(fort, '/routes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(toWireJson(CreateRouteRequestSchema, request)),
+  }).catch((e) => {
+    // Another window made it first.
+    if (!(e instanceof AppLaunchError && e.code === 'listener_conflict')) throw e;
+  });
 }
 
 function decoded(read: () => BrowserCheck | undefined): BrowserCheck {
@@ -148,7 +202,7 @@ export async function openGameUrl(url: string, browser: LocalBrowser | undefined
 /** Opens the check page and waits for Pylon's verdict. */
 async function check(fort: string, browser: LocalBrowser | undefined): Promise<BrowserCheck> {
   const request = toWireJson(CreateBrowserCheckRequestSchema, create(CreateBrowserCheckRequestSchema));
-  const made = await askPylon(fort, '', {
+  const made = await askPylon(fort, '/browser-checks', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(request),
@@ -157,7 +211,7 @@ async function check(fort: string, browser: LocalBrowser | undefined): Promise<B
   await openGameUrl(now.url, browser);
   for (let n = 0; n < MAX_POLLS && running(now); n++) {
     await new Promise((done) => setTimeout(done, POLL_MS));
-    const read = await askPylon(fort, `/${encodeURIComponent(now.id)}`, {});
+    const read = await askPylon(fort, `/browser-checks/${encodeURIComponent(now.id)}`, {});
     now = decoded(() => fromWireJson(GetBrowserCheckResponseSchema, read).check);
   }
   return now;
@@ -170,6 +224,7 @@ async function check(fort: string, browser: LocalBrowser | undefined): Promise<B
  */
 export async function readyBrowser(
   fort: string,
+  build: AppBuild,
   picked: string | undefined,
   onCheck: () => void,
 ): Promise<{ port: number; browser: LocalBrowser | undefined }> {
@@ -178,6 +233,8 @@ export async function readyBrowser(
   });
   if (!now.ready || now.port === null) throw new AppLaunchError('local_not_ready');
   const { port } = now;
+  // Also before a check: without any route Pylon refuses to check.
+  await ensureRoute(fort, build, now.listen_port);
   const find = (id: string | null | undefined) => now.browsers.find((b) => b.id === id);
   const { passed, chosen } = remembered();
   const browser = picked ? find(picked) : (find(chosen) ?? find(now.default_browser));

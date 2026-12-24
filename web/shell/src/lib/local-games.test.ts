@@ -9,6 +9,12 @@ const GAME_URL = `http://k7q2m9.localhost:${PORT}/.well-known/workfort/app-launc
 const BUILD = { projectId: 'prj_1', appId: 'app_1', digest: 'a'.repeat(64) };
 const CHROME = { id: 'chrome', name: 'Google Chrome' };
 const FIREFOX = { id: 'firefox', name: 'Firefox' };
+const ROUTE = {
+  id: 'rte_1',
+  project_id: 'prj_1',
+  upstream: { static_bundle: { app_id: 'app_1', digest: 'b'.repeat(64) } },
+  access: { mode: 'ROUTE_ACCESS_MODE_TICKET' },
+};
 const SAFARI = { id: 'safari', name: 'Safari' };
 
 /** What happened, in order. */
@@ -18,6 +24,8 @@ let games: Record<string, unknown>;
 let verdict: (browser: string) => Record<string, unknown>;
 let gameUrl: string;
 let created: () => Response;
+let routes: (query: string) => Response;
+let made: () => Response;
 let checked: string;
 
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -39,10 +47,12 @@ beforeEach(() => {
   localStorage.clear();
   resetLocalGames();
   log = [];
-  games = { ready: true, port: PORT, browsers: [CHROME, FIREFOX, SAFARI], default_browser: 'chrome' };
+  games = { ready: true, port: PORT, listen_port: 17000, browsers: [CHROME, FIREFOX, SAFARI], default_browser: 'chrome' };
   verdict = () => ({ state: 'BROWSER_CHECK_STATE_PASSED' });
   gameUrl = GAME_URL;
   created = () => answer({ check: { id: 'chk_1', url: CHECK_URL, state: 'BROWSER_CHECK_STATE_PENDING' } }, 201);
+  routes = () => answer({ routes: [ROUTE] });
+  made = () => answer({ route: ROUTE }, 201);
   window.__TAURI_INTERNALS__ = {
     invoke: vi.fn(async (cmd: string, args: any) => {
       if (cmd === 'local_games') return games;
@@ -65,6 +75,11 @@ beforeEach(() => {
         log.push('ticket');
         return answer({ launch_url: gameUrl, app_domain: 'localhost' });
       }
+      if (url === '/forts/local/api/routes') {
+        log.push(`route ${String(init.body)}`);
+        return made();
+      }
+      if (url.startsWith('/forts/local/api/routes?')) return routes(url.split('?')[1]);
       throw new Error(`unexpected ${url}`);
     }),
   );
@@ -118,6 +133,45 @@ describe('games on Local WorkFort', () => {
     await run();
     expect(log.filter((l) => l === 'open check in default')).toHaveLength(2);
     expect(log.at(-1)).toBe('open game in default');
+  });
+
+  it('gives a game its address before the check, once', async () => {
+    // Not this game's: another access mode, another app.
+    const others = [
+      { ...ROUTE, access: { mode: 'ROUTE_ACCESS_MODE_AUTHENTICATED' } },
+      { ...ROUTE, upstream: { static_bundle: { app_id: 'app_2', digest: 'b'.repeat(64) } } },
+    ];
+    routes = () => answer({ routes: others });
+    expect(await run()).toBeNull();
+    expect(log.slice(1)).toEqual(['checking', 'open check in chrome', 'ticket', 'open game in chrome']);
+    expect(JSON.parse(log[0].slice('route '.length))).toEqual({
+      route: {
+        project_id: 'prj_1',
+        listener: {
+          protocol: 'ROUTE_PROTOCOL_HTTP',
+          port: 17000,
+          match: { host: expect.stringMatching(/^app-[0-9a-f]{16}\.localhost$/) },
+        },
+        upstream: { static_bundle: { app_id: 'app_1', digest: BUILD.digest } },
+        access: { mode: 'ROUTE_ACCESS_MODE_TICKET' },
+      },
+    });
+
+    // On a later page of the list.
+    routes = (q) => (q.includes('page_token=p2') ? answer({ routes: [ROUTE] }) : answer({ routes: others, next_page_token: 'p2' }));
+    log = [];
+    expect(await run()).toBeNull();
+    expect(log).toEqual(['ticket', 'open game in chrome']);
+  });
+
+  it('goes on when another window made the address, and stops at any other refusal', async () => {
+    routes = () => answer({});
+    made = () => answer({ code: 'listener_conflict' }, 409);
+    expect(await run()).toBeNull();
+    made = () => answer({ code: 'not_allowed' }, 403);
+    log = [];
+    expect((await run()).code).toBe('not_allowed');
+    expect(log).toHaveLength(1);
   });
 
   it('goes back to the default browser when the picked one is gone', async () => {

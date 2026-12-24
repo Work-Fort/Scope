@@ -912,9 +912,9 @@ mod tests {
         assert_eq!(pylon.kind, ComponentKind::Service);
         assert_eq!(
             pylon.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.21.0")
+            Some("v0.39.0")
         );
-        assert_eq!(pylon.target.version.as_deref(), Some("v0.21.0"));
+        assert_eq!(pylon.target.version.as_deref(), Some("v0.39.0"));
         let acp = u.component("adjutant-acp").unwrap();
         assert_eq!(acp.kind, ComponentKind::WorkerRuntime);
         assert!(!acp.pending);
@@ -966,7 +966,7 @@ mod tests {
         // The same tag was pulled again and now names another image.
         h.engine.with(|s| {
             s.image_ids.insert(
-                "ghcr.io/work-fort/combine:v0.33.1".into(),
+                "ghcr.io/work-fort/combine:v0.72.1".into(),
                 "sha256:new".into(),
             )
         });
@@ -1140,7 +1140,7 @@ mod tests {
         // Superseded images went; the targets and in-use images stayed.
         let removed = h.engine.with(|s| s.removed_images.clone());
         assert!(removed.contains(&old_acp.to_string()), "{removed:?}");
-        assert!(removed.contains(&"ghcr.io/work-fort/pylon:v0.21.0".to_string()));
+        assert!(removed.contains(&"ghcr.io/work-fort/pylon:v0.39.0".to_string()));
         for kept in [
             "ghcr.io/work-fort/pylon:v0.20.1",
             "ghcr.io/work-fort/hive:v0.75.0",

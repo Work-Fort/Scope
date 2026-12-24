@@ -101,6 +101,8 @@ on `127.0.0.1`, never under `.localhost`, because a game must be on another site
   update or start that brings the versions: Pylon and Combine stop, `local-init --app-gateway` runs with an empty seed
   volume for Combine, Combine starts with it, then without it, and the volume is deleted. `app_gateway` in `config.json`
   is set last. Until then every start or update begins again, so an interrupted one is repaired by repeating it.
+- **Addresses:** Pylon opens a game only through a `ticket` route (`<label>.localhost`, the game port, the build). The first
+  Play of a game makes its route with a random label (`/v1/routes`), and it stays: the browser stores data per address.
 - **Browser check:** before the first game opens in a browser, the shell starts a check at Pylon (`/v1/browser-checks`),
   opens its page in the default browser (`local_open_game`) and reads the result. If the browser fails, the player can
   try another installed one, which is checked too and then used for games. The app remembers browsers that passed.

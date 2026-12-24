@@ -32,6 +32,32 @@ pub async fn launch(
     call_pylon(state, fort, stored, "POST", "/api/apps/launch", body).await
 }
 
+/// `GET` and `POST /forts/local/api/routes`: lists and creates routes on Local
+/// WorkFort's Pylon (`workfort.pylon.v1` `route.proto`). Changing and deleting
+/// them isn't offered.
+pub async fn routes(
+    state: &AppState,
+    fort: &str,
+    stored: &StoredOidcSession,
+    method: &str,
+    rest: &str,
+    query: Option<&str>,
+    body: Option<&[u8]>,
+) -> Option<(u16, String, String)> {
+    if rest != "/" {
+        return None;
+    }
+    let (method, path) = match method.to_ascii_uppercase().as_str() {
+        "GET" => match query.filter(|q| !q.is_empty()) {
+            Some(q) => ("GET", format!("/v1/routes?{q}")),
+            None => ("GET", "/v1/routes".to_string()),
+        },
+        "POST" => ("POST", "/v1/routes".to_string()),
+        _ => return None,
+    };
+    Some(call_pylon(state, fort, stored, method, &path, body).await)
+}
+
 /// Starts a check of a browser (`POST /`) or reads one (`GET /{id}`). `None`
 /// for anything else.
 pub async fn browser_checks(
@@ -106,7 +132,7 @@ fn text(status: u16, msg: &str) -> (u16, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::extract::Path;
+    use axum::extract::{Path, RawQuery};
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     use axum::routing::{get, post};
@@ -143,6 +169,13 @@ mod tests {
                     let check = json!({ "id": "chk_1", "state": "BROWSER_CHECK_STATE_PENDING" });
                     (StatusCode::CREATED, Json(json!({ "check": check }))).into_response()
                 }),
+            )
+            .route(
+                "/v1/routes",
+                get(|RawQuery(q): RawQuery| async move { Json(json!({ "next_page_token": q })) })
+                    .post(|Json(body): Json<Value>| async move {
+                        (StatusCode::CREATED, Json(body)).into_response()
+                    }),
             )
             .route(
                 "/v1/browser-checks/{id}",
@@ -182,11 +215,25 @@ mod tests {
         path: &str,
         body: Option<&str>,
     ) -> Option<(u16, Value)> {
+        ask_fort("default", pylon, token, (method, path), body).await
+    }
+
+    async fn ask_fort(
+        fort: &str,
+        pylon: Option<&str>,
+        token: &str,
+        (method, path): (&str, &str),
+        body: Option<&str>,
+    ) -> Option<(u16, Value)> {
+        let (path, query) = match path.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (path, None),
+        };
         let dir = tempfile::tempdir().unwrap();
         let store = scope_core::open_store(":memory:").await.unwrap();
         let state = AppState::new("http://127.0.0.1:9", store, dir.path().to_path_buf());
         let stored: StoredOidcSession = serde_json::from_value(json!({
-            "fort_name": "default", "server_url": "http://127.0.0.1:9",
+            "fort_name": fort, "server_url": "http://127.0.0.1:9",
             "issuer_url": pylon.unwrap_or("http://127.0.0.1:9"), "client_id": "c",
             "redirect_uri": "r", "pylon_url": pylon,
             "oidc_token": token, "oidc_refresh_token": "r1"
@@ -196,12 +243,39 @@ mod tests {
         let (status, _, body) = crate::try_handle_direct_oidc_route_parts(
             &state,
             method,
-            &format!("/forts/default/api/{path}"),
-            None,
+            &format!("/forts/{fort}/api/{path}"),
+            query,
             body.map(str::as_bytes),
         )
         .await?;
         Some((status, serde_json::from_str(&body).unwrap_or(Value::Null)))
+    }
+
+    #[tokio::test]
+    async fn lists_and_creates_routes_on_local_workfort_only() {
+        let pylon = stub().await;
+        let route = json!({ "route": { "project_id": "prj" } }).to_string();
+        let ask =
+            |fort, method, path, body| ask_fort(fort, Some(&pylon), "good", (method, path), body);
+        let (status, body) = ask("local", "GET", "routes?project_id=prj&limit=100", None)
+            .await
+            .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body["next_page_token"], "project_id=prj&limit=100");
+        let (status, body) = ask("local", "POST", "routes", Some(&route)).await.unwrap();
+        assert_eq!((status, &body["route"]["project_id"]), (201, &json!("prj")));
+        for (fort, method, path) in [
+            ("default", "GET", "routes"),
+            ("default", "POST", "routes"),
+            ("local", "DELETE", "routes/rte_1"),
+            ("local", "PATCH", "routes"),
+        ] {
+            let answer = ask(fort, method, path, Some(&route)).await;
+            assert!(
+                !matches!(answer, Some((200..=299, _))),
+                "{fort} {method} {path}"
+            );
+        }
     }
 
     #[tokio::test]

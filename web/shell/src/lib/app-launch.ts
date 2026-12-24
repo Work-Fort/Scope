@@ -133,7 +133,7 @@ export async function launchApp(
 ): Promise<void> {
   if (opensLocally(fort)) {
     // Before the ticket is made: it would run out during the check.
-    const { port, browser } = await readyBrowser(fort, local.browser, () => local.onCheck?.());
+    const { port, browser } = await readyBrowser(fort, build, local.browser, () => local.onCheck?.());
     const launch = await requestLaunch(fort, build);
     const url = checkedLaunchUrl(launch.launchUrl, launch.appDomain, port);
     if (!url) throw new AppLaunchError('unsafe_url');

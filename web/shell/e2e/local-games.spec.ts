@@ -54,7 +54,7 @@ async function openArcade(page: Page, theme: string, games: Games, verdict: (bro
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
   await page.addInitScript(installTauriMock);
-  await page.addInitScript(mockGames, { ...games, port: games.ready ? PORT : null });
+  await page.addInitScript(mockGames, { ...games, port: games.ready ? PORT : null, listen_port: 17000 });
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
   await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: 'local', local: false }] }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
@@ -73,6 +73,8 @@ async function openArcade(page: Page, theme: string, games: Games, verdict: (bro
           return route.fulfill({ json: { authenticated: true, role: 'user' } });
         case '/theme':
           return route.fulfill({ status: 204 });
+        case '/routes':
+          return route.fulfill({ json: route.request().method() === 'GET' ? {} : { route: {} } });
         case '/browser-checks':
           return route.fulfill({ status: 201, json: { check } });
         case '/browser-checks/chk_1':
@@ -127,6 +129,8 @@ for (const theme of ['dark', 'light']) {
       [GAME_URL, 'firefox'],
     ]);
     await expect(error).toHaveCount(0);
+    await expect(card.locator('[data-play-checking]')).toHaveCount(0);
+    await shot(page, `local-games-${theme}-passed`);
     // Never in the app's own window.
     expect(new URL(page.url()).pathname).toBe('/forts/local/arcade');
   });

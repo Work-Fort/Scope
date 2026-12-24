@@ -557,6 +557,8 @@ export interface LocalBrowser {
 export interface LocalGames {
   ready: boolean;
   port: number | null;
+  /** Pylon's side of the port, which a game's route names. */
+  listen_port: number;
   browsers: LocalBrowser[];
   /** An ID in `browsers`, or null when the default browser is another one. */
   default_browser: string | null;

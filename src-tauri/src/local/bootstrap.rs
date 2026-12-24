@@ -875,9 +875,25 @@ impl Orchestrator {
             let container = container_name(name);
             ignore_missing(self.engine.stop_container(&container).await)
                 .map_err(|e| self.fail(step, Some(name), e))?;
-            ignore_missing(self.engine.remove_container(&container).await)
+        }
+        if let Err(e) = self.write_gateway_seed(ports).await {
+            // Nothing was replaced yet, so what ran before can run again.
+            for name in ["pylon", "combine"] {
+                let _ = self.engine.start_container(&container_name(name)).await;
+            }
+            return Err(e);
+        }
+        for name in ["combine", "pylon"] {
+            ignore_missing(self.engine.remove_container(&container_name(name)).await)
                 .map_err(|e| self.fail(step, Some(name), e))?;
         }
+        Ok(cfg)
+    }
+
+    /// Runs `local-init` for an existing install, with Pylon and Combine
+    /// stopped. Afterwards Combine's seed volume holds Pylon's key.
+    async fn write_gateway_seed(&self, ports: HostPorts) -> Result<(), String> {
+        let step = "games";
         // Left over from an interrupted run. The volume must be empty.
         ignore_missing(self.engine.remove_container(LOCAL_INIT_CONTAINER).await)
             .map_err(|e| self.fail(step, Some("pylon"), e))?;
@@ -887,7 +903,7 @@ impl Orchestrator {
             .await
             .map_err(|e| self.fail(step, Some("combine"), e))?;
 
-        let init = gateway_update_spec(m, ports);
+        let init = gateway_update_spec(&self.manifest, ports);
         self.engine
             .create_container(&init)
             .await
@@ -906,7 +922,7 @@ impl Orchestrator {
         };
         let _ = self.engine.remove_container(&init.name).await;
         match ran.map_err(|e| self.fail(step, Some("pylon"), e))? {
-            0 => Ok(cfg),
+            0 => Ok(()),
             code => Err(self.fail(
                 step,
                 Some("pylon"),
@@ -1439,7 +1455,7 @@ pub mod tests {
     fn local_init_command_owners_and_urls() {
         let m = manifest::embedded();
         let spec = local_init_spec(m, HostPorts { base: 16180 }, &user());
-        assert_eq!(spec.image, "ghcr.io/work-fort/pylon:v0.21.0");
+        assert_eq!(spec.image, "ghcr.io/work-fort/pylon:v0.39.0");
         assert_eq!(spec.user.as_deref(), Some("0:0"));
         assert_eq!(spec.cmd[0], "local-init");
         let one = |f: &str| flag_values(&spec.cmd, f)[0].clone();
@@ -1852,7 +1868,10 @@ pub mod tests {
     /// An install from before games, then the app update that brings them.
     pub async fn updated_to_games() -> (Harness, Arc<games::tests::FakeLoopback>) {
         let (mut h, net) = games_harness();
-        let new = std::mem::replace(&mut h.orch.manifest, manifest::embedded().clone());
+        let new = std::mem::replace(
+            &mut h.orch.manifest,
+            games::tests::manifest_with("v0.21.0", "v0.33.1"),
+        );
         h.orch.init(test_config(), &user(), None).await.unwrap();
         h.orch.manifest = new;
         (h, net)
@@ -2013,9 +2032,18 @@ pub mod tests {
         let err = h.orch.start().await.unwrap_err();
         assert!(err.contains("local-init exited with 1"), "{err}");
         assert!(!ready_for_games(&h));
-        h.engine.with(|s| s.exit_codes.clear());
+        // What ran before runs again.
+        h.engine.with(|s| {
+            for (name, version) in [
+                ("workfort-pylon", "v0.21.0"),
+                ("workfort-combine", "v0.33.1"),
+            ] {
+                let c = &s.containers[name];
+                assert!(c.running && c.spec.as_ref().unwrap().image.ends_with(version));
+            }
+            s.exit_codes.clear();
+        });
         let calls = h.engine.calls().len();
-        // Combine and Pylon are already gone; everything else runs.
         h.orch.start().await.unwrap();
         assert!(ready_for_games(&h));
         assert!(h.engine.calls()[calls..].contains(&"start workfort-pylon-init".to_string()));

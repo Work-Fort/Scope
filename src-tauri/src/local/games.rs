@@ -141,6 +141,8 @@ pub struct LocalGames {
     /// Games can open: the versions support it and the setup is complete.
     pub ready: bool,
     pub port: Option<u16>,
+    /// Pylon's side of the port, which a game's route names.
+    pub listen_port: u16,
     pub browsers: Vec<browsers::Browser>,
     /// The default browser, if it is one of `browsers`.
     pub default_browser: Option<String>,

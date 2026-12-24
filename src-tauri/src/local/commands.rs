@@ -431,6 +431,7 @@ pub async fn local_games(local: State<'_, LocalState>) -> Result<LocalGames, Str
     Ok(LocalGames {
         ready: port.is_some(),
         port,
+        listen_port: games::CONTAINER_PORT,
         browsers: found.browsers,
         default_browser: found.default_id,
     })
