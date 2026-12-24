@@ -152,8 +152,11 @@ pub fn show<R: tauri::Runtime>(
     }
 }
 
-/// Builds the subscribe URL base, matching the Android service's query
-/// (`full_body=true`, `delay=45s` so messages read elsewhere are not re-announced).
+/// Sharkfin holds notifications back this long, as on Android, so messages read
+/// elsewhere are not re-announced.
+const SHARKFIN_DELAY_SECS: u64 = 45;
+
+/// Builds the subscribe URL base; the subscriber adds the rest of the query.
 pub fn subscribe_url(server_url: &str) -> String {
     let clean = server_url.trim().trim_end_matches('/');
     let ws_base = if let Some(rest) = clean.strip_prefix("https://") {
@@ -165,7 +168,7 @@ pub fn subscribe_url(server_url: &str) -> String {
     } else {
         format!("wss://{clean}")
     };
-    format!("{ws_base}/notifications/subscribe?full_body=true&delay=45s")
+    format!("{ws_base}/notifications/subscribe?full_body=true")
 }
 
 fn next_backoff(current: Duration) -> Duration {
@@ -218,6 +221,7 @@ struct Stream<'a> {
     service: &'a str,
     url: String,
     since: Option<i64>,
+    delay_secs: Option<u64>,
     save_cursor: bool,
 }
 
@@ -234,6 +238,7 @@ async fn run_connection(
         service: SHARKFIN,
         url: subscribe_url(&session.server_url),
         since,
+        delay_secs: Some(SHARKFIN_DELAY_SECS),
         save_cursor: true,
     };
     let _ = run_stream(store, stream, token, sink).await;
@@ -253,10 +258,12 @@ async fn run_stream(
         service,
         url,
         since,
+        delay_secs,
         save_cursor,
     } = stream;
     let opts = SubscribeOptions {
         since,
+        delay_secs,
         ..SubscribeOptions::default()
     };
     let cursor_store = save_cursor.then(|| store.clone());
@@ -268,7 +275,7 @@ async fn run_stream(
             if let (SubscriberEvent::Notification(delivery), Some(store)) =
                 (&event, cursor_store.as_ref())
             {
-                if let Some(id) = delivery.external_id {
+                if let Some(id) = delivery.cursor {
                     let store = store.clone();
                     let service = delivery.notification.service.clone();
                     tauri::async_runtime::spawn(async move {
@@ -453,6 +460,7 @@ fn spawn_service_stream<R: tauri::Runtime>(
                 service: &service,
                 url: url.clone(),
                 since,
+                delay_secs: None,
                 save_cursor: true,
             };
             let ok = run_stream(&state.store, stream, &token, move |event| {
@@ -519,15 +527,15 @@ mod tests {
     fn builds_subscribe_urls() {
         assert_eq!(
             subscribe_url("https://chat.example.com/"),
-            "wss://chat.example.com/notifications/subscribe?full_body=true&delay=45s"
+            "wss://chat.example.com/notifications/subscribe?full_body=true"
         );
         assert_eq!(
             subscribe_url("http://localhost:16000"),
-            "ws://localhost:16000/notifications/subscribe?full_body=true&delay=45s"
+            "ws://localhost:16000/notifications/subscribe?full_body=true"
         );
         assert_eq!(
             subscribe_url("chat.example.com"),
-            "wss://chat.example.com/notifications/subscribe?full_body=true&delay=45s"
+            "wss://chat.example.com/notifications/subscribe?full_body=true"
         );
     }
 
@@ -802,6 +810,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drop_after_a_critical_replays_what_it_overtook() {
+        let store = scope_core::open_store(":memory:").await.unwrap();
+        let mut critical = message(710, "alerts");
+        critical["urgency"] = "critical".into();
+        let url = fake_sharkfin(vec![
+            // 705 is still held back by Sharkfin when the connection drops.
+            vec![message(700, "ops"), critical.clone()],
+            vec![message(705, "ops"), critical],
+        ])
+        .await;
+        store.upsert_oidc_session(&session(&url)).await.unwrap();
+        let cursor = || async {
+            let stored = store.get_oidc_session(FORT).await.unwrap().unwrap();
+            stored.last_notification_id
+        };
+
+        assert_eq!(
+            connect(&store, &url).await,
+            vec![("new", vec![1]), ("new", vec![2])]
+        );
+        assert_eq!(cursor().await, 700);
+        // The missed one is announced, the critical one is not repeated.
+        assert_eq!(connect(&store, &url).await, vec![("new", vec![3])]);
+        assert_eq!(cursor().await, 705);
+    }
+
+    #[tokio::test]
     async fn other_service_streams_carry_sound_and_keep_their_own_cursor() {
         let store = scope_core::open_store(":memory:").await.unwrap();
         let mut sf = session("https://chat.example");
@@ -828,6 +863,7 @@ mod tests {
             service: "flow",
             url,
             since: None,
+            delay_secs: None,
             save_cursor: true,
         };
         run_stream(&store, stream, "test", move |event| {

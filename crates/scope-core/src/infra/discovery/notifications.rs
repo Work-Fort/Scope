@@ -21,6 +21,10 @@ pub struct SubscribeOptions {
     pub ping_interval_secs: u64,
     /// Maximum wait without any incoming frame/pong before considering the socket dead (default: 150s).
     pub pong_timeout_secs: u64,
+    /// Ask the service to hold back notifications this long, in case they are
+    /// read elsewhere (`?delay=<n>s`). `critical` ones skip the delay, so they
+    /// do not move the replay cursor right away (see [`ReplayCursor`]).
+    pub delay_secs: Option<u64>,
     /// Optional extra CA PEM files for `wss://`.
     pub extra_ca_paths: Vec<PathBuf>,
 }
@@ -31,6 +35,7 @@ impl Default for SubscribeOptions {
             since: None,
             ping_interval_secs: 60,
             pong_timeout_secs: 150,
+            delay_secs: None,
             extra_ca_paths: Vec::new(),
         }
     }
@@ -45,6 +50,10 @@ pub struct ReceivedNotification {
     pub from: Option<String>,
     pub from_type: Option<String>,
     pub sent_at: Option<String>,
+    /// The replay cursor to save after this delivery. Lower than `external_id`
+    /// while a critical notification is held back. `None` when there is no
+    /// cursor yet, and from [`NotificationSubscriber::apply_frame`].
+    pub cursor: Option<i64>,
     pub notification: Notification,
 }
 
@@ -71,6 +80,89 @@ pub enum SubscriberEvent {
         service: String,
         count: u64,
     },
+}
+
+/// Time on top of the subscribe delay for the service to send what is due.
+const HOLD_SLACK: Duration = Duration::from_secs(5);
+
+/// A critical notification that has not moved the cursor yet.
+#[derive(Debug)]
+struct HeldCritical {
+    id: i64,
+    release_at: Instant,
+    /// The first ping sent after `release_at`, counted from 1.
+    ping: Option<u64>,
+}
+
+/// The replay cursor (`?since=`) of one connection.
+///
+/// With a subscribe delay, a `critical` notification overtakes earlier ones
+/// the service still holds back. Moving the cursor to it at once would lose
+/// those if the connection drops, so it waits until they must have arrived:
+/// until a ping sent after the delay is answered, since frames arrive in
+/// order. A later non-critical notification proves the same. If the connection
+/// ends first, the critical one is replayed and dropped by its `source_id`.
+#[derive(Debug)]
+struct ReplayCursor {
+    last: Option<i64>,
+    hold: Option<Duration>,
+    held: Vec<HeldCritical>,
+    pings: u64,
+    pongs: u64,
+}
+
+impl ReplayCursor {
+    fn new(since: Option<i64>, delay_secs: Option<u64>) -> Self {
+        Self {
+            last: since,
+            hold: delay_secs
+                .filter(|secs| *secs > 0)
+                .map(|secs| Duration::from_secs(secs) + HOLD_SLACK),
+            held: Vec::new(),
+            pings: 0,
+            pongs: 0,
+        }
+    }
+
+    fn received(&mut self, id: i64, critical: bool, now: Instant) {
+        match self.hold {
+            Some(hold) if critical => self.held.push(HeldCritical {
+                id,
+                release_at: now + hold,
+                ping: None,
+            }),
+            _ => self.advance(id),
+        }
+    }
+
+    fn ping_sent(&mut self, now: Instant) {
+        self.pings += 1;
+        for held in &mut self.held {
+            if held.ping.is_none() && held.release_at <= now {
+                held.ping = Some(self.pings);
+            }
+        }
+    }
+
+    fn pong_received(&mut self) {
+        // One that answers no ping of ours proves nothing.
+        self.pongs = (self.pongs + 1).min(self.pings);
+        let released = self
+            .held
+            .iter()
+            .filter(|h| h.ping.is_some_and(|ping| ping <= self.pongs))
+            .map(|h| h.id)
+            .max();
+        if let Some(id) = released {
+            self.advance(id);
+        }
+    }
+
+    fn advance(&mut self, id: i64) {
+        let last = self.last.map_or(id, |prev| prev.max(id));
+        self.last = Some(last);
+        self.held.retain(|h| h.id > last);
+    }
 }
 
 pub struct NotificationSubscriber {
@@ -363,6 +455,9 @@ fn build_subscribe_url(ws_url: &str, opts: &SubscribeOptions) -> Result<String, 
         }
         pairs.append_pair("ping_interval", &format!("{}s", opts.ping_interval_secs));
         pairs.append_pair("pong_timeout", &format!("{}s", opts.pong_timeout_secs));
+        if let Some(delay) = opts.delay_secs.filter(|secs| *secs > 0) {
+            pairs.append_pair("delay", &format!("{delay}s"));
+        }
         // Ask Sharkfin to tell us when the user has seen notified messages.
         pairs.append_pair("dismiss", "true");
     }
@@ -398,7 +493,8 @@ impl NotificationSubscriber {
     }
 
     /// Subscribe to a service's notification WebSocket with replay cursor, mobile
-    /// keepalives, and custom CA support. Returns the highest seen external message ID.
+    /// keepalives, and custom CA support. Returns the replay cursor: the highest seen
+    /// external message ID, less any critical one still held back.
     pub async fn subscribe_with_options<F>(
         &self,
         service_name: &str,
@@ -480,7 +576,7 @@ impl NotificationSubscriber {
         watchdog_interval.tick().await;
 
         let mut last_rx = Instant::now();
-        let mut max_id = opts.since;
+        let mut cursor = ReplayCursor::new(opts.since, opts.delay_secs);
 
         loop {
             tokio::select! {
@@ -508,6 +604,7 @@ impl NotificationSubscriber {
 
                             if let Some(kind) = incoming.msg_type.as_deref() {
                                 if kind == "pong" {
+                                    cursor.pong_received();
                                     continue;
                                 }
                                 if kind == "ping" {
@@ -520,9 +617,13 @@ impl NotificationSubscriber {
 
                             // Unstorable and duplicate deliveries move the cursor too.
                             if let Some(ext_id) = incoming.notification_id() {
-                                max_id = Some(max_id.map_or(ext_id, |prev| prev.max(ext_id)));
+                                let critical = incoming.urgency == Some(Urgency::Critical);
+                                cursor.received(ext_id, critical, last_rx);
                             }
-                            if let Some(event) = self.apply(service_name, incoming).await {
+                            if let Some(mut event) = self.apply(service_name, incoming).await {
+                                if let SubscriberEvent::Notification(delivery) = &mut event {
+                                    delivery.cursor = cursor.last;
+                                }
                                 on_event(event);
                             }
                         }
@@ -535,6 +636,7 @@ impl NotificationSubscriber {
                     }
                 }
                 _ = ping_interval.tick() => {
+                    cursor.ping_sent(Instant::now());
                     if write
                         .send(tungstenite::Message::Text(keepalive_frame("ping").into()))
                         .await
@@ -554,7 +656,7 @@ impl NotificationSubscriber {
             }
         }
 
-        Ok(max_id)
+        Ok(cursor.last)
     }
 
     /// Applies one frame received outside [`Self::subscribe_events`] (Android's
@@ -652,6 +754,7 @@ impl NotificationSubscriber {
                 from: incoming.from,
                 from_type: incoming.from_type,
                 sent_at: incoming.sent_at,
+                cursor: None,
                 notification,
             }))
         })
@@ -963,6 +1066,7 @@ mod tests {
                     since: Some(42),
                     ping_interval_secs: 60,
                     pong_timeout_secs: 150,
+                    delay_secs: None,
                     extra_ca_paths: Vec::new(),
                 },
                 move |d| deliveries_clone.lock().unwrap().push(d),
@@ -1251,6 +1355,78 @@ mod tests {
             .map(|n| n.source_id)
             .collect();
         assert_eq!(unread, vec![Some(30)]);
+    }
+
+    #[test]
+    fn critical_moves_the_cursor_only_after_an_answered_ping() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut cursor = ReplayCursor::new(Some(3), Some(45));
+
+        cursor.received(10, true, at(0));
+        assert_eq!(cursor.last, Some(3));
+        // Sent inside the delay: its answer proves nothing, however late.
+        cursor.ping_sent(at(40));
+        cursor.ping_sent(at(60));
+        cursor.pong_received();
+        assert_eq!(cursor.last, Some(3));
+        // An overtaken notification still counts while the critical one waits.
+        cursor.received(8, false, at(61));
+        assert_eq!(cursor.last, Some(8));
+        cursor.pong_received();
+        assert_eq!(cursor.last, Some(10));
+        assert!(cursor.held.is_empty());
+    }
+
+    #[test]
+    fn unsolicited_pongs_do_not_release_a_critical() {
+        let start = Instant::now();
+        let mut cursor = ReplayCursor::new(None, Some(45));
+        cursor.pong_received();
+        cursor.received(10, true, start);
+        cursor.ping_sent(start + Duration::from_secs(40));
+        cursor.ping_sent(start + Duration::from_secs(60));
+        cursor.pong_received();
+        assert_eq!(cursor.last, None);
+        cursor.pong_received();
+        assert_eq!(cursor.last, Some(10));
+    }
+
+    #[test]
+    fn later_notifications_release_only_the_criticals_before_them() {
+        let now = Instant::now();
+        let mut cursor = ReplayCursor::new(None, Some(45));
+        cursor.received(10, true, now);
+        cursor.received(12, true, now);
+        cursor.received(11, false, now);
+        assert_eq!(cursor.last, Some(11));
+        assert_eq!(cursor.held.len(), 1);
+        cursor.received(13, false, now);
+        assert_eq!(cursor.last, Some(13));
+        assert!(cursor.held.is_empty());
+    }
+
+    #[test]
+    fn critical_moves_the_cursor_at_once_without_a_delay() {
+        for delay in [None, Some(0)] {
+            let mut cursor = ReplayCursor::new(Some(3), delay);
+            cursor.received(10, true, Instant::now());
+            assert_eq!(cursor.last, Some(10));
+        }
+    }
+
+    #[test]
+    fn subscribe_url_asks_for_the_delay() {
+        let url = |delay_secs| {
+            let opts = SubscribeOptions {
+                delay_secs,
+                ..SubscribeOptions::default()
+            };
+            build_subscribe_url("wss://chat.example/n?full_body=true", &opts).unwrap()
+        };
+        assert!(url(Some(45)).contains("&delay=45s"));
+        assert!(!url(None).contains("delay"));
+        assert!(!url(Some(0)).contains("delay"));
     }
 
     #[tokio::test]
