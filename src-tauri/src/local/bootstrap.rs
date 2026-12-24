@@ -1513,7 +1513,7 @@ pub mod tests {
     fn local_init_command_owners_and_urls() {
         let m = manifest::embedded();
         let spec = local_init_spec(m, HostPorts { base: 16180 }, &user());
-        assert_eq!(spec.image, "ghcr.io/work-fort/pylon:v0.39.0");
+        assert_eq!(spec.image, "ghcr.io/work-fort/pylon:v0.40.0");
         assert_eq!(spec.user.as_deref(), Some("0:0"));
         assert_eq!(spec.cmd[0], "local-init");
         let one = |f: &str| flag_values(&spec.cmd, f)[0].clone();

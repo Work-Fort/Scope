@@ -915,9 +915,9 @@ mod tests {
         assert_eq!(pylon.kind, ComponentKind::Service);
         assert_eq!(
             pylon.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.39.0")
+            Some("v0.40.0")
         );
-        assert_eq!(pylon.target.version.as_deref(), Some("v0.39.0"));
+        assert_eq!(pylon.target.version.as_deref(), Some("v0.40.0"));
         let acp = u.component("adjutant-acp").unwrap();
         assert_eq!(acp.kind, ComponentKind::WorkerRuntime);
         assert!(!acp.pending);
@@ -1143,7 +1143,7 @@ mod tests {
         // Superseded images went; the targets and in-use images stayed.
         let removed = h.engine.with(|s| s.removed_images.clone());
         assert!(removed.contains(&old_acp.to_string()), "{removed:?}");
-        assert!(removed.contains(&"ghcr.io/work-fort/pylon:v0.39.0".to_string()));
+        assert!(removed.contains(&"ghcr.io/work-fort/pylon:v0.40.0".to_string()));
         for kept in [
             "ghcr.io/work-fort/pylon:v0.20.1",
             "ghcr.io/work-fort/hive:v0.75.0",
