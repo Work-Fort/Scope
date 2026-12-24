@@ -3,7 +3,8 @@ import { flush } from 'solid-js';
 import type { MemoryHistoryAdapter } from '@solidjs/router';
 import { renderAtRoute } from '../test-router';
 import ArcadeGame from './arcade-game';
-import { BUILDS_PAGE_SIZE, WEB_BUNDLE_CAPABILITY } from '../lib/arcade';
+import { WebBundleChannelKind } from '@workfort/proto';
+import { BUILDS_PAGE_SIZE, setVisibility, WEB_BUNDLE_CAPABILITY } from '../lib/arcade';
 import { APP, BUILDS, COMBINE, FLOW, GAME, MockFort } from '../lib/arcade-game.fixture';
 import { MAX_GATES } from '../lib/app-release';
 import { handleShellWsMessage } from '../stores/services';
@@ -260,20 +261,75 @@ describe('Who can play', () => {
     expect(all('[data-visibility]').map((e) => e.dataset.visibility)).toEqual(['live']);
     expect(($('void-radio-group') as any).value).toBe('team');
     pick('signed_in');
-    expect(fort.visibility).toBe('team');
+    expect(fort.visibility.live).toBeUndefined();
     click($('[data-action="save-visibility"]'));
     await until(() => expect($('[data-visibility] [role="status"]')!.textContent).toBe('Saved'));
     expect(sent.at(-1)!.body).toEqual({ project_id: APP.projectId, app_id: APP.appId, channel: 'live', visibility: 'signed_in' });
     expect(($('void-radio-group') as any).value).toBe('signed_in');
   });
 
-  it('is hidden when Combine does not answer can_change', async () => {
-    fort.canChange = false;
+  const hidden = async () => {
     mount();
     await ready();
     await until(() => expect(fort.requests.some((r) => r.includes('/visibility/'))).toBe(true));
     await new Promise((r) => setTimeout(r, 10));
     flush();
     expect($('[data-visibility]')).toBeNull();
+  };
+
+  it('is hidden when Combine does not answer can_change', async () => {
+    fort.canChange = false;
+    await hidden();
+  });
+
+  it('is hidden when the live channel is a test channel', async () => {
+    fort.kinds.live = WebBundleChannelKind.TEST;
+    await hidden();
+  });
+
+  it('is hidden when Combine sends no kind', async () => {
+    fort.kinds = {};
+    await hidden();
+  });
+
+  it('is hidden for a kind this version does not know', async () => {
+    const answer = fort.answer.bind(fort);
+    fort.answer = (m, url, body) => {
+      const a = answer(m, url, body);
+      return a && JSON.parse(JSON.stringify(a).replaceAll('WEB_BUNDLE_CHANNEL_KIND_RELEASE', 'WEB_BUNDLE_CHANNEL_KIND_CANARY'));
+    };
+    await hidden();
+  });
+
+  it('follows the kind and not the name of a channel', async () => {
+    fort.kinds = { live: WebBundleChannelKind.TEST, preview: WebBundleChannelKind.RELEASE };
+    mount();
+    await until(() => expect(all('[data-visibility]').map((e) => e.dataset.visibility)).toEqual(['preview']));
+    pick('signed_in');
+    click($('[data-action="save-visibility"]'));
+    await until(() => expect(fort.visibility).toEqual({ preview: 'signed_in' }));
+  });
+
+  it('says so and hides the choice when the channel became a test channel', async () => {
+    mount();
+    await until(() => expect($('[data-visibility]')).not.toBeNull());
+    pick('signed_in');
+    fort.kinds.live = WebBundleChannelKind.TEST;
+    click($('[data-action="save-visibility"]'));
+    await until(() => expect($('[data-test-channel]')!.textContent).toContain('Nothing was saved: live is a test channel'));
+    expect($('[data-visibility]')).toBeNull();
+    expect($('[data-visibility-error]')).toBeNull();
+    expect(fort.visibility).toEqual({});
+  });
+
+  it('closes an open channel in the request that makes it a test channel', async () => {
+    fort.visibility.live = 'signed_in';
+    const now = await setVisibility(COMBINE, APP, 'live', 'signed_in', WebBundleChannelKind.TEST);
+    expect(sent.at(-1)!.body).toEqual({
+      project_id: APP.projectId, app_id: APP.appId, channel: 'live', visibility: 'team', kind: 'WEB_BUNDLE_CHANNEL_KIND_TEST',
+    });
+    expect(now).toMatchObject({ visibility: 'team', kind: WebBundleChannelKind.TEST });
+    await setVisibility(COMBINE, APP, 'live', 'signed_in', WebBundleChannelKind.RELEASE);
+    expect(sent.at(-1)!.body).toMatchObject({ visibility: 'signed_in', kind: 'WEB_BUNDLE_CHANNEL_KIND_RELEASE' });
   });
 });

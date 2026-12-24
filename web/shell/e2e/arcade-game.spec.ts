@@ -4,6 +4,7 @@
  * builds. Set `ARCADE_SHOTS=<dir>` to save review screenshots.
  */
 import { expect, test, type Page } from '@playwright/test';
+import { WebBundleChannelKind } from '@workfort/proto';
 import { APP, BUILDS, GAME, MockFort } from '../src/lib/arcade-game.fixture';
 
 const SHOTS = process.env.ARCADE_SHOTS;
@@ -110,10 +111,10 @@ for (const [name, theme, viewport] of [
 
     const who = page.locator('[data-visibility="live"]');
     await who.getByRole('radio', { name: 'Everyone signed in' }).check();
-    expect(fort.visibility).toBe('team');
+    expect(fort.visibility.live).toBeUndefined();
     await who.locator('[data-action="save-visibility"]').click();
     await expect(who.getByRole('status')).toHaveText('Saved');
-    expect(fort.visibility).toBe('signed_in');
+    expect(fort.visibility.live).toBe('signed_in');
     await who.scrollIntoViewIfNeeded();
     expect(await noSidewaysScroll(page)).toBe(true);
     await shot(page, `${name}-who-can-play`);
@@ -139,3 +140,38 @@ test('a player sees the game and no builds', async ({ page }) => {
   await shot(page, 'desktop-dark-player');
   await expect(page.locator('[data-builds]')).toHaveCount(0);
 });
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`desktop-${theme}: a channel that became a test channel stays team-only`, async ({ page }) => {
+    const fort = await stub(page, theme);
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto(URL_PATH);
+    const who = page.locator('[data-visibility]');
+    await who.getByRole('radio', { name: 'Everyone signed in' }).check(FIRST_LOAD);
+    fort.kinds.live = WebBundleChannelKind.TEST;
+    await who.locator('[data-action="save-visibility"]').click();
+    const told = page.locator('[data-test-channel]');
+    await expect(told).toContainText('Nothing was saved: live is a test channel');
+    await expect(who).toHaveCount(0);
+    expect(fort.visibility).toEqual({});
+    await told.scrollIntoViewIfNeeded();
+    await shot(page, `desktop-${theme}-test-channel`);
+  });
+}
+
+for (const [name, kinds, shown] of [
+  ['a release channel', { live: WebBundleChannelKind.RELEASE }, 1],
+  ['a test channel', { live: WebBundleChannelKind.TEST }, 0],
+  ['a Combine that sends no kind', {}, 0],
+] as const) {
+  test(`who can play is ${shown ? 'offered' : 'hidden'} for ${name}`, async ({ page }) => {
+    const fort = await stub(page, 'dark');
+    fort.kinds = { ...kinds };
+    const asked = page.waitForResponse((r) => r.url().includes('/visibility/'), FIRST_LOAD);
+    await page.goto(URL_PATH);
+    await asked;
+    await expect(page.locator('[data-build]')).toHaveCount(25);
+    await page.waitForTimeout(200);
+    await expect(page.locator('[data-visibility]')).toHaveCount(shown);
+  });
+}

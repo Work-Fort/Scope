@@ -14,6 +14,7 @@ import {
   SetWebBundleVisibilityRequestSchema,
   SetWebBundleVisibilityResponseSchema,
   toWireJson,
+  WebBundleChannelKind,
   WebBundleErrorSchema,
   WebBundlePromotionSchema,
   type PromotedWebBundle,
@@ -52,7 +53,13 @@ export class MockFort {
   mayBuild = true;
   mayApprove = true;
   canChange = true;
-  visibility = 'team';
+  /** Who can play, by channel; "team" when nobody set it. */
+  visibility: Record<string, string> = {};
+  /** What each channel is for. A channel without one answers no kind, as an older Combine does. */
+  kinds: Record<string, WebBundleChannelKind | undefined> = {
+    live: WebBundleChannelKind.RELEASE,
+    preview: WebBundleChannelKind.TEST,
+  };
   /** Channel to live build and revision. */
   live: Record<string, { build: MockBuild; revision: number }> = {
     live: { build: BUILDS[4], revision: 412 },
@@ -76,7 +83,7 @@ export class MockFort {
   channels(): PromotedWebBundle[] {
     return Object.entries(this.live).map(([channel, l]) => ({
       ...GAME,
-      visibility: channel === 'live' ? this.visibility : 'team',
+      visibility: this.visibility[channel] ?? 'team',
       promotion: this.promotion(channel, l),
     }));
   }
@@ -88,6 +95,7 @@ export class MockFort {
       digest: l.build.digest,
       sourceSha: l.build.sourceSha,
       revision: BigInt(l.revision),
+      kind: this.kinds[channel],
       promotedAt: timestampFromDate(new Date(Date.UTC(2026, 11, 22, 18))),
     });
   }
@@ -127,13 +135,19 @@ export class MockFort {
         ? { status: 200, body: toWireJson(WebBundlePromotionSchema, this.promotion(channel, l)) }
         : this.error(404, 'not_promoted');
     }
-    const visibility = () => ({ visibility: { ...APP, channel: 'live', visibility: this.visibility, canChange: this.canChange } });
-    if (path === `${COMBINE}/visibility/${app}/live`) {
-      return { status: 200, body: toWireJson(GetWebBundleVisibilityResponseSchema, create(GetWebBundleVisibilityResponseSchema, visibility())) };
+    const visibility = (c: string) => ({
+      visibility: { ...APP, channel: c, visibility: this.visibility[c] ?? 'team', kind: this.kinds[c], canChange: this.canChange },
+    });
+    if (path === `${COMBINE}/visibility/${app}/${channel}`) {
+      return { status: 200, body: toWireJson(GetWebBundleVisibilityResponseSchema, create(GetWebBundleVisibilityResponseSchema, visibility(channel))) };
     }
     if (method === 'POST' && path === `${COMBINE}/visibility`) {
-      this.visibility = fromWireJson(SetWebBundleVisibilityRequestSchema, body).visibility;
-      return { status: 200, body: toWireJson(SetWebBundleVisibilityResponseSchema, create(SetWebBundleVisibilityResponseSchema, visibility())) };
+      const req = fromWireJson(SetWebBundleVisibilityRequestSchema, body);
+      const kind = req.kind || this.kinds[req.channel];
+      if (kind === WebBundleChannelKind.TEST && req.visibility === 'signed_in') return this.error(409, 'test_channel');
+      this.visibility[req.channel] = req.visibility;
+      this.kinds[req.channel] = kind;
+      return { status: 200, body: toWireJson(SetWebBundleVisibilityResponseSchema, create(SetWebBundleVisibilityResponseSchema, visibility(req.channel))) };
     }
 
     if (path === `${FLOW}/items`) {
