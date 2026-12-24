@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use scope_core::domain::Store;
+use scope_core::domain::{NotificationsRead, Store};
 use scope_core::infra::discovery::notifications::{NotificationSubscriber, SubscriberEvent};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::OnceCell;
@@ -79,12 +79,37 @@ impl Bell {
         }
         true
     }
+
+    /// Marks one upstream message of `service` read: its critical tray
+    /// notification was opened or swiped away. `false` when it can't be stored.
+    pub async fn mark_read(&self, db: &str, service: &str, source_id: i64) -> bool {
+        let read_ids = match self.store(db).await {
+            Ok(store) => store.mark_source_read(service, source_id).await,
+            Err(e) => {
+                log::warn!("bell: cannot open the store: {e}");
+                return false;
+            }
+        };
+        match read_ids {
+            Ok(read_ids) => {
+                let sink = self.sink.lock().unwrap().clone();
+                if let Some(sink) = sink.filter(|_| !read_ids.is_empty()) {
+                    sink(BellEvent::Read(NotificationsRead { read_ids }));
+                }
+                true
+            }
+            Err(e) => {
+                log::warn!("bell: cannot mark a notification read: {e}");
+                false
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "android")]
 mod android {
     use jni::objects::{JClass, JString};
-    use jni::sys::{jboolean, JNI_FALSE, JNI_TRUE};
+    use jni::sys::{jboolean, jlong, JNI_FALSE, JNI_TRUE};
     use jni::JNIEnv;
 
     /// `BellNative.applyFrame(db, service, frame)`. Blocks until the frame is
@@ -103,6 +128,27 @@ mod android {
             return JNI_FALSE;
         };
         if tauri::async_runtime::block_on(super::BELL.apply(&db, &service, &frame)) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    /// `BellNative.markRead(db, service, sourceId)`. Blocks on the store, so
+    /// it is not called on the main thread either.
+    #[no_mangle]
+    pub extern "system" fn Java_com_workfort_app_BellNative_markRead(
+        mut env: JNIEnv,
+        _class: JClass,
+        db: JString,
+        service: JString,
+        source_id: jlong,
+    ) -> jboolean {
+        let mut arg = |s: &JString| env.get_string(s).ok().map(String::from);
+        let (Some(db), Some(service)) = (arg(&db), arg(&service)) else {
+            return JNI_FALSE;
+        };
+        if tauri::async_runtime::block_on(super::BELL.mark_read(&db, &service, source_id)) {
             JNI_TRUE
         } else {
             JNI_FALSE
@@ -184,6 +230,37 @@ mod tests {
             vec![("new", vec![4]), ("read", vec![2, 4])]
         );
         assert_eq!(bell_list(&store).await["unread"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_critical_tray_notification_is_marked_read_by_its_message_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("scope.db");
+        let db = db.to_str().unwrap();
+        let bell = Bell::new();
+        let critical = serde_json::json!({
+            "id": "800", "channel": "ops", "title": "#ops: alice", "urgency": "critical",
+        })
+        .to_string();
+        assert!(bell.apply(db, "sharkfin", &critical).await);
+        assert!(bell.apply(db, "sharkfin", &message(801, "ops")).await);
+        let store = bell.store(db).await.unwrap();
+        assert_eq!(bell_list(&store).await["critical"][0]["source_id"], 800);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        bell.set_sink(Arc::new(move |event| {
+            if let BellEvent::Read(r) = event {
+                tx.send(r.read_ids).unwrap();
+            }
+        }));
+        assert!(bell.mark_read(db, "sharkfin", 800).await);
+        // Again, and under another service: nothing to change, no event.
+        assert!(bell.mark_read(db, "sharkfin", 800).await);
+        assert!(bell.mark_read(db, "flow", 801).await);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![vec![1]]);
+        let list = bell_list(&store).await;
+        assert_eq!(list["unread"], 1);
+        assert!(list["critical"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]

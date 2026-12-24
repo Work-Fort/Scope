@@ -42,10 +42,7 @@ pub const OPEN_ROUTE_EVENT: &str = "workfort://open-route";
 #[cfg(any(target_os = "linux", test))]
 pub const DEFAULT_ACTION: &str = "default";
 
-/// Only Linux toasts report clicks (see [`show`]); elsewhere the click
-/// wiring below is compiled for unit tests only.
-#[cfg(any(target_os = "linux", test))]
-const MAIN_WINDOW: &str = "main";
+pub(crate) const MAIN_WINDOW: &str = "main";
 
 const FORT: &str = "default";
 const NO_SESSION_RECHECK: Duration = Duration::from_secs(10);
