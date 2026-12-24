@@ -198,6 +198,23 @@ async function expectThemeScrolls(page: Page): Promise<void> {
   const gap = toolbar.y - (start.strip.y + start.strip.height);
   expect(gap).toBeLessThanOrEqual(0);
   expect(gap).toBeGreaterThanOrEqual(-1.5);
+
+  // Nor past the sides of the strip and the bar, where a letter's edge sticks out
+  // when the centred dialog lands on half a pixel. Rows that are one loud block,
+  // 1px wider on each side, show such a gap wherever the list is scrolled to.
+  const left = Math.floor(start.strip.x);
+  const top = Math.ceil(start.strip.y);
+  const clip = {
+    x: left,
+    y: top,
+    width: Math.ceil(start.strip.x + start.strip.width) - left,
+    height: Math.floor(toolbar.y + toolbar.height) - 1 - top,
+  };
+  const plain = await page.screenshot({ clip });
+  await page.addStyleTag({ content: '.theme-settings { background: #f0f; box-shadow: 0 0 0 1px #f0f; }' });
+  await settle(page);
+  const loud = await visibleChange(page, plain, await page.screenshot({ clip }));
+  expect(loud.count, `nothing shows past the strip and the bar (${loud.where})`).toBe(0);
 }
 
 for (const viewport of [

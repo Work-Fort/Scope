@@ -1026,7 +1026,9 @@ void-nav-bar {
 }
 
 /* A strip with more tabs than fit fades out at its ends, its background too:
-   this backing keeps the rows from showing through there. */
+   this backing keeps the rows from showing through there. It reaches 1px
+   further at the sides and below: when the centred dialog lands on part of a
+   pixel, the edge of a row's first letter shows one pixel outside the strip. */
 .settings void-tabs::before {
   content: '';
   order: -2;
@@ -1034,8 +1036,9 @@ void-nav-bar {
   position: sticky;
   inset-block-start: 0;
   z-index: 1;
-  block-size: var(--settings-tabs-block-size, 0px);
-  margin-block-end: calc(-1 * var(--settings-tabs-block-size, 0px));
+  block-size: calc(var(--settings-tabs-block-size, 0px) + 1px);
+  margin-block-end: calc(-1 * var(--settings-tabs-block-size, 0px) - 1px);
+  margin-inline: -1px;
   background: var(--void-float-surface);
 }
 
@@ -1051,6 +1054,8 @@ void-nav-bar {
   z-index: 1;
   padding-block: var(--void-space-sm);
   background: var(--void-float-surface);
+  /* 1px wider on each side, like the strip's backing. */
+  box-shadow: -1px 0 var(--void-float-surface), 1px 0 var(--void-float-surface);
   border-block-end: 1px solid var(--void-color-border);
 }
 
