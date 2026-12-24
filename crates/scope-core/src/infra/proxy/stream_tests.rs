@@ -10,9 +10,9 @@ use bytes::Bytes;
 use futures_util::stream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::time::Instant;
 
 const IDLE: Duration = Duration::from_millis(400);
 const RESPONSE: Duration = Duration::from_millis(800);
@@ -81,7 +81,9 @@ async fn steady_slow_upload_outlasts_the_idle_limit() {
     assert_eq!(resp.bytes().await.unwrap(), b"20000");
 }
 
-#[tokio::test]
+/// On a paused clock, which moves only from one timer to the next while nothing
+/// else runs, so time lost on a busy host doesn't count.
+#[tokio::test(start_paused = true)]
 async fn stalled_upload_fails() {
     let base = serve(counting()).await;
     let body = chunks(3, Duration::from_millis(10)).chain(stream::pending());
@@ -92,7 +94,8 @@ async fn stalled_upload_fails() {
         .unwrap();
     assert!(matches!(err, StreamError::Timeout("upload stalled")));
     assert_eq!(err.status(), StatusCode::GATEWAY_TIMEOUT);
-    assert!(started.elapsed() < IDLE * 4, "{:?}", started.elapsed());
+    let elapsed = started.elapsed();
+    assert!(elapsed >= IDLE && elapsed < UPLOAD_RESPONSE, "{elapsed:?}");
 }
 
 #[tokio::test]
@@ -131,7 +134,8 @@ async fn upload_may_be_answered_after_the_limit_for_other_requests() {
     assert_eq!(resp.bytes().await.unwrap(), b"2000");
 }
 
-#[tokio::test]
+/// On a paused clock, like [`stalled_upload_fails`].
+#[tokio::test(start_paused = true)]
 async fn get_without_an_answer_fails_at_the_shorter_limit() {
     let app = Router::new().route("/hang", get(std::future::pending::<()>));
     let base = serve(app).await;

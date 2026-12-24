@@ -166,6 +166,8 @@ struct Seen {
 struct Hooks {
     /// The app's clock offset (see [`TEST_CLOCK`]), in seconds.
     clock: Arc<AtomicI64>,
+    /// Notified once the browser has its page.
+    page_shown: Arc<Notify>,
     /// Told when OpenAI receives a code to exchange.
     exchanging: Arc<Notify>,
 }
@@ -356,6 +358,7 @@ impl World {
     /// redirect back to the app and keeps the page it gets.
     fn browser(&self) -> impl FnOnce(&str) -> Result<(), ()> {
         let (seen, changes) = (self.seen.clone(), self.setup.callback.clone());
+        let shown = self.hooks.page_shown.clone();
         move |url: &str| {
             let sent: HashMap<String, String> = Url::parse(url)
                 .unwrap()
@@ -377,6 +380,7 @@ impl World {
             tokio::spawn(async move {
                 let page = http_get(back.as_str()).await;
                 seen.lock().unwrap().page = page;
+                shown.notify_one();
             });
             Ok(())
         }
@@ -705,8 +709,17 @@ async fn ignores_a_callback_with_the_wrong_state() {
         ..Default::default()
     })
     .await;
+    // The limit runs out only after the browser got its answer, however long
+    // that takes: the clock jumps past it then.
+    let shown = world.hooks.page_shown.clone();
+    tokio::spawn(async move {
+        shown.notified().await;
+        tokio::time::pause();
+        tokio::time::advance(BROWSER_LIMIT).await;
+        tokio::time::resume();
+    });
     let (_keep, cancelled) = oneshot::channel();
-    let result = world.run_until(cancelled, Duration::from_millis(500)).await;
+    let result = world.run_until(cancelled, BROWSER_LIMIT).await;
     assert!(matches!(result, SignInResult::Failed(r) if r.contains("in time")));
     assert!(world.page().contains("Sign-in link expired"));
     assert_eq!(world.exchanges(), 0);
