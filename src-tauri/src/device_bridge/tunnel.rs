@@ -9,7 +9,10 @@
 //! - Text frames are JSON control frames ([`ClientFrame`] / [`ServerFrame`]):
 //!   `register` (full live list, on connect and on every plug / unplug),
 //!   `registered`, `lease_updated`, `stream_open` -> `stream_ready`,
-//!   `stream_close`, `error`.
+//!   `stream_close`, `error`. Scope closes a stream with reason `busy` when
+//!   the device is in use on the owner's computer, and marks a device another
+//!   program holds with `busy` in `register`, sent again when that changes
+//!   (#scope#2325, #scope#2326).
 //! - Binary frames are `[u32 BE stream_id][payload]`, payload <= 256 KiB.
 //!   `kind: "adb"` allows one active stream per device.
 
@@ -51,6 +54,9 @@ pub struct RegisterDevice {
     pub kind: String,
     pub serial: String,
     pub label: String,
+    /// Another program on the owner's computer holds the device (advisory).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
 }
 
 impl From<&LocalDevice> for RegisterDevice {
@@ -60,6 +66,7 @@ impl From<&LocalDevice> for RegisterDevice {
             kind: d.kind.clone(),
             serial: d.serial.clone(),
             label: d.label.clone(),
+            busy: false,
         }
     }
 }
@@ -174,6 +181,7 @@ pub enum SessionEnd {
 enum Internal {
     Opened {
         stream_id: u32,
+        local_id: String,
         result: std::io::Result<super::DeviceLink>,
     },
     Data {
@@ -182,7 +190,10 @@ enum Internal {
     },
     Ended {
         stream_id: u32,
+        local_id: String,
         reason: CloseReason,
+        /// What failed, unless the link just ended.
+        error: Option<String>,
     },
 }
 
@@ -196,6 +207,8 @@ struct Session {
     transport: Arc<dyn DeviceTransport>,
     shared: Arc<BridgeShared>,
     devices: Vec<LocalDevice>,
+    /// The list in the last `register` frame.
+    registered: Option<Vec<RegisterDevice>>,
     /// Nexus device id -> local id.
     ids: HashMap<String, String>,
     /// Nexus device id -> lease.
@@ -234,6 +247,8 @@ impl Session {
                         .streams
                         .values()
                         .any(|s| s.local_id == d.local_id && s.writer.is_some()),
+                    last_error: None,
+                    busy: false,
                 }
             })
             .collect();
@@ -244,15 +259,30 @@ impl Session {
         });
     }
 
-    fn register_frame(&self) -> ClientFrame {
-        ClientFrame::Register {
-            devices: self.devices.iter().map(RegisterDevice::from).collect(),
+    /// The `register` frame for the current devices, when Nexus doesn't have
+    /// that list yet (a phone came, went, or became busy or free).
+    fn register_if_changed(&mut self) -> Option<ClientFrame> {
+        let status = self.shared.status();
+        let devices: Vec<RegisterDevice> = self
+            .devices
+            .iter()
+            .map(|d| RegisterDevice {
+                busy: status
+                    .devices
+                    .iter()
+                    .any(|s| s.local_id == d.local_id && s.busy),
+                ..RegisterDevice::from(d)
+            })
+            .collect();
+        if self.registered.as_ref() == Some(&devices) {
+            return None;
         }
+        self.registered = Some(devices.clone());
+        Some(ClientFrame::Register { devices })
     }
 
-    /// Applies a new device list; returns the frames to send (a `register`
-    /// when the list changed, and `stream_close` for streams whose device was
-    /// unplugged).
+    /// Applies a new device list; returns the `stream_close` frames for
+    /// streams whose device was unplugged.
     fn set_devices(&mut self, devices: Vec<LocalDevice>) -> Vec<ClientFrame> {
         if devices == self.devices {
             return Vec::new();
@@ -263,7 +293,7 @@ impl Session {
             .retain(|_, local| present.contains(&local.as_str()));
         let ids = &self.ids;
         self.leases.retain(|id, _| ids.contains_key(id));
-        let mut out = vec![self.register_frame()];
+        let mut out = Vec::new();
         let gone: Vec<u32> = self
             .streams
             .iter()
@@ -346,7 +376,11 @@ impl Session {
                 let internal = self.internal.clone();
                 tokio::spawn(async move {
                     let result = transport.open(&local).await;
-                    let _ = internal.send(Internal::Opened { stream_id, result });
+                    let _ = internal.send(Internal::Opened {
+                        stream_id,
+                        local_id: local,
+                        result,
+                    });
                 });
                 Vec::new()
             }
@@ -370,7 +404,16 @@ impl Session {
     /// as `Err`, control frames as `Ok`).
     fn on_internal(&mut self, event: Internal) -> Vec<Result<ClientFrame, Vec<u8>>> {
         match event {
-            Internal::Opened { stream_id, result } => {
+            Internal::Opened {
+                stream_id,
+                local_id,
+                result,
+            } => {
+                if let Err(e) = &result {
+                    log::warn!("device bridge: cannot open {local_id} for stream {stream_id}: {e}");
+                    self.shared
+                        .set_device_error(&local_id, super::open_error_text(e));
+                }
                 let Some(stream) = self.streams.get_mut(&stream_id) else {
                     // Closed (by Nexus or an unplug) while claiming: dropping
                     // the link releases the interface again.
@@ -378,11 +421,12 @@ impl Session {
                 };
                 match result {
                     Ok(link) => {
+                        self.shared.set_device_held(&local_id, false);
                         let (mut events, writer) = link.into_parts();
                         stream.writer = Some(writer);
                         let internal = self.internal.clone();
                         tokio::spawn(async move {
-                            let reason = loop {
+                            let (reason, error) = loop {
                                 match events.recv().await {
                                     Some(LinkEvent::Data(bytes)) => {
                                         if internal
@@ -392,36 +436,51 @@ impl Session {
                                             return;
                                         }
                                     }
-                                    Some(LinkEvent::Closed(reason)) => break reason,
-                                    None => break CloseReason::Eof,
+                                    Some(LinkEvent::Closed { reason, error }) => {
+                                        break (reason, error)
+                                    }
+                                    None => break (CloseReason::Eof, None),
                                 }
                             };
-                            let _ = internal.send(Internal::Ended { stream_id, reason });
+                            let _ = internal.send(Internal::Ended {
+                                stream_id,
+                                local_id,
+                                reason,
+                                error,
+                            });
                         });
                         vec![Ok(ClientFrame::StreamReady { stream_id })]
                     }
                     Err(e) => {
-                        log::warn!("device bridge: cannot open device for stream {stream_id}: {e}");
                         self.streams.remove(&stream_id);
-                        let reason = if e.kind() == std::io::ErrorKind::NotFound {
-                            CloseReason::Unplugged
-                        } else {
-                            CloseReason::Error
-                        };
+                        let reason = super::open_close_reason(&e);
                         vec![Ok(ClientFrame::StreamClose { stream_id, reason })]
                     }
                 }
             }
             Internal::Data { stream_id, bytes } => {
-                if !self.streams.contains_key(&stream_id) {
+                let Some(stream) = self.streams.get(&stream_id) else {
                     return Vec::new();
-                }
+                };
+                self.shared.clear_device_error(&stream.local_id);
                 encode_data_frames(stream_id, &bytes)
                     .into_iter()
                     .map(Err)
                     .collect()
             }
-            Internal::Ended { stream_id, reason } => {
+            Internal::Ended {
+                stream_id,
+                local_id,
+                reason,
+                error,
+            } => {
+                // Also when the stream is already gone: a failed write closes
+                // it before the link reports why.
+                if let Some(error) = error {
+                    log::warn!("device bridge: stream {stream_id} to {local_id} failed: {error}");
+                    self.shared
+                        .set_device_error(&local_id, super::link_error_text(&error));
+                }
                 if self.streams.remove(&stream_id).is_some() {
                     vec![Ok(ClientFrame::StreamClose { stream_id, reason })]
                 } else {
@@ -460,6 +519,7 @@ where
         transport: transport.clone(),
         shared,
         devices: Vec::new(),
+        registered: None,
         ids: HashMap::new(),
         leases: HashMap::new(),
         streams: HashMap::new(),
@@ -468,10 +528,13 @@ where
 
     // Full live list on connect.
     session.devices = transport.list().await.unwrap_or_default();
-    if let Err(e) = sink.send(text(&session.register_frame())).await {
-        return SessionEnd::Error(e.to_string());
-    }
     session.publish();
+    check_held(&transport, &session.shared, &session.devices).await;
+    if let Some(frame) = session.register_if_changed() {
+        if let Err(e) = sink.send(text(&frame)).await {
+            return SessionEnd::Error(e.to_string());
+        }
+    }
 
     let mut ping = tokio::time::interval(timing.ping);
     ping.tick().await;
@@ -499,8 +562,11 @@ where
             }
             _ = poll.tick() => {
                 if let Ok(devices) = transport.list().await {
-                    out.extend(session.set_devices(devices).iter().map(text));
+                    let closed = session.set_devices(devices);
                     session.publish();
+                    check_held(&transport, &session.shared, &session.devices).await;
+                    out.extend(session.register_if_changed().iter().map(text));
+                    out.extend(closed.iter().map(text));
                 }
             }
             Some(event) = internal_rx.recv() => {
@@ -572,6 +638,8 @@ fn finish(session: Session, end: SessionEnd) -> SessionEnd {
                 device_id: None,
                 lease: None,
                 streaming: false,
+                last_error: None,
+                busy: false,
             })
             .collect();
     });
@@ -589,6 +657,19 @@ async fn sleep_or_toggle(dur: Duration, enabled: &mut watch::Receiver<bool>) {
     tokio::select! {
         _ = tokio::time::sleep(dur) => {}
         _ = enabled.changed() => {}
+    }
+}
+
+/// Marks the devices another program holds, before anyone opens a stream.
+async fn check_held(
+    transport: &Arc<dyn DeviceTransport>,
+    shared: &BridgeShared,
+    devices: &[LocalDevice],
+) {
+    for d in devices {
+        if let Some(held) = transport.held_by_other(&d.local_id).await {
+            shared.set_device_held(&d.local_id, held);
+        }
     }
 }
 
@@ -613,10 +694,13 @@ async fn show_local_devices(transport: &Arc<dyn DeviceTransport>, shared: &Bridg
                     device_id: None,
                     lease: None,
                     streaming,
+                    last_error: None,
+                    busy: false,
                 }
             })
             .collect();
     });
+    check_held(transport, shared, &devices).await;
 }
 
 /// Connects to the tunnel URL with the bearer.
@@ -758,38 +842,65 @@ async fn relay_tcp(
     let devices = transport.list().await.unwrap_or_default();
     let mut opened = None;
     for d in devices.iter().filter(|d| d.kind == super::ADB_KIND) {
-        if let Ok(link) = transport.open(&d.local_id).await {
-            opened = Some((d.local_id.clone(), link));
-            break;
+        match transport.open(&d.local_id).await {
+            Ok(link) => {
+                opened = Some((d.local_id.clone(), link));
+                break;
+            }
+            // In use by another stream of ours: nothing is wrong with it.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ResourceBusy
+                    && !super::held_by_other_program(&e) => {}
+            Err(e) => {
+                log::warn!("device bridge: cannot open {}: {e}", d.local_id);
+                shared.set_device_error(&d.local_id, super::open_error_text(&e));
+            }
         }
     }
     let Some((local_id, link)) = opened else {
         log::info!("device bridge: local connection refused, no free device attached");
         return;
     };
+    shared.set_device_held(&local_id, false);
     set_streaming(&shared, &local_id, true);
     let (mut events, writer) = link.into_parts();
     let (mut rd, mut wr) = tcp.split();
     let mut buf = vec![0u8; 64 * 1024];
+    let mut error = None;
     loop {
         tokio::select! {
             n = rd.read(&mut buf) => match n {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if !writer.send(buf[..n].to_vec()).await {
+                        // The link reported why before it stopped reading.
+                        while let Ok(ev) = events.try_recv() {
+                            if let LinkEvent::Closed { error: e, .. } = ev {
+                                error = e;
+                            }
+                        }
                         break;
                     }
                 }
             },
             ev = events.recv() => match ev {
                 Some(LinkEvent::Data(bytes)) => {
+                    shared.clear_device_error(&local_id);
                     if wr.write_all(&bytes).await.is_err() {
                         break;
                     }
                 }
-                Some(LinkEvent::Closed(_)) | None => break,
+                Some(LinkEvent::Closed { error: e, .. }) => {
+                    error = e;
+                    break;
+                }
+                None => break,
             },
         }
+    }
+    if let Some(error) = error {
+        log::warn!("device bridge: local stream to {local_id} failed: {error}");
+        shared.set_device_error(&local_id, super::link_error_text(&error));
     }
     drop(writer);
     let _ = tcp.shutdown().await;
@@ -986,6 +1097,14 @@ mod tests {
             .unwrap(),
             serde_json::json!({"type":"stream_close","stream_id":1,"reason":"unplugged"})
         );
+        assert_eq!(
+            serde_json::to_value(ClientFrame::StreamClose {
+                stream_id: 1,
+                reason: CloseReason::Busy
+            })
+            .unwrap(),
+            serde_json::json!({"type":"stream_close","stream_id":1,"reason":"busy"})
+        );
         let lease: ServerFrame = serde_json::from_value(serde_json::json!({
             "type":"lease_updated","device_id":"rdev_1",
             "lease":{"lease_id":"l","lessee":"scope-dev","vm_id":"vm","job_id":"j","leased_at":"2026-12-19T00:00:00Z"}
@@ -1008,6 +1127,18 @@ mod tests {
         let unknown: ServerFrame =
             serde_json::from_value(serde_json::json!({"type":"hello"})).unwrap();
         assert_eq!(unknown, ServerFrame::Unknown);
+    }
+
+    #[test]
+    fn register_names_only_busy_devices_as_busy() {
+        let device = RegisterDevice {
+            busy: true,
+            ..RegisterDevice::from(&pixel("A"))
+        };
+        assert_eq!(
+            serde_json::to_value(&device).unwrap(),
+            serde_json::json!({"local_id":"usb:A","kind":"adb","serial":"A","label":"Pixel 5","busy":true})
+        );
     }
 
     #[test]
@@ -1132,7 +1263,10 @@ mod tests {
         let phone = take_phone(&fake).await;
         phone
             .to_host
-            .send(LinkEvent::Closed(CloseReason::Eof))
+            .send(LinkEvent::Closed {
+                reason: CloseReason::Eof,
+                error: None,
+            })
             .await
             .unwrap();
         assert_eq!(
@@ -1243,7 +1377,10 @@ mod tests {
         let phone = take_phone(&fake).await;
         phone
             .to_host
-            .send(LinkEvent::Closed(CloseReason::Unplugged))
+            .send(LinkEvent::Closed {
+                reason: CloseReason::Unplugged,
+                error: None,
+            })
             .await
             .unwrap();
         assert_eq!(
@@ -1253,6 +1390,207 @@ mod tests {
                 reason: CloseReason::Unplugged
             }
         );
+    }
+
+    #[tokio::test]
+    async fn open_and_transfer_errors_stay_on_the_device_until_it_answers() {
+        let fake = Arc::new(FakeTransport::with(vec![pixel("A")]));
+        *fake.open_error.lock().unwrap() =
+            Some((std::io::ErrorKind::PermissionDenied, "denied".into()));
+        let shared = shared();
+        let (mut ws, _session) = start(fake.clone(), shared.clone()).await;
+        next_control(&mut ws).await;
+        send(
+            &mut ws,
+            serde_json::json!({"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}),
+        )
+        .await;
+        let open =
+            |id: u32| serde_json::json!({"type":"stream_open","stream_id":id,"device_id":"rdev_a"});
+        let error = || shared.status().devices[0].last_error.clone();
+
+        // The open fails: Nexus only learns `error`, the row says why.
+        send(&mut ws, open(1)).await;
+        assert_eq!(
+            next_control(&mut ws).await,
+            ClientFrame::StreamClose {
+                stream_id: 1,
+                reason: CloseReason::Error
+            }
+        );
+        let denied = super::super::open_error_text(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        ));
+        assert_eq!(error(), Some(denied.clone()));
+        // Device polls rebuild the list and keep it.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(error(), Some(denied));
+
+        // The open works, then the first transfer fails.
+        *fake.open_error.lock().unwrap() = None;
+        send(&mut ws, open(2)).await;
+        assert_eq!(
+            next_control(&mut ws).await,
+            ClientFrame::StreamReady { stream_id: 2 }
+        );
+        let phone = take_phone(&fake).await;
+        phone
+            .to_host
+            .send(LinkEvent::Closed {
+                reason: CloseReason::Error,
+                error: Some("USB write failed: endpoint stalled".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            next_control(&mut ws).await,
+            ClientFrame::StreamClose {
+                stream_id: 2,
+                reason: CloseReason::Error
+            }
+        );
+        assert_eq!(
+            error().as_deref(),
+            Some("Lost the connection to the phone: USB write failed: endpoint stalled")
+        );
+
+        // The phone answers: the error goes away.
+        send(&mut ws, open(3)).await;
+        assert_eq!(
+            next_control(&mut ws).await,
+            ClientFrame::StreamReady { stream_id: 3 }
+        );
+        assert!(error().is_some());
+        let phone = take_phone(&fake).await;
+        phone
+            .to_host
+            .send(LinkEvent::Data(b"CNXN".to_vec()))
+            .await
+            .unwrap();
+        next_binary(&mut ws).await;
+        assert_eq!(error(), None);
+    }
+
+    #[tokio::test]
+    async fn a_phone_held_by_another_program_is_marked_before_and_after_a_stream() {
+        for can_tell in [true, false] {
+            let fake = Arc::new(FakeTransport {
+                can_tell,
+                ..FakeTransport::with(vec![pixel("A")])
+            });
+            *fake.held.lock().unwrap() = true;
+            let shared = shared();
+            let (mut ws, _session) = start(fake.clone(), shared.clone()).await;
+            let registered = |busy| ClientFrame::Register {
+                devices: vec![RegisterDevice {
+                    busy,
+                    ..RegisterDevice::from(&pixel("A"))
+                }],
+            };
+            assert_eq!(next_control(&mut ws).await, registered(can_tell));
+            send(
+                &mut ws,
+                serde_json::json!({"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}),
+            )
+            .await;
+            wait_for(|| {
+                let st = shared.status();
+                st.devices.first().is_some_and(|d| d.device_id.is_some())
+            })
+            .await;
+            let busy = || shared.status().devices[0].busy;
+            // Marked with no lease and no stream, where we can tell.
+            assert_eq!(busy(), can_tell);
+
+            send(
+                &mut ws,
+                serde_json::json!({"type":"stream_open","stream_id":1,"device_id":"rdev_a"}),
+            )
+            .await;
+            assert_eq!(
+                next_control(&mut ws).await,
+                ClientFrame::StreamClose {
+                    stream_id: 1,
+                    reason: CloseReason::Busy
+                }
+            );
+            assert!(busy());
+            assert_eq!(
+                shared.status().devices[0].last_error.as_deref(),
+                Some(super::super::BUSY_TEXT)
+            );
+
+            if !can_tell {
+                assert_eq!(next_control(&mut ws).await, registered(true));
+            }
+
+            // The other program lets go: noticed at once where we can tell,
+            // else when the next stream opens. Nexus hears about it.
+            *fake.held.lock().unwrap() = false;
+            if can_tell {
+                assert_eq!(next_control(&mut ws).await, registered(false));
+                assert!(!busy());
+            }
+            send(
+                &mut ws,
+                serde_json::json!({"type":"stream_open","stream_id":2,"device_id":"rdev_a"}),
+            )
+            .await;
+            assert_eq!(
+                next_control(&mut ws).await,
+                ClientFrame::StreamReady { stream_id: 2 }
+            );
+            if !can_tell {
+                assert_eq!(next_control(&mut ws).await, registered(false));
+            }
+            assert!(!busy());
+        }
+    }
+
+    #[tokio::test]
+    async fn local_bridge_marks_a_phone_held_by_another_program() {
+        let fake = Arc::new(FakeTransport::with(vec![pixel("A")]));
+        *fake.held.lock().unwrap() = true;
+        let shared = shared();
+        let transport: Arc<dyn DeviceTransport> = fake.clone();
+        show_local_devices(&transport, &shared).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve_local_tcp(listener, transport, shared.clone()));
+        let _refused = TcpStream::connect(addr).await.unwrap();
+        wait_for(|| shared.status().devices[0].busy).await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn local_bridge_keeps_open_and_transfer_errors() {
+        let fake = Arc::new(FakeTransport::with(vec![pixel("A")]));
+        *fake.open_error.lock().unwrap() = Some((std::io::ErrorKind::Other, "busy".into()));
+        let shared = shared();
+        let transport: Arc<dyn DeviceTransport> = fake.clone();
+        show_local_devices(&transport, &shared).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve_local_tcp(listener, transport, shared.clone()));
+        let error = || shared.status().devices[0].last_error.clone();
+
+        let _refused = TcpStream::connect(addr).await.unwrap();
+        wait_for(|| error().as_deref() == Some("Can't open the phone: busy")).await;
+
+        *fake.open_error.lock().unwrap() = None;
+        let _client = TcpStream::connect(addr).await.unwrap();
+        let phone = take_phone(&fake).await;
+        phone
+            .to_host
+            .send(LinkEvent::Closed {
+                reason: CloseReason::Error,
+                error: Some("stalled".into()),
+            })
+            .await
+            .unwrap();
+        wait_for(|| error().as_deref() == Some("Lost the connection to the phone: stalled")).await;
+        server.abort();
     }
 
     #[tokio::test]
@@ -1365,6 +1703,8 @@ mod tests {
                 device_id: None,
                 lease: None,
                 streaming: false,
+                last_error: None,
+                busy: false,
             }]
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1415,7 +1755,10 @@ mod tests {
         let phone = take_phone(&fake).await;
         phone
             .to_host
-            .send(LinkEvent::Closed(CloseReason::Unplugged))
+            .send(LinkEvent::Closed {
+                reason: CloseReason::Unplugged,
+                error: None,
+            })
             .await
             .unwrap();
         let n = tokio::time::timeout(Duration::from_secs(5), client.read(&mut one))
@@ -1437,6 +1780,9 @@ mod tests {
         }
         async fn open(&self, local_id: &str) -> std::io::Result<super::super::DeviceLink> {
             self.0.open(local_id).await
+        }
+        async fn held_by_other(&self, local_id: &str) -> Option<bool> {
+            self.0.held_by_other(local_id).await
         }
     }
 }

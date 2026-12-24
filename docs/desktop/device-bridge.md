@@ -41,6 +41,29 @@ directory); the bridge is on by default. Tauri commands:
 `get_device_bridge_status`, `set_device_bridge_enabled`; event:
 `workfort://device-bridge-status`.
 
+## When a phone can't be used
+
+Nexus only learns why the stream closed: `unplugged`, `busy` (the phone is in use
+on this computer) or `error`. The details are on the phone's row in Settings >
+General, until the phone answers again, is unplugged, or the bridge is turned
+off, and in the log file with the USB endpoint and the exact error:
+
+- "Another program is using this phone (for example adb on this computer). Close
+  it to share the phone.": a program such as a host `adb server` holds the ADB
+  interface. The tray menu says so too. On Linux, Scope sees this without
+  claiming the phone (the interface's driver in sysfs is `usbfs`), so the phone
+  is marked before anyone leases it, and the message goes away once the program
+  lets go. On macOS and Windows it appears when a stream can't open the phone,
+  and goes away when a later one can. Nexus gets the same mark (`busy` on the
+  device in `register`).
+- "Can't open the phone: ...": opening or claiming the USB interface failed. On
+  Linux, "permission denied" means the udev rules below are missing.
+- "Lost the connection to the phone: ...": the interface opened, but a USB
+  transfer failed or the data from the fort was not ADB.
+
+Settings > About shows the path of the log file (`workfort.log`, info level,
+rotated at 2 MiB) and "Copy diagnostics" includes it.
+
 ## Linux: USB permissions
 
 Scope opens the phone through usbfs as the desktop user. Most distributions
@@ -54,5 +77,5 @@ SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*:ff4201:*", TAG+="uaccess"
 ```
 
 then `sudo udevadm control --reload && sudo udevadm trigger`, and replug the
-phone. A host `adb server` that holds the phone keeps Scope from claiming it:
-stop it with `adb kill-server`.
+phone. A host `adb server` that holds the phone keeps Scope from claiming it
+(see above): stop it with `adb kill-server`.

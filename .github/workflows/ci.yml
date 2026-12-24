@@ -40,6 +40,14 @@ jobs:
       - name: Check that aur/publish.sh never downgrades AUR
         run: bash .mise/tasks/test-aur-publish
 
+  rerun-unassigned:
+    name: Re-run script for jobs without a runner
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check that only jobs without a runner are re-run
+        run: bash .mise/tasks/test-rerun-unassigned
+
   aur-build:
     name: Build & verify AUR package
     if: github.event_name == 'pull_request'

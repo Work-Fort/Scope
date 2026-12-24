@@ -15,7 +15,7 @@ import { voidOn } from '../lib/void-events';
 export function deviceLine(d: DeviceBridgeDevice): string {
   if (d.lease) return d.lease.lessee ? `${d.label} — leased by ${d.lease.lessee}` : `${d.label} — leased`;
   if (d.streaming) return `${d.label} — in use`;
-  if (d.device_id) return `${d.label} — available`;
+  if (d.device_id && !d.busy) return `${d.label} — available`;
   return d.label;
 }
 
@@ -88,9 +88,22 @@ const DeviceBridgeSettings: Component = () => {
             <Show when={s().enabled && s().devices.length > 0}>
               <For each={s().devices} keyed={(d: DeviceBridgeDevice) => d.local_id}>
                 {(d) => (
-                  <span data-void-type="caption" data-device-bridge-device={d().local_id}>
-                    {deviceLine(d())}
-                  </span>
+                  <>
+                    <span data-void-type="caption" data-device-bridge-device={d().local_id}>
+                      {deviceLine(d())}
+                    </span>
+                    <Show when={d().last_error}>
+                      {(error) => (
+                        <span
+                          data-void-type="caption"
+                          class="device-bridge__error"
+                          data-device-bridge-error={d().local_id}
+                        >
+                          {error()}
+                        </span>
+                      )}
+                    </Show>
+                  </>
                 )}
               </For>
             </Show>

@@ -43,7 +43,7 @@ const shot = async (page: Page, name: string) => {
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
 };
 const search = (page: Page, label: string | RegExp) => page.getByRole('searchbox', { name: label });
-/** The heading over the counts is seen, right above them, and each entry says what its count is. */
+/** The heading over the counts is seen, right above them, and each entry says its caption and then what its count is. */
 const countsAreLabelled = async (tree: Locator, heading: string, unit: RegExp) => {
   const head = tree.locator('xpath=..').getByText(heading, { exact: true });
   await expect(head).toBeInViewport();
@@ -52,8 +52,8 @@ const countsAreLabelled = async (tree: Locator, heading: string, unit: RegExp) =
   expect(over.y + over.height).toBeLessThanOrEqual(count.y);
   expect(Math.abs(over.x + over.width - (count.x + count.width))).toBeLessThan(8);
 };
-const CAPABILITIES = /^(1 capability|(0|[2-9]|\d{2,}) capabilities)$/;
-const ACTORS = /^(1 person or agent|(0|[2-9]|[\d,]{2,}) people and agents)$/;
+const CAPABILITIES = /^\D.* (1 capability|(0|[2-9]|\d{2,}) capabilities)$/;
+const ACTORS = /^\D.* (1 person or agent|(0|[2-9]|[\d,]{2,}) people and agents)$/;
 const noSideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth
   && [...document.querySelectorAll('.access-page')].every((e) => e.scrollWidth <= e.clientWidth));
 
@@ -152,33 +152,35 @@ test('lists stay short and typing stays quick with 1,200 people and agents', asy
   await expect(tree.getByRole('treeitem').first()).toContainText('Payments Core');
 });
 
-test('a phone shows the list or the person, with nothing cut off', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await stub(page);
-  await page.goto(EDITOR);
-  const tree = page.getByRole('tree', { name: 'Teams, people and agents' });
-  await expect(tree).toBeVisible();
-  expect(await noSideways(page)).toBe(true);
-  await countsAreLabelled(tree, 'Capabilities', CAPABILITIES);
-  await shot(page, 'list-phone');
-  await tree.getByRole('treeitem').nth(3).click();
-  await expect(tree).toBeHidden();
-  expect(await noSideways(page)).toBe(true);
-  await shot(page, 'person-phone');
-  await page.getByRole('button', { name: 'Back to the list' }).click();
-  await expect(tree).toBeVisible();
-  await page.getByRole('tab', { name: 'Who can do this?' }).click();
-  await expect(page.getByRole('heading', { name: /of 1,200/ })).toBeVisible();
-  expect(await noSideways(page)).toBe(true);
-  const sources = page.getByRole('tree', { name: 'What gives the access' });
-  await sources.scrollIntoViewIfNeeded();
-  await countsAreLabelled(sources, 'People and agents', ACTORS);
-  await shot(page, 'checker-phone');
-  await page.goto(`/forts/${FORT}/access/bundles?name=team-lead`);
-  await expect(page.getByRole('heading', { name: /^Given to 5\d teams, people and agents$/ })).toBeVisible();
-  expect(await noSideways(page)).toBe(true);
-  await shot(page, 'bundles-phone');
-});
+for (const theme of ['dark', 'light'] as const) {
+  test(`a phone shows the list or the person, with nothing cut off (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stub(page, theme);
+    await page.goto(EDITOR);
+    const tree = page.getByRole('tree', { name: 'Teams, people and agents' });
+    await expect(tree).toBeVisible();
+    expect(await noSideways(page)).toBe(true);
+    await countsAreLabelled(tree, 'Capabilities', CAPABILITIES);
+    await shot(page, `list-phone-${theme}`);
+    await tree.getByRole('treeitem').nth(3).click();
+    await expect(tree).toBeHidden();
+    expect(await noSideways(page)).toBe(true);
+    await shot(page, `person-phone-${theme}`);
+    await page.getByRole('button', { name: 'Back to the list' }).click();
+    await expect(tree).toBeVisible();
+    await page.getByRole('tab', { name: 'Who can do this?' }).click();
+    await expect(page.getByRole('heading', { name: /of 1,200/ })).toBeVisible();
+    expect(await noSideways(page)).toBe(true);
+    const sources = page.getByRole('tree', { name: 'What gives the access' });
+    await sources.scrollIntoViewIfNeeded();
+    await countsAreLabelled(sources, 'People and agents', ACTORS);
+    await shot(page, `checker-phone-${theme}`);
+    await page.goto(`/forts/${FORT}/access/bundles?name=team-lead`);
+    await expect(page.getByRole('heading', { name: /^Given to 5\d teams, people and agents$/ })).toBeVisible();
+    expect(await noSideways(page)).toBe(true);
+    await shot(page, `bundles-phone-${theme}`);
+  });
+}
 
 test('the bundles page shows who has a bundle and what it allows', async ({ page }) => {
   await stub(page);
@@ -293,6 +295,40 @@ test('adds, limits, reviews and saves; a refused draft says why', async ({ page 
     principals: ['kaia-ito'], grants: [{ permission: 'combine:repo:delete', scope: { repo: 'payments-*' } }],
   });
 });
+
+for (const [width, height] of [[1280, 700], [390, 844]] as const) {
+  test(`a long dialog keeps its actions in view and its list scrolls by itself (${width}x${height})`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await stub(page);
+    await writable(page, () => ({ json: { report: { valid: true } } }));
+    await page.goto(EDITOR);
+    await openPerson(page, 'kaia-ito');
+    await page.getByRole('button', { name: 'Add access' }).click();
+    const add = dialogOf(page, 'Add access to Combine');
+    const list = add.locator('.picker-list');
+    const body = add.locator('void-dialog-body');
+    const cancel = add.getByRole('button', { name: 'Cancel' });
+    await expect(list.locator('void-checkbox').first()).toBeVisible();
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await shot(page, `add-top-${width}`);
+    expect(await body.evaluate((e) => e.scrollHeight > e.clientHeight)).toBe(true);
+    await body.evaluate((e) => { e.scrollTop = e.scrollHeight; });
+    await list.evaluate((e) => { e.scrollTop = e.scrollHeight; });
+    await expect.poll(() => list.evaluate((e) => e.scrollTop)).toBeGreaterThan(0);
+    // The hidden inputs moved with their checkboxes.
+    const strays = await list.evaluate((e) => [...e.querySelectorAll('void-checkbox')].filter((box) => {
+      const input = (box.shadowRoot ?? box).querySelector('input') ?? box.querySelector('input');
+      if (!input) return true;
+      const [inner, outer] = [input.getBoundingClientRect(), box.getBoundingClientRect()];
+      return inner.top < outer.top - 1 || inner.bottom > outer.bottom + 1;
+    }).length);
+    expect(strays).toBe(0);
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await shot(page, `add-end-${width}`);
+    await cancel.click();
+    await expect(add).toBeHidden();
+  });
+}
 
 for (const theme of ['dark', 'light'] as const) {
   for (const [device, viewport] of [['desktop', { width: 1280, height: 860 }], ['phone', { width: 390, height: 844 }]] as const) {

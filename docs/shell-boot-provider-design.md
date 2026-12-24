@@ -2,6 +2,8 @@
 
 **Goal:** Make the shell's boot sequence configurable per environment (BFF, Tauri desktop, Tauri mobile, future) via a Vite virtual module that resolves the right boot provider at build time.
 
+> **Outdated:** the auth clients below are from before per-fort OIDC. The shell uses neither `@workfort/auth` nor `@workfort/auth-tauri`, and the latter (`web/packages/auth/`) has been removed. See [frontend/auth.md](frontend/auth.md).
+
 **Key Principle:** Each environment provides a `BootProvider` implementation. The shell imports `virtual:boot-provider` and runs a standard pipeline. Dead code for other environments is tree-shaken out. Adding a new environment is one file + one condition.
 
 ---

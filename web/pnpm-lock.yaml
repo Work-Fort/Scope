@@ -8,15 +8,6 @@ importers:
 
   .: {}
 
-  packages/auth:
-    dependencies:
-      '@tauri-apps/api':
-        specifier: ^2
-        version: 2.10.1
-      '@workfort/auth':
-        specifier: ^0.1.0
-        version: 0.1.1
-
   shell:
     dependencies:
       '@bufbuild/protobuf':
@@ -35,11 +26,11 @@ importers:
         specifier: ^2.0.5
         version: 2.0.5(solid-js@2.0.5)
       '@voidable/theme':
-        specifier: 0.55.0
-        version: 0.55.0
+        specifier: 0.58.1
+        version: 0.58.1
       '@voidable/ui':
-        specifier: 0.55.0
-        version: 0.55.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
+        specifier: 0.58.1
+        version: 0.58.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       '@workfort/proto':
         specifier: ^0.55.0
         version: 0.55.0
@@ -962,11 +953,11 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@voidable/theme@0.55.0':
-    resolution: {integrity: sha512-5npFN9R3m66N7fvZ0qOm55pRynbHNFqUufAMOHrQNnecotBo2MdRknv7DnSdlWnNQYunk5GV5T5X21AfNlzaeA==}
+  '@voidable/theme@0.58.1':
+    resolution: {integrity: sha512-gqjy0C23tS0u6mPHVYfMyp67H3u8RvCq6MkprrjUgVxvu2//Nqo0eqW/YgO6ktat0YSJWLeSyEjP/rYVoJsrzQ==}
 
-  '@voidable/ui@0.55.0':
-    resolution: {integrity: sha512-4gBZzShF7mMkXQCynpXhjelxPKzAk5hOFmTYO5QRp9fmH6UqJ8VFd7xWOIyukeO4ZJH6RUEfSSQkONDyVwDjqw==}
+  '@voidable/ui@0.58.1':
+    resolution: {integrity: sha512-ODALmb8zKN4qurzhwckNwLmv7MHgJHFgKsvMODY4dpZTHi5PXou2AUaH+uLmgNvZIFaJBolSf5vJo9y8PI6azg==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/forms': '>=19'
@@ -1020,9 +1011,6 @@ packages:
 
   '@vue/shared@3.5.30':
     resolution: {integrity: sha512-YXgQ7JjaO18NeK2K9VTbDHaFy62WrObMa6XERNfNOkAhD1F1oDSf3ZJ7K6GqabZ0BvSDHajp8qfS5Sa2I9n8uQ==}
-
-  '@workfort/auth@0.1.1':
-    resolution: {integrity: sha512-mD65LQj9Jj8Evmt+o50tBy676Qc1oJAwce1ZXQ8Yt/UzVRMQZPlLky/IfQpfeCjefxMjL1JRmDRj3/JzJiWC0g==}
 
   '@workfort/proto@0.55.0':
     resolution: {integrity: sha512-CsvE2VOJTa9VgcCacEiB18SEfJ8LNw/iGp5AaV1HDomYpxGaPLOwTaobAWiUVxYi/v/yksUIG4l4U3KYBB0VCQ==}
@@ -2586,9 +2574,9 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@voidable/theme@0.55.0': {}
+  '@voidable/theme@0.58.1': {}
 
-  '@voidable/ui@0.55.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))':
+  '@voidable/ui@0.58.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))':
     dependencies:
       lit: 3.3.2
     optionalDependencies:
@@ -2659,8 +2647,6 @@ snapshots:
 
   '@vue/shared@3.5.30':
     optional: true
-
-  '@workfort/auth@0.1.1': {}
 
   '@workfort/proto@0.55.0':
     dependencies:

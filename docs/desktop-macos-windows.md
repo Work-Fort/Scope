@@ -234,6 +234,15 @@ runners; use SignPath or `WINDOWS_SIGN_COMMAND` with a cloud signer instead.
   waits for only one macOS runner. `release` waits for it but still
   publishes the CLI (and `aur` still runs) if a desktop build fails, with a
   warning in the run.
+- `rerun-unassigned-jobs.yml`: GitHub cancels a queued job that gets no hosted
+  runner within about 15 minutes. On 2026-12-23 that hit about half of our macOS
+  jobs, because GitHub was short of macOS arm64 runners; it is not a limit on our
+  account. Such a job has no steps and the annotation "The job was not acquired by
+  Runner of type hosted even after multiple attempts". This workflow re-runs those
+  jobs of `CI` and `Release CLI`, up to 6 attempts per run (about 95 minutes).
+  It does nothing when any job failed for another reason, or when a pull request
+  has a newer run. A re-run release adds the missing DMGs to the existing GitHub
+  release. The workflow only takes effect from `master`.
 
 ## 5. Local mode container runtimes
 

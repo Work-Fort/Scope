@@ -23,7 +23,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{DeviceLink, DeviceTransport, LinkEvent, LocalDevice, ADB_KIND};
+use super::{DeviceLink, DeviceTransport, HeldByOtherProgram, LinkEvent, LocalDevice, ADB_KIND};
 
 /// USB interface class / subclass / protocol of the ADB interface.
 pub const ADB_CLASS: u8 = 0xFF;
@@ -203,6 +203,51 @@ async fn find_device(local_id: &str) -> io::Result<nusb::DeviceInfo> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "device is not attached"))
 }
 
+/// Whether another program holds what `e` could not open or claim.
+fn is_in_use(e: &nusb::Error) -> bool {
+    // WinUSB allows one program per device; the next one gets
+    // ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION, which nusb calls `Other`.
+    e.kind() == nusb::ErrorKind::Busy
+        || (cfg!(target_os = "windows") && matches!(e.os_error(), Some(5 | 32)))
+}
+
+/// Names the step that failed and keeps the error kinds the bridge acts on
+/// (`io::Error::other` would hide a refused permission).
+fn usb_error(step: &str, e: nusb::Error) -> io::Error {
+    let message = format!("{step}: {e}");
+    // Our own streams never get here twice (`ExclusiveTransport`), so another
+    // program, such as a host `adb server`, holds the phone.
+    if is_in_use(&e) {
+        return io::Error::new(io::ErrorKind::ResourceBusy, HeldByOtherProgram(message));
+    }
+    let kind = match e.kind() {
+        nusb::ErrorKind::PermissionDenied => io::ErrorKind::PermissionDenied,
+        nusb::ErrorKind::Disconnected => io::ErrorKind::NotFound,
+        _ => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, message)
+}
+
+/// Whether a program holds a USB interface through usbfs, from the driver bound
+/// to it in sysfs: `<device>/<device>:<configuration>.<interface>/driver`.
+/// Only reads links, so it neither claims nor disturbs the interface.
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn claimed_through_usbfs(device: &std::path::Path, interface: u8) -> Option<bool> {
+    let prefix = format!("{}:", device.file_name()?.to_str()?);
+    let suffix = format!(".{interface}");
+    let dir = std::fs::read_dir(device).ok()?.flatten().find(|e| {
+        let name = e.file_name();
+        name.to_str()
+            .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(&suffix))
+    })?;
+    match std::fs::read_link(dir.path().join("driver")) {
+        Ok(driver) => Some(driver.file_name().is_some_and(|n| n == "usbfs")),
+        // No driver bound: free.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 #[async_trait]
 impl DeviceTransport for UsbAdbTransport {
     async fn list(&self) -> io::Result<Vec<LocalDevice>> {
@@ -233,11 +278,14 @@ impl DeviceTransport for UsbAdbTransport {
         let info = find_device(local_id).await?;
         let number = adb_interface_number(&info)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no ADB interface"))?;
-        let device = info.open().await.map_err(io::Error::other)?;
+        let device = info
+            .open()
+            .await
+            .map_err(|e| usb_error("open USB device", e))?;
         let interface = device
             .detach_and_claim_interface(number)
             .await
-            .map_err(io::Error::other)?;
+            .map_err(|e| usb_error("claim ADB interface", e))?;
         let desc = interface
             .descriptor()
             .ok_or_else(|| io::Error::other("ADB interface has no descriptor"))?;
@@ -257,14 +305,20 @@ impl DeviceTransport for UsbAdbTransport {
         };
         let mut reader = interface
             .endpoint::<nusb::transfer::Bulk, nusb::transfer::In>(in_addr)
-            .map_err(io::Error::other)?;
+            .map_err(|e| usb_error("open bulk IN endpoint", e))?;
         let mut writer = interface
             .endpoint::<nusb::transfer::Bulk, nusb::transfer::Out>(out_addr)
-            .map_err(io::Error::other)?;
+            .map_err(|e| usb_error("open bulk OUT endpoint", e))?;
         // Reset both endpoints' halt / data toggle so a new adb session starts
         // clean (no replug after the previous lessee's session).
-        reader.clear_halt().await.map_err(io::Error::other)?;
-        writer.clear_halt().await.map_err(io::Error::other)?;
+        reader
+            .clear_halt()
+            .await
+            .map_err(|e| usb_error("reset bulk IN endpoint", e))?;
+        writer
+            .clear_halt()
+            .await
+            .map_err(|e| usb_error("reset bulk OUT endpoint", e))?;
         drop(interface);
 
         let (event_tx, event_rx) = mpsc::channel(64);
@@ -274,12 +328,40 @@ impl DeviceTransport for UsbAdbTransport {
         tokio::spawn(write_loop(writer, data_rx, event_tx));
         Ok(DeviceLink::new(event_rx, data_tx, close_tx))
     }
+
+    #[cfg(target_os = "linux")]
+    async fn held_by_other(&self, local_id: &str) -> Option<bool> {
+        let info = find_device(local_id).await.ok()?;
+        claimed_through_usbfs(info.sysfs_path(), adb_interface_number(&info)?)
+    }
+
+    /// Only a claim would tell here, and that could take the phone from a
+    /// program that is just starting to use it.
+    #[cfg(not(target_os = "linux"))]
+    async fn held_by_other(&self, _local_id: &str) -> Option<bool> {
+        None
+    }
 }
 
-fn reason_for(err: nusb::transfer::TransferError) -> super::CloseReason {
-    match err {
-        nusb::transfer::TransferError::Disconnected => super::CloseReason::Unplugged,
-        _ => super::CloseReason::Error,
+/// The event for a failed bulk transfer on `endpoint`.
+fn transfer_failed(action: &str, endpoint: u8, err: nusb::transfer::TransferError) -> LinkEvent {
+    LinkEvent::Closed {
+        reason: match err {
+            nusb::transfer::TransferError::Disconnected => super::CloseReason::Unplugged,
+            _ => super::CloseReason::Error,
+        },
+        error: Some(format!(
+            "USB {action} on endpoint {endpoint:#04x} failed: {err}"
+        )),
+    }
+}
+
+/// The event for bytes from the fort that are not ADB packets, which never
+/// reach `endpoint`.
+fn frame_failed(endpoint: u8, err: &FrameError) -> LinkEvent {
+    LinkEvent::Closed {
+        reason: super::CloseReason::Error,
+        error: Some(format!("bad data for USB endpoint {endpoint:#04x}: {err}")),
     }
 }
 
@@ -293,7 +375,7 @@ async fn read_loop(
         let buf = ep.allocate(IN_TRANSFER_SIZE);
         ep.submit(buf);
     }
-    let reason = loop {
+    let failure = loop {
         tokio::select! {
             _ = &mut close => break None,
             c = ep.next_complete() => {
@@ -309,7 +391,7 @@ async fn read_loop(
                         buf.set_requested_len(IN_TRANSFER_SIZE);
                         ep.submit(buf);
                     }
-                    Err(e) => break Some(reason_for(e)),
+                    Err(e) => break Some(transfer_failed("read", ep.endpoint_address(), e)),
                 }
             }
         }
@@ -326,8 +408,8 @@ async fn read_loop(
             break;
         }
     }
-    if let Some(reason) = reason {
-        let _ = events.send(LinkEvent::Closed(reason)).await;
+    if let Some(failure) = failure {
+        let _ = events.send(failure).await;
     }
 }
 
@@ -343,10 +425,7 @@ async fn write_loop(
         let packets = match framer.push(&chunk) {
             Ok(p) => p,
             Err(e) => {
-                log::warn!("device bridge: {e}");
-                let _ = events
-                    .send(LinkEvent::Closed(super::CloseReason::Error))
-                    .await;
+                let _ = events.send(frame_failed(ep.endpoint_address(), &e)).await;
                 return;
             }
         };
@@ -356,7 +435,10 @@ async fn write_loop(
                 buf.extend_from_slice(&transfer);
                 ep.submit(buf);
                 if let Err(e) = ep.next_complete().await.status {
-                    let _ = events.send(LinkEvent::Closed(reason_for(e))).await;
+                    let action = format!("write of {} bytes", transfer.len());
+                    let _ = events
+                        .send(transfer_failed(&action, ep.endpoint_address(), e))
+                        .await;
                     return;
                 }
             }
@@ -420,6 +502,62 @@ mod tests {
             AdbFramer::new().push(&huge),
             Err(FrameError::PayloadTooLarge(_))
         ));
+    }
+
+    #[test]
+    fn failures_name_the_endpoint_and_the_exact_error() {
+        use super::super::CloseReason;
+        use nusb::transfer::TransferError;
+        assert_eq!(
+            transfer_failed("write of 24 bytes", 0x02, TransferError::Stall),
+            LinkEvent::Closed {
+                reason: CloseReason::Error,
+                error: Some(
+                    "USB write of 24 bytes on endpoint 0x02 failed: endpoint stalled".into()
+                ),
+            }
+        );
+        assert_eq!(
+            transfer_failed("read", 0x81, TransferError::Disconnected),
+            LinkEvent::Closed {
+                reason: CloseReason::Unplugged,
+                error: Some("USB read on endpoint 0x81 failed: device disconnected".into()),
+            }
+        );
+        assert_eq!(
+            frame_failed(0x02, &FrameError::BadMagic),
+            LinkEvent::Closed {
+                reason: CloseReason::Error,
+                error: Some("bad data for USB endpoint 0x02: ADB header has a bad magic".into()),
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_usbfs_driver_on_the_adb_interface_means_a_program_holds_it() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let device = root.path().join("1-4");
+        let bind = |interface: &str, driver: &str| {
+            let dir = device.join(interface);
+            std::fs::create_dir_all(&dir).unwrap();
+            let _ = std::fs::remove_file(dir.join("driver"));
+            symlink(format!("../../drivers/{driver}"), dir.join("driver")).unwrap();
+        };
+        // Unknown until the interface exists.
+        std::fs::create_dir_all(&device).unwrap();
+        assert_eq!(claimed_through_usbfs(&device, 1), None);
+        // Another interface's driver doesn't count.
+        bind("1-4:1.0", "usbfs");
+        bind("1-4:1.11", "usbfs");
+        std::fs::create_dir_all(device.join("1-4:1.1")).unwrap();
+        assert_eq!(claimed_through_usbfs(&device, 1), Some(false));
+        bind("1-4:1.1", "usbfs");
+        assert_eq!(claimed_through_usbfs(&device, 1), Some(true));
+        // A kernel driver is detached when we open the phone.
+        bind("1-4:1.1", "usb-storage");
+        assert_eq!(claimed_through_usbfs(&device, 1), Some(false));
     }
 
     #[test]
