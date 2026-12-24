@@ -1,3 +1,18 @@
+import type { DescMessage } from '@bufbuild/protobuf';
+import {
+  AgentRecordSchema,
+  JobSchema,
+  ListPoolsResponseSchema,
+  MilestoneSchema,
+  PullRequestSchema,
+  QuotaPoolSchema,
+  QuotaWindowSchema,
+  SlashCommandAnswerSchema,
+  VmSchema,
+  WorkItemRowSchema,
+  type SlashCommandAnswer,
+  type WorkItemRow,
+} from '@workfort/proto';
 import type { ServiceInfo } from './api';
 import {
   abortError,
@@ -27,6 +42,7 @@ import {
   type ParsedCatalog,
 } from './app-catalog';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from './version';
+import { decodeEach, decodeWire, listEntries, wireObject } from './wire';
 
 /**
  * Host slash-command bridge exposed to service remotes as `window.__WORKFORT_COMMANDS__`.
@@ -200,58 +216,62 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
 
-/** A valid timestamp as ISO 8601 UTC (`…Z`), else undefined. */
 /**
- * Normalize a timestamp to ISO 8601 UTC. Empty strings, non-finite or
- * non-positive numbers, and anything at or before the Unix epoch are treated as
- * absent: idle Allot windows report `resetsAt: 0`, which is "no reset", not 1970.
+ * A time in Unix milliseconds as ISO 8601 UTC. 0 and anything before it is
+ * "no time": idle Allot windows report `resetsAt: 0`, which is not 1970.
  */
-function isoUtc(value: unknown): string | undefined {
-  if (typeof value !== 'string' && typeof value !== 'number') return undefined;
-  if (typeof value === 'string' && !value.trim()) return undefined;
-  if (typeof value === 'number' && (!Number.isFinite(value) || value <= 0)) return undefined;
-  const time = new Date(value).getTime();
-  return Number.isNaN(time) || time <= 0 ? undefined : new Date(time).toISOString();
+function isoUtc(value: bigint | undefined): string | undefined {
+  if (value === undefined || value <= 0n) return undefined;
+  const time = new Date(Number(value));
+  return Number.isNaN(time.getTime()) ? undefined : time.toISOString();
 }
 
 // --- /quotas -------------------------------------------------------------
 
-function formatPercent(value: unknown): string | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+function formatPercent(value: number | undefined): string | undefined {
+  if (value === undefined || !Number.isFinite(value)) return undefined;
   return `${Math.round(value * 10) / 10}%`;
 }
 
 /** Plain markdown summary of an Allot `/v1/pools` response, readable in CLI/MCP. */
 export function quotasMarkdown(data: unknown): string {
-  const pools = isObject(data) && Array.isArray(data.pools) ? data.pools : [];
   const lines = ['**Subscription quotas**'];
-  if (pools.length === 0) {
+  const raw = isObject(data) && Array.isArray(data.pools) ? data.pools.filter(isObject) : [];
+  if (raw.length === 0) {
     lines.push('', 'No subscription pools are configured.');
     return lines.join('\n');
   }
-  for (const pool of pools) {
-    if (!isObject(pool)) continue;
-    const provider = str(pool.provider) ?? str(pool.label) ?? str(pool.name) ?? str(pool.id) ?? 'pool';
-    const account = str(pool.account) ?? str(pool.accountLabel);
-    let head = `- **${provider}**${account && account !== provider ? ` (${account})` : ''}`;
-    if (pool.stale === true) head += ' — _stale data_';
+  for (const entry of raw) {
+    // The windows are decoded on their own, so a bad one doesn't hide the pool.
+    const { windows: rawWindows, ...rest } = entry;
+    const [pool] = decodeEach(QuotaPoolSchema, [rest]);
+    if (!pool) continue;
+    const provider = pool.provider || pool.id || 'pool';
+    let head = `- **${provider}**${pool.account && pool.account !== provider ? ` (${pool.account})` : ''}`;
+    if (pool.stale) head += ' — _stale data_';
     lines.push(head);
-    const windows = Array.isArray(pool.windows) ? pool.windows : [];
+    const windows = decodeEach(QuotaWindowSchema, rawWindows);
     if (windows.length === 0) {
       lines.push('  - no quota windows reported');
       continue;
     }
     for (const win of windows) {
-      if (!isObject(win)) continue;
-      const label = str(win.shortLabel) ?? str(win.label) ?? 'window';
-      const parts = [formatPercent(win.percent) ?? '—'];
-      parts.push(win.active === false ? 'idle' : (str(win.paceStatus) ?? 'unknown pace'));
+      const parts = [formatPercent(win.percent) ?? '—', win.active ? win.paceStatus || 'unknown pace' : 'idle'];
       const resets = isoUtc(win.resetsAt);
       if (resets) parts.push(`resets ${resets}`);
-      lines.push(`  - ${label}: ${parts.join(' · ')}`);
+      lines.push(`  - ${win.shortLabel || win.label || win.window || 'window'}: ${parts.join(' · ')}`);
     }
   }
   return lines.join('\n');
+}
+
+/** When Allot answered; the pools themselves are decoded one by one. */
+function poolsReadAt(data: unknown): string | undefined {
+  try {
+    return isObject(data) ? isoUtc(decodeWire(ListPoolsResponseSchema, { at: data.at }).at) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const quotas: CommandDef = {
@@ -271,7 +291,7 @@ const quotas: CommandDef = {
       ok: true,
       kind: 'quotas',
       title: 'Subscription quotas',
-      fetchedAt: (isObject(data) ? isoUtc(data.at) : undefined) ?? new Date().toISOString(),
+      fetchedAt: poolsReadAt(data) ?? new Date().toISOString(),
       data,
       markdown: quotasMarkdown(data),
       shareable: true,
@@ -301,14 +321,11 @@ function cacheRoute(key: string, route: string): void {
   }
 }
 
-function itemsOf(body: unknown): Record<string, unknown>[] {
-  const raw = Array.isArray(body) ? body : isObject(body) && Array.isArray(body.items) ? body.items : [];
-  return raw.filter((item): item is Record<string, unknown> => isObject(item) && !!str(item.id));
-}
+const itemsOf = (body: unknown): WorkItemRow[] =>
+  decodeEach(WorkItemRowSchema, listEntries(body, 'items')).filter((item) => item.id);
 
-function itemRoute(item: Record<string, unknown>, fort: string): string | null {
-  return entityRoute(str(item.url) ?? `/flow/work-items/${encodeURIComponent(String(item.id))}`, fort);
-}
+const itemRoute = (item: WorkItemRow, fort: string): string | null =>
+  entityRoute(item.url || `/flow/work-items/${encodeURIComponent(item.id)}`, fort);
 
 function itemsUrl(fort: string, query: string, limit: number): string {
   return `${apiBase(fort, 'flow')}/items?q=${encodeURIComponent(query)}&limit=${limit}`;
@@ -335,17 +352,14 @@ const workitem: CommandDef = {
     if (!res.ok) return [];
     const out: SlashCommandCompletion[] = [];
     for (const item of itemsOf(res.body)) {
-      const id = String(item.id);
-      const instance = str(item.instance_name);
+      const id = item.id;
       const completion: SlashCommandCompletion = {
         id,
-        label: str(item.title) ?? id,
-        subtitle: instance ? `${id} · ${instance}` : id,
+        label: item.title || id,
+        subtitle: item.instanceName ? `${id} · ${item.instanceName}` : id,
       };
-      const badge = str(item.status);
-      if (badge) completion.badge = badge;
-      const tone = str(item.tone);
-      if (tone) completion.tone = tone;
+      if (item.status) completion.badge = item.status;
+      if (item.tone) completion.tone = item.tone;
       out.push(completion);
       const route = itemRoute(item, fort);
       if (route) cacheRoute(`workitem:${fort}:${id}`, route);
@@ -495,22 +509,35 @@ function portal(spec: PortalSpec): CommandDef {
   };
 }
 
-/** GETs a list for a portal. */
+/** The entries as their type's JSON; a malformed one is left out. */
+const typed = <S extends DescMessage>(schema: S, raw: unknown[]): Item[] =>
+  decodeEach(schema, raw).map((message) => wireObject(schema, message));
+
+/** GETs a list for a portal. Without `schema`, Proto has no type for its entries (`docs/service-calls.json`). */
 async function fetchList(
   url: string,
   label: string,
   signal: AbortSignal | undefined,
   keys: string[],
+  schema?: DescMessage,
 ): Promise<{ ok: true; items: Item[] } | Failure> {
   const res = await getJson(url, label, signal);
   if (!res.ok) return res;
-  return { ok: true, items: listOf(res.body, ...keys) };
+  const items = listOf(res.body, ...keys);
+  return { ok: true, items: schema ? typed(schema, items) : items };
 }
 
 /** GETs one entity; undefined on any failure (the caller falls back to search). */
-async function fetchEntity(url: string, label: string, signal: AbortSignal | undefined, keys: string[]): Promise<Item | undefined> {
+async function fetchEntity(
+  url: string,
+  label: string,
+  signal: AbortSignal | undefined,
+  keys: string[],
+  schema: DescMessage,
+): Promise<Item | undefined> {
   const res = await getJson(url, label, signal);
-  return res.ok ? entityOf(res.body, ...keys) : undefined;
+  const raw = res.ok ? entityOf(res.body, ...keys) : undefined;
+  return raw && typed(schema, [raw])[0];
 }
 
 const enc = encodeURIComponent;
@@ -529,11 +556,11 @@ const milestone = portal({
     hasCompletions: true,
     service: 'flow',
   },
-  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'flow')}/milestones`, 'Flow', signal, ['milestones', 'items']),
+  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'flow')}/milestones`, 'Flow', signal, ['milestones', 'items'], MilestoneSchema),
   fields: (m) => [m.name, m.id],
   key: (m) => str(m.id),
-  completion: (m, id) => withOptional({ id, label: str(m.name) ?? id }, { subtitle: id, badge: m.status ?? m.state, tone: m.tone }),
-  route: (m, id) => str(m.url) ?? `/flow/milestones/${enc(id)}`,
+  completion: (m, id) => withOptional({ id, label: str(m.name) ?? id }, { subtitle: id, badge: m.status }),
+  route: (_m, id) => `/flow/milestones/${enc(id)}`,
 });
 
 const DOC_ID = /^doc_[A-Za-z0-9_-]+$/;
@@ -568,13 +595,13 @@ const agent = portal({
     hasCompletions: true,
     service: 'hive',
   },
-  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'hive')}/agents`, 'Hive', signal, ['agents', 'items']),
-  fields: (a) => [a.name, a.id, a.role, a.project, a.status],
+  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'hive')}/agents`, 'Hive', signal, ['agents', 'items'], AgentRecordSchema),
+  fields: (a) => [a.name, a.id, a.assigned_role, a.project],
   key: (a) => str(a.id),
   completion: (a, id) =>
     withOptional(
       { id, label: str(a.name) ?? id },
-      { subtitle: [id, str(a.role), str(a.project)].filter(Boolean).join(' · '), badge: a.status },
+      { subtitle: [id, str(a.assigned_role), str(a.project)].filter(Boolean).join(' · ') },
     ),
   route: (a, id) => `/hive/agents/${enc(id)}`,
 });
@@ -632,11 +659,14 @@ const pr = portal({
   async direct(query, fort, signal) {
     const m = PR_REF.exec(query);
     if (!m || /\s/.test(m[1])) return null;
-    const found = await fetchEntity(`${combineBase(fort)}/repos/${encodeRepo(m[1])}/pulls/${m[2]}`, 'Combine', signal, ['pull']);
+    const found = await fetchEntity(`${combineBase(fort)}/repos/${encodeRepo(m[1])}/pulls/${m[2]}`, 'Combine', signal, ['pull'], PullRequestSchema);
     if (!found) return null;
-    return entityRoute(prRoute(prKey(found) ?? `${m[1]}#${m[2]}`), fort);
+    return entityRoute(prRoute(query), fort);
   },
 });
+
+/** What was submitted: a job's kind, lane and labels are in there. */
+const jobSpec = (j: Item): Item => (isObject(j.spec) ? j.spec : {});
 
 const job = portal({
   descriptor: {
@@ -647,18 +677,18 @@ const job = portal({
     hasCompletions: true,
     service: 'nexus',
   },
-  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'nexus')}/jobs?limit=50`, 'Nexus', signal, ['jobs', 'items']),
-  fields: (j) => [j.id, j.owner, j.state, j.kind, j.lane, j.labels],
+  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'nexus')}/jobs?limit=50`, 'Nexus', signal, ['jobs', 'items'], JobSchema),
+  fields: (j) => [j.id, j.owner, j.state, jobSpec(j).kind, jobSpec(j).lane, jobSpec(j).labels],
   key: (j) => str(j.id),
   completion: (j, id) =>
     withOptional(
       { id, label: id },
-      { subtitle: [str(j.owner), str(j.kind) ?? str(j.lane) ?? str(j.server)].filter(Boolean).join(' · '), badge: j.state },
+      { subtitle: [str(j.owner), str(jobSpec(j).kind) ?? str(jobSpec(j).lane) ?? str(j.server_key)].filter(Boolean).join(' · '), badge: j.state },
     ),
   route: (_j, id) => `/nexus/jobs/${enc(id)}`,
   async direct(query, fort, signal) {
     if (!SINGLE_TOKEN.test(query)) return null;
-    const found = await fetchEntity(`${apiBase(fort, 'nexus')}/jobs/${enc(query)}`, 'Nexus', signal, ['job']);
+    const found = await fetchEntity(`${apiBase(fort, 'nexus')}/jobs/${enc(query)}`, 'Nexus', signal, ['job'], JobSchema);
     const id = found && str(found.id);
     return id ? entityRoute(`/nexus/jobs/${enc(id)}`, fort) : null;
   },
@@ -673,7 +703,7 @@ const vm = portal({
     hasCompletions: true,
     service: 'nexus',
   },
-  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'nexus')}/vms`, 'Nexus', signal, ['vms', 'items']),
+  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'nexus')}/vms`, 'Nexus', signal, ['vms', 'items'], VmSchema),
   fields: (v) => [v.name, v.id, v.node_id, v.owner, v.tags],
   key: (v) => str(v.id),
   completion: (v, id) =>
@@ -687,7 +717,7 @@ const vm = portal({
   route: (_v, id) => `/nexus/vms/${enc(id)}`,
   async direct(query, fort, signal) {
     if (!SINGLE_TOKEN.test(query)) return null;
-    const found = await fetchEntity(`${apiBase(fort, 'nexus')}/vms/${enc(query)}`, 'Nexus', signal, ['vm']);
+    const found = await fetchEntity(`${apiBase(fort, 'nexus')}/vms/${enc(query)}`, 'Nexus', signal, ['vm'], VmSchema);
     const id = found && str(found.id);
     return id ? entityRoute(`/nexus/vms/${enc(id)}`, fort) : null;
   },
@@ -1010,22 +1040,22 @@ async function runMarkdownEndpoint(
     return fail('failed', `${label} request failed: ${err instanceof Error ? err.message : String(err)}`);
   }
   if (!res.ok) return endpointFailure(res.status, label);
-  let body: unknown;
+  let answer: SlashCommandAnswer;
   try {
-    body = await readLimitedJson(res, ENDPOINT_MAX_BYTES);
+    answer = decodeWire(SlashCommandAnswerSchema, await readLimitedJson(res, ENDPOINT_MAX_BYTES));
   } catch {
     if (signal?.aborted) throw abortError(signal);
     return fail('failed', `${label} returned an invalid response.`);
   }
-  if (!isObject(body) || typeof body.body !== 'string') return fail('failed', `${label} returned an invalid response.`);
+  if (answer.body === undefined) return fail('failed', `${label} returned an invalid response.`);
   const out: SlashCommandResult = {
     ok: true,
     kind: 'markdown',
-    body: body.body,
+    body: answer.body,
     // Monotonic: either side saying "not shareable" wins.
-    shareable: cmd.shareable && (typeof body.shareable === 'boolean' ? body.shareable : true),
+    shareable: cmd.shareable && (answer.shareable ?? true),
   };
-  const resTitle = typeof body.title === 'string' && body.title.trim() && body.title.length <= 120 ? body.title.trim() : undefined;
+  const resTitle = answer.title.length <= 120 ? answer.title.trim() || undefined : undefined;
   const finalTitle = resTitle ?? title;
   if (finalTitle) out.title = finalTitle;
   return out;

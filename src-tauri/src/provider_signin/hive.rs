@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use jiff::Timestamp;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use serde::Deserialize;
+use scope_core::infra::wire::{self, hivev1};
 
 use super::EXPIRED;
 use crate::proxy::{proxy_with_refresh, AppState, ProxiedResponse};
@@ -57,25 +57,6 @@ impl SignInRequest {
     }
 }
 
-#[derive(Deserialize)]
-struct SignInState {
-    #[serde(default)]
-    state: String,
-    request: Option<RawRequest>,
-}
-
-#[derive(Deserialize)]
-struct RawRequest {
-    version: u32,
-    request_id: String,
-    account_id: String,
-    public_key: String,
-    host_id: String,
-    expires_at: Timestamp,
-    client_id: Option<String>,
-    subject: Option<String>,
-}
-
 pub struct Hive<'a> {
     state: &'a AppState,
     account: String,
@@ -112,10 +93,13 @@ impl<'a> Hive<'a> {
         if resp.status != 200 {
             return Err(self.refusal(resp.status));
         }
-        let state: SignInState = serde_json::from_slice(&resp.body).map_err(|e| {
-            log::warn!("provider sign-in: unreadable answer from Hive: {e}");
-            BAD_REQUEST
-        })?;
+        let state: hivev1::SignInStatus = serde_json::from_slice(&resp.body)
+            .map_err(wire::WireError::from)
+            .and_then(wire::decode)
+            .map_err(|e| {
+                log::warn!("provider sign-in: unreadable answer from Hive: {e}");
+                BAD_REQUEST
+            })?;
         if state.state == "waiting_for_receiver" {
             return Err(
                 "A sign-in for this account is already waiting to be picked up. Give it a \
@@ -133,13 +117,17 @@ impl<'a> Hive<'a> {
         self.check(raw)
     }
 
-    fn check(&self, raw: RawRequest) -> Result<SignInRequest, String> {
+    fn check(&self, raw: hivev1::SignInRequest) -> Result<SignInRequest, String> {
+        // Left out on the wire, so the request is incomplete.
+        if raw.version == 0 {
+            return Err(BAD_REQUEST.into());
+        }
         if raw.version != 1 {
             return Err(
                 "This sign-in needs a newer WorkFort app. Update it, then try again.".into(),
             );
         }
-        let set = |s: Option<String>| s.filter(|s| !s.is_empty());
+        let set = |s: String| Some(s).filter(|s| !s.is_empty());
         let known = match (set(raw.client_id), set(raw.subject)) {
             (None, None) => None,
             (Some(client_id), Some(subject)) => Some(KnownAccount { client_id, subject }),
@@ -148,12 +136,16 @@ impl<'a> Hive<'a> {
         if raw.account_id != self.account || raw.request_id.is_empty() || raw.host_id.is_empty() {
             return Err(BAD_REQUEST.into());
         }
+        let expires_at = raw
+            .expires_at
+            .and_then(|t| Timestamp::new(t.seconds, t.nanos).ok())
+            .ok_or(BAD_REQUEST)?;
         let request = SignInRequest {
             public_key: PublicKey::from_str(&raw.public_key).map_err(|_| BAD_REQUEST)?,
             request_id: raw.request_id,
             account_id: raw.account_id,
             host_id: raw.host_id,
-            expires_at: raw.expires_at,
+            expires_at,
             known,
         };
         request.check_not_expired()?;
@@ -164,11 +156,13 @@ impl<'a> Hive<'a> {
         if sealed.len() > MAX_SEALED {
             return Err("The sign-in is too large for Hive, so it wasn't sent.".into());
         }
-        let body = serde_json::json!({ "request_id": request_id, "sealed": sealed });
+        let body = wire::to_wire_json(&hivev1::SealedSignIn {
+            request_id: request_id.into(),
+            sealed: sealed.into(),
+        })
+        .map_err(|e| e.to_string())?;
         let path = format!("{}/sealed", self.path);
-        let resp = self
-            .call("POST", &path, Some(body.to_string().into_bytes()))
-            .await?;
+        let resp = self.call("POST", &path, Some(body.into_bytes())).await?;
         match resp.status {
             202 => Ok(()),
             409 => Err(

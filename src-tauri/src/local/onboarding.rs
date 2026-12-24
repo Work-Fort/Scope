@@ -4,6 +4,7 @@
 //! agent says is Hive's built-in `onboarding` role, and its container is created
 //! by Flow's local runtime, which Hive's wake calls.
 
+use scope_core::infra::wire::{self, hivev1};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -16,8 +17,8 @@ const AGENT_NAME: &str = "Onboarding";
 /// Hive's built-in role.
 const ROLE: &str = "onboarding";
 /// The container's size. One core, because engines refuse more than the host has.
-const CORES: u32 = 1;
-const MEMORY_GIB: u32 = 2;
+const CORES: i32 = 1;
+const MEMORY_GIB: i32 = 2;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Hive gives Flow 60 seconds to create the container.
@@ -44,39 +45,12 @@ pub struct OnboardingAgent {
     pub status: String,
 }
 
+/// `GET /v1/catalog/sign-in-settings`. Proto has no type for it yet
+/// (`docs/service-calls.json`).
 #[derive(Deserialize)]
 struct SignInSettings {
     #[serde(default)]
     local_worker_team_id: String,
-}
-
-#[derive(Deserialize)]
-struct Role {
-    #[serde(rename = "ID")]
-    id: String,
-    #[serde(rename = "Name")]
-    name: String,
-    #[serde(default)]
-    builtin: bool,
-}
-
-#[derive(Deserialize)]
-struct AgentDetail {
-    #[serde(default)]
-    roles: Vec<AssignedRole>,
-}
-
-#[derive(Deserialize)]
-struct AssignedRole {
-    #[serde(rename = "RoleID")]
-    role_id: String,
-    #[serde(rename = "Priority")]
-    priority: i64,
-}
-
-#[derive(Deserialize)]
-struct WakeAnswer {
-    status: String,
 }
 
 struct Hive<'a> {
@@ -95,6 +69,8 @@ impl Answer {
     fn json<T: DeserializeOwned>(&self, what: &str) -> Result<T, String> {
         self.check(what)?;
         serde_json::from_slice(&self.body)
+            .map_err(wire::WireError::from)
+            .and_then(wire::decode)
             .map_err(|e| format!("{what}: unexpected answer from Hive: {e}"))
     }
 
@@ -162,6 +138,10 @@ impl Hive<'_> {
     }
 }
 
+fn encoded<T: Serialize>(message: &T) -> Result<Value, String> {
+    wire::to_wire_value(message).map_err(|e| e.to_string())
+}
+
 /// Registers the onboarding agent in the Hive at `hive_url`, as the user whose
 /// token `bearer` is, and wakes it. Safe to repeat: an agent that exists is kept
 /// and only completed, so a run that failed halfway can be run again.
@@ -184,7 +164,7 @@ pub async fn bootstrap(
     let role = hive
         .get("/v1/roles")
         .await?
-        .json::<Vec<Role>>("reading the roles")?
+        .json::<Vec<hivev1::RoleRecord>>("reading the roles")?
         .into_iter()
         .find(|r| r.builtin && r.name == ROLE)
         .ok_or("this Hive has no built-in onboarding role; update Local WorkFort")?;
@@ -212,12 +192,12 @@ pub async fn bootstrap(
     let mut roles = hive
         .get(&agent)
         .await?
-        .json::<AgentDetail>("reading the onboarding agent")?
+        .json::<hivev1::AgentRecord>("reading the onboarding agent")?
         .roles;
     if !roles.iter().any(|r| r.role_id == role.id) {
-        roles.push(AssignedRole {
+        roles.push(hivev1::AgentRoleAssignment {
             role_id: role.id,
-            priority: 0,
+            ..Default::default()
         });
         let roles: Vec<Value> = roles
             .iter()
@@ -238,7 +218,11 @@ pub async fn bootstrap(
     // is Flow's to choose.
     hive.put(
         &format!("{agent}/wake-spec"),
-        json!({"cores": CORES, "memory_gib": MEMORY_GIB}),
+        encoded(&hivev1::PutWakeSpecRequest {
+            cores: CORES,
+            memory_gib: MEMORY_GIB,
+            ..Default::default()
+        })?,
     )
     .await?
     .check("saving how to start the onboarding agent")?;
@@ -247,11 +231,18 @@ pub async fn bootstrap(
         .send(
             reqwest::Method::POST,
             &format!("{agent}/wake"),
-            Some(&json!({"reason": "first-run onboarding", "channel": "general"})),
+            Some(&encoded(&hivev1::WakeAgentRequest {
+                reason: "first-run onboarding".into(),
+                channel: "general".into(),
+                ..Default::default()
+            })?),
             WAKE_TIMEOUT,
         )
         .await?
-        .json::<WakeAnswer>("starting the onboarding agent")?;
+        .json::<hivev1::WakeAgentResponse>("starting the onboarding agent")?;
+    if wake.status.is_empty() {
+        return Err("starting the onboarding agent: Hive's answer has no status".into());
+    }
     Ok(OnboardingAgent {
         agent_id: AGENT_ID.into(),
         created,

@@ -10,6 +10,7 @@ use url::Url;
 use crate::domain::{
     Notification, NotificationLevel, NotificationsRead, SourceChannel, Store, Urgency,
 };
+use crate::infra::wire;
 
 /// Options for subscribing to a Sharkfin / WorkFort notification WebSocket.
 #[derive(Debug, Clone)]
@@ -78,7 +79,7 @@ pub struct NotificationSubscriber {
 
 /// A frame arriving on `/notifications/subscribe`: a keepalive (`ping` /
 /// `pong`), a `workfort.common.v1.NotificationDismissed` (`type: "dismiss"`),
-/// an app badge count (`type: "badge"`) or a `workfort.common.v1.Notification`.
+/// a `workfort.flow.v1.NotificationBadge` (`type: "badge"`) or a `workfort.common.v1.Notification`.
 #[derive(Debug, Default)]
 struct IncomingNotification {
     msg_type: Option<String>,
@@ -104,7 +105,6 @@ struct IncomingNotification {
 
 impl IncomingNotification {
     fn parse(text: &str) -> Result<Self, String> {
-        use crate::infra::wire;
         use serde_json::Value;
 
         let raw: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -124,7 +124,7 @@ impl IncomingNotification {
             }),
             Some("badge") => Ok(Self {
                 msg_type,
-                badge_count: raw.get("count").and_then(Value::as_u64),
+                badge_count: wire::decode_badge_count(raw),
                 ..Self::default()
             }),
             Some("dismiss") => {
@@ -176,6 +176,14 @@ impl IncomingNotification {
     fn notification_id(&self) -> Option<i64> {
         self.title.as_ref().and(self.id)
     }
+}
+
+/// A `workfort.flow.v1.NotificationKeepalive` frame; `kind` is `ping` or `pong`.
+fn keepalive_frame(kind: &str) -> String {
+    let frame = wire::flowv1::NotificationKeepalive {
+        r#type: kind.into(),
+    };
+    wire::to_wire_json(&frame).unwrap_or_default()
 }
 
 /// Sharkfin message IDs are integers carried in the contract's string fields.
@@ -497,7 +505,7 @@ impl NotificationSubscriber {
                                 }
                                 if kind == "ping" {
                                     let _ = write
-                                        .send(tungstenite::Message::Text(r#"{"type":"pong"}"#.into()))
+                                        .send(tungstenite::Message::Text(keepalive_frame("pong").into()))
                                         .await;
                                     continue;
                                 }
@@ -521,7 +529,7 @@ impl NotificationSubscriber {
                 }
                 _ = ping_interval.tick() => {
                     if write
-                        .send(tungstenite::Message::Text(r#"{"type":"ping"}"#.into()))
+                        .send(tungstenite::Message::Text(keepalive_frame("ping").into()))
                         .await
                         .is_err()
                     {
@@ -751,14 +759,29 @@ mod tests {
             r#"{"type":"badge"}"#,
             r#"{"type":"badge","count":-1}"#,
             r#"{"type":"badge","count":1.5}"#,
-            r#"{"type":"badge","count":"3"}"#,
+            r#"{"type":"badge","count":"many"}"#,
         ] {
             let f = IncomingNotification::parse(bad).unwrap();
             assert_eq!(f.msg_type.as_deref(), Some("badge"));
             assert_eq!(f.badge_count, None, "{bad}");
         }
 
-        let f = IncomingNotification::parse(r#"{"type":"ping"}"#).unwrap();
+        // Proto's own samples, both ways.
+        let badge = include_str!("../../../../../testdata/proto/flow/v1/notification_badge.json");
+        let f = IncomingNotification::parse(badge).unwrap();
+        assert_eq!(f.badge_count, Some(3));
+        let zero =
+            include_str!("../../../../../testdata/proto/flow/v1/notification_badge_zero.json");
+        let f = IncomingNotification::parse(zero).unwrap();
+        assert_eq!(f.badge_count, Some(0));
+        let ping =
+            include_str!("../../../../../testdata/proto/flow/v1/notification_keepalive_ping.json");
+        assert_eq!(keepalive_frame("ping"), ping.trim());
+        let pong =
+            include_str!("../../../../../testdata/proto/flow/v1/notification_keepalive_pong.json");
+        assert_eq!(keepalive_frame("pong"), pong.trim());
+
+        let f = IncomingNotification::parse(ping).unwrap();
         assert_eq!(f.msg_type.as_deref(), Some("ping"));
 
         // Keepalive-free frames without a title are not notifications.
@@ -1216,7 +1239,7 @@ mod tests {
                         serde_json::json!({"type": "badge", "count": 5}),
                         // Malformed / negative: ignored.
                         serde_json::json!({"type": "badge", "count": -2}),
-                        serde_json::json!({"type": "badge", "count": "9"}),
+                        serde_json::json!({"type": "badge", "count": "many"}),
                         serde_json::json!({"type": "badge"}),
                         // A badge frame never counts as a notification, even
                         // with notification-looking fields.

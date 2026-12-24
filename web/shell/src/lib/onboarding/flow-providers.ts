@@ -3,6 +3,17 @@
  * `internal/daemon/rest_agent_providers.go`). The key is only sent in the
  * request body: never put it in a URL, log or storage.
  */
+import { create, type MessageInitShape } from '@bufbuild/protobuf';
+import {
+  AgentProviderRequestSchema,
+  AgentProviderSchema,
+  ProblemSchema,
+  TestAgentProviderResponseSchema,
+  toWireJson,
+  type AgentProvider,
+} from '@workfort/proto';
+import { decodeEach, decodeWire, listEntries } from '../wire';
+
 const BASE = '/forts/local/api/flow/v1/agent-providers';
 
 export interface NewProvider {
@@ -37,41 +48,51 @@ export interface ProviderTestOutcome {
 
 /** The reason in Huma's error body (`detail`), never the request. */
 async function problem(res: Response): Promise<string> {
-  const body = (await res.json().catch(() => null)) as { detail?: string; title?: string } | null;
-  return body?.detail || body?.title || `Flow answered ${res.status}`;
+  const body: unknown = await res.json().catch(() => null);
+  const [found] = decodeEach(ProblemSchema, [body]);
+  return found?.detail || found?.title || `Flow answered ${res.status}`;
+}
+
+const saved = ({ id, name, status, isDefault }: AgentProvider): SavedProvider => ({ id, name, status, is_default: isDefault });
+
+/** Only the fields that are set are sent: Flow keeps the others as they are. */
+function requestBody({ base_url, ...p }: Partial<NewProvider>): string {
+  const init: MessageInitShape<typeof AgentProviderRequestSchema> = { ...p, baseUrl: base_url };
+  return JSON.stringify(toWireJson(AgentProviderRequestSchema, create(AgentProviderRequestSchema, init)));
 }
 
 export async function listProviders(): Promise<SavedProvider[]> {
   const res = await fetch(BASE);
   if (!res.ok) throw new Error(await problem(res));
-  return (await res.json()) as SavedProvider[];
+  return decodeEach(AgentProviderSchema, listEntries(await res.json(), 'providers')).map(saved);
 }
 
 export async function createProvider(p: NewProvider): Promise<SavedProvider> {
   const res = await fetch(BASE, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(p),
+    body: requestBody(p),
   });
   if (!res.ok) throw new Error(await problem(res));
-  return (await res.json()) as SavedProvider;
+  return saved(decodeWire(AgentProviderSchema, await res.json()));
 }
 
 export async function updateProvider(id: string, patch: Partial<NewProvider>): Promise<SavedProvider> {
   const res = await fetch(`${BASE}/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
+    body: requestBody(patch),
   });
   if (!res.ok) throw new Error(await problem(res));
-  return (await res.json()) as SavedProvider;
+  return saved(decodeWire(AgentProviderSchema, await res.json()));
 }
 
 /** May take up to 120 s. */
 export async function testProvider(id: string): Promise<ProviderTestOutcome> {
   const res = await fetch(`${BASE}/${encodeURIComponent(id)}/test`, { method: 'POST' });
   if (!res.ok) throw new Error(await problem(res));
-  return (await res.json()) as ProviderTestOutcome;
+  const { result, model } = decodeWire(TestAgentProviderResponseSchema, await res.json());
+  return { result: result as ProviderTestResult, model: model || undefined };
 }
 
 /** What a failed test means for the person, in plain words. */

@@ -14,7 +14,7 @@
  * BFF-only fields (`enabled`, `conflicts`, notification read state) typed on
  * top in `api.ts` and `stores/notifications.ts`.
  */
-import { create, type JsonObject, type JsonValue } from '@bufbuild/protobuf';
+import { create, type DescMessage, type JsonObject, type JsonValue, type MessageShape } from '@bufbuild/protobuf';
 import { timestampDate } from '@bufbuild/protobuf/wkt';
 import {
   fromWireJson,
@@ -117,6 +117,36 @@ export function stripNulls(value: unknown): JsonValue {
   }
   return value as JsonValue;
 }
+
+/** Decodes a peer's JSON into a message; throws on a malformed one. */
+export function decodeWire<S extends DescMessage>(schema: S, raw: unknown): MessageShape<S> {
+  if (!isObject(raw)) throw new Error('wire: the message is not a JSON object');
+  return fromWireJson(schema, stripNulls(raw));
+}
+
+/**
+ * Decodes the entries of a list one by one, for services that still answer with
+ * a bare array. A malformed entry is skipped, so it doesn't drop the others.
+ */
+export function decodeEach<S extends DescMessage>(schema: S, raw: unknown): MessageShape<S>[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MessageShape<S>[] = [];
+  for (const item of raw) {
+    try {
+      out.push(decodeWire(schema, item));
+    } catch {
+      // Skip a malformed entry.
+    }
+  }
+  return out;
+}
+
+/** The entries of a list answer: a bare array, or the wrapper's list under `key`. */
+export const listEntries = (raw: unknown, key: string): unknown => (isObject(raw) ? raw[key] : raw);
+
+/** A message as its snake_case JSON object, with defaults left out. */
+export const wireObject = <S extends DescMessage>(schema: S, message: MessageShape<S>): JsonObject =>
+  toWireJson(schema, message) as JsonObject;
 
 function displayOrDefault(display: string): ServiceDisplay {
   return display === 'menu' ? 'menu' : DEFAULT_DISPLAY;

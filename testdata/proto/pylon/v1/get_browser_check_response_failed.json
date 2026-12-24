@@ -1,0 +1,1 @@
+{"check":{"id":"chk_b81d","url":"http://pylon-check-b81d40e6f7295ac3180c6e9d5b27fa04.localhost:8480/.well-known/workfort/browser-check/","state":"BROWSER_CHECK_STATE_FAILED","failures":["cookie_dropped"],"expires_at":"2026-12-17T08:31:00Z","created_at":"2026-12-17T08:30:00Z"}}

@@ -482,7 +482,7 @@ pub async fn exchange_sharkfin_session(
         let (status, body) =
             request_with_bearer(client, reqwest::Method::POST, &url, bearer).await?;
         if (200..300).contains(&status) {
-            return serde_json::from_str::<SharkfinSession>(&body)
+            return crate::infra::wire::decode_created_session(&body)
                 .map_err(|e| crate::Error::Other(format!("invalid Sharkfin session JSON: {e}")));
         }
         last_err = format!("Sharkfin session exchange failed ({status}): {body}");
@@ -501,7 +501,7 @@ pub async fn check_sharkfin_session(
     client: &reqwest::Client,
     server_url: &str,
     session_token: &str,
-) -> Result<Option<serde_json::Value>, crate::Error> {
+) -> Result<Option<SharkfinSessionStatus>, crate::Error> {
     let base = server_url.trim_end_matches('/');
     let url = format!("{base}/api/v1/auth/session");
     let resp = client
@@ -526,7 +526,16 @@ pub async fn check_sharkfin_session(
         .json::<serde_json::Value>()
         .await
         .map_err(|e| crate::Error::Other(format!("invalid session check JSON: {e}")))?;
-    Ok(Some(val))
+    // Sharkfin accepted the session, whatever it says about it.
+    let status = crate::infra::wire::decode_session_status(val).unwrap_or_else(|e| {
+        log::warn!("unreadable Sharkfin session details: {e}");
+        SharkfinSessionStatus {
+            auth_method: None,
+            expires_at: None,
+            identity: None,
+        }
+    });
+    Ok(Some(status))
 }
 
 /// Revoke a Sharkfin session token via `DELETE /api/v1/auth/session`.
