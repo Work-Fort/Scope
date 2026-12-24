@@ -117,7 +117,9 @@ function handleServiceUpdate(services: ServiceInfo[], fort?: string): void {
   for (const svc of services) {
     nextConnected.set(svc.name, svc.connected);
     const was = prevConnected.get(svc.name);
-    if (was !== undefined && was !== svc.connected) {
+    // A hosted service stops and starts with its VM: that is its project's
+    // business, not an outage of the fort, and there can be hundreds.
+    if (was !== undefined && was !== svc.connected && !svc.project_id) {
       if (svc.connected) {
         addToast('success', `${svc.label} reconnected`);
         removeBanner(`disconnected:${svc.name}`);
@@ -205,7 +207,12 @@ export function handleShellWsMessage(fort: string, msg: any): void {
   switch (msg?.type) {
     case 'services_changed': {
       // `data` is a list of `workfort.pylon.v1.ServiceEntry` (snake_case ProtoJSON).
-      const services = toServiceInfos(decodeServiceEntries(msg.data));
+      const pushed = toServiceInfos(decodeServiceEntries(msg.data));
+      // scope-server pushes one list to everybody, so without the hosted
+      // services, which are the caller's own: keep those of the last fetch.
+      const services = msg.fort_wide === true
+        ? [...pushed, ...serviceList().filter((s) => s.project_id && !pushed.some((p) => p.name === s.name))]
+        : pushed;
       registerNewRemotes(fort, services);
       handleServiceUpdate(services);
       break;

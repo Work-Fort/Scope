@@ -112,17 +112,21 @@ pub async fn list_services(
     Json(serde_json::json!({ "services": services }))
 }
 
-/// GET /forts/{fort}/api/services — fort-scoped wrapper
+/// GET /forts/{fort}/api/services — fort-scoped wrapper. The fort-wide services
+/// plus the hosted ones Pylon lists for the caller.
 pub async fn fort_services(
     State(state): State<Arc<AppState>>,
     Path(fort): Path<String>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let role = session_role(&state, &headers).await;
-    let services = scope_core::domain::filter_services_for_role(
-        state.discovery.services().await,
-        role.as_deref(),
-    );
+    let mut services = state.discovery.services().await;
+    for svc in super::proxy::hosted_services(&state, &fort, &headers).await {
+        if !services.iter().any(|s| s.name == svc.name) {
+            services.push(svc);
+        }
+    }
+    let services = scope_core::domain::filter_services_for_role(services, role.as_deref());
     let passport_url = state.passport_urls.lock().await.get(&fort).cloned();
     let mut resp = serde_json::json!({
         "fort": fort,

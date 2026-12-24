@@ -872,9 +872,13 @@ function notifyManifestListeners(): void {
   }
 }
 
-/** A connected, enabled service advertising a valid `commands_path`. */
+/**
+ * A connected, enabled fort-wide service advertising a valid `commands_path`.
+ * Hosted services are left out: there can be hundreds, each a request, and the
+ * fort's slash commands aren't a project's to add to.
+ */
 function advertisesManifest(s: ServiceInfo): boolean {
-  return s.enabled !== false && s.connected === true && isSafeCommandsPath(s.commands_path);
+  return !s.project_id && s.enabled !== false && s.connected === true && isSafeCommandsPath(s.commands_path);
 }
 
 function manifestKey(fort: string, s: ServiceInfo): string {

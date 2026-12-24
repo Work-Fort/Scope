@@ -110,6 +110,8 @@ jni = "0.21"
 libc = "0.2"
 
 [dev-dependencies]
+# Tests that control the clock.
+tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 tauri = { version = "2", features = ["test"] }
 axum = { version = "0.8", default-features = false, features = ["form", "json"] }

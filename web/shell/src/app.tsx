@@ -222,7 +222,8 @@ const FortIndex: Component = () => {
     if (saved && isRestorableSubRoute(saved, enabled.map((s) => s.route), Boolean(arcadeService()))) {
       return `/forts/${params.fort}${saved}`;
     }
-    return `/forts/${params.fort}${enabled[0].route}`;
+    // Start on one of the fort's own apps, not in some project's service.
+    return `/forts/${params.fort}${(enabled.find((s) => !s.project_id) ?? enabled[0]).route}`;
   });
 
   return (
