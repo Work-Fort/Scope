@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #MISE description="Run all CI checks"
-#MISE depends=["lint", "test", "web:test", "test-atk-guard", "test-sealed-go", "test-seal-go", "sdk:go:test", "test-aur-srcinfo", "test-aur-publish", "test-rerun-unassigned"]
+#MISE depends=["lint", "check:service-calls", "test", "web:test", "test-atk-guard", "test-sealed-go", "test-seal-go", "sdk:go:test", "test-aur-srcinfo", "test-aur-publish", "test-rerun-unassigned"]
 set -euo pipefail

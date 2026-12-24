@@ -518,3 +518,14 @@ desktop app uses the `get_service_badges` command and the
 `{"type":"ping"}` / `{"type":"pong"}` in both directions (and WebSocket
 ping/pong frames). Scope pings every 60 s and drops the connection after
 150 s without any frame.
+
+## Calls Scope makes
+
+Scope reads and writes bodies with the generated Proto types: `infra::wire` in Rust, `lib/wire.ts` in the shell. [`docs/service-calls.json`](../service-calls.json) lists every call and every BFF route with its types. CI (`mise run check:service-calls`) fails on a call that isn't listed.
+
+For a new call:
+
+1. Use the Proto type. If Proto has none, ask the owning service and Proto for one first.
+2. Add the line the check prints to `calls`, with `types` (`Name`, or `Name@path` when another file decodes it), or `none` and why when it carries no WorkFort JSON.
+
+`gaps` names the calls that still wait for a type. Remove a gap when its type arrives.

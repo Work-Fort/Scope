@@ -40,6 +40,19 @@ jobs:
       - name: Check that aur/publish.sh never downgrades AUR
         run: bash .mise/tasks/test-aur-publish
 
+  service-calls:
+    name: Proto types of service calls
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: Test the check
+        run: node .mise/tasks/check/service-calls --self-test
+      - name: Reject a call or BFF route without a Proto type
+        run: node .mise/tasks/check/service-calls
+
   rerun-unassigned:
     name: Re-run script for jobs without a runner
     runs-on: ubuntu-latest

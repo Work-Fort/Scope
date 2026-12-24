@@ -6,6 +6,18 @@
  * Nothing here logs or keeps a body: the sign-in link, its code and the sealed
  * answer travel only in requests and answers.
  */
+import { create } from '@bufbuild/protobuf';
+import {
+  CatalogModelsResponseSchema,
+  ProblemSchema,
+  ProviderAccountSchema,
+  SealedSignInSchema,
+  SignInStatusSchema,
+  toWireJson,
+  type SignInStatus,
+} from '@workfort/proto';
+import { decodeEach, decodeWire, listEntries, wireObject } from '../wire';
+
 const BASE = '/forts/local/api/hive';
 
 /** An answer of Hive that was not a success. `message` is Hive's reason. */
@@ -83,8 +95,9 @@ export interface HiveApi {
 
 /** The reason in Huma's error body (`detail`), never the request. */
 async function problem(res: Response): Promise<string> {
-  const body = (await res.json().catch(() => null)) as { detail?: string; title?: string } | null;
-  return body?.detail || body?.title || `Hive answered ${res.status}`;
+  const body: unknown = await res.json().catch(() => null);
+  const [found] = decodeEach(ProblemSchema, [body]);
+  return found?.detail || found?.title || `Hive answered ${res.status}`;
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -105,20 +118,38 @@ const acct = (name: string) => `/v1/catalog/accounts/${encodeURIComponent(name)}
 export const hiveApi: HiveApi = {
   settings: () => call('GET', '/v1/catalog/sign-in-settings'),
   listAccounts: async () => {
-    const list = await call<HiveAccount[] | { accounts?: HiveAccount[] }>('GET', '/v1/catalog/accounts');
-    return Array.isArray(list) ? list : (list?.accounts ?? []);
+    const list = await call<unknown>('GET', '/v1/catalog/accounts');
+    return decodeEach(ProviderAccountSchema, listEntries(list, 'accounts')).map(({ name, kind, keeper }) => ({ name, kind, keeper }));
   },
   createAccount: (body) => call('POST', '/v1/catalog/accounts', body),
-  getSignIn: (account) => call('GET', `${acct(account)}/sign-in`),
+  getSignIn: async (account) => {
+    const body = await call<unknown>('GET', `${acct(account)}/sign-in`);
+    let status: SignInStatus;
+    try {
+      status = decodeWire(SignInStatusSchema, body);
+    } catch {
+      // The decoder's own error may quote the sign-in link or its code.
+      throw new HiveError(200, 'Hive sent an answer that WorkFort can’t read.');
+    }
+    // Its JSON leaves out an empty state and `connected: false`.
+    return {
+      ...(wireObject(SignInStatusSchema, status) as Partial<SignInSnapshot>),
+      state: status.state,
+      connected: status.connected,
+    };
+  },
   startSignIn: async (account) => {
     await call('POST', `${acct(account)}/sign-in/start`, {});
   },
   postSealed: async (account, body) => {
-    await call('POST', `${acct(account)}/sign-in/sealed`, body);
+    await call('POST', `${acct(account)}/sign-in/sealed`, toWireJson(
+      SealedSignInSchema,
+      create(SealedSignInSchema, { requestId: body.request_id, sealed: body.sealed }),
+    ));
   },
   listModels: async (account) => {
-    const list = await call<HiveModel[] | { models?: HiveModel[] }>('GET', `${acct(account)}/models`);
-    return Array.isArray(list) ? list : (list?.models ?? []);
+    const list = decodeWire(CatalogModelsResponseSchema, await call('GET', `${acct(account)}/models`));
+    return (wireObject(CatalogModelsResponseSchema, list).models ?? []) as unknown as HiveModel[];
   },
   getTeamProfile: async (team) => {
     try {

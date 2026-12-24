@@ -912,14 +912,10 @@ pub async fn check_oidc_session(
     };
 
     match oidc::check_sharkfin_session(&state.client, &stored.server_url, &token).await {
-        Ok(Some(val)) => {
-            let status: oidc::SharkfinSessionStatus =
-                serde_json::from_value(val).unwrap_or(oidc::SharkfinSessionStatus {
-                    auth_method: None,
-                    expires_at: stored.expires_at.clone(),
-                    identity: None,
-                });
-
+        Ok(Some(mut status)) => {
+            if status.expires_at.is_none() {
+                status.expires_at = stored.expires_at.clone();
+            }
             if let Some(ref id) = status.identity {
                 stored.identity_json = serde_json::to_string(id).ok();
             }

@@ -3,6 +3,9 @@
  * `internal/daemon/rest_agent_providers.go`). The key is only sent in the
  * request body: never put it in a URL, log or storage.
  */
+import { ProblemSchema } from '@workfort/proto';
+import { decodeEach } from '../wire';
+
 const BASE = '/forts/local/api/flow/v1/agent-providers';
 
 export interface NewProvider {
@@ -37,8 +40,9 @@ export interface ProviderTestOutcome {
 
 /** The reason in Huma's error body (`detail`), never the request. */
 async function problem(res: Response): Promise<string> {
-  const body = (await res.json().catch(() => null)) as { detail?: string; title?: string } | null;
-  return body?.detail || body?.title || `Flow answered ${res.status}`;
+  const body: unknown = await res.json().catch(() => null);
+  const [found] = decodeEach(ProblemSchema, [body]);
+  return found?.detail || found?.title || `Flow answered ${res.status}`;
 }
 
 export async function listProviders(): Promise<SavedProvider[]> {

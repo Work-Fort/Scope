@@ -210,7 +210,7 @@ describe('parseCommandManifest', () => {
     ['not an object', []],
     ['missing version', { commands: [md()] }],
     ['version 2', { version: 2, commands: [md()] }],
-    ['version string', { version: '1', commands: [md()] }],
+    ['version text', { version: 'one', commands: [md()] }],
     ['no commands', { version: 1 }],
     ['commands not a list', { version: 1, commands: {} }],
   ])('returns no commands for a manifest with %s', (_label, raw) => {

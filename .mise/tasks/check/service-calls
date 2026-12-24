@@ -1,0 +1,219 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+//MISE description="Fail on a service call or BFF route that docs/service-calls.json doesn't list with its Proto type"
+'use strict';
+
+// Every call Scope makes to another service, and every route its BFF serves, is
+// listed in docs/service-calls.json with its Proto types ("types"), as a known
+// gap ("gap": the name of an entry in "gaps"), or as something that carries no
+// WorkFort JSON ("none": why). This finds the calls in the source and fails on
+// one that isn't listed, on an entry that no longer matches a call, on a type
+// that the file doesn't use, and on a gap that isn't declared.
+//
+//   mise run check:service-calls            check
+//   mise run check:service-calls --list     print the calls found, as JSON
+//   mise run check:service-calls --self-test
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '../../..');
+const INVENTORY = 'docs/service-calls.json';
+const SOURCES = ['crates', 'src-tauri/src', 'src-tauri/gen/android/app/src/main', 'web/shell/src'];
+const SKIP_DIR = new Set(['node_modules', 'target', 'dist', 'build', 'design']);
+const SKIP_FILE = /(^|\/)(tests?|.*_tests)\.rs$|\.(test|fixture)\.tsx?$|(^|\/)test-[^/]*\.tsx?$|\.d\.ts$/;
+
+// What makes a request, or names the endpoint for a helper that does.
+// In TypeScript the helpers have their own pattern: `call` and `read` are common names.
+const TS_HELPERS =
+  /(?<![\w.])(?:safeFetch|refetch|request|call|read|ask|getJson|fetchList|fetchEntity|postRead|send)(?:<[^()]*?>)?\((?!\))/g;
+/** Files where a helper's name means something else, such as a command of the desktop app. */
+const NO_HELPERS = new Set([
+  'web/shell/src/access/bundle-save.ts',
+  'web/shell/src/components/theme-settings.tsx',
+  'web/shell/src/lib/local-apps.ts',
+]);
+const PATTERNS = {
+  rs: [
+    /\.send\((?=\))/g,
+    /\bconnect_async\w*\(/g,
+    /\b(?:request_with_bearer|proxy_with_refresh)\(/g,
+    /\bhive\s*\.\s*(?:get|post|put|send)\(/g,
+    /\bself\.call\(/g,
+    /(?<![\w.])send\(/g,
+    /\breqwest::get\(/g,
+    /\.route\(/g,
+  ],
+  ts: [
+    /(?<![\w.])(?:window\.|globalThis\.)?fetch\(/g,
+    TS_HELPERS,
+    /\bnew (?:WebSocket|EventSource|XMLHttpRequest)\(/g,
+    /\bsendBeacon\(/g,
+  ],
+  kt: [/\bnewWebSocket\(/g, /\bnewCall\(/g, /\bopenConnection\(/g],
+};
+
+/** Blanks comments, and strings too for `code`, keeping every offset. */
+function mask(text, lang) {
+  const blank = (s) => s.replace(/[^\n]/g, ' ');
+  const token =
+    lang === 'rs'
+      ? /\/\/[^\n]*|\/\*[\s\S]*?\*\/|r(#+)"[\s\S]*?"\1|r"[^"]*"|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])'/g
+      : /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g;
+  return {
+    source: text.replace(token, (t) => (t.startsWith('//') || t.startsWith('/*') ? blank(t) : t)),
+    code: text.replace(token, (t) => (t[0] === '`' ? t : blank(t))),
+  };
+}
+
+/** The arguments of the call whose parenthesis is at `open`. */
+function args(source, code, open) {
+  const out = [];
+  let depth = 0;
+  let from = open + 1;
+  for (let i = open; i < code.length; i++) {
+    if ('([{'.includes(code[i])) depth++;
+    else if (')]}'.includes(code[i])) depth--;
+    if (depth === 0 || (depth === 1 && code[i] === ',')) {
+      out.push(source.slice(from, i).replace(/\s+/g, ' ').trim());
+      from = i + 1;
+    }
+    if (depth === 0) break;
+  }
+  return out;
+}
+
+/** The function or top-level constant around an offset. */
+function around(before, lang) {
+  const names =
+    lang === 'ts'
+      ? /^(?:export )?(?:async )?(?:const|function|class) (\w+)|\bfunction (\w+)/gm
+      : /\bfun? (\w+)|\bfn (\w+)/g;
+  const last = [...before.matchAll(names)].at(-1);
+  return last ? (last[1] ?? last[2]) : '';
+}
+
+/** The calls in one file, as stable text without line numbers. */
+function callsIn(file, text) {
+  const lang = file.endsWith('.rs') ? 'rs' : file.endsWith('.kt') ? 'kt' : 'ts';
+  if (lang === 'rs') text = text.replace(/#\[cfg\(test\)\]\s*mod \w+ \{[\s\S]*$/, '');
+  const { source, code } = mask(text, lang);
+  const found = [];
+  for (const pattern of PATTERNS[lang]) {
+    if (pattern === TS_HELPERS && NO_HELPERS.has(file)) continue;
+    for (const m of code.matchAll(pattern)) {
+      const before = code.slice(0, m.index);
+      // A definition, not a call.
+      if (/\b(?:fn|function)\s+$/.test(before)) continue;
+      const open = m.index + m[0].length - 1;
+      // Without the options, so that a new header or timeout is no new call.
+      const inner = args(source, code, open)
+        .filter((a) => a && !a.startsWith('{'))
+        .slice(0, 3)
+        .map((a) => (a.length > 90 ? `${a.slice(0, 90)}…` : a));
+      const name = m[0].slice(0, -1).replace(/\s+/g, '');
+      const call = name === '.route' ? `route ${inner[0]}` : `${around(before, lang)}: ${name}(${inner.join(', ')})`;
+      found.push({ file, call, line: before.split('\n').length });
+    }
+  }
+  return found.sort((a, b) => a.line - b.line);
+}
+
+function sources(root) {
+  const out = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) {
+        if (!SKIP_DIR.has(e.name)) walk(rel);
+      } else if (/\.(rs|tsx?|kt)$/.test(e.name) && !SKIP_FILE.test(rel)) out.push(rel);
+    }
+  };
+  SOURCES.forEach(walk);
+  return out.sort();
+}
+
+/** What is wrong, one line each. `read` gives a file's text. */
+function problems(found, inventory, read) {
+  const out = [];
+  const key = (c) => `${c.file}\n${c.call}`;
+  const listed = new Map();
+  for (const entry of inventory.calls) {
+    if (listed.has(key(entry))) out.push(`${INVENTORY}: listed twice: ${entry.file}: ${entry.call}`);
+    listed.set(key(entry), entry);
+  }
+  const counts = new Map();
+  for (const c of found) counts.set(key(c), [...(counts.get(key(c)) ?? []), c]);
+  for (const [k, group] of counts) {
+    const entry = listed.get(k);
+    const at = `${group[0].file}:${group.at(-1).line}`;
+    if (!entry) out.push(`${at}: not in ${INVENTORY}: ${group[0].call}`);
+    else if (group.length !== (entry.count ?? 1)) {
+      out.push(`${at}: ${group.length} of this call, ${INVENTORY} lists ${entry.count ?? 1}: ${group[0].call}`);
+    }
+  }
+  const usedGaps = new Set();
+  for (const [k, entry] of listed) {
+    const at = `${INVENTORY}: ${entry.file}: ${entry.call}`;
+    if (!counts.has(k)) {
+      out.push(`${at}: no such call any more, remove or update it`);
+      continue;
+    }
+    if (!entry.types?.length && !entry.gap && !entry.none) out.push(`${at}: needs "types", "gap" or "none"`);
+    for (const type of entry.types ?? []) {
+      const [name, from] = type.split('@');
+      if (!new RegExp(`\\b${name}(Schema)?\\b`).test(read(from ?? entry.file))) out.push(`${at}: ${from ?? entry.file} doesn't use ${name}`);
+    }
+    for (const gap of [entry.gap ?? []].flat()) {
+      usedGaps.add(gap);
+      if (!inventory.gaps[gap]) out.push(`${at}: unknown gap "${gap}"`);
+    }
+  }
+  for (const gap of Object.keys(inventory.gaps)) {
+    if (!usedGaps.has(gap)) out.push(`${INVENTORY}: gap "${gap}" is closed, remove it`);
+  }
+  return out;
+}
+
+function selfTest() {
+  const assert = require('node:assert/strict');
+  const ts = 'const a = 1;\n// fetch(ignored)\nasync function load() {\n  return fetch(`/forts/${f}/api/flow/v1/x`, {\n    method: "POST" });\n}\n';
+  const rs = 'async fn go() {\n  client.get(url).send().await;\n}\nfn app() { r.route(\n  "/api/x",\n  get(h)) }\n#[cfg(test)]\nmod tests { fn t() { c.send() } }\n';
+  const inTs = callsIn('a.ts', ts);
+  assert.deepEqual(inTs.map((c) => c.call), ['load: fetch(`/forts/${f}/api/flow/v1/x`)']);
+  const inRs = callsIn('a.rs', rs);
+  assert.deepEqual(inRs.map((c) => c.call), ['go: .send()', 'route "/api/x"']);
+  const read = () => 'use FooResponse;';
+  const { file, call } = inTs[0];
+  const run = (calls, gaps = {}) => problems(inTs, { calls, gaps }, read);
+  assert.match(run([])[0], /not in docs/);
+  assert.deepEqual(run([{ file, call, types: ['FooResponse'] }]), []);
+  assert.match(run([{ file, call, types: ['BarResponse'] }])[0], /doesn't use BarResponse/);
+  assert.match(run([{ file, call, gap: 'x' }])[0], /unknown gap/);
+  assert.deepEqual(run([{ file, call, gap: 'x' }], { x: 'why' }), []);
+  assert.match(run([{ file, call, none: 'why' }], { x: 'why' })[0], /is closed/);
+  assert.match(run([{ file, call }])[0], /needs "types"/);
+  assert.match(run([{ file, call, none: 'why' }, { file, call: 'gone', none: 'why' }])[0], /no such call/);
+  assert.match(problems([...inTs, ...inTs], { calls: [{ file, call, none: 'why' }], gaps: {} }, read)[0], /2 of this call/);
+  console.log('service-calls self-test passed');
+}
+
+const text = new Map();
+const read = (file) => {
+  if (!text.has(file)) text.set(file, fs.readFileSync(path.join(ROOT, file), 'utf8'));
+  return text.get(file);
+};
+if (process.argv.includes('--self-test')) selfTest();
+else {
+  const found = sources(ROOT).flatMap((file) => callsIn(file, read(file)));
+  if (process.argv.includes('--list')) console.log(JSON.stringify(found, null, 1));
+  else {
+    const wrong = problems(found, JSON.parse(read(INVENTORY)), read);
+    if (wrong.length) {
+      console.error(wrong.join('\n'));
+      console.error(`\nGive the call its Proto type and list it in ${INVENTORY}. Without a type in Proto, ask for one first.`);
+      process.exit(1);
+    }
+    console.log(`${found.length} calls and routes, all listed in ${INVENTORY}`);
+  }
+}
