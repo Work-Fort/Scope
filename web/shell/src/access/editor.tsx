@@ -6,7 +6,7 @@ import { replacePolicy, validatePolicy } from './api';
 import { Checker } from './checker';
 import { AddDialog, ReviewDialog, WhereDialog } from './dialogs';
 import { History } from './history';
-import { entriesOf, entryId, type Entry } from './model';
+import { entriesOf, entryId, placeOf, type Entry } from './model';
 import { Banner, Button, ChangeBar } from './parts';
 import { PeopleEditor } from './people';
 import { createPolicyState } from './state';
@@ -85,7 +85,7 @@ export const PermissionEditor: Component<EditorProps> = (props) => {
             </void-tabs>
             <ChangeBar count={state.count()} onDiscard={state.discard} onReview={() => setReview(true)} />
             <Show when={adding() !== null}>
-              <AddDialog world={world()} who={adding()!} onChange={state.change} onClose={() => setAdding(null)} />
+              <AddDialog world={world()} who={adding()!} takesBundles={state.loaded()!.takesBundles} onChange={state.change} onClose={() => setAdding(null)} />
             </Show>
             <Show when={limiting()}>
               {(entry) => <WhereDialog world={world()} entry={entry()} onChange={state.change} onClose={() => setLimiting(null)} />}
@@ -95,6 +95,7 @@ export const PermissionEditor: Component<EditorProps> = (props) => {
                 title={`Review changes to ${props.label}`} action="Save changes" back="Keep editing" hasNote
                 groups={state.changes()} onClose={() => setReview(false)} onReload={state.reload}
                 check={() => validatePolicy(props.base, world().policy)}
+                place={(path) => placeOf(world(), world().policy, path)}
                 onSave={async (note) => {
                   const answer = await replacePolicy(props.base, world().policy, revision(), note);
                   if (!answer.saved) return { report: answer.report };

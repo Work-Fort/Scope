@@ -112,6 +112,76 @@ export const serviceEntry = {
   capabilities: ['workfort.policy.v1'], capability_base_paths: { 'workfort.policy.v1': '/api/v1/policy/shared' },
 };
 
+// --- Flow, whose saving differs: no bundles, one scope for each rule, and delegated admins.
+// Names and answers are those of Flow v0.134.0.
+export const FLOW_BASE = `/forts/${FORT}/api/flow/v1/policy/shared`;
+export const flowEntry = {
+  ...serviceEntry, name: 'flow', label: 'Flow', route: '/flow', capability_base_paths: { 'workfort.policy.v1': '/v1/policy/shared' },
+};
+const flowCapability = (name: string, category: string, label: string, description: string, scope_keys: string[], privileged = false) => (
+  { name: `flow:${name}`, category, label, description, scope_keys, aliases: [name], ...(privileged ? { privileged } : {}) });
+export const flowCapabilitiesBody = {
+  service: 'flow',
+  capabilities: [
+    flowCapability('project:read', 'Projects', 'Read projects', 'See projects and their settings.', ['project']),
+    flowCapability('template:read', 'Workflows', 'Read workflow templates', 'See the templates that workflows are made from.', []),
+    flowCapability('work_item:read', 'Work items', 'Read work items', 'See work items with their comments, history and milestones.', ['project', 'instance']),
+    flowCapability('work_item:transition', 'Work items', 'Move and change work items', 'Move, approve, reject, assign and edit existing work items.', ['project', 'instance']),
+    flowCapability('audit:read', 'Audit', 'Read the audit trail', 'See who did what and when.', ['project'], true),
+    flowCapability('policy:operate', 'Permissions', 'Onboard people and agents', 'Change groups and rules that give no administrative permission.', [], true),
+    flowCapability('policy:super_admin', 'Permissions', 'Administer permissions', 'Make any change to the permission policy.', [], true),
+  ],
+  scope_keys: [
+    { key: 'project', label: 'Project', value_syntax: 'project', description: 'A project name or a pattern for names.', examples: ['flow', 'app-*'] },
+    { key: 'instance', label: 'Workflow', value_syntax: 'instance', description: 'One workflow of the project.', examples: ['feedback'] },
+  ],
+};
+export const flowPolicyBody = {
+  groups: [{ name: 'operators', members: ['jonas-reed'] }],
+  rules: [
+    { id: 'r-admin', principals: ['ada-chen'], grants: [{ permission: '*' }] },
+    { id: 'r-ops', principals: ['group:operators'], grants: [{ permission: 'flow:policy:operate' }] },
+    { id: 'r-kaia', principals: ['kaia-ito'], grants: [{ permission: 'flow:work_item:read', scope: { project: 'website' } }] },
+  ],
+};
+const flowVersions = [
+  { revision: '2', created_by: 'ada-chen', note: 'Kaia reads the website’s items', created_at: '2026-12-22T09:30:00Z' },
+  { revision: '1', created_by: 'ada-chen', note: 'First version', created_at: '2026-12-20T09:30:00Z' },
+];
+/** Flow's answer to `validate`. The delegated admin who asks may not change who has a privileged permission. */
+export function flowReport(policy: { rules?: { grants: { permission: string; scope?: Record<string, string> }[] }[]; bundle_assignments?: unknown[] }) {
+  const bundles = policy.bundle_assignments ?? [];
+  if (bundles.length) {
+    return {
+      issues: bundles.map((_, i) => ({
+        severity: 'error', code: 'unknown_bundle', path: `bundle_assignments[${i}].bundle`,
+        message: `bundle_assignments[${i}]: Flow does not support shared bundles yet`,
+      })),
+    };
+  }
+  const rules = policy.rules ?? [];
+  const issues = rules.flatMap((r, i) => {
+    const scopes = new Set(r.grants.map((g) => JSON.stringify(g.scope ?? {}))).size;
+    return scopes < 2 ? [] : [{
+      severity: 'warning', code: 'rule_split', path: `rules[${i}].grants`,
+      message: `rules[${i}]: a Flow rule has one scope, so this one is saved as ${scopes} rules`,
+    }];
+  });
+  if (!rules.some((r) => r.grants.some((g) => g.permission === 'flow:audit:read'))) return { valid: true, issues };
+  return { issues: [...issues, { severity: 'error', code: 'policy_admin_required', message: FLOW_REFUSAL }] };
+}
+export const FLOW_REFUSAL = 'permission denied: only policy:super_admin may change who holds a privileged permission (flow:audit:read)';
+function answerFlowRead(path: string): unknown {
+  if (path === '') return { snapshot: { revision: flowVersions[0], policy: flowPolicyBody, hujson: '{}' }, can_replace: true };
+  if (path === '/capabilities') return flowCapabilitiesBody;
+  if (path === '/revisions') return { revisions: flowVersions };
+  if (path === '/revisions/2') return { snapshot: { revision: flowVersions[0], policy: flowPolicyBody, hujson: '{}' } };
+  if (path === '/revisions/1') {
+    return { snapshot: { revision: flowVersions[1], policy: { ...flowPolicyBody, rules: flowPolicyBody.rules.slice(0, 2) }, hujson: '{}' } };
+  }
+  return undefined;
+}
+
 /** The answer to a read, or undefined for a path that isn't one. `url` has no origin. */
 export function answerRead(url: string, canReplace = true): unknown {
   const { pathname, searchParams } = new URL(url, 'http://fort.invalid');
@@ -121,6 +191,7 @@ export function answerRead(url: string, canReplace = true): unknown {
     return revisionsBody(Number(searchParams.get('before') ?? Infinity), Number(searchParams.get('limit') ?? 50));
   }
   if (pathname.startsWith(`${BASE}/revisions/`)) return revisionSnapshotBody(Number(pathname.split('/').at(-1)));
+  if (pathname.startsWith(FLOW_BASE)) return answerFlowRead(pathname.slice(FLOW_BASE.length));
   if (pathname === `${HIVE}/policy/shared/bundles`) return bundlesBody;
   if (pathname === `${HIVE}/policy/bundles`) return { bundles: bundlesBody.bundles };
   if (pathname.startsWith(`${HIVE}/policy/bundles/`)) return bundleBody(decodeURIComponent(pathname.split('/').at(-1)!));

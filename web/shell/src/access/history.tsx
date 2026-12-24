@@ -6,7 +6,7 @@ import type { Policy, PolicyRevision } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
 import { AccessError, getRevision, listRevisions, rollbackPolicy } from './api';
 import { ReviewDialog } from './dialogs';
-import { countChanges, diffPolicies, matcher, number, plural, type World } from './model';
+import { countChanges, diffPolicies, matcher, number, placeOf, plural, type World } from './model';
 import { Banner, Button, Lines, paged, Pager, Search } from './parts';
 import { errorText } from './state';
 
@@ -172,6 +172,7 @@ export const History: Component<{
             props.unsaved ? ` Your ${plural(props.unsaved, 'unsaved change')} will be lost.` : ''}${
             countChanges(back()) ? '' : ' It gives the same access as now.'}`}
           groups={back()} hasNote note={`Roll back to version ${restoring()}`}
+          place={(path) => placeOf(props.world, target()!, path)}
           onClose={() => setRestoring(null)} onReload={props.onReload}
           onSave={async (note) => {
             const answer = await rollbackPolicy(props.base, restoring()!, props.revision, note);

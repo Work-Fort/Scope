@@ -2,9 +2,9 @@
 /** Shared pieces of the Access screens. Lists show one page at a time, whatever their size. */
 import { createMemo, createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import type { ValidationReport } from '@workfort/proto';
+import type { ValidationIssue, ValidationReport } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
-import { aboutHolder, matcher, number, type DiffGroup, type DiffLine, type Holder, type Scope, type Service, type World } from './model';
+import { aboutHolder, matcher, number, plainMessage, type DiffGroup, type DiffLine, type Holder, type Scope, type Service, type World } from './model';
 
 const initials = (name: string) =>
   name.split(/[\s_:.-]+/).filter(Boolean).map((w) => w[0]!.toUpperCase()).slice(0, 2).join('') || '*';
@@ -298,24 +298,39 @@ export const Lines: Component<{ title: string; groups: DiffGroup[]; empty: strin
   );
 };
 
-/** What the service says about a draft: problems, failed tests, and comments that saving would drop. */
-export const Report: Component<{ report?: ValidationReport }> = (props) => {
+const Messages: Component<{ color: 'warning' | 'error'; title: string; list: string[]; label: string }> = (props) => {
+  const pages = paged(() => props.list, 5);
+  return (
+    <Show when={props.list.length}>
+      <Banner color={props.color}>
+        <span class="strong">{props.title}</span>
+        <ul class="problems"><For each={pages.items()}>{(text) => <li>{text}</li>}</For></ul>
+      </Banner>
+      <Pager of={pages} label={props.label} />
+    </Show>
+  );
+};
+/** The caller may save, but not this change. Combine and Flow use these codes. */
+const NOT_ALLOWED = ['policy_admin_required', 'super_admin_required'];
+
+/** What the service says about a draft: refusals, problems, failed tests, warnings, and comments that saving would drop. */
+export const Report: Component<{ report?: ValidationReport; place?: (path: string) => string | undefined }> = (props) => {
+  const issues = (fits: (i: ValidationIssue) => boolean) => (props.report?.issues ?? []).filter(fits)
+    .map((i) => plainMessage(i.message || i.code, props.place?.(i.path)));
+  const denied = () => issues((i) => i.severity === 'error' && NOT_ALLOWED.includes(i.code));
   const problems = () => [
-    ...(props.report?.issues ?? []).filter((i) => i.severity === 'error').map((i) => i.message || i.code),
+    ...issues((i) => i.severity === 'error' && !NOT_ALLOWED.includes(i.code)),
     ...(props.report?.tests ?? []).filter((t) => !t.passed).map((t) => (
       `Test ${t.testName ? `“${t.testName}”` : t.testIndex + 1} fails: ${t.principal} ${t.allowed ? 'gets' : 'loses'} ${t.permission}.`)),
   ];
-  const pages = paged(problems, 5);
+  /** Only what can be saved: next to a refusal they would be noise. */
+  const warnings = () => (denied().length || problems().length ? [] : issues((i) => i.severity === 'warning'));
   const dropped = () => props.report?.commentsDropped ?? 0;
   return (
     <>
-      <Show when={problems().length}>
-        <Banner color="error">
-          <span class="strong">This can’t be saved.</span>
-          <ul class="problems"><For each={pages.items()}>{(p) => <li>{p}</li>}</For></ul>
-        </Banner>
-        <Pager of={pages} label="Pages of problems" />
-      </Show>
+      <Messages color="error" title="You don’t have permission to save this." list={denied()} label="Pages of refusals" />
+      <Messages color="error" title="This can’t be saved." list={problems()} label="Pages of problems" />
+      <Messages color="warning" title="Good to know before you save:" list={warnings()} label="Pages of warnings" />
       <Show when={dropped()}>
         <Banner color="warning">
           {dropped() === 1 ? 'One comment' : `${number(dropped())} comments`} in the policy file will be lost when you save.

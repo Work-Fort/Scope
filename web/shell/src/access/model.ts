@@ -392,6 +392,24 @@ export function whoCan(world: World, capability: Capability, asked: Scope): Answ
   return answer;
 }
 
+// --- What a service says about a draft --------------------------------------
+
+/** Who the rule or assignment at `path` of `policy` is for, for example "rules[2].grants[0]". */
+export function placeOf(world: World, policy: Policy, path: string): string | undefined {
+  const [, list, at] = /^(rules|bundle_assignments)\[(\d+)\]/.exec(path) ?? [];
+  if (!list) return undefined;
+  const principals = (list === 'rules' ? policy.rules : policy.bundleAssignments)[Number(at)]?.principals ?? [];
+  const names = [...new Set(principals.map((p) => world.holder(p).name))];
+  if (!names.length) return undefined;
+  const more = names.length - 2;
+  return `${list === 'rules' ? 'Rule' : 'Bundle'} for ${more > 0 ? `${names.slice(0, 2).join(', ')} and ${number(more)} more` : names.join(' and ')}`;
+}
+/** Services start a message with the path in the document, or "permission denied". People get `place` instead. */
+export function plainMessage(message: string, place?: string): string {
+  const text = message.replace(/^permission denied: /i, '').replace(/^(?:rules|flow|bundle_assignments)\[\d+\]\S*(?: \(id "[^"]*"\))?: /, '');
+  return place ? `${place}: ${text}` : text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 // --- Changes ----------------------------------------------------------------
 // Each returns a new policy. A rule or assignment can name several principals:
 // a change for one of them must leave the others as they are.

@@ -24,6 +24,16 @@ Both of these have to hold for a service. Otherwise its editor is read-only and 
 - The service answers `can_replace: true`.
 - `POST <base>/validate` exists. A service that only serves reading can still answer `can_replace: true`, as Combine does until its wi_8d24b9f3. Editing turns on by itself once the service serves it.
 
+The editor always validates a draft before it can be saved, and shows what the service answers:
+
+- **Refused for this caller** (`policy_admin_required` or `super_admin_required`, or `403` when saving or rolling back): says that they don't have permission, with the service's reason. Flow lets a delegated admin (`policy:operate`) save only groups and rules that don't change who holds a privileged permission.
+- **Errors and failed tests:** why it can't be saved.
+- **Warnings:** shown before saving. For example, Flow saves a rule with several scopes as several rules (`rule_split`).
+
+Paths such as `rules[2]` at the start of a message are replaced by who the rule is for.
+
+Not every service can assign Hive's bundles; Flow can't yet. The contract doesn't say so, so the `validate` request that the editor sends when it opens also assigns every bundle to a made-up name. A service that refuses all of them with `unknown_bundle` isn't offered bundles, and what Hive gives through them isn't counted there. It turns on by itself once the service takes them. Someone who may only read isn't asked about, so they still see Hive's bundles counted.
+
 For Hive's bundles, the page reads the bundle that is shown from `/v1/policy/bundles/{name}`, which answers `can_replace` for the caller (Hive v0.99.0). Without `can_replace: true` the bundle is read-only and the page says why. Hive leaves a false value out, so a missing one means false, from an older Hive too. The page can't create bundles.
 
 Hive takes one change at a time, and a bundle only as a whole. So saving first reads what Hive has now and puts only the user's own changes on top (`src/access/bundle-changes.ts`). When an update fails, the ones before it stay saved, and only those that hadn't run stay unsaved. Each update names the revision it is based on (`If-Match`), so Hive refuses it when someone else saved in between.

@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
-import { answerRead, BASE, FORT, serviceEntry } from './fixture';
+import { answerRead, BASE, bundlesBody, FLOW_BASE, flowEntry, flowReport, FORT, serviceEntry } from './fixture';
 import { policyBase } from './api';
 import { mount, unmount } from './embed';
 
 type Answer = { status: number; body?: unknown };
 let el: HTMLElement;
 let calls: string[];
+let others: unknown[] = [];
 /** Answers reads from the fixture unless `over` has something else to say. */
 function fort(over: (method: string, path: string) => Answer | undefined = () => undefined, canReplace = true) {
   calls = [];
@@ -15,7 +16,7 @@ function fort(over: (method: string, path: string) => Answer | undefined = () =>
     calls.push(`${method} ${url}`);
     const own = over(method, url);
     if (own) return new Response(own.body === undefined ? null : JSON.stringify(own.body), { status: own.status });
-    if (url === `/forts/${FORT}/api/services`) return Response.json({ services: [serviceEntry] });
+    if (url === `/forts/${FORT}/api/services`) return Response.json({ services: [serviceEntry, ...others] });
     const body = method === 'GET' ? answerRead(url, canReplace) : undefined;
     return body ? Response.json(body) : new Response('no such route', { status: 404 });
   }));
@@ -24,7 +25,7 @@ const show = (service = 'combine') => { el = document.createElement('div'); docu
 const until = (text: string) => vi.waitFor(() => { flush(); expect(el.textContent).toContain(text); }, { timeout: 5000 });
 const adds = () => [...el.querySelectorAll('void-button')].some((b) => b.textContent === 'Add access');
 
-afterEach(() => { unmount(el); el.remove(); vi.unstubAllGlobals(); });
+afterEach(() => { others = []; unmount(el); el.remove(); vi.unstubAllGlobals(); });
 
 describe('when access can be changed', () => {
   it('offers it once the service can save', async () => {
@@ -45,6 +46,46 @@ describe('when access can be changed', () => {
     await until('but not change it');
     expect(adds()).toBe(false);
     expect(calls.some((c) => c.startsWith('POST'))).toBe(false);
+  });
+});
+
+describe('Hive’s bundles', () => {
+  const press = (name: string) => {
+    [...el.querySelectorAll('void-button')].find((b) => b.textContent === name)!.dispatchEvent(new CustomEvent('void-click'));
+    flush();
+  };
+  const refusing = (which: (at: number) => boolean) => ({
+    status: 200,
+    body: {
+      report: {
+        issues: bundlesBody.bundles.flatMap((_, i) => {
+          const at = i + (answerRead(BASE) as { snapshot: { policy: { bundle_assignments: unknown[] } } }).snapshot.policy.bundle_assignments.length;
+          return which(i) ? [{ severity: 'error', code: 'unknown_bundle', path: `bundle_assignments[${at}].bundle`, message: 'no' }] : [];
+        }),
+      },
+    },
+  });
+  it('aren’t offered or counted where the service refuses them all', async () => {
+    others = [flowEntry];
+    let asked: any;
+    vi.stubGlobal('fetch', undefined);
+    fort((method, path) => (method === 'POST' && path === `${FLOW_BASE}/validate` ? { status: 200, body: { report: flowReport({ bundle_assignments: bundlesBody.bundles }) } } : undefined));
+    const inner = fetch;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => { if (init?.method === 'POST') asked = JSON.parse(String(init.body)); return inner(url, init); }));
+    show('flow');
+    await until('Can use');
+    expect(asked.draft.policy.bundle_assignments.map((a: { bundle: string }) => a.bundle)).toEqual(bundlesBody.bundles.map((b) => b.name));
+    expect(el.textContent).not.toContain('from Hive');
+    press('Add access');
+    expect(document.body.textContent).toContain('Flow can’t use bundles from Hive yet');
+    expect(document.body.textContent).not.toContain('Bundle from Hive');
+  });
+  it('are offered when the service only doesn’t know a new one yet', async () => {
+    fort((method, path) => (method === 'POST' && path === `${BASE}/validate` ? refusing((i) => i === 0) : undefined));
+    show();
+    await until('Can use');
+    press('Add access');
+    expect(document.body.textContent).toContain('Bundle from Hive');
   });
 });
 
