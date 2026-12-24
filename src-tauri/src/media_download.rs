@@ -20,7 +20,7 @@
 //! through the JNI functions in [`android`].
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
@@ -32,6 +32,7 @@ use reqwest::StatusCode;
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::media_proxy;
 use crate::proxy::AppState;

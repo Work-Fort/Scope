@@ -3,7 +3,8 @@ import type { ServiceInfo } from '../lib/api';
 import { getLogFile, isAndroid, isTauri } from '../lib/mobile';
 import { loadedRemoteInfo, remoteStamp, type RemoteInfo } from '../lib/remotes';
 import { SCOPE_VERSION, SHELL_LIBRARIES, SHELL_LIBRARY_NAMES } from '../lib/version';
-import { fortName, services } from '../stores/services';
+import { fortName } from '../stores/services';
+import { fortServices } from '../lib/hosted-services';
 import { voidOn } from '../lib/void-events';
 import AppUpdateSettings from './app-update-settings';
 
@@ -86,7 +87,7 @@ export function diagnosticsText(logFile?: string | null): string {
     '',
     'Services:',
   ];
-  const list = services();
+  const list = fortServices();
   if (list.length === 0) lines.push('  (none)');
   for (const svc of list) {
     const state = loadState(svc);
@@ -176,11 +177,11 @@ const AboutSettings: Component = () => {
       <section class="about-settings__group" aria-labelledby="about-services">
         <h3 class="about-settings__heading" id="about-services">Connected services</h3>
         <Show
-          when={services().length > 0}
+          when={fortServices().length > 0}
           fallback={<p class="about-settings__empty" data-about="no-services">No services connected.</p>}
         >
           <void-rows>
-            <For each={services()} keyed={(s: ServiceInfo) => s.name}>
+            <For each={fortServices()} keyed={(s: ServiceInfo) => s.name}>
               {(svc) => {
                 const state = () => loadState(svc());
                 return (

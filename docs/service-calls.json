@@ -149,6 +149,7 @@
     {"file": "web/shell/src/lib/flow-preferences.ts", "call": "setBadgeWindow: fetch(preferencesUrl(fort))", "types": ["UpdateMyPreferencesRequest", "UpdateMyPreferencesResponse"]},
     {"file": "web/shell/src/lib/force-refresh.ts", "call": "refetch: fetch(url)", "none": "The shell's own files."},
     {"file": "web/shell/src/lib/force-refresh.ts", "call": "forceRefresh: refetch(url, controller.signal)", "none": "The shell's own files."},
+    {"file": "web/shell/src/lib/hosted-services.ts", "call": "loadProjectNames: fetch(`/forts/${encodeURIComponent(fort)}/api/hive/v1/directory/teams`)", "types": ["TeamDirectory"]},
     {"file": "web/shell/src/lib/local-games.ts", "call": "askPylon: fetch(`/forts/${encodeURIComponent(fort)}/api${path}`)", "types": ["AppAccessError"]},
     {"file": "web/shell/src/lib/local-games.ts", "call": "findRoute: askPylon(fort, `/routes?${query}`)", "types": ["ListRoutesResponse"]},
     {"file": "web/shell/src/lib/local-games.ts", "call": "ensureRoute: askPylon(fort, '/routes', sendJson('POST', toWireJson(CreateRouteRequestSchema, request)))", "types": ["CreateRouteRequest"]},

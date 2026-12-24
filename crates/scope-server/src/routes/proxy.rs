@@ -5,6 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures_util::StreamExt;
+use scope_core::domain::TrackedService;
 use std::sync::Arc;
 
 use crate::state::AppState;
@@ -59,6 +60,45 @@ async fn get_or_refresh_token(state: &AppState, fort: &str, headers: &HeaderMap)
     }
 }
 
+/// The hosted services Pylon lists for the request's own session. Scope makes
+/// no access decision: it asks with the caller's token and shows the answer to
+/// that caller only.
+pub(crate) async fn hosted_services(
+    state: &AppState,
+    fort: &str,
+    headers: &HeaderMap,
+) -> Vec<TrackedService> {
+    let Ok(config) = state.store.get_fort(fort).await else {
+        return Vec::new();
+    };
+    if config.pylon.is_none() {
+        return Vec::new();
+    }
+    let token = get_or_refresh_token(state, fort, headers).await;
+    state
+        .discovery
+        .hosted_services(&config, token.as_deref())
+        .await
+}
+
+/// Base URL of the service called `name`: a fort-wide one, else one of the
+/// caller's hosted services.
+async fn service_base_url(
+    state: &AppState,
+    fort: &str,
+    name: &str,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let find = |list: Vec<TrackedService>| list.into_iter().find(|s| s.name == name);
+    let service = match find(state.discovery.services().await) {
+        Some(s) => Some(s),
+        // Passport is never hosted, and the token exchange itself needs it.
+        None if name == "auth" => None,
+        None => find(hosted_services(state, fort, headers).await),
+    };
+    service.map(|s| s.base_url)
+}
+
 fn build_ws_url(base_url: &str, service_path: &str, query: Option<&str>) -> String {
     let ws_base = base_url
         .replacen("https://", "wss://", 1)
@@ -101,10 +141,8 @@ pub async fn proxy_handler(
     };
 
     // Find service URL from discovery, falling back to passport_url for auth
-    let services = state.discovery.services().await;
-    let service = services.iter().find(|s| s.name == service_name);
-    let base_url = match service {
-        Some(s) => s.base_url.clone(),
+    let base_url = match service_base_url(&state, &fort, service_name, req.headers()).await {
+        Some(url) => url,
         None if service_name == "auth" => {
             match state.passport_urls.lock().await.get(&fort).cloned() {
                 Some(url) => url,
@@ -512,10 +550,8 @@ pub async fn ws_proxy_handler(
     };
 
     // Find service URL from discovery
-    let services = state.discovery.services().await;
-    let service = services.iter().find(|s| s.name == service_name);
-    let base_url = match service {
-        Some(s) => s.base_url.clone(),
+    let base_url = match service_base_url(&state, &fort, &service_name, &headers).await {
+        Some(url) => url,
         None => {
             return (
                 StatusCode::BAD_GATEWAY,
@@ -633,6 +669,12 @@ async fn handle_ws_pipe(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod sse_tests;
+
+#[cfg(test)]
+mod hosted_tests;
 
 #[cfg(test)]
 mod session_token_tests;

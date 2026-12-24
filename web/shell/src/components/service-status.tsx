@@ -1,7 +1,7 @@
 import { createSignal, onSettled, Show, For, type Component } from 'solid-js';
-import { useParams } from '@solidjs/router';
+import { useNavigate, useParams } from '@solidjs/router';
 import { clearServiceBadges } from '../stores/service-badges';
-import { services } from '../stores/services';
+import { fortServices, hostedServices } from '../lib/hosted-services';
 import {
   isNotificationsSuppressed,
   notificationPrefs,
@@ -27,6 +27,8 @@ import { voidOn } from '../lib/void-events';
 
 const ServiceStatus: Component = () => {
   const params = useParams<{ fort: string }>();
+  const navigate = useNavigate();
+  const hostedPath = () => `/forts/${params.fort}/apps?hosted=`;
   const [mobileStatus, setMobileStatus] = createSignal<MobileServiceStatus | null>(null);
   const [oidcSession, setOidcSession] = createSignal<OidcSessionView | null>(null);
 
@@ -73,7 +75,7 @@ const ServiceStatus: Component = () => {
           </tr>
         </thead>
         <tbody>
-          <For each={services()}>
+          <For each={fortServices()}>
             {(svc) => (
               <tr>
                 <td>
@@ -107,6 +109,12 @@ const ServiceStatus: Component = () => {
         </tbody>
         </table>
       </div>
+      <Show when={hostedServices().length > 0}>
+        <p class="service-status__subtitle" data-hosted-note>
+          {hostedServices().filter((s) => s.connected).length} of {hostedServices().length} hosted services running.{' '}
+          <a href={hostedPath()} onClick={(e) => { e.preventDefault(); navigate(hostedPath()); }}>See them by project</a>
+        </p>
+      </Show>
 
       <div style="margin-top: var(--void-space-xl); padding-top: var(--void-space-lg); border-top: 1px solid var(--void-color-border);">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: var(--void-space-sm); margin-bottom: var(--void-space-sm);">

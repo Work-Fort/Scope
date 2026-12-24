@@ -65,14 +65,16 @@ pub struct MobileNotificationService {
 /// Refresh the mobile OIDC token when it expires within this margin.
 const MOBILE_TOKEN_EXPIRY_MARGIN: Duration = Duration::from_secs(120);
 
-/// The connected services, other than Sharkfin (by name), that advertise a
-/// `notification_path`; Android keeps Sharkfin's stream on its session token.
+/// The connected fort-wide services, other than Sharkfin (by name), that
+/// advertise a `notification_path`; Android keeps Sharkfin's stream on its session token.
 fn mobile_notification_services(
     services: &[scope_core::domain::TrackedService],
 ) -> Vec<MobileNotificationService> {
     services
         .iter()
         .filter(|s| s.connected && s.name != scope_core::domain::SHARKFIN_SERVICE)
+        // One connection each, and projects can host hundreds.
+        .filter(|s| s.project_id.is_none())
         .filter_map(|s| {
             let path = s.notification_path.as_deref()?.trim();
             let base_url = s.base_url.trim().trim_end_matches('/');
@@ -1137,7 +1139,10 @@ mod tests {
             Some("/notifications/subscribe"),
         );
         offline.connected = false;
+        let mut hosted = service("rt_1", "https://admin.example", Some("/n"));
+        hosted.project_id = Some("prj_1".into());
         let services = vec![
+            hosted,
             service(
                 "sharkfin",
                 "https://sf.example",
@@ -1193,6 +1198,7 @@ mod tests {
             notification_sounds: Default::default(),
             capabilities: vec![],
             capability_base_paths: Default::default(),
+            project_id: None,
         }
     }
 

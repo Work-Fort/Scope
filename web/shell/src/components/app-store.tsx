@@ -23,13 +23,15 @@ import {
 } from '../lib/app-catalog';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
 import { refreshServices, services } from '../stores/services';
+import { hostedServices } from '../lib/hosted-services';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
 import AppIcon, { GenericAppIcon } from './app-icon';
 import AppDetailDialog from './app-detail-dialog';
+import HostedServices from './hosted-services';
 import CustomAppDialog, { type CustomAppInitial } from './custom-app-dialog';
 
-type Tab = 'catalog' | 'installed';
+type Tab = 'catalog' | 'installed' | 'hosted';
 
 const currentVersions = () => ({ scope: SCOPE_VERSION, voidableUi: SHELL_LIBRARIES['@voidable/ui'] });
 
@@ -185,7 +187,8 @@ const AppStore: Component = () => {
   });
   const installedNames = createMemo(() => new Set(records().map((r) => r.name).filter(Boolean)));
 
-  // --- Deep links: `?q=<query>` pre-fills the search, `?install=<id>` opens the app ---
+  // --- Deep links: `?q=<query>` pre-fills the search, `?install=<id>` opens the app,
+  // `?hosted=[query]` the hosted services ("See all" in the 9-dot menu) ---
   const searchParam = (key: string) => new URLSearchParams(location.search).get(key)?.trim() ?? '';
 
   createEffect(
@@ -196,6 +199,9 @@ const AppStore: Component = () => {
       setQuery(q);
     },
   );
+
+  const hostedParam = () => new URLSearchParams(location.search).get('hosted');
+  createEffect(hostedParam, (q) => { if (q !== null) setTab('hosted'); });
 
   createEffect(
     () => [searchParam('install'), catalog()] as const,
@@ -396,6 +402,12 @@ const AppStore: Component = () => {
             Installed
             <Show when={canManage() && installedCount() > 0}>
               <span class="app-store__count">{installedCount()}</span>
+            </Show>
+          </void-tabs-trigger>
+          <void-tabs-trigger value="hosted">
+            Hosted services
+            <Show when={hostedServices().length > 0}>
+              <span class="app-store__count">{hostedServices().length}</span>
             </Show>
           </void-tabs-trigger>
         </void-tabs-list>
@@ -610,6 +622,12 @@ const AppStore: Component = () => {
                 </For>
               </void-rows>
             </Show>
+          </Show>
+        </void-tabs-content>
+
+        <void-tabs-content value="hosted">
+          <Show when={tab() === 'hosted'}>
+            <HostedServices query={hostedParam() ?? ''} />
           </Show>
         </void-tabs-content>
       </void-tabs>
