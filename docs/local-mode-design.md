@@ -92,7 +92,8 @@ Pylon serves Arcade games on a listener of its own, at `http://<label>.localhost
 on `127.0.0.1`, never under `.localhost`, because a game must be on another site than they are.
 
 - **Versions:** only with Pylon `v0.39.0` and Combine `v0.54.0` or later in the manifest (`local/games.rs`). With older
-  ones nothing below happens, and the Arcade shows no Play.
+  ones nothing below happens, and the Arcade shows no Play. Combine stays below `v0.70.0` while Flow is older than
+  `v0.130.0`: from then on Combine writes 64-bit numbers as strings, and older Flows can't read its pull requests.
 - **Port:** the last free port of the frozen block that no service uses (`16189` by default), saved as `game_port` in
   `<config>/local/config.json`. It never changes afterwards, because game addresses, and with them what the browser
   stores for a game, contain it. If another program has it, a start or update fails and names the port before it stops

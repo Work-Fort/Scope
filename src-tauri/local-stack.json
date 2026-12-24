@@ -46,7 +46,7 @@
     },
     {
       "name": "combine",
-      "image": "ghcr.io/work-fort/combine:v0.72.1",
+      "image": "ghcr.io/work-fort/combine:v0.69.3",
       "digest": null,
       "owner": "0:0",
       "ports": [

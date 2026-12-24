@@ -969,7 +969,7 @@ mod tests {
         // The same tag was pulled again and now names another image.
         h.engine.with(|s| {
             s.image_ids.insert(
-                "ghcr.io/work-fort/combine:v0.72.1".into(),
+                "ghcr.io/work-fort/combine:v0.69.3".into(),
                 "sha256:new".into(),
             )
         });
