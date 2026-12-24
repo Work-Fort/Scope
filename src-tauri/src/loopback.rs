@@ -12,6 +12,7 @@
 //! Rust caller instead of the frontend, and neither it nor the WorkFort listener
 //! can stop the other.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -35,6 +36,15 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// Handle of the currently running listener, so a new login (or a cancel)
 /// frees the port before the next bind.
 static ACTIVE: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
+
+/// Number of the newest [`Attempt`]; cancelling moves it on too.
+static LATEST_ATTEMPT: AtomicU64 = AtomicU64::new(0);
+
+/// Held while a new listener takes the port over from the previous one.
+static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How long to wait for a stopped listener to let go of the port.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Loopback redirect target parsed from a redirect URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,8 +265,8 @@ impl Accept for TcpListener {
 }
 
 async fn bind_loopback(port: u16) -> std::io::Result<TcpListener> {
-    // A listener from a previous login may still be releasing the port right
-    // after its task was aborted; retry briefly.
+    // Another program (or a second WorkFort) may be about to release the
+    // port; retry briefly.
     let mut last_err = None;
     for _ in 0..10 {
         match TcpListener::bind(("127.0.0.1", port)).await {
@@ -353,9 +363,39 @@ pub fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let _ = app;
 }
 
-/// Stops the running WorkFort sign-in listener, if any.
+/// One try at a WorkFort sign-in. Starting another one, or cancelling, ends it:
+/// an older try that is still looking up its fort must not take the port (or
+/// the pending login) from the one the user is waiting for.
+#[derive(Debug)]
+pub struct Attempt(u64);
+
+impl Attempt {
+    /// Starts a new try, which supersedes every earlier one. A listener that is
+    /// already waiting keeps the port until [`start`] replaces it.
+    pub fn begin() -> Self {
+        Self(LATEST_ATTEMPT.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    pub fn ensure_current(&self) -> Result<(), String> {
+        if LATEST_ATTEMPT.load(Ordering::SeqCst) == self.0 {
+            Ok(())
+        } else {
+            Err("This sign-in was cancelled or replaced by a newer one".into())
+        }
+    }
+}
+
+fn active() -> std::sync::MutexGuard<'static, Option<tauri::async_runtime::JoinHandle<()>>> {
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Stops the running WorkFort sign-in listener, if any, and ends a sign-in that
+/// has not started its listener yet.
 pub fn cancel() {
-    if let Some(handle) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    // Under the lock, so that `start` either sees it or has stored its handle.
+    let mut active = active();
+    LATEST_ATTEMPT.fetch_add(1, Ordering::SeqCst);
+    if let Some(handle) = active.take() {
         handle.abort();
     }
 }
@@ -366,29 +406,34 @@ pub async fn start<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     redirect_uri: &str,
     expected_state: String,
+    attempt: &Attempt,
 ) -> Result<(), String> {
     let Some(target) = parse_loopback_redirect(redirect_uri) else {
-        return Ok(());
+        return attempt.ensure_current();
     };
-    // Register the new listener task before awaiting the bind: a concurrent
-    // login then aborts this one (freeing the port) instead of failing to bind
-    // against it.
-    let (bound_tx, bound_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
-    let handle = tauri::async_runtime::spawn(async move {
+    // One handover at a time.
+    let _starting = STARTING.lock().await;
+    attempt.ensure_current()?;
+    let previous = active().take();
+    if let Some(previous) = previous {
+        previous.abort();
+        // An aborted task ends once its listener and connections are dropped,
+        // which frees the port.
+        if tokio::time::timeout(STOP_TIMEOUT, previous).await.is_err() {
+            log::warn!("the previous OIDC loopback listener is slow to stop");
+        }
+    }
+    let listener = bind_loopback(target.port).await.map_err(|e| {
+        format!(
+            "Could not listen for the sign-in redirect on 127.0.0.1:{}: {e}",
+            target.port
+        )
+    })?;
+
+    let mut active = active();
+    attempt.ensure_current()?;
+    *active = Some(tauri::async_runtime::spawn(async move {
         use tauri::Emitter;
-        let listener = match bind_loopback(target.port).await {
-            Ok(listener) => {
-                let _ = bound_tx.send(Ok(()));
-                listener
-            }
-            Err(e) => {
-                let _ = bound_tx.send(Err(format!(
-                    "Could not listen for the sign-in redirect on 127.0.0.1:{}: {e}",
-                    target.port
-                )));
-                return;
-            }
-        };
         let result = tokio::time::timeout(
             LISTEN_TIMEOUT,
             serve_until_callback(listener, target, expected_state),
@@ -405,20 +450,13 @@ pub async fn start<R: tauri::Runtime>(
             Err(_) => log::info!("OIDC loopback listener timed out"),
         }
         // Listener is dropped here, closing the port.
-    });
-    if let Some(previous) = ACTIVE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .replace(handle)
-    {
-        previous.abort();
-    }
-    match bound_rx.await {
-        Ok(result) => result,
-        // The task was aborted before binding: a newer login replaced it.
-        Err(_) => Err("Sign-in was superseded by a newer sign-in request".into()),
-    }
+    }));
+    Ok(())
 }
+
+/// Tests that start or cancel WorkFort sign-ins share the statics above.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod tests {
@@ -565,6 +603,71 @@ mod tests {
             page.contains("<p>&lt;b&gt;a &amp; b&lt;/b&gt;</p>"),
             "{page}"
         );
+    }
+
+    fn free_redirect() -> (u16, String) {
+        let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        (port, format!("http://127.0.0.1:{port}/auth/callback"))
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_takes_the_port_over_and_closes_old_connections() {
+        let _lock = TEST_LOCK.lock().await;
+        let app = tauri::test::mock_app();
+        let (port, redirect) = free_redirect();
+        let first = Attempt::begin();
+        start(app.handle().clone(), &redirect, "s1".into(), &first)
+            .await
+            .unwrap();
+        // A browser's idle preconnect, accepted by the first listener: a later
+        // connection that got its answer proves that.
+        let mut idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let probe = reqwest::get(format!("http://127.0.0.1:{port}/x")).await;
+        assert_eq!(probe.unwrap().status(), 404);
+
+        let second = Attempt::begin();
+        start(app.handle().clone(), &redirect, "s2".into(), &second)
+            .await
+            .unwrap();
+        // Well before READ_TIMEOUT would have closed it.
+        let closed = tokio::time::timeout(Duration::from_secs(1), idle.read(&mut [0u8; 1])).await;
+        assert!(
+            !matches!(closed.expect("old connection still open"), Ok(n) if n > 0),
+            "the old listener answered"
+        );
+
+        let old = reqwest::get(format!("{redirect}?code=c&state=s1")).await;
+        assert_eq!(old.unwrap().status(), 400);
+        let new = reqwest::get(format!("{redirect}?code=c&state=s2")).await;
+        assert_eq!(new.unwrap().status(), 200);
+        cancel();
+    }
+
+    #[tokio::test]
+    async fn a_late_or_cancelled_sign_in_leaves_the_port_alone() {
+        let _lock = TEST_LOCK.lock().await;
+        let app = tauri::test::mock_app();
+        let (port, redirect) = free_redirect();
+        let late = Attempt::begin();
+        let newer = Attempt::begin();
+        start(app.handle().clone(), &redirect, "new".into(), &newer)
+            .await
+            .unwrap();
+        assert!(start(app.handle().clone(), &redirect, "late".into(), &late)
+            .await
+            .is_err());
+        let page = reqwest::get(format!("{redirect}?code=c&state=late")).await;
+        assert_eq!(page.unwrap().status(), 400, "the newer listener is gone");
+
+        let cancelled = Attempt::begin();
+        cancel();
+        assert!(
+            start(app.handle().clone(), &redirect, "s".into(), &cancelled)
+                .await
+                .is_err()
+        );
+        bind_loopback(port).await.expect("cancel frees the port");
     }
 
     /// Fails the first `failures` accepts (like EMFILE), then delegates.

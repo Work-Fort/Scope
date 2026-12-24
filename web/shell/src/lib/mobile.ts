@@ -671,6 +671,7 @@ export async function startFortLogin(params: {
   redirectUri: string;
   allowInsecureHttp?: boolean;
 }): Promise<StartFortLoginResponse> {
+  await oidcCancel;
   return invokeTauri('start_fort_login', {
     fort: params.fort,
     fortUrl: params.fortUrl,
@@ -686,6 +687,7 @@ export async function startOidcLogin(params: {
   client_id: string;
   redirect_uri: string;
 }): Promise<{ auth_url: string; state: string }> {
+  await oidcCancel;
   return invokeTauri('start_oidc_login', {
     fort: params.fort,
     serverUrl: params.server_url,
@@ -717,24 +719,31 @@ export async function oidcLogout(fort: string): Promise<void> {
   await invokeTauri('oidc_logout', { fort });
 }
 
-export function openOidcUrl(url: string): void {
+/**
+ * Opens the sign-in page. Rejects when the desktop app can't start the system
+ * browser: `window.open` is no way out there, since it goes through the same
+ * launcher and WebKitGTK drops it without a click.
+ */
+export async function openOidcUrl(url: string): Promise<void> {
   if (window.WorkFortAndroid) {
     window.WorkFortAndroid.openCustomTab(url);
   } else if (isTauri()) {
     // Desktop: hand off to the system browser; the loopback listener brings the
-    // callback back. On failure keep the manual paste fallback usable.
-    void invokeTauri<void>('open_external_url', { url }).catch(() => {
-      window.open(url, '_blank', 'noopener,noreferrer');
-    });
+    // callback back.
+    await openInSystemBrowser(url);
   } else {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 }
 
-/** Stops the desktop OIDC loopback listener (sign-in cancelled). */
+/** The last cancel. A new sign-in waits for it, or it could be the one cancelled. */
+let oidcCancel: Promise<void> = Promise.resolve();
+
+/** Ends the pending desktop sign-in: its loopback listener, or its fort lookup. */
 export async function cancelOidcLoopback(): Promise<void> {
   if (!isTauri() || isAndroid()) return;
-  await invokeTauri<void>('cancel_oidc_loopback').catch(() => {});
+  oidcCancel = invokeTauri<void>('cancel_oidc_loopback').catch(() => {});
+  await oidcCancel;
 }
 
 /** Tauri event names emitted by the desktop Rust side. */

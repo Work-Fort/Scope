@@ -272,12 +272,12 @@ fn close_critical_notifications(app: tauri::AppHandle, ids: Vec<i64>, none_left:
 /// Opens an http(s) URL in the user's default browser (desktop sign-in; on
 /// Android through an `ACTION_VIEW` intent).
 #[tauri::command]
-fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+async fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     let parsed = url::Url::parse(url.trim()).map_err(|e| format!("invalid URL: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("only http(s) URLs can be opened".into());
     }
-    external_links::open_external(&app, &parsed)
+    external_links::open_external_off_main(app, parsed).await
 }
 
 /// Stops a pending desktop OIDC loopback listener (sign-in cancelled).

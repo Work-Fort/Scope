@@ -49,6 +49,6 @@ export async function ensureLocalSession(timeoutMs = CALLBACK_TIMEOUT_MS): Promi
   if (started.status !== 'ready') throw new Error(started.reason);
   // Listen before the browser opens, so a quick callback is not missed.
   const callback = waitForCallback(timeoutMs);
-  openOidcUrl(started.auth_url);
-  await completeOidcCallback(LOCAL_FORT, await callback);
+  const [callbackUrl] = await Promise.all([callback, openOidcUrl(started.auth_url)]);
+  await completeOidcCallback(LOCAL_FORT, callbackUrl);
 }

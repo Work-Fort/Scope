@@ -10,16 +10,17 @@ describe('SignInForm', () => {
   let dispose: (() => void) | undefined;
   let login: ReturnType<typeof vi.spyOn>;
   let openUrl: ReturnType<typeof vi.spyOn>;
+  let cancel: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     vi.stubGlobal('__TAURI_INTERNALS__', {});
     vi.spyOn(mobile, 'isTauri').mockReturnValue(true);
     vi.spyOn(mobile, 'getOidcSession').mockResolvedValue(null);
-    vi.spyOn(mobile, 'cancelOidcLoopback').mockResolvedValue(undefined);
+    cancel = vi.spyOn(mobile, 'cancelOidcLoopback').mockResolvedValue(undefined);
     login = vi
       .spyOn(mobile, 'startFortLogin')
       .mockResolvedValue({ status: 'ready', auth_url: 'https://id.example.com/authorize', state: 's' });
-    openUrl = vi.spyOn(mobile, 'openOidcUrl').mockImplementation(() => {});
+    openUrl = vi.spyOn(mobile, 'openOidcUrl').mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -64,5 +65,82 @@ describe('SignInForm', () => {
     expect(login).not.toHaveBeenCalled();
     document.querySelector('void-button')!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
     await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(1));
+  });
+
+  describe('trying again', () => {
+    const AUTH = 'https://id.example.com/authorize';
+    const main = () => document.querySelector('void-button')!;
+    const action = (name: string) => document.querySelector(`[data-action="${name}"]`);
+    const click = (el: Element | null) =>
+      el!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    const idle = () => vi.waitFor(() => expect(main().textContent).toBe('Sign In'));
+
+    beforeEach(() => {
+      vi.spyOn(variant, 'builtInFortUrl').mockReturnValue(FORT);
+    });
+
+    it('opens the browser again on a second sign-in after an abandoned one', async () => {
+      start();
+      await vi.waitFor(() => expect(openUrl).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(action('reopen-browser')).not.toBeNull());
+      login.mockResolvedValue({ status: 'ready', auth_url: `${AUTH}?2`, state: 's2' });
+      click(main());
+      await vi.waitFor(() => expect(openUrl).toHaveBeenLastCalledWith(`${AUTH}?2`));
+      await idle();
+    });
+
+    it('is ready again even when the browser launch never answers', async () => {
+      openUrl.mockReturnValue(new Promise(() => {}));
+      start();
+      await vi.waitFor(() => expect(action('reopen-browser')).not.toBeNull());
+      await idle();
+    });
+
+    it('shows a failed browser launch and opens the same page again', async () => {
+      openUrl.mockRejectedValueOnce('no browser');
+      start();
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Could not open your browser (no browser)'));
+      await idle();
+      click(action('reopen-browser'));
+      await vi.waitFor(() => expect(document.body.textContent).not.toContain('Could not open'));
+      expect(openUrl.mock.calls).toEqual([[AUTH], [AUTH]]);
+      expect(login).toHaveBeenCalledTimes(1);
+    });
+
+    it('copies the sign-in link', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+      start();
+      await vi.waitFor(() => expect(action('copy-sign-in-link')).not.toBeNull());
+      click(action('copy-sign-in-link'));
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Copied'));
+      expect(writeText).toHaveBeenCalledWith(AUTH);
+    });
+
+    it('cancels a waiting sign-in', async () => {
+      start();
+      await vi.waitFor(() => expect(action('reopen-browser')).not.toBeNull());
+      click(action('cancel-sign-in'));
+      await vi.waitFor(() => expect(action('reopen-browser')).toBeNull());
+      expect(cancel).toHaveBeenCalledTimes(1);
+      await idle();
+    });
+
+    it('cancels a hung lookup and ignores its late answer', async () => {
+      let answer!: (r: mobile.StartFortLoginResponse) => void;
+      login.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      start();
+      await vi.waitFor(() => expect(main().textContent).toBe('Connecting...'));
+      click(action('cancel-sign-in'));
+      await idle();
+      expect(cancel).toHaveBeenCalledTimes(1);
+
+      login.mockResolvedValue({ status: 'ready', auth_url: `${AUTH}?2`, state: 's2' });
+      click(main());
+      await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith(`${AUTH}?2`));
+      answer({ status: 'ready', auth_url: `${AUTH}?late`, state: 's' });
+      await settle();
+      expect(openUrl).toHaveBeenCalledTimes(1);
+    });
   });
 });

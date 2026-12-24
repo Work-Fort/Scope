@@ -910,6 +910,7 @@ fn a_cancelled_sign_in_that_ends_late_leaves_the_next_one_running() {
 async fn runs_next_to_a_workfort_sign_in() {
     use tauri::Listener;
 
+    let _lock = crate::loopback::TEST_LOCK.lock().await;
     let app = tauri::test::mock_app();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     app.listen(crate::loopback::CALLBACK_EVENT, move |event| {
@@ -920,7 +921,8 @@ async fn runs_next_to_a_workfort_sign_in() {
         free.local_addr().unwrap().port()
     };
     let redirect = format!("http://127.0.0.1:{port}/auth/callback");
-    crate::loopback::start(app.handle().clone(), &redirect, "workfort".into())
+    let attempt = crate::loopback::Attempt::begin();
+    crate::loopback::start(app.handle().clone(), &redirect, "workfort".into(), &attempt)
         .await
         .unwrap();
 

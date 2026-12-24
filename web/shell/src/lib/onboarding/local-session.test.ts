@@ -45,6 +45,14 @@ describe('ensureLocalSession', () => {
     expect(mobile.completeOidcCallback).toHaveBeenCalledWith('local', CALLBACK);
   });
 
+  it('fails at once when the browser does not open', async () => {
+    mobile.getOidcSession.mockResolvedValue({ issuer_url: PYLON, redirect_uri: REDIRECT });
+    mobile.consumePendingCallbackUrl.mockReturnValue(null);
+    mobile.openOidcUrl.mockRejectedValue('no browser');
+    await expect(ensureLocalSession(1_000)).rejects.toBe('no browser');
+    expect(mobile.completeOidcCallback).not.toHaveBeenCalled();
+  });
+
   it('does nothing when the user is signed in', async () => {
     mobile.checkOidcSession.mockResolvedValue({ authenticated: true });
     await ensureLocalSession();
