@@ -15,8 +15,10 @@
 //!   "Keep running in the tray" (Settings > General) or the app was started
 //!   with `--background`; otherwise closing quits, as before. Without a tray
 //!   icon closing always quits, so the window is never unreachable.
-//! - The menu also shows the device bridge (attached phone and its lessee,
-//!   `device_bridge`) with a one-click kill-switch.
+//! - The menu also shows the device bridge (`device_bridge`) with a one-click
+//!   kill-switch: each attached phone has a submenu that says who has it and
+//!   lends it, extends the loan or takes it back. Lending needs a search, so it
+//!   opens in the window.
 //! - Quit (tray menu) and SIGTERM (`systemctl --user stop`, session logout)
 //!   exit through the event loop, so the `RunEvent::Exit` cleanup runs.
 
@@ -26,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
@@ -40,6 +42,13 @@ pub const BACKGROUND_FLAGS: [&str; 2] = ["--background", "--minimized"];
 /// Its payload names the Settings tab (`"about"`); no payload means General.
 pub const OPEN_SETTINGS_EVENT: &str = "workfort://open-settings";
 
+/// Emitted to the webview for a phone picked in the tray menu
+/// ([`PhoneRequest`]).
+pub const PHONE_REQUEST_EVENT: &str = "workfort://device-bridge-request";
+
+/// What "Extend by 1 Hour" adds.
+const EXTEND_BY: Duration = Duration::from_secs(60 * 60);
+
 /// How often the tray menu's status line and Show / Hide label are refreshed.
 const STATUS_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -51,9 +60,10 @@ const MENU_SETTINGS: &str = "tray-settings";
 const MENU_DEVICE_STATUS: &str = "tray-device-status";
 const MENU_DEVICE_TOGGLE: &str = "tray-device-toggle";
 const MENU_UPDATE: &str = "tray-update";
-/// The update item goes right above "Open Settings…" (after the device
-/// bridge items and their separator).
-const UPDATE_POSITION: usize = 6;
+/// Prefix of the items in a phone's submenu: `tray-phone:<action>:<local id>`.
+const MENU_PHONE: &str = "tray-phone:";
+/// The phones follow the window toggle, its separator and the fort status.
+const PHONES_POSITION: usize = 3;
 const MENU_QUIT: &str = "tray-quit";
 
 /// Whether the command line asks for a quiet background start.
@@ -165,6 +175,105 @@ pub fn status_summary(mut forts: Vec<String>) -> String {
     }
 }
 
+// ── Phones ──────────────────────────────────────────────────────────
+
+/// What an item in a phone's submenu does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneAction {
+    TakeBack,
+    ExtendHour,
+    Extend,
+    Lend,
+}
+
+impl PhoneAction {
+    const ALL: [Self; 4] = [Self::TakeBack, Self::ExtendHour, Self::Extend, Self::Lend];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::TakeBack => "take-back",
+            Self::ExtendHour => "extend-hour",
+            Self::Extend => "extend",
+            Self::Lend => "lend",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::TakeBack => "Take Back",
+            Self::ExtendHour => "Extend by 1 Hour",
+            Self::Extend => "Extend…",
+            Self::Lend => "Lend to…",
+        }
+    }
+}
+
+/// The menu item ID of `action` on a phone.
+fn phone_item_id(action: PhoneAction, local_id: &str) -> String {
+    format!("{MENU_PHONE}{}:{local_id}", action.key())
+}
+
+/// The action and phone of a menu item ID (a local ID may contain `:`).
+fn parse_phone_item(id: &str) -> Option<(PhoneAction, &str)> {
+    let (key, local_id) = id.strip_prefix(MENU_PHONE)?.split_once(':')?;
+    let action = PhoneAction::ALL.into_iter().find(|a| a.key() == key)?;
+    Some((action, local_id))
+}
+
+/// One phone's submenu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PhoneMenu {
+    local_id: String,
+    label: String,
+    /// Shown above the actions, e.g. that another program holds the phone.
+    note: Option<String>,
+    actions: Vec<PhoneAction>,
+}
+
+/// The phones' submenus for a bridge status; `end` writes the end of a loan.
+fn phone_menus(
+    status: &crate::device_bridge::DeviceBridgeStatus,
+    end: impl Fn(chrono::DateTime<chrono::Utc>) -> String,
+) -> Vec<PhoneMenu> {
+    if !status.enabled {
+        return Vec::new();
+    }
+    status
+        .devices
+        .iter()
+        .map(|d| {
+            let until = d.lease.as_ref().and_then(|l| l.ends_at()).map(&end);
+            PhoneMenu {
+                local_id: d.local_id.clone(),
+                label: crate::device_bridge::tray_phone_label(d, until.as_deref()),
+                note: d.last_error.clone(),
+                actions: match (&d.device_id, &d.lease) {
+                    (Some(_), Some(_)) => vec![
+                        PhoneAction::TakeBack,
+                        PhoneAction::ExtendHour,
+                        PhoneAction::Extend,
+                    ],
+                    (Some(_), None) => vec![PhoneAction::Lend],
+                    // Nexus doesn't have the phone (yet).
+                    (None, _) => Vec::new(),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Payload of [`PHONE_REQUEST_EVENT`].
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum PhoneRequest {
+    /// Open the Lend dialog.
+    Lend { local_id: String },
+    /// Open the Extend dialog.
+    Extend { local_id: String },
+    /// A tray action failed: say why.
+    Failed { message: String },
+}
+
 // ── Runtime state ───────────────────────────────────────────────────
 
 /// Tray and close-to-tray state shared by the window events, the tray menu and
@@ -175,6 +284,10 @@ pub struct TrayState {
     close_to_tray: AtomicBool,
     tray_ready: AtomicBool,
     items: Mutex<Option<MenuItems>>,
+    /// The phones' submenus in the menu, and what they show.
+    phones: Mutex<(Vec<PhoneMenu>, Vec<Submenu<tauri::Wry>>)>,
+    /// The system clock is a 12-hour one.
+    twelve_hour: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -205,6 +318,8 @@ impl TrayState {
             close_to_tray: AtomicBool::new(prefs.close_to_tray),
             tray_ready: AtomicBool::new(false),
             items: Mutex::new(None),
+            phones: Mutex::default(),
+            twelve_hour: AtomicBool::new(false),
         }
     }
 
@@ -237,6 +352,12 @@ pub fn install(app: &AppHandle) {
     exit_on_sigterm(app.clone());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        if let Some(state) = app.try_state::<TrayState>() {
+            let cycle = crate::hour_cycle::get_system_hour_cycle().await;
+            state
+                .twelve_hour
+                .store(cycle.as_deref() == Some("h12"), Ordering::Relaxed);
+        }
         loop {
             refresh_menu(&app);
             tokio::time::sleep(STATUS_INTERVAL).await;
@@ -315,7 +436,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             MENU_DEVICE_TOGGLE => toggle_device_bridge(app),
             MENU_UPDATE => open_about(app),
             MENU_QUIT => quit(app),
-            _ => {}
+            id => {
+                if let Some((action, local_id)) = parse_phone_item(id) {
+                    on_phone_action(app, action, local_id);
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -362,10 +487,150 @@ fn refresh_menu<R: Runtime>(app: &AppHandle<R>) {
             let _ = items
                 .device_status
                 .set_text(crate::device_bridge::tray_summary(&bridge));
+            // On the main thread, so that two changes never mix.
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || sync_phones(&handle));
             let _ = items
                 .device_toggle
                 .set_text(device_toggle_label(bridge.enabled));
         }
+    }
+}
+
+/// Makes the phones' submenus match the bridge; the plain device line shows
+/// only while there are none. Main thread only.
+fn sync_phones<R: Runtime>(app: &AppHandle<R>) {
+    let (Some(state), Some(bridge)) = (
+        app.try_state::<TrayState>(),
+        app.try_state::<crate::device_bridge::DeviceBridge>(),
+    ) else {
+        return;
+    };
+    let items = state
+        .items
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(items) = items else {
+        return;
+    };
+    let twelve_hour = state.twelve_hour.load(Ordering::Relaxed);
+    let now = chrono::Local::now();
+    let wanted = phone_menus(&bridge.status(), |end| {
+        crate::device_bridge::end_text(&end.with_timezone(&chrono::Local), &now, twelve_hour)
+    });
+    let mut phones = state.phones.lock().unwrap_or_else(|e| e.into_inner());
+    if phones.0 == wanted {
+        return;
+    }
+    if let Err(e) = rebuild_phones(&items, &wanted, &mut phones.1) {
+        log::warn!("tray phones: {e}");
+    }
+    phones.0 = wanted;
+}
+
+fn rebuild_phones(
+    items: &MenuItems,
+    wanted: &[PhoneMenu],
+    shown: &mut Vec<Submenu<tauri::Wry>>,
+) -> tauri::Result<()> {
+    let app = items.menu.app_handle();
+    for old in shown.drain(..) {
+        items.menu.remove(&old)?;
+    }
+    let line_shown = items.menu.get(MENU_DEVICE_STATUS).is_some();
+    if wanted.is_empty() {
+        if !line_shown {
+            items.menu.insert(&items.device_status, PHONES_POSITION)?;
+        }
+        return Ok(());
+    }
+    if line_shown {
+        items.menu.remove(&items.device_status)?;
+    }
+    for (i, phone) in wanted.iter().enumerate() {
+        let submenu = Submenu::new(app, &phone.label, true)?;
+        if let Some(note) = &phone.note {
+            submenu.append(&MenuItem::new(app, note, false, None::<&str>)?)?;
+        }
+        for action in &phone.actions {
+            submenu.append(&MenuItem::with_id(
+                app,
+                phone_item_id(*action, &phone.local_id),
+                action.label(),
+                true,
+                None::<&str>,
+            )?)?;
+        }
+        if phone.note.is_none() && phone.actions.is_empty() {
+            submenu.append(&MenuItem::new(
+                app,
+                "Not connected to the fort",
+                false,
+                None::<&str>,
+            )?)?;
+        }
+        items.menu.insert(&submenu, PHONES_POSITION + i)?;
+        shown.push(submenu);
+    }
+    Ok(())
+}
+
+/// Runs an item of a phone's submenu. Lend to… and Extend… continue in the
+/// window; the others work here, also while the window is hidden.
+fn on_phone_action<R: Runtime>(app: &AppHandle<R>, action: PhoneAction, local_id: &str) {
+    use crate::device_bridge::lending;
+    let local_id = local_id.to_string();
+    let request = match action {
+        PhoneAction::Lend => Some(PhoneRequest::Lend {
+            local_id: local_id.clone(),
+        }),
+        PhoneAction::Extend => Some(PhoneRequest::Extend {
+            local_id: local_id.clone(),
+        }),
+        PhoneAction::TakeBack | PhoneAction::ExtendHour => None,
+    };
+    if let Some(request) = request {
+        ask_window(app, request);
+        return;
+    }
+    // Read now: the phone may have changed since the menu was drawn.
+    let device = app
+        .try_state::<crate::device_bridge::DeviceBridge>()
+        .and_then(|b| {
+            b.status()
+                .devices
+                .into_iter()
+                .find(|d| d.local_id == local_id)
+        });
+    let (Some(device), Some(state)) = (device, app.try_state::<crate::proxy::AppState>()) else {
+        return;
+    };
+    let (Some(device_id), Some(lease)) = (device.device_id, device.lease) else {
+        return;
+    };
+    let state = state.inner().clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (what, result) = match action {
+            PhoneAction::TakeBack => ("take back", lending::take_back(&state, &device_id).await),
+            _ => (
+                "extend the loan of",
+                lending::extend(&state, &device_id, &lease, EXTEND_BY).await,
+            ),
+        };
+        if let Err(e) = result {
+            let message = format!("Could not {what} {}. {e}", device.label);
+            ask_window(&app, PhoneRequest::Failed { message });
+        }
+    });
+}
+
+/// Shows the window and hands it a phone request.
+fn ask_window<R: Runtime>(app: &AppHandle<R>, request: PhoneRequest) {
+    show_main(app);
+    if let Err(e) = app.emit(PHONE_REQUEST_EVENT, request) {
+        log::warn!("failed to emit {PHONE_REQUEST_EVENT}: {e}");
     }
 }
 
@@ -453,7 +718,14 @@ pub fn set_update_entry<R: Runtime>(app: &AppHandle<R>, version: Option<&str>) {
         Some(version) => {
             let _ = items.update.set_text(update_label(version));
             if !shown {
-                if let Err(e) = items.menu.insert(&items.update, UPDATE_POSITION) {
+                // Right above "Open Settings…", wherever the phones put it.
+                let position = items
+                    .menu
+                    .items()
+                    .ok()
+                    .and_then(|all| all.iter().position(|i| i.id() == MENU_SETTINGS))
+                    .unwrap_or(0);
+                if let Err(e) = items.menu.insert(&items.update, position) {
                     log::warn!("tray update item: {e}");
                 }
             }
@@ -587,6 +859,77 @@ mod tests {
     fn toggle_label_follows_visibility() {
         assert_eq!(toggle_label(true), "Hide WorkFort");
         assert_eq!(toggle_label(false), "Show WorkFort");
+    }
+
+    fn phone(device_id: Option<&str>, lease: bool) -> crate::device_bridge::DeviceStatus {
+        crate::device_bridge::DeviceStatus {
+            local_id: "usb:A".into(),
+            kind: "adb".into(),
+            serial: "A".into(),
+            label: "Pixel 5".into(),
+            device_id: device_id.map(str::to_string),
+            lease: lease.then(|| crate::device_bridge::Lease {
+                lease_id: "l".into(),
+                lessee: "scope-lead".into(),
+                vm_id: Some("vm_1".into()),
+                job_id: None,
+                leased_at: None,
+                expires_at: Some("2026-12-24T14:30:00Z".into()),
+                lent_by: Some("kazw".into()),
+            }),
+            streaming: false,
+            last_error: None,
+            busy: false,
+        }
+    }
+
+    #[test]
+    fn each_phone_gets_the_actions_that_fit_its_loan() {
+        use PhoneAction::*;
+        let mut status = crate::device_bridge::DeviceBridgeStatus {
+            enabled: true,
+            connection: crate::device_bridge::ConnectionState::Connected,
+            error: None,
+            devices: vec![
+                phone(Some("rdev_1"), true),
+                phone(Some("rdev_2"), false),
+                phone(None, false),
+            ],
+            local_listen: None,
+        };
+        status.devices[1].last_error = Some("busy".into());
+        let end = |t: chrono::DateTime<chrono::Utc>| t.format("%H:%M").to_string();
+        let menus = phone_menus(&status, end);
+        assert_eq!(menus[0].label, "Pixel 5: lent to scope-lead until 14:30");
+        assert_eq!(menus[0].actions, [TakeBack, ExtendHour, Extend]);
+        assert_eq!(menus[1].label, "Pixel 5: not lent");
+        assert_eq!(menus[1].note.as_deref(), Some("busy"));
+        assert_eq!(menus[1].actions, [Lend]);
+        assert_eq!(menus[2].label, "Pixel 5: not shared");
+        assert!(menus[2].actions.is_empty());
+        status.enabled = false;
+        assert!(phone_menus(&status, end).is_empty());
+    }
+
+    #[test]
+    fn phone_item_ids_round_trip() {
+        for action in PhoneAction::ALL {
+            let id = phone_item_id(action, "usb:A:1");
+            assert_eq!(parse_phone_item(&id), Some((action, "usb:A:1")));
+        }
+        assert_eq!(parse_phone_item(MENU_DEVICE_TOGGLE), None);
+        assert_eq!(parse_phone_item("tray-phone:sell:usb:A"), None);
+    }
+
+    #[test]
+    fn phone_requests_name_the_action() {
+        assert_eq!(
+            serde_json::to_value(PhoneRequest::Lend {
+                local_id: "usb:A".into()
+            })
+            .unwrap(),
+            serde_json::json!({"action": "lend", "local_id": "usb:A"})
+        );
     }
 
     #[test]

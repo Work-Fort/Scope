@@ -231,6 +231,69 @@ void-nav-bar {
   overflow-wrap: anywhere;
 }
 
+@media (max-width: 40rem) {
+  .device-bridge__phone {
+    flex-wrap: wrap;
+  }
+}
+
+/* --- Lending a shared phone --- */
+.lend-dialog__stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4);
+}
+
+.lend-dialog__stack > * {
+  min-inline-size: 0;
+}
+
+.lend-dialog void-segmented-control {
+  align-self: flex-start;
+  max-inline-size: 100%;
+}
+
+.lend-dialog p {
+  margin: 0;
+}
+
+.lend-dialog__quiet {
+  color: var(--void-color-text-secondary);
+  font-size: var(--void-text-sm);
+}
+
+.lend-dialog__label {
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-semibold);
+}
+
+.lend-dialog__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+}
+
+/* Room for the five results, so that the dialog keeps its size while searching. */
+.lend-dialog__results {
+  min-block-size: 17rem;
+}
+
+.lend-dialog void-radio-group {
+  gap: var(--void-space-3);
+}
+
+.lend-dialog void-radio {
+  align-items: flex-start;
+}
+
+.lend-dialog__target {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .about-settings__empty {
   margin: 0;
   color: var(--void-color-text-muted);

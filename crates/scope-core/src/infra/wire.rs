@@ -22,6 +22,7 @@ pub use workfort_proto::wire::{from_wire_value, to_wire_json, to_wire_value};
 pub use workfort_proto::workfort::common::v1 as commonv1;
 pub use workfort_proto::workfort::flow::v1 as flowv1;
 pub use workfort_proto::workfort::hive::v1 as hivev1;
+pub use workfort_proto::workfort::nexus::v1 as nexusv1;
 pub use workfort_proto::workfort::pylon::v1 as pylonv1;
 pub use workfort_proto::workfort::sharkfin::v1 as sharkfinv1;
 

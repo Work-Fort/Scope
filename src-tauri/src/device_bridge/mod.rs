@@ -18,6 +18,7 @@
 //! turning the bridge off closes the WebSocket (Nexus revokes every lease) and
 //! releases the USB interfaces at once.
 
+pub mod lending;
 pub mod tunnel;
 pub mod usb_adb;
 
@@ -267,6 +268,18 @@ pub struct Lease {
     pub job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leased_at: Option<String>,
+    /// When the lease ends by itself (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// The phone's owner, when they lent it; absent when the lessee leased it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lent_by: Option<String>,
+}
+
+impl Lease {
+    pub fn ends_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.expires_at.as_deref()?.parse().ok()
+    }
 }
 
 /// One attached device as Settings shows it.
@@ -352,42 +365,59 @@ impl DeviceBridgeStatus {
     }
 }
 
-/// One device's line in the tray menu and Settings, e.g.
-/// `Pixel 5 — leased by scope-dev`. A device another program holds is not
-/// called available.
-pub fn device_line(d: &DeviceStatus) -> String {
-    match &d.lease {
-        Some(l) if !l.lessee.is_empty() => format!("{} — leased by {}", d.label, l.lessee),
-        Some(_) => format!("{} — leased", d.label),
-        None if d.streaming => format!("{} — in use", d.label),
-        None if d.device_id.is_some() && !d.busy => format!("{} — available", d.label),
-        None => d.label.clone(),
+/// A clock time for the tray, with the day when it isn't today, e.g. `14:30`
+/// or `Fri 1 Jan, 2:30 PM`.
+pub fn end_text<Tz: chrono::TimeZone>(
+    end: &chrono::DateTime<Tz>,
+    now: &chrono::DateTime<Tz>,
+    twelve_hour: bool,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let time = if twelve_hour { "%-I:%M %p" } else { "%H:%M" };
+    if end.date_naive() == now.date_naive() {
+        end.format(time).to_string()
+    } else {
+        end.format(&format!("%a %-d %b, {time}")).to_string()
     }
 }
 
-/// The tray menu's device bridge status line.
-pub fn tray_summary(s: &DeviceBridgeStatus) -> String {
-    if !s.enabled {
-        return "Device bridge: off".to_string();
-    }
-    match s.devices.as_slice() {
-        [] => "Device bridge: no phone attached".to_string(),
-        [one] if one.busy => format!("Device: {}. {BUSY_TEXT}", device_line(one)),
-        [one] => format!("Device: {}", device_line(one)),
-        many => {
-            let leased = many.iter().filter(|d| d.lease.is_some()).count();
-            let mut line = format!("Devices: {} attached, {leased} leased", many.len());
-            // The menu has one line for all of them, so name the busy ones.
-            let busy: Vec<&str> = many
-                .iter()
-                .filter(|d| d.busy)
-                .map(|d| d.label.as_str())
-                .collect();
-            if !busy.is_empty() {
-                line.push_str(&format!(". {}: {BUSY_TEXT}", busy.join(", ")));
+/// One phone's line in the tray menu, e.g. `Pixel 5: lent to scope-lead until
+/// 14:30`. `end` is the end of its lease as [`end_text`] writes it.
+pub fn tray_phone_label(d: &DeviceStatus, end: Option<&str>) -> String {
+    let state = match &d.lease {
+        Some(l) => {
+            let verb = if l.lent_by.is_some() {
+                "lent"
+            } else {
+                "leased"
+            };
+            let mut text = if l.lessee.is_empty() {
+                verb.to_string()
+            } else if l.lent_by.is_some() {
+                format!("{verb} to {}", l.lessee)
+            } else {
+                format!("{verb} by {}", l.lessee)
+            };
+            if let Some(end) = end {
+                text.push_str(&format!(" until {end}"));
             }
-            line
+            text
         }
+        None if d.streaming => "in use".to_string(),
+        None if d.device_id.is_some() => "not lent".to_string(),
+        None => "not shared".to_string(),
+    };
+    format!("{}: {state}", d.label)
+}
+
+/// The tray menu's device bridge line while it lists no phones.
+pub fn tray_summary(s: &DeviceBridgeStatus) -> &'static str {
+    if s.enabled {
+        "Device bridge: no phone attached"
+    } else {
+        "Device bridge: off"
     }
 }
 
@@ -554,6 +584,15 @@ pub struct DeviceBridge {
 impl DeviceBridge {
     pub fn status(&self) -> DeviceBridgeStatus {
         self.shared.status()
+    }
+
+    /// The current lease of a registered device.
+    pub fn lease_of(&self, device_id: &str) -> Option<Lease> {
+        self.status()
+            .devices
+            .into_iter()
+            .find(|d| d.device_id.as_deref() == Some(device_id))?
+            .lease
     }
 
     pub fn set_enabled(&self, enabled: bool) -> Result<DeviceBridgeStatus, String> {
@@ -735,36 +774,13 @@ mod tests {
                 vm_id: None,
                 job_id: None,
                 leased_at: None,
+                expires_at: None,
+                lent_by: None,
             }),
             streaming: false,
             last_error: None,
             busy: false,
         }
-    }
-
-    #[test]
-    fn a_busy_phone_says_so_in_the_tray_and_is_not_called_available() {
-        let busy = |lessee| DeviceStatus {
-            busy: true,
-            ..dev(lessee, true)
-        };
-        assert_eq!(device_line(&busy(None)), "Pixel 5");
-        assert_eq!(
-            tray_summary(&status(vec![busy(None)])),
-            "Device: Pixel 5. Another program is using this phone (for example adb on this computer). Close it to share the phone."
-        );
-        assert_eq!(
-            tray_summary(&status(vec![busy(Some("scope-dev"))])),
-            format!("Device: Pixel 5 — leased by scope-dev. {BUSY_TEXT}")
-        );
-        let other = DeviceStatus {
-            label: "Pixel 8".into(),
-            ..dev(None, true)
-        };
-        assert_eq!(
-            tray_summary(&status(vec![busy(None), other])),
-            format!("Devices: 2 attached, 0 leased. Pixel 5: {BUSY_TEXT}")
-        );
     }
 
     #[test]
@@ -871,23 +887,47 @@ mod tests {
     }
 
     #[test]
-    fn device_lines_name_the_lessee() {
+    fn tray_labels_say_who_has_the_phone_and_until_when() {
+        let mut d = dev(Some("scope-dev"), true);
+        assert_eq!(tray_phone_label(&d, None), "Pixel 5: leased by scope-dev");
+        d.lease.as_mut().unwrap().lent_by = Some("kazw".into());
         assert_eq!(
-            device_line(&dev(Some("scope-dev"), true)),
-            "Pixel 5 — leased by scope-dev"
+            tray_phone_label(&d, Some("14:30")),
+            "Pixel 5: lent to scope-dev until 14:30"
         );
-        assert_eq!(device_line(&dev(None, true)), "Pixel 5 — available");
-        assert_eq!(device_line(&dev(None, false)), "Pixel 5");
+        d.lease.as_mut().unwrap().lessee.clear();
+        assert_eq!(tray_phone_label(&d, None), "Pixel 5: lent");
+        assert_eq!(
+            tray_phone_label(&dev(None, true), None),
+            "Pixel 5: not lent"
+        );
+        assert_eq!(
+            tray_phone_label(&dev(None, false), None),
+            "Pixel 5: not shared"
+        );
+        let streaming = DeviceStatus {
+            streaming: true,
+            ..dev(None, true)
+        };
+        assert_eq!(tray_phone_label(&streaming, None), "Pixel 5: in use");
     }
 
     #[test]
-    fn tray_summary_covers_off_empty_one_and_many() {
+    fn loan_ends_name_the_day_unless_it_is_today() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+        let now = at("2026-12-24T08:00:00-06:00");
+        let today = at("2026-12-24T14:30:00-06:00");
+        assert_eq!(end_text(&today, &now, false), "14:30");
+        assert_eq!(end_text(&today, &now, true), "2:30 PM");
+        let later = at("2027-01-01T02:05:00-06:00");
+        assert_eq!(end_text(&later, &now, false), "Fri 1 Jan, 02:05");
+        assert_eq!(end_text(&later, &now, true), "Fri 1 Jan, 2:05 AM");
+    }
+
+    #[test]
+    fn tray_summary_covers_off_and_empty() {
         let mut s = status(vec![]);
         assert_eq!(tray_summary(&s), "Device bridge: no phone attached");
-        s.devices = vec![dev(Some("scope-dev"), true)];
-        assert_eq!(tray_summary(&s), "Device: Pixel 5 — leased by scope-dev");
-        s.devices.push(dev(None, true));
-        assert_eq!(tray_summary(&s), "Devices: 2 attached, 1 leased");
         s.enabled = false;
         assert_eq!(tray_summary(&s), "Device bridge: off");
     }
