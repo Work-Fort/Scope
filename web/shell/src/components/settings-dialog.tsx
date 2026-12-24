@@ -22,6 +22,7 @@ import {
 } from '../stores/theme';
 import ThemeSettings from './theme-settings';
 import AboutSettings from './about-settings';
+import BadgeWindowSettings from './badge-window-settings';
 import NotificationSoundSettings from './notification-sound-settings';
 import TraySettings from './tray-settings';
 import DeviceBridgeSettings from './device-bridge-settings';
@@ -169,6 +170,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
             </void-tabs-content>
             <void-tabs-content value="notifications">
               <Show when={tab() === 'notifications'}>
+                <BadgeWindowSettings />
                 <NotificationSoundSettings />
               </Show>
             </void-tabs-content>

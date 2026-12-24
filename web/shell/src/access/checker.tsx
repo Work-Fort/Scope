@@ -6,15 +6,11 @@ import {
   alwaysEverywhere, byCategory, cleanScope, isUnscoped, number, plural, scopesText, scopeText, sourceName, throughText, whoCan,
   type Scope, type World,
 } from './model';
-import { Banner, BY_NAME_ONLY, Described, Identity, KindTabs, ofKind, paged, Pager, Search, WhereFields } from './parts';
+import { Banner, BY_NAME_ONLY, CountedItem, CountedTree, Described, Identity, KindTabs, ofKind, paged, Pager, Search, WhereFields } from './parts';
 import { builtInNote } from './people';
 
 const OriginItem: Component<{ id: string; title: string; caption: string; count: number }> = (props) => (
-  <void-tree-item value={props.id}>
-    <void-tree-item-label>{props.title}</void-tree-item-label>
-    <void-tree-item-description>{props.caption}</void-tree-item-description>
-    <void-tree-item-meta>{number(props.count)}</void-tree-item-meta>
-  </void-tree-item>
+  <CountedItem {...props} unit={['person or agent', 'people and agents']} />
 );
 
 export const Checker: Component<{ world: World; unsaved: boolean }> = (props) => {
@@ -85,10 +81,7 @@ export const Checker: Component<{ world: World; unsaved: boolean }> = (props) =>
       </Show>
       <div class="people results">
         <div class="stack">
-          <void-tree
-            aria-label="What gives the access" prop:value={origin()}
-            ref={voidOn('void-tree', 'void-select', (e) => { if (e.detail.value) show(e.detail.value); })}
-          >
+          <CountedTree label="What gives the access" counts="People and agents" value={origin()} onChange={show}>
             <OriginItem id="all" title="Everyone who can" caption="Some have it from several sources" count={answer().can.length} />
             <For each={pagesOfOrigins.items()} keyed={(o) => o.id}>
               {(o) => <OriginItem id={o().id} title={o().title} caption={o().caption} count={o().hits.length} />}
@@ -96,7 +89,7 @@ export const Checker: Component<{ world: World; unsaved: boolean }> = (props) =>
             <Show when={answer().partly.length}>
               <OriginItem id="partly" title="Only in some places" caption="Not counted in the total" count={answer().partly.length} />
             </Show>
-          </void-tree>
+          </CountedTree>
           <Pager of={pagesOfOrigins} label="Pages of sources" />
         </div>
         <section class="stack" aria-label={title()}>

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Handler = (e: { payload: unknown }) => void;
 const handlers = new Map<string, Handler>();
+/** Every Rust command the shell called. */
+const invoked: string[] = [];
 /** Held back by tests that need events before the listeners exist. */
 let listenGate: Promise<void> = Promise.resolve();
 
@@ -13,6 +15,7 @@ let listenGate: Promise<void> = Promise.resolve();
 const tauriInternals = {
   transformCallback: (handler: Handler) => handler,
   invoke: async (cmd: string, args: { event: string; handler: Handler }) => {
+    invoked.push(cmd);
     if (cmd !== 'plugin:event|listen') return null;
     await listenGate;
     handlers.set(args.event, args.handler);
@@ -98,6 +101,7 @@ describe('desktop bell', () => {
   /** Loads fresh modules, as an app start does. */
   async function launch() {
     handlers.clear();
+    invoked.length = 0;
     vi.resetModules();
     const store = await import('../stores/notifications');
     (await import('./desktop-bridge')).installDesktopBridge();
@@ -116,6 +120,7 @@ describe('desktop bell', () => {
 
   afterEach(() => {
     delete window.__TAURI_INTERNALS__;
+    delete window.WorkFortAndroid;
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -225,5 +230,24 @@ describe('desktop bell', () => {
     await settle();
     expect(bell.unreadCount()).toBe(25);
     expect(desktop.lists - before).toBe(1);
+  });
+
+  it('works on Android, where the service owns toasts and everything else', async () => {
+    window.WorkFortAndroid = {} as typeof window.WorkFortAndroid;
+    // Stored by the service while the app was closed.
+    desktop.seed(3);
+    const bell = await launch();
+    await settle();
+    expect(bell.unreadCount()).toBe(3);
+
+    desktop.message();
+    expect(bell.unreadCount()).toBe(4);
+    desktop.dismiss([1, 2]);
+    expect(bell.unreadCount()).toBe(2);
+    await settle();
+    expect(bell.unreadCount()).toBe(2);
+
+    expect([...handlers.keys()].sort()).toEqual(['workfort://notification', 'workfort://notifications-read']);
+    expect(new Set(invoked)).toEqual(new Set(['plugin:event|listen']));
   });
 });

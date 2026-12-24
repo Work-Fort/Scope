@@ -6,9 +6,8 @@
 //! (authenticated with the fort's OIDC access token, each resuming from its
 //! own `(fort, service)` replay cursor). Each delivery is
 //! persisted by `NotificationSubscriber` and forwarded to the webview as a
-//! Tauri event, as are the rows a Sharkfin `dismiss` frame marked read. Both
-//! events identify notifications by store row id, like the bell's HTTP
-//! endpoints ([`crate::bell_routes`]). The frontend owns display policy (mute, quiet hours, window
+//! Tauri event, as are the rows a Sharkfin `dismiss` frame marked read
+//! ([`crate::bell_events`]). The frontend owns display policy (mute, quiet hours, window
 //! focus), plays the per-app notification sound and asks Rust to raise the
 //! native toast via [`show`] (silent when Scope played its own sound).
 //!
@@ -19,29 +18,21 @@
 //! Elsewhere it falls back to `tauri-plugin-notification`.
 //!
 //! Android keeps its own foreground service (`SharkfinNotificationService`),
-//! so this module is only started on desktop.
+//! which feeds the bell through `android_bell.rs`, so this module is only started on desktop.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use scope_core::domain::{NotificationsRead, Store, StoredOidcSession, TrackedService};
+use scope_core::domain::{Store, StoredOidcSession, TrackedService};
 use scope_core::infra::discovery::notifications::{
     NotificationSubscriber, SubscribeOptions, SubscriberEvent,
 };
-use serde::Serialize;
-use tauri::Emitter;
 #[cfg(any(target_os = "linux", test))]
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
+use crate::bell_events::{self, BellEvent};
 use crate::proxy::AppState;
-
-/// Tauri event carrying one notification to the frontend.
-pub const NOTIFICATION_EVENT: &str = "workfort://notification";
-
-/// Tauri event carrying the store row ids that were marked read because the
-/// messages were read in Sharkfin.
-pub const NOTIFICATIONS_READ_EVENT: &str = "workfort://notifications-read";
 
 /// Tauri event carrying the route of a clicked desktop toast to the frontend.
 #[cfg(any(target_os = "linux", test))]
@@ -65,35 +56,6 @@ const HEALTHY_CONNECTION: Duration = Duration::from_secs(30);
 /// How often the set of other notification services is re-read from discovery.
 const SERVICE_RECONCILE: Duration = Duration::from_secs(30);
 const SHARKFIN: &str = "sharkfin";
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DesktopNotification {
-    /// Store row id (not the Sharkfin message id); `None` if storing it failed.
-    pub id: Option<i64>,
-    pub service: String,
-    pub title: String,
-    pub body: Option<String>,
-    pub urgency: scope_core::domain::Urgency,
-    pub route: Option<String>,
-    pub channel: Option<String>,
-    pub from: Option<String>,
-    pub created_at: String,
-    /// Sound key the sender asked for (`workfort.common.v1.Notification.sound`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sound: Option<String>,
-}
-
-/// A change the bell must show.
-#[derive(Debug, Clone)]
-pub enum BellEvent {
-    Notification(Box<DesktopNotification>),
-    Read(NotificationsRead),
-    /// A service's app badge count (`{"type":"badge","count":N}`).
-    Badge {
-        service: String,
-        count: u64,
-    },
-}
 
 /// What a clicked toast acts on; abstracted so the action wiring is testable
 /// without a running Tauri app.
@@ -213,26 +175,6 @@ fn next_backoff(current: Duration) -> Duration {
     (current * 2).min(MAX_BACKOFF)
 }
 
-fn emit_bell_event<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    state: &AppState,
-    event: BellEvent,
-) {
-    let result = match event {
-        BellEvent::Notification(n) => app.emit(NOTIFICATION_EVENT, n),
-        BellEvent::Read(read) => app.emit(NOTIFICATIONS_READ_EVENT, read),
-        BellEvent::Badge { service, count } => {
-            if state.set_service_badge(&service, count) {
-                crate::proxy::emit_service_badge(app, &service, count);
-            }
-            return;
-        }
-    };
-    if let Err(e) = result {
-        log::warn!("failed to emit desktop notification event: {e}");
-    }
-}
-
 /// Builds the subscribe URL of a non-Sharkfin service: its base URL as a
 /// WebSocket URL plus the advertised `notification_path`.
 pub fn service_subscribe_url(base_url: &str, notification_path: &str) -> Option<String> {
@@ -322,39 +264,20 @@ async fn run_stream(
 
     let result = NotificationSubscriber::new(store.clone())
         .subscribe_events(service, &url, Some(token), opts, move |event| {
-            let delivery = match event {
-                SubscriberEvent::Notification(delivery) => *delivery,
-                SubscriberEvent::Dismissed(dismissed) => {
-                    sink(BellEvent::Read(dismissed.read));
-                    return;
-                }
-                SubscriberEvent::Badge { service, count } => {
-                    sink(BellEvent::Badge { service, count });
-                    return;
-                }
-            };
             // Persist the replay cursor per delivery so a quit mid-stream
             // does not re-announce old messages on the next launch.
-            if let (Some(id), Some(store)) = (delivery.external_id, cursor_store.as_ref()) {
-                let store = store.clone();
-                let service = delivery.notification.service.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = store.update_notification_cursor(FORT, &service, id).await;
-                });
+            if let (SubscriberEvent::Notification(delivery), Some(store)) =
+                (&event, cursor_store.as_ref())
+            {
+                if let Some(id) = delivery.external_id {
+                    let store = store.clone();
+                    let service = delivery.notification.service.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = store.update_notification_cursor(FORT, &service, id).await;
+                    });
+                }
             }
-            let n = delivery.notification;
-            sink(BellEvent::Notification(Box::new(DesktopNotification {
-                id: n.id,
-                service: n.service,
-                title: n.title,
-                body: n.body,
-                urgency: n.urgency,
-                route: n.route,
-                channel: delivery.channel,
-                from: delivery.from,
-                created_at: n.created_at.to_rfc3339(),
-                sound: n.sound,
-            })));
+            sink(event.into());
         })
         .await;
 
@@ -408,7 +331,7 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
             let emitter = app.clone();
             let badge_state = state.clone();
             run_connection(&state.store, &session, &token, move |event| {
-                emit_bell_event(&emitter, &badge_state, event)
+                bell_events::emit(&emitter, &badge_state, event)
             })
             .await;
 
@@ -534,7 +457,7 @@ fn spawn_service_stream<R: tauri::Runtime>(
                 save_cursor: true,
             };
             let ok = run_stream(&state.store, stream, &token, move |event| {
-                emit_bell_event(&emitter, &badge_state, event)
+                bell_events::emit(&emitter, &badge_state, event)
             })
             .await;
             last_failed = !ok;
@@ -910,7 +833,7 @@ mod tests {
             }
         })
         .await;
-        let got: Vec<DesktopNotification> = rx.into_iter().collect();
+        let got: Vec<bell_events::BellNotification> = rx.into_iter().collect();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].service, "flow");
         assert_eq!(got[0].sound.as_deref(), Some("deploy"));

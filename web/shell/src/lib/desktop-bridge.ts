@@ -73,56 +73,22 @@ function showNative(n: ShellNotification, route: string | null, silent: boolean)
 }
 
 /**
- * Desktop (non-Android Tauri) bridge for Rust-side events:
- * - `workfort://oidc-callback` → `workfort:oidc-callback` window event the sign-in form handles.
- * - `workfort://notification` → shell bell + the app's notification sound + native
- *   notification (respecting mute/quiet/focus; silent when Scope played the sound).
- * - `workfort://notifications-read` (messages read in Sharkfin) → lowers the shell bell.
- * - `workfort://open-route` (toast clicked) → `workfort:open-route` window event the shell routes.
- * - `workfort://service-badge` → one app's launcher badge count; the full map is
- *   hydrated with `get_service_badges` once the listener exists, so on-connect
- *   `badge` frames received before the webview loaded are not missed.
+ * Keeps the shell bell in step with the local store (desktop and Android):
+ * - `workfort://notification` → adds it to the bell, then calls `onNew`.
+ * - `workfort://notifications-read` (messages read in Sharkfin) → lowers the bell.
  *
  * Rust stores every change before it emits the event, so the bell reloads its
  * list once both listeners exist (events emitted before that are lost) and after
  * each event (a list loaded just before the event may already include it, and
  * would then be counted twice).
  */
-export function installDesktopBridge(): void {
-  if (installed || !isTauri() || isAndroid()) return;
-  installed = true;
-
-  void listenTauri<string>(OIDC_CALLBACK_EVENT, (url) => {
-    if (url) window.dispatchEvent(new CustomEvent('workfort:oidc-callback', { detail: url }));
-  });
-
-  void listenTauri<string>(DESKTOP_OPEN_ROUTE_EVENT, forwardOpenRoute);
-
+function installBellEvents(onNew?: (n: ShellNotification, payload: DesktopNotificationPayload) => void): void {
   let localId = -1;
   const onNotification = listenTauri<DesktopNotificationPayload>(DESKTOP_NOTIFICATION_EVENT, (payload) => {
     const n = toShellNotification(payload, localId--);
     addNotification(n);
     scheduleNotificationsResync();
-    const show = shouldShowNative({
-      suppressed: isNotificationsSuppressed(),
-      focused: document.hasFocus(),
-      hidden: document.hidden,
-    });
-    const req = { service: n.service, sound: n.sound, urgency: n.urgency };
-    const played = playNotificationSound(req)
-      .catch(() => 'system' as const)
-      .then((outcome) => handledByScope(outcome));
-    if (!show) return;
-    // A slow first fetch must not hold the toast back: after the wait, assume
-    // Scope plays the sound if one applies.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const waited = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(expectsScopeSound(req)), TOAST_SOUND_WAIT_MS);
-    });
-    void Promise.race([played, waited]).then((silent) => {
-      clearTimeout(timer);
-      showNative(n, toastRoute(payload), silent);
-    });
+    onNew?.(n, payload);
   });
 
   const onRead = listenTauri<NotificationsReadUpdate>(DESKTOP_NOTIFICATIONS_READ_EVENT, (update) => {
@@ -131,6 +97,60 @@ export function installDesktopBridge(): void {
   });
 
   void Promise.allSettled([onNotification, onRead]).then(() => fetchNotifications());
+}
+
+/** Plays the app's sound and raises a native toast, respecting mute/quiet/focus. */
+function alertDesktop(n: ShellNotification, payload: DesktopNotificationPayload): void {
+  const show = shouldShowNative({
+    suppressed: isNotificationsSuppressed(),
+    focused: document.hasFocus(),
+    hidden: document.hidden,
+  });
+  const req = { service: n.service, sound: n.sound, urgency: n.urgency };
+  const played = playNotificationSound(req)
+    .catch(() => 'system' as const)
+    .then((outcome) => handledByScope(outcome));
+  if (!show) return;
+  // A slow first fetch must not hold the toast back: after the wait, assume
+  // Scope plays the sound if one applies.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(expectsScopeSound(req)), TOAST_SOUND_WAIT_MS);
+  });
+  void Promise.race([played, waited]).then((silent) => {
+    clearTimeout(timer);
+    showNative(n, toastRoute(payload), silent);
+  });
+}
+
+/**
+ * Tauri bridge for Rust-side events. On Android only the bell's events
+ * ({@link installBellEvents}): its notification service shows the tray
+ * notifications and plays their sounds. On desktop also:
+ * - `workfort://oidc-callback` → `workfort:oidc-callback` window event the sign-in form handles.
+ * - a new notification → the app's notification sound + native notification
+ *   (silent when Scope played the sound).
+ * - `workfort://open-route` (toast clicked) → `workfort:open-route` window event the shell routes.
+ * - `workfort://service-badge` → one app's launcher badge count; the full map is
+ *   hydrated with `get_service_badges` once the listener exists, so on-connect
+ *   `badge` frames received before the webview loaded are not missed.
+ */
+export function installDesktopBridge(): void {
+  if (installed || !isTauri()) return;
+  installed = true;
+
+  if (isAndroid()) {
+    installBellEvents();
+    return;
+  }
+
+  void listenTauri<string>(OIDC_CALLBACK_EVENT, (url) => {
+    if (url) window.dispatchEvent(new CustomEvent('workfort:oidc-callback', { detail: url }));
+  });
+
+  void listenTauri<string>(DESKTOP_OPEN_ROUTE_EVENT, forwardOpenRoute);
+
+  installBellEvents(alertDesktop);
 
   void listenTauri<{ service?: unknown; count?: unknown }>(DESKTOP_SERVICE_BADGE_EVENT, (p) => {
     setServiceBadge(p?.service, p?.count);

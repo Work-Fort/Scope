@@ -4,13 +4,13 @@
  * people, 240 agents and 60 teams. Set `ACCESS_SHOTS=<dir>` to save review
  * screenshots.
  */
-import { expect, test, type Page } from '@playwright/test';
-import { answerRead, bundleBody, bundlesBody, FORT, HIVE, LONG_VERSION, serviceEntry } from '../src/access/fixture';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { answerRead, bundleBody, bundlesBody, FLOW_REFUSAL, flowEntry, flowReport, FORT, HIVE, LONG_VERSION, serviceEntry } from '../src/access/fixture';
 
 const SHOTS = process.env.ACCESS_SHOTS;
 const EDITOR = `/forts/${FORT}/access/service/combine`;
 
-async function stub(page: Page, theme: 'dark' | 'light' = 'dark'): Promise<string[]> {
+async function stub(page: Page, theme: 'dark' | 'light' = 'dark', flow: object = { ...flowEntry, capability_base_paths: {} }): Promise<string[]> {
   const writes: string[] = [];
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
@@ -26,7 +26,7 @@ async function stub(page: Page, theme: 'dark' | 'light' = 'dark'): Promise<strin
           services: [
             serviceEntry,
             { name: 'hive', label: 'Hive', route: '/hive', connected: true, ui: true, display: 'nav' },
-            { ...serviceEntry, name: 'flow', label: 'Flow', route: '/flow', capability_base_paths: {} },
+            flow,
           ],
         },
       });
@@ -43,6 +43,17 @@ const shot = async (page: Page, name: string) => {
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
 };
 const search = (page: Page, label: string | RegExp) => page.getByRole('searchbox', { name: label });
+/** The heading over the counts is seen, right above them, and each entry says what its count is. */
+const countsAreLabelled = async (tree: Locator, heading: string, unit: RegExp) => {
+  const head = tree.locator('xpath=..').getByText(heading, { exact: true });
+  await expect(head).toBeInViewport();
+  for (const item of await tree.getByRole('treeitem').all()) await expect(item).toHaveAccessibleDescription(unit);
+  const [over, count] = [(await head.boundingBox())!, (await tree.locator('void-tree-item-meta').first().boundingBox())!];
+  expect(over.y + over.height).toBeLessThanOrEqual(count.y);
+  expect(Math.abs(over.x + over.width - (count.x + count.width))).toBeLessThan(8);
+};
+const CAPABILITIES = /^(1 capability|(0|[2-9]|\d{2,}) capabilities)$/;
+const ACTORS = /^(1 person or agent|(0|[2-9]|[\d,]{2,}) people and agents)$/;
 const noSideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth
   && [...document.querySelectorAll('.access-page')].every((e) => e.scrollWidth <= e.clientWidth));
 
@@ -59,6 +70,7 @@ for (const theme of ['dark', 'light'] as const) {
     await page.getByRole('button', { name: 'Open access to Combine' }).click();
     await expect(page).toHaveURL(new RegExp(`${EDITOR}$`));
     await expect(page.getByRole('tree', { name: 'Teams, people and agents' }).getByRole('treeitem')).toHaveCount(8);
+    await countsAreLabelled(page.getByRole('tree', { name: 'Teams, people and agents' }), 'Capabilities', CAPABILITIES);
     await shot(page, `locked-${theme}`);
 
     await search(page, /Search 1,2\d\d teams/).fill('jonas reed');
@@ -74,6 +86,7 @@ for (const theme of ['dark', 'light'] as const) {
 
     await page.getByRole('tab', { name: 'Who can do this?' }).click();
     await expect(page.getByRole('heading', { name: /of 1,200 people and agents have/ })).toBeVisible();
+    await countsAreLabelled(page.getByRole('tree', { name: 'What gives the access' }), 'People and agents', ACTORS);
     await shot(page, `checker-${theme}`);
     await page.getByRole('tab', { name: 'History' }).click();
     await expect(page.getByRole('heading', { name: 'Version 128' })).toBeVisible();
@@ -146,6 +159,7 @@ test('a phone shows the list or the person, with nothing cut off', async ({ page
   const tree = page.getByRole('tree', { name: 'Teams, people and agents' });
   await expect(tree).toBeVisible();
   expect(await noSideways(page)).toBe(true);
+  await countsAreLabelled(tree, 'Capabilities', CAPABILITIES);
   await shot(page, 'list-phone');
   await tree.getByRole('treeitem').nth(3).click();
   await expect(tree).toBeHidden();
@@ -156,6 +170,9 @@ test('a phone shows the list or the person, with nothing cut off', async ({ page
   await page.getByRole('tab', { name: 'Who can do this?' }).click();
   await expect(page.getByRole('heading', { name: /of 1,200/ })).toBeVisible();
   expect(await noSideways(page)).toBe(true);
+  const sources = page.getByRole('tree', { name: 'What gives the access' });
+  await sources.scrollIntoViewIfNeeded();
+  await countsAreLabelled(sources, 'People and agents', ACTORS);
   await shot(page, 'checker-phone');
   await page.goto(`/forts/${FORT}/access/bundles?name=team-lead`);
   await expect(page.getByRole('heading', { name: /^Given to 5\d teams, people and agents$/ })).toBeVisible();
@@ -310,6 +327,94 @@ for (const [width, height] of [[1280, 700], [390, 844]] as const) {
     await expect(add).toBeHidden();
   });
 }
+
+for (const theme of ['dark', 'light'] as const) {
+  for (const [device, viewport] of [['desktop', { width: 1280, height: 860 }], ['phone', { width: 390, height: 844 }]] as const) {
+    test(`a delegated admin saves Flow’s rules, and sees its warnings and refusals (${device}, ${theme})`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await stub(page, theme, flowEntry);
+      let late = false;
+      const writes = await writable(page, (w) => {
+        const report = w.body.draft && flowReport(w.body.draft.policy);
+        if (w.path.endsWith('/validate')) return { json: { report } };
+        if (late || (report && !report.valid)) return { status: 403, json: { title: 'Forbidden', status: 403, detail: FLOW_REFUSAL } };
+        return { json: { saved: true, revision: { revision: '3' }, report } };
+      });
+      const picture = (name: string) => shot(page, `flow-${name}-${device}-${theme}`);
+      const give = async (capability: RegExp) => {
+        await page.getByRole('button', { name: 'Add access' }).click();
+        const add = dialogOf(page, 'Add access to Flow');
+        await expect(add).toContainText('Flow can’t use bundles from Hive yet');
+        await add.getByRole('checkbox', { name: capability }).click();
+        await picture('add');
+        await add.getByRole('button', { name: 'Add 1 capability' }).click();
+      };
+      await page.goto(`/forts/${FORT}/access/service/flow`);
+      await openPerson(page, 'kaia-ito');
+      const review = dialogOf(page, 'Review changes to Flow');
+      const save = review.getByRole('button', { name: 'Save changes' });
+
+      await give(/^Read the audit trail/);
+      await page.getByRole('button', { name: 'Review and save' }).click();
+      await expect(review).toContainText('You don’t have permission to save this.');
+      await expect(review).toContainText('Only policy:super_admin may change who holds a privileged permission (flow:audit:read)');
+      await expect(review).not.toContainText('Good to know');
+      await expect(save).toBeDisabled();
+      expect(await noSideways(page)).toBe(true);
+      await picture('refused');
+      await review.getByRole('button', { name: 'Keep editing' }).click();
+      await page.getByRole('button', { name: 'Remove Read the audit trail' }).click();
+
+      await give(/^Read workflow templates/);
+      await picture('draft');
+      await page.getByRole('button', { name: 'Review and save' }).click();
+      await expect(review).toContainText('Rule for kaia-ito: a Flow rule has one scope, so this one is saved as 2 rules');
+      await picture('review');
+      // Flow has the last word, also when validating found nothing.
+      late = true;
+      await save.click();
+      await expect(review).toContainText('You don’t have permission to save this, so nothing was saved.');
+      late = false;
+      await save.click();
+      await expect(page.getByRole('region', { name: 'Unsaved changes' })).toBeHidden();
+      expect(writes.filter((w) => w.method === 'PUT').at(-1)!.body).toMatchObject({
+        base_revision: '2',
+        draft: { policy: { rules: [{}, {}, { id: 'r-kaia', grants: [{ permission: 'flow:work_item:read' }, { permission: 'flow:template:read' }] }] } },
+      });
+
+      await page.getByRole('tab', { name: 'History' }).click();
+      await page.getByRole('listitem').filter({ hasText: 'Version 1' }).click();
+      await page.getByRole('button', { name: 'Roll back to this version' }).click();
+      const back = dialogOf(page, 'Roll back Flow to version 1');
+      await expect(back).toContainText('Read work items: project website');
+      await picture('rollback');
+      late = true;
+      await back.getByRole('button', { name: 'Roll back' }).click();
+      await expect(back).toContainText('You don’t have permission to save this, so nothing was saved.');
+      await picture('rollback-refused');
+      late = false;
+      await back.getByRole('button', { name: 'Roll back' }).click();
+      await expect(back).toBeHidden();
+      expect(writes.filter((w) => w.path.endsWith('/rollback')).at(-1)!.body).toEqual({ revision: '1', base_revision: '2', note: 'Roll back to version 1' });
+    });
+  }
+}
+
+test('saving waits until the service has checked the changes', async ({ page }) => {
+  await stub(page);
+  await writable(page, () => ({ json: { saved: true, report: { valid: true } } }));
+  await page.goto(EDITOR);
+  await openPerson(page, 'jonas-reed');
+  await page.getByRole('button', { name: 'Remove Manage check secrets' }).click();
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route((u) => u.pathname.endsWith('/validate'), async (r) => { await held; await r.fulfill({ json: { report: { valid: true } } }); });
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  const save = page.getByRole('button', { name: 'Save changes' });
+  await expect(save).toBeDisabled();
+  answer();
+  await expect(save).toBeEnabled();
+});
 
 test('someone else’s save is never overwritten, and a rollback is its own step', async ({ page }) => {
   await stub(page);

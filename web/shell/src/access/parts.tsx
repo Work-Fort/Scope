@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Shared pieces of the Access screens. Lists show one page at a time, whatever their size. */
-import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
+import { createMemo, createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import type { ValidationReport } from '@workfort/proto';
+import type { ValidationIssue, ValidationReport } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
-import { aboutHolder, matcher, number, type DiffGroup, type DiffLine, type Holder, type Scope, type Service, type World } from './model';
+import { aboutHolder, matcher, number, plainMessage, type DiffGroup, type DiffLine, type Holder, type Scope, type Service, type World } from './model';
 
 const initials = (name: string) =>
   name.split(/[\s_:.-]+/).filter(Boolean).map((w) => w[0]!.toUpperCase()).slice(0, 2).join('') || '*';
@@ -106,6 +106,36 @@ export const Identity: Component<{ world: World; who: Holder; caption?: string }
     </span>
   </span>
 );
+
+/**
+ * A tree with a count beside each entry, and what is counted above the counts.
+ * Each entry also says its own count in full, so the heading is only for the eye.
+ */
+export const CountedTree: Component<{ label: string; counts: string; value: string; onChange: (id: string) => void; children: JSX.Element }> = (props) => (
+  <div>
+    <div class="count-heading" data-void-type="caption" aria-hidden="true">{props.counts}</div>
+    <void-tree
+      aria-label={props.label} prop:value={props.value}
+      ref={voidOn('void-tree', 'void-select', (e) => { if (e.detail.value) props.onChange(e.detail.value); })}
+    >
+      {props.children}
+    </void-tree>
+  </div>
+);
+
+/** `unit` is one and several of what is counted. The tree names an entry by its label alone, so the count is its description. */
+export const CountedItem: Component<{ id: string; title: string; caption: string; count: number; unit: [one: string, many: string] }> = (props) => {
+  const count = createUniqueId();
+  return (
+    <void-tree-item value={props.id} aria-describedby={count}>
+      <void-tree-item-label>{props.title}</void-tree-item-label>
+      <void-tree-item-description>{props.caption}</void-tree-item-description>
+      <void-tree-item-meta id={count}>
+        {number(props.count)}<span class="sr-only"> {props.count === 1 ? props.unit[0] : props.unit[1]}</span>
+      </void-tree-item-meta>
+    </void-tree-item>
+  );
+};
 
 const FILTERS = [
   { value: 'all', label: 'All' }, { value: 'team', label: 'Teams' }, { value: 'person', label: 'People' }, { value: 'agent', label: 'Agents' },
@@ -267,24 +297,39 @@ export const Lines: Component<{ title: string; groups: DiffGroup[]; empty: strin
   );
 };
 
-/** What the service says about a draft: problems, failed tests, and comments that saving would drop. */
-export const Report: Component<{ report?: ValidationReport }> = (props) => {
+const Messages: Component<{ color: 'warning' | 'error'; title: string; list: string[]; label: string }> = (props) => {
+  const pages = paged(() => props.list, 5);
+  return (
+    <Show when={props.list.length}>
+      <Banner color={props.color}>
+        <span class="strong">{props.title}</span>
+        <ul class="problems"><For each={pages.items()}>{(text) => <li>{text}</li>}</For></ul>
+      </Banner>
+      <Pager of={pages} label={props.label} />
+    </Show>
+  );
+};
+/** The caller may save, but not this change. Combine and Flow use these codes. */
+const NOT_ALLOWED = ['policy_admin_required', 'super_admin_required'];
+
+/** What the service says about a draft: refusals, problems, failed tests, warnings, and comments that saving would drop. */
+export const Report: Component<{ report?: ValidationReport; place?: (path: string) => string | undefined }> = (props) => {
+  const issues = (fits: (i: ValidationIssue) => boolean) => (props.report?.issues ?? []).filter(fits)
+    .map((i) => plainMessage(i.message || i.code, props.place?.(i.path)));
+  const denied = () => issues((i) => i.severity === 'error' && NOT_ALLOWED.includes(i.code));
   const problems = () => [
-    ...(props.report?.issues ?? []).filter((i) => i.severity === 'error').map((i) => i.message || i.code),
+    ...issues((i) => i.severity === 'error' && !NOT_ALLOWED.includes(i.code)),
     ...(props.report?.tests ?? []).filter((t) => !t.passed).map((t) => (
       `Test ${t.testName ? `“${t.testName}”` : t.testIndex + 1} fails: ${t.principal} ${t.allowed ? 'gets' : 'loses'} ${t.permission}.`)),
   ];
-  const pages = paged(problems, 5);
+  /** Only what can be saved: next to a refusal they would be noise. */
+  const warnings = () => (denied().length || problems().length ? [] : issues((i) => i.severity === 'warning'));
   const dropped = () => props.report?.commentsDropped ?? 0;
   return (
     <>
-      <Show when={problems().length}>
-        <Banner color="error">
-          <span class="strong">This can’t be saved.</span>
-          <ul class="problems"><For each={pages.items()}>{(p) => <li>{p}</li>}</For></ul>
-        </Banner>
-        <Pager of={pages} label="Pages of problems" />
-      </Show>
+      <Messages color="error" title="You don’t have permission to save this." list={denied()} label="Pages of refusals" />
+      <Messages color="error" title="This can’t be saved." list={problems()} label="Pages of problems" />
+      <Messages color="warning" title="Good to know before you save:" list={warnings()} label="Pages of warnings" />
       <Show when={dropped()}>
         <Banner color="warning">
           {dropped() === 1 ? 'One comment' : `${number(dropped())} comments`} in the policy file will be lost when you save.

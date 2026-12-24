@@ -6,14 +6,14 @@ import { voidOn } from '../lib/void-events';
 import { AccessError } from './api';
 import {
   addAccess, alwaysEverywhere, bundleCapabilities, byCategory, capabilityText, changeEntry, cleanScope, countChanges, entryLabel,
-  findCapability, fits, isUnscoped, matcher, plural, scopeText, sourceName, type DiffGroup, type Entry, type Scope, type World,
+  findCapability, fits, isUnscoped, matcher, plainMessage, plural, scopeText, sourceName, type DiffGroup, type Entry, type Scope, type World,
 } from './model';
 import { Banner, Button, BY_NAME_ONLY, Described, Dialog, HolderPicker, Identity, Lines, Report, Search, Segments, WhereFields } from './parts';
 import { errorText } from './state';
 
 interface EditProps { world: World; onChange: (policy: World['policy']) => void; onClose: () => void }
 
-export const AddDialog: Component<EditProps & { who: string }> = (props) => {
+export const AddDialog: Component<EditProps & { who: string; takesBundles: boolean }> = (props) => {
   const service = () => props.world.service;
   const [who, setWho] = createSignal(untrack(() => props.who));
   const [what, setWhat] = createSignal('capabilities');
@@ -65,10 +65,12 @@ export const AddDialog: Component<EditProps & { who: string }> = (props) => {
         off={lock() ? `${lock()} is privileged. It always applies everywhere in ${service().label}.` : undefined}
       />
       <p>Will apply to: <span class="strong">{scopeText(service(), scope())}</span></p>
-      <Segments
-        label="What to give" size="md" value={what()} onChange={setWhat}
-        options={[{ value: 'capabilities', label: 'Capabilities' }, { value: 'bundle', label: 'Bundle from Hive' }]}
-      />
+      <Show when={props.takesBundles} fallback={<p class="quiet">{service().label} can’t use bundles from Hive yet, so give capabilities.</p>}>
+        <Segments
+          label="What to give" size="md" value={what()} onChange={setWhat}
+          options={[{ value: 'capabilities', label: 'Capabilities' }, { value: 'bundle', label: 'Bundle from Hive' }]}
+        />
+      </Show>
       <Show
         when={what() === 'capabilities'}
         fallback={
@@ -176,6 +178,8 @@ export const ReviewDialog: Component<{
   title: string; groups: DiffGroup[]; note?: string; hasNote?: boolean; intro?: string; action: string; back: string;
   /** Asks the service about the draft before it is saved. */
   check?: () => Promise<ValidationReport | undefined>;
+  /** Who a path in the report is about. */
+  place?: (path: string) => string | undefined;
   onSave: (note: string) => Promise<SaveResult>;
   onClose: () => void; onReload: () => void;
   /** `onReload` puts the unsaved changes on top of the new version, instead of dropping them. */
@@ -185,12 +189,18 @@ export const ReviewDialog: Component<{
   const [report, setReport] = createSignal<ValidationReport | undefined>();
   const [error, setError] = createSignal<unknown>();
   const [busy, setBusy] = createSignal(false);
+  /** Saving waits for the answer, so that its warnings are seen first. */
+  const [checking, setChecking] = createSignal(untrack(() => !!props.check));
   let open = true;
   createEffect(() => undefined, () => {
-    props.check?.().then((r) => { if (open) setReport(r); }, (e) => { if (open) setError(e); });
+    props.check?.().then(
+      (r) => { if (open) { setReport(r); setChecking(false); } },
+      (e) => { if (open) { setError(e); setChecking(false); } },
+    );
     return () => { open = false; };
   });
   const conflict = () => { const e = error(); return e instanceof AccessError && e.conflict; };
+  const denied = () => { const e = error(); return e instanceof AccessError && e.status === 403; };
   const refused = () => !!report() && !report()!.valid;
   const save = () => {
     setBusy(true);
@@ -205,13 +215,13 @@ export const ReviewDialog: Component<{
       title={props.title} onClose={props.onClose}
       actions={<>
         <Button variant="ghost" onPress={props.onClose}>{props.back}</Button>
-        <Button variant="filled" disabled={!props.groups.length || busy() || refused() || conflict()} onPress={save}>{props.action}</Button>
+        <Button variant="filled" disabled={!props.groups.length || busy() || checking() || refused() || conflict()} onPress={save}>{props.action}</Button>
       </>}
     >
       <Show when={props.intro}><p class="quiet">{props.intro}</p></Show>
       <Show when={error()}>
         <Banner color="error">
-          <Show when={conflict()} fallback={error() instanceof PartlySaved ? errorText(error()) : `Nothing was saved. ${errorText(error())}`}>
+          <Show when={conflict()} fallback={error() instanceof PartlySaved ? errorText(error()) : `${denied() ? 'You don’t have permission to save this, so nothing was saved.' : 'Nothing was saved.'} ${plainMessage(errorText(error()))}`}>
             Someone else changed this in the meantime{error() instanceof PartlySaved ? `. ${errorText(error())}` : ', so nothing was saved.'}
             {props.reloadKeeps ? ' Load the new version, then review your changes again: they are kept.' : ' Load the new version, then make your changes again.'}
           </Show>
@@ -220,7 +230,7 @@ export const ReviewDialog: Component<{
           <div><Button onPress={() => { props.onClose(); props.onReload(); }}>Load the new version</Button></div>
         </Show>
       </Show>
-      <Report report={report()} />
+      <Report report={report()} place={props.place} />
       <Lines
         title={`${plural(countChanges(props.groups), 'change')} in ${plural(props.groups.length, 'place')}`}
         groups={props.groups} empty="Nothing would change."

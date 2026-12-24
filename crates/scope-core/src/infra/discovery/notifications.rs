@@ -171,6 +171,11 @@ impl IncomingNotification {
             }
         }
     }
+
+    /// The upstream ID of a notification; `None` for every other frame.
+    fn notification_id(&self) -> Option<i64> {
+        self.title.as_ref().and(self.id)
+    }
 }
 
 /// Sharkfin message IDs are integers carried in the contract's string fields.
@@ -496,97 +501,14 @@ impl NotificationSubscriber {
                                         .await;
                                     continue;
                                 }
-                                if kind == "dismiss" {
-                                    if let Some(dismissed) =
-                                        self.apply_dismiss(service_name, &incoming).await
-                                    {
-                                        on_event(SubscriberEvent::Dismissed(dismissed));
-                                    }
-                                    continue;
-                                }
-                                if kind == "badge" {
-                                    match incoming.badge_count {
-                                        Some(count) => on_event(SubscriberEvent::Badge {
-                                            service: service_name.to_string(),
-                                            count,
-                                        }),
-                                        None => log::debug!(
-                                            "ignoring malformed badge frame from {service_name}"
-                                        ),
-                                    }
-                                    continue;
-                                }
                             }
 
-                            let Some(title) = incoming.title else {
-                                log::debug!("skipping non-notification JSON frame from {service_name}");
-                                continue;
-                            };
-
-                            if let Some(ext_id) = incoming.id {
+                            // Unstorable and duplicate deliveries move the cursor too.
+                            if let Some(ext_id) = incoming.notification_id() {
                                 max_id = Some(max_id.map_or(ext_id, |prev| prev.max(ext_id)));
                             }
-
-                            let created_at = incoming.sent_at_utc.unwrap_or_else(Utc::now);
-
-                            let mut notification = Notification {
-                                id: None,
-                                service: service_name.to_string(),
-                                title,
-                                body: incoming.body,
-                                urgency: incoming.urgency.unwrap_or(Urgency::Passive),
-                                route: resolve_notification_route(
-                                    service_name,
-                                    incoming.route.as_deref(),
-                                    RouteSource {
-                                        channel: incoming.channel.as_deref(),
-                                        channel_uuid: incoming.channel_uuid.as_deref(),
-                                        message_id: incoming.id,
-                                    },
-                                ),
-                                read: false,
-                                created_at,
-                                source_id: incoming.id,
-                                source_channel: incoming.channel.clone(),
-                                source_channel_uuid: incoming.channel_uuid.clone(),
-                                sound: incoming.sound.clone(),
-                            };
-
-                            let level = self
-                                .store
-                                .get_preference(service_name)
-                                .await
-                                .unwrap_or_default();
-
-                            let should_notify = match level {
-                                NotificationLevel::Mute => false,
-                                NotificationLevel::PassiveOnly => true,
-                                NotificationLevel::AllowUrgent => true,
-                            };
-
-                            match self.store.insert_notification_if_new(&notification).await {
-                                Ok(Some(id)) => notification.id = Some(id),
-                                Ok(None) => {
-                                    log::debug!(
-                                        "skipping replayed notification from {service_name}"
-                                    );
-                                    continue;
-                                }
-                                Err(e) => {
-                                    log::warn!("failed to store notification from {service_name}: {e}")
-                                }
-                            }
-
-                            if should_notify {
-                                on_event(SubscriberEvent::Notification(Box::new(ReceivedNotification {
-                                    external_id: incoming.id,
-                                    channel: incoming.channel,
-                                    channel_type: incoming.channel_type,
-                                    from: incoming.from,
-                                    from_type: incoming.from_type,
-                                    sent_at: incoming.sent_at,
-                                    notification,
-                                })));
+                            if let Some(event) = self.apply(service_name, incoming).await {
+                                on_event(event);
                             }
                         }
                         tungstenite::Message::Ping(payload) => {
@@ -618,6 +540,106 @@ impl NotificationSubscriber {
         }
 
         Ok(max_id)
+    }
+
+    /// Applies one frame received outside [`Self::subscribe_events`] (Android's
+    /// foreground service owns its sockets) to the store, exactly as that loop
+    /// does. Returns the change to show, or `None` when there is none:
+    /// keepalives, unknown or unreadable frames, replays and muted services.
+    pub async fn apply_frame(&self, service_name: &str, text: &str) -> Option<SubscriberEvent> {
+        match IncomingNotification::parse(text) {
+            Ok(incoming) => self.apply(service_name, incoming).await,
+            Err(e) => {
+                log::warn!("bad notification JSON from {service_name}: {e}");
+                None
+            }
+        }
+    }
+
+    async fn apply(
+        &self,
+        service_name: &str,
+        incoming: IncomingNotification,
+    ) -> Option<SubscriberEvent> {
+        match incoming.msg_type.as_deref() {
+            Some("ping" | "pong") => return None,
+            Some("dismiss") => {
+                return self
+                    .apply_dismiss(service_name, &incoming)
+                    .await
+                    .map(SubscriberEvent::Dismissed);
+            }
+            Some("badge") => {
+                if incoming.badge_count.is_none() {
+                    log::debug!("ignoring malformed badge frame from {service_name}");
+                }
+                return incoming.badge_count.map(|count| SubscriberEvent::Badge {
+                    service: service_name.to_string(),
+                    count,
+                });
+            }
+            _ => {}
+        }
+
+        let Some(title) = incoming.title else {
+            log::debug!("skipping non-notification JSON frame from {service_name}");
+            return None;
+        };
+
+        let mut notification = Notification {
+            id: None,
+            service: service_name.to_string(),
+            title,
+            body: incoming.body,
+            urgency: incoming.urgency.unwrap_or(Urgency::Passive),
+            route: resolve_notification_route(
+                service_name,
+                incoming.route.as_deref(),
+                RouteSource {
+                    channel: incoming.channel.as_deref(),
+                    channel_uuid: incoming.channel_uuid.as_deref(),
+                    message_id: incoming.id,
+                },
+            ),
+            read: false,
+            created_at: incoming.sent_at_utc.unwrap_or_else(Utc::now),
+            source_id: incoming.id,
+            source_channel: incoming.channel.clone(),
+            source_channel_uuid: incoming.channel_uuid,
+            sound: incoming.sound,
+        };
+
+        let level = self
+            .store
+            .get_preference(service_name)
+            .await
+            .unwrap_or_default();
+        let should_notify = match level {
+            NotificationLevel::Mute => false,
+            NotificationLevel::PassiveOnly => true,
+            NotificationLevel::AllowUrgent => true,
+        };
+
+        match self.store.insert_notification_if_new(&notification).await {
+            Ok(Some(id)) => notification.id = Some(id),
+            Ok(None) => {
+                log::debug!("skipping replayed notification from {service_name}");
+                return None;
+            }
+            Err(e) => log::warn!("failed to store notification from {service_name}: {e}"),
+        }
+
+        should_notify.then(|| {
+            SubscriberEvent::Notification(Box::new(ReceivedNotification {
+                external_id: incoming.id,
+                channel: incoming.channel,
+                channel_type: incoming.channel_type,
+                from: incoming.from,
+                from_type: incoming.from_type,
+                sent_at: incoming.sent_at,
+                notification,
+            }))
+        })
     }
 
     /// Mark stored notifications matched by a `dismiss` frame as read. Returns
