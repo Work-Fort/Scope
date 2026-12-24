@@ -20,8 +20,8 @@
     "@noble/hashes": "2.5.1",
     "@solidjs/router": "^2.0.1",
     "@solidjs/web": "^2.0.5",
-    "@voidable/theme": "0.59.4",
-    "@voidable/ui": "0.59.4",
+    "@voidable/theme": "0.62.0",
+    "@voidable/ui": "0.62.0",
     "@workfort/proto": "^0.62.0",
     "age-encryption": "0.3.1",
     "solid-js": "^2.0.5"
