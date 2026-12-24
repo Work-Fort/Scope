@@ -22,7 +22,7 @@
     "@solidjs/web": "^2.0.5",
     "@voidable/theme": "0.64.0",
     "@voidable/ui": "0.64.0",
-    "@workfort/proto": "^0.87.3",
+    "@workfort/proto": "^0.89.0",
     "age-encryption": "0.3.1",
     "solid-js": "^2.0.5"
   },

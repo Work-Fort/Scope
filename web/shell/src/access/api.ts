@@ -113,26 +113,27 @@ export async function validatePolicy(base: string, policy: Policy): Promise<Vali
 export interface Writing {
   /** Some services serve only the reading part, and still say that the caller may replace the policy. */
   saves: boolean;
-  /** Whether its policy can assign Hive's bundles. Flow's can't yet. */
-  takesBundles: boolean;
+  /** Whether it takes Hive's bundles, as far as validating tells. Undefined when that wasn't asked or isn't known. */
+  takesBundles?: boolean;
 }
 /**
- * What the service can save. Validating never saves, and comes with saving. The
- * contract has no other way to ask about bundles, so the draft assigns each of
- * `bundles` to a made-up name. Only a service that refuses every one doesn't take
- * them: a new bundle may not have reached it yet.
+ * What the service can save. Validating never saves, and comes with saving.
+ *
+ * `probe` is for an older service whose capabilities don't say whether it takes
+ * bundles: the draft then assigns each of these to a made-up name. Only a service
+ * that refuses every one doesn't take them: a new bundle may not have reached it yet.
  */
-export async function askWriting(base: string, policy: Policy, bundles: Bundle[]): Promise<Writing> {
+export async function askWriting(base: string, policy: Policy, probe: Bundle[] = []): Promise<Writing> {
   const first = policy.bundleAssignments.length;
   const draft = clone(PolicySchema, policy);
-  draft.bundleAssignments.push(...bundles.map((b) => create(BundleAssignmentSchema, { bundle: b.name, principals: ['scope-check'] })));
+  draft.bundleAssignments.push(...probe.map((b) => create(BundleAssignmentSchema, { bundle: b.name, principals: ['scope-check'] })));
   try {
     const issues = (await validatePolicy(base, draft))?.issues ?? [];
     const refused = (at: number) => issues.some((i) => (
       i.severity === 'error' && i.code === 'unknown_bundle' && i.path.startsWith(`bundle_assignments[${at}]`)));
-    return { saves: true, takesBundles: !bundles.length || bundles.some((_, i) => !refused(first + i)) };
+    return { saves: true, takesBundles: probe.length ? probe.some((_, i) => !refused(first + i)) : undefined };
   } catch (e) {
-    if (e instanceof AccessError && e.notServed) return { saves: false, takesBundles: true };
+    if (e instanceof AccessError && e.notServed) return { saves: false };
     throw e;
   }
 }

@@ -12,7 +12,7 @@ One editor shows who can do what in every service that serves `workfort.policy.v
 ## What a service has to do
 
 1. List `workfort.policy.v1` in `capabilities` of its `/ui/health` manifest, and its base path in `capability_base_paths`. Scope never guesses the path: without it, the service is listed but can't be opened.
-2. Serve `GET <base>`, `GET <base>/capabilities` and `GET <base>/revisions`, `GET <base>/revisions/{revision}`. While a service answers `404`, `405` or `501` to `GET <base>/revisions`, the History tab says that it doesn't keep a history yet; other errors are shown as errors.
+2. Serve `GET <base>`, `GET <base>/capabilities` (with `bundles_supported`) and `GET <base>/revisions`, `GET <base>/revisions/{revision}`. While a service answers `404`, `405` or `501` to `GET <base>/revisions`, the History tab says that it doesn't keep a history yet; other errors are shown as errors.
 3. To let people change access, also serve `PUT <base>`, `POST <base>/validate` and `POST <base>/rollback`, and answer `can_replace`.
 
 Bundles come from Hive's `/v1/policy/shared/bundles` and people from its `/v1/directory/teams`. When either fails, the editor says what is missing and shows the rest.
@@ -32,7 +32,15 @@ The editor always validates a draft before it can be saved, and shows what the s
 
 Paths such as `rules[2]` at the start of a message are replaced by who the rule is for.
 
-Not every service can assign Hive's bundles; Flow can't yet. The contract doesn't say so, so the `validate` request that the editor sends when it opens also assigns every bundle to a made-up name. A service that refuses all of them with `unknown_bundle` isn't offered bundles, and what Hive gives through them isn't counted there. It turns on by itself once the service takes them. Someone who may only read isn't asked about, so they still see Hive's bundles counted.
+Not every service takes Hive's bundles; Flow doesn't yet. `bundles_supported` in the answer to `GET <base>/capabilities` (Proto v0.88.0) says so, also to someone who may only read:
+
+| `bundles_supported` | Editor |
+|---|---|
+| `true` | Offers bundles, and counts what Hive gives through them |
+| `false` | Neither |
+| Missing (an older service) | Tries it out, as below |
+
+For an older service, the `validate` request that the editor sends when it opens also assigns every bundle to a made-up name. A service that refuses all of them with `unknown_bundle` is treated as `false`, any other as `true`. When the caller may only read (nothing is tried then) or the service can't validate, Hive's bundles are counted.
 
 For Hive's bundles, the page reads the bundle that is shown from `/v1/policy/bundles/{name}`, which answers `can_replace` for the caller (Hive v0.99.0). Without `can_replace: true` the bundle is read-only and the page says why. Hive leaves a false value out, so a missing one means false, from an older Hive too. The page can't create bundles.
 

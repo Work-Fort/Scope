@@ -28,15 +28,17 @@ const orGap = <T,>(p: Promise<T>, signal: AbortSignal): Promise<T | undefined> =
   return undefined;
 });
 
+/** `supported` is what the service's capabilities say about bundles. An older one doesn't say, and is counted as taking them unless it refuses them. */
 async function writingOf(
-  base: string, label: string, policy: Policy, bundles: Bundle[], canReplace: boolean,
+  base: string, label: string, policy: Policy, bundles: Bundle[], canReplace: boolean, supported: boolean | undefined,
 ): Promise<{ lock?: string; takesBundles: boolean }> {
-  if (!canReplace) return { lock: `You can see who has access to ${label}, but not change it.`, takesBundles: true };
+  const assumed = supported ?? true;
+  if (!canReplace) return { lock: `You can see who has access to ${label}, but not change it.`, takesBundles: assumed };
   try {
-    const { saves, takesBundles } = await askWriting(base, policy, bundles);
-    return { lock: saves ? undefined : `You can look at everything here. ${label} can’t save changes from this page yet.`, takesBundles };
+    const { saves, takesBundles } = await askWriting(base, policy, supported === undefined ? bundles : []);
+    return { lock: saves ? undefined : `You can look at everything here. ${label} can’t save changes from this page yet.`, takesBundles: takesBundles ?? assumed };
   } catch {
-    return { lock: `Scope couldn’t check whether ${label} can save changes, so nothing can be changed for now.`, takesBundles: true };
+    return { lock: `Scope couldn’t check whether ${label} can save changes, so nothing can be changed for now.`, takesBundles: assumed };
   }
 }
 
@@ -47,7 +49,7 @@ async function load(fort: string, base: string, label: string, signal: AbortSign
   ]);
   const { snapshot } = answer;
   if (!snapshot?.policy) throw new AccessError(200, `${label} can’t show its saved access in a readable form.`);
-  const { lock, takesBundles } = await writingOf(base, label, snapshot.policy, hive?.bundles ?? [], answer.canReplace);
+  const { lock, takesBundles } = await writingOf(base, label, snapshot.policy, hive?.bundles ?? [], answer.canReplace, capabilities.bundlesSupported);
   return {
     source: { service: toService(label, capabilities), bundles: hive?.bundles ?? [], central: takesBundles ? hive?.assignments ?? [] : [], directory },
     policy: snapshot.policy,
