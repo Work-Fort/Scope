@@ -68,7 +68,6 @@ describe('Hive’s bundles', () => {
   it('aren’t offered or counted where the service refuses them all', async () => {
     others = [flowEntry];
     let asked: any;
-    vi.stubGlobal('fetch', undefined);
     fort((method, path) => (method === 'POST' && path === `${FLOW_BASE}/validate` ? { status: 200, body: { report: flowReport({ bundle_assignments: bundlesBody.bundles }) } } : undefined));
     const inner = fetch;
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => { if (init?.method === 'POST') asked = JSON.parse(String(init.body)); return inner(url, init); }));

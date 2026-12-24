@@ -200,7 +200,7 @@ export const ReviewDialog: Component<{
     return () => { open = false; };
   });
   const conflict = () => { const e = error(); return e instanceof AccessError && e.conflict; };
-  const denied = () => { const e = error(); return e instanceof AccessError && e.noAccess; };
+  const denied = () => { const e = error(); return e instanceof AccessError && e.status === 403; };
   const refused = () => !!report() && !report()!.valid;
   const save = () => {
     setBusy(true);
