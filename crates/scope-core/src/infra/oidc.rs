@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+use super::error_chain;
+
 /// OIDC public-client configuration for authenticating a fort via PKCE.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OidcConfig {
@@ -147,11 +149,10 @@ pub async fn discover_fort(
 ) -> Result<FortDiscovery, crate::Error> {
     let base = fort_url.trim_end_matches('/');
     let url = format!("{base}/api/discovery");
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| crate::Error::Other(format!("Fort discovery failed: {e}")))?;
+    let resp =
+        client.get(&url).send().await.map_err(|e| {
+            crate::Error::Other(format!("Fort discovery failed: {}", error_chain(&e)))
+        })?;
 
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
@@ -161,10 +162,9 @@ pub async fn discover_fort(
         )));
     }
 
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| crate::Error::Other(format!("invalid fort discovery JSON: {e}")))?;
+    let body = resp.text().await.map_err(|e| {
+        crate::Error::Other(format!("invalid fort discovery JSON: {}", error_chain(&e)))
+    })?;
     let mut discovery = crate::infra::wire::decode_fort_discovery(&body)
         .map_err(|e| crate::Error::Other(format!("invalid fort discovery JSON: {e}")))?;
 
@@ -189,11 +189,10 @@ pub async fn discover(
 ) -> Result<OidcDiscovery, crate::Error> {
     let base = issuer_url.trim_end_matches('/');
     let url = format!("{base}/.well-known/openid-configuration");
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| crate::Error::Other(format!("OIDC discovery failed: {e}")))?;
+    let resp =
+        client.get(&url).send().await.map_err(|e| {
+            crate::Error::Other(format!("OIDC discovery failed: {}", error_chain(&e)))
+        })?;
 
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
@@ -203,9 +202,9 @@ pub async fn discover(
         )));
     }
 
-    resp.json::<OidcDiscovery>()
-        .await
-        .map_err(|e| crate::Error::Other(format!("invalid OIDC discovery JSON: {e}")))
+    resp.json::<OidcDiscovery>().await.map_err(|e| {
+        crate::Error::Other(format!("invalid OIDC discovery JSON: {}", error_chain(&e)))
+    })
 }
 
 /// Build the authorization URL to open in the system browser / Android Custom Tab.
@@ -769,6 +768,40 @@ mod tests {
             .await
             .unwrap();
         assert!(after.is_none());
+    }
+
+    /// `error sending request for url (...)` alone hides why a lookup failed.
+    #[tokio::test]
+    async fn discovery_errors_name_the_cause() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // Nothing listens on the port of a listener that was just dropped.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refused = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let fort = discover_fort(&client, &refused).await.unwrap_err();
+        let issuer = discover(&client, &refused).await.unwrap_err();
+        for (err, prefix) in [
+            (fort.to_string(), "Fort discovery failed: "),
+            (issuer.to_string(), "OIDC discovery failed: "),
+        ] {
+            assert!(err.contains(prefix), "{err}");
+            assert!(err.contains("Connection refused"), "{err}");
+        }
+
+        // Accepts connections in its backlog, but never answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let fort = discover_fort(&client, &url).await.unwrap_err().to_string();
+        let issuer = discover(&client, &url).await.unwrap_err().to_string();
+        for err in [fort, issuer] {
+            assert!(err.contains("operation timed out"), "{err}");
+        }
     }
 
     #[tokio::test]
