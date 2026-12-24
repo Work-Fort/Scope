@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addNotification,
   applyNotificationsRead,
+  fetchNotifications,
   markAllRead,
   markNotificationRead,
   setCriticalRepeatSeconds,
@@ -56,6 +57,23 @@ describe('watchCriticalAlerts', () => {
     expect(cleared.mock.lastCall![1]).toBe(true);
     vi.advanceTimersByTime(300_000);
     expect(repeat).toHaveBeenCalledTimes(3);
+  });
+
+  it('is not postponed by other notifications, read updates or a reloaded list', async () => {
+    const first = arrive();
+    const row = { id: first, service: 'sharkfin', title: 'x', urgency: 'critical', read: false, created_at: '' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(Response.json({ notifications: [row], unread: 1, critical: [row] }))),
+    );
+    for (let i = 0; i < 3; i += 1) {
+      vi.advanceTimersByTime(8_000);
+      read(arrive('active'));
+      await fetchNotifications();
+      flush();
+    }
+    vi.advanceTimersByTime(6_000);
+    expect(repeat.mock.calls.map(([n]) => n.id)).toEqual([first]);
   });
 
   it('goes on after "mark all read" and stops once dismissed', () => {

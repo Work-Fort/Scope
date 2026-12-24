@@ -5,7 +5,7 @@
  * On Android the notification service repeats the alert itself (it also runs
  * without the WebView), so there the shell only reports what was read.
  */
-import { createEffect, createRoot } from 'solid-js';
+import { createEffect, createMemo, createRoot } from 'solid-js';
 import {
   criticalNotifications,
   isUrgencySuppressed,
@@ -32,18 +32,21 @@ export function watchCriticalAlerts(hooks: CriticalAlertHooks): () => void {
       known = unread;
       if (gone.length > 0) hooks.cleared?.(gone, unread.length === 0);
     });
+    // Memos, because an effect runs again on every change of the bell, also when
+    // its value is the same: other traffic would keep postponing the repeat.
+    const newestId = createMemo(() => criticalNotifications()[0]?.id);
+    const seconds = createMemo(() => notificationPrefs().criticalRepeatSeconds);
     // Restarts for a newer notification, which has just alerted by itself.
     createEffect(
-      () => `${criticalNotifications()[0]?.id ?? ''}/${notificationPrefs().criticalRepeatSeconds}`,
-      (key) => {
+      () => ({ id: newestId(), every: seconds() }),
+      ({ id, every }) => {
         clearInterval(timer);
         timer = undefined;
-        const [newestId, seconds] = key.split('/');
-        if (!hooks.repeat || !newestId || Number(seconds) <= 0) return;
+        if (!hooks.repeat || id === undefined || every <= 0) return;
         timer = setInterval(() => {
           const newest = criticalNotifications()[0];
           if (newest && !isUrgencySuppressed('critical')) hooks.repeat?.(newest);
-        }, Number(seconds) * 1000);
+        }, every * 1000);
       },
     );
     return disposeRoot;
