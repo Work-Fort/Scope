@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Web checks as one Nexus job: typecheck, unit tests, browser tests, Access page screenshots in screenshots/"
+set -euo pipefail
+
+export ACCESS_SHOTS="$PWD/screenshots"
+mise run web:test
+mise run web:e2e
+# The Access page's tests save them; none means that those didn't run.
+ls screenshots/chromium/*.png screenshots/webkit/*.png
