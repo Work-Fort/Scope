@@ -399,6 +399,23 @@ struct BridgeState {
 }
 
 impl BridgeState {
+    /// While the kill-switch is off nothing is connected, leased or streaming.
+    /// Applied after every change, because tasks that haven't seen the switch
+    /// yet still write their status.
+    fn apply_kill_switch(&mut self) {
+        if self.status.enabled {
+            return;
+        }
+        self.errors.clear();
+        self.status.connection = ConnectionState::Disabled;
+        self.status.error = None;
+        for d in &mut self.status.devices {
+            d.device_id = None;
+            d.lease = None;
+            d.streaming = false;
+        }
+    }
+
     /// Forgets the errors of detached devices and shows the others.
     fn apply_errors(&mut self) {
         let devices = &mut self.status.devices;
@@ -444,22 +461,12 @@ impl BridgeShared {
 
     /// The kill-switch: `false` tears down the tunnel and every USB link.
     pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.send_replace(enabled);
-        if !enabled {
-            self.state.lock().unwrap().errors.clear();
-        }
-        self.update(|s| {
-            s.enabled = enabled;
-            if !enabled {
-                s.connection = ConnectionState::Disabled;
-                s.error = None;
-                for d in &mut s.devices {
-                    d.device_id = None;
-                    d.lease = None;
-                    d.streaming = false;
-                }
-            } else if s.connection == ConnectionState::Disabled {
-                s.connection = ConnectionState::Connecting;
+        self.change(|s| {
+            // Under the state lock, so the switch and the status always agree.
+            self.enabled.send_replace(enabled);
+            s.status.enabled = enabled;
+            if enabled && s.status.connection == ConnectionState::Disabled {
+                s.status.connection = ConnectionState::Connecting;
             }
         });
     }
@@ -504,6 +511,7 @@ impl BridgeShared {
             let mut s = self.state.lock().unwrap();
             let before = s.status.clone();
             f(&mut s);
+            s.apply_kill_switch();
             s.apply_errors();
             (s.status != before).then(|| s.status.clone())
         };
@@ -923,6 +931,42 @@ mod tests {
         assert!(last.devices[0].lease.is_none());
         assert!(last.devices[0].device_id.is_none());
         assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_late_status_write_does_not_undo_the_kill_switch() {
+        let seen = Arc::new(Mutex::new(Vec::<DeviceBridgeStatus>::new()));
+        let sink = seen.clone();
+        let shared = BridgeShared::new(true, move |s| sink.lock().unwrap().push(s.clone()));
+        // What a session that hasn't seen the switch yet still publishes.
+        let publish = || {
+            shared.update(|s| {
+                s.connection = ConnectionState::Connected;
+                s.error = Some("late".into());
+                s.devices = vec![DeviceStatus {
+                    streaming: true,
+                    ..dev(Some("scope-dev"), true)
+                }];
+            })
+        };
+        publish();
+        shared.set_enabled(false);
+        let off = shared.status();
+        assert_eq!(off.connection, ConnectionState::Disabled);
+        let events = seen.lock().unwrap().len();
+
+        publish();
+        shared.set_device_error("usb:A", "late".into());
+        assert_eq!(shared.status(), off);
+        assert_eq!(seen.lock().unwrap().len(), events);
+
+        // Nothing of it comes back with the bridge, which reports again.
+        shared.set_enabled(true);
+        let on = shared.status();
+        assert_eq!(on.connection, ConnectionState::Connecting);
+        assert_eq!(on.devices, off.devices);
+        publish();
+        assert_eq!(shared.status().connection, ConnectionState::Connected);
     }
 
     #[tokio::test]
