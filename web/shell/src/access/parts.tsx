@@ -123,14 +123,13 @@ export const CountedTree: Component<{ label: string; counts: string; value: stri
   </div>
 );
 
-/** `unit` is one and several of what is counted. The tree names an entry by its label alone, so the count is its description. */
+/** `unit` is one and several of what is counted. The tree names an entry by its label alone, so the caption and then the count describe it. */
 export const CountedItem: Component<{ id: string; title: string; caption: string; count: number; unit: [one: string, many: string] }> = (props) => {
-  const count = createUniqueId();
+  const [about, count] = [createUniqueId(), createUniqueId()];
   return (
-    <void-tree-item value={props.id} aria-describedby={count}>
-      <void-tree-item-label>
-        <span class="two-line"><span>{props.title}</span><span data-void-type="caption">{props.caption}</span></span>
-      </void-tree-item-label>
+    <void-tree-item value={props.id} aria-describedby={`${about} ${count}`}>
+      <void-tree-item-label>{props.title}</void-tree-item-label>
+      <void-tree-item-description id={about}>{props.caption}</void-tree-item-description>
       <void-tree-item-meta id={count}>
         {number(props.count)}<span class="sr-only"> {props.count === 1 ? props.unit[0] : props.unit[1]}</span>
       </void-tree-item-meta>

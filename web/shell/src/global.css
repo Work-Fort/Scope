@@ -151,6 +151,21 @@ void-nav-bar {
   min-width: 0;
 }
 
+/* The top bar's own buttons (sidebar, bell, menu) keep a fill at rest; Voidable's
+   ghost buttons have none since 0.56.1. What the buttons open is not included. */
+.shell-nav > void-button[variant="ghost"],
+.shell-nav > * > :is(void-popover-trigger, void-dropdown-menu-trigger) > void-button[variant="ghost"] {
+  background: color-mix(in srgb, var(--void-color-accent) calc(6% + 2% * var(--void-scheme-dark)), transparent);
+
+  &:hover {
+    background: color-mix(in srgb, var(--void-color-accent) calc(10% + 1% * var(--void-scheme-dark)), transparent);
+  }
+
+  &:active {
+    background: color-mix(in srgb, var(--void-color-accent) 14%, transparent);
+  }
+}
+
 .shell-nav__brand {
   min-width: 0;
   overflow: hidden;
