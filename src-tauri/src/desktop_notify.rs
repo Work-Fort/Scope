@@ -204,6 +204,8 @@ pub fn other_notification_streams(
     services
         .iter()
         .filter(|s| s.connected && s.name != SHARKFIN)
+        // One connection each, and projects can host hundreds.
+        .filter(|s| s.project_id.is_none())
         .filter(|s| sharkfin_url != Some(s.base_url.trim().trim_end_matches('/')))
         .filter_map(|s| {
             let path = s.notification_path.as_deref()?;
@@ -574,7 +576,10 @@ mod tests {
     fn other_streams_skip_sharkfin_and_services_without_a_path() {
         let mut offline = tracked("hive", "https://hive.example", Some("/n"));
         offline.connected = false;
+        let mut hosted = tracked("rt_1", "https://admin.example", Some("/n"));
+        hosted.project_id = Some("prj_1".into());
         let services = vec![
+            hosted,
             tracked(
                 "sharkfin",
                 "https://chat.example",

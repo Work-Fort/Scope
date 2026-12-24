@@ -462,6 +462,11 @@ void-nav-bar {
   padding: var(--void-space-sm) var(--void-space-sm) 0;
 }
 
+/* No app tile matches the search: keep the divider off the box. */
+.app-launcher__search + .app-launcher__hosted {
+  margin-top: var(--void-space-sm);
+}
+
 /* Hosted services: a few rows under their project's name. */
 .app-launcher__hosted {
   padding: var(--void-space-xs);
