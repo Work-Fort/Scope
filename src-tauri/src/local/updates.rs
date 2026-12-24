@@ -1205,13 +1205,11 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("Port 16189"), "{err}");
         let calls = h.engine.calls()[calls..].to_vec();
-        assert!(
-            !calls
-                .iter()
-                .any(|c| c.starts_with("stop ") || c.starts_with("remove ")),
-            "{calls:?}"
-        );
-        assert!(h.engine.with(|s| s.containers["workfort-pylon"].running));
+        for name in SERVICES.map(container_name) {
+            let touched = [format!("stop {name}"), format!("remove {name}")];
+            assert!(!calls.iter().any(|c| touched.contains(c)), "{calls:?}");
+            assert!(h.engine.with(|s| s.containers[&name].running), "{name}");
+        }
     }
 
     #[tokio::test]
