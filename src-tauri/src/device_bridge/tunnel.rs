@@ -98,10 +98,14 @@ pub struct RegisteredDevice {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerFrame {
     Registered {
+        /// Omitted on the wire when empty.
+        #[serde(default)]
         devices: Vec<RegisteredDevice>,
     },
     LeaseUpdated {
         device_id: String,
+        /// Omitted or `null` once the lease has ended.
+        #[serde(default)]
         lease: Option<Lease>,
     },
     StreamOpen {
@@ -1128,6 +1132,37 @@ mod tests {
         let unknown: ServerFrame =
             serde_json::from_value(serde_json::json!({"type":"hello"})).unwrap();
         assert_eq!(unknown, ServerFrame::Unknown);
+    }
+
+    #[test]
+    fn registered_without_devices_is_an_empty_list() {
+        for text in [
+            r#"{"type":"registered"}"#,
+            r#"{"type":"registered","devices":[]}"#,
+        ] {
+            assert_eq!(
+                serde_json::from_str::<ServerFrame>(text).unwrap(),
+                ServerFrame::Registered { devices: vec![] },
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn lease_updated_without_a_lease_ends_it() {
+        for text in [
+            r#"{"type":"lease_updated","device_id":"rdev_1"}"#,
+            r#"{"type":"lease_updated","device_id":"rdev_1","lease":null}"#,
+        ] {
+            assert_eq!(
+                serde_json::from_str::<ServerFrame>(text).unwrap(),
+                ServerFrame::LeaseUpdated {
+                    device_id: "rdev_1".into(),
+                    lease: None
+                },
+                "{text}"
+            );
+        }
     }
 
     #[test]
