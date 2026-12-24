@@ -113,6 +113,59 @@ async function expectInViewport(page: Page): Promise<void> {
   expect(box.y + box.height).toBeLessThanOrEqual(height);
 }
 
+/** A picture of the strip once two in a row are the same: a late frame is not a change. */
+async function stripPicture(page: Page): Promise<Buffer> {
+  let last = await strip(page).screenshot();
+  await expect
+    .poll(async () => {
+      const previous = last;
+      last = await strip(page).screenshot();
+      return last.equals(previous);
+    }, 'the strip stops changing')
+    .toBe(true);
+  return last;
+}
+
+/**
+ * The pixels that clearly differ, and where. A row showing through changes a
+ * colour channel by over 100 of 255; rasterising the same strip again may round
+ * a few pixels differently, which nobody can see.
+ */
+async function visibleChange(page: Page, before: Buffer, after: Buffer) {
+  return page.evaluate(
+    async ([a, b]) => {
+      const pixels = async (png: string) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${png}`;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, image.width, image.height);
+      };
+      const [one, two] = [await pixels(a), await pixels(b)];
+      const sameSize = one.width === two.width && one.height === two.height;
+      let count = 0;
+      let largest = 0;
+      const xs: number[] = [];
+      const ys: number[] = [];
+      for (let i = 0; sameSize && i < one.data.length; i += 4) {
+        const change = Math.max(...[0, 1, 2].map((c) => Math.abs(one.data[i + c]! - two.data[i + c]!)));
+        largest = Math.max(largest, change);
+        if (change <= 32) continue;
+        count++;
+        xs.push((i / 4) % one.width);
+        ys.push(Math.floor(i / 4 / one.width));
+      }
+      const range = (list: number[]) => (list.length ? `${Math.min(...list)}-${Math.max(...list)}` : 'none');
+      return { sameSize, count, where: `x ${range(xs)}, y ${range(ys)}, largest change ${largest}` };
+    },
+    [before.toString('base64'), after.toString('base64')] as const,
+  );
+}
+
 /** The Theme tab scrolls to its end under a strip and an Undo / Reset bar that stay put. */
 async function expectThemeScrolls(page: Page): Promise<void> {
   await show(page, 'theme');
@@ -122,7 +175,7 @@ async function expectThemeScrolls(page: Page): Promise<void> {
 
   await dialog(page).locator('.theme-settings').hover();
   await settle(page);
-  const tabs = await strip(page).screenshot();
+  const tabs = await stripPicture(page);
   await page.mouse.wheel(0, 5000);
   await expect.poll(async () => { const { top, room } = await body(page); return room - top; }).toBeLessThanOrEqual(1);
   await settle(page);
@@ -132,7 +185,14 @@ async function expectThemeScrolls(page: Page): Promise<void> {
   await expect(surface(page).getByRole('button', { name: 'Close' })).toBeInViewport({ ratio: 1 });
   await expect(strip(page)).toBeInViewport({ ratio: 1 });
   // No row shows through the strip, also not where its ends fade out.
-  expect((await strip(page).screenshot()).equals(tabs), 'the strip looks the same').toBe(true);
+  const scrolled = await stripPicture(page);
+  const change = await visibleChange(page, tabs, scrolled);
+  if (!change.sameSize || change.count) {
+    await test.info().attach('strip-before', { body: tabs, contentType: 'image/png' });
+    await test.info().attach('strip-scrolled', { body: scrolled, contentType: 'image/png' });
+  }
+  expect(change.sameSize, 'the strip pictures have one size').toBe(true);
+  expect(change.count, `the strip looks the same (${change.where})`).toBe(0);
   // Flush: tucked 1px under the strip, never a gap.
   const toolbar = (await dialog(page).locator('.theme-settings__toolbar').boundingBox())!;
   const gap = toolbar.y - (start.strip.y + start.strip.height);
