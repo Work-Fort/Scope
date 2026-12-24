@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# The image's /etc/mise/config.toml. It is a file and not ENV in the Dockerfile
+# because a Nexus pool job passes on only PATH, HOME and LANG of an image's
+# environment. mise applies it to `mise run` and to the node and pnpm shims.
+
+[settings]
+# `mise run` installs every missing tool of the repository's mise.toml. This
+# keeps Rust, Go, Java and the Android SDK out.
+enable_tools = ["node", "npm:pnpm"]
+# A job's source is in a directory that mise can't know.
+trusted_config_paths = ["/"]
+
+[env]
+# No prompts, and Playwright's CI settings.
+CI = "true"
+PLAYWRIGHT_BROWSERS_PATH = "/opt/ms-playwright"
+npm_config_store_dir = "/opt/pnpm-store"

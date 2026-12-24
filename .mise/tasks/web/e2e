@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Run the shell's real-browser Playwright tests (chromium + webkit)"
+#MISE description="Run the shell's real-browser Playwright tests (chromium + webkit); arguments go to Playwright, such as a file name"
 set -euo pipefail
 
 cd web
 pnpm install --frozen-lockfile
 cd shell
 pnpm exec playwright install chromium webkit
-pnpm exec playwright test --project chromium --project webkit
+pnpm exec playwright test --project=chromium --project=webkit "$@"

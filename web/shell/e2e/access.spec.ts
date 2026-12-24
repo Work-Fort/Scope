@@ -40,7 +40,8 @@ async function stub(page: Page, theme: 'dark' | 'light' = 'dark', flow: object =
 const shot = async (page: Page, name: string) => {
   if (!SHOTS) return;
   await page.waitForTimeout(400);
-  await page.screenshot({ path: `${SHOTS}/${name}.png` });
+  // Browsers run at the same time, so each has its own directory.
+  await page.screenshot({ path: `${SHOTS}/${test.info().project.name}/${name}.png` });
 };
 const search = (page: Page, label: string | RegExp) => page.getByRole('searchbox', { name: label });
 /** The heading over the counts is seen, right above them, and each entry says its caption and then what its count is. */

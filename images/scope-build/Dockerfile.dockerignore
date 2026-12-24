@@ -1,0 +1,8 @@
+# Only what the image is made from.
+*
+!mise.toml
+!web/package.json
+!web/pnpm-lock.yaml
+!web/pnpm-workspace.yaml
+!web/shell/package.json
+!images/scope-build/mise.toml
