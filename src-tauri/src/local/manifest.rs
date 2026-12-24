@@ -378,8 +378,8 @@ mod tests {
         assert_eq!(img("pylon"), "ghcr.io/work-fort/pylon:v0.40.0");
         assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.132.1");
         assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.75.0");
-        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.98.2");
-        assert_eq!(img("combine"), "ghcr.io/work-fort/combine:v0.69.3");
+        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.140.1");
+        assert_eq!(img("combine"), "ghcr.io/work-fort/combine:v0.72.9");
         assert_eq!(m.service("pylon").unwrap().owner, "10001:10001");
         assert_eq!(
             m.service("combine").unwrap().port("ssh").unwrap().container,
@@ -398,6 +398,20 @@ mod tests {
             "ghcr.io/work-fort/adjutant-native:v0.87.0"
         );
         assert_eq!(m.all_images().len(), 8);
+    }
+
+    #[test]
+    fn flow_reads_the_numbers_of_combine() {
+        // Combine v0.70.0 and later write 64-bit numbers as strings.
+        let version = |n: &str| {
+            let image = &embedded().service(n).unwrap().image;
+            let tag = crate::local::bootstrap::image_version(image).unwrap();
+            semver::Version::parse(tag.trim_start_matches('v')).unwrap()
+        };
+        assert!(
+            version("combine") < semver::Version::new(0, 70, 0)
+                || version("flow") >= semver::Version::new(0, 130, 0)
+        );
     }
 
     #[test]
