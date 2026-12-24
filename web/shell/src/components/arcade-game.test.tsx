@@ -6,7 +6,7 @@ import ArcadeGame from './arcade-game';
 import { WebBundleChannelKind } from '@workfort/proto';
 import { BUILDS_PAGE_SIZE, setVisibility, WEB_BUNDLE_CAPABILITY } from '../lib/arcade';
 import { APP, BUILDS, COMBINE, FLOW, GAME, MockFort } from '../lib/arcade-game.fixture';
-import { MAX_GATES } from '../lib/app-release';
+import { MAX_RELEASES } from '../lib/app-release';
 import { handleShellWsMessage } from '../stores/services';
 
 const SERVICES = [
@@ -241,11 +241,30 @@ describe('Promote and roll back', () => {
     expect(fort.approvals).toEqual([]);
   });
 
-  it('says how many approvals were not checked', async () => {
-    fort.others = 1000;
+  it('asks Flow once, for this game only, and reads no gate', async () => {
     mount();
-    await until(() => expect($('[data-unchecked]')?.textContent).toContain(`${1002 - MAX_GATES} items in Flow weren't checked`));
-    expect(fort.requests.filter((r) => r.endsWith('/gate'))).toHaveLength(MAX_GATES);
+    await ready();
+    expect(fort.searches).toHaveLength(1);
+    expect([...fort.searches[0]].sort()).toEqual([
+      ['action_kind', 'approval'],
+      ['include', 'subject'],
+      ['limit', String(MAX_RELEASES)],
+      ['needs_my_action', 'true'],
+      ['step_type', 'gate'],
+      ['subject_action', `app_id:${APP.appId}`],
+      ['subject_action', `project_id:${APP.projectId}`],
+      ['subject_kind', 'web-bundle-release'],
+    ]);
+    expect(fort.requests.filter((r) => r.endsWith('/gate'))).toEqual([]);
+    expect($('[data-unchecked]')).toBeNull();
+  });
+
+  it('says how many approvals were not checked', async () => {
+    fort.moreReleases = 1000;
+    mount();
+    await until(() => expect($('[data-unchecked]')?.textContent).toContain(`${1002 - MAX_RELEASES} items in Flow weren't checked`));
+    expect(all('[data-release]')).toHaveLength(MAX_RELEASES);
+    expect(fort.requests.filter((r) => r.endsWith('/gate'))).toEqual([]);
   });
 });
 

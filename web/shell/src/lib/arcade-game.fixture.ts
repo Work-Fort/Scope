@@ -1,6 +1,6 @@
 /**
  * Mock Combine and Flow for one game with a long history: 1,200 builds, two
- * releases waiting for the user among 40 other approvals.
+ * releases waiting for the user among 40 approvals for other things.
  */
 import { create } from '@bufbuild/protobuf';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
@@ -18,6 +18,8 @@ import {
   WebBundleErrorSchema,
   WebBundlePromotionSchema,
   type PromotedWebBundle,
+  type WorkItemRow,
+  WorkItemRowSchema,
 } from '@workfort/proto';
 import { answerPromoted, GAMES } from './arcade.fixture';
 
@@ -69,7 +71,14 @@ export class MockFort {
     wi_promote: { build: BUILDS[0], channel: 'live', prior: 412, subject: 1 },
     wi_rollback: { build: BUILDS[700], channel: 'live', prior: 412, subject: 2 },
   };
+  /** Approvals for other things; Flow's filters leave them out. */
   others = 40;
+  /** More waiting releases of this game. */
+  moreReleases = 0;
+  /** Changes a row of Flow's item search before it is sent. */
+  editRow: (row: WorkItemRow) => void = () => {};
+  /** The query of each item search. */
+  searches: URLSearchParams[] = [];
   /** Answers instead of the usual ones, by `METHOD path`. */
   override: Record<string, Answer> = {};
   approvals: { item: string; body: any }[] = [];
@@ -151,18 +160,35 @@ export class MockFort {
     }
 
     if (path === `${FLOW}/items`) {
-      const ids = this.mayApprove ? [...Array.from({ length: this.others }, (_, i) => `wi_other${i}`), ...Object.keys(this.waiting)] : [];
-      const rows = ids.slice(0, Number(query.get('limit') ?? 15)).map((id) => ({ id, title: `Release ${GAME.launch!.title}`, stepType: 'gate', isTerminal: false }));
-      return { status: 200, body: toWireJson(SearchWorkItemsResponseSchema, create(SearchWorkItemsResponseSchema, { items: rows, total: ids.length })) };
+      this.searches.push(query);
+      const mine = [`project_id:${APP.projectId}`, `app_id:${APP.appId}`];
+      const found: [string, Waiting | null][] = this.mayApprove
+        ? [
+            ...Array.from({ length: this.others }, (_, i): [string, null] => [`wi_other${i}`, null]),
+            ...Object.entries(this.waiting),
+            ...Array.from({ length: this.moreReleases }, (_, i): [string, Waiting] => [
+              `wi_more${i}`, { build: BUILDS[10 + i], channel: 'live', prior: 412, subject: 1000 + i },
+            ]),
+          ]
+        : [];
+      // As Flow does: other kinds and other apps' releases never match.
+      const filtered = query.get('subject_kind') === 'web-bundle-release' && mine.every((m) => query.getAll('subject_action').includes(m));
+      const matches = filtered ? found.filter(([, w]) => w) : found;
+      const withSubject = query.getAll('include').includes('subject');
+      const items = matches.slice(0, Number(query.get('limit') ?? 15)).map(([id, w]) => {
+        const row = create(WorkItemRowSchema, {
+          id, title: `Release ${GAME.launch!.title}`, stepType: 'gate', isTerminal: false,
+          subject: withSubject && w ? this.gate(w).subject : undefined,
+        });
+        this.editRow(row);
+        return row;
+      });
+      return { status: 200, body: toWireJson(SearchWorkItemsResponseSchema, create(SearchWorkItemsResponseSchema, { items, total: matches.length })) };
     }
     const [, item, action] = /\/items\/([^/]+)\/(gate|approve)$/.exec(path) ?? [];
     const w = this.waiting[item];
     if (action === 'gate') {
-      const gate = w
-        ? this.gate(w, `${APP.projectId} / ${APP.appId}`)
-        : item.startsWith('wi_other')
-          ? this.gate({ build: BUILDS[9], channel: 'live', prior: 1, subject: 9 }, 'prj_x / app_x')
-          : create(ItemGateSchema, {});
+      const gate = w ? this.gate(w) : create(ItemGateSchema, {});
       return { status: 200, body: toWireJson(ItemGateSchema, gate) };
     }
     if (action === 'approve') {
@@ -182,7 +208,7 @@ export class MockFort {
     return null;
   }
 
-  private gate(w: Waiting, destination: string) {
+  private gate(w: Waiting) {
     return create(ItemGateSchema, {
       canApprove: this.mayApprove,
       canReject: this.mayApprove,
@@ -191,7 +217,7 @@ export class MockFort {
         ref: w.build.sourceSha,
         digest: hex(w.subject, 64),
         details: [
-          { key: 'destination', label: 'Destination', value: destination },
+          { key: 'destination', label: 'Destination', value: `${APP.projectId} / ${APP.appId}` },
           { key: 'channel', label: 'Channel', value: w.channel },
           { key: 'artifact_digest', label: 'Bundle digest', value: w.build.digest },
           { key: 'expected_prior_revision', label: 'Replaces revision', value: String(w.prior) },
