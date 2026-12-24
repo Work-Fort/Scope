@@ -5,6 +5,13 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.net.URLEncoder
 
+/** How urgent a notification is, from `workfort.common.v1.Notification.urgency`. */
+enum class NotificationTier(val wireName: String) {
+    CRITICAL("critical"),
+    ACTIVE("active"),
+    PASSIVE("passive"),
+}
+
 sealed class IncomingFrame {
     data object Ping : IncomingFrame()
     data object Pong : IncomingFrame()
@@ -116,12 +123,15 @@ object NotificationProtocol {
         return "$endpointUrl$sep${params.joinToString("&")}"
     }
 
-    fun isUrgent(frame: IncomingFrame.Message): Boolean {
-        return when (frame.urgency.trim().lowercase()) {
-            "active", "high", "urgent", "critical" -> true
-            else -> false
+    /** The contract's rule for a value this version does not know: treat it as `active`. */
+    fun tier(frame: IncomingFrame.Message): NotificationTier =
+        when (frame.urgency.trim().lowercase()) {
+            "critical" -> NotificationTier.CRITICAL
+            "", "passive", "low" -> NotificationTier.PASSIVE
+            else -> NotificationTier.ACTIVE
         }
-    }
+
+    fun isUrgent(frame: IncomingFrame.Message): Boolean = tier(frame) != NotificationTier.PASSIVE
 
     fun parseIncomingFrame(rawText: String): IncomingFrame {
         return try {

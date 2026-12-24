@@ -68,4 +68,25 @@ class NotificationScheduleTest {
         assertEquals(NotificationSchedule.DEFAULT_END, NotificationSchedule.normalizeTime("abc", NotificationSchedule.DEFAULT_END))
         assertEquals("08:05", NotificationSchedule.normalizeTime("8:5", NotificationSchedule.DEFAULT_END))
     }
+
+    @Test
+    fun criticalIgnoresQuietHoursAndObeysTheMuteOptIn() {
+        val quiet = NotificationPrefs(quietHoursEnabled = true, quietStart = "22:00", quietEnd = "07:00")
+        assertNull(NotificationSchedule.suppressionReason(quiet, 23 * 60, critical = true))
+        assertEquals("quiet_hours", NotificationSchedule.suppressionReason(quiet, 23 * 60, critical = false))
+
+        val muted = quiet.copy(muted = true)
+        assertEquals("muted", NotificationSchedule.suppressionReason(muted, 12 * 60, critical = true))
+        val allowed = muted.copy(criticalWhileMuted = true)
+        assertNull(NotificationSchedule.suppressionReason(allowed, 23 * 60, critical = true))
+        assertEquals("muted", NotificationSchedule.suppressionReason(allowed, 23 * 60, critical = false))
+    }
+
+    @Test
+    fun criticalRepeatIsRoundedToThirtySecondsAndClamped() {
+        val expected = mapOf(-5 to 0, 0 to 0, 14 to 0, 15 to 30, 30 to 30, 80 to 90, 90 to 90, 3600 to 3600, 99_999 to 3600)
+        for ((given, want) in expected) {
+            assertEquals(want, NotificationSchedule.normalizeCriticalRepeat(given))
+        }
+    }
 }

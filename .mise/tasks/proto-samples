@@ -12,7 +12,7 @@ manifest=$(cargo metadata --locked --format-version 1 |
 proto=$(git -C "$(dirname "$manifest")" rev-parse --show-toplevel)
 
 mkdir -p "$out"
-for name in notification notification_minimal notification_dismissed; do
+for name in notification notification_minimal notification_critical notification_dismissed; do
   cp "$proto/samples/common/v1/$name.json" "$out/$name.json"
 done
 cd web/shell

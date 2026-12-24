@@ -1,5 +1,8 @@
 package com.workfort.app
 
+import com.workfort.app.NotificationTier.ACTIVE
+import com.workfort.app.NotificationTier.CRITICAL
+import com.workfort.app.NotificationTier.PASSIVE
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -80,37 +83,58 @@ class NotificationSoundRulesTest {
 
     @Test
     fun tierFallback() {
-        assertEquals("urgent", NotificationSoundRules.tierKey(true, setOf("urgent", "default")))
-        assertEquals("default", NotificationSoundRules.tierKey(true, setOf("default")))
-        assertEquals("default", NotificationSoundRules.tierKey(false, setOf("urgent", "default")))
-        assertNull(NotificationSoundRules.tierKey(false, setOf("urgent")))
-        assertNull(NotificationSoundRules.tierKey(true, setOf("mention")))
+        assertEquals("urgent", NotificationSoundRules.tierKey(ACTIVE, setOf("urgent", "default")))
+        assertEquals("default", NotificationSoundRules.tierKey(ACTIVE, setOf("default")))
+        assertEquals("default", NotificationSoundRules.tierKey(PASSIVE, setOf("urgent", "default")))
+        assertNull(NotificationSoundRules.tierKey(PASSIVE, setOf("urgent")))
+        assertNull(NotificationSoundRules.tierKey(ACTIVE, setOf("mention")))
+    }
+
+    @Test
+    fun criticalFallsBackThroughUrgentAndDefault() {
+        assertEquals("critical", NotificationSoundRules.tierKey(CRITICAL, setOf("critical", "urgent", "default")))
+        assertEquals("urgent", NotificationSoundRules.tierKey(CRITICAL, setOf("urgent", "default")))
+        assertEquals("default", NotificationSoundRules.tierKey(CRITICAL, setOf("default")))
+        assertNull(NotificationSoundRules.tierKey(CRITICAL, setOf("mention")))
+        assertEquals("deploy", NotificationSoundRules.soundKey("deploy", CRITICAL, setOf("critical", "deploy")))
+        // The critical sound stays out of the other tiers.
+        assertNull(NotificationSoundRules.tierKey(ACTIVE, setOf("critical")))
+    }
+
+    @Test
+    fun bundledCriticalSoundIsAValidShortSound() {
+        val info = NotificationSoundRules.validateWav(java.io.File("src/main/res/raw/critical_alert.wav").readBytes())
+        assertNotNull(info)
+        assertTrue(info!!.durationMs in 500L..1500L)
     }
 
     @Test
     fun explicitSoundWinsThenFallsBackToTier() {
         val keys = setOf("urgent", "default", "deploy")
-        assertEquals("deploy", NotificationSoundRules.soundKey("deploy", true, keys))
-        assertEquals("urgent", NotificationSoundRules.soundKey("urgent", false, keys))
+        assertEquals("deploy", NotificationSoundRules.soundKey("deploy", ACTIVE, keys))
+        assertEquals("urgent", NotificationSoundRules.soundKey("urgent", PASSIVE, keys))
         // Not declared by the app, or not sent: urgency, then default, then the system sound.
-        assertEquals("urgent", NotificationSoundRules.soundKey("nope", true, keys))
-        assertEquals("default", NotificationSoundRules.soundKey(null, false, keys))
-        assertEquals("default", NotificationSoundRules.soundKey("nope", true, setOf("default")))
-        assertNull(NotificationSoundRules.soundKey("nope", false, setOf("urgent")))
+        assertEquals("urgent", NotificationSoundRules.soundKey("nope", ACTIVE, keys))
+        assertEquals("default", NotificationSoundRules.soundKey(null, PASSIVE, keys))
+        assertEquals("default", NotificationSoundRules.soundKey("nope", ACTIVE, setOf("default")))
+        assertNull(NotificationSoundRules.soundKey("nope", PASSIVE, setOf("urgent")))
     }
 
     @Test
     fun channelIdsAreVersionedAndScopedPerApp() {
-        val id = NotificationSoundRules.channelId("sharkfin", true, "0123456789abcdef0123")
+        val id = NotificationSoundRules.channelId("sharkfin", ACTIVE, "0123456789abcdef0123")
         assertEquals("wf_snd.sharkfin.active.0123456789abcdef", id)
         assertTrue(id.startsWith(NotificationSoundRules.servicePrefix("sharkfin")))
-        assertTrue(NotificationSoundRules.isTier(id, true))
-        assertFalse(NotificationSoundRules.isTier(id, false))
+        assertEquals(ACTIVE, NotificationSoundRules.channelTier(id))
+        val critical = NotificationSoundRules.channelId("sharkfin", CRITICAL, "0123456789abcdef0123")
+        assertEquals("wf_snd.sharkfin.critical.0123456789abcdef", critical)
+        assertEquals(CRITICAL, NotificationSoundRules.channelTier(critical))
+        assertNull(NotificationSoundRules.channelTier("workfort_critical"))
         // One app's prefix never matches another app's channels.
-        val other = NotificationSoundRules.channelId("sharkfin.x", false, "muted")
+        val other = NotificationSoundRules.channelId("sharkfin.x", PASSIVE, "muted")
         assertEquals("wf_snd.sharkfin-x.passive.muted", other)
         assertFalse(other.startsWith(NotificationSoundRules.servicePrefix("sharkfin")))
-        assertEquals("wf_snd.-.active.v", NotificationSoundRules.channelId("", true, "v"))
+        assertEquals("wf_snd.-.active.v", NotificationSoundRules.channelId("", ACTIVE, "v"))
     }
 
     @Test
