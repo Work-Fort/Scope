@@ -464,6 +464,12 @@ pub fn run() {
             #[cfg(desktop)]
             device_bridge::set_device_bridge_enabled,
             #[cfg(desktop)]
+            device_bridge::lending::lend_device,
+            #[cfg(desktop)]
+            device_bridge::lending::extend_device_loan,
+            #[cfg(desktop)]
+            device_bridge::lending::take_back_device,
+            #[cfg(desktop)]
             app_log::get_log_file,
             #[cfg(desktop)]
             app_update::get_app_update_state,

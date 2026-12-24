@@ -8570,6 +8570,7 @@ dependencies = [
  "base64 0.22.1",
  "bollard",
  "cc",
+ "chrono",
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "fs4",
@@ -8614,7 +8615,7 @@ dependencies = [
 [[package]]
 name = "workfort-proto"
 version = "0.0.0"
-source = "git+https://github.com/Work-Fort/Proto?tag=v0.67.0#ab0befc204156920f11486a01beeabf8a3bb32e1"
+source = "git+https://github.com/Work-Fort/Proto?tag=v0.70.0#54130e51c01c08bbdbd9f5447ea47ced11393fb2"
 dependencies = [
  "chrono",
  "pbjson",

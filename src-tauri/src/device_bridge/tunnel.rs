@@ -37,7 +37,8 @@ pub const CONNECT_PATH: &str = "/v1/remote-devices/connect";
 /// Largest binary payload per frame.
 pub const MAX_FRAME_PAYLOAD: usize = 256 * 1024;
 
-const FORT: &str = "default";
+/// The fort whose Nexus gets the phones.
+pub const FORT: &str = "default";
 const NEXUS: &str = "nexus";
 const MIN_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -1176,7 +1177,7 @@ mod tests {
         // register -> registered -> lease_updated.
         assert_eq!(next_control(&mut ws).await, register(&[pixel("A")]));
         send(&mut ws, serde_json::json!({"type":"registered","devices":[{"id":"rdev_1","local_id":"usb:A","kind":"adb","serial":"A"}]})).await;
-        send(&mut ws, serde_json::json!({"type":"lease_updated","device_id":"rdev_1","lease":{"lease_id":"l1","lessee":"scope-dev","vm_id":"vm_1"}})).await;
+        send(&mut ws, serde_json::json!({"type":"lease_updated","device_id":"rdev_1","lease":{"lease_id":"l1","lessee":"scope-dev","vm_id":"vm_1","expires_at":"2026-12-24T14:30:00Z","lent_by":"kazw"}})).await;
         wait_for(|| {
             shared
                 .status()
@@ -1190,9 +1191,12 @@ mod tests {
         assert_eq!(st.connection, ConnectionState::Connected);
         assert_eq!(st.devices[0].device_id.as_deref(), Some("rdev_1"));
         assert_eq!(
-            super::super::device_line(&st.devices[0]),
-            "Pixel 5 — leased by scope-dev"
+            super::super::tray_phone_label(&st.devices[0], None),
+            "Pixel 5: lent to scope-dev"
         );
+        let lease = st.devices[0].lease.as_ref().unwrap();
+        assert_eq!(lease.lent_by.as_deref(), Some("kazw"));
+        assert_eq!(lease.expires_at.as_deref(), Some("2026-12-24T14:30:00Z"));
 
         // stream_open -> claim -> stream_ready.
         send(

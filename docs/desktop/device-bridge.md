@@ -31,6 +31,42 @@ libusb: the USB side is pure Rust (`nusb`, `src-tauri/src/device_bridge/usb_adb.
 A phone carries one stream at a time, whether through Nexus or the local
 listener.
 
+## Lending a phone
+
+The person who shares a phone decides who may use it, without any Nexus
+capability. Each phone has a row in Settings > General and a submenu in the tray
+menu, with who has it and until when:
+
+- **Lend to…** opens a dialog: an agent or a running job, and a time (1 hour
+  unless changed, 7 days at most). From the tray it opens in the window.
+- **Extend…** adds time to the current end, up to 7 days from now. The tray also
+  has "Extend by 1 Hour".
+- **Take back** ends the loan at once.
+
+The lease calls are in `src-tauri/src/device_bridge/lending.rs` (commands
+`lend_device`, `extend_device_loan`, `take_back_device`), for Settings and the
+tray alike. The new state comes back over the tunnel (`lease_updated`). The tray
+asks the window for a dialog, or to show an error, with
+`workfort://device-bridge-request`.
+
+Agents come from Hive and their VMs and the jobs from Nexus
+(`web/shell/src/lib/lending.ts`):
+
+- **Who is listed:** agents of the teams where the user has `agent:read` or
+  `agent:manage`. `GET /v1/agents` without a team needs that right for every
+  team, so for other users each team is asked on its own.
+- **Agents that are asleep** have no running VM. Lending wakes them first
+  (`agent:wake` or `agent:manage` on the team) and waits until the VM runs,
+  because Nexus also accepts a VM that is stopped, from which the phone can't be
+  reached. Users without the right see that they may not wake the agent.
+- **The loan ends early** when the VM stops, so also when the agent goes back to
+  sleep, and when the job ends.
+
+Nexus also lets others with `device:use` or `device:attach` lease a phone, if
+its authorizer allows it. Hive's authorizer asks for the owner's allow-list;
+without an authorizer Nexus allows every such request. Such a lease reads
+"Leased by", not "Lent to", and the owner can take it back too.
+
 ## Kill-switch
 
 Settings > General > "Share USB phones with the fort", and the tray menu's
@@ -50,7 +86,7 @@ off, and in the log file with the USB endpoint and the exact error:
 
 - "Another program is using this phone (for example adb on this computer). Close
   it to share the phone.": a program such as a host `adb server` holds the ADB
-  interface. The tray menu says so too. On Linux, Scope sees this without
+  interface. The phone's submenu in the tray says so too. On Linux, Scope sees this without
   claiming the phone (the interface's driver in sysfs is `usbfs`), so the phone
   is marked before anyone leases it, and the message goes away once the program
   lets go. On macOS and Windows it appears when a stream can't open the phone,

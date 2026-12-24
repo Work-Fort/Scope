@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Who a shared phone can be lent to: the fort's agents (Hive), each with its VM
+ * (Nexus), and the running jobs (Nexus). The loan itself is made by the desktop
+ * app (`device_bridge/lending.rs`), which the tray menu uses too.
+ */
+import { create, type DescMessage, type MessageShape } from '@bufbuild/protobuf';
+import {
+  AgentRecordSchema, CheckAuthzRequestSchema, CheckAuthzResponseSchema, JobSchema, TeamDirectorySchema, toWireJson, VmSchema,
+  WakeAgentRequestSchema, WakeAgentResponseSchema, type AgentRecord, type Job, type TeamDirectory, type Vm, type WakeAgentResponse,
+} from '@workfort/proto';
+import { lendDevice, type DeviceBridgeDevice, type DeviceBridgeLease } from './mobile';
+import { decodeEach, decodeWire, listEntries } from './wire';
+
+/** The device bridge connects to this fort's Nexus (`FORT` in `device_bridge/tunnel.rs`). */
+export const BRIDGE_FORT = 'default';
+const HIVE = `/forts/${BRIDGE_FORT}/api/hive/v1`;
+const NEXUS = `/forts/${BRIDGE_FORT}/api/nexus/v1`;
+
+export const DURATIONS = [
+  { value: '30', label: '30 min' }, { value: '60', label: '1 hour' }, { value: '240', label: '4 hours' },
+  { value: '1440', label: '1 day' }, { value: '10080', label: '7 days' },
+];
+export const DEFAULT_MINUTES = '60';
+/** Nexus's limit for a loan, from now. */
+export const MAX_LOAN_MS = 7 * 24 * 60 * 60_000;
+
+export interface Target {
+  /** Agent or job ID. */
+  id: string;
+  kind: 'agent' | 'job';
+  name: string;
+  about: string;
+  /** Agents: the team, as Hive knows it. */
+  teamId: string;
+  /** Agents: the VM, when there is one. */
+  vmId: string;
+  /** Agents: no VM is running, so it has to be woken first. */
+  asleep: boolean;
+}
+
+export class LendingError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = 'LendingError';
+  }
+  get denied(): boolean { return this.status === 401 || this.status === 403; }
+}
+
+async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+  try {
+    return await fetch(url, {
+      method,
+      signal,
+      headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new LendingError(0, 'Could not reach the fort.');
+  }
+}
+
+async function jsonOf(res: Response, service: string): Promise<unknown> {
+  if (!res.ok) throw new LendingError(res.status, `${service} answered with an error (${res.status}).`);
+  try {
+    return await res.json();
+  } catch {
+    throw new LendingError(res.status, `${service} sent an answer that can’t be read.`);
+  }
+}
+
+function decoded<S extends DescMessage>(schema: S, raw: unknown, service: string): MessageShape<S> {
+  try {
+    return decodeWire(schema, raw);
+  } catch {
+    throw new LendingError(200, `${service} sent an answer that can’t be read.`);
+  }
+}
+
+// --- Agents ------------------------------------------------------------------
+
+const readAgents = async (query: string, signal?: AbortSignal): Promise<AgentRecord[]> =>
+  decodeEach(AgentRecordSchema, listEntries(await jsonOf(await request('GET', `${HIVE}/agents${query}`, undefined, signal), 'Hive'), 'agents'));
+
+const readTeams = async (signal?: AbortSignal): Promise<TeamDirectory> =>
+  decoded(TeamDirectorySchema, await jsonOf(await request('GET', `${HIVE}/directory/teams`, undefined, signal), 'Hive'), 'Hive');
+
+const readVms = async (signal?: AbortSignal): Promise<Vm[]> =>
+  decodeEach(VmSchema, listEntries(await jsonOf(await request('GET', `${NEXUS}/vms`, undefined, signal), 'Nexus'), 'vms'));
+
+/** How many teams are asked for their agents at once. */
+const TEAMS_AT_ONCE = 6;
+
+/**
+ * Hive lists everyone's agents only to those who may read every team. For the
+ * others, each team is asked on its own, and those they may not read are left out.
+ */
+async function readAgentsByTeam(teams: TeamDirectory, signal?: AbortSignal): Promise<AgentRecord[]> {
+  const waiting = teams.teams.map((t) => t.id);
+  const found: AgentRecord[] = [];
+  let readable = 0;
+  const work = async () => {
+    for (let id = waiting.shift(); id !== undefined; id = waiting.shift()) {
+      try {
+        found.push(...await readAgents(`?team_id=${encodeURIComponent(id)}`, signal));
+        readable += 1;
+      } catch (e) {
+        if (!(e instanceof LendingError && e.denied)) throw e;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: TEAMS_AT_ONCE }, work));
+  if (!readable) throw new LendingError(403, 'You don’t have access to any team’s agents. An admin can give it to you.');
+  return found;
+}
+
+export function agentTargets(agents: AgentRecord[], teams: TeamDirectory | undefined, vms: Vm[] | undefined): Target[] {
+  const teamNames = new Map(teams?.teams.map((t) => [t.id, t.displayName || t.slug]));
+  const running = vms && new Set(vms.filter((v) => v.state === 'running' && !v.draining).map((v) => v.id));
+  return agents
+    .filter((a) => a.id)
+    .map((a) => ({
+      id: a.id,
+      kind: 'agent' as const,
+      name: a.name || a.id,
+      about: teamNames.get(a.teamId) || a.project || a.id,
+      teamId: a.teamId,
+      vmId: a.nexusVmId,
+      // Without the list of VMs, an agent that has one counts as awake: lending finds out.
+      asleep: !a.nexusVmId || (running !== undefined && !running.has(a.nexusVmId)),
+    }));
+}
+
+export async function loadAgents(signal?: AbortSignal): Promise<Target[]> {
+  const optional = <T>(p: Promise<T>) => p.catch(() => undefined);
+  const teamsRead = optional(readTeams(signal));
+  const vmsRead = optional(readVms(signal));
+  let agents: AgentRecord[];
+  try {
+    agents = await readAgents('', signal);
+  } catch (e) {
+    const teams = e instanceof LendingError && e.denied ? await teamsRead : undefined;
+    if (!teams) throw e;
+    agents = await readAgentsByTeam(teams, signal);
+  }
+  const targets = agentTargets(agents, await teamsRead, await vmsRead);
+  rememberNames(targets);
+  return targets;
+}
+
+/** Names of the VMs' agents, for the loans in Settings. */
+const agentNames = new Map<string, string>();
+function rememberNames(targets: Target[]): void {
+  for (const t of targets) if (t.vmId) agentNames.set(t.vmId, t.name);
+}
+/** Who has the phone: the agent whose VM it is, else what Nexus says. */
+export const holderName = (lease: DeviceBridgeLease): string =>
+  (lease.vm_id && agentNames.get(lease.vm_id)) || lease.lessee || lease.job_id || '';
+export const knowsHolder = (lease: DeviceBridgeLease): boolean => !lease.vm_id || agentNames.has(lease.vm_id);
+
+const holds = async (capability: string, teamId: string, signal?: AbortSignal): Promise<boolean> => {
+  const body = create(CheckAuthzRequestSchema, { capability, resource: teamId ? { type: 'team', team: teamId } : undefined });
+  const res = await request('POST', `${HIVE}/authz/check`, toWireJson(CheckAuthzRequestSchema, body), signal);
+  return decoded(CheckAuthzResponseSchema, await jsonOf(res, 'Hive'), 'Hive').allowed;
+};
+/** Whether the user may wake the agents of a team. Either capability is enough for Hive. */
+export const mayWake = async (teamId: string, signal?: AbortSignal): Promise<boolean> =>
+  (await holds('agent:wake', teamId, signal)) || holds('agent:manage', teamId, signal);
+
+// --- Jobs --------------------------------------------------------------------
+
+/** The most jobs Nexus returns at once. */
+const JOBS_PAGE = 500;
+
+export function minutesAgo(iso: string, now = Date.now()): string {
+  const minutes = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (!Number.isFinite(minutes)) return '';
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return minutes === 1 ? '1 minute ago' : `${minutes} minutes ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+}
+
+export function jobTargets(jobs: Job[]): Target[] {
+  return jobs
+    .filter((j) => j.id && j.state === 'running')
+    .map((j) => ({
+      id: j.id,
+      kind: 'job' as const,
+      name: j.id,
+      about: [j.owner ? `Started by ${j.owner}` : 'Started', minutesAgo(j.startedAt)].filter(Boolean).join(', '),
+      teamId: '',
+      vmId: '',
+      asleep: false,
+    }));
+}
+
+export async function loadJobs(signal?: AbortSignal): Promise<Target[]> {
+  const res = await request('GET', `${NEXUS}/jobs?state=running&limit=${JOBS_PAGE}`, undefined, signal);
+  return jobTargets(decodeEach(JobSchema, listEntries(await jsonOf(res, 'Nexus'), 'jobs')));
+}
+
+// --- Search ------------------------------------------------------------------
+
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+/**
+ * The targets with every word of `query` in the name, ID or description. A
+ * search puts the best name matches first, awake or not; without one, the
+ * agents that can use the phone right away come first.
+ */
+export function findTargets(all: Target[], query: string): Target[] {
+  const text = query.toLowerCase().trim().replace(/\s+/g, ' ');
+  const words = text.split(' ').filter(Boolean);
+  const rank = (t: Target) => {
+    if (!words.length) return Number(t.asleep);
+    const name = t.name.toLowerCase();
+    if (name === text || t.id.toLowerCase() === text) return 0;
+    if (name.startsWith(text)) return 1;
+    return words.every((w) => name.includes(w)) ? 2 : 3;
+  };
+  return all
+    .filter((t) => {
+      const fields = `${t.name}\n${t.id}\n${t.about}`.toLowerCase();
+      return words.every((w) => fields.includes(w));
+    })
+    .map((t) => ({ t, rank: rank(t) }))
+    // Jobs keep Nexus's order.
+    .sort((a, b) => a.rank - b.rank || (a.t.kind === 'agent' ? byName.compare(a.t.name, b.t.name) : 0))
+    .map(({ t }) => t);
+}
+
+// --- Lending -----------------------------------------------------------------
+
+const VM_POLL_MS = 1500;
+const VM_START_MS = 90_000;
+const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const stop = () => { clearTimeout(timer); reject(signal!.reason); };
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+  signal?.addEventListener('abort', stop, { once: true });
+});
+
+async function wake(agent: Target, signal?: AbortSignal): Promise<WakeAgentResponse> {
+  const body = create(WakeAgentRequestSchema, { reason: 'a phone is lent to it' });
+  const res = await request('POST', `${HIVE}/agents/${encodeURIComponent(agent.id)}/wake`, toWireJson(WakeAgentRequestSchema, body), signal);
+  // Refusals have the same body, with the reason.
+  const answer = decoded(WakeAgentResponseSchema, await res.json().catch(() => undefined), 'Hive');
+  if (res.ok && (answer.status === 'waking' || answer.status === 'already_running')) return answer;
+  if (res.status === 403) throw new LendingError(403, `You may not wake ${agent.name}.`);
+  throw new LendingError(res.status, `${agent.name} can’t be woken${answer.error ? `: ${answer.error}` : '.'}`);
+}
+
+/** Nexus would take a loan to a VM that isn't running yet, but the phone couldn't be reached from it. */
+async function untilRunning(agent: Target, vmId: string, signal?: AbortSignal): Promise<void> {
+  const deadline = Date.now() + VM_START_MS;
+  for (;;) {
+    const res = await request('GET', `${NEXUS}/vms/${encodeURIComponent(vmId)}`, undefined, signal);
+    // 404: the new VM isn't listed yet.
+    if (res.status !== 404) {
+      const vm = decoded(VmSchema, await jsonOf(res, 'Nexus'), 'Nexus');
+      if (vm.state === 'running' && vm.ip) return;
+    }
+    if (Date.now() >= deadline) throw new LendingError(0, `${agent.name} is still starting. Try again in a minute.`);
+    await pause(VM_POLL_MS, signal);
+  }
+}
+
+/** Lends a phone; wakes the agent first when it is asleep. `signal` stops the wait, not a loan already made. */
+export async function lend(deviceId: string, to: Target, minutes: number, signal?: AbortSignal): Promise<void> {
+  const seconds = minutes * 60;
+  if (to.kind === 'job') return lendDevice(deviceId, { jobId: to.id }, seconds);
+  let vmId = to.vmId;
+  if (to.asleep) {
+    // Hive may have made a new VM.
+    vmId = (await wake(to, signal)).nexusVmId || vmId;
+    if (!vmId) throw new LendingError(0, `${to.name} has no VM to lend the phone to.`);
+    await untilRunning(to, vmId, signal);
+    signal?.throwIfAborted();
+  }
+  await lendDevice(deviceId, { vmId }, seconds);
+  rememberNames([{ ...to, vmId }]);
+}
+
+// --- Text --------------------------------------------------------------------
+
+/** `14:30` today, else `Fri 1 Jan, 14:30`, in the user's clock format. */
+export function endText(end: Date, now = new Date()): string {
+  const hourCycle = typeof window !== 'undefined' ? window.__WORKFORT_HOUR_CYCLE__ : undefined;
+  const time = end.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', ...(hourCycle ? { hourCycle } : {}) });
+  if (end.toDateString() === now.toDateString()) return time;
+  return `${end.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${time}`;
+}
+
+export function loanEnd(lease: DeviceBridgeLease): Date | undefined {
+  const end = lease.expires_at ? new Date(lease.expires_at) : undefined;
+  return end && !Number.isNaN(end.getTime()) ? end : undefined;
+}
+
+/** The end after adding `minutes`, as `extended_end` in `device_bridge/lending.rs` works it out. */
+export function extendedEnd(lease: DeviceBridgeLease, minutes: number, now = Date.now()): Date {
+  const from = Math.max(loanEnd(lease)?.getTime() ?? now, now);
+  return new Date(Math.min(from + minutes * 60_000, now + MAX_LOAN_MS));
+}
+
+/** Who has a phone and until when, under its name. */
+export function phoneCaption(d: DeviceBridgeDevice): string {
+  if (d.lease) {
+    const name = holderName(d.lease);
+    const who = d.lease.lent_by ? `Lent${name ? ` to ${name}` : ''}` : `Leased${name ? ` by ${name}` : ''}`;
+    const end = loanEnd(d.lease);
+    return end ? `${who} until ${endText(end)}` : who;
+  }
+  if (d.streaming) return 'In use';
+  return d.device_id ? 'Not lent to anyone' : 'Not shared';
+}
