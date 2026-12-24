@@ -1,0 +1,1 @@
+{"etag":"ep1-43-0011223344556677","teams":[{"id":"team_1","slug":"moose","display_name":"Martian Moose","sharkfin_handle":"moose","members":[{"kind":"user","principal":"sub-1","username":"kaz"}],"projects":[{"id":"prj_moose","name":"Antler Dash"},{"id":"prj_demo","name":"Demo"}]},{"id":"team_2","slug":"no-projects","display_name":"No projects"}],"team_count":2}

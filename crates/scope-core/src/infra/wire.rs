@@ -13,11 +13,17 @@ use serde_json::{Map, Value};
 
 use crate::domain::sounds::sanitize_notification_sounds;
 use crate::domain::TrackedService;
-use crate::infra::oidc::{FortDiscovery, FortDiscoveryOidc};
+use crate::infra::oidc::{
+    FortDiscovery, FortDiscoveryOidc, SharkfinIdentity, SharkfinSession, SharkfinSessionStatus,
+};
 
+pub use workfort_proto::pbjson_types;
 pub use workfort_proto::wire::{from_wire_value, to_wire_json, to_wire_value};
 pub use workfort_proto::workfort::common::v1 as commonv1;
+pub use workfort_proto::workfort::flow::v1 as flowv1;
+pub use workfort_proto::workfort::hive::v1 as hivev1;
 pub use workfort_proto::workfort::pylon::v1 as pylonv1;
+pub use workfort_proto::workfort::sharkfin::v1 as sharkfinv1;
 
 /// Keys holding an opaque `google.protobuf.Struct`, where `null` is a value.
 const STRUCT_KEYS: &[&str] = &["metadata", "knobs"];
@@ -234,9 +240,9 @@ fn stringify_numbers(value: &mut Value, keys: &[&str]) {
 /// timestamp does not reject the whole notification (it falls back to "now").
 fn drop_invalid_timestamp(value: &mut Value, key: &str) {
     if let Value::Object(map) = value {
-        let valid = map.get(key).is_none_or(|v| {
-            serde_json::from_value::<workfort_proto::pbjson_types::Timestamp>(v.clone()).is_ok()
-        });
+        let valid = map
+            .get(key)
+            .is_none_or(|v| serde_json::from_value::<pbjson_types::Timestamp>(v.clone()).is_ok());
         if !valid {
             map.remove(key);
         }
@@ -263,10 +269,61 @@ pub fn decode_notification_dismissed(
     decode(value)
 }
 
+/// The contract leaves an empty string out, so both mean "not set".
+fn set(s: String) -> Option<String> {
+    Some(s).filter(|s| !s.is_empty())
+}
+
+impl From<sharkfinv1::SessionIdentity> for SharkfinIdentity {
+    fn from(i: sharkfinv1::SessionIdentity) -> Self {
+        SharkfinIdentity {
+            id: set(i.id),
+            username: set(i.username),
+            display_name: set(i.display_name),
+            identity_type: set(i.r#type),
+            role: set(i.role),
+            groups: i.groups,
+            ..Default::default()
+        }
+    }
+}
+
+/// Decodes Sharkfin's `POST /api/v1/auth/session` answer
+/// (`workfort.sharkfin.v1.CreateSessionResponse`). The error never quotes the
+/// body: it holds the session token.
+pub fn decode_created_session(json: &str) -> Result<SharkfinSession, WireError> {
+    let r: sharkfinv1::CreateSessionResponse =
+        decode_str(json).map_err(|_| WireError("not a CreateSessionResponse".into()))?;
+    if r.token.is_empty() {
+        return Err(WireError("missing field `token`".into()));
+    }
+    Ok(SharkfinSession {
+        token: r.token,
+        expires_at: set(r.expires_at),
+        identity: r.identity.map(Into::into),
+    })
+}
+
+/// Decodes Sharkfin's `GET /api/v1/auth/session` answer
+/// (`workfort.sharkfin.v1.GetSessionResponse`).
+pub fn decode_session_status(value: Value) -> Result<SharkfinSessionStatus, WireError> {
+    let r: sharkfinv1::GetSessionResponse = decode(value)?;
+    Ok(SharkfinSessionStatus {
+        auth_method: set(r.auth_method),
+        expires_at: set(r.expires_at),
+        identity: r.identity.map(Into::into),
+    })
+}
+
+/// The count of a badge frame (`workfort.flow.v1.NotificationBadge`); `None`
+/// for a malformed one: `count` missing, negative or not an integer.
+pub fn decode_badge_count(value: Value) -> Option<u64> {
+    let badge: flowv1::NotificationBadge = decode(value).ok()?;
+    badge.count.and_then(|n| u64::try_from(n).ok())
+}
+
 /// Converts a `google.protobuf.Timestamp` to a UTC date-time.
-pub fn timestamp_to_utc(
-    ts: &workfort_proto::pbjson_types::Timestamp,
-) -> Option<chrono::DateTime<chrono::Utc>> {
+pub fn timestamp_to_utc(ts: &pbjson_types::Timestamp) -> Option<chrono::DateTime<chrono::Utc>> {
     let nanos = u32::try_from(ts.nanos).ok()?;
     chrono::DateTime::from_timestamp(ts.seconds, nanos)
 }
@@ -586,6 +643,69 @@ mod tests {
         assert_eq!(d.r#type, "dismiss");
         assert_eq!(d.up_to_id, "7");
         assert_eq!(d.channel_uuid, "");
+    }
+
+    #[test]
+    fn sessions_decode() {
+        let identity = json!({
+            "id": "user-1", "username": "alice", "display_name": "Alice",
+            "type": "user", "role": "admin", "groups": ["admin"]
+        });
+        let created = json!({
+            "token": "sf_sess_test", "expires_at": "2027-01-10T00:00:00Z", "identity": identity
+        });
+        let s = decode_created_session(&created.to_string()).unwrap();
+        assert_eq!(s.token, "sf_sess_test");
+        assert_eq!(s.expires_at.as_deref(), Some("2027-01-10T00:00:00Z"));
+        // The identity JSON the app stores and shows keeps its shape.
+        let mut shown = identity.clone();
+        for unset in ["sub", "email", "name"] {
+            shown[unset] = Value::Null;
+        }
+        assert_eq!(serde_json::to_value(s.identity).unwrap(), shown);
+        // The generated type writes the same JSON.
+        let typed: sharkfinv1::CreateSessionResponse = decode(created.clone()).unwrap();
+        assert_eq!(to_wire_value(&typed).unwrap(), created);
+
+        // Without a token there is no session, and the error doesn't quote the body.
+        assert!(decode_created_session(r#"{"identity":{}}"#).is_err());
+        let err = decode_created_session(r#"{"token":["sf_secret"]}"#).unwrap_err();
+        assert!(!err.to_string().contains("sf_secret"));
+
+        let status = decode_session_status(json!({
+            "auth_method": "session", "expires_at": null, "identity": identity
+        }))
+        .unwrap();
+        assert_eq!(status.auth_method.as_deref(), Some("session"));
+        assert_eq!(status.expires_at, None);
+        assert_eq!(status.identity.unwrap().role.as_deref(), Some("admin"));
+    }
+
+    #[test]
+    fn service_list_with_a_project_decodes() {
+        let sample = include_str!("../../../../testdata/proto/pylon/v1/service_list_project.json");
+        let services = decode_service_list(serde_json::from_str(sample).unwrap()).unwrap();
+        assert_eq!(services.len(), 2);
+        // The shell groups hosted services by project; fort-wide ones have none.
+        let shown = serde_json::to_value(&services).unwrap();
+        assert!(shown[0].get("project_id").is_none());
+        assert_eq!(shown[1]["project_id"], "prj_wiki");
+    }
+
+    #[test]
+    fn hive_bodies_decode_from_go_field_names() {
+        // From Proto's wire/service_calls_test.go.
+        let agents: Vec<hivev1::AgentRecord> = decode(json!([{
+            "ID": "agt_1", "Name": "dev", "TeamID": "t1", "NexusVMID": "vm-1",
+            "LeaseExpiresAt": "0001-01-01T00:00:00Z", "Switch": {"enabled": true, "step": "on"},
+            "roles": [{"AgentID": "agt_1", "RoleID": "r1", "Priority": 2}]
+        }]))
+        .unwrap();
+        assert_eq!(agents[0].team_id, "t1");
+        assert_eq!(agents[0].roles[0].role_id, "r1");
+        let wake: hivev1::WakeAgentResponse =
+            decode(json!({"status": "held", "hold_check": "active", "hold_id": "hold_1"})).unwrap();
+        assert_eq!(wake.status, "held");
     }
 
     #[test]

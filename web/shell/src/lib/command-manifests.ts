@@ -11,6 +11,8 @@
  * path a manifest names is sandboxed under the owning service, both as
  * written and after `{arg}` substitution.
  */
+import { SlashCommandManifestSchema, SlashCommandSchema, type SlashCommand, type SlashCommandAction } from '@workfort/proto';
+import { decodeWire } from './wire';
 
 /** Largest manifest body read, in bytes. */
 export const MANIFEST_MAX_BYTES = 64 * 1024;
@@ -127,78 +129,62 @@ export function joinUnder(prefix: string, path: string): string | null {
 
 class Invalid extends Error {}
 
-function optString(entry: Record<string, unknown>, key: string, max: number): string | undefined {
-  const v = entry[key];
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== 'string') throw new Invalid(`${key} must be a string`);
-  const trimmed = v.trim();
+function text(value: string, key: string, max: number): string | undefined {
+  const trimmed = value.trim();
   if (trimmed.length > max) throw new Invalid(`${key} is longer than ${max} characters`);
   return trimmed || undefined;
 }
 
-function optBool(entry: Record<string, unknown>, key: string): boolean | undefined {
-  const v = entry[key];
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== 'boolean') throw new Invalid(`${key} must be a boolean`);
-  return v;
-}
-
-function parseAction(raw: unknown): ManifestAction {
-  if (!isObject(raw)) throw new Invalid('action must be an object');
+function parseAction(raw: SlashCommandAction | undefined): ManifestAction {
+  if (!raw) throw new Invalid('action must be an object');
   if (raw.kind === 'navigate') {
     if (!isSafeServicePath(raw.route, { allowQuery: true, allowArg: true })) throw new Invalid('action.route is not a safe service path');
     const action: ManifestAction = { kind: 'navigate', route: raw.route };
-    if (raw.empty_route !== undefined && raw.empty_route !== null) {
-      if (!isSafeServicePath(raw.empty_route, { allowQuery: true })) throw new Invalid('action.empty_route is not a safe service path');
-      action.emptyRoute = raw.empty_route;
+    if (raw.emptyRoute) {
+      if (!isSafeServicePath(raw.emptyRoute, { allowQuery: true })) throw new Invalid('action.empty_route is not a safe service path');
+      action.emptyRoute = raw.emptyRoute;
     }
     return action;
   }
   if (raw.kind === 'markdown') {
-    const title = optString(raw, 'title', 120);
-    const hasBody = raw.body !== undefined && raw.body !== null;
-    const hasEndpoint = raw.endpoint !== undefined && raw.endpoint !== null;
-    if (hasBody === hasEndpoint) throw new Invalid('action needs exactly one of body or endpoint');
-    if (hasBody) {
-      if (typeof raw.body !== 'string' || !raw.body.trim()) throw new Invalid('action.body must be a non-empty string');
+    const title = text(raw.title, 'title', 120);
+    // The contract treats an empty field and a missing one the same.
+    if (!!raw.body === !!raw.endpoint) throw new Invalid('action needs exactly one of body or endpoint');
+    if (raw.body) {
+      if (!raw.body.trim()) throw new Invalid('action.body must be a non-empty string');
       if (byteLength(raw.body) > MANIFEST_MAX_BODY_BYTES) throw new Invalid('action.body is larger than 16 KiB');
       return title ? { kind: 'markdown', body: raw.body, title } : { kind: 'markdown', body: raw.body };
     }
     if (!isSafeServicePath(raw.endpoint, { allowQuery: true, allowArg: true })) throw new Invalid('action.endpoint is not a safe service path');
     return title ? { kind: 'markdown', endpoint: raw.endpoint, title } : { kind: 'markdown', endpoint: raw.endpoint };
   }
-  throw new Invalid(`action.kind ${JSON.stringify(raw.kind ?? null)} is not supported`);
+  throw new Invalid(`action.kind ${JSON.stringify(raw.kind)} is not supported`);
 }
 
-function parseCommand(raw: unknown): ManifestCommand {
-  if (!isObject(raw)) throw new Invalid('entry must be an object');
-  const name = raw.name;
-  if (typeof name !== 'string' || !COMMAND_NAME_RE.test(name)) throw new Invalid('name must match ^[a-z][a-z0-9-]{0,31}$');
-  let aliases: string[] = [];
-  if (raw.aliases !== undefined && raw.aliases !== null) {
-    if (!Array.isArray(raw.aliases) || raw.aliases.length > MANIFEST_MAX_ALIASES) {
-      throw new Invalid(`aliases must be a list of at most ${MANIFEST_MAX_ALIASES} names`);
-    }
-    if (!raw.aliases.every((a) => typeof a === 'string' && COMMAND_NAME_RE.test(a))) {
-      throw new Invalid('aliases must match ^[a-z][a-z0-9-]{0,31}$');
-    }
-    aliases = [...new Set(raw.aliases as string[])].filter((a) => a !== name);
+function parseCommand(entry: unknown): ManifestCommand {
+  let raw: SlashCommand;
+  try {
+    raw = decodeWire(SlashCommandSchema, entry);
+  } catch (err) {
+    throw new Invalid(err instanceof Error ? err.message : String(err));
   }
-  if (typeof raw.description !== 'string') throw new Invalid('description is required');
+  const name = raw.name;
+  if (!COMMAND_NAME_RE.test(name)) throw new Invalid('name must match ^[a-z][a-z0-9-]{0,31}$');
+  if (raw.aliases.length > MANIFEST_MAX_ALIASES) throw new Invalid(`aliases must be a list of at most ${MANIFEST_MAX_ALIASES} names`);
+  if (!raw.aliases.every((a) => COMMAND_NAME_RE.test(a))) throw new Invalid('aliases must match ^[a-z][a-z0-9-]{0,31}$');
+  const aliases = [...new Set(raw.aliases)].filter((a) => a !== name);
   const description = raw.description.trim();
   if (!description || description.length > 120) throw new Invalid('description must be 1 to 120 characters');
-  const usage = optString(raw, 'usage', 120);
-  const argPlaceholder = optString(raw, 'arg_placeholder', 60);
-  const requiresArg = optBool(raw, 'requires_arg') ?? false;
-  const shareable = optBool(raw, 'shareable');
+  const usage = text(raw.usage, 'usage', 120);
+  const argPlaceholder = text(raw.argPlaceholder, 'arg_placeholder', 60);
   const action = parseAction(raw.action);
   const cmd: ManifestCommand = {
     name,
     aliases,
     description,
-    requiresArg,
+    requiresArg: raw.requiresArg,
     // Navigation never produces shareable output.
-    shareable: action.kind === 'navigate' ? false : (shareable ?? true),
+    shareable: action.kind === 'navigate' ? false : (raw.shareable ?? true),
     action,
   };
   if (usage) cmd.usage = usage;
@@ -209,7 +195,14 @@ function parseCommand(raw: unknown): ManifestCommand {
 /** Parses an untrusted manifest body (already JSON-decoded). Never throws. */
 export function parseCommandManifest(raw: unknown): ParsedManifest {
   if (!isObject(raw)) return { commands: [], errors: ['manifest is not a JSON object'] };
-  if (raw.version !== 1) {
+  let version: number | undefined;
+  try {
+    // The commands are decoded one by one below, so that a bad one is only skipped.
+    version = decodeWire(SlashCommandManifestSchema, { version: raw.version }).version;
+  } catch {
+    // Reported as sent.
+  }
+  if (version !== 1) {
     return { commands: [], errors: [`unsupported manifest version ${JSON.stringify(raw.version ?? null)}`] };
   }
   if (!Array.isArray(raw.commands)) return { commands: [], errors: ['manifest has no commands list'] };

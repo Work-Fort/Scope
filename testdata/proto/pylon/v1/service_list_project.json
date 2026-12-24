@@ -1,0 +1,1 @@
+{"services":[{"name":"flow","label":"Flow","route":"/flow","base_url":"http://flow:8080","ui":true,"connected":true},{"name":"wiki","label":"Team wiki","route":"/wiki","base_url":"http://wiki:8080","ui":true,"connected":true,"project_id":"prj_wiki"}]}

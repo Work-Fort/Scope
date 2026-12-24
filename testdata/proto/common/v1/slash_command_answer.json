@@ -1,0 +1,1 @@
+{"title":"Nexus Cluster Status","body":"**Node:** `local`\n\n- **Governance:** schedulable\n- **Consensus:** standalone\n\n### Queue\n\n- **Running:** 0\n- **Queued:** 0\n- **Paused:** 0\n- **State:** active\n","shareable":true}
