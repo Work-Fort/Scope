@@ -35,6 +35,7 @@ const pixel = (over: Partial<DeviceBridgeDevice> = {}): DeviceBridgeDevice => ({
   device_id: 'rdev_1',
   lease: null,
   streaming: false,
+  last_error: null,
   ...over,
 });
 
@@ -120,6 +121,20 @@ describe('DeviceBridgeSettings', () => {
     desktop.listeners.forEach((l) => l(base({ devices: [pixel()] })));
     await settle();
     expect(document.querySelector('[data-device-bridge-device="usb:A"]')!.textContent).toBe('Pixel 5 — available');
+  });
+
+  it("shows a device's last error under it until it is cleared", async () => {
+    const message = "Can't open the phone: permission denied (Android udev rules missing?)";
+    const error = () => document.querySelector('[data-device-bridge-error="usb:A"]');
+    await mount();
+    expect(error()).toBeNull();
+    desktop.listeners.forEach((l) => l(base({ devices: [pixel({ last_error: message })] })));
+    await settle();
+    expect(error()!.textContent).toBe(message);
+    expect(document.querySelector('[data-device-bridge-device="usb:A"]')!.textContent).toBe('Pixel 5 — available');
+    desktop.listeners.forEach((l) => l(base({ devices: [pixel()] })));
+    await settle();
+    expect(error()).toBeNull();
   });
 
   it('kill-switch turns the bridge off', async () => {

@@ -66,6 +66,8 @@ fs4 = { version = "0.13", features = ["sync"] }
 # Device bridge (device_bridge/): pure-Rust userspace USB for ADB phones, so no
 # libusb and no host `adb` install are needed.
 nusb = "0.2"
+# Rotating log file (app_log.rs).
+tauri-plugin-log = "2"
 
 # OS keychain for Local WorkFort secrets (local/secrets.rs); a 0600 file is the
 # fallback where no keychain is available.

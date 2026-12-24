@@ -3,6 +3,8 @@ mod android_bell;
 #[cfg(target_os = "android")]
 mod android_bridge;
 #[cfg(desktop)]
+mod app_log;
+#[cfg(desktop)]
 mod app_update;
 mod app_variant;
 #[cfg(target_os = "linux")]
@@ -437,6 +439,8 @@ pub fn run() {
             #[cfg(desktop)]
             device_bridge::set_device_bridge_enabled,
             #[cfg(desktop)]
+            app_log::get_log_file,
+            #[cfg(desktop)]
             app_update::get_app_update_state,
             #[cfg(desktop)]
             app_update::check_for_app_update,
@@ -470,6 +474,9 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            // First, so that everything below can log.
+            #[cfg(desktop)]
+            app_log::install(app.handle());
             // Resolve data dir inside setup() so Android's Context-backed app_data_dir works cleanly.
             let data_dir = app
                 .path()

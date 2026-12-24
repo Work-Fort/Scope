@@ -21,6 +21,12 @@ vi.mock('../lib/remotes', async (importOriginal) => ({
   loadedRemoteInfo: vi.fn(),
 }));
 
+const tauri = vi.hoisted(() => ({ getLogFile: vi.fn() }));
+vi.mock('../lib/mobile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/mobile')>()),
+  getLogFile: tauri.getLogFile,
+}));
+
 vi.mock('../stores/services', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../stores/services')>()),
   fortName: () => 'home',
@@ -50,6 +56,7 @@ describe('AboutSettings', () => {
 
   beforeEach(() => {
     vi.mocked(loadedRemoteInfo).mockReset();
+    tauri.getLogFile.mockReset().mockResolvedValue(null);
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
   });
 
@@ -167,6 +174,27 @@ describe('AboutSettings', () => {
       ].join('\n'),
     ]);
     expect(text('[data-about="copy-status"]')).toBe('Copied');
+  });
+
+  it("shows the desktop app's log file and copies its path", async () => {
+    const path = '/home/kim/.local/share/com.workfort.app/logs/workfort.log';
+    tauri.getLogFile.mockResolvedValue(path);
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    mount();
+    await new Promise((r) => setTimeout(r, 0));
+    flush();
+    expect(text('[data-about="log-file"]')).toBe(path);
+    document.querySelector('[data-about="copy"]')!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(writeText.mock.calls[0]![0].split('\n')).toContain(`Log file: ${path}`);
+  });
+
+  it('has no log file row without one', async () => {
+    mount();
+    await new Promise((r) => setTimeout(r, 0));
+    flush();
+    expect(document.querySelector('[data-about="log-file"]')).toBeNull();
   });
 
   it('reports a failed copy', async () => {
