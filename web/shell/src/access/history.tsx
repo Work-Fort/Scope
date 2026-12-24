@@ -116,12 +116,12 @@ export const History: Component<{
                       aria-current={v().revision === current()?.revision ? 'true' : undefined}
                       ref={voidOn('void-list-item', 'void-click', () => setPicked(v().revision))}
                     >
-                      <span class="two-line">
+                      <void-row-text>
                         <span>{noteOf(v())}</span>
                         <span data-void-type="caption">
                           {[`Version ${v().revision}`, v().createdBy, when(v())].filter(Boolean).join(', ')}
                         </span>
-                      </span>
+                      </void-row-text>
                     </void-list-item>
                   )}
                 </For>

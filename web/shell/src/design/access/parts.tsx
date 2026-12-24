@@ -6,7 +6,7 @@ import { voidOn } from '../../lib/void-events';
 import { HOLDERS, type Holder, type HolderKind, type Scope, type Service } from './data';
 import { aboutHolder, findHolders, KINDS, matcher, number, type DiffGroup } from './model';
 
-const initials = (name: string) =>
+export const initials = (name: string) =>
   name.split(/[\s-]+/).map((w) => w[0]!.toUpperCase()).slice(0, 2).join('');
 
 export const Button: Component<{
@@ -69,14 +69,14 @@ export const Pager: Component<{ of: Paged<unknown>; label: string }> = (props) =
 
 // --- People, agents and teams -----------------------------------------------
 
-export const Identity: Component<{ who: Holder; caption?: string }> = (props) => (
-  <span class="identity">
-    <void-avatar size="sm" initials={initials(props.who.name)} alt="" aria-hidden="true" data-kind={props.who.kind} />
-    <span class="two-line">
-      <span class="strong">{props.who.name}</span>
+export const Identity: Component<{ who: Holder; caption?: string; size?: 'sm' | 'md' | 'lg' }> = (props) => (
+  <void-identity size={props.size ?? 'md'}>
+    <void-avatar initials={initials(props.who.name)} alt="" aria-hidden="true" />
+    <void-row-text>
+      <span>{props.who.name}</span>
       <span data-void-type="caption">{props.caption ?? aboutHolder(props.who)}</span>
-    </span>
-  </span>
+    </void-row-text>
+  </void-identity>
 );
 
 export type KindFilter = HolderKind | 'all';
@@ -119,7 +119,7 @@ export const HolderPicker: Component<{
               <For each={found().slice(0, SHORT)}>
                 {(h) => (
                   <void-list-item interactive ref={voidOn('void-list-item', 'void-click', () => { setQuery(''); props.onChange(h.id); })}>
-                    <Identity who={h} />
+                    <Identity size="sm" who={h} />
                   </void-list-item>
                 )}
               </For>
@@ -146,13 +146,13 @@ export const HolderPicker: Component<{
 // --- Capabilities and places ------------------------------------------------
 
 export const Described: Component<{ label: string; description: string; privileged?: boolean }> = (props) => (
-  <span class="two-line">
+  <void-row-text>
     <span class="source">
       {props.label}
       <Show when={props.privileged}><void-badge size="sm" variant="outline" color="warning">Privileged</void-badge></Show>
     </span>
     <span data-void-type="caption">{props.description}</span>
-  </span>
+  </void-row-text>
 );
 
 /** One field per scope key. Takes a name or a pattern; suggests known names. */

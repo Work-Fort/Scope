@@ -103,11 +103,11 @@ export const Checker: Component<{ world: World; unsaved: boolean }> = (props) =>
               <For each={pages.items()}>
                 {(r) => (
                   <void-row class="reason">
-                    <void-row-text><Identity world={props.world} who={r.who} /></void-row-text>
+                    <Identity world={props.world} who={r.who} />
                     <span class="layers">
                       <For each={r.reasons.slice(0, 2)}>
                         {(x) => (
-                          <span class="two-line">
+                          <void-row-text>
                             <span>{sourceName(service(), x)}</span>
                             <Show when={x.via || !x.scopes.every(isUnscoped)}>
                               <span data-void-type="caption">
@@ -115,7 +115,7 @@ export const Checker: Component<{ world: World; unsaved: boolean }> = (props) =>
                                   !x.scopes.every(isUnscoped) && `only ${scopesText(service(), x.scopes)}`].filter(Boolean).join(', ')}
                               </span>
                             </Show>
-                          </span>
+                          </void-row-text>
                         )}
                       </For>
                       <Show when={r.reasons.length > 2}><span data-void-type="caption">and {r.reasons.length - 2} more</span></Show>

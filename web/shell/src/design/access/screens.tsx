@@ -340,18 +340,18 @@ const Checker: Component<{ service: Service }> = (props) => {
               <For each={pages.items()}>
                 {(r) => (
                   <void-row class="reason">
-                    <void-row-text><Identity who={r.who} /></void-row-text>
+                    <Identity who={r.who} />
                     <span class="layers">
                       <For each={r.reasons.slice(0, 2)}>
                         {(x) => (
-                          <span class="two-line">
+                          <void-row-text>
                             <span>{sourceName(props.service, x)}</span>
                             <Show when={x.team || isLimited(x.scope)}>
                               <span data-void-type="caption">
                                 {[x.team && `through ${x.team.name}`, isLimited(x.scope) && `only ${scopeText(props.service, x.scope, c().scopes)}`].filter(Boolean).join(', ')}
                               </span>
                             </Show>
-                          </span>
+                          </void-row-text>
                         )}
                       </For>
                       <Show when={r.reasons.length > 2}><span data-void-type="caption">and {r.reasons.length - 2} more</span></Show>
@@ -372,9 +372,8 @@ const Checker: Component<{ service: Service }> = (props) => {
 };
 const OriginItem: Component<{ id: string; title: string; caption: string; count: number }> = (props) => (
   <void-tree-item value={props.id}>
-    <void-tree-item-label>
-      <span class="two-line"><span>{props.title}</span><span data-void-type="caption">{props.caption}</span></span>
-    </void-tree-item-label>
+    <void-tree-item-label>{props.title}</void-tree-item-label>
+    <void-tree-item-description>{props.caption}</void-tree-item-description>
     <void-tree-item-meta>{number(props.count)}</void-tree-item-meta>
   </void-tree-item>
 );
@@ -405,10 +404,10 @@ const History: Component<{ service: Service; onRestore: (number: number) => void
                   prop:selected={v().number === current().number}
                   ref={voidOn('void-list-item', 'void-click', () => setPicked(v().number))}
                 >
-                  <span class="two-line">
+                  <void-row-text>
                     <span>{v().note}</span>
                     <span data-void-type="caption">Version {v().number}, {v().by}, {when(v().at)}</span>
-                  </span>
+                  </void-row-text>
                 </void-list-item>
               )}
             </For>
@@ -603,7 +602,7 @@ export const BundlesPage: Component<{ initial: string; onBack: () => void }> = (
                 <For each={pages.items()}>
                   {(h) => (
                     <void-row>
-                      <void-row-text><Identity who={h} caption={`${aboutHolder(h)}${who().trim() && given().has(h.id) ? ', has it' : ''}`} /></void-row-text>
+                      <Identity who={h} caption={`${aboutHolder(h)}${who().trim() && given().has(h.id) ? ', has it' : ''}`} />
                       <Show
                         when={given().has(h.id)}
                         fallback={<Button size="sm" label={`Give to ${h.name}`} onPress={() => give(h.id, true)}>Give</Button>}
