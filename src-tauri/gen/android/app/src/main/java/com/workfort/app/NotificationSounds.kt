@@ -4,11 +4,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,7 +20,7 @@ import java.io.File
  * Per-application notification sounds on Android: validated `.wav` files under
  * `files/notification-sounds/` exposed through the app's `FileProvider` (with a
  * read grant to `com.android.systemui`), and one `NotificationChannel` per app
- * and tier (active / passive) whose id is versioned by the sound's content
+ * and tier (critical / active / passive) whose id is versioned by the sound's content
  * hash. Rotating a sound creates a new channel and deletes the superseded one,
  * so the OS settings never collect stale entries.
  *
@@ -103,26 +105,26 @@ class NotificationSoundStore(context: Context) {
      * gets its own channel, created the first time it is used.
      */
     @Synchronized
-    fun channelFor(service: String, isActive: Boolean, sound: String? = null): String? {
+    fun channelFor(service: String, tier: NotificationTier, sound: String? = null): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
         val state = load(service) ?: return null
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return null
         val files = state.optJSONObject("files") ?: JSONObject()
         val keys = files.keys().asSequence().toSet()
-        val tierKey = NotificationSoundRules.tierKey(isActive, keys)
-        val key = NotificationSoundRules.soundKey(sound, isActive, keys)
+        val tierKey = NotificationSoundRules.tierKey(tier, keys)
+        val key = NotificationSoundRules.soundKey(sound, tier, keys)
         val hash = key?.let { files.optString(it) }
         if (
             state.optString("mode", NotificationSoundRules.MODE_APP) == NotificationSoundRules.MODE_APP &&
             hash != null && hash != tierKey?.let { files.optString(it) }
         ) {
-            val id = NotificationSoundRules.channelId(service, isActive, hash)
+            val id = NotificationSoundRules.channelId(service, tier, hash)
             val label = state.optString("label", service)
-            if (ensureChannel(nm, service, id, "$label: $key (${NotificationSoundRules.tierName(isActive)})", hash)) return id
+            if (ensureChannel(nm, service, id, "$label: $key (${tier.wireName})", hash)) return id
             // The sound file is missing: use the tier's channel.
         }
         val wanted = desiredChannels(service, state)
-        val id = wanted.keys.firstOrNull { NotificationSoundRules.isTier(it, isActive) } ?: return null
+        val id = wanted.keys.firstOrNull { NotificationSoundRules.channelTier(it) == tier } ?: return null
         if (nm.getNotificationChannel(id) == null) {
             reconcile(service, state)
         } else {
@@ -137,11 +139,11 @@ class NotificationSoundStore(context: Context) {
     fun hasService(service: String): Boolean = load(service) != null
 
     /** Sound file of `service`'s explicit [sound], else its tier, for pre-O notifications; `null` for the system sound. */
-    fun legacySoundUri(service: String, isActive: Boolean, sound: String? = null): Uri? {
+    fun legacySoundUri(service: String, tier: NotificationTier, sound: String? = null): Uri? {
         val state = load(service) ?: return null
         if (state.optString("mode") != NotificationSoundRules.MODE_APP) return null
         val files = state.optJSONObject("files") ?: return null
-        val key = NotificationSoundRules.soundKey(sound, isActive, files.keys().asSequence().toSet()) ?: return null
+        val key = NotificationSoundRules.soundKey(sound, tier, files.keys().asSequence().toSet()) ?: return null
         return fileUri(service, files.optString(key))
     }
 
@@ -164,14 +166,14 @@ class NotificationSoundStore(context: Context) {
         val files = state.optJSONObject("files") ?: JSONObject()
         val keys = files.keys().asSequence().toSet()
         val out = linkedMapOf<String, String?>()
-        for (active in listOf(true, false)) {
+        for (tier in NotificationTier.entries) {
             when (mode) {
                 NotificationSoundRules.MODE_MUTED ->
-                    out[NotificationSoundRules.channelId(service, active, "muted")] = null
+                    out[NotificationSoundRules.channelId(service, tier, "muted")] = null
                 NotificationSoundRules.MODE_APP -> {
-                    val key = NotificationSoundRules.tierKey(active, keys) ?: continue
+                    val key = NotificationSoundRules.tierKey(tier, keys) ?: continue
                     val hash = files.optString(key)
-                    out[NotificationSoundRules.channelId(service, active, hash)] = hash
+                    out[NotificationSoundRules.channelId(service, tier, hash)] = hash
                 }
             }
         }
@@ -187,8 +189,12 @@ class NotificationSoundStore(context: Context) {
         val label = state.optString("label", service)
         val wanted = desiredChannels(service, state)
         for ((id, hash) in wanted) {
-            val active = NotificationSoundRules.isTier(id, true)
-            ensureChannel(nm, service, id, if (active) "$label: direct messages & alerts" else "$label: activity", hash)
+            val name = when (NotificationSoundRules.channelTier(id)) {
+                NotificationTier.CRITICAL -> "$label: critical alerts"
+                NotificationTier.ACTIVE -> "$label: direct messages & alerts"
+                else -> "$label: activity"
+            }
+            ensureChannel(nm, service, id, name, hash)
         }
         deleteChannels(service, wanted.keys + explicitChannels(service, state))
         pruneFiles(service, state)
@@ -199,7 +205,7 @@ class NotificationSoundStore(context: Context) {
         if (state.optString("mode", NotificationSoundRules.MODE_APP) != NotificationSoundRules.MODE_APP) return emptySet()
         val files = state.optJSONObject("files") ?: return emptySet()
         return files.keys().asSequence().flatMap { key ->
-            sequenceOf(true, false).map { NotificationSoundRules.channelId(service, it, files.optString(key)) }
+            NotificationTier.entries.asSequence().map { NotificationSoundRules.channelId(service, it, files.optString(key)) }
         }.toSet()
     }
 
@@ -209,12 +215,17 @@ class NotificationSoundStore(context: Context) {
         // Also re-grants SystemUI read access: URI grants are revoked on reboot, channels persist.
         val uri = hash?.let { fileUri(service, it) ?: return false }
         if (nm.getNotificationChannel(id) != null) return true
-        val active = NotificationSoundRules.isTier(id, true)
+        val tier = NotificationSoundRules.channelTier(id)
         val channel = NotificationChannel(
             id,
             name,
-            if (active) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT,
+            if (tier == NotificationTier.CRITICAL || tier == NotificationTier.ACTIVE) {
+                NotificationManager.IMPORTANCE_HIGH
+            } else {
+                NotificationManager.IMPORTANCE_DEFAULT
+            },
         )
+        if (tier == NotificationTier.CRITICAL) styleCritical(channel, vibrate = uri != null)
         if (uri == null) {
             channel.setSound(null, null)
         } else {
@@ -254,5 +265,18 @@ class NotificationSoundStore(context: Context) {
         private const val PREFS_NAME = "workfort_notification_sounds"
         private const val DIR_NAME = "notification-sounds"
         private const val SYSTEM_UI = "com.android.systemui"
+        val CRITICAL_VIBRATION = longArrayOf(0, 600, 200, 600, 200, 900)
+
+        /** What sets every critical channel apart: the notification LED (on phones with one) and vibration. */
+        @RequiresApi(Build.VERSION_CODES.O)
+        fun styleCritical(channel: NotificationChannel, vibrate: Boolean = true) {
+            channel.description = "Stay until dismissed. To let them through Do Not Disturb, allow it here."
+            channel.enableLights(true)
+            channel.lightColor = Color.RED
+            if (vibrate) {
+                channel.enableVibration(true)
+                channel.vibrationPattern = CRITICAL_VIBRATION
+            }
+        }
     }
 }

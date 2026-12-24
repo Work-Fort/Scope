@@ -89,6 +89,8 @@ features = ["sync-secret-service", "crypto-rust"]
 # (tauri-plugin-notification's shim does not deliver clicks on freedesktop).
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4.11"
+# Critical toasts (critical_notify.rs): closing them and why they closed.
+zbus = "5"
 # Turns off element fullscreen on the main webview (webkit_fullscreen.rs); the
 # version wry uses.
 webkit2gtk = "2"

@@ -4,7 +4,6 @@ import {
   notifications,
   unreadCount,
   markAllRead,
-  markNotificationRead,
   notificationPanelOpen,
   toggleNotificationPanel,
   closeNotificationPanel,
@@ -13,25 +12,14 @@ import {
   isNotificationsSuppressed,
   setNotificationsMuted,
   setQuietHours,
-  type ShellNotification,
 } from '../stores/notifications';
 import { closeSidebar } from '../stores/theme';
-import { notificationRoute, openNotificationTarget } from '../lib/deep-link';
-import { useLocation, useNavigate, useParams } from '@solidjs/router';
+import { notificationRoute } from '../lib/deep-link';
+import { useOpenNotification } from '../lib/open-notification';
 import { voidOn } from '../lib/void-events';
 
 const NotificationBell: Component = () => {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const params = useParams<{ fort: string }>();
-
-  const handleClick = (n: ShellNotification) => {
-    if (n.id) {
-      markNotificationRead(n.id);
-    }
-    closeNotificationPanel();
-    openNotificationTarget(n, params.fort, location.pathname, navigate, location.search);
-  };
+  const handleClick = useOpenNotification();
 
   const handleOpen = () => {
     if (!notificationPanelOpen()) {
@@ -157,7 +145,12 @@ const NotificationBell: Component = () => {
             {(n) => {
               const content = (): JSX.Element => (
                 <>
-                  <div class="notification-item__title">{n.title}</div>
+                  <div class="notification-item__title">
+                    <Show when={n.urgency === 'critical'}>
+                      <void-badge color="error">Critical</void-badge>{' '}
+                    </Show>
+                    {n.title}
+                  </div>
                   <Show when={n.body}>
                     <div class="notification-item__body">{n.body}</div>
                   </Show>

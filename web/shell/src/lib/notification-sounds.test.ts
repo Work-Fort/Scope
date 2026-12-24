@@ -539,3 +539,16 @@ describe('per-app mute bridge', () => {
     expect(b.onMutedChange('flow', null)).toBeTypeOf('function');
   });
 });
+
+describe('critical urgency', () => {
+  it('falls back critical -> urgent -> default -> system', () => {
+    const all = { critical: '/ui/c.wav', urgent: '/ui/u.wav', default: '/ui/d.wav', mention: '/ui/m.wav' };
+    const { critical: _c, ...noCritical } = all;
+    expect(resolveSoundKey(undefined, 'critical', all)).toBe('critical');
+    expect(resolveSoundKey('mention', 'critical', all)).toBe('mention');
+    expect(resolveSoundKey('critical', 'critical', noCritical)).toBe('urgent');
+    expect(resolveSoundKey(undefined, 'critical', { default: '/ui/d.wav' })).toBe('default');
+    expect(resolveSoundKey(undefined, 'critical', {})).toBeNull();
+    expect(resolveSoundKey(undefined, 'active', all)).toBe('urgent');
+  });
+});

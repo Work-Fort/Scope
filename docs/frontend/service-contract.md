@@ -302,12 +302,15 @@ Set `workfort.common.v1.Notification.sound` to one of your keys. Scope
 resolves it with this fallback chain:
 
 1. the explicit `sound`, if you declared that key;
-2. the urgency key: `active` → `"urgent"`, `passive` → `"default"`;
+2. the urgency key: `critical` → `"critical"`, then `"urgent"`; `active` →
+   `"urgent"`; `passive` → `"default"`;
 3. `"default"`;
 4. the system default sound.
 
-On Android, each app gets two notification channels (active and passive)
-that play the `"urgent"` (else `"default"`) and `"default"` sounds; the
+On Android, each app gets a notification channel per urgency (critical,
+active and passive) that plays the sound of that chain; a critical
+notification without an app sound uses the shared "Critical alerts"
+channel (`workfort_critical`), which has a sound of its own. The
 channel ids are versioned by the sound's content hash, so changing a sound
 replaces the channel instead of leaving stale entries in the system
 settings. A notification with an explicit `sound` that differs from its
@@ -475,8 +478,23 @@ Every frame is one JSON text message. Unknown `type`s are ignored.
 - `channel` / `channel_uuid`: the source the notification belongs to. A
   later `dismiss` frame matches notifications by `channel_uuid` (else by
   `channel`), so set them if you will send `dismiss`.
-- `urgency`: `active` or `passive` (default). `sound`: see
-  [Notification sounds](#notification-sounds).
+- `urgency`: `passive` (default), `active` or `critical`. Any other value is
+  shown as `active`. `sound`: see [Notification sounds](#notification-sounds).
+
+`critical` is for what a person must see soon. Such a notification:
+
+- stays on screen (in-app alert, pinned desktop toast, Android tray) and
+  unread until the user opens or dismisses it, or your `dismiss` frame says it
+  was read elsewhere. "Mark all read" and opening the bell leave it unread;
+- alerts again every 90 seconds until then. The user changes the interval in
+  Settings → Notifications (steps of 30 seconds, 0 is off);
+- comes through quiet hours. The global mute silences it, unless the user
+  turned on **Allow critical alerts while muted**.
+
+![A critical alert over an app, light theme](images/critical-alert-light.png)
+![A critical alert over an app, dark theme](images/critical-alert-dark.png)
+![Critical alert settings on Android, light theme](images/critical-settings-light.png)
+![Critical alert settings on Android, dark theme](images/critical-settings-dark.png)
 
 ### `{"type":"dismiss"}` (`workfort.common.v1.NotificationDismissed`)
 

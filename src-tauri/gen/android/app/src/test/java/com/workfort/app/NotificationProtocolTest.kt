@@ -364,4 +364,28 @@ class NotificationProtocolTest {
         assertNull(sound("\"\""))
         assertNull(sound("null"))
     }
+
+    private fun tierOf(urgencyField: String): NotificationTier = NotificationProtocol.tier(
+        NotificationProtocol.parseIncomingFrame("""{"id":1,"title":"t"$urgencyField}""") as IncomingFrame.Message,
+    )
+
+    @Test
+    fun urgencyMapsToATier() {
+        assertEquals(NotificationTier.CRITICAL, tierOf(""","urgency":"critical""""))
+        assertEquals(NotificationTier.ACTIVE, tierOf(""","urgency":"active""""))
+        assertEquals(NotificationTier.PASSIVE, tierOf(""","urgency":"passive""""))
+        assertEquals(NotificationTier.PASSIVE, tierOf(""))
+        assertEquals(NotificationTier.PASSIVE, tierOf(""","urgency":"""""))
+        // A tier added after this version is shown as active, not dropped.
+        assertEquals(NotificationTier.ACTIVE, tierOf(""","urgency":"emergency""""))
+    }
+
+    @Test
+    fun parsesTheProtoCriticalSample() {
+        val msg = parseSample("notification_critical") as IncomingFrame.Message
+        assertEquals(98767L, msg.id)
+        assertEquals("critical", msg.sound)
+        assertEquals(NotificationTier.CRITICAL, NotificationProtocol.tier(msg))
+        assertTrue(NotificationProtocol.isUrgent(msg))
+    }
 }

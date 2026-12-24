@@ -1,4 +1,5 @@
 import { createSyncSignal } from '../lib/sync-signal';
+import type { Urgency } from '../lib/urgency';
 import {
   getAndroidNotificationPreferences,
   setAndroidNotificationPreferences,
@@ -19,7 +20,7 @@ export interface ShellNotification {
   service: string;
   title: string;
   body?: string;
-  urgency: 'passive' | 'active';
+  urgency: Urgency;
   route?: string;
   /** Upstream message ID; with the channel fields, builds a chat route when `route` is absent. */
   source_id?: number;
@@ -36,6 +37,17 @@ export interface ShellNotification {
 const PREFS_STORAGE_KEY = 'wf-notification-prefs';
 const DEFAULT_START = '22:00';
 const DEFAULT_END = '07:00';
+/** The repeat interval of critical alerts changes in steps of this many seconds. */
+export const CRITICAL_REPEAT_STEP_SECONDS = 30;
+export const CRITICAL_REPEAT_MAX_SECONDS = 3600;
+const DEFAULT_CRITICAL_REPEAT_SECONDS = 90;
+
+/** The nearest whole step from 0 (off) to the maximum. `NotificationPreferences.kt` rounds the same way. */
+export function normalizeCriticalRepeat(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_CRITICAL_REPEAT_SECONDS;
+  const steps = Math.round(raw / CRITICAL_REPEAT_STEP_SECONDS);
+  return Math.min(CRITICAL_REPEAT_MAX_SECONDS, Math.max(0, steps * CRITICAL_REPEAT_STEP_SECONDS));
+}
 
 function parseTimeMinutes(raw: unknown, fallbackMinutes: number): number {
   if (typeof raw !== 'string') return fallbackMinutes;
@@ -77,6 +89,9 @@ function normalizePrefs(raw?: Partial<NotificationPreferences> | null): Notifica
     quietHoursEnabled: Boolean(raw?.quietHoursEnabled),
     quietStart: normalizeTime(raw?.quietStart, DEFAULT_START),
     quietEnd: normalizeTime(raw?.quietEnd, DEFAULT_END),
+    criticalWhileMuted: Boolean(raw?.criticalWhileMuted),
+    criticalRepeatSeconds: normalizeCriticalRepeat(raw?.criticalRepeatSeconds),
+    criticalFlash: Boolean(raw?.criticalFlash),
   };
 }
 
@@ -134,6 +149,30 @@ export const notificationSuppressionReason = (): 'muted' | 'quiet_hours' | null 
 
 export const isNotificationsSuppressed = (): boolean => notificationSuppressionReason() !== null;
 
+/**
+ * Whether a notification of this urgency must stay silent now. Critical ones
+ * ignore quiet hours, and also the mute if the user allowed that.
+ */
+export function isUrgencySuppressed(urgency: string | undefined): boolean {
+  if (urgency !== 'critical') return isNotificationsSuppressed();
+  const prefs = prefsSignal();
+  return prefs.muted && !prefs.criticalWhileMuted;
+}
+
+export function setCriticalWhileMuted(criticalWhileMuted: boolean): void {
+  saveNotificationPrefs({ ...prefsSignal(), criticalWhileMuted });
+}
+
+/** Seconds between repeats of an unread critical alert, rounded to a whole step; 0 is off. */
+export function setCriticalRepeatSeconds(criticalRepeatSeconds: number): void {
+  saveNotificationPrefs({ ...prefsSignal(), criticalRepeatSeconds });
+}
+
+/** Android: blink the camera light with critical alerts. */
+export function setCriticalFlash(criticalFlash: boolean): void {
+  saveNotificationPrefs({ ...prefsSignal(), criticalFlash });
+}
+
 export function setNotificationsMuted(muted: boolean): void {
   saveNotificationPrefs({ ...prefsSignal(), muted });
 }
@@ -157,6 +196,8 @@ export function closeNotificationPanel(): void { setPanelOpen(false); }
 export function toggleNotificationPanel(): void { setPanelOpen((open) => !open); }
 
 export const notifications = (): ShellNotification[] => bell().list;
+/** Unread critical notifications, newest first. */
+export const criticalNotifications = (): ShellNotification[] => bell().critical;
 export const unreadCount = (): number => bell().unread;
 
 /** Bumped by every local change, so a list requested before it is known to be out of date. */
@@ -202,7 +243,7 @@ export function applyNotificationsRead(update: NotificationsReadUpdate): void {
 
 /** Mark a single notification read (e.g. when the user clicks it). */
 export function markNotificationRead(id: number): void {
-  const target = bell().list.find((n) => n.id === id);
+  const target = [...bell().critical, ...bell().list].find((n) => n.id === id);
   if (!target || target.read) return;
   applyNotificationsRead({ read_ids: [id] });
 
@@ -242,7 +283,7 @@ async function load(): Promise<void> {
         reloadWanted = true;
         continue;
       }
-      setBell((s) => applySnapshot(s, data.notifications ?? [], Number(data.unread ?? 0)));
+      setBell((s) => applySnapshot(s, data.notifications ?? [], Number(data.unread ?? 0), data.critical));
     }
   } catch {
     // Silently ignore -- live events will deliver new ones.

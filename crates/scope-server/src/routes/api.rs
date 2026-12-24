@@ -179,6 +179,9 @@ pub struct NotificationQuery {
     before_id: Option<i64>,
 }
 
+/// Most unread critical notifications sent with a list.
+const MAX_CRITICAL: i64 = 100;
+
 fn default_limit() -> i64 {
     20
 }
@@ -195,6 +198,7 @@ pub async fn list_notifications(
         Ok(notifications) => Json(serde_json::json!({
             "notifications": notifications,
             "unread": state.store.unread_count().await.unwrap_or(0),
+            "critical": state.store.list_unread_critical(MAX_CRITICAL).await.unwrap_or_default(),
         }))
         .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

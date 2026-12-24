@@ -82,6 +82,11 @@
             android:exported="false" />
 
         <receiver
+            android:name=".CriticalDismissReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <receiver
             android:name=".BootReceiver"
             android:enabled="true"
             android:exported="true">

@@ -15,6 +15,8 @@ mod bell_events;
 #[cfg(any(desktop, target_os = "android"))]
 mod bell_routes;
 #[cfg(desktop)]
+mod critical_notify;
+#[cfg(desktop)]
 mod desktop_notify;
 #[cfg(desktop)]
 mod device_bridge;
@@ -230,6 +232,8 @@ async fn proxy_http(
 /// `workfort://open-route` with `route`. The frontend applies mute/quiet-hours/focus
 /// gating before calling this. `silent` suppresses the notification server's
 /// own sound when Scope already played the app's notification sound.
+/// `critical_id` (store row id) raises a critical toast instead: see
+/// [`critical_notify`].
 #[tauri::command]
 fn show_desktop_notification(
     app: tauri::AppHandle,
@@ -237,16 +241,32 @@ fn show_desktop_notification(
     body: Option<String>,
     route: Option<String>,
     silent: Option<bool>,
+    critical_id: Option<i64>,
 ) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        desktop_notify::show(&app, title, body, route, silent.unwrap_or(false))
+        let silent = silent.unwrap_or(false);
+        match critical_id {
+            Some(id) => critical_notify::show(&app, id, title, body, route, silent),
+            None => desktop_notify::show(&app, title, body, route, silent),
+        }
     }
     #[cfg(not(desktop))]
     {
-        let _ = (app, title, body, route, silent);
+        let _ = (app, title, body, route, silent, critical_id);
         Err("desktop notifications are not supported on this platform".into())
     }
+}
+
+/// Takes down the pinned toasts of critical notifications (store row ids) that
+/// were opened, dismissed or read elsewhere. `none_left` also ends the
+/// taskbar's request for attention.
+#[tauri::command]
+fn close_critical_notifications(app: tauri::AppHandle, ids: Vec<i64>, none_left: bool) {
+    #[cfg(desktop)]
+    critical_notify::close(&app, &ids, none_left);
+    #[cfg(not(desktop))]
+    let _ = (app, ids, none_left);
 }
 
 /// Opens an http(s) URL in the user's default browser (desktop sign-in; on
@@ -369,6 +389,7 @@ pub fn run() {
             open_external_url,
             external_links::open_link,
             show_desktop_notification,
+            close_critical_notifications,
             cancel_oidc_loopback,
             #[cfg(desktop)]
             provider_signin::start_provider_sign_in,

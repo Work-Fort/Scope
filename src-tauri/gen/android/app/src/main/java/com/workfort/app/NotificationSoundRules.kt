@@ -29,19 +29,19 @@ object NotificationSoundRules {
         else -> MODE_APP
     }
 
-    /** Sound key a channel tier plays: `urgent` then `default` for active, `default` for passive. */
-    fun tierKey(isActive: Boolean, keys: Set<String>): String? = when {
-        isActive && "urgent" in keys -> "urgent"
-        "default" in keys -> "default"
-        else -> null
-    }
+    /** Sound key a channel tier plays: `critical` -> `urgent` -> `default`, starting at the tier's own. */
+    fun tierKey(tier: NotificationTier, keys: Set<String>): String? = when (tier) {
+        NotificationTier.CRITICAL -> listOf("critical", "urgent", "default")
+        NotificationTier.ACTIVE -> listOf("urgent", "default")
+        NotificationTier.PASSIVE -> listOf("default")
+    }.firstOrNull { it in keys }
 
     /**
      * Sound key a notification plays: the explicit `sound` when the app has it, else the
      * tier's [tierKey]; `null` for the system sound.
      */
-    fun soundKey(explicit: String?, isActive: Boolean, keys: Set<String>): String? =
-        explicit?.takeIf { it in keys } ?: tierKey(isActive, keys)
+    fun soundKey(explicit: String?, tier: NotificationTier, keys: Set<String>): String? =
+        explicit?.takeIf { it in keys } ?: tierKey(tier, keys)
 
     /** Service name as a channel-id / directory fragment (never contains `.`). */
     fun channelService(service: String): String =
@@ -50,15 +50,16 @@ object NotificationSoundRules {
 
     fun servicePrefix(service: String): String = "$CHANNEL_PREFIX${channelService(service)}."
 
-    /** Channel id of one app tier (`wf_snd.<service>.<active|passive>.<version>`), versioned by content hash or `muted`. */
-    fun channelId(service: String, isActive: Boolean, version: String): String =
-        "${servicePrefix(service)}${tierName(isActive)}.${version.take(16)}"
+    /** Channel id of one app tier (`wf_snd.<service>.<critical|active|passive>.<version>`), versioned by content hash or `muted`. */
+    fun channelId(service: String, tier: NotificationTier, version: String): String =
+        "${servicePrefix(service)}${tier.wireName}.${version.take(16)}"
 
-    fun tierName(isActive: Boolean): String = if (isActive) "active" else "passive"
-
-    /** Whether `channelId` is the given tier of some app channel. */
-    fun isTier(channelId: String, isActive: Boolean): Boolean =
-        channelId.startsWith(CHANNEL_PREFIX) && channelId.split('.').getOrNull(2) == tierName(isActive)
+    /** The tier of an app channel; `null` for any other channel. */
+    fun channelTier(channelId: String): NotificationTier? {
+        if (!channelId.startsWith(CHANNEL_PREFIX)) return null
+        val name = channelId.split('.').getOrNull(2)
+        return NotificationTier.entries.firstOrNull { it.wireName == name }
+    }
 
     fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

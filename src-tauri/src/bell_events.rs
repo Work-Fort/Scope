@@ -28,6 +28,9 @@ pub struct BellNotification {
     pub body: Option<String>,
     pub urgency: scope_core::domain::Urgency,
     pub route: Option<String>,
+    /// Upstream message id, as in `/api/notifications`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<i64>,
     pub channel: Option<String>,
     pub from: Option<String>,
     pub created_at: String,
@@ -60,6 +63,7 @@ impl From<SubscriberEvent> for BellEvent {
                     body: n.body,
                     urgency: n.urgency,
                     route: n.route,
+                    source_id: n.source_id,
                     channel: delivery.channel,
                     from: delivery.from,
                     created_at: n.created_at.to_rfc3339(),

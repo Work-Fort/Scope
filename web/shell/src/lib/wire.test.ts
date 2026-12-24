@@ -257,7 +257,7 @@ describe('workfort.common.v1.Notification', () => {
       id: 1,
       service: 'hive',
       title: 't',
-      urgency: 'passive',
+      urgency: 'active',
       read: false,
       created_at: '2026-12-17T11:00:00.000Z',
     });

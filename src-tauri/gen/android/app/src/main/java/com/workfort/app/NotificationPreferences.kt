@@ -10,6 +10,12 @@ data class NotificationPrefs(
     val quietHoursEnabled: Boolean = false,
     val quietStart: String = NotificationSchedule.DEFAULT_START,
     val quietEnd: String = NotificationSchedule.DEFAULT_END,
+    /** Critical notifications still alert while [muted]. */
+    val criticalWhileMuted: Boolean = false,
+    /** Seconds between reminders of an unread critical notification; 0 = off. */
+    val criticalRepeatSeconds: Int = NotificationSchedule.DEFAULT_CRITICAL_REPEAT_SECONDS,
+    /** Blink the rear camera flash for critical notifications. */
+    val criticalFlash: Boolean = false,
 )
 
 /**
@@ -21,6 +27,15 @@ object NotificationSchedule {
     const val DEFAULT_END = "07:00"
     const val DEFAULT_START_MINUTES = 22 * 60
     const val DEFAULT_END_MINUTES = 7 * 60
+    const val DEFAULT_CRITICAL_REPEAT_SECONDS = 90
+    const val CRITICAL_REPEAT_STEP_SECONDS = 30
+    const val MAX_CRITICAL_REPEAT_SECONDS = 3600
+
+    /** Clamps to 0..3600 and rounds to the nearest 30 seconds. */
+    fun normalizeCriticalRepeat(seconds: Int): Int {
+        val step = CRITICAL_REPEAT_STEP_SECONDS
+        return (seconds.coerceIn(0, MAX_CRITICAL_REPEAT_SECONDS) + step / 2) / step * step
+    }
 
     fun parseTimeMinutes(raw: String?, fallbackMinutes: Int): Int {
         if (raw.isNullOrBlank()) return fallbackMinutes
@@ -62,6 +77,16 @@ object NotificationSchedule {
         return if (isWithinQuietHours(nowMinutes, start, end)) "quiet_hours" else null
     }
 
+    /**
+     * Like [suppressionReason] for one notification: a critical one ignores quiet hours,
+     * and also the mute when the user allowed that.
+     */
+    fun suppressionReason(prefs: NotificationPrefs, nowMinutes: Int, critical: Boolean): String? = when {
+        !critical -> suppressionReason(prefs, nowMinutes)
+        prefs.muted && !prefs.criticalWhileMuted -> "muted"
+        else -> null
+    }
+
     fun shouldSuppress(prefs: NotificationPrefs, nowMinutes: Int): Boolean =
         suppressionReason(prefs, nowMinutes) != null
 }
@@ -85,6 +110,11 @@ class NotificationPreferencesStore(context: Context) {
             quietHoursEnabled = quietEnabled,
             quietStart = quietStart,
             quietEnd = quietEnd,
+            criticalWhileMuted = prefs.getBoolean(KEY_CRITICAL_WHILE_MUTED, false),
+            criticalRepeatSeconds = NotificationSchedule.normalizeCriticalRepeat(
+                prefs.getInt(KEY_CRITICAL_REPEAT, NotificationSchedule.DEFAULT_CRITICAL_REPEAT_SECONDS),
+            ),
+            criticalFlash = prefs.getBoolean(KEY_CRITICAL_FLASH, false),
         )
     }
 
@@ -100,12 +130,18 @@ class NotificationPreferencesStore(context: Context) {
                 next.quietEnd,
                 NotificationSchedule.DEFAULT_END,
             ),
+            criticalWhileMuted = next.criticalWhileMuted,
+            criticalRepeatSeconds = NotificationSchedule.normalizeCriticalRepeat(next.criticalRepeatSeconds),
+            criticalFlash = next.criticalFlash,
         )
         prefs.edit()
             .putBoolean(KEY_MUTED, normalized.muted)
             .putBoolean(KEY_QUIET_ENABLED, normalized.quietHoursEnabled)
             .putString(KEY_QUIET_START, normalized.quietStart)
             .putString(KEY_QUIET_END, normalized.quietEnd)
+            .putBoolean(KEY_CRITICAL_WHILE_MUTED, normalized.criticalWhileMuted)
+            .putInt(KEY_CRITICAL_REPEAT, normalized.criticalRepeatSeconds)
+            .putBoolean(KEY_CRITICAL_FLASH, normalized.criticalFlash)
             .apply()
         return normalized
     }
@@ -134,6 +170,9 @@ class NotificationPreferencesStore(context: Context) {
             } else {
                 current.quietEnd
             },
+            criticalWhileMuted = obj.optBoolean("criticalWhileMuted", current.criticalWhileMuted),
+            criticalRepeatSeconds = obj.optInt("criticalRepeatSeconds", current.criticalRepeatSeconds),
+            criticalFlash = obj.optBoolean("criticalFlash", current.criticalFlash),
         )
         return save(next)
     }
@@ -143,8 +182,8 @@ class NotificationPreferencesStore(context: Context) {
         return cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
     }
 
-    fun suppressionReasonNow(): String? =
-        NotificationSchedule.suppressionReason(load(), currentMinutesOfDay())
+    fun suppressionReasonNow(critical: Boolean = false): String? =
+        NotificationSchedule.suppressionReason(load(), currentMinutesOfDay(), critical)
 
     fun isSuppressedNow(): Boolean = suppressionReasonNow() != null
 
@@ -156,6 +195,9 @@ class NotificationPreferencesStore(context: Context) {
             put("quietHoursEnabled", current.quietHoursEnabled)
             put("quietStart", current.quietStart)
             put("quietEnd", current.quietEnd)
+            put("criticalWhileMuted", current.criticalWhileMuted)
+            put("criticalRepeatSeconds", current.criticalRepeatSeconds)
+            put("criticalFlash", current.criticalFlash)
             put("suppressedNow", reason != null)
             put("suppressionReason", reason ?: JSONObject.NULL)
         }.toString()
@@ -167,5 +209,8 @@ class NotificationPreferencesStore(context: Context) {
         private const val KEY_QUIET_ENABLED = "quiet_hours_enabled"
         private const val KEY_QUIET_START = "quiet_start"
         private const val KEY_QUIET_END = "quiet_end"
+        private const val KEY_CRITICAL_WHILE_MUTED = "critical_while_muted"
+        private const val KEY_CRITICAL_REPEAT = "critical_repeat_seconds"
+        private const val KEY_CRITICAL_FLASH = "critical_flash"
     }
 }

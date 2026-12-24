@@ -11,6 +11,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.media.AudioAttributes
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
@@ -74,6 +76,12 @@ class SharkfinNotificationService : Service() {
     private val postedLock = Any()
     private val postedNotifications = ArrayDeque<PostedNotification>()
 
+    /** Guards [criticals], and posting and cancelling its notifications, so a reminder never revives a dismissed one. */
+    private val criticalLock = Any()
+    private lateinit var criticals: CriticalRepeat<Notification>
+    private lateinit var criticalFlash: CriticalFlash
+    private val criticalCheck = Runnable { remindCritical() }
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -98,8 +106,13 @@ class SharkfinNotificationService : Service() {
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
+        criticals = CriticalRepeat(prefsStore.load().criticalRepeatSeconds)
+        criticalFlash = CriticalFlash(this)
+
         createNotificationChannels()
+        adoptCriticals()
         isRunning = true
+        instance = this
 
         val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
@@ -126,7 +139,17 @@ class SharkfinNotificationService : Service() {
                 handleDozeHeartbeat()
                 return START_STICKY
             }
+            ACTION_CRITICAL_REPEAT -> {
+                remindCritical()
+                // Restarted by the alarm: connect the streams as well.
+                if (streams.isEmpty()) handleDozeHeartbeat()
+                return START_STICKY
+            }
             ACTION_REFRESH_STATUS -> {
+                synchronized(criticalLock) {
+                    criticals.setInterval(prefsStore.load().criticalRepeatSeconds, SystemClock.elapsedRealtime())
+                    scheduleCriticalCheck()
+                }
                 if (isConnected) {
                     updateServiceNotification(connectedStatusText())
                 }
@@ -169,7 +192,14 @@ class SharkfinNotificationService : Service() {
     override fun onDestroy() {
         isRunning = false
         isConnected = false
+        if (instance === this) instance = null
         cancelHeartbeat()
+        // The tray keeps the notifications; a restarted service adopts them.
+        synchronized(criticalLock) {
+            criticals.clear()
+            scheduleCriticalCheck()
+        }
+        criticalFlash.stop()
         unregisterNetworkObserver()
         closeAllStreams("service stopped")
         super.onDestroy()
@@ -186,6 +216,7 @@ class SharkfinNotificationService : Service() {
 
     private fun stopForegroundServiceCleanly() {
         cancelHeartbeat()
+        cancelCriticals { it.clear() }
         closeAllStreams("signed out")
         isConnected = false
         isRunning = false
@@ -402,7 +433,8 @@ class SharkfinNotificationService : Service() {
                 sessionStore.updateServiceCursor(stream.service, frame.id)
             }
         }
-        val suppressionReason = prefsStore.suppressionReasonNow()
+        val critical = NotificationProtocol.tier(frame) == NotificationTier.CRITICAL
+        val suppressionReason = prefsStore.suppressionReasonNow(critical)
         if (suppressionReason != null) {
             Log.i(TAG, "Suppressed notification ${stream.service} id=${frame.id} channel=${frame.channel ?: "-"} reason=$suppressionReason")
             return
@@ -510,15 +542,100 @@ class SharkfinNotificationService : Service() {
         alarmManager.cancel(heartbeatPendingIntent())
     }
 
-    private fun heartbeatPendingIntent(): PendingIntent {
+    private fun heartbeatPendingIntent(): PendingIntent = servicePendingIntent(ACTION_HEARTBEAT, 100)
+
+    private fun servicePendingIntent(serviceAction: String, requestCode: Int): PendingIntent {
         val intent = Intent(this, SharkfinNotificationService::class.java).apply {
-            action = ACTION_HEARTBEAT
+            action = serviceAction
         }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(this, 100, intent, flags)
+            PendingIntent.getForegroundService(this, requestCode, intent, flags)
         } else {
-            PendingIntent.getService(this, 100, intent, flags)
+            PendingIntent.getService(this, requestCode, intent, flags)
+        }
+    }
+
+    /** Tracks the critical notifications a previous instance of this service left in the tray. */
+    private fun adoptCriticals() {
+        val active = try {
+            getSystemService(NotificationManager::class.java).activeNotifications
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Could not read the active notifications: ${e.javaClass.simpleName}")
+            return
+        }
+        synchronized(criticalLock) {
+            for (posted in active.sortedBy { it.postTime }) {
+                val ref = CriticalRef.from(posted.notification.extras) ?: continue
+                trackCritical(ref.copy(notifId = posted.id), posted.notification)
+            }
+        }
+    }
+
+    /** Call with [criticalLock] held. */
+    private fun trackCritical(ref: CriticalRef, notification: Notification) {
+        criticals.add(
+            CriticalRepeat.Entry(ref.notifId, ref.service, ref.channel, ref.messageId, notification),
+            SystemClock.elapsedRealtime(),
+        )
+        scheduleCriticalCheck()
+    }
+
+    /** Stops the reminders of what [select] removes, and takes those notifications out of the tray. */
+    private fun cancelCriticals(select: (CriticalRepeat<Notification>) -> List<Int>): Int =
+        synchronized(criticalLock) {
+            val gone = select(criticals)
+            val nm = NotificationManagerCompat.from(this)
+            gone.forEach { nm.cancel(it) }
+            if (gone.isNotEmpty()) scheduleCriticalCheck()
+            gone.size
+        }
+
+    /**
+     * Alerts again for the newest unread critical notification if that is due. The handler
+     * and the alarm (for when the phone sleeps) both call this; only the first one alerts.
+     */
+    private fun remindCritical() {
+        var alerted = false
+        synchronized(criticalLock) {
+            val due = criticals.poll(SystemClock.elapsedRealtime())
+            if (due != null && canPostNotifications() && prefsStore.suppressionReasonNow(critical = true) == null) {
+                holdAwakeForAlert()
+                // Same id: it alerts again in place instead of adding another notification.
+                NotificationManagerCompat.from(this).notify(due.notifId, due.payload)
+                alerted = true
+            }
+            scheduleCriticalCheck()
+        }
+        if (alerted) flashForCritical()
+    }
+
+    private fun flashForCritical() {
+        if (prefsStore.load().criticalFlash) criticalFlash.pulse()
+    }
+
+    /** Keeps the CPU up long enough to alert and blink the flash; released by its timeout. */
+    private fun holdAwakeForAlert() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "workfort:critical_alert").acquire(3_000L)
+    }
+
+    /** Sets, moves or cancels both reminder timers. Call with [criticalLock] held. */
+    private fun scheduleCriticalCheck() {
+        mainHandler.removeCallbacks(criticalCheck)
+        val pi = servicePendingIntent(ACTION_CRITICAL_REPEAT, 101)
+        val delayMs = criticals.delayMs(SystemClock.elapsedRealtime())
+        if (delayMs == null) {
+            alarmManager.cancel(pi)
+            return
+        }
+        mainHandler.postDelayed(criticalCheck, delayMs)
+        val triggerAt = SystemClock.elapsedRealtime() + delayMs
+        try {
+            // Allowed without a permission while the app is exempt from battery optimization.
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
         }
     }
 
@@ -573,6 +690,23 @@ class SharkfinNotificationService : Service() {
 
         nm.createNotificationChannel(
             NotificationChannel(
+                CHANNEL_CRITICAL,
+                "Critical alerts",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                NotificationSoundStore.styleCritical(this)
+                setSound(
+                    criticalSoundUri(),
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+            },
+        )
+
+        nm.createNotificationChannel(
+            NotificationChannel(
                 CHANNEL_URGENT,
                 "Direct messages & mentions",
                 NotificationManager.IMPORTANCE_HIGH,
@@ -591,6 +725,8 @@ class SharkfinNotificationService : Service() {
             },
         )
     }
+
+    private fun criticalSoundUri(): Uri = Uri.parse("android.resource://$packageName/${R.raw.critical_alert}")
 
     private fun buildServiceNotification(status: String): Notification {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -626,22 +762,29 @@ class SharkfinNotificationService : Service() {
 
     private fun postIncomingNotification(streamService: String, msg: IncomingFrame.Message) {
         if (!canPostNotifications()) return
-        val isActive = NotificationProtocol.isUrgent(msg)
+        val tier = NotificationProtocol.tier(msg)
+        val critical = tier == NotificationTier.CRITICAL
         // Per-app sound channels: Sharkfin may be listed under either catalog name.
         val service = if (streamService == FortNotificationStreams.SHARKFIN) {
             SERVICE_NAMES.firstOrNull { soundStore.hasService(it) } ?: SERVICE_NAMES.first()
         } else {
             streamService
         }
-        val channelId = soundStore.channelFor(service, isActive, msg.sound)
-            ?: if (isActive) CHANNEL_URGENT else CHANNEL_PASSIVE
+        val channelId = soundStore.channelFor(service, tier, msg.sound)
+            ?: when (tier) {
+                NotificationTier.CRITICAL -> CHANNEL_CRITICAL
+                NotificationTier.ACTIVE -> CHANNEL_URGENT
+                NotificationTier.PASSIVE -> CHANNEL_PASSIVE
+            }
         val route = FortNotificationStreams.routeFor(streamService, msg)
         val notifId = FortNotificationStreams.notificationId(streamService, msg.id)
             ?: notificationIdGen.incrementAndGet()
+        val ref = if (critical) CriticalRef(notifId, streamService, msg.id, msg.channel) else null
         val openIntent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             data = Uri.parse("workfort://open?route=${Uri.encode(route)}")
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            ref?.let { putExtras(it.toBundle()) }
         }
         val pi = PendingIntent.getActivity(
             this,
@@ -657,13 +800,19 @@ class SharkfinNotificationService : Service() {
             .setContentIntent(pi)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
-            .setPriority(if (isActive) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(
+                when (tier) {
+                    NotificationTier.CRITICAL -> NotificationCompat.PRIORITY_MAX
+                    NotificationTier.ACTIVE -> NotificationCompat.PRIORITY_HIGH
+                    NotificationTier.PASSIVE -> NotificationCompat.PRIORITY_DEFAULT
+                },
+            )
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
 
-        // Per-app cooldown: a burst from one app alerts once.
+        // Per-app cooldown: a burst from one app alerts once. Critical ones always alert.
         val now = SystemClock.elapsedRealtime()
         val last = lastAlertAt[service]
-        if (last != null && now - last < SOUND_COOLDOWN_MS) {
+        if (!critical && last != null && now - last < SOUND_COOLDOWN_MS) {
             builder.setSilent(true)
         } else {
             lastAlertAt[service] = now
@@ -671,13 +820,41 @@ class SharkfinNotificationService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             when {
                 soundStore.isMuted(service) -> builder.setSilent(true)
-                else -> soundStore.legacySoundUri(service, isActive, msg.sound)?.let { builder.setSound(it) }
+                else -> (
+                    soundStore.legacySoundUri(service, tier, msg.sound)
+                        ?: if (critical) criticalSoundUri() else null
+                    )?.let { builder.setSound(it) }
+            }
+            if (critical) {
+                builder.setLights(Color.RED, 500, 500)
+                if (!soundStore.isMuted(service)) builder.setVibrate(NotificationSoundStore.CRITICAL_VIBRATION)
             }
         }
 
         if (!msg.body.isNullOrEmpty()) {
             builder.setContentText(msg.body)
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(msg.body))
+        }
+
+        if (ref != null) {
+            val dismissIntent = Intent(this, CriticalDismissReceiver::class.java).putExtras(ref.toBundle())
+            builder.addExtras(ref.toBundle())
+            builder.setDeleteIntent(
+                PendingIntent.getBroadcast(
+                    this,
+                    notifId,
+                    dismissIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
+            holdAwakeForAlert()
+            synchronized(criticalLock) {
+                val notification = builder.build()
+                NotificationManagerCompat.from(this).notify(notifId, notification)
+                trackCritical(ref, notification)
+            }
+            flashForCritical()
+            return
         }
 
         if (!msg.channel.isNullOrEmpty() && msg.id > 0L) {
@@ -697,6 +874,10 @@ class SharkfinNotificationService : Service() {
     }
 
     private fun cancelNotificationsForChannel(service: String, channel: String, upToId: Long) {
+        val criticalCount = cancelCriticals { it.dismissChannel(service, channel, upToId) }
+        if (criticalCount > 0) {
+            Log.i(TAG, "Dismissed $criticalCount critical notification(s) for $service channel=$channel up_to_id=$upToId")
+        }
         val toCancel = mutableListOf<Int>()
         synchronized(postedLock) {
             val iter = postedNotifications.iterator()
@@ -746,6 +927,7 @@ class SharkfinNotificationService : Service() {
     companion object {
         private const val TAG = "SharkfinNotifService"
         private const val CHANNEL_SERVICE = "workfort_service"
+        private const val CHANNEL_CRITICAL = "workfort_critical"
         private const val CHANNEL_URGENT = "workfort_urgent"
         private const val CHANNEL_PASSIVE = "workfort_passive"
         private const val NOTIF_ID_SERVICE = 1001
@@ -765,6 +947,27 @@ class SharkfinNotificationService : Service() {
         const val ACTION_HEARTBEAT = "com.workfort.app.action.HEARTBEAT"
         const val ACTION_REFRESH_STATUS = "com.workfort.app.action.REFRESH_STATUS"
         const val ACTION_UPDATE_AUTH = "com.workfort.app.action.UPDATE_NOTIFICATION_AUTH"
+
+        /** Reminder alarm of the unread critical notifications. */
+        const val ACTION_CRITICAL_REPEAT = "com.workfort.app.action.CRITICAL_REPEAT"
+
+        /** The running service; set between `onCreate` and `onDestroy`. */
+        @Volatile private var instance: SharkfinNotificationService? = null
+
+        /** The user tapped or swiped away the critical notification [notifId]. */
+        fun criticalHandled(notifId: Int) {
+            instance?.cancelCriticals { it.dismissNotification(notifId) }
+        }
+
+        /** The critical notification of [service]'s message [messageId] was read in the shell. */
+        fun dismissCritical(context: Context, service: String, messageId: Long) {
+            val dismissed = instance?.cancelCriticals { it.dismissMessage(service, messageId) } ?: 0
+            if (dismissed == 0) {
+                // Not tracked (the service is not running): it may still be in the tray.
+                FortNotificationStreams.notificationId(service, messageId)
+                    ?.let { NotificationManagerCompat.from(context).cancel(it) }
+            }
+        }
 
         @Volatile var isRunning: Boolean = false
             private set

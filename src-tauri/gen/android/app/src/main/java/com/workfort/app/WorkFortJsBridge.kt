@@ -132,6 +132,16 @@ class WorkFortJsBridge(private val activity: MainActivity) {
         return store.toJson()
     }
 
+    /**
+     * The shell's critical notification of `service`'s message `sourceId` was opened, dismissed
+     * or read: removes it from the tray and stops its reminders.
+     */
+    @JavascriptInterface
+    fun dismissCriticalNotification(service: String, sourceId: String) {
+        val id = sourceId.trim().toLongOrNull()?.takeIf { it > 0L } ?: return
+        SharkfinNotificationService.dismissCritical(activity, service, id)
+    }
+
     /** Stamp of the notification sounds last stored for `service` (`""` when none). */
     @JavascriptInterface
     fun getNotificationSoundSource(service: String): String =

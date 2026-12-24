@@ -134,6 +134,12 @@
   margin: 0;
 }
 
+.critical-alert__more {
+  display: block;
+  margin-top: var(--void-space-1, 0.25rem);
+  font-weight: var(--void-weight-semibold, 600);
+}
+
 .shell-nav,
 void-nav-bar {
   grid-area: nav;

@@ -140,11 +140,18 @@ impl IncomingNotification {
             }
             _ => {
                 let n = wire::decode_notification(raw.clone()).map_err(|e| e.to_string())?;
-                let urgency = if n.urgency.is_empty() {
-                    Urgency::Passive
-                } else {
-                    serde_json::from_value(Value::String(n.urgency)).map_err(|e| e.to_string())?
-                };
+                let urgency = Urgency::from_wire(&n.urgency);
+                // ProtoJSON omits an empty title. Notifications carry no `type`, so
+                // an untitled frame without one is titled by its source, as on Android.
+                let title = keep("title", n.title).or_else(|| {
+                    if msg_type.is_some() {
+                        None
+                    } else if !n.channel.is_empty() {
+                        Some(format!("#{}", n.channel))
+                    } else {
+                        Some(n.from.clone()).filter(|f| !f.is_empty())
+                    }
+                });
                 let sent_at_utc = n.sent_at.as_ref().and_then(wire::timestamp_to_utc);
                 Ok(Self {
                     sent_at: sent_at_utc.and(
@@ -160,7 +167,7 @@ impl IncomingNotification {
                     channel_type: keep("channel_type", n.channel_type),
                     from: keep("from", n.from),
                     from_type: keep("from_type", n.from_type),
-                    title: keep("title", n.title),
+                    title,
                     body: keep("body", n.body),
                     urgency: Some(urgency),
                     route: keep("route", n.route),
@@ -709,6 +716,11 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
+    /// `samples/common/v1/notification_critical.json` of the pinned Proto release.
+    const CRITICAL_SAMPLE: &str = include_str!(
+        "../../../../../src-tauri/gen/android/app/src/test/resources/samples/common/v1/notification_critical.json"
+    );
+
     #[test]
     fn incoming_frames_parse_through_the_shared_contract() {
         let f = IncomingNotification::parse(
@@ -735,6 +747,21 @@ mod tests {
         assert_eq!(f.sent_at, None);
         assert_eq!(f.sent_at_utc, None);
         assert_eq!(f.sound, None);
+
+        // A tier this version does not know is shown as active, not dropped.
+        let f = IncomingNotification::parse(r#"{"title":"t","urgency":"nuclear"}"#).unwrap();
+        assert_eq!(f.urgency, Some(Urgency::Active));
+        for bad in [r#"{"title":"t","urgency":3}"#, r#"{"title":"t""#, "[]"] {
+            assert!(IncomingNotification::parse(bad).is_err(), "{bad}");
+        }
+
+        // Proto's own `critical` sample.
+        let f = IncomingNotification::parse(CRITICAL_SAMPLE).unwrap();
+        assert_eq!(f.urgency, Some(Urgency::Critical));
+        assert_eq!(f.id, Some(98767));
+        // It has no title: its channel stands in, so it is not dropped.
+        assert_eq!(f.title.as_deref(), Some("#general"));
+        assert_eq!(f.sound.as_deref(), Some("critical"));
 
         // `sound` passes through when it is a valid key, and is dropped otherwise.
         let f = IncomingNotification::parse(r#"{"title":"t","sound":"mention"}"#).unwrap();
@@ -789,7 +816,6 @@ mod tests {
             .unwrap()
             .title
             .is_none());
-        assert!(IncomingNotification::parse(r#"{"title":"t","urgency":"loud"}"#).is_err());
         assert!(IncomingNotification::parse("[1]").is_err());
         assert!(IncomingNotification::parse("not json").is_err());
     }
