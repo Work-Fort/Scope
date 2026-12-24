@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Rehearse the Local WorkFort games update on a real Docker or rootless Podman"
+#MISE description="Rehearse Local WorkFort updates on a real Docker or rootless Podman"
 #USAGE arg "<engine>" help="docker or podman"
 #
 # Runs the ignored tests of src-tauri/src/local/rehearsal.rs. Works without mise

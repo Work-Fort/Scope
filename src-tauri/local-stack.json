@@ -38,7 +38,7 @@
     },
     {
       "name": "flow",
-      "image": "ghcr.io/work-fort/flow:v0.98.2",
+      "image": "ghcr.io/work-fort/flow:v0.140.1",
       "digest": null,
       "owner": "0:0",
       "ports": [{ "name": "http", "container": 17200, "host_offset": 3 }],
@@ -46,7 +46,7 @@
     },
     {
       "name": "combine",
-      "image": "ghcr.io/work-fort/combine:v0.69.3",
+      "image": "ghcr.io/work-fort/combine:v0.72.9",
       "digest": null,
       "owner": "0:0",
       "ports": [

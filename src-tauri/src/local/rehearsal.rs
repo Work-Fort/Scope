@@ -1,5 +1,5 @@
-//! The update that brings games, on a real Docker or Podman with the real
-//! releases. Ignored by default. Run it with
+//! Updates to the pinned versions, on a real Docker or Podman with the real
+//! releases: from before games, and from the last pins. Ignored by default. Run it with
 //!
 //! ```sh
 //! bash .mise/tasks/test-local-engine docker   # or: podman
@@ -12,7 +12,7 @@
 
 use super::*;
 use crate::local::bollard_engine::BollardEngine;
-use crate::local::games::{tests::manifest_with, SystemLoopback};
+use crate::local::games::SystemLoopback;
 use crate::local::network::NetworkRuntime;
 use crate::local::state::{LOCAL_CLIENT_ID, LOCAL_REDIRECT_URI};
 use crate::local::updates::{self, ApplyOptions, ApplyStatus, ChannelReport};
@@ -30,8 +30,17 @@ use tokio::sync::Notify;
 /// The engine to use, e.g. `unix:///var/run/docker.sock`.
 const ENDPOINT_ENV: &str = "WORKFORT_TEST_ENGINE";
 /// What Local WorkFort ran before games.
-const OLD_PYLON: &str = "v0.21.0";
-const OLD_COMBINE: &str = "v0.33.1";
+const BEFORE_GAMES: &[(&str, &str)] = &[
+    ("pylon", "v0.21.0"),
+    ("flow", "v0.98.2"),
+    ("combine", "v0.33.1"),
+];
+/// What it ran before Flow could read the numbers of Combine v0.70.0 and later.
+const BEFORE_PROTO_NUMBERS: &[(&str, &str)] = &[
+    ("pylon", "v0.40.0"),
+    ("flow", "v0.98.2"),
+    ("combine", "v0.69.3"),
+];
 const REPO: &str = "rehearsal";
 
 /// The cases share one engine and one set of container names.
@@ -74,11 +83,24 @@ struct Before {
     refresh_token: String,
     team: Value,
     instance: String,
+    /// The work item Flow opened a pull request for, and its links.
+    item: String,
+    links: Value,
     head: String,
 }
 
-/// Runs `case` on a new install with the old versions and cleans up, also if it fails.
-async fn rehearse<F, Fut>(name: &str, case: F)
+/// The embedded manifest with other versions of some services.
+fn manifest_with(versions: &[(&str, &str)]) -> StackManifest {
+    let mut m = target();
+    for (name, version) in versions {
+        let s = m.services.iter_mut().find(|s| s.name == *name).unwrap();
+        s.image = format!("ghcr.io/work-fort/{name}:{version}");
+    }
+    m
+}
+
+/// Runs `case` on a new install with the `old` versions and cleans up, also if it fails.
+async fn rehearse<F, Fut>(name: &str, old: &[(&str, &str)], case: F)
 where
     F: FnOnce(Arc<Rehearsal>) -> Fut,
     Fut: Future<Output = ()>,
@@ -99,7 +121,7 @@ where
     );
 
     let dir = tempfile::tempdir().unwrap();
-    let old = manifest_with(OLD_PYLON, OLD_COMBINE);
+    let old = manifest_with(old);
     let base = preflight::select_port_block(&old.port_block, None, preflight::loopback_port_free)
         .unwrap()
         .base;
@@ -337,15 +359,24 @@ impl Rehearsal {
     }
 
     /// Has Flow open a pull request for `branch` in Combine, with Flow's own key.
-    async fn flow_opens_pull_request(&self, token: &str, instance: &str, branch: &str) {
+    /// Returns the work item.
+    async fn flow_opens_pull_request(&self, token: &str, instance: &str, branch: &str) -> String {
         let path = format!("/v1/instances/{instance}/items");
         let item = json!({ "title": branch, "fields": { "combine_branch": branch } });
         let item = self.ask(token, Method::POST, "flow", &path, item).await;
-        let path = format!("/v1/items/{}/transition", item["id"].as_str().unwrap());
+        let id = item["id"].as_str().unwrap().to_string();
+        let path = format!("/v1/items/{id}/transition");
         let go = json!({ "transition_id": "rehearsal_go" });
         self.ask(token, Method::POST, "flow", &path, go).await;
         let pulls = self.pulls(token).await;
         assert!(pulls.contains(&branch.to_string()), "{pulls:?}");
+        id
+    }
+
+    /// The links of a work item, among them its pull request.
+    async fn links(&self, token: &str, item: &str) -> Value {
+        self.get(token, "flow", &format!("/v1/items/{item}/links"))
+            .await
     }
 
     /// The source branches of the repository's pull requests.
@@ -407,13 +438,17 @@ impl Rehearsal {
             .ask(t, Method::POST, "flow", "/v1/instances", instance)
             .await;
         let instance = instance["id"].as_str().unwrap().to_string();
-        self.flow_opens_pull_request(t, &instance, "before").await;
+        let item = self.flow_opens_pull_request(t, &instance, "before").await;
+        let links = self.links(t, &item).await;
+        assert!(links.to_string().contains(REPO), "{links}");
         say("the old install has a signed-in user, a repository, a pull request and a team");
         Before {
             subject: user["subject"].clone(),
             refresh_token,
             team: team["ID"].clone(),
             instance,
+            item,
+            links,
             head,
         }
     }
@@ -447,7 +482,8 @@ impl Rehearsal {
         run(&["commit", "-q", "--allow-empty", "-m", "three"]);
         run(&["push", "-q", "origin", "HEAD:refs/heads/after"]);
 
-        // Flow still works with the new Combine. Hive never calls Combine.
+        // Flow kept its data and works with the new Combine. Hive never calls Combine.
+        assert_eq!(self.links(t, &before.item).await, before.links);
         self.flow_opens_pull_request(t, &before.instance, "after")
             .await;
         let teams = self.get(t, "hive", "/v1/teams").await;
@@ -625,7 +661,7 @@ fn listening_on(port: u16) -> Vec<IpAddr> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a real container engine: see .mise/tasks/test-local-engine"]
 async fn case_1_and_4_the_update_keeps_the_data_and_opens_the_game_port() {
-    rehearse("cases 1 and 4", |r| async move {
+    rehearse("cases 1 and 4", BEFORE_GAMES, |r| async move {
         let before = r.use_it().await;
         let outcome = r.update().await.unwrap();
         assert_eq!(outcome.status, ApplyStatus::Updated);
@@ -642,7 +678,7 @@ async fn case_1_and_4_the_update_keeps_the_data_and_opens_the_game_port() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a real container engine: see .mise/tasks/test-local-engine"]
 async fn case_2_an_update_interrupted_during_local_init_completes() {
-    rehearse("case 2", |r| async move {
+    rehearse("case 2", BEFORE_GAMES, |r| async move {
         let before = r.use_it().await;
         // The app is gone, and local-init runs to its end.
         r.stop_app_during_local_init().await;
@@ -659,7 +695,7 @@ async fn case_2_an_update_interrupted_during_local_init_completes() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a real container engine: see .mise/tasks/test-local-engine"]
 async fn case_3_an_update_interrupted_while_combine_has_the_seed_completes() {
-    rehearse("case 3", |r| async move {
+    rehearse("case 3", BEFORE_GAMES, |r| async move {
         let before = r.use_it().await;
         r.stop_app_while_combine_has_the_seed().await;
         // Again, and this time the containers are stopped as well.
@@ -675,7 +711,7 @@ async fn case_3_an_update_interrupted_while_combine_has_the_seed_completes() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a real container engine: see .mise/tasks/test-local-engine"]
 async fn case_5_a_taken_game_port_stops_the_update_and_nothing_else() {
-    rehearse("case 5", |r| async move {
+    rehearse("case 5", BEFORE_GAMES, |r| async move {
         let before = r.use_it().await;
         // An earlier try saved the port. Without one, another port is chosen.
         let mut cfg = r.orch.require_config().unwrap();
@@ -708,6 +744,23 @@ async fn case_5_a_taken_game_port_stops_the_update_and_nothing_else() {
         // With the port free again, the same update goes through.
         r.update().await.unwrap();
         r.assert_updated().await;
+        r.assert_data_kept(&before).await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real container engine: see .mise/tasks/test-local-engine"]
+async fn case_6_the_update_from_the_last_versions_keeps_the_data() {
+    rehearse("case 6", BEFORE_PROTO_NUMBERS, |r| async move {
+        let before = r.use_it().await;
+        let port = r.orch.require_config().unwrap().game_port;
+        assert!(port.is_some());
+        let outcome = r.update().await.unwrap();
+        assert_eq!(outcome.status, ApplyStatus::Updated);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        r.assert_updated().await;
+        assert_eq!(r.orch.require_config().unwrap().game_port, port);
         r.assert_data_kept(&before).await;
     })
     .await;

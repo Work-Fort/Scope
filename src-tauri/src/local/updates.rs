@@ -969,7 +969,7 @@ mod tests {
         // The same tag was pulled again and now names another image.
         h.engine.with(|s| {
             s.image_ids.insert(
-                "ghcr.io/work-fort/combine:v0.69.3".into(),
+                "ghcr.io/work-fort/combine:v0.72.9".into(),
                 "sha256:new".into(),
             )
         });
@@ -1341,7 +1341,7 @@ mod tests {
         assert_eq!(
             images_to_pull(m, &u),
             vec![
-                "ghcr.io/work-fort/flow:v0.98.2",
+                "ghcr.io/work-fort/flow:v0.140.1",
                 "ghcr.io/work-fort/adjutant-acp:v0.87.0",
                 "ghcr.io/work-fort/adjutant-tools-updater:v0.87.0",
             ]
