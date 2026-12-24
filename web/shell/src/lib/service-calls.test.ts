@@ -9,6 +9,7 @@ import {
   SearchWorkItemsResponseSchema,
   SlashCommandAnswerSchema,
   SlashCommandManifestSchema,
+  TeamDirectorySchema,
   UpdateRouteRequestSchema,
 } from '@workfort/proto';
 import pools from '../../../../testdata/proto/allot/v1/list_pools_response_estimated.json';
@@ -17,6 +18,7 @@ import emptyAnswer from '../../../../testdata/proto/common/v1/slash_command_answ
 import manifest from '../../../../testdata/proto/common/v1/slash_command_manifest.json';
 import fullManifest from '../../../../testdata/proto/common/v1/slash_command_manifest_all_fields.json';
 import workItems from '../../../../testdata/proto/flow/v1/search_work_items_response_tags.json';
+import teams from '../../../../testdata/proto/hive/v1/team_directory.json';
 import checkMade from '../../../../testdata/proto/pylon/v1/create_browser_check_response.json';
 import routeRequest from '../../../../testdata/proto/pylon/v1/create_route_request_http_service.json';
 import checkFailed from '../../../../testdata/proto/pylon/v1/get_browser_check_response_failed.json';
@@ -37,6 +39,7 @@ describe("Proto's samples", () => {
     ['slash_command_answer', answer, SlashCommandAnswerSchema],
     ['slash_command_answer_empty', emptyAnswer, SlashCommandAnswerSchema],
     ['search_work_items_response_tags', workItems, SearchWorkItemsResponseSchema],
+    ['team_directory', teams, TeamDirectorySchema],
     ['create_browser_check_response', checkMade, CreateBrowserCheckResponseSchema],
     ['create_route_request_http_service', routeRequest, CreateRouteRequestSchema],
     ['get_browser_check_response_failed', checkFailed, GetBrowserCheckResponseSchema],
