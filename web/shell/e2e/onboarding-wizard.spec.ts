@@ -669,7 +669,7 @@ async function noSignInSecretLeft(page: Page) {
 /** The keeper's side: connected once the answer arrived. */
 function keeperAccepts(hive: HiveFake) {
   hive.onSealed = (h) => {
-    h.snap = { state: 'connected', connected: true, updated_at: 'u-done' };
+    h.snap = { state: 'connected', connected: true, updated_at: '2026-12-01T10:09:00Z' };
   };
 }
 
@@ -1105,18 +1105,18 @@ for (const theme of ['dark', 'light'] as const) {
     await waitFor('[data-signin-new-link]');
     await shot(page, 'sign-in-new-link', theme);
 
-    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: 'u1' };
+    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: '2026-12-01T10:01:00Z' };
     await poll();
     await waitFor('[data-signin-failed]');
     await shot(page, 'sign-in-failed', theme);
 
-    hive.snap = { state: 'failed', connected: true, reason: 'the code was not accepted', updated_at: 'u2' };
+    hive.snap = { state: 'failed', connected: true, reason: 'the code was not accepted', updated_at: '2026-12-01T10:02:00Z' };
     await poll();
     await waitFor('[data-signin-still-works]');
     await shot(page, 'sign-in-still-works', theme);
 
     // Try again, and let that start run out.
-    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: 'u3', start_requested_at: STARTED_AT };
+    hive.snap = { state: 'failed', connected: false, reason: 'the code was not accepted', updated_at: '2026-12-01T10:03:00Z', start_requested_at: STARTED_AT };
     await page.locator('[data-signin-try-again]').click();
     await waitFor('[data-signin-preparing]');
     await page.clock.fastForward(5 * 60_000 + 5000);
@@ -1125,7 +1125,7 @@ for (const theme of ['dark', 'light'] as const) {
 
     // The model cannot be saved: the reason and Try again, no new sign-in.
     hive.failProfile = true;
-    hive.snap = { state: 'connected', connected: true, updated_at: 'u3' };
+    hive.snap = { state: 'connected', connected: true, updated_at: '2026-12-01T10:03:00Z' };
     await page.locator('[data-signin-try-again]').click();
     await waitFor('[data-signin-finish-error]');
     await shot(page, 'sign-in-model-error', theme);
