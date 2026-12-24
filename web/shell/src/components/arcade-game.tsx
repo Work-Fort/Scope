@@ -13,6 +13,7 @@ import {
   findBuilds,
   getPromotion,
   getVisibility,
+  isRelease,
   listAppChannels,
   listBuilds,
   setVisibility,
@@ -345,7 +346,7 @@ const VisibilitySetting: Component<{ base: string; app: AppRef; channel: string 
   const [saved, setSaved] = createSignal<WebBundleVisibility | undefined>(undefined);
   const [picked, setPicked] = createSignal<Visibility | null>(null);
   const [saving, setSaving] = createSignal(false);
-  const [outcome, setOutcome] = createSignal<'saved' | 'failed' | null>(null);
+  const [outcome, setOutcome] = createSignal<'saved' | 'failed' | 'test_channel' | null>(null);
   const setting = () => saved() ?? loaded.data();
   const current = () => visibilityOf(setting());
   const choice = () => picked() ?? current();
@@ -359,51 +360,67 @@ const VisibilitySetting: Component<{ base: string; app: AppRef; channel: string 
       setSaved(() => answer);
       setPicked(null);
       setOutcome('saved');
-    } catch {
-      setOutcome('failed');
+    } catch (e) {
+      if (e instanceof ArcadeError && e.status === 409 && e.code === 'test_channel') {
+        // It became a test channel since this page read it: show what it is now.
+        const now = await getVisibility(props.base, props.app, props.channel).catch(() => undefined);
+        if (now) setSaved(() => now);
+        setPicked(null);
+        setOutcome('test_channel');
+      } else {
+        setOutcome('failed');
+      }
     }
     setSaving(false);
   };
 
   return (
-    <Show when={setting()?.canChange}>
-      <section class="arcade-game__visibility" data-visibility={props.channel}>
-        <h4>Who can play what is released on {props.channel}</h4>
-        <void-radio-group
-          aria-label={`Who can play what is released on ${props.channel}`}
-          name={`visibility-${props.channel}`}
-          prop:value={choice()}
-          prop:disabled={saving()}
-          ref={voidOn('void-radio-group', 'void-change', (e) => {
-            setPicked(e.detail.value === 'signed_in' ? 'signed_in' : 'team');
-            setOutcome(null);
-          })}
-        >
-          <void-radio value="team">Owning team</void-radio>
-          <void-radio value="signed_in">Everyone signed in</void-radio>
-        </void-radio-group>
-        <p class="arcade-game__quiet">
-          Everyone signed in to this fort can play current and past releases on this channel. Test channels stay team-only.
-        </p>
-        <div class="arcade-game__row">
-          <void-button
-            size="sm"
-            prop:disabled={saving() || choice() === current()}
-            ref={voidOn('void-button', 'void-click', () => void save())}
-            data-action="save-visibility"
+    <>
+      <Show when={isRelease(setting()) && setting()?.canChange}>
+        <section class="arcade-game__visibility" data-visibility={props.channel}>
+          <h4>Who can play what is released on {props.channel}</h4>
+          <void-radio-group
+            aria-label={`Who can play what is released on ${props.channel}`}
+            name={`visibility-${props.channel}`}
+            prop:value={choice()}
+            prop:disabled={saving()}
+            ref={voidOn('void-radio-group', 'void-change', (e) => {
+              setPicked(e.detail.value === 'signed_in' ? 'signed_in' : 'team');
+              setOutcome(null);
+            })}
           >
-            {saving() ? 'Saving…' : 'Save'}
-          </void-button>
-          <span role="status">{outcome() === 'saved' ? 'Saved' : ''}</span>
-        </div>
-        <Show when={outcome() === 'failed'}>
-          <void-alert color="error" data-visibility-error>
-            <void-alert-title>Couldn't save who can play</void-alert-title>
-            <void-alert-description>Check your connection and that you are still in the owning team, then try again.</void-alert-description>
-          </void-alert>
-        </Show>
-      </section>
-    </Show>
+            <void-radio value="team">Owning team</void-radio>
+            <void-radio value="signed_in">Everyone signed in</void-radio>
+          </void-radio-group>
+          <p class="arcade-game__quiet">
+            Everyone signed in to this fort can play current and past releases on this channel. Test channels stay team-only.
+          </p>
+          <div class="arcade-game__row">
+            <void-button
+              size="sm"
+              prop:disabled={saving() || choice() === current()}
+              ref={voidOn('void-button', 'void-click', () => void save())}
+              data-action="save-visibility"
+            >
+              {saving() ? 'Saving…' : 'Save'}
+            </void-button>
+            <span role="status">{outcome() === 'saved' ? 'Saved' : ''}</span>
+          </div>
+          <Show when={outcome() === 'failed'}>
+            <void-alert color="error" data-visibility-error>
+              <void-alert-title>Couldn't save who can play</void-alert-title>
+              <void-alert-description>Check your connection and that you are still in the owning team, then try again.</void-alert-description>
+            </void-alert>
+          </Show>
+        </section>
+      </Show>
+      <Show when={outcome() === 'test_channel'}>
+        <void-alert color="warning" data-test-channel>
+          <void-alert-title>Nothing was saved: {props.channel} is a test channel</void-alert-title>
+          <void-alert-description>Only the owning team can play builds on a test channel.</void-alert-description>
+        </void-alert>
+      </Show>
+    </>
   );
 };
 
@@ -461,6 +478,10 @@ const Builds: Component<{
     if (e instanceof ArcadeError && e.status === 400) setTokens(['']);
     setAttempt((n) => n + 1);
   };
+  /** Channels whose players can be chosen. The live one can be set before its first release, so it is always asked about. */
+  const releaseChannels = createMemo(() => [
+    ...new Set([ARCADE_CHANNEL, ...props.channels.flatMap((c) => (c.promotion && isRelease(c.promotion) ? [c.promotion.channel] : []))]),
+  ]);
   const liveOn = (channel: string) => props.channels.find((c) => c.promotion?.channel === channel)?.promotion;
   const rollback = (r: Release) => isRollback(r, liveOn(r.channel), waiting.data()?.builds ?? new Map());
   const waits = (b: WebBundleBuild) =>
@@ -619,8 +640,9 @@ const Builds: Component<{
             </nav>
           </Show>
 
-          {/* Every other channel is a test channel, and those stay team-only. */}
-          <VisibilitySetting base={props.base} app={props.app} channel={ARCADE_CHANNEL} />
+          <For each={releaseChannels()}>
+            {(channel) => <VisibilitySetting base={props.base} app={props.app} channel={channel} />}
+          </For>
         </section>
         <Show when={approving()}>
           {(r) => (

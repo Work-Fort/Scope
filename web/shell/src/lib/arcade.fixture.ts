@@ -7,6 +7,7 @@ import {
   ListPromotedWebBundlesResponseSchema,
   PromotedWebBundleSchema,
   toWireJson,
+  WebBundleChannelKind,
   WebBundleErrorSchema,
   type PromotedWebBundle,
 } from '@workfort/proto';
@@ -35,6 +36,7 @@ export const GAMES: PromotedWebBundle[] = Array.from({ length: 1200 }, (_, i) =>
       projectId: `prj_${pad(i, 4)}`,
       appId: `app_${pad(i, 4)}`,
       channel: 'live',
+      kind: WebBundleChannelKind.RELEASE,
       digest: pad(i, 64),
       revision: 1n,
       sourceSha: pad(i, 40),

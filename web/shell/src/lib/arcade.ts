@@ -16,6 +16,7 @@ import {
   SetWebBundleVisibilityRequestSchema,
   SetWebBundleVisibilityResponseSchema,
   toWireJson,
+  WebBundleChannelKind,
   WebBundleErrorSchema,
   WebBundlePromotionSchema,
   type ListPromotedWebBundlesResponse,
@@ -204,6 +205,13 @@ export type Visibility = 'team' | 'signed_in';
 export const visibilityOf = (v: { visibility: string } | undefined): Visibility =>
   v?.visibility === 'signed_in' ? 'signed_in' : 'team';
 
+/**
+ * Whether a channel is for the app's users. Never guessed from its name: a
+ * missing or unknown kind (an older Combine sends none) means a test channel.
+ */
+export const isRelease = (c: { kind: WebBundleChannelKind } | undefined): boolean =>
+  c?.kind === WebBundleChannelKind.RELEASE;
+
 export async function getVisibility(
   base: string,
   app: AppRef,
@@ -214,13 +222,24 @@ export async function getVisibility(
   return fromWireJson(GetWebBundleVisibilityResponseSchema, answer).visibility;
 }
 
+/**
+ * Changes who can play a channel and, with `kind`, what the channel is for.
+ * Without `kind` the channel keeps its kind. A test channel is always team-only,
+ * so turning an open channel into one closes it in the same request.
+ */
 export async function setVisibility(
   base: string,
   app: AppRef,
   channel: string,
   visibility: Visibility,
+  kind = WebBundleChannelKind.UNSPECIFIED,
 ): Promise<WebBundleVisibility | undefined> {
-  const body = create(SetWebBundleVisibilityRequestSchema, { ...app, channel, visibility });
+  const body = create(SetWebBundleVisibilityRequestSchema, {
+    ...app,
+    channel,
+    visibility: kind === WebBundleChannelKind.TEST ? 'team' : visibility,
+    kind,
+  });
   const answer = await ask(`${base}/visibility`, undefined, toWireJson(SetWebBundleVisibilityRequestSchema, body));
   return fromWireJson(SetWebBundleVisibilityResponseSchema, answer).visibility;
 }
