@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
-import type { DeviceBridgeDevice, DeviceBridgeStatus } from '../lib/mobile';
+import type { DeviceBridgeDevice, DeviceBridgeRequest, DeviceBridgeStatus } from '../lib/mobile';
 
 const desktop = vi.hoisted(() => ({
   isDesktop: true,
   status: null as DeviceBridgeStatus | null,
   getDeviceBridgeStatus: vi.fn(),
   setDeviceBridgeEnabled: vi.fn(),
+  takeBackDevice: vi.fn(),
+  extendDeviceLoan: vi.fn(),
+  requests: [] as Array<(r: DeviceBridgeRequest) => void>,
   listeners: [] as Array<(s: DeviceBridgeStatus) => void>,
 }));
 
@@ -16,13 +19,20 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   isTauriDesktop: () => desktop.isDesktop,
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
   setDeviceBridgeEnabled: desktop.setDeviceBridgeEnabled,
-  listenTauri: async (_event: string, handler: (s: DeviceBridgeStatus) => void) => {
-    desktop.listeners.push(handler);
+  takeBackDevice: desktop.takeBackDevice,
+  extendDeviceLoan: desktop.extendDeviceLoan,
+  listenTauri: async (event: string, handler: never) => {
+    if (event === 'workfort://device-bridge-request') desktop.requests.push(handler);
+    else desktop.listeners.push(handler);
     return () => {};
   },
 }));
 
-const { default: DeviceBridgeSettings, deviceLine, deviceBridgeCaption } = await import('./device-bridge-settings');
+const lending = vi.hoisted(() => ({ loadAgents: vi.fn(), loadJobs: vi.fn(), mayWake: vi.fn(), lend: vi.fn() }));
+vi.mock('../lib/lending', async (importOriginal) => ({ ...(await importOriginal<typeof import('../lib/lending')>()), ...lending }));
+
+const { default: DeviceBridgeSettings, deviceBridgeCaption } = await import('./device-bridge-settings');
+const { onOpenSettingsRequest } = await import('../stores/settings-request');
 const { toasts } = await import('../stores/toasts');
 
 type Switch = HTMLElement & { checked: boolean };
@@ -49,21 +59,6 @@ const base = (over: Partial<DeviceBridgeStatus> = {}): DeviceBridgeStatus => ({
   ...over,
 });
 
-describe('deviceLine', () => {
-  it('names the lessee', () => {
-    expect(deviceLine(pixel({ lease: { lease_id: 'l', lessee: 'scope-dev' } }))).toBe('Pixel 5 — leased by scope-dev');
-    expect(deviceLine(pixel())).toBe('Pixel 5 — available');
-    expect(deviceLine(pixel({ device_id: null }))).toBe('Pixel 5');
-  });
-
-  it('does not call a phone available while another program holds it', () => {
-    expect(deviceLine(pixel({ busy: true }))).toBe('Pixel 5');
-    expect(deviceLine(pixel({ busy: true, lease: { lease_id: 'l', lessee: 'scope-dev' } }))).toBe(
-      'Pixel 5 — leased by scope-dev',
-    );
-  });
-});
-
 describe('deviceBridgeCaption', () => {
   it('explains the state', () => {
     expect(deviceBridgeCaption(base({ enabled: false }))).toMatch(/^Off/);
@@ -88,6 +83,29 @@ describe('DeviceBridgeSettings', () => {
     await settle();
   };
   const toggle = () => document.querySelector('void-switch') as Switch | null;
+  const loan = () => document.querySelector('[data-device-bridge-device="usb:A"] [data-device-bridge-loan]')!.textContent;
+  const show = async (...devices: DeviceBridgeDevice[]) => {
+    desktop.listeners.forEach((l) => l(base({ devices })));
+    await settle();
+  };
+  const button = (name: string | RegExp) =>
+    [...document.querySelectorAll('void-button')].find((b) => {
+      const label = b.getAttribute('aria-label') ?? b.textContent!.trim();
+      return typeof name === 'string' ? label === name : name.test(label);
+    }) as (HTMLElement & { disabled: boolean }) | undefined;
+  const press = async (name: string | RegExp) => {
+    button(name)!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    await settle();
+  };
+  const dialog = () => document.querySelector('.lend-dialog');
+  const pick = async (id: string) => {
+    dialog()!.querySelector('void-radio-group')!.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value: id } }));
+    await settle();
+  };
+  const agents = (n: number, over = {}) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `a${i}`, kind: 'agent', name: `Agent ${i}`, about: 'Scope', teamId: 't1', vmId: `vm${i}`, asleep: false, ...over,
+    }));
   const flip = async (checked: boolean) => {
     toggle()!.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { checked } }));
     await settle();
@@ -96,6 +114,13 @@ describe('DeviceBridgeSettings', () => {
   beforeEach(() => {
     desktop.isDesktop = true;
     desktop.listeners = [];
+    desktop.requests = [];
+    desktop.takeBackDevice.mockReset().mockResolvedValue(undefined);
+    desktop.extendDeviceLoan.mockReset().mockResolvedValue(undefined);
+    lending.loadAgents.mockReset().mockResolvedValue([]);
+    lending.loadJobs.mockReset().mockResolvedValue([]);
+    lending.mayWake.mockReset().mockResolvedValue(true);
+    lending.lend.mockReset().mockResolvedValue(undefined);
     desktop.status = base({ devices: [pixel({ lease: { lease_id: 'l', lessee: 'scope-dev' } })] });
     desktop.getDeviceBridgeStatus.mockReset().mockImplementation(async () => desktop.status);
     desktop.setDeviceBridgeEnabled
@@ -119,16 +144,14 @@ describe('DeviceBridgeSettings', () => {
   it('lists attached devices with their lessee', async () => {
     await mount();
     expect(toggle()!.checked).toBe(true);
-    expect(document.querySelector('[data-device-bridge-device="usb:A"]')!.textContent).toBe(
-      'Pixel 5 — leased by scope-dev',
-    );
+    expect(loan()).toBe('Leased by scope-dev');
   });
 
   it('follows status events', async () => {
     await mount();
     desktop.listeners.forEach((l) => l(base({ devices: [pixel()] })));
     await settle();
-    expect(document.querySelector('[data-device-bridge-device="usb:A"]')!.textContent).toBe('Pixel 5 — available');
+    expect(loan()).toBe('Not lent to anyone');
   });
 
   it("shows a device's last error under it until it is cleared", async () => {
@@ -139,7 +162,7 @@ describe('DeviceBridgeSettings', () => {
     desktop.listeners.forEach((l) => l(base({ devices: [pixel({ last_error: message })] })));
     await settle();
     expect(error()!.textContent).toBe(message);
-    expect(document.querySelector('[data-device-bridge-device="usb:A"]')!.textContent).toBe('Pixel 5 — available');
+    expect(loan()).toBe('Not lent to anyone');
     desktop.listeners.forEach((l) => l(base({ devices: [pixel()] })));
     await settle();
     expect(error()).toBeNull();
@@ -160,5 +183,105 @@ describe('DeviceBridgeSettings', () => {
     await flip(false);
     expect(toggle()!.checked).toBe(true);
     expect(toasts().some((t) => t.message === 'Could not change the device bridge')).toBe(true);
+  });
+
+  it('lends a phone to an agent found by search, for an hour unless told otherwise', async () => {
+    lending.loadAgents.mockResolvedValue(agents(1200));
+    await mount();
+    await show(pixel());
+    await press('Lend Pixel 5 to…');
+    expect(dialog()!.querySelectorAll('void-radio')).toHaveLength(5);
+    expect(dialog()!.querySelector('[data-lend-count]')!.textContent).toMatch(/Showing 5 of 1,200 agents/);
+    expect(button('Lend')!.disabled).toBe(true);
+
+    dialog()!.querySelector('void-input')!.dispatchEvent(new CustomEvent('void-input', { bubbles: true, detail: { value: 'agent 1199' } }));
+    await settle();
+    expect([...dialog()!.querySelectorAll('void-radio')].map((r) => r.getAttribute('value'))).toEqual(['a1199']);
+    await pick('a1199');
+    await press('Lend to Agent 1199');
+    expect(lending.lend).toHaveBeenCalledWith('rdev_1', expect.objectContaining({ id: 'a1199' }), 60, expect.any(AbortSignal));
+    expect(dialog()).toBeNull();
+  });
+
+  it('keeps the dialog open with the reason when lending fails', async () => {
+    lending.loadAgents.mockResolvedValue(agents(1));
+    lending.lend.mockRejectedValue('Nexus refused: no such VM');
+    await mount();
+    await show(pixel());
+    await press('Lend Pixel 5 to…');
+    await pick('a0');
+    await press('Lend to Agent 0');
+    expect(dialog()!.querySelector('[data-lend-error]')!.textContent).toBe('Nexus refused: no such VM');
+    expect(button('Lend to Agent 0')!.disabled).toBe(false);
+  });
+
+  it('marks a sleeping agent that the user may not wake', async () => {
+    lending.loadAgents.mockResolvedValue(agents(2, { asleep: true }));
+    lending.mayWake.mockResolvedValue(false);
+    await mount();
+    await show(pixel());
+    await press('Lend Pixel 5 to…');
+    await settle();
+    expect(lending.mayWake).toHaveBeenCalledTimes(1);
+    const radio = dialog()!.querySelector('void-radio') as HTMLElement & { disabled: boolean };
+    expect(radio.disabled).toBe(true);
+    expect(radio.textContent).toMatch(/Asleep, and you may not wake it/);
+    await pick('a0');
+    expect(button(/^Lend to Agent/)!.disabled).toBe(true);
+  });
+
+  it('offers another try when the agents can’t be loaded', async () => {
+    lending.loadAgents.mockRejectedValueOnce(new Error('Could not reach the fort.')).mockResolvedValue(agents(1));
+    await mount();
+    await show(pixel());
+    await press('Lend Pixel 5 to…');
+    expect(dialog()!.textContent).toMatch(/Could not load the agents\. Could not reach the fort\./);
+    await press('Try again');
+    expect(dialog()!.querySelectorAll('void-radio')).toHaveLength(1);
+  });
+
+  const lent = () => pixel({ lease: { lease_id: 'l1', lessee: 'scope-dev', lent_by: 'kazw', expires_at: '2099-01-01T00:00:00Z' } });
+
+  it('takes a phone back at once and says why when it can’t', async () => {
+    await mount();
+    await show(lent());
+    expect(button('Lend Pixel 5 to…')).toBeUndefined();
+    await press('Take back Pixel 5');
+    expect(desktop.takeBackDevice).toHaveBeenCalledWith('rdev_1');
+    desktop.takeBackDevice.mockRejectedValue('Could not reach the fort.');
+    await press('Take back Pixel 5');
+    expect(toasts().some((t) => t.message === 'Could not take back Pixel 5. Could not reach the fort.')).toBe(true);
+  });
+
+  it('extends a loan', async () => {
+    await mount();
+    await show(lent());
+    await press('Extend the loan of Pixel 5');
+    expect(dialog()!.textContent).toMatch(/scope-dev has it until/);
+    await press('Extend');
+    expect(desktop.extendDeviceLoan).toHaveBeenCalledWith('rdev_1', 'l1', 3600);
+    expect(dialog()).toBeNull();
+  });
+
+  it('does what the tray menu asks for', async () => {
+    const opened: string[] = [];
+    const off = onOpenSettingsRequest((tab) => opened.push(tab));
+    await mount();
+    await show(pixel());
+    desktop.requests.forEach((h) => h({ action: 'lend', local_id: 'usb:A' }));
+    await new Promise((r) => setTimeout(r, 0));
+    await settle();
+    expect(opened).toEqual(['general']);
+    expect(dialog()!.textContent).toMatch(/Lend Pixel 5/);
+    desktop.requests.forEach((h) => h({ action: 'failed', message: 'Could not take back Pixel 5.' }));
+    expect(toasts().some((t) => t.message === 'Could not take back Pixel 5.')).toBe(true);
+    off();
+  });
+
+  it('has no buttons for a phone that is not shared', async () => {
+    await mount();
+    await show(pixel({ device_id: null }));
+    expect(loan()).toBe('Not shared');
+    expect(document.querySelectorAll('void-button')).toHaveLength(0);
   });
 });

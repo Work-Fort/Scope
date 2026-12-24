@@ -166,7 +166,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                   </void-segmented-control>
                 </void-row>
                 <TraySettings />
-                <DeviceBridgeSettings />
+                <DeviceBridgeSettings open={props.open} />
               </void-rows>
             </void-tabs-content>
             <void-tabs-content value="notifications">

@@ -231,6 +231,10 @@ export interface DeviceBridgeLease {
   vm_id?: string;
   job_id?: string;
   leased_at?: string;
+  /** When it ends by itself (RFC 3339). */
+  expires_at?: string;
+  /** The phone's owner, when they lent it. */
+  lent_by?: string;
 }
 
 /** One USB device the desktop device bridge sees. */
@@ -281,6 +285,24 @@ export async function setDeviceBridgeEnabled(enabled: boolean): Promise<DeviceBr
   if (!isTauriDesktop()) return null;
   return invokeTauri<DeviceBridgeStatus>('set_device_bridge_enabled', { enabled });
 }
+
+/** What the tray menu asks of the window for a phone (`tray.rs`, `PhoneRequest`). */
+export type DeviceBridgeRequest =
+  | { action: 'lend' | 'extend'; local_id: string }
+  | { action: 'failed'; message: string };
+
+export const DEVICE_BRIDGE_REQUEST_EVENT = 'workfort://device-bridge-request';
+
+/** Lends a shared phone to an agent's VM or a job. Rejects with a sentence for the user. */
+export const lendDevice = (deviceId: string, to: { vmId?: string; jobId?: string }, seconds: number): Promise<void> =>
+  invokeTauri('lend_device', { deviceId, vmId: to.vmId ?? null, jobId: to.jobId ?? null, seconds });
+
+/** Adds `seconds` to a phone's loan, up to 7 days from now. */
+export const extendDeviceLoan = (deviceId: string, leaseId: string, seconds: number): Promise<void> =>
+  invokeTauri('extend_device_loan', { deviceId, leaseId, seconds });
+
+/** Ends a phone's loan at once. */
+export const takeBackDevice = (deviceId: string): Promise<void> => invokeTauri('take_back_device', { deviceId });
 
 /** Newest stable Scope release (`app_update.rs`). */
 export interface AppUpdateRelease {
