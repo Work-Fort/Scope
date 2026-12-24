@@ -14,6 +14,7 @@ import fullManifest from '../../../../testdata/proto/common/v1/slash_command_man
 import workItems from '../../../../testdata/proto/flow/v1/search_work_items_response_tags.json';
 import { parseCommandManifest } from './command-manifests';
 import { quotasMarkdown } from './commands';
+import { createProvider, listProviders, testProvider, updateProvider } from './onboarding/flow-providers';
 import { HiveError, hiveApi } from './onboarding/hive-signin';
 import { decodeEach, decodeWire, listEntries, wireObject } from './wire';
 
@@ -75,14 +76,40 @@ describe("today's bodies", () => {
   });
 });
 
-describe('hiveApi', () => {
-  afterEach(() => vi.unstubAllGlobals());
-  const reply = (body: unknown) => {
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body)));
-    vi.stubGlobal('fetch', fetchMock);
-    return fetchMock;
-  };
+const reply = (body: unknown) => {
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body)));
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+};
+afterEach(() => vi.unstubAllGlobals());
 
+describe('Flow agent providers', () => {
+  const provider = { id: 'prv_1', name: 'Main', kind: 'anthropic', model: 'm', status: 'ready', is_default: true, updated_at: '2026-12-01T00:00:00Z' };
+  const saved = { id: 'prv_1', name: 'Main', status: 'ready', is_default: true };
+
+  it('lists them from a bare array and from the wrapper', async () => {
+    for (const body of [[provider], { providers: [provider] }]) {
+      reply(body);
+      expect(await listProviders()).toEqual([saved]);
+    }
+  });
+
+  it('sends only the fields that are set, an empty one included', async () => {
+    let sent = reply(provider);
+    expect(await createProvider({ name: 'Main', kind: 'anthropic', model: 'm', secret: 'k' })).toEqual(saved);
+    expect(JSON.parse(String(sent.mock.calls[0][1]?.body))).toEqual({ name: 'Main', kind: 'anthropic', model: 'm', secret: 'k' });
+    sent = reply(provider);
+    await updateProvider('prv_1', { model: 'n', base_url: '' });
+    expect(JSON.parse(String(sent.mock.calls[0][1]?.body))).toEqual({ model: 'n', base_url: '' });
+  });
+
+  it('reads a test result with its duration as a string', async () => {
+    reply({ result: 'ok', model: 'm', tested_at: '2026-12-01T00:00:00Z', duration_ms: '1200' });
+    expect(await testProvider('prv_1')).toEqual({ result: 'ok', model: 'm' });
+  });
+});
+
+describe('hiveApi', () => {
   it('lists accounts from a bare array and from the wrapper', async () => {
     const account = { name: 'chatgpt', kind: 'openai', keeper: 'auth-keeper', created_at: '2026-12-01T00:00:00Z' };
     for (const body of [[account], { accounts: [account] }]) {
