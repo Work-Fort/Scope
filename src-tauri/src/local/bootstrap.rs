@@ -1373,6 +1373,10 @@ impl Orchestrator {
 }
 
 #[cfg(test)]
+#[path = "rehearsal.rs"]
+mod rehearsal;
+
+#[cfg(test)]
 pub mod tests {
     use super::*;
     use crate::local::engine::mock::MockEngine;

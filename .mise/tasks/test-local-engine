@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Rehearse the Local WorkFort games update on a real Docker or rootless Podman"
+#USAGE arg "<engine>" help="docker or podman"
+#
+# Runs the ignored tests of src-tauri/src/local/rehearsal.rs. Works without mise
+# and without Rust: `bash .mise/tasks/test-local-engine docker` (or podman).
+#
+# The tests set up, update and delete a Local WorkFort, so the engine must not
+# have one yet; they stop if it does. They also remove older images of our
+# services. The tests are built and run in a Debian container on the same
+# engine, on the host's network. It leaves the image `workfort-engine-test` and
+# the volume `workfort-engine-test-cache` behind for the next run.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+engine="${usage_engine:-${1:-}}"
+case "$engine" in
+  docker)
+    socket="${DOCKER_HOST:-unix:///var/run/docker.sock}"
+    socket="${socket#unix://}"
+    ;;
+  podman)
+    if [ "$(podman info --format '{{.Host.Security.Rootless}}')" != true ]; then
+      echo "run this as a normal user: the test is for rootless Podman" >&2
+      exit 1
+    fi
+    dir="$(mktemp -d)"
+    socket="$dir/podman.sock"
+    podman system service --time=0 "unix://$socket" &
+    service=$!
+    trap 'kill "$service" 2>/dev/null || true; rm -rf "$dir"' EXIT
+    for _ in $(seq 50); do
+      [ -S "$socket" ] && break
+      sleep 0.1
+    done
+    ;;
+  *)
+    echo "usage: test-local-engine docker|podman" >&2
+    exit 2
+    ;;
+esac
+if [ ! -S "$socket" ]; then
+  echo "no engine socket at $socket" >&2
+  exit 1
+fi
+
+"$engine" build -t workfort-engine-test src-tauri/testdata/engine-test
+# The socket keeps its path: Flow's container mounts it from the host.
+"$engine" run --rm --network host --security-opt label=disable \
+  -v "$PWD:/src:ro" \
+  -v workfort-engine-test-cache:/cache \
+  -v "$socket:$socket" \
+  -e "WORKFORT_TEST_ENGINE=unix://$socket" \
+  workfort-engine-test
