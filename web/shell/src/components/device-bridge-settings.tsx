@@ -15,7 +15,7 @@ import { voidOn } from '../lib/void-events';
 export function deviceLine(d: DeviceBridgeDevice): string {
   if (d.lease) return d.lease.lessee ? `${d.label} — leased by ${d.lease.lessee}` : `${d.label} — leased`;
   if (d.streaming) return `${d.label} — in use`;
-  if (d.device_id) return `${d.label} — available`;
+  if (d.device_id && !d.busy) return `${d.label} — available`;
   return d.label;
 }
 

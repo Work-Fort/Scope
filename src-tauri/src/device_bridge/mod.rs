@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,37 @@ pub enum CloseReason {
     Unplugged,
     Error,
     Eof,
+    /// The device is in use on the owner's computer, so it can't be opened.
+    Busy,
+}
+
+/// Inner error of an [`io::ErrorKind::ResourceBusy`] when a program other than
+/// this one holds the device. Without it, `ResourceBusy` means one of our own
+/// streams does (see [`ExclusiveTransport`]).
+#[derive(Debug)]
+pub struct HeldByOtherProgram(pub String);
+
+impl std::fmt::Display for HeldByOtherProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HeldByOtherProgram {}
+
+/// Whether a device could not be opened because another program holds it.
+pub fn held_by_other_program(e: &io::Error) -> bool {
+    e.get_ref()
+        .is_some_and(|inner| inner.is::<HeldByOtherProgram>())
+}
+
+/// The `stream_close` reason for a device that could not be opened.
+pub fn open_close_reason(e: &io::Error) -> CloseReason {
+    match e.kind() {
+        io::ErrorKind::NotFound => CloseReason::Unplugged,
+        io::ErrorKind::ResourceBusy => CloseReason::Busy,
+        _ => CloseReason::Error,
+    }
 }
 
 /// What a device link reports.
@@ -137,13 +169,22 @@ pub trait DeviceTransport: Send + Sync {
     async fn list(&self) -> io::Result<Vec<LocalDevice>>;
     /// Claims the device and resets its endpoints for a fresh session.
     async fn open(&self, local_id: &str) -> io::Result<DeviceLink>;
+    /// Whether another program holds the device, checked without claiming it;
+    /// `None` when this platform can't tell.
+    async fn held_by_other(&self, local_id: &str) -> Option<bool>;
 }
+
+/// How long after one of our links ended the device may still look claimed
+/// (its pending USB reads are cancelled first, for up to 2 s).
+const RELEASE_GRACE: Duration = Duration::from_secs(3);
 
 /// Allows one open link per device across the tunnel and the local TCP
 /// bridge (`kind: "adb"`: one active stream per device).
 pub struct ExclusiveTransport<T> {
     inner: T,
     busy: Arc<Mutex<HashSet<String>>>,
+    /// When our last link to a device ended.
+    released: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl<T> ExclusiveTransport<T> {
@@ -151,7 +192,19 @@ impl<T> ExclusiveTransport<T> {
         Self {
             inner,
             busy: Arc::default(),
+            released: Arc::default(),
         }
+    }
+
+    /// Whether we hold the device, or have only just let go of it.
+    fn ours(&self, local_id: &str) -> bool {
+        self.busy.lock().unwrap().contains(local_id)
+            || self
+                .released
+                .lock()
+                .unwrap()
+                .get(local_id)
+                .is_some_and(|at| at.elapsed() < RELEASE_GRACE)
     }
 }
 
@@ -171,8 +224,11 @@ impl<T: DeviceTransport> DeviceTransport for ExclusiveTransport<T> {
         match self.inner.open(local_id).await {
             Ok(mut link) => {
                 let busy = self.busy.clone();
+                let released = self.released.clone();
                 let id = local_id.to_string();
                 link.writer.on_drop = Some(Box::new(move || {
+                    // Before `busy`, so that `ours` never misses both.
+                    released.lock().unwrap().insert(id.clone(), Instant::now());
                     busy.lock().unwrap().remove(&id);
                 }));
                 Ok(link)
@@ -182,6 +238,19 @@ impl<T: DeviceTransport> DeviceTransport for ExclusiveTransport<T> {
                 Err(e)
             }
         }
+    }
+
+    async fn held_by_other(&self, local_id: &str) -> Option<bool> {
+        // A claim of our own looks the same from outside. Checked on both
+        // sides, as a link may open or end during the check.
+        if self.ours(local_id) {
+            return None;
+        }
+        let held = self.inner.held_by_other(local_id).await;
+        if self.ours(local_id) {
+            return None;
+        }
+        held
     }
 }
 
@@ -215,12 +284,20 @@ pub struct DeviceStatus {
     /// Why the device last could not be used, until it answers again, is
     /// unplugged, or the bridge is turned off. Kept by [`BridgeShared`].
     pub last_error: Option<String>,
+    /// Another program on this computer holds the device; `last_error` says
+    /// so. Kept by [`BridgeShared`].
+    pub busy: bool,
 }
+
+/// What a device's row and the tray say while another program holds it.
+pub const BUSY_TEXT: &str = "Another program is using this phone (for example adb on this computer). Close it to share the phone.";
 
 /// What a device's row says when it can't be opened. On Linux, a refused
 /// permission almost always means the udev rules for Android are missing.
 pub fn open_error_text(e: &io::Error) -> String {
-    if cfg!(target_os = "linux") && e.kind() == io::ErrorKind::PermissionDenied {
+    if held_by_other_program(e) {
+        BUSY_TEXT.to_string()
+    } else if cfg!(target_os = "linux") && e.kind() == io::ErrorKind::PermissionDenied {
         "Can't open the phone: permission denied (Android udev rules missing?)".to_string()
     } else {
         format!("Can't open the phone: {e}")
@@ -276,13 +353,14 @@ impl DeviceBridgeStatus {
 }
 
 /// One device's line in the tray menu and Settings, e.g.
-/// `Pixel 5 — leased by scope-dev`.
+/// `Pixel 5 — leased by scope-dev`. A device another program holds is not
+/// called available.
 pub fn device_line(d: &DeviceStatus) -> String {
     match &d.lease {
         Some(l) if !l.lessee.is_empty() => format!("{} — leased by {}", d.label, l.lessee),
         Some(_) => format!("{} — leased", d.label),
         None if d.streaming => format!("{} — in use", d.label),
-        None if d.device_id.is_some() => format!("{} — available", d.label),
+        None if d.device_id.is_some() && !d.busy => format!("{} — available", d.label),
         None => d.label.clone(),
     }
 }
@@ -294,10 +372,21 @@ pub fn tray_summary(s: &DeviceBridgeStatus) -> String {
     }
     match s.devices.as_slice() {
         [] => "Device bridge: no phone attached".to_string(),
+        [one] if one.busy => format!("Device: {}. {BUSY_TEXT}", device_line(one)),
         [one] => format!("Device: {}", device_line(one)),
         many => {
             let leased = many.iter().filter(|d| d.lease.is_some()).count();
-            format!("Devices: {} attached, {leased} leased", many.len())
+            let mut line = format!("Devices: {} attached, {leased} leased", many.len());
+            // The menu has one line for all of them, so name the busy ones.
+            let busy: Vec<&str> = many
+                .iter()
+                .filter(|d| d.busy)
+                .map(|d| d.label.as_str())
+                .collect();
+            if !busy.is_empty() {
+                line.push_str(&format!(". {}: {BUSY_TEXT}", busy.join(", ")));
+            }
+            line
         }
     }
 }
@@ -317,6 +406,7 @@ impl BridgeState {
             .retain(|id, _| devices.iter().any(|d| d.local_id == *id));
         for d in devices {
             d.last_error = self.errors.get(&d.local_id).cloned();
+            d.busy = d.last_error.as_deref() == Some(BUSY_TEXT);
         }
     }
 }
@@ -395,6 +485,18 @@ impl BridgeShared {
                 s.errors.remove(local_id);
             });
         }
+    }
+
+    /// Notes whether another program holds an attached device. Other errors
+    /// stay when it does not.
+    pub fn set_device_held(&self, local_id: &str, held: bool) {
+        self.change(|s| {
+            if held {
+                s.errors.insert(local_id.to_string(), BUSY_TEXT.into());
+            } else if s.errors.get(local_id).is_some_and(|e| e == BUSY_TEXT) {
+                s.errors.remove(local_id);
+            }
+        });
     }
 
     fn change(&self, f: impl FnOnce(&mut BridgeState)) {
@@ -529,6 +631,10 @@ pub(crate) mod fake {
         pub opens: Mutex<u32>,
         /// Makes `open` fail with this error.
         pub open_error: Mutex<Option<(io::ErrorKind, String)>>,
+        /// Another program holds the devices: `open` fails and, when
+        /// `can_tell`, `held_by_other` says so.
+        pub held: Mutex<bool>,
+        pub can_tell: bool,
     }
 
     impl FakeTransport {
@@ -573,6 +679,12 @@ pub(crate) mod fake {
             if let Some((kind, message)) = self.open_error.lock().unwrap().clone() {
                 return Err(io::Error::new(kind, message));
             }
+            if *self.held.lock().unwrap() {
+                return Err(io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    HeldByOtherProgram("claim ADB interface: interface is busy".into()),
+                ));
+            }
             *self.opens.lock().unwrap() += 1;
             let (to_host, events) = mpsc::channel(64);
             let (data, from_host) = mpsc::channel(64);
@@ -590,6 +702,10 @@ pub(crate) mod fake {
                 closed,
             });
             Ok(DeviceLink::new(events, data, close_tx))
+        }
+
+        async fn held_by_other(&self, _local_id: &str) -> Option<bool> {
+            self.can_tell.then(|| *self.held.lock().unwrap())
         }
     }
 }
@@ -622,7 +738,92 @@ mod tests {
             }),
             streaming: false,
             last_error: None,
+            busy: false,
         }
+    }
+
+    #[test]
+    fn a_busy_phone_says_so_in_the_tray_and_is_not_called_available() {
+        let busy = |lessee| DeviceStatus {
+            busy: true,
+            ..dev(lessee, true)
+        };
+        assert_eq!(device_line(&busy(None)), "Pixel 5");
+        assert_eq!(
+            tray_summary(&status(vec![busy(None)])),
+            "Device: Pixel 5. Another program is using this phone (for example adb on this computer). Close it to share the phone."
+        );
+        assert_eq!(
+            tray_summary(&status(vec![busy(Some("scope-dev"))])),
+            format!("Device: Pixel 5 — leased by scope-dev. {BUSY_TEXT}")
+        );
+        let other = DeviceStatus {
+            label: "Pixel 8".into(),
+            ..dev(None, true)
+        };
+        assert_eq!(
+            tray_summary(&status(vec![busy(None), other])),
+            format!("Devices: 2 attached, 0 leased. Pixel 5: {BUSY_TEXT}")
+        );
+    }
+
+    #[test]
+    fn only_a_device_held_by_another_program_reads_as_busy() {
+        let held = io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            HeldByOtherProgram("claim ADB interface: interface is busy".into()),
+        );
+        assert_eq!(open_error_text(&held), BUSY_TEXT);
+        assert_eq!(open_close_reason(&held), CloseReason::Busy);
+        // Our own other stream: busy for the lessee, no other program to close.
+        let own = io::Error::new(io::ErrorKind::ResourceBusy, "already has an active stream");
+        assert_ne!(open_error_text(&own), BUSY_TEXT);
+        assert_eq!(open_close_reason(&own), CloseReason::Busy);
+        assert_eq!(
+            open_close_reason(&io::ErrorKind::NotFound.into()),
+            CloseReason::Unplugged
+        );
+        assert_eq!(
+            open_close_reason(&io::ErrorKind::PermissionDenied.into()),
+            CloseReason::Error
+        );
+    }
+
+    #[test]
+    fn a_released_device_loses_only_the_busy_error() {
+        let shared = BridgeShared::new(true, |_| {});
+        shared.update(|s| s.devices = vec![dev(None, true)]);
+        let row = || shared.status().devices.remove(0);
+
+        shared.set_device_held("usb:A", true);
+        assert!(row().busy);
+        assert_eq!(row().last_error.as_deref(), Some(BUSY_TEXT));
+        shared.set_device_held("usb:A", false);
+        assert!(!row().busy);
+        assert_eq!(row().last_error, None);
+
+        shared.set_device_error("usb:A", "stalled".into());
+        shared.set_device_held("usb:A", false);
+        assert_eq!(row().last_error.as_deref(), Some("stalled"));
+        assert!(!row().busy);
+    }
+
+    #[tokio::test]
+    async fn our_own_claim_is_never_reported_as_another_program() {
+        let t = ExclusiveTransport::new(FakeTransport {
+            can_tell: true,
+            ..FakeTransport::with(vec![pixel("A")])
+        });
+        assert_eq!(t.held_by_other("usb:A").await, Some(false));
+        let link = t.open("usb:A").await.unwrap();
+        // Our claim makes the interface look held.
+        *t.inner.held.lock().unwrap() = true;
+        assert_eq!(t.held_by_other("usb:A").await, None);
+        // Still ours while the USB side lets go.
+        drop(link);
+        assert_eq!(t.held_by_other("usb:A").await, None);
+        t.released.lock().unwrap().clear();
+        assert_eq!(t.held_by_other("usb:A").await, Some(true));
     }
 
     #[test]
