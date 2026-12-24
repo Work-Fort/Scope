@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# GitHub cancels jobs that get no hosted runner within about 15 minutes, which
+# happens to many macOS jobs. Queue those again; see docs/desktop-macos-windows.md.
+name: Re-run jobs without a runner
+
+on:
+  # Always runs the version of this file and the script on master, never code
+  # from a pull request. It fires again when a re-run finishes.
+  workflow_run:
+    workflows: [CI, Release CLI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Re-run jobs without a runner
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' ||
+      github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Re-run them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          MAX_ATTEMPTS: 6
+        run: bash .github/scripts/rerun-unassigned-jobs.sh
