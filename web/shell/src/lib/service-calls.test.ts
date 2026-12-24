@@ -114,7 +114,13 @@ describe('hiveApi', () => {
   });
 
   it('lists the models with their availability', async () => {
-    reply({ account: 'a', models: [{ id: 'm1', context_window: 200000 }, { id: 'm2', hidden: true, unavailable_since: '2026-12-01T00:00:00Z' }] });
-    expect(await hiveApi.listModels('a')).toMatchObject([{ id: 'm1' }, { id: 'm2', hidden: true, unavailable_since: '2026-12-01T00:00:00Z' }]);
+    const models = [{ id: 'm1', context_window: 200000 }, { id: 'm2', hidden: true, unavailable_since: '2026-12-01T00:00:00Z' }];
+    for (const body of [models, { account: 'a', models }]) {
+      reply(body);
+      expect(await hiveApi.listModels('a')).toMatchObject([
+        { id: 'm1' },
+        { id: 'm2', hidden: true, unavailable_since: '2026-12-01T00:00:00Z' },
+      ]);
+    }
   });
 });

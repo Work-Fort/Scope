@@ -163,7 +163,7 @@
     {"file": "web/shell/src/lib/onboarding/hive-signin.ts", "call": "hiveApi: call<unknown>('GET', `${acct(account)}/sign-in`)", "types": ["SignInStatus"]},
     {"file": "web/shell/src/lib/onboarding/hive-signin.ts", "call": "hiveApi: call('POST', `${acct(account)}/sign-in/start`)", "gap": "hive-sign-in-start"},
     {"file": "web/shell/src/lib/onboarding/hive-signin.ts", "call": "hiveApi: call('POST', `${acct(account)}/sign-in/sealed`, toWireJson( SealedSignInSchema, create(SealedSignInSchema, { requestId: body.request_id, s…)", "types": ["SealedSignIn"]},
-    {"file": "web/shell/src/lib/onboarding/hive-signin.ts", "call": "hiveApi: call('GET', `${acct(account)}/models`)", "types": ["CatalogModelsResponse"]},
+    {"file": "web/shell/src/lib/onboarding/hive-signin.ts", "call": "hiveApi: call<unknown>('GET', `${acct(account)}/models`)", "types": ["CatalogModel"]},
     {"file": "web/shell/src/lib/onboarding/hive-signin.ts", "call": "hiveApi: call<{profile?:TeamProfile|null}|undefined>('GET', `/v1/teams/${encodeURIComponent(team)}/profile`)", "gap": "hive-worker-profile"},
     {"file": "web/shell/src/lib/onboarding/hive-signin.ts", "call": "hiveApi: call('PUT', `/v1/teams/${encodeURIComponent(team)}/profile`, profile)", "gap": "hive-worker-profile"},
     {"file": "web/shell/src/lib/preferences.ts", "call": "safeFetch: window.fetch(url, init)", "none": "Helper: its callers are listed on their own."},

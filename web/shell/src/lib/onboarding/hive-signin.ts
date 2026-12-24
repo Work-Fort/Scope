@@ -8,7 +8,7 @@
  */
 import { create } from '@bufbuild/protobuf';
 import {
-  CatalogModelsResponseSchema,
+  CatalogModelSchema,
   ProblemSchema,
   ProviderAccountSchema,
   SealedSignInSchema,
@@ -148,8 +148,10 @@ export const hiveApi: HiveApi = {
     ));
   },
   listModels: async (account) => {
-    const list = decodeWire(CatalogModelsResponseSchema, await call('GET', `${acct(account)}/models`));
-    return (wireObject(CatalogModelsResponseSchema, list).models ?? []) as unknown as HiveModel[];
+    const list = await call<unknown>('GET', `${acct(account)}/models`);
+    return decodeEach(CatalogModelSchema, listEntries(list, 'models')).map(
+      (model) => wireObject(CatalogModelSchema, model) as unknown as HiveModel,
+    );
   },
   getTeamProfile: async (team) => {
     try {
