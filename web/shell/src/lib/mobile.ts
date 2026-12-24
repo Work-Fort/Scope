@@ -76,6 +76,12 @@ export interface NotificationPreferences {
   quietHoursEnabled: boolean;
   quietStart: string;
   quietEnd: string;
+  /** Critical notifications also alert while `muted` is on. */
+  criticalWhileMuted: boolean;
+  /** Seconds between repeats of an unread critical alert (steps of 30); 0 is off. */
+  criticalRepeatSeconds: number;
+  /** Android: blink the camera light with critical alerts. */
+  criticalFlash: boolean;
   suppressedNow?: boolean;
   suppressionReason?: 'muted' | 'quiet_hours' | null;
 }
@@ -89,6 +95,8 @@ interface WorkFortAndroidBridge {
   getServiceStatus(): string;
   getNotificationPreferences?(): string;
   setNotificationPreferences?(json: string): string;
+  /** A critical notification (service, upstream message id) was read in the shell: stop alerting for it. */
+  dismissCriticalNotification?(service: string, sourceId: string): void;
   requestBatteryOptimizationExemption(): void;
   requestNotificationPermission(): void;
   setSystemBarTheme(isDark: boolean): void;
@@ -749,6 +757,8 @@ export async function showDesktopNotification(params: {
   route?: string | null;
   /** Keep the notification server quiet: Scope already played (or muted) the app's sound. */
   silent?: boolean;
+  /** Bell id of a critical notification: its toast stays until clicked or closed. */
+  criticalId?: number;
 }): Promise<void> {
   if (!isTauriDesktop()) return;
   await invokeTauri<void>('show_desktop_notification', {
@@ -756,7 +766,22 @@ export async function showDesktopNotification(params: {
     body: params.body ?? null,
     route: params.route ?? null,
     silent: params.silent ?? false,
+    criticalId: params.criticalId ?? null,
   });
+}
+
+/** Emitted with the bell id when the user clicks or closes a critical desktop toast. */
+export const DESKTOP_CRITICAL_HANDLED_EVENT = 'workfort://critical-handled';
+
+/** Takes down the toasts of critical notifications that are no longer unread. */
+export async function closeCriticalNotifications(ids: number[], noneLeft: boolean): Promise<void> {
+  if (!isTauriDesktop()) return;
+  await invokeTauri<void>('close_critical_notifications', { ids, noneLeft });
+}
+
+/** Tells Android's notification service that a critical notification was read in the shell. */
+export function dismissAndroidCritical(service: string, sourceId: number): void {
+  window.WorkFortAndroid?.dismissCriticalNotification?.(service, String(sourceId));
 }
 
 export interface DesktopNotificationPayload {
@@ -765,8 +790,10 @@ export interface DesktopNotificationPayload {
   service: string;
   title: string;
   body?: string | null;
-  urgency: 'passive' | 'active';
+  urgency: string;
   route?: string | null;
+  /** Upstream message id. */
+  source_id?: number | null;
   channel?: string | null;
   from?: string | null;
   created_at: string;

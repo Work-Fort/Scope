@@ -16,12 +16,13 @@
  * are validated here (defense in depth after Pylon and scope-core), and any
  * failure falls back to the system default sound.
  *
- * Fallback chain: explicit `sound` -> urgency (`active` -> `"urgent"`,
- * `passive` -> `"default"`) -> `"default"` -> system default.
+ * Fallback chain: explicit `sound` -> urgency (`critical` -> `"critical"` ->
+ * `"urgent"`, `active` -> `"urgent"`) -> `"default"` -> system default.
  */
 import { untrack } from 'solid-js';
 import { createSyncSignal } from './sync-signal';
 import { byteLength, joinUnder } from './command-manifests';
+import { toUrgency, type Urgency } from './urgency';
 
 /** Most sound keys one service may declare; a larger map is dropped whole. */
 export const MAX_SOUNDS = 8;
@@ -74,22 +75,26 @@ export function sanitizeNotificationSounds(raw: unknown): Record<string, string>
   return out;
 }
 
+/** The sound keys each urgency tries, in order. */
+const TIER_KEYS: Record<Urgency, readonly string[]> = {
+  critical: ['critical', 'urgent', 'default'],
+  active: ['urgent', 'default'],
+  passive: ['default'],
+};
+
 /**
  * The sound key to play for a notification, following the fallback chain, or
  * null for the system default.
  */
 export function resolveSoundKey(
   explicit: string | undefined | null,
-  urgency: 'active' | 'passive' | string | undefined,
+  urgency: Urgency | string | undefined,
   sounds: Record<string, string>,
 ): string | null {
   const has = (k: string | undefined | null): k is string =>
     typeof k === 'string' && isValidSoundKey(k) && Object.prototype.hasOwnProperty.call(sounds, k);
   if (has(explicit)) return explicit;
-  const tier = urgency === 'active' ? 'urgent' : 'default';
-  if (has(tier)) return tier;
-  if (has('default')) return 'default';
-  return null;
+  return TIER_KEYS[toUrgency(urgency)].find(has) ?? null;
 }
 
 export interface WavInfo {
@@ -311,7 +316,8 @@ export interface SoundService {
 interface SoundSources {
   fort: () => string;
   services: () => readonly SoundService[];
-  suppressed: () => boolean;
+  /** Whether a notification of this urgency must stay silent now. */
+  suppressed: (urgency?: string) => boolean;
 }
 
 let sources: SoundSources = { fort: () => '', services: () => [], suppressed: () => false };
@@ -509,14 +515,14 @@ export interface SoundRequest {
   service: string;
   /** Explicit sound key from the notification, if any. */
   sound?: string | null;
-  urgency?: 'active' | 'passive' | string;
+  urgency?: Urgency | string;
   /** Skip the mute / quiet hours / cooldown checks (Settings preview). */
   preview?: boolean;
 }
 
 /** Whether Scope would play (or deliberately silence) this notification's sound, without playing it. */
 export function expectsScopeSound(req: SoundRequest): boolean {
-  if (sources.suppressed()) return true;
+  if (sources.suppressed(req.urgency)) return true;
   const mode = appSoundMode(req.service);
   if (mode === 'muted') return true;
   if (mode === 'system') return false;
@@ -526,13 +532,14 @@ export function expectsScopeSound(req: SoundRequest): boolean {
 /** Plays the sound a notification asks for, following the fallback chain and every user preference. */
 export async function playNotificationSound(req: SoundRequest, now: () => number = Date.now): Promise<SoundOutcome> {
   if (typeof req?.service !== 'string' || !req.service) return 'system';
-  if (!req.preview && sources.suppressed()) return 'suppressed';
+  if (!req.preview && sources.suppressed(req.urgency)) return 'suppressed';
   const mode = appSoundMode(req.service);
   if (mode === 'muted' && !req.preview) return 'muted';
   if (mode === 'system' && !req.preview) return 'system';
   const key = resolveSoundKey(req.sound, req.urgency, soundsFor(req.service));
   if (!key) return 'system';
-  const cooldownKey = canonicalService(req.service);
+  // A chat message moments ago must not swallow a critical alert.
+  const cooldownKey = canonicalService(req.service) + (req.urgency === 'critical' ? '\u0000critical' : '');
   if (!req.preview) {
     const last = lastPlayed.get(cooldownKey);
     if (last !== undefined && now() - last < SOUND_COOLDOWN_MS) return 'muted';

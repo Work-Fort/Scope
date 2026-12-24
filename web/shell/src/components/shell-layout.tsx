@@ -1,6 +1,7 @@
 import { type Component, Show, For, onCleanup, createEffect, createSignal } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import NavBar from './nav-bar';
+import CriticalAlerts from './critical-alerts';
 import { sortedBanners, dismissBanner } from '../stores/banners';
 import { toasts, dismissToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
@@ -96,6 +97,7 @@ const ShellLayout: Component<{
       class={['shell-layout', { 'shell-layout--no-sidebar': !props.sidebar }]}
     >
       <div class="shell-banners">
+        <CriticalAlerts />
         <For each={sortedBanners()}>
           {(banner) => (
             <void-banner

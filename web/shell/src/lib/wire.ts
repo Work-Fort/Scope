@@ -32,6 +32,7 @@ import {
   type ThemePayload,
 } from '@workfort/proto';
 import type { ShellNotification } from '../stores/notifications';
+import { toUrgency } from './urgency';
 import { isValidSoundKey, sanitizeNotificationSounds } from './notification-sounds';
 
 export {
@@ -264,7 +265,7 @@ function parseSourceId(id: string): number | undefined {
 /**
  * Maps a decoded `workfort.common.v1.Notification` onto the shell
  * notification fields, as scope-server does when it stores a peer's frame:
- * any urgency but `active` is `passive`, a missing `sent_at` is `now`, and
+ * an unknown urgency is `active`, a missing `sent_at` is `now`, and
  * the Sharkfin message id/channel become the `source_*` fields.
  */
 export function shellNotificationFromProto(
@@ -277,7 +278,7 @@ export function shellNotificationFromProto(
     id,
     service,
     title: n.title,
-    urgency: n.urgency === 'active' ? 'active' : 'passive',
+    urgency: toUrgency(n.urgency),
     read: false,
     created_at: (notificationSentAt(n) ?? now).toISOString(),
   };

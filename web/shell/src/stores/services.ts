@@ -6,7 +6,7 @@ import { addBanner, removeBanner, banners } from './banners';
 import { addToast } from './toasts';
 import { clearServiceBadges, replaceServiceBadges, setServiceBadge } from './service-badges';
 import { setFortTheme } from './theme-knobs';
-import { addNotification, applyNotificationsRead, fetchNotifications, isNotificationsSuppressed } from './notifications';
+import { addNotification, applyNotificationsRead, fetchNotifications, isUrgencySuppressed } from './notifications';
 import { playNotificationSound, registerSoundSources } from '../lib/notification-sounds';
 import { registerPreferenceSources } from '../lib/preferences';
 import { installAndroidSoundModeSync, syncAndroidNotificationSounds } from '../lib/android-sounds';
@@ -73,7 +73,7 @@ export const isPylonFort = () => !!fortInfo()?.pylon;
 registerSoundSources({
   fort: () => currentFort(),
   services: () => serviceList(),
-  suppressed: isNotificationsSuppressed,
+  suppressed: isUrgencySuppressed,
 });
 
 // Android: keep the native per-app sound channels in step with the catalog.
