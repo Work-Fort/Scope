@@ -113,7 +113,7 @@ export const serviceEntry = {
 };
 
 // --- Flow, whose saving differs: no bundles, one scope for each rule, and delegated admins.
-// Names and answers are those of Flow v0.134.0.
+// Names and answers are those of Flow v0.134.0, with the `bundles_supported` that it sends since wi_1c6ba749.
 export const FLOW_BASE = `/forts/${FORT}/api/flow/v1/policy/shared`;
 export const flowEntry = {
   ...serviceEntry, name: 'flow', label: 'Flow', route: '/flow', capability_base_paths: { 'workfort.policy.v1': '/v1/policy/shared' },
@@ -122,6 +122,7 @@ const flowCapability = (name: string, category: string, label: string, descripti
   { name: `flow:${name}`, category, label, description, scope_keys, aliases: [name], ...(privileged ? { privileged } : {}) });
 export const flowCapabilitiesBody = {
   service: 'flow',
+  bundles_supported: false,
   capabilities: [
     flowCapability('project:read', 'Projects', 'Read projects', 'See projects and their settings.', ['project']),
     flowCapability('template:read', 'Workflows', 'Read workflow templates', 'See the templates that workflows are made from.', []),
