@@ -72,7 +72,9 @@ test('a hung lookup can be cancelled and tried again', async ({ page }, info) =>
   await page.screenshot({ path: info.outputPath('connecting.png') });
   await action(page, 'cancel-sign-in').click();
   await expect(signIn(page)).toHaveText('Sign In');
-  expect(await page.evaluate(() => (window as any).__tauriInvokes)).toContain('cancel_oidc_loopback');
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__tauriInvokes))
+    .toContain('cancel_oidc_loopback');
 
   await setBackend(page, {});
   await signIn(page).click();
@@ -89,8 +91,8 @@ test('a browser that does not start is reported and can be opened again', async 
   await setBackend(page, {});
   await action(page, 'reopen-browser').click();
   await expect(page.getByText('Could not open your browser')).toHaveCount(0);
+  await expect.poll(() => opened(page)).toHaveLength(2);
   const urls = await opened(page);
-  expect(urls).toHaveLength(2);
   expect(urls[1]).toBe(urls[0]);
 
   await action(page, 'cancel-sign-in').click();
