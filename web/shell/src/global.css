@@ -185,6 +185,34 @@ void-nav-bar {
 }
 
 /* --- Settings dialog --- */
+/* One size for every tab, so the tabs stay under the pointer: Voidable caps
+   the panel to the window (85dvh, and the width less a margin) and scrolls the
+   body. Wide enough for all the tabs, Local WorkFort included. */
+.settings::part(surface) {
+  block-size: 44rem;
+  max-inline-size: 38rem;
+}
+
+/* The scrollbar's room is kept on tabs that don't scroll, so the strip has one
+   width. The space above the strip belongs to the strip (below), which then
+   doesn't move when the body scrolls. */
+.settings void-dialog-body {
+  flex-grow: 1;
+  padding-block-start: 0;
+  scrollbar-gutter: stable;
+}
+
+/* In a very short window Voidable scrolls the whole panel, not the body. */
+@media (max-height: 20rem) {
+  .settings::part(surface) {
+    scrollbar-gutter: stable;
+  }
+
+  .settings void-dialog-body {
+    scrollbar-gutter: auto;
+  }
+}
+
 .settings void-rows {
   --void-rows-rule-edge: none;
 }
@@ -914,10 +942,6 @@ void-nav-bar {
 }
 
 /* --- Settings > Theme --- */
-.settings void-dialog-body {
-  min-block-size: 0;
-}
-
 .theme-settings {
   display: flex;
   flex-direction: column;
@@ -992,11 +1016,26 @@ void-nav-bar {
 }
 
 /* The tab strip and the Theme tab's Undo / Reset bar stay at the top of the
-   dialog (its surface is the scroller) while the knob list scrolls. */
+   dialog (its body is the scroller) while the knob list scrolls. */
 .settings void-tabs-list {
   position: sticky;
   inset-block-start: 0;
   z-index: 2;
+  padding-block-start: var(--void-container-padding);
+  background: var(--void-float-surface);
+}
+
+/* A strip with more tabs than fit fades out at its ends, its background too:
+   this backing keeps the rows from showing through there. */
+.settings void-tabs::before {
+  content: '';
+  order: -2;
+  flex: none;
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  block-size: var(--settings-tabs-block-size, 0px);
+  margin-block-end: calc(-1 * var(--settings-tabs-block-size, 0px));
   background: var(--void-float-surface);
 }
 
