@@ -1999,14 +1999,19 @@ pub mod tests {
 
     #[tokio::test]
     async fn versions_without_games_get_neither_flag_nor_port() {
-        let h = harness(Arc::new(AlwaysHealthy));
-        h.orch.init(test_config(), &user(), None).await.unwrap();
-        let init = h.engine.created(LOCAL_INIT_CONTAINER);
-        assert!(!init.cmd.contains(&"--app-gateway".to_string()));
-        let pylon = h.engine.created("workfort-pylon");
-        assert_eq!(pylon.ports.len(), 1);
-        assert!(!pylon.cmd.contains(&"--local-app-port".to_string()));
-        assert_eq!(h.orch.paths.load_config().unwrap().unwrap().game_port, None);
+        for (pylon, combine) in [("v0.38.0", "v0.72.1"), ("v0.39.0", "v0.53.0")] {
+            let mut h = harness(Arc::new(AlwaysHealthy));
+            h.orch.manifest = games::tests::manifest_with(pylon, combine);
+            h.orch.init(test_config(), &user(), None).await.unwrap();
+            let init = h.engine.created(LOCAL_INIT_CONTAINER);
+            assert!(!init.cmd.contains(&"--app-gateway".to_string()));
+            let pylon = h.engine.created("workfort-pylon");
+            assert_eq!(pylon.ports.len(), 1);
+            assert!(!pylon.cmd.contains(&"--local-app-port".to_string()));
+            assert_eq!(h.orch.paths.load_config().unwrap().unwrap().game_port, None);
+        }
+        // This release's own versions open games.
+        assert!(games::supported(manifest::embedded()));
     }
 
     #[tokio::test]
