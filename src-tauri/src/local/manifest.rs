@@ -110,7 +110,13 @@ impl ServiceSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AdjutantImages {
+    /// Agents and workers with an API key, and the auth keeper. Like `acp` this
+    /// is `ghcr.io/work-fort/adjutant`, which holds both runtimes: it starts the
+    /// one that the environment names (`ADJUTANT_RUNTIME`, `ADJUTANT_ACP_MODE`),
+    /// else `adjutant-native`, and hands over to the other one when the agent's
+    /// Hive profile or the worker's dispatch profile names that.
     pub native: ImageRef,
+    /// Agents and workers with a sign-in, and the login keeper.
     pub acp: ImageRef,
     pub tools_updater: ImageRef,
 }
@@ -132,6 +138,16 @@ pub struct ToolsSpec {
     pub volume: String,
     pub mount: String,
     pub keep_versions: u32,
+}
+
+/// Repositories that earlier releases took a component's image from. An update
+/// still finds, and removes, what they left on the engine.
+pub fn former_repos(id: &str) -> &'static [&'static str] {
+    match id {
+        "adjutant-acp" => &["ghcr.io/work-fort/adjutant-acp"],
+        "adjutant-native" => &["ghcr.io/work-fort/adjutant-native"],
+        _ => &[],
+    }
 }
 
 impl StackManifest {
@@ -210,7 +226,7 @@ impl StackManifest {
         }
     }
 
-    fn set_component_image(&mut self, id: &str, r: ImageRef) {
+    pub(super) fn set_component_image(&mut self, id: &str, r: ImageRef) {
         match id {
             "adjutant-acp" => self.adjutant.acp = r,
             "adjutant-native" => self.adjutant.native = r,
@@ -377,8 +393,8 @@ mod tests {
         let img = |n: &str| m.service(n).unwrap().image.clone();
         assert_eq!(img("pylon"), "ghcr.io/work-fort/pylon:v0.40.0");
         assert_eq!(img("sharkfin"), "ghcr.io/work-fort/sharkfin:v0.132.1");
-        assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.75.0");
-        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.140.1");
+        assert_eq!(img("hive"), "ghcr.io/work-fort/hive:v0.117.0");
+        assert_eq!(img("flow"), "ghcr.io/work-fort/flow:v0.148.2");
         assert_eq!(img("combine"), "ghcr.io/work-fort/combine:v0.72.9");
         assert_eq!(m.service("pylon").unwrap().owner, "10001:10001");
         assert_eq!(
@@ -387,15 +403,12 @@ mod tests {
         );
         assert_eq!(
             m.adjutant.tools_updater.image,
-            "ghcr.io/work-fort/adjutant-tools-updater:v0.87.0"
+            "ghcr.io/work-fort/adjutant-tools-updater:v0.117.2"
         );
-        assert_eq!(
-            m.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.87.0"
-        );
+        assert_eq!(m.adjutant.acp.image, "ghcr.io/work-fort/adjutant:v0.117.2");
         assert_eq!(
             m.adjutant.native.image,
-            "ghcr.io/work-fort/adjutant-native:v0.87.0"
+            "ghcr.io/work-fort/adjutant:v0.117.2"
         );
         assert_eq!(m.all_images().len(), 8);
     }
@@ -549,11 +562,11 @@ mod tests {
             images: BTreeMap::from([
                 (
                     "hive".into(),
-                    img("ghcr.io/work-fort/hive:v0.75.2", Some(D1)),
+                    img("ghcr.io/work-fort/hive:v0.117.2", Some(D1)),
                 ),
                 (
                     "adjutant-acp".into(),
-                    img("ghcr.io/work-fort/adjutant-acp:v0.87.1", Some(D1)),
+                    img("ghcr.io/work-fort/adjutant:v0.117.3", Some(D1)),
                 ),
                 (
                     "flow".into(),
@@ -577,7 +590,7 @@ mod tests {
         assert_eq!(out.service("flow").unwrap(), m.service("flow").unwrap());
         assert_eq!(
             out.adjutant.acp.image,
-            "ghcr.io/work-fort/adjutant-acp:v0.87.1"
+            "ghcr.io/work-fort/adjutant:v0.117.3"
         );
         let wrong = ChannelManifest {
             schema: "x".into(),

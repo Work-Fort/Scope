@@ -64,6 +64,7 @@
     {"file": "src-tauri/src/fort_theme.rs", "call": "get_theme: .send()", "none": "Passes requests and answers through unchanged."},
     {"file": "src-tauri/src/lib.rs", "call": "proxy_http: proxy_with_refresh(&state, &method, &path)", "none": "Passes requests and answers through unchanged."},
     {"file": "src-tauri/src/lib.rs", "call": "handle_request: proxy_with_refresh(&state, method, path)", "none": "Passes requests and answers through unchanged."},
+    {"file": "src-tauri/src/local/agents.rs", "call": "call: .send()", "types": ["ActiveHoldResponse", "RuntimeAgentResponse", "StopRuntimeAgentRequest", "WakeAgentRequest", "WakeAgentResponse"]},
     {"file": "src-tauri/src/local/apps.rs", "call": "ready: .send()", "none": "Health probe: only the status is read."},
     {"file": "src-tauri/src/local/bootstrap.rs", "call": "healthy: .send()", "none": "Health probe: only the status is read."},
     {"file": "src-tauri/src/local/commands.rs", "call": "fetch_channel: .send()", "none": "The update channel file, not a service."},

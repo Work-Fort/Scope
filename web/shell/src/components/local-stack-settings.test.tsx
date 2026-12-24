@@ -107,7 +107,7 @@ describe('LocalStackSettings', () => {
     await settle();
     const steps = [...root.querySelectorAll('[data-local-stack-step]')];
     expect(steps.map((s) => s.getAttribute('data-local-stack-step'))).toEqual([
-      'check', 'workers', 'pull', 'tools', 'recreate', 'health', 'prune',
+      'check', 'workers', 'pull', 'tools', 'recreate', 'health', 'agents', 'prune',
     ]);
     expect(root.querySelector('[data-local-stack-step="pull"]')!.getAttribute('data-status')).toBe('done');
     expect(root.querySelector('[data-local-stack-step="recreate"] void-spinner')).not.toBeNull();

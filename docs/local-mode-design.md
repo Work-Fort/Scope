@@ -53,8 +53,19 @@ in place of Nexus.
   floating card or Settings › Local WorkFort) and emits `local://update-progress` events for each step:
   `check`, `workers` (running agent workers, labelled `dev.workfort.wi`, need the user's confirmation or a
   wait), `pull`, `tools` (one updater run with `TOOLS_KEEP_VERSIONS=2`), `recreate` (changed services only, in
-  start order, named volumes kept), `health`, `prune` (superseded images of the stack's repositories that no
-  container uses; other images on the engine stay).
+  start order, named volumes kept), `health`, `agents` (below), `prune` (superseded images of the stack's
+  repositories, also former ones, that no container uses; other images on the engine stay).
+  - **Persistent agents:** Flow replaces an outdated agent container only when it is stopped, so the update restarts
+    every running agent (`dev.workfort.agent`) whose image changed: Flow stops it, Hive wakes it, and Flow makes the new
+    container with the same volumes. An agent on hold is not stopped, a sleeping one stays asleep, and only the start
+    is repeated. An agent that isn't restarted is a warning; the update still succeeds (`src-tauri/src/local/agents.rs`).
+  - **Worker runtime images:** `adjutant.native` and `adjutant.acp` are both `ghcr.io/work-fort/adjutant`, which holds
+    both runtimes. It starts `ADJUTANT_RUNTIME`, else `adjutant-acp` if `ADJUTANT_ACP_MODE` is set, else
+    `adjutant-native`, and hands over to the other runtime when an agent's Hive profile or a worker's dispatch profile
+    names that. So an agent moves between an API key and a subscription account in its own container. Don't pin an
+    Adjutant older than `v0.117.2`: before it, that hand-over was missing for dispatched workers, provider checks and
+    agents that start with such a profile. The two entries stay separate because Flow has one setting for each
+    (`FLOW_LOCAL_NATIVE_WORKER_IMAGE`, `FLOW_LOCAL_WORKER_IMAGE`). Keep all three Adjutant images on the same release.
   - **Update channel (optional):** `local-stack.json`'s `update_channel` may name an HTTPS document
     (`workfort.local-stack-channel/v1`, images by component ID). An entry replaces a pin only when it is the
     same repository, pinned by a `sha256` digest, and a newer release of the same `major.minor` line. The
@@ -277,7 +288,8 @@ Use the existing scoped keys (`sfk_` / `hvk_` / `flk_` / `cbk_`) over plain HTTP
 
 A keeper is an Adjutant container that signs accounts in and keeps them signed in. The auth keeper
 (`adjutant-native`) serves ChatGPT subscriptions and API keys that Hive lists for it; the login keeper
-(`adjutant-acp`) serves Claude and Antigravity accounts ([below](#the-login-keeper)). The code is in
+(`adjutant-acp`) serves Claude and Antigravity accounts ([below](#the-login-keeper)). Both run the image
+`ghcr.io/work-fort/adjutant`, and `ADJUTANT_RUNTIME` names the runtime. The code is in
 `src-tauri/src/local/keeper.rs`; what differs between keepers (image, tools mount, settings names) is in `KeeperDef`.
 
 **Built, but switched off.** `local-stack.json` has one switch per keeper: `keepers.auth-keeper.enabled` and
@@ -286,10 +298,10 @@ A keeper is an Adjutant container that signs accounts in and keeps them signed i
 `FLOW_LOCAL_AUTH_KEEPER_DIR` on Flow, and no new folder or volume. A later, small change turns the switch on, after Flow's
 check on a real Docker and rootless Podman (wi_78ae20dd).
 
-- **Container** `workfort-auth-keeper`: image `adjutant-native` (the manifest's), the `workfort-local` network (alias
+- **Container** `workfort-auth-keeper`: image `adjutant` (the manifest's `adjutant.native`), the `workfort-local` network (alias
   `auth-keeper`), no published ports, `unless-stopped`, the `dev.workfort.local` and `dev.workfort.service=auth-keeper`
   labels, `NET_RAW` and `NET_ADMIN` dropped, `no-new-privileges`. Settings (names from Adjutant `v0.77.0`,
-  `native/README.md`): `ADJUTANT_AUTH_KEEPER=true`, `ADJUTANT_AUTH_KEEPER_SHARE_DIR=/run/workfort-auth`,
+  `native/README.md`): `ADJUTANT_RUNTIME=adjutant-native` (which of the image's runtimes starts), `ADJUTANT_AUTH_KEEPER=true`, `ADJUTANT_AUTH_KEEPER_SHARE_DIR=/run/workfort-auth`,
   `HIVE_URL=http://hive:<port>` (as in the seed's `peers.hive.base_url`), `HIVE_TOKEN_FILE=/state/hive-token`,
   `ADJUTANT_STATE_DIR=/state`. Proxy and extra certificates as for the other Adjutant containers
   (`ADJUTANT_PROXY_FILE`, `ADJUTANT_EXTRA_CA_FILE`, from `network.rs`), but from a volume of the keeper's own
@@ -339,9 +351,9 @@ check on a real Docker and rootless Podman (wi_78ae20dd).
 Container `workfort-login-keeper` (alias `login-keeper`), everything else as for the first keeper (network, labels,
 dropped capabilities, restart policy, the proxy settings from its own `workfort-login-keeper-network` volume).
 
-- **Image** `adjutant-acp` from the manifest (an update of that image updates this keeper, and the update check lists it
+- **Image** `adjutant` (the manifest's `adjutant.acp`; an update of that image updates this keeper, and the update check lists it
   as `login-keeper`).
-- **Settings:** `ADJUTANT_AUTH_KEEPER=true`, `ADJUTANT_AUTH_KEEPER_SHARE_DIR=/run/workfort-auth` (this switches Adjutant's
+- **Settings:** `ADJUTANT_RUNTIME=adjutant-acp`, `ADJUTANT_AUTH_KEEPER=true`, `ADJUTANT_AUTH_KEEPER_SHARE_DIR=/run/workfort-auth` (this switches Adjutant's
   login mode on), `ADJUTANT_STATE_DIR=/state`, `HIVE_URL`, `HIVE_TOKEN_FILE=/state/hive-token` (mode `0600`, owner
   `1000:1000`, stored as for the first keeper).
 - **Tools.** The image has neither `claude` nor `agy`. The workers' tools volume (`workfort-tools`) is mounted
@@ -358,7 +370,7 @@ dropped capabilities, restart policy, the proxy settings from its own `workfort-
   and `FLOW_LOCAL_LOGIN_KEEPER_DIR=<the folder as the host sees it>`.
 - **Account kinds:** `kinds` in `local-stack.json` lists what the pinned image signs in (`claude-acp`, `agy-acp`,
   `github-copilot`), and `local_status` passes it on. The wizard shows the GitHub Copilot row only because the kind is
-  listed. The pin is Adjutant `v0.87.0`: its login keeper signs `github-copilot` accounts in since `v0.85.0` (a link and a
+  listed. The pin is Adjutant `v0.117.2`: its login keeper signs `github-copilot` accounts in since `v0.85.0` (a link and a
   one-time code in Hive's sign-in request, with `needs_input` false; the token goes to
   `<folder>/<credential_ref>/github-token`) and reports the account's models to Hive since `v0.87.0`. The wizard needs that
   list, as Copilot has no default model. Don't pin an older Adjutant while the kind is listed.

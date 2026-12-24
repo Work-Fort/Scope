@@ -28,7 +28,7 @@
     },
     {
       "name": "hive",
-      "image": "ghcr.io/work-fort/hive:v0.75.0",
+      "image": "ghcr.io/work-fort/hive:v0.117.0",
       "digest": null,
       "owner": "0:0",
       "ports": [{ "name": "http", "container": 17000, "host_offset": 2 }],
@@ -38,7 +38,7 @@
     },
     {
       "name": "flow",
-      "image": "ghcr.io/work-fort/flow:v0.140.1",
+      "image": "ghcr.io/work-fort/flow:v0.148.2",
       "digest": null,
       "owner": "0:0",
       "ports": [{ "name": "http", "container": 17200, "host_offset": 3 }],
@@ -59,9 +59,9 @@
     }
   ],
   "adjutant": {
-    "native": { "image": "ghcr.io/work-fort/adjutant-native:v0.87.0", "digest": null },
-    "acp": { "image": "ghcr.io/work-fort/adjutant-acp:v0.87.0", "digest": null },
-    "tools_updater": { "image": "ghcr.io/work-fort/adjutant-tools-updater:v0.87.0", "digest": null }
+    "native": { "image": "ghcr.io/work-fort/adjutant:v0.117.2", "digest": null },
+    "acp": { "image": "ghcr.io/work-fort/adjutant:v0.117.2", "digest": null },
+    "tools_updater": { "image": "ghcr.io/work-fort/adjutant-tools-updater:v0.117.2", "digest": null }
   },
   "keepers": {
     "auth-keeper": { "enabled": false },
