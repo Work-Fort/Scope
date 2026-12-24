@@ -118,6 +118,13 @@ test('closing the desktop toast dismisses the alert', async ({ page }) => {
   await expect(alerts(page)).toHaveCount(1);
   await page.evaluate((i) => (window as any).__tauriEmit('workfort://critical-handled', i), id);
   await expect(alerts(page)).toHaveCount(0);
+  // It stays gone when the list is loaded again.
+  await expect.poll(() => h.isReadOnServer(id)).toBe(true);
+  const reloaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/notifications');
+  await page.evaluate(() => (window as any).__tauriEmit('workfort://notifications-read', { read_ids: [] }));
+  await page.clock.runFor(5_000);
+  await reloaded;
+  await expect(alerts(page)).toHaveCount(0);
 });
 
 test('Settings → Notifications: mute bypass and the repeat interval in steps of 30', async ({ page }) => {

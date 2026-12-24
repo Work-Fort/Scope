@@ -90,7 +90,9 @@ export function installTauriMock(): void {
           return { port: 9, secret: 'test' };
         case 'check_oidc_session':
           return { authenticated: true, identity: { role: 'user' } };
+        // The shell sends writes through Rust: the stand-in server has to see them.
         case 'proxy_http':
+          await w.__serverMarkRead(args.path);
           return { status: 204, content_type: '', body: '' };
         // Stand-in for the crash-safe `last-location.json`: kept apart from
         // the shell's own `localStorage` key so specs can drop one of them.
@@ -171,7 +173,10 @@ export class ShellHarness {
     const { page } = this;
     await page.clock.install();
     await page.addInitScript(installProbes);
-    if (this.mode === 'tauri') await page.addInitScript(installTauriMock);
+    if (this.mode === 'tauri') {
+      await page.exposeFunction('__serverMarkRead', (path: string) => this.serverMarkRead(path));
+      await page.addInitScript(installTauriMock);
+    }
 
     await page.routeWebSocket(/\/ws\/shell$/, (ws) => {
       this.sockets.push(ws);
@@ -197,11 +202,7 @@ export class ShellHarness {
     await page.route(
       (url) => /^\/api\/notifications\/.+\/read$|^\/api\/notifications\/read$/.test(url.pathname),
       (route) => {
-        // As the server: "mark all read" leaves the critical ones.
-        const id = /\/(\d+)\/read$/.exec(new URL(route.request().url()).pathname)?.[1];
-        for (const n of this.notifications) {
-          if (id ? n.id === Number(id) : n.urgency !== 'critical') n.read = true;
-        }
+        this.serverMarkRead(new URL(route.request().url()).pathname);
         return route.fulfill({ status: 204 });
       },
     );
@@ -307,6 +308,20 @@ export class ShellHarness {
       this.wsSend({ type: 'notification', data: n });
     }
     return n.id;
+  }
+
+  /** Handles a read request as the server does: "mark all read" leaves the critical ones. */
+  private serverMarkRead(path: string): void {
+    const match = /^\/api\/notifications\/(?:(\d+)\/)?read$/.exec(path);
+    if (!match) return;
+    for (const n of this.notifications) {
+      if (match[1] ? n.id === Number(match[1]) : n.urgency !== 'critical') n.read = true;
+    }
+  }
+
+  /** Whether the server has the notification as read. */
+  isReadOnServer(id: number): boolean {
+    return this.notifications.some((n) => n.id === id && n.read);
   }
 
   /** Marks a notification read on the server only, as another device does. */
