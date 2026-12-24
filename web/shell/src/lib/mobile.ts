@@ -210,6 +210,12 @@ export async function setCloseToTray(closeToTray: boolean): Promise<void> {
   await invokeTauri<void>('desktop_prefs_set', { closeToTray });
 }
 
+/** Path of the desktop app's log file; null elsewhere or when there is none. */
+export async function getLogFile(): Promise<string | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<string | null>('get_log_file');
+}
+
 /** A Nexus lease on a bridged device (`device_bridge`). */
 export interface DeviceBridgeLease {
   lease_id: string;
@@ -230,6 +236,8 @@ export interface DeviceBridgeDevice {
   lease: DeviceBridgeLease | null;
   /** A stream to the device is open. */
   streaming: boolean;
+  /** Why the device last could not be used, as a sentence; cleared once it answers. */
+  last_error: string | null;
 }
 
 export type DeviceBridgeConnection =

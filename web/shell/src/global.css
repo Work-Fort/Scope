@@ -217,7 +217,17 @@ void-nav-bar {
 }
 
 /* Long names and hashes wrap instead of widening the dialog. */
-.about-settings__caption {
+.about-settings__caption,
+.about-settings__path {
+  overflow-wrap: anywhere;
+}
+
+.about-settings__path {
+  user-select: text;
+}
+
+.device-bridge__error {
+  color: var(--void-color-error, var(--void-color-text));
   overflow-wrap: anywhere;
 }
 

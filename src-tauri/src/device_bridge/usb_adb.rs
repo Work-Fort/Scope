@@ -203,6 +203,17 @@ async fn find_device(local_id: &str) -> io::Result<nusb::DeviceInfo> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "device is not attached"))
 }
 
+/// Names the step that failed and keeps the error kinds the bridge acts on
+/// (`io::Error::other` would hide a refused permission).
+fn usb_error(step: &str, e: nusb::Error) -> io::Error {
+    let kind = match e.kind() {
+        nusb::ErrorKind::PermissionDenied => io::ErrorKind::PermissionDenied,
+        nusb::ErrorKind::Disconnected => io::ErrorKind::NotFound,
+        _ => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, format!("{step}: {e}"))
+}
+
 #[async_trait]
 impl DeviceTransport for UsbAdbTransport {
     async fn list(&self) -> io::Result<Vec<LocalDevice>> {
@@ -233,11 +244,14 @@ impl DeviceTransport for UsbAdbTransport {
         let info = find_device(local_id).await?;
         let number = adb_interface_number(&info)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no ADB interface"))?;
-        let device = info.open().await.map_err(io::Error::other)?;
+        let device = info
+            .open()
+            .await
+            .map_err(|e| usb_error("open USB device", e))?;
         let interface = device
             .detach_and_claim_interface(number)
             .await
-            .map_err(io::Error::other)?;
+            .map_err(|e| usb_error("claim ADB interface", e))?;
         let desc = interface
             .descriptor()
             .ok_or_else(|| io::Error::other("ADB interface has no descriptor"))?;
@@ -257,14 +271,20 @@ impl DeviceTransport for UsbAdbTransport {
         };
         let mut reader = interface
             .endpoint::<nusb::transfer::Bulk, nusb::transfer::In>(in_addr)
-            .map_err(io::Error::other)?;
+            .map_err(|e| usb_error("open bulk IN endpoint", e))?;
         let mut writer = interface
             .endpoint::<nusb::transfer::Bulk, nusb::transfer::Out>(out_addr)
-            .map_err(io::Error::other)?;
+            .map_err(|e| usb_error("open bulk OUT endpoint", e))?;
         // Reset both endpoints' halt / data toggle so a new adb session starts
         // clean (no replug after the previous lessee's session).
-        reader.clear_halt().await.map_err(io::Error::other)?;
-        writer.clear_halt().await.map_err(io::Error::other)?;
+        reader
+            .clear_halt()
+            .await
+            .map_err(|e| usb_error("reset bulk IN endpoint", e))?;
+        writer
+            .clear_halt()
+            .await
+            .map_err(|e| usb_error("reset bulk OUT endpoint", e))?;
         drop(interface);
 
         let (event_tx, event_rx) = mpsc::channel(64);
@@ -276,10 +296,25 @@ impl DeviceTransport for UsbAdbTransport {
     }
 }
 
-fn reason_for(err: nusb::transfer::TransferError) -> super::CloseReason {
-    match err {
-        nusb::transfer::TransferError::Disconnected => super::CloseReason::Unplugged,
-        _ => super::CloseReason::Error,
+/// The event for a failed bulk transfer on `endpoint`.
+fn transfer_failed(action: &str, endpoint: u8, err: nusb::transfer::TransferError) -> LinkEvent {
+    LinkEvent::Closed {
+        reason: match err {
+            nusb::transfer::TransferError::Disconnected => super::CloseReason::Unplugged,
+            _ => super::CloseReason::Error,
+        },
+        error: Some(format!(
+            "USB {action} on endpoint {endpoint:#04x} failed: {err}"
+        )),
+    }
+}
+
+/// The event for bytes from the fort that are not ADB packets, which never
+/// reach `endpoint`.
+fn frame_failed(endpoint: u8, err: &FrameError) -> LinkEvent {
+    LinkEvent::Closed {
+        reason: super::CloseReason::Error,
+        error: Some(format!("bad data for USB endpoint {endpoint:#04x}: {err}")),
     }
 }
 
@@ -293,7 +328,7 @@ async fn read_loop(
         let buf = ep.allocate(IN_TRANSFER_SIZE);
         ep.submit(buf);
     }
-    let reason = loop {
+    let failure = loop {
         tokio::select! {
             _ = &mut close => break None,
             c = ep.next_complete() => {
@@ -309,7 +344,7 @@ async fn read_loop(
                         buf.set_requested_len(IN_TRANSFER_SIZE);
                         ep.submit(buf);
                     }
-                    Err(e) => break Some(reason_for(e)),
+                    Err(e) => break Some(transfer_failed("read", ep.endpoint_address(), e)),
                 }
             }
         }
@@ -326,8 +361,8 @@ async fn read_loop(
             break;
         }
     }
-    if let Some(reason) = reason {
-        let _ = events.send(LinkEvent::Closed(reason)).await;
+    if let Some(failure) = failure {
+        let _ = events.send(failure).await;
     }
 }
 
@@ -343,10 +378,7 @@ async fn write_loop(
         let packets = match framer.push(&chunk) {
             Ok(p) => p,
             Err(e) => {
-                log::warn!("device bridge: {e}");
-                let _ = events
-                    .send(LinkEvent::Closed(super::CloseReason::Error))
-                    .await;
+                let _ = events.send(frame_failed(ep.endpoint_address(), &e)).await;
                 return;
             }
         };
@@ -356,7 +388,10 @@ async fn write_loop(
                 buf.extend_from_slice(&transfer);
                 ep.submit(buf);
                 if let Err(e) = ep.next_complete().await.status {
-                    let _ = events.send(LinkEvent::Closed(reason_for(e))).await;
+                    let action = format!("write of {} bytes", transfer.len());
+                    let _ = events
+                        .send(transfer_failed(&action, ep.endpoint_address(), e))
+                        .await;
                     return;
                 }
             }
@@ -420,6 +455,35 @@ mod tests {
             AdbFramer::new().push(&huge),
             Err(FrameError::PayloadTooLarge(_))
         ));
+    }
+
+    #[test]
+    fn failures_name_the_endpoint_and_the_exact_error() {
+        use super::super::CloseReason;
+        use nusb::transfer::TransferError;
+        assert_eq!(
+            transfer_failed("write of 24 bytes", 0x02, TransferError::Stall),
+            LinkEvent::Closed {
+                reason: CloseReason::Error,
+                error: Some(
+                    "USB write of 24 bytes on endpoint 0x02 failed: endpoint stalled".into()
+                ),
+            }
+        );
+        assert_eq!(
+            transfer_failed("read", 0x81, TransferError::Disconnected),
+            LinkEvent::Closed {
+                reason: CloseReason::Unplugged,
+                error: Some("USB read on endpoint 0x81 failed: device disconnected".into()),
+            }
+        );
+        assert_eq!(
+            frame_failed(0x02, &FrameError::BadMagic),
+            LinkEvent::Closed {
+                reason: CloseReason::Error,
+                error: Some("bad data for USB endpoint 0x02: ADB header has a bad magic".into()),
+            }
+        );
     }
 
     #[test]

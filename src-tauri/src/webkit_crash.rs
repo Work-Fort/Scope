@@ -4,7 +4,7 @@
 //!
 //! When WebKitGTK's web process crashes, the window goes blank and nothing is
 //! logged. This writes one line with the reason and the WebKitGTK version to the
-//! journal, and to stderr when that is a terminal or there is no journal. The web process's own half, a stack on SIGABRT,
+//! log file and the journal, and to stderr when that is a terminal or there is no journal. The web process's own half, a stack on SIGABRT,
 //! is `csrc/webkit_crash_report_extension.c`; it can't report a SIGKILL (out
 //! of memory), this can. The page address and content are left out.
 
@@ -35,10 +35,10 @@ fn send_to_journal(socket: &Path, message: &str) -> std::io::Result<()> {
         .map(drop)
 }
 
-/// Writes `message` to the journal, and to stderr when that is a terminal or
-/// there is no journal. The desktop app installs no logger, so `log::error!`
-/// would be lost.
+/// Writes `message` to the log file (app_log.rs) and the journal, and to
+/// stderr when that is a terminal or there is no journal.
 fn report(message: &str) {
+    log::error!("{message}");
     let sent = send_to_journal(Path::new(JOURNAL_SOCKET), message).is_ok();
     if !sent || std::io::stderr().is_terminal() {
         // Not `eprintln!`, which panics when stderr is a closed pipe.

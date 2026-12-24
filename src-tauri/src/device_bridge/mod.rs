@@ -21,7 +21,7 @@
 pub mod tunnel;
 pub mod usb_adb;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -70,7 +70,11 @@ pub enum LinkEvent {
     /// Bytes read from the device.
     Data(Vec<u8>),
     /// The link ended on the device side.
-    Closed(CloseReason),
+    /// `error` says which transfer failed and why, when one did.
+    Closed {
+        reason: CloseReason,
+        error: Option<String>,
+    },
 }
 
 /// An open, exclusive byte stream to one device. Dropping it (or its
@@ -208,6 +212,24 @@ pub struct DeviceStatus {
     pub lease: Option<Lease>,
     /// A stream to the device is open (tunnel or local TCP bridge).
     pub streaming: bool,
+    /// Why the device last could not be used, until it answers again, is
+    /// unplugged, or the bridge is turned off. Kept by [`BridgeShared`].
+    pub last_error: Option<String>,
+}
+
+/// What a device's row says when it can't be opened. On Linux, a refused
+/// permission almost always means the udev rules for Android are missing.
+pub fn open_error_text(e: &io::Error) -> String {
+    if cfg!(target_os = "linux") && e.kind() == io::ErrorKind::PermissionDenied {
+        "Can't open the phone: permission denied (Android udev rules missing?)".to_string()
+    } else {
+        format!("Can't open the phone: {e}")
+    }
+}
+
+/// What a device's row says when its open link broke.
+pub fn link_error_text(error: &str) -> String {
+    format!("Lost the connection to the phone: {error}")
 }
 
 /// State of the Nexus connection.
@@ -280,10 +302,29 @@ pub fn tray_summary(s: &DeviceBridgeStatus) -> String {
     }
 }
 
+struct BridgeState {
+    status: DeviceBridgeStatus,
+    /// Last error per `local_id`. Apart from the status because its device
+    /// list is rebuilt on every poll and reconnect.
+    errors: HashMap<String, String>,
+}
+
+impl BridgeState {
+    /// Forgets the errors of detached devices and shows the others.
+    fn apply_errors(&mut self) {
+        let devices = &mut self.status.devices;
+        self.errors
+            .retain(|id, _| devices.iter().any(|d| d.local_id == *id));
+        for d in devices {
+            d.last_error = self.errors.get(&d.local_id).cloned();
+        }
+    }
+}
+
 /// Shared bridge state: the status shown to the user, the kill-switch and the
 /// change notification.
 pub struct BridgeShared {
-    status: Mutex<DeviceBridgeStatus>,
+    state: Mutex<BridgeState>,
     enabled: watch::Sender<bool>,
     notify: Box<dyn Fn(&DeviceBridgeStatus) + Send + Sync>,
 }
@@ -294,14 +335,17 @@ impl BridgeShared {
         notify: impl Fn(&DeviceBridgeStatus) + Send + Sync + 'static,
     ) -> Self {
         Self {
-            status: Mutex::new(DeviceBridgeStatus::new(enabled)),
+            state: Mutex::new(BridgeState {
+                status: DeviceBridgeStatus::new(enabled),
+                errors: HashMap::new(),
+            }),
             enabled: watch::Sender::new(enabled),
             notify: Box::new(notify),
         }
     }
 
     pub fn status(&self) -> DeviceBridgeStatus {
-        self.status.lock().unwrap().clone()
+        self.state.lock().unwrap().status.clone()
     }
 
     pub fn subscribe_enabled(&self) -> watch::Receiver<bool> {
@@ -311,6 +355,9 @@ impl BridgeShared {
     /// The kill-switch: `false` tears down the tunnel and every USB link.
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.send_replace(enabled);
+        if !enabled {
+            self.state.lock().unwrap().errors.clear();
+        }
         self.update(|s| {
             s.enabled = enabled;
             if !enabled {
@@ -330,11 +377,33 @@ impl BridgeShared {
     /// Applies `f`, and announces the status when it changed. The lock is
     /// released before `notify` runs (it may wait for the main thread).
     pub fn update(&self, f: impl FnOnce(&mut DeviceBridgeStatus)) {
+        self.change(|s| f(&mut s.status));
+    }
+
+    /// Records why an attached device could not be used.
+    pub fn set_device_error(&self, local_id: &str, error: String) {
+        self.change(|s| {
+            s.errors.insert(local_id.to_string(), error);
+        });
+    }
+
+    /// The device answered: its last error is history.
+    pub fn clear_device_error(&self, local_id: &str) {
+        // Runs for every chunk read from a device, so check cheaply first.
+        if self.state.lock().unwrap().errors.contains_key(local_id) {
+            self.change(|s| {
+                s.errors.remove(local_id);
+            });
+        }
+    }
+
+    fn change(&self, f: impl FnOnce(&mut BridgeState)) {
         let changed = {
-            let mut s = self.status.lock().unwrap();
-            let before = s.clone();
+            let mut s = self.state.lock().unwrap();
+            let before = s.status.clone();
             f(&mut s);
-            (*s != before).then(|| s.clone())
+            s.apply_errors();
+            (s.status != before).then(|| s.status.clone())
         };
         if let Some(s) = changed {
             (self.notify)(&s);
@@ -458,6 +527,8 @@ pub(crate) mod fake {
         pub devices: Mutex<Vec<LocalDevice>>,
         pub phones: Mutex<Vec<FakePhone>>,
         pub opens: Mutex<u32>,
+        /// Makes `open` fail with this error.
+        pub open_error: Mutex<Option<(io::ErrorKind, String)>>,
     }
 
     impl FakeTransport {
@@ -498,6 +569,9 @@ pub(crate) mod fake {
                 .any(|d| d.local_id == local_id)
             {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "not attached"));
+            }
+            if let Some((kind, message)) = self.open_error.lock().unwrap().clone() {
+                return Err(io::Error::new(kind, message));
             }
             *self.opens.lock().unwrap() += 1;
             let (to_host, events) = mpsc::channel(64);
@@ -547,7 +621,52 @@ mod tests {
                 leased_at: None,
             }),
             streaming: false,
+            last_error: None,
         }
+    }
+
+    #[test]
+    fn open_errors_name_the_udev_rules_only_for_refused_permission_on_linux() {
+        let denied = io::Error::new(io::ErrorKind::PermissionDenied, "open: denied");
+        assert_eq!(
+            open_error_text(&denied),
+            if cfg!(target_os = "linux") {
+                "Can't open the phone: permission denied (Android udev rules missing?)"
+            } else {
+                "Can't open the phone: open: denied"
+            }
+        );
+        assert_eq!(
+            open_error_text(&io::Error::other("claim ADB interface: busy")),
+            "Can't open the phone: claim ADB interface: busy"
+        );
+    }
+
+    #[test]
+    fn device_errors_outlive_list_rebuilds_until_answer_unplug_or_kill_switch() {
+        let shared = BridgeShared::new(true, |_| {});
+        let attach = || shared.update(|s| s.devices = vec![dev(None, true)]);
+        let error = || shared.status().devices[0].last_error.clone();
+
+        // Not attached: nothing to show it on, now or later.
+        shared.set_device_error("usb:A", "early".into());
+        attach();
+        assert_eq!(error(), None);
+
+        shared.set_device_error("usb:A", "stalled".into());
+        attach(); // a poll or reconnect rebuilds the list
+        assert_eq!(error().as_deref(), Some("stalled"));
+        shared.clear_device_error("usb:A");
+        assert_eq!(error(), None);
+
+        shared.set_device_error("usb:A", "stalled".into());
+        shared.update(|s| s.devices.clear());
+        attach();
+        assert_eq!(error(), None);
+
+        shared.set_device_error("usb:A", "stalled".into());
+        shared.set_enabled(false);
+        assert_eq!(error(), None);
     }
 
     #[test]

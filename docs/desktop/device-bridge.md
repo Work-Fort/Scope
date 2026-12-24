@@ -41,6 +41,21 @@ directory); the bridge is on by default. Tauri commands:
 `get_device_bridge_status`, `set_device_bridge_enabled`; event:
 `workfort://device-bridge-status`.
 
+## When a phone can't be used
+
+Nexus only learns that the stream closed (`error`). The reason is on the phone's
+row in Settings > General, until the phone answers again, is unplugged, or the
+bridge is turned off, and in the log file with the USB endpoint and the exact
+error:
+
+- "Can't open the phone: ...": opening or claiming the USB interface failed. On
+  Linux, "permission denied" means the udev rules below are missing.
+- "Lost the connection to the phone: ...": the interface opened, but a USB
+  transfer failed or the data from the fort was not ADB.
+
+Settings > About shows the path of the log file (`workfort.log`, info level,
+rotated at 2 MiB) and "Copy diagnostics" includes it.
+
 ## Linux: USB permissions
 
 Scope opens the phone through usbfs as the desktop user. Most distributions

@@ -1,6 +1,6 @@
-import { For, Show, createSignal, onCleanup, type Component } from 'solid-js';
+import { For, Show, createSignal, onCleanup, onSettled, type Component } from 'solid-js';
 import type { ServiceInfo } from '../lib/api';
-import { isAndroid, isTauri } from '../lib/mobile';
+import { getLogFile, isAndroid, isTauri } from '../lib/mobile';
 import { loadedRemoteInfo, remoteStamp, type RemoteInfo } from '../lib/remotes';
 import { SCOPE_VERSION, SHELL_LIBRARIES, SHELL_LIBRARY_NAMES } from '../lib/version';
 import { fortName, services } from '../stores/services';
@@ -75,12 +75,13 @@ const Build: Component<{ info: { version?: string; ui_hash?: string }; kind: str
 };
 
 /** Plain-text summary for bug reports and support threads. */
-export function diagnosticsText(): string {
+export function diagnosticsText(logFile?: string | null): string {
   const lines = [
     'WorkFort diagnostics',
     `Scope: ${SCOPE_VERSION}`,
     `Runtime: ${currentRuntime()}`,
     `Fort: ${fortName() || NONE}`,
+    ...(logFile ? [`Log file: ${logFile}`] : []),
     ...SHELL_LIBRARY_NAMES.map((name) => `${name}: ${SHELL_LIBRARIES[name] ?? 'unknown'}`),
     '',
     'Services:',
@@ -104,8 +105,15 @@ export function diagnosticsText(): string {
 /** Settings > About: Scope's build, shell libraries and connected services' UIs. */
 const AboutSettings: Component = () => {
   const [feedback, setFeedback] = createSignal<'' | 'copied' | 'failed'>('');
+  const [logFile, setLogFile] = createSignal<string | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(timer));
+
+  onSettled(() => {
+    getLogFile()
+      .then((path) => setLogFile(path))
+      .catch(() => {});
+  });
 
   function show(next: 'copied' | 'failed') {
     setFeedback(next);
@@ -116,7 +124,7 @@ const AboutSettings: Component = () => {
   async function copyDiagnostics() {
     try {
       if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(diagnosticsText());
+      await navigator.clipboard.writeText(diagnosticsText(logFile()));
       show('copied');
     } catch {
       show('failed');
@@ -142,6 +150,16 @@ const AboutSettings: Component = () => {
             <void-row-text><span>Fort</span></void-row-text>
             <span data-about="fort">{fortName() || NONE}</span>
           </void-row>
+          <Show when={logFile()}>
+            {(path) => (
+              <void-row>
+                <void-row-text>
+                  <span>Log file</span>
+                  <span data-void-type="caption" class="about-settings__path" data-about="log-file">{path()}</span>
+                </void-row-text>
+              </void-row>
+            )}
+          </Show>
           <For each={SHELL_LIBRARY_NAMES}>
             {(name) => (
               <void-row>
