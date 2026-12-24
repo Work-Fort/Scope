@@ -46,7 +46,7 @@ struct Seen {
 /// The session the cached `fort-jwt` belongs to; sent with every request.
 const SESSION_COOKIE: &str = "better-auth.session_token=fort";
 
-async fn serve(app: Router) -> String {
+pub(super) async fn serve(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -123,7 +123,7 @@ async fn upload_handler(req: Request) -> impl IntoResponse {
     format!("{n} {declared} {query} {auth}")
 }
 
-async fn proxy_app(backend: &str, proxy: ProxyHandler) -> String {
+pub(super) async fn proxy_app(backend: &str, proxy: ProxyHandler) -> String {
     let store = scope_core::open_store(":memory:").await.unwrap();
     let discovery = Arc::new(scope_core::infra::discovery::ServiceDiscovery::new());
     let svcs: Vec<scope_core::domain::TrackedService> = serde_json::from_value(serde_json::json!([
@@ -192,7 +192,7 @@ async fn media_backend() -> (String, Arc<Mutex<Seen>>) {
     (serve(app).await, seen)
 }
 
-fn client() -> reqwest::Client {
+pub(super) fn client() -> reqwest::Client {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("cookie", SESSION_COOKIE.parse().unwrap());
     reqwest::Client::builder()

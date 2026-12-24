@@ -1197,6 +1197,7 @@ mod tests {
             notification_sounds: Default::default(),
             capabilities: vec![],
             capability_base_paths: Default::default(),
+            project_id: None,
         }
     }
 

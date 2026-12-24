@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import type { ServiceInfo } from '../lib/api';
 import { closeNotificationPanel } from '../stores/notifications';
 import { arcadeService } from '../lib/arcade';
+import { findHosted, groupByProject, isHosted, loadProjectNames, matchesWords, projectName } from '../lib/hosted-services';
 import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
 import { GamepadIcon } from './app-icon';
 import { closeSidebar } from '../stores/theme';
@@ -65,6 +66,9 @@ function renderAppIcon(svc: ServiceInfo) {
   );
 }
 
+/** Hosted services shown at once, searched or not: the menu never scrolls through hundreds. */
+const HOSTED_SHOWN = 6;
+
 const AppLauncher: Component = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -76,6 +80,23 @@ const AppLauncher: Component = () => {
       (a, b) => ((a.display ?? 'nav') === 'nav' ? 0 : 1) - ((b.display ?? 'nav') === 'nav' ? 0 : 1),
     ),
   );
+
+  // The fort's own apps are tiles; projects' hosted services are listed below.
+  const hosted = createMemo(() => appServices().filter(isHosted));
+  const [query, setQuery] = createSignal('');
+  const searching = () => hosted().length > 0 && query().trim() !== '';
+  const tiles = createMemo(() =>
+    appServices().filter((s) => !isHosted(s) && (!searching() || matchesWords(query().trim(), [s.label, s.name]))));
+  const showArcade = () => Boolean(arcadeService()) && (!searching() || matchesWords(query().trim(), ['Arcade']));
+  const nameOf = (id: string) => projectName(params.fort, id);
+  const found = createMemo(() => findHosted(hosted(), searching() ? query().trim() : '', nameOf));
+  const groups = createMemo(() => groupByProject(found().slice(0, HOSTED_SHOWN), nameOf));
+
+  const handleSeeAll = () => {
+    const q = searching() ? encodeURIComponent(query().trim()) : '';
+    onFlush(() => setOpen(false));
+    navigate(`/forts/${params.fort}/apps?hosted=${q}`);
+  };
 
   const onlineCount = () => appServices().filter((s) => s.connected).length;
 
@@ -93,10 +114,12 @@ const AppLauncher: Component = () => {
     setOpen(true);
     closeSidebar();
     closeNotificationPanel();
+    if (hosted().length > 0) void loadProjectNames(params.fort);
   };
 
   const handleClose = () => {
     setOpen(false);
+    setQuery('');
   };
 
   // onFlush: close the popover now instead of holding it with the navigation.
@@ -179,12 +202,26 @@ const AppLauncher: Component = () => {
           </Show>
         </div>
 
+        <Show when={hosted().length > 0}>
+          <div class="app-launcher__search">
+            <void-input
+              type="search"
+              size="sm"
+              placeholder="Search apps and projects"
+              aria-label="Search apps and hosted services by name or project"
+              prop:value={query()}
+              ref={voidOn('void-input', 'void-input', (e) => setQuery(e.detail.value))}
+            />
+          </div>
+        </Show>
+
         <Show
           when={appServices().length > 0 || arcadeService()}
           fallback={<div class="app-launcher__empty">No apps available</div>}
         >
+          <Show when={tiles().length > 0 || showArcade()}>
           <div class="app-launcher__grid">
-            <For each={appServices()}>
+            <For each={tiles()}>
               {(svc) => (
                 <button
                   type="button"
@@ -214,7 +251,7 @@ const AppLauncher: Component = () => {
               )}
             </For>
             {/* A page of the shell, not a service: shown when the fort serves web bundles. */}
-            <Show when={arcadeService()}>
+            <Show when={showArcade()}>
               <button
                 type="button"
                 class={['app-launcher__tile', { 'app-launcher__tile--active': arcadeActive() }]}
@@ -229,6 +266,40 @@ const AppLauncher: Component = () => {
               </button>
             </Show>
           </div>
+          </Show>
+          <Show when={hosted().length > 0}>
+            <div class="app-launcher__hosted" role="group" aria-label="Hosted services">
+              <For each={groups()} keyed={(g) => g.id}>
+                {(group) => (
+                  <div class="app-launcher__project" role="group" aria-label={group().name} data-project={group().id}>
+                    <div class="app-launcher__project-name" title={group().name}>{group().name}</div>
+                    <For each={group().services} keyed={(s) => s.name}>
+                      {(svc) => (
+                        <button
+                          type="button"
+                          class={['app-launcher__row', { 'app-launcher__row--active': isActive(svc()) }]}
+                          aria-current={isActive(svc()) ? 'page' : undefined}
+                          data-service={svc().name}
+                          onClick={() => handleSelectApp(svc())}
+                        >
+                          <void-status-dot status={svc().connected ? 'online' : 'offline'} />
+                          <span class="app-launcher__row-label">{svc().label}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                )}
+              </For>
+              <Show when={searching() && found().length === 0 && tiles().length === 0 && !showArcade()}>
+                <div class="app-launcher__empty" aria-live="polite">No app or project matches</div>
+              </Show>
+              <Show when={found().length > HOSTED_SHOWN}>
+                <button type="button" class="app-launcher__footer-btn" data-action="hosted-all" onClick={handleSeeAll}>
+                  <span>{searching() ? `See all ${found().length} matches` : `See all ${found().length} hosted services`}</span>
+                </button>
+              </Show>
+            </div>
+          </Show>
         </Show>
 
         <div class="app-launcher__footer">

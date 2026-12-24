@@ -69,7 +69,8 @@ async fn handle_shell_ws(mut socket: WebSocket, state: Arc<AppState>, headers: H
     let mut badge_rx = state.badge_tx.subscribe();
     let role = super::api::session_role(&state, &headers).await;
 
-    // Send initial service list
+    // Send initial service list. `fort_wide`: discovery holds no hosted services,
+    // which are per caller, so the shell keeps those it got from the services API.
     let services = scope_core::domain::filter_services_for_role(
         state.discovery.services().await,
         role.as_deref(),
@@ -77,6 +78,7 @@ async fn handle_shell_ws(mut socket: WebSocket, state: Arc<AppState>, headers: H
     let initial = serde_json::json!({
         "type": "services_changed",
         "data": services,
+        "fort_wide": true,
     });
     if socket
         .send(Message::Text(initial.to_string().into()))
@@ -129,6 +131,7 @@ async fn handle_shell_ws(mut socket: WebSocket, state: Arc<AppState>, headers: H
                 let event = serde_json::json!({
                     "type": "services_changed",
                     "data": filtered,
+                    "fort_wide": true,
                 });
                 if socket.send(Message::Text(event.to_string().into())).await.is_err() {
                     break;

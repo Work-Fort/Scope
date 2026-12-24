@@ -102,6 +102,7 @@ impl From<pylonv1::ServiceEntry> for TrackedService {
             notification_sounds: sanitize_notification_sounds(e.notification_sounds),
             capabilities: e.capabilities,
             capability_base_paths: e.capability_base_paths.into_iter().collect(),
+            project_id: e.project_id.filter(|p| !p.is_empty()),
         }
     }
 }
@@ -135,6 +136,7 @@ impl From<&TrackedService> for pylonv1::ServiceEntry {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
+            project_id: s.project_id.clone(),
         }
     }
 }
@@ -164,6 +166,7 @@ pub fn tracked_from_manifest(
         notification_sounds: sanitize_notification_sounds(m.notification_sounds),
         capabilities: m.capabilities,
         capability_base_paths: m.capability_base_paths.into_iter().collect(),
+        project_id: None,
     }
 }
 
@@ -455,6 +458,24 @@ mod tests {
         let v = serde_json::to_value(tracked_from_manifest(m, "http://x", true)).unwrap();
         assert!(v.get("capabilities").is_none());
         assert!(v.get("capability_base_paths").is_none());
+    }
+
+    #[test]
+    fn a_hosted_service_keeps_its_project() {
+        let list = decode_service_list(json!({ "services": [
+            { "name": "rt_1", "project_id": "prj_1" },
+            { "name": "flow" },
+            { "name": "odd", "project_id": "" },
+        ]}))
+        .unwrap();
+        let projects: Vec<_> = list.iter().map(|s| s.project_id.as_deref()).collect();
+        assert_eq!(projects, [Some("prj_1"), None, None]);
+        // The shell gets the field as Pylon sent it, and none for fort-wide.
+        let v = serde_json::to_value(&list).unwrap();
+        assert_eq!(v[0]["project_id"], "prj_1");
+        assert!(v[1].get("project_id").is_none());
+        let entry = to_wire_value(&pylonv1::ServiceEntry::from(&list[0])).unwrap();
+        assert_eq!(entry["project_id"], "prj_1");
     }
 
     #[test]

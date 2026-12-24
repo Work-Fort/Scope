@@ -42,9 +42,9 @@ export const BUILDS_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 500;
 const MAX_PAGES = 20;
 
-/** The service that serves web bundles, or undefined when the fort has none. */
+/** The fort-wide service that serves web bundles (never a project's own), or undefined when the fort has none. */
 export const arcadeService = (): ServiceInfo | undefined =>
-  services().find((s) => s.enabled && s.capabilities?.includes(WEB_BUNDLE_CAPABILITY));
+  services().find((s) => s.enabled && !s.project_id && s.capabilities?.includes(WEB_BUNDLE_CAPABILITY));
 
 /** URL prefix of the contract through Scope, or null when its base path is unsafe. */
 export const arcadeBase = (fort: string, svc: ServiceInfo | undefined): string | null =>

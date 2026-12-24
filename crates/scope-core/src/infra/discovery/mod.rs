@@ -1,8 +1,9 @@
 pub mod notifications;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::Client;
 use tokio::sync::RwLock;
@@ -17,9 +18,19 @@ enum PylonFetch {
     Error,
 }
 
+/// How long a caller's hosted services are served without asking Pylon again.
+const HOSTED_TTL: Duration = Duration::from_secs(10);
+/// How long they are still used while Pylon does not answer.
+const HOSTED_MAX_AGE: Duration = Duration::from_secs(60);
+
+/// Hosted services per fort and caller token, with when Pylon listed them.
+type HostedCache = HashMap<(String, String), (Instant, Vec<TrackedService>)>;
+
 pub struct ServiceDiscovery {
     client: Client,
+    /// The fort-wide services, the same for every caller.
     services: Arc<RwLock<Vec<TrackedService>>>,
+    hosted: RwLock<HostedCache>,
     /// Failed Pylon catalog refreshes (network, status or decode errors).
     errors: AtomicU64,
 }
@@ -43,6 +54,7 @@ impl ServiceDiscovery {
         Self {
             client,
             services: Arc::new(RwLock::new(Vec::new())),
+            hosted: RwLock::default(),
             errors: AtomicU64::new(0),
         }
     }
@@ -68,6 +80,8 @@ impl ServiceDiscovery {
     }
 
     /// Fetch service list from a Pylon server. Used for non-local forts.
+    /// Keeps only the fort-wide services: the hosted ones Pylon adds are for
+    /// this token's user alone (see [`Self::hosted_services`]).
     /// Returns Some(passport_url) if authentication is required.
     /// Returns Some("__expired__") if the token is invalid (401).
     /// Returns None on success (services updated) or on network error.
@@ -75,7 +89,8 @@ impl ServiceDiscovery {
         match self.request_pylon_services(fort, token).await {
             PylonFetch::AuthRequired(url) => Some(url),
             PylonFetch::Expired => Some("__expired__".into()),
-            PylonFetch::Services(services) => {
+            PylonFetch::Services(mut services) => {
+                services.retain(|s| s.project_id.is_none());
                 *self.services.write().await = services;
                 None
             }
@@ -97,7 +112,7 @@ impl ServiceDiscovery {
             PylonFetch::AuthRequired(url) => Some(url),
             PylonFetch::Expired => Some("__expired__".into()),
             PylonFetch::Services(pylon_svcs) => {
-                for svc in pylon_svcs {
+                for svc in pylon_svcs.into_iter().filter(|s| s.project_id.is_none()) {
                     if !merged.iter().any(|existing| existing.name == svc.name) {
                         merged.push(svc);
                     }
@@ -109,6 +124,39 @@ impl ServiceDiscovery {
 
         *self.services.write().await = merged;
         auth_notice
+    }
+
+    /// The hosted services Pylon lists for the caller `token` belongs to.
+    /// Pylon decides which ones that is; they are never shared with another
+    /// caller. Empty without a token or for a fort without Pylon.
+    pub async fn hosted_services(&self, fort: &Fort, token: Option<&str>) -> Vec<TrackedService> {
+        let (Some(token), Some(_)) = (token, fort.pylon.as_deref()) else {
+            return Vec::new();
+        };
+        let key = (fort.name.clone(), token.to_string());
+        let known = self.hosted.read().await.get(&key).cloned();
+        if let Some((at, services)) = &known {
+            if at.elapsed() < HOSTED_TTL {
+                return services.clone();
+            }
+        }
+        match self.request_pylon_services(fort, Some(token)).await {
+            PylonFetch::Services(mut services) => {
+                services.retain(|s| s.project_id.is_some());
+                let mut hosted = self.hosted.write().await;
+                hosted.retain(|_, (at, _)| at.elapsed() < HOSTED_MAX_AGE);
+                hosted.insert(key, (Instant::now(), services.clone()));
+                services
+            }
+            PylonFetch::Error => known
+                .filter(|(at, _)| at.elapsed() < HOSTED_MAX_AGE)
+                .map(|(_, services)| services)
+                .unwrap_or_default(),
+            PylonFetch::AuthRequired(_) | PylonFetch::Expired => {
+                self.hosted.write().await.remove(&key);
+                Vec::new()
+            }
+        }
     }
 
     async fn request_pylon_services(&self, fort: &Fort, token: Option<&str>) -> PylonFetch {
@@ -416,6 +464,7 @@ mod tests {
                 notification_sounds: Default::default(),
                 capabilities: vec![],
                 capability_base_paths: Default::default(),
+                project_id: None,
             });
             svcs.push(TrackedService {
                 name: "wiki".into(),
@@ -435,6 +484,7 @@ mod tests {
                 notification_sounds: Default::default(),
                 capabilities: vec![],
                 capability_base_paths: Default::default(),
+                project_id: None,
             });
         }
 
@@ -541,6 +591,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hosted_services_stay_with_their_caller() {
+        use axum::http::StatusCode;
+        use std::sync::atomic::AtomicUsize;
+        // Like Pylon: the fort-wide service for everyone, plus the hosted
+        // service of the caller's own project.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/api/services",
+            get(move |headers: axum::http::HeaderMap| async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                let user = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .unwrap_or_default()
+                    .to_string();
+                if user == "expired" {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                Json(serde_json::json!({ "services": [
+                    { "name": "flow", "label": "Flow", "route": "/flow", "ui": true },
+                    { "name": format!("rt_{user}"), "label": "Admin", "route": format!("/rt_{user}"),
+                      "ui": true, "project_id": format!("prj_{user}") },
+                ]}))
+                .into_response()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut fort = Fort {
+            name: "acme".into(),
+            local: false,
+            pylon: Some(format!("http://{addr}")),
+            services: vec![],
+        };
+        let names =
+            |list: Vec<TrackedService>| list.into_iter().map(|s| s.name).collect::<Vec<_>>();
+
+        let discovery = ServiceDiscovery::new();
+        // The shared list never holds what one user's token could see.
+        discovery.fetch_from_pylon(&fort, Some("alice")).await;
+        assert_eq!(names(discovery.services().await), ["flow"]);
+        discovery.probe_and_merge_pylon(&fort, Some("alice")).await;
+        assert_eq!(names(discovery.services().await), ["flow"]);
+
+        let alice = discovery.hosted_services(&fort, Some("alice")).await;
+        assert_eq!(alice[0].project_id.as_deref(), Some("prj_alice"));
+        assert_eq!(names(alice), ["rt_alice"]);
+        assert_eq!(
+            names(discovery.hosted_services(&fort, Some("bob")).await),
+            ["rt_bob"]
+        );
+        // Asked again at once: answered without Pylon, still per caller.
+        let before = calls.load(Ordering::SeqCst);
+        assert_eq!(
+            names(discovery.hosted_services(&fort, Some("alice")).await),
+            ["rt_alice"]
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), before);
+
+        assert!(discovery.hosted_services(&fort, None).await.is_empty());
+        assert!(discovery
+            .hosted_services(&fort, Some("expired"))
+            .await
+            .is_empty());
+        fort.pylon = None;
+        assert!(discovery
+            .hosted_services(&fort, Some("alice"))
+            .await
+            .is_empty());
+    }
+
+    #[tokio::test]
     async fn has_changed_since_detects_differences() {
         let discovery = ServiceDiscovery::new();
 
@@ -562,6 +687,7 @@ mod tests {
             notification_sounds: Default::default(),
             capabilities: vec![],
             capability_base_paths: Default::default(),
+            project_id: None,
         };
 
         // Set initial state
@@ -620,6 +746,7 @@ mod tests {
                 notification_sounds: Default::default(),
                 capabilities: vec![],
                 capability_base_paths: Default::default(),
+                project_id: None,
             });
         }
         assert!(discovery.has_changed_since(&snapshot).await);
