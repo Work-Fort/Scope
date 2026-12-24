@@ -1074,6 +1074,70 @@ async fn other_service_early_413_reaches_a_page_that_is_still_sending() {
 /// Requests a resumable-download stub received: (Range, If-Range).
 type RangeLog = Arc<StdMutex<Vec<(Option<String>, Option<String>)>>>;
 
+/// The last progress a download reported.
+type ProgressWatch = tokio::sync::watch::Receiver<Option<crate::media_download::Progress>>;
+
+/// `stall_after` of the downloads in these tests.
+const TEST_STALL: Duration = Duration::from_millis(200);
+
+/// Stops tokio's clock until dropped: only `tokio::time::advance` moves it.
+///
+/// `tokio::time::pause` alone isn't enough next to real sockets. It jumps to the
+/// next timer whenever the runtime is idle, also while data is on its way. A
+/// running blocking task prevents that.
+struct FrozenClock {
+    _running: std::sync::mpsc::Sender<()>,
+}
+
+impl FrozenClock {
+    fn new() -> Self {
+        let (running, dropped) = std::sync::mpsc::channel::<()>();
+        // The limit only matters when a test is broken: the clock jumps again
+        // then, so the download times out instead of hanging.
+        tokio::task::spawn_blocking(move || dropped.recv_timeout(Duration::from_secs(60)));
+        tokio::time::pause();
+        Self { _running: running }
+    }
+}
+
+impl Drop for FrozenClock {
+    fn drop(&mut self) {
+        tokio::time::resume();
+    }
+}
+
+/// First answer of the `paced` and `quiet` stubs. Every step waits until the
+/// download has reported the one before, so a slow host can't reorder them.
+fn stepped_body(data: Vec<u8>, mut progress: ProgressWatch, quiet: bool) -> Body {
+    // 1 %, so each piece is reported. Small enough to arrive in one read.
+    const PIECE: usize = MEDIA_LEN / 100;
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        let piece = |from: usize, to: usize| Ok(axum::body::Bytes::from(data[from..to].to_vec()));
+        let clock = FrozenClock::new();
+        tx.send(piece(0, PIECE)).await.unwrap();
+        progress.wait_for(|p| p.is_some()).await.unwrap();
+        tokio::time::advance(Duration::from_millis(800)).await;
+        tx.send(piece(PIECE, 2 * PIECE)).await.unwrap();
+        let speed = |p: &Option<crate::media_download::Progress>| p.unwrap().bytes_per_sec;
+        progress.wait_for(|p| speed(p).is_some()).await.unwrap();
+        if quiet {
+            tokio::time::advance(TEST_STALL * 2).await;
+        } else {
+            let reset = std::io::Error::other("connection reset");
+            tx.send(Err(reset)).await.unwrap();
+        }
+        progress.wait_for(|p| speed(p).is_none()).await.unwrap();
+        drop(clock);
+        if quiet {
+            tx.send(piece(2 * PIECE, MEDIA_LEN)).await.unwrap();
+        }
+    });
+    Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    }))
+}
+
 /// Media stub for downloads, by the last path segment:
 /// - `drop`: the first answer breaks off halfway; ranged requests honour
 ///   `If-Range` against ETag `"v1"`.
@@ -1083,15 +1147,18 @@ type RangeLog = Arc<StdMutex<Vec<(Option<String>, Option<String>)>>>;
 /// - `gone`: like `drop`, then 410 (the signed link expired).
 /// - `flaky`: 503 first, then the whole file.
 /// - `stall`: some bytes, then nothing.
-/// - `paced`: two quarters 800 ms apart (enough to measure a speed), then the
-///   first answer breaks off.
-/// - `quiet`: like `paced`, but the rest follows after a second of silence.
-async fn download_stub() -> (String, RangeLog) {
+/// - `paced`: two pieces, 800 ms apart on a [`FrozenClock`] (enough to measure a
+///   speed), then the first answer breaks off.
+/// - `quiet`: like `paced`, but the rest follows after a silence longer than
+///   [`TEST_STALL`].
+///
+/// `progress` is what the download reported last; `paced` and `quiet` follow it.
+async fn download_stub(progress: ProgressWatch) -> (String, RangeLog) {
     let log: RangeLog = Arc::default();
     let hits = Arc::new(AtomicUsize::new(0));
     let l = log.clone();
     let app = Router::new().fallback(any(move |req: Request| {
-        let (log, hits) = (l.clone(), hits.clone());
+        let (log, hits, progress) = (l.clone(), hits.clone(), progress.clone());
         async move {
             let n = hits.fetch_add(1, Ordering::SeqCst);
             let mode = req.uri().path().rsplit('/').next().unwrap().to_string();
@@ -1128,31 +1195,8 @@ async fn download_stub() -> (String, RangeLog) {
                         .unwrap();
                 }
                 "paced" | "quiet" if n == 0 => {
-                    let quarter = MEDIA_LEN / 4;
-                    let piece = |from: usize, to: usize, wait: u64, ok: bool| {
-                        let bytes = axum::body::Bytes::from(data[from..to].to_vec());
-                        futures_util::stream::once(async move {
-                            tokio::time::sleep(Duration::from_millis(wait)).await;
-                            if ok {
-                                Ok(bytes)
-                            } else {
-                                Err(std::io::Error::other("connection reset"))
-                            }
-                        })
-                    };
-                    let quiet = mode == "quiet";
-                    let body = piece(0, quarter, 0, true)
-                        .chain(piece(quarter, 2 * quarter, 800, true))
-                        .chain(piece(
-                            2 * quarter,
-                            MEDIA_LEN,
-                            if quiet { 1000 } else { 100 },
-                            quiet,
-                        ));
-                    return b
-                        .header("content-length", MEDIA_LEN)
-                        .body(Body::from_stream(body))
-                        .unwrap();
+                    let body = stepped_body(data, progress, mode == "quiet");
+                    return b.header("content-length", MEDIA_LEN).body(body).unwrap();
                 }
                 _ => {}
             }
@@ -1218,7 +1262,8 @@ async fn download_with(
     tempfile::TempDir,
 ) {
     use crate::media_download::{save_with, Options, Retry};
-    let (backend, log) = download_stub().await;
+    let (reported, progress) = tokio::sync::watch::channel(None);
+    let (backend, log) = download_stub(progress).await;
     let hx = harness(&backend).await;
     let dir = tempfile::tempdir().unwrap();
     let url: url::Url = format!(
@@ -1230,6 +1275,9 @@ async fn download_with(
     let mut events = Vec::new();
     let mut on_event = |e: crate::media_download::Event| {
         hook(&e);
+        if let crate::media_download::Event::Progress(p) = &e {
+            reported.send_replace(Some(*p));
+        }
         events.push(e);
     };
     let opts = Options {
@@ -1239,7 +1287,7 @@ async fn download_with(
             base_delay: Duration::from_millis(10),
             max_delay: Duration::from_millis(50),
         },
-        stall_after: Duration::from_millis(200),
+        stall_after: TEST_STALL,
         on_event: &mut on_event,
     };
     let result = save_with(&hx.state, &url, dir.path(), opts).await;
@@ -1293,12 +1341,8 @@ async fn dropped_download_resumes_with_range_and_if_range() {
 #[tokio::test]
 async fn speed_is_reported_and_withdrawn_when_bytes_stop() {
     use crate::media_download::{Cancel, Event, Progress};
-    let (paced, quiet) = tokio::join!(
-        download("paced", Cancel::default()),
-        download("quiet", Cancel::default())
-    );
-    for (mode, requests, (result, events, log, _dir)) in [("paced", 2, paced), ("quiet", 1, quiet)]
-    {
+    for (mode, requests) in [("paced", 2), ("quiet", 1)] {
+        let (result, events, log, _dir) = download(mode, Cancel::default()).await;
         let saved = result.unwrap();
         assert_eq!(std::fs::read(&saved.path).unwrap(), media_bytes(), "{mode}");
         assert_eq!(log.lock().unwrap().len(), requests, "{mode}");
