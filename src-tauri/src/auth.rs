@@ -539,41 +539,57 @@ pub async fn discover_fort(
         .map_err(|e| e.to_string())
 }
 
-/// Tauri command: start OIDC PKCE login by discovering issuer & client_id from a Fort/Pylon URL.
-#[tauri::command]
-pub async fn start_fort_login(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    fort: String,
-    fort_url: String,
-    redirect_uri: String,
-    allow_insecure_http: Option<bool>,
-) -> Result<StartFortLoginResponse, String> {
-    let parsed_endpoint = parse_fort_endpoint(&state.variant.fort_url_or(fort_url))?;
-    let redirect_uri = redirect_uri.trim().to_string();
-    if redirect_uri.is_empty() {
-        return Err("redirect_uri is required".into());
-    }
-    let allow_http = allow_insecure_http.unwrap_or(false);
+/// Limit for all the lookups before the browser opens. Each request has its own
+/// timeout, but one sign-in can make several, and "Connecting..." shows
+/// throughout.
+const LOGIN_DEADLINE: Duration = Duration::from_secs(25);
 
+async fn within_login_deadline<T>(
+    lookups: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(LOGIN_DEADLINE, lookups)
+        .await
+        .unwrap_or_else(|_| {
+            Err("The server did not answer in time. Check your connection and try again.".into())
+        })
+}
+
+/// What a fort's address leads to.
+enum FoundLogin {
+    Ready {
+        config: OidcConfig,
+        discovery: oidc::OidcDiscovery,
+    },
+    HttpFallback(StartFortLoginResponse),
+}
+
+/// Looks up the fort and its sign-in provider.
+async fn find_login(
+    client: &reqwest::Client,
+    parsed_endpoint: ParsedFortEndpoint,
+    redirect_uri: String,
+    allow_http: bool,
+) -> Result<FoundLogin, String> {
     let (resolved_fort_url, fort_disc) = match parsed_endpoint {
         ParsedFortEndpoint::ExplicitHttps(url) => {
-            let disc = oidc::discover_fort(&state.client, &url)
+            let disc = oidc::discover_fort(client, &url)
                 .await
                 .map_err(|e| e.to_string())?;
             (url, disc)
         }
         ParsedFortEndpoint::ExplicitHttp { url, is_local } => {
-            let disc = oidc::discover_fort(&state.client, &url)
+            let disc = oidc::discover_fort(client, &url)
                 .await
                 .map_err(|e| e.to_string())?;
             if !is_local && !allow_http {
                 let https_url = format!("https://{}", url.trim_start_matches("http://"));
-                return Ok(StartFortLoginResponse::HttpFallbackRequired {
-                    http_url: url,
-                    https_url,
-                    reason: "Plain HTTP was entered without HTTPS".into(),
-                });
+                return Ok(FoundLogin::HttpFallback(
+                    StartFortLoginResponse::HttpFallbackRequired {
+                        http_url: url,
+                        https_url,
+                        reason: "Plain HTTP was entered without HTTPS".into(),
+                    },
+                ));
             }
             (url, disc)
         }
@@ -583,23 +599,25 @@ pub async fn start_fort_login(
             is_local,
         } => {
             if allow_http {
-                let disc = oidc::discover_fort(&state.client, &http_url)
+                let disc = oidc::discover_fort(client, &http_url)
                     .await
                     .map_err(|e| e.to_string())?;
                 (http_url, disc)
             } else {
-                match oidc::discover_fort(&state.client, &https_url).await {
+                match oidc::discover_fort(client, &https_url).await {
                     Ok(disc) => (https_url, disc),
-                    Err(https_err) => match oidc::discover_fort(&state.client, &http_url).await {
+                    Err(https_err) => match oidc::discover_fort(client, &http_url).await {
                         Ok(disc) => {
                             if is_local {
                                 (http_url, disc)
                             } else {
-                                return Ok(StartFortLoginResponse::HttpFallbackRequired {
-                                    http_url,
-                                    https_url,
-                                    reason: https_err.to_string(),
-                                });
+                                return Ok(FoundLogin::HttpFallback(
+                                    StartFortLoginResponse::HttpFallbackRequired {
+                                        http_url,
+                                        https_url,
+                                        reason: https_err.to_string(),
+                                    },
+                                ));
                             }
                         }
                         Err(_) => {
@@ -639,15 +657,48 @@ pub async fn start_fort_login(
         scopes,
     };
 
-    let discovery = oidc::discover(&state.client, &issuer_url)
+    let discovery = oidc::discover(client, &issuer_url)
         .await
         .map_err(|e| e.to_string())?;
+    Ok(FoundLogin::Ready { config, discovery })
+}
+
+/// Tauri command: start OIDC PKCE login by discovering issuer & client_id from a Fort/Pylon URL.
+#[tauri::command]
+pub async fn start_fort_login<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    fort: String,
+    fort_url: String,
+    redirect_uri: String,
+    allow_insecure_http: Option<bool>,
+) -> Result<StartFortLoginResponse, String> {
+    let parsed_endpoint = parse_fort_endpoint(&state.variant.fort_url_or(fort_url))?;
+    let redirect_uri = redirect_uri.trim().to_string();
+    if redirect_uri.is_empty() {
+        return Err("redirect_uri is required".into());
+    }
+    let allow_http = allow_insecure_http.unwrap_or(false);
+
+    let attempt = crate::loopback::Attempt::begin();
+    let found = within_login_deadline(find_login(
+        &state.client,
+        parsed_endpoint,
+        redirect_uri,
+        allow_http,
+    ))
+    .await?;
+    let (config, discovery) = match found {
+        FoundLogin::Ready { config, discovery } => (config, discovery),
+        FoundLogin::HttpFallback(answer) => return Ok(answer),
+    };
+    let resolved_fort_url = config.server_url.clone();
     let pkce = oidc::generate_pkce();
     let auth_url =
         oidc::build_authorization_url(&discovery, &config, &pkce).map_err(|e| e.to_string())?;
 
     let state_param = pkce.state.clone();
-    crate::loopback::start(app, &config.redirect_uri, state_param.clone()).await?;
+    crate::loopback::start(app, &config.redirect_uri, state_param.clone(), &attempt).await?;
     state.pending_oidc.insert(
         &fort,
         PendingOidcLogin {
@@ -703,15 +754,19 @@ pub async fn start_oidc_login(
         ],
     };
 
-    let discovery = oidc::discover(&state.client, &issuer_url)
-        .await
-        .map_err(|e| e.to_string())?;
+    let attempt = crate::loopback::Attempt::begin();
+    let discovery = within_login_deadline(async {
+        oidc::discover(&state.client, &issuer_url)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await?;
     let pkce = oidc::generate_pkce();
     let auth_url =
         oidc::build_authorization_url(&discovery, &config, &pkce).map_err(|e| e.to_string())?;
 
     let state_param = pkce.state.clone();
-    crate::loopback::start(app, &config.redirect_uri, state_param.clone()).await?;
+    crate::loopback::start(app, &config.redirect_uri, state_param.clone(), &attempt).await?;
     state.pending_oidc.insert(
         &fort,
         PendingOidcLogin {
@@ -1130,6 +1185,100 @@ pub async fn update_notification_cursor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Accepts connections; answers them only after `answering` is set.
+    async fn sleepy_fort() -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let answering = std::sync::Arc::new(AtomicBool::new(false));
+        let (base, awake) = (url.clone(), answering.clone());
+        tokio::spawn(async move {
+            let mut hung = vec![];
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if !awake.load(Ordering::SeqCst) {
+                    hung.push(stream);
+                    continue;
+                }
+                let mut head = [0u8; 4096];
+                let n = stream.read(&mut head).await.unwrap();
+                let body = if head[..n].starts_with(b"GET /api/discovery") {
+                    serde_json::json!({
+                        "fort": "f",
+                        "oidc": { "issuer_url": base, "client_id": "c", "scopes": [] },
+                    })
+                } else {
+                    serde_json::json!({
+                        "issuer": base,
+                        "authorization_endpoint": format!("{base}/authorize"),
+                        "token_endpoint": format!("{base}/token"),
+                    })
+                }
+                .to_string();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        (url, answering)
+    }
+
+    #[tokio::test]
+    async fn a_hung_fort_fails_the_sign_in_and_the_next_try_works() {
+        use tauri::Manager;
+
+        let _lock = crate::loopback::TEST_LOCK.lock().await;
+        let (url, answering) = sleepy_fort().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = scope_core::open_store(":memory:").await.unwrap();
+        let mut state = AppState::new("http://127.0.0.1:9", store, dir.path().to_path_buf());
+        // Without a timeout of its own, so only the deadline can end the wait.
+        state.client = reqwest::Client::new();
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        let redirect = {
+            let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            format!("http://{}/auth/callback", free.local_addr().unwrap())
+        };
+        let sign_in = || {
+            start_fort_login(
+                app.handle().clone(),
+                app.state::<AppState>(),
+                "default".into(),
+                url.clone(),
+                redirect.clone(),
+                None,
+            )
+        };
+
+        tokio::time::pause();
+        let error = sign_in().await.unwrap_err();
+        tokio::time::resume();
+        assert!(error.contains("did not answer in time"), "{error}");
+        assert!(app
+            .state::<AppState>()
+            .pending_oidc
+            .take("default")
+            .is_none());
+
+        answering.store(true, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..2 {
+            let StartFortLoginResponse::Ready { auth_url, state } = sign_in().await.unwrap() else {
+                panic!("no sign-in address");
+            };
+            assert!(auth_url.starts_with(&format!("{url}/authorize")));
+            let pending = app.state::<AppState>().pending_oidc.take("default");
+            assert_eq!(pending.unwrap().pkce.state, state);
+        }
+        crate::loopback::cancel();
+    }
 
     #[test]
     fn mobile_notification_services_skip_sharkfin_disconnected_and_pathless() {

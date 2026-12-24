@@ -16,6 +16,8 @@
 //!
 //! All of this happens in Rust, so the page needs no permission to open URLs.
 
+use std::time::Duration;
+
 use tauri::{AppHandle, Manager, Runtime};
 use url::Url;
 
@@ -192,6 +194,28 @@ pub fn open_external<R: Runtime>(app: &AppHandle<R>, url: &Url) -> Result<(), St
     }
 }
 
+/// How long the system may take to start the browser before the caller gets an
+/// error it can show.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// [`open_external`] for commands: starting the browser's launcher can block,
+/// and on the main thread that would freeze the window and every reply to the
+/// page.
+pub async fn open_external_off_main<R: Runtime>(app: AppHandle<R>, url: Url) -> Result<(), String> {
+    run_blocking(OPEN_TIMEOUT, move || open_external(&app, &url)).await
+}
+
+async fn run_blocking(
+    limit: Duration,
+    open: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    match tokio::time::timeout(limit, tauri::async_runtime::spawn_blocking(open)).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => Err(format!("could not start the browser: {e}")),
+        Err(_) => Err("the browser did not start in time".into()),
+    }
+}
+
 /// Logs name only the scheme: addresses may hold secrets.
 fn perform<R: Runtime>(app: &AppHandle<R>, action: LinkAction, url: &Url) {
     match action {
@@ -212,6 +236,22 @@ fn perform<R: Runtime>(app: &AppHandle<R>, action: LinkAction, url: &Url) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_browser_launch_reports_errors_and_never_hangs() {
+        let limit = Duration::from_secs(5);
+        assert_eq!(run_blocking(limit, || Ok(())).await, Ok(()));
+        let failed = run_blocking(limit, || Err("no browser".into())).await;
+        assert_eq!(failed, Err("no browser".into()));
+
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let hung = run_blocking(Duration::from_millis(20), move || {
+            let _ = blocked.recv();
+            Ok(())
+        });
+        assert!(hung.await.unwrap_err().contains("in time"));
+        drop(release);
+    }
 
     const MEDIA_PORT: u16 = 45671;
     const MEDIA: &str =

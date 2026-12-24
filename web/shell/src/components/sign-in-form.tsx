@@ -44,6 +44,13 @@ const SignInForm: Component<SignInFormProps> = (props) => {
   const [redirectUri, setRedirectUri] = createSignal(defaultRedirect());
   const [awaitingCallback, setAwaitingCallback] = createSignal(false);
   const [manualCallbackUrl, setManualCallbackUrl] = createSignal('');
+  /** Looking up the fort, before the browser opens. */
+  const [starting, setStarting] = createSignal(false);
+  /** The sign-in page of the attempt that waits for its callback. */
+  const [authUrl, setAuthUrl] = createSignal('');
+  const [copyNote, setCopyNote] = createSignal('');
+  /** The newest attempt: answers to an older or cancelled one are dropped. */
+  let attempt = 0;
 
   // Legacy Passport email/password state
   const [email, setEmail] = createSignal('');
@@ -52,8 +59,74 @@ const SignInForm: Component<SignInFormProps> = (props) => {
   const [error, setError] = createSignal('');
   const [loading, setLoading] = createSignal(false);
 
+  function errorText(err: any, fallback: string): string {
+    return typeof err === 'string' ? err : err?.message ?? fallback;
+  }
+
+  /** Runs one attempt: `lookup` returns the sign-in page, or null to stop there. */
+  async function startAttempt(lookup: () => Promise<string | null>, failure: string) {
+    const current = ++attempt;
+    setError('');
+    setAwaitingCallback(false);
+    setStarting(true);
+    setLoading(true);
+    try {
+      const url = await lookup();
+      if (current !== attempt || !url) return;
+      setAuthUrl(url);
+      setManualCallbackUrl('');
+      setCopyNote('');
+      setAwaitingCallback(true);
+      void openBrowser(url);
+    } catch (err: any) {
+      if (current === attempt) setError(errorText(err, failure));
+    } finally {
+      if (current === attempt) {
+        setStarting(false);
+        setLoading(false);
+      }
+    }
+  }
+
+  async function openBrowser(url: string) {
+    const current = attempt;
+    setError('');
+    try {
+      await openOidcUrl(url);
+    } catch (err: any) {
+      if (current !== attempt) return;
+      setError(
+        `Could not open your browser (${errorText(err, 'unknown error')}). Try again, or copy the sign-in link and open it yourself.`,
+      );
+    }
+  }
+
+  async function copySignInLink() {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(authUrl());
+      setCopyNote('Copied');
+    } catch {
+      setCopyNote("Couldn't copy");
+    }
+  }
+
+  function cancelSignIn() {
+    attempt += 1;
+    void cancelOidcLoopback();
+    setError('');
+    setStarting(false);
+    setLoading(false);
+    setAwaitingCallback(false);
+    setAuthUrl('');
+    setManualCallbackUrl('');
+  }
+
   async function finishOidcCallback(callbackUrl: string) {
     if (!callbackUrl.trim()) return;
+    // The browser came back: a lookup that is still running has lost.
+    attempt += 1;
+    setStarting(false);
     setError('');
     setLoading(true);
     try {
@@ -112,37 +185,33 @@ const SignInForm: Component<SignInFormProps> = (props) => {
 
     return () => {
       disposed = true;
+      attempt += 1;
       window.removeEventListener('workfort:oidc-callback', onCallbackEvent);
       void cancelOidcLoopback();
     };
   });
 
   async function submitFortLogin(targetUrl: string, allowInsecureHttp: boolean) {
-    setError('');
-    setLoading(true);
-    try {
+    await startAttempt(async () => {
+      const mine = attempt;
       const res = await startFortLogin({
         fort: props.fort,
         fortUrl: targetUrl,
         redirectUri: redirectUri().trim() || defaultRedirect(),
         allowInsecureHttp,
       });
+      if (mine !== attempt) return null;
       if (res.status === 'http_fallback_required') {
         setHttpFallback({
           httpUrl: res.http_url,
           httpsUrl: res.https_url,
           reason: res.reason,
         });
-        return;
+        return null;
       }
       setHttpFallback(null);
-      setAwaitingCallback(true);
-      openOidcUrl(res.auth_url);
-    } catch (err: any) {
-      setError(typeof err === 'string' ? err : err?.message ?? 'Failed to discover fort');
-    } finally {
-      setLoading(false);
-    }
+      return res.auth_url;
+    }, 'Failed to discover fort');
   }
 
   async function handleFortStart(e: Event) {
@@ -167,8 +236,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
       return;
     }
 
-    setLoading(true);
-    try {
+    await startAttempt(async () => {
       const { auth_url } = await startOidcLogin({
         fort: props.fort,
         server_url: serverUrl().trim(),
@@ -176,13 +244,8 @@ const SignInForm: Component<SignInFormProps> = (props) => {
         client_id: clientId().trim(),
         redirect_uri: redirectUri().trim() || defaultRedirect(),
       });
-      setAwaitingCallback(true);
-      openOidcUrl(auth_url);
-    } catch (err: any) {
-      setError(typeof err === 'string' ? err : err?.message ?? 'Failed to start OIDC login');
-    } finally {
-      setLoading(false);
-    }
+      return auth_url;
+    }, 'Failed to start OIDC login');
   }
 
   async function handlePasswordSubmit(e: Event) {
@@ -326,6 +389,17 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           )}
         </Show>
 
+        <Show when={starting()}>
+          <void-button
+            variant="ghost"
+            data-action="cancel-sign-in"
+            style="margin-top: var(--void-space-sm); width: 100%;"
+            ref={voidOn('void-button', 'void-click', cancelSignIn)}
+          >
+            Cancel
+          </void-button>
+        </Show>
+
         <Show when={awaitingCallback()}>
           <div style="margin-top: var(--void-space-lg); display: flex; flex-direction: column; gap: var(--void-space-sm);">
             <void-banner color="info">
@@ -333,6 +407,37 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 Complete sign-in in your browser. WorkFort picks up the redirect automatically; if it does not, paste the callback URL from the browser's address bar below.
               </void-banner-description>
             </void-banner>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: var(--void-space-sm);">
+              <void-button
+                size="sm"
+                variant="outline"
+                data-action="reopen-browser"
+                prop:disabled={loading()}
+                ref={voidOn('void-button', 'void-click', () => void openBrowser(authUrl()))}
+              >
+                Open browser again
+              </void-button>
+              <void-button
+                size="sm"
+                variant="outline"
+                data-action="copy-sign-in-link"
+                ref={voidOn('void-button', 'void-click', () => void copySignInLink())}
+              >
+                Copy sign-in link
+              </void-button>
+              <void-button
+                size="sm"
+                variant="ghost"
+                data-action="cancel-sign-in"
+                prop:disabled={loading()}
+                ref={voidOn('void-button', 'void-click', cancelSignIn)}
+              >
+                Cancel
+              </void-button>
+              <span role="status" style="font-size: var(--void-text-sm); color: var(--void-color-text-secondary);">
+                {copyNote()}
+              </span>
+            </div>
             <void-field label="Callback URL">
               <void-input
                 type="text"

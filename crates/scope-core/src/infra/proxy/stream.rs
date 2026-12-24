@@ -317,15 +317,9 @@ fn failed(e: reqwest::Error) -> StreamError {
     StreamError::Failed(format!("proxy request failed: {}", e.without_url()))
 }
 
-/// An error with its causes; hyper's own messages only name the category.
+/// A streaming failure with its causes.
 fn describe(e: &dyn std::error::Error) -> String {
-    let mut out = format!("proxy request failed: {e}");
-    let mut source = e.source();
-    while let Some(cause) = source {
-        out.push_str(&format!(": {cause}"));
-        source = cause.source();
-    }
-    out
+    format!("proxy request failed: {}", crate::infra::error_chain(e))
 }
 
 /// Ends a held upload together with the response it was held for.
