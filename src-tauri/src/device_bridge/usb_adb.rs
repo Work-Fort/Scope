@@ -23,7 +23,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{DeviceLink, DeviceTransport, LinkEvent, LocalDevice, ADB_KIND};
+use super::{DeviceLink, DeviceTransport, HeldByOtherProgram, LinkEvent, LocalDevice, ADB_KIND};
 
 /// USB interface class / subclass / protocol of the ADB interface.
 pub const ADB_CLASS: u8 = 0xFF;
@@ -203,15 +203,49 @@ async fn find_device(local_id: &str) -> io::Result<nusb::DeviceInfo> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "device is not attached"))
 }
 
+/// Whether another program holds what `e` could not open or claim.
+fn is_in_use(e: &nusb::Error) -> bool {
+    // WinUSB allows one program per device; the next one gets
+    // ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION, which nusb calls `Other`.
+    e.kind() == nusb::ErrorKind::Busy
+        || (cfg!(target_os = "windows") && matches!(e.os_error(), Some(5 | 32)))
+}
+
 /// Names the step that failed and keeps the error kinds the bridge acts on
 /// (`io::Error::other` would hide a refused permission).
 fn usb_error(step: &str, e: nusb::Error) -> io::Error {
+    let message = format!("{step}: {e}");
+    // Our own streams never get here twice (`ExclusiveTransport`), so another
+    // program, such as a host `adb server`, holds the phone.
+    if is_in_use(&e) {
+        return io::Error::new(io::ErrorKind::ResourceBusy, HeldByOtherProgram(message));
+    }
     let kind = match e.kind() {
         nusb::ErrorKind::PermissionDenied => io::ErrorKind::PermissionDenied,
         nusb::ErrorKind::Disconnected => io::ErrorKind::NotFound,
         _ => io::ErrorKind::Other,
     };
-    io::Error::new(kind, format!("{step}: {e}"))
+    io::Error::new(kind, message)
+}
+
+/// Whether a program holds a USB interface through usbfs, from the driver bound
+/// to it in sysfs: `<device>/<device>:<configuration>.<interface>/driver`.
+/// Only reads links, so it neither claims nor disturbs the interface.
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn claimed_through_usbfs(device: &std::path::Path, interface: u8) -> Option<bool> {
+    let prefix = format!("{}:", device.file_name()?.to_str()?);
+    let suffix = format!(".{interface}");
+    let dir = std::fs::read_dir(device).ok()?.flatten().find(|e| {
+        let name = e.file_name();
+        name.to_str()
+            .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(&suffix))
+    })?;
+    match std::fs::read_link(dir.path().join("driver")) {
+        Ok(driver) => Some(driver.file_name().is_some_and(|n| n == "usbfs")),
+        // No driver bound: free.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 #[async_trait]
@@ -293,6 +327,19 @@ impl DeviceTransport for UsbAdbTransport {
         tokio::spawn(read_loop(reader, event_tx.clone(), close_rx));
         tokio::spawn(write_loop(writer, data_rx, event_tx));
         Ok(DeviceLink::new(event_rx, data_tx, close_tx))
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn held_by_other(&self, local_id: &str) -> Option<bool> {
+        let info = find_device(local_id).await.ok()?;
+        claimed_through_usbfs(info.sysfs_path(), adb_interface_number(&info)?)
+    }
+
+    /// Only a claim would tell here, and that could take the phone from a
+    /// program that is just starting to use it.
+    #[cfg(not(target_os = "linux"))]
+    async fn held_by_other(&self, _local_id: &str) -> Option<bool> {
+        None
     }
 }
 
@@ -484,6 +531,33 @@ mod tests {
                 error: Some("bad data for USB endpoint 0x02: ADB header has a bad magic".into()),
             }
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_usbfs_driver_on_the_adb_interface_means_a_program_holds_it() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let device = root.path().join("1-4");
+        let bind = |interface: &str, driver: &str| {
+            let dir = device.join(interface);
+            std::fs::create_dir_all(&dir).unwrap();
+            let _ = std::fs::remove_file(dir.join("driver"));
+            symlink(format!("../../drivers/{driver}"), dir.join("driver")).unwrap();
+        };
+        // Unknown until the interface exists.
+        std::fs::create_dir_all(&device).unwrap();
+        assert_eq!(claimed_through_usbfs(&device, 1), None);
+        // Another interface's driver doesn't count.
+        bind("1-4:1.0", "usbfs");
+        bind("1-4:1.11", "usbfs");
+        std::fs::create_dir_all(device.join("1-4:1.1")).unwrap();
+        assert_eq!(claimed_through_usbfs(&device, 1), Some(false));
+        bind("1-4:1.1", "usbfs");
+        assert_eq!(claimed_through_usbfs(&device, 1), Some(true));
+        // A kernel driver is detached when we open the phone.
+        bind("1-4:1.1", "usb-storage");
+        assert_eq!(claimed_through_usbfs(&device, 1), Some(false));
     }
 
     #[test]

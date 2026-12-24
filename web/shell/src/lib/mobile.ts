@@ -238,6 +238,8 @@ export interface DeviceBridgeDevice {
   streaming: boolean;
   /** Why the device last could not be used, as a sentence; cleared once it answers. */
   last_error: string | null;
+  /** Another program on this computer holds the device; `last_error` says so. */
+  busy: boolean;
 }
 
 export type DeviceBridgeConnection =
