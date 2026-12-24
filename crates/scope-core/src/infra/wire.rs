@@ -686,9 +686,10 @@ mod tests {
         let sample = include_str!("../../../../testdata/proto/pylon/v1/service_list_project.json");
         let services = decode_service_list(serde_json::from_str(sample).unwrap()).unwrap();
         assert_eq!(services.len(), 2);
-        // The BFF's JSON has no project.
-        let shown = serde_json::to_value(&services[1]).unwrap();
-        assert!(shown.get("project_id").is_none());
+        // The shell groups hosted services by project; fort-wide ones have none.
+        let shown = serde_json::to_value(&services).unwrap();
+        assert!(shown[0].get("project_id").is_none());
+        assert_eq!(shown[1]["project_id"], "prj_wiki");
     }
 
     #[test]
