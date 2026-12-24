@@ -73,6 +73,14 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.getByRole('tree', { name: 'Teams, people and agents' }).getByRole('treeitem')).toHaveCount(8);
     await countsAreLabelled(page.getByRole('tree', { name: 'Teams, people and agents' }), 'Capabilities', CAPABILITIES);
     await shot(page, `locked-${theme}`);
+    // The first one is selected. An avatar is only for the eye: the name is the entry's, once.
+    const people = page.getByRole('tree', { name: 'Teams, people and agents' });
+    if (SHOTS) {
+      await people.getByRole('treeitem').nth(1).hover();
+      await shot(page, `tree-hover-${theme}`);
+    }
+    await expect(people.locator('void-tree-item > void-avatar')).toHaveCount(8);
+    await expect(people.getByRole('img')).toHaveCount(0);
 
     await search(page, /Search 1,2\d\d teams/).fill('jonas reed');
     await page.getByRole('treeitem', { name: /jonas-reed/ }).click();
@@ -260,6 +268,14 @@ test('adds, limits, reviews and saves; a refused draft says why', async ({ page 
   await page.getByRole('button', { name: 'Add access' }).click();
   const add = dialogOf(page, 'Add access to Combine');
   await expect(add).toContainText('Will apply to: Everywhere (unscoped)');
+  if (SHOTS) {
+    await add.getByRole('button', { name: 'Choose someone other than kaia-ito' }).click();
+    await add.getByRole('searchbox', { name: 'Who' }).fill('kaia ito');
+    const kaia = add.locator('void-list-item', { hasText: 'kaia-ito' }).first();
+    await kaia.hover();
+    await shot(page, 'picker-hover');
+    await kaia.click();
+  }
   await add.getByRole('combobox', { name: 'Repository' }).fill('payments-*');
   await expect(add).toContainText('Will apply to: repository payments-*');
   await add.getByRole('checkbox', { name: /^Delete repositories/ }).click();

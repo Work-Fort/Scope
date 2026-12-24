@@ -7,7 +7,7 @@ import {
   aboutHolder, capability, direct, effective, entries, entryLabel, entryWhere, findHolders, fits, groupsOf, holder, isNew,
   bundles, matcher, number, plural, removeEntry, setHere, sourceName, teamsOf, type Reason,
 } from './model';
-import { Button, Choice, Described, Identity, KindTabs, paged, Pager, Search, type KindFilter } from './parts';
+import { Button, Choice, Described, Identity, initials, KindTabs, paged, Pager, Search, type KindFilter } from './parts';
 
 export interface EditorProps {
   service: Service;
@@ -53,12 +53,9 @@ const HolderList: Component<{ service: Service; value: string; onChange: (id: st
           <For each={pages.items()}>
             {(h) => (
               <void-tree-item value={h.id}>
-                <void-tree-item-label>
-                  <span class="two-line">
-                    <span>{h.name}</span>
-                    <span data-void-type="caption">{aboutHolder(h)}</span>
-                  </span>
-                </void-tree-item-label>
+                <void-avatar size="sm" initials={initials(h.name)} alt="" aria-hidden="true" />
+                <void-tree-item-label>{h.name}</void-tree-item-label>
+                <void-tree-item-description>{aboutHolder(h)}</void-tree-item-description>
                 <void-tree-item-meta title="Capabilities they can use">{count(h.id)}</void-tree-item-meta>
               </void-tree-item>
             )}
@@ -146,7 +143,7 @@ export const PeopleEditor: Component<EditorProps> = (props) => {
           <Button variant="ghost" size="sm" onPress={() => setInside(false)}>Back to the list</Button>
         </div>
         <div class="between">
-          <Identity who={holder(who())} />
+          <Identity size="lg" who={holder(who())} />
           <Button variant="filled" onPress={() => props.onAdd(who())}>Add access</Button>
         </div>
         <p>

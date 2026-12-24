@@ -219,7 +219,7 @@ export const Bundles: Component<{ fort: string; services: PolicyService[]; initi
                     ].filter(Boolean).join(', ');
                     return (
                       <void-row>
-                        <void-row-text><Identity world={world()!} who={h} caption={caption()} /></void-row-text>
+                        <Identity world={world()!} who={h} caption={caption()} />
                         <Show
                           when={has().length}
                           fallback={

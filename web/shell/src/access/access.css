@@ -18,8 +18,8 @@
 :is(.access, .access-dialog) .strong { font-weight: 600; }
 :is(.access, .access-dialog) .stack { display: flex; flex-direction: column; gap: var(--void-space-4); }
 :is(.access, .access-dialog) .stack > * { min-inline-size: 0; }
-:is(.access, .access-dialog) .two-line { display: inline-flex; flex-direction: column; gap: 2px; min-inline-size: 0; }
-:is(.access, .access-dialog) .identity { display: inline-flex; align-items: center; gap: var(--void-space-3); min-inline-size: 0; }
+/* What someone may use, and where, is never cut off: both lines wrap. */
+:is(.access, .access-dialog) void-identity > void-row-text > * { white-space: normal; overflow-wrap: anywhere; }
 :is(.access, .access-dialog) .between { display: flex; align-items: center; justify-content: space-between; gap: var(--void-space-3); }
 :is(.access, .access-dialog) .source { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--void-space-2); }
 

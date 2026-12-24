@@ -57,7 +57,7 @@ const HolderList: Component<{ world: World; value: string; onChange: (id: string
           <For each={pages.items()}>
             {(h) => (
               <CountedItem
-                id={h.id} title={h.name} caption={aboutHolder(props.world, h)}
+                avatar id={h.id} title={h.name} caption={aboutHolder(props.world, h)}
                 count={distinct(props.world.effective(h.id))} unit={['capability', 'capabilities']}
               />
             )}
@@ -178,7 +178,7 @@ export const PeopleEditor: Component<PeopleProps> = (props) => {
             <Button variant="ghost" size="sm" onPress={() => setInside(false)}>Back to the list</Button>
           </div>
           <div class="between">
-            <Identity world={props.world} who={person()} />
+            <Identity size="lg" world={props.world} who={person()} />
             <Show when={props.editable}>
               <Button variant="filled" onPress={() => props.onAdd(who())}>Add access</Button>
             </Show>
