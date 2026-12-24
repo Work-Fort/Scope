@@ -56,6 +56,8 @@ class SharkfinNotificationService : Service() {
     private inner class Stream(val service: String, var endpointUrl: String?) {
         val isSharkfin: Boolean get() = endpointUrl == null
         @Volatile var webSocket: WebSocket? = null
+        /** Belongs to [webSocket]. */
+        var cursorHold = ReplayCursorHold()
         var reconnectAttempt = 0
         var lastRxElapsedMs = 0L
         var reconnectRunnable: Runnable? = null
@@ -324,6 +326,8 @@ class SharkfinNotificationService : Service() {
         stream.lastRxElapsedMs = SystemClock.elapsedRealtime()
         if (stream.isSharkfin) updateServiceNotification("Connecting…")
 
+        val cursorHold = ReplayCursorHold(sessionStore.getHeldCriticals(stream.service))
+        stream.cursorHold = cursorHold
         stream.webSocket = client.newWebSocket(requestBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 mainHandler.post {
@@ -350,7 +354,9 @@ class SharkfinNotificationService : Service() {
                     IncomingFrame.Ping -> {
                         webSocket.send("""{"type":"pong"}""")
                     }
-                    IncomingFrame.Pong -> {}
+                    IncomingFrame.Pong -> {
+                        cursorHold.pongReceived()?.let { advanceCursor(stream, cursorHold, it) }
+                    }
                     IncomingFrame.Ignored -> {
                         Log.d(TAG, "Ignored non-notification frame (${stream.service})")
                     }
@@ -361,7 +367,7 @@ class SharkfinNotificationService : Service() {
                         BellNative.apply(this@SharkfinNotificationService, stream.service, text)
                         cancelNotificationsForChannel(stream.service, frame.channel, frame.upToId)
                     }
-                    is IncomingFrame.Message -> handleMessage(stream, frame, text)
+                    is IncomingFrame.Message -> handleMessage(stream, cursorHold, frame, text)
                 }
             }
 
@@ -411,7 +417,13 @@ class SharkfinNotificationService : Service() {
         })
     }
 
-    private fun handleMessage(stream: Stream, frame: IncomingFrame.Message, text: String) {
+    private fun handleMessage(
+        stream: Stream,
+        cursorHold: ReplayCursorHold,
+        frame: IncomingFrame.Message,
+        text: String,
+    ) {
+        val critical = NotificationProtocol.tier(frame) == NotificationTier.CRITICAL
         if (frame.id > 0L) {
             val prevId = if (stream.isSharkfin) {
                 sessionStore.getLastNotificationId()
@@ -422,18 +434,24 @@ class SharkfinNotificationService : Service() {
                 Log.d(TAG, "Skipping duplicate notification ${stream.service} id=${frame.id} <= $prevId")
                 return
             }
+            if (frame.id in cursorHold.ids) {
+                // Replayed because it had not moved the cursor yet.
+                cursorHold.hold(frame.id, SystemClock.elapsedRealtime())
+                Log.d(TAG, "Skipping replayed critical notification ${stream.service} id=${frame.id}")
+                return
+            }
         }
         // Before the cursor moves, so a kill in between replays the message instead of
         // losing it; and before suppression, which only silences the tray.
         BellNative.apply(this, stream.service, text)
         if (frame.id > 0L) {
-            if (stream.isSharkfin) {
-                sessionStore.updateLastNotificationId(frame.id)
+            if (critical) {
+                cursorHold.hold(frame.id, SystemClock.elapsedRealtime())
+                sessionStore.saveHeldCriticals(stream.service, cursorHold.ids)
             } else {
-                sessionStore.updateServiceCursor(stream.service, frame.id)
+                advanceCursor(stream, cursorHold, frame.id)
             }
         }
-        val critical = NotificationProtocol.tier(frame) == NotificationTier.CRITICAL
         val suppressionReason = prefsStore.suppressionReasonNow(critical)
         if (suppressionReason != null) {
             Log.i(TAG, "Suppressed notification ${stream.service} id=${frame.id} channel=${frame.channel ?: "-"} reason=$suppressionReason")
@@ -441,6 +459,16 @@ class SharkfinNotificationService : Service() {
         }
         Log.i(TAG, "Notification received ${stream.service} id=${frame.id} channel=${frame.channel ?: "-"} urgency=${frame.urgency}")
         postIncomingNotification(stream.service, frame)
+    }
+
+    private fun advanceCursor(stream: Stream, cursorHold: ReplayCursorHold, id: Long) {
+        if (stream.isSharkfin) {
+            sessionStore.updateLastNotificationId(id)
+        } else {
+            sessionStore.updateServiceCursor(stream.service, id)
+        }
+        cursorHold.release(id)
+        sessionStore.saveHeldCriticals(stream.service, cursorHold.ids)
     }
 
     private fun handleSharkfinSessionExpired() {
@@ -508,6 +536,7 @@ class SharkfinNotificationService : Service() {
                 if (ws == null || elapsedSinceRx > PONG_TIMEOUT_MS) {
                     connectIfNeeded(stream, forceReconnect = true)
                 } else {
+                    stream.cursorHold.pingSent(SystemClock.elapsedRealtime())
                     ws.send("""{"type":"ping"}""")
                 }
             }

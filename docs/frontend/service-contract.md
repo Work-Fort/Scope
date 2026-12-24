@@ -453,6 +453,12 @@ gets one WebSocket from Scope (the desktop app and `scope-server`) to
   has seen from this service (the replay cursor, per service). Replay what
   came after it.
 - `?ping_interval=60s&pong_timeout=150s`: keepalive hints.
+- `?delay=45s` (Android, and Sharkfin's stream on desktop): hold
+  notifications back this long, in case the user reads them elsewhere.
+  `critical` ones skip the delay. Scope moves the replay cursor past a
+  `critical` one only once a later non-critical notification arrived, or you
+  answered a ping sent after the delay. Until then a reconnect asks for it
+  again, along with those it overtook; Scope does not alert for it twice.
 - `?dismiss=true`: Scope wants `dismiss` frames.
 
 Every frame is one JSON text message. Unknown `type`s are ignored.

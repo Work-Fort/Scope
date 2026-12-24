@@ -41,7 +41,9 @@ class SecureSessionStore(context: Context) {
         val editor = prefs.edit()
         if (existing == null || existing.serverUrl != cleanUrl) {
             // Another fort: its services' replay cursors do not apply.
-            prefs.all.keys.filter { it.startsWith(KEY_SERVICE_CURSOR_PREFIX) }.forEach { editor.remove(it) }
+            prefs.all.keys.filter {
+                it.startsWith(KEY_SERVICE_CURSOR_PREFIX) || it.startsWith(KEY_HELD_CRITICALS_PREFIX)
+            }.forEach { editor.remove(it) }
         }
         editor
             .putString(KEY_SERVER_URL, cleanUrl)
@@ -155,6 +157,19 @@ class SecureSessionStore(context: Context) {
         }
     }
 
+    /** Critical notifications of [service] already handled, but above its cursor ([ReplayCursorHold]). */
+    fun getHeldCriticals(service: String): Set<Long> =
+        prefs.getStringSet(KEY_HELD_CRITICALS_PREFIX + service, null).orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
+
+    fun saveHeldCriticals(service: String, ids: Set<Long>) {
+        val key = KEY_HELD_CRITICALS_PREFIX + service
+        if (ids.isEmpty()) {
+            if (prefs.contains(key)) prefs.edit().remove(key).apply()
+        } else {
+            prefs.edit().putStringSet(key, ids.map { it.toString() }.toSet()).apply()
+        }
+    }
+
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
@@ -187,5 +202,6 @@ class SecureSessionStore(context: Context) {
         private const val KEY_OIDC_IV = "oidc_token_iv"
         private const val KEY_SERVICES = "notification_services"
         private const val KEY_SERVICE_CURSOR_PREFIX = "service_cursor."
+        private const val KEY_HELD_CRITICALS_PREFIX = "held_criticals."
     }
 }
