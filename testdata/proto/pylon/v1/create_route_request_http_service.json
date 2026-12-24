@@ -1,0 +1,1 @@
+{"route":{"project_id":"prj_wiki","display_name":"Team wiki","listener":{"bind":{"scope":"BIND_SCOPE_PRIVATE"},"protocol":"ROUTE_PROTOCOL_HTTP","match":{"host":"wiki.apps.example","path_prefix":"/"}},"upstream":{"service_endpoint":{"endpoint_id":"ep_wiki","protocol":"ROUTE_PROTOCOL_HTTP"}},"access":{"mode":"ROUTE_ACCESS_MODE_AUTHENTICATED"}}}

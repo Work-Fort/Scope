@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentRecordSchema,
+  CreateBrowserCheckResponseSchema,
+  CreateRouteRequestSchema,
+  GetBrowserCheckResponseSchema,
   JobSchema,
+  ListRoutesResponseSchema,
   SearchWorkItemsResponseSchema,
   SlashCommandAnswerSchema,
   SlashCommandManifestSchema,
+  UpdateRouteRequestSchema,
 } from '@workfort/proto';
 import pools from '../../../../testdata/proto/allot/v1/list_pools_response_estimated.json';
 import answer from '../../../../testdata/proto/common/v1/slash_command_answer.json';
@@ -12,6 +17,12 @@ import emptyAnswer from '../../../../testdata/proto/common/v1/slash_command_answ
 import manifest from '../../../../testdata/proto/common/v1/slash_command_manifest.json';
 import fullManifest from '../../../../testdata/proto/common/v1/slash_command_manifest_all_fields.json';
 import workItems from '../../../../testdata/proto/flow/v1/search_work_items_response_tags.json';
+import checkMade from '../../../../testdata/proto/pylon/v1/create_browser_check_response.json';
+import routeRequest from '../../../../testdata/proto/pylon/v1/create_route_request_http_service.json';
+import checkFailed from '../../../../testdata/proto/pylon/v1/get_browser_check_response_failed.json';
+import checkPassed from '../../../../testdata/proto/pylon/v1/get_browser_check_response_passed.json';
+import routes from '../../../../testdata/proto/pylon/v1/list_routes_response.json';
+import routeUpdate from '../../../../testdata/proto/pylon/v1/update_route_request_disable.json';
 import { parseCommandManifest } from './command-manifests';
 import { quotasMarkdown } from './commands';
 import { createProvider, listProviders, testProvider, updateProvider } from './onboarding/flow-providers';
@@ -26,6 +37,12 @@ describe("Proto's samples", () => {
     ['slash_command_answer', answer, SlashCommandAnswerSchema],
     ['slash_command_answer_empty', emptyAnswer, SlashCommandAnswerSchema],
     ['search_work_items_response_tags', workItems, SearchWorkItemsResponseSchema],
+    ['create_browser_check_response', checkMade, CreateBrowserCheckResponseSchema],
+    ['create_route_request_http_service', routeRequest, CreateRouteRequestSchema],
+    ['get_browser_check_response_failed', checkFailed, GetBrowserCheckResponseSchema],
+    ['get_browser_check_response_passed', checkPassed, GetBrowserCheckResponseSchema],
+    ['list_routes_response', routes, ListRoutesResponseSchema],
+    ['update_route_request_disable', routeUpdate, UpdateRouteRequestSchema],
   ] as const)('%s reads back as the same JSON', (_name, raw, schema) => {
     expect(wireObject(schema, decodeWire(schema, raw))).toEqual(raw);
   });
