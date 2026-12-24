@@ -16,6 +16,9 @@ importers:
       '@module-federation/runtime':
         specifier: ^2.9.7
         version: 2.9.7
+      '@noble/hashes':
+        specifier: 2.5.1
+        version: 2.5.1
       '@solidjs/router':
         specifier: ^2.0.1
         version: 2.0.1(@solidjs/web@2.0.5(solid-js@2.0.5))(solid-js@2.0.5)

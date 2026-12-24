@@ -14,6 +14,7 @@
 
 use super::bootstrap::{
     container_name, image_version, needs_recreate, service_spec, HostPorts, Orchestrator,
+    ServiceOptions,
 };
 use super::engine::{image_repo, ContainerEngine, ContainerSummary, EngineError};
 use super::keeper::{self, KeeperOutcome};
@@ -253,6 +254,7 @@ pub async fn inspect(
     };
     let containers = orch.containers_by_name().await?;
     let opts = orch.service_options(&cfg, false, cfg.max_workers);
+    let games_setup = orch.needs_games_setup(&cfg);
     let mut components = Vec::new();
 
     for name in SERVICES {
@@ -299,6 +301,10 @@ pub async fn inspect(
                 }
             }
             Some(c) if needs_recreate(c, &spec) => Some("settings_changed"),
+            // The update also prepares these two for games.
+            Some(_) if games_setup && matches!(name, "pylon" | "combine") => {
+                Some("settings_changed")
+            }
             Some(c) => match (&c.image_id, &target_id) {
                 (Some(have), Some(want)) if have != want => Some("new_image"),
                 _ => None,
@@ -695,7 +701,19 @@ pub async fn apply(
     let ports = HostPorts {
         base: cfg.port_base,
     };
-    let sopts = orch.service_options(&cfg, false, cfg.max_workers);
+    let games_setup = orch.needs_games_setup(&cfg);
+    let cfg = if games_setup || before.is_pending("pylon") {
+        orch.reserve_game_port(cfg).await?
+    } else {
+        cfg
+    };
+    if games_setup {
+        orch.begin_games_setup(&cfg).await?;
+    }
+    let sopts = ServiceOptions {
+        combine_seed: games_setup,
+        ..orch.service_options(&cfg, false, cfg.max_workers)
+    };
     let mut recreated = false;
     for name in SERVICES {
         if !before.is_pending(name) {
@@ -721,6 +739,9 @@ pub async fn apply(
     // 4. Health checks.
     if recreated {
         orch.wait_healthy(ports).await?;
+    }
+    if games_setup {
+        orch.finish_games_setup(cfg).await?;
     }
 
     // 4b. The keepers, after Hive: a changed image or setting recreates the
@@ -831,7 +852,10 @@ pub async fn prune_superseded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local::bootstrap::tests::{harness, test_config, AlwaysHealthy, Harness};
+    use crate::local::bootstrap::tests::{
+        assert_games_set_up, games_harness, harness, ready_for_games, test_config,
+        updated_to_games, AlwaysHealthy, Harness,
+    };
     use crate::local::bootstrap::LocalUser;
     use crate::local::engine::ContainerSpec;
     use std::sync::Arc;
@@ -891,9 +915,9 @@ mod tests {
         assert_eq!(pylon.kind, ComponentKind::Service);
         assert_eq!(
             pylon.current.as_ref().unwrap().version.as_deref(),
-            Some("v0.21.0")
+            Some("v0.40.0")
         );
-        assert_eq!(pylon.target.version.as_deref(), Some("v0.21.0"));
+        assert_eq!(pylon.target.version.as_deref(), Some("v0.40.0"));
         let acp = u.component("adjutant-acp").unwrap();
         assert_eq!(acp.kind, ComponentKind::WorkerRuntime);
         assert!(!acp.pending);
@@ -945,7 +969,7 @@ mod tests {
         // The same tag was pulled again and now names another image.
         h.engine.with(|s| {
             s.image_ids.insert(
-                "ghcr.io/work-fort/combine:v0.33.1".into(),
+                "ghcr.io/work-fort/combine:v0.69.3".into(),
                 "sha256:new".into(),
             )
         });
@@ -1119,7 +1143,7 @@ mod tests {
         // Superseded images went; the targets and in-use images stayed.
         let removed = h.engine.with(|s| s.removed_images.clone());
         assert!(removed.contains(&old_acp.to_string()), "{removed:?}");
-        assert!(removed.contains(&"ghcr.io/work-fort/pylon:v0.21.0".to_string()));
+        assert!(removed.contains(&"ghcr.io/work-fort/pylon:v0.40.0".to_string()));
         for kept in [
             "ghcr.io/work-fort/pylon:v0.20.1",
             "ghcr.io/work-fort/hive:v0.75.0",
@@ -1136,6 +1160,77 @@ mod tests {
         ] {
             assert!(events.iter().any(|e| e.step == step), "no {step} event");
         }
+    }
+
+    #[tokio::test]
+    async fn apply_prepares_an_existing_install_for_games() {
+        let (h, _) = updated_to_games().await;
+        let update = || async {
+            apply(
+                &h.orch,
+                &NetworkRuntime::default(),
+                &ApplyOptions::default(),
+                ChannelReport::default(),
+            )
+            .await
+        };
+        // Interrupted: still pending, and the next run finishes it.
+        h.engine
+            .with(|s| s.exit_codes.insert("workfort-pylon-init".into(), 1));
+        update().await.unwrap_err();
+        let u = inspect(&h.orch, ChannelReport::default()).await.unwrap();
+        assert_eq!(pending_ids(&u), vec!["pylon", "combine"]);
+        h.engine.with(|s| s.exit_codes.clear());
+        let out = update().await.unwrap();
+        assert_eq!(out.updated, vec!["pylon", "combine"]);
+        assert!(!out.updates.pending, "{:?}", pending_ids(&out.updates));
+        assert!(ready_for_games(&h));
+    }
+
+    #[tokio::test]
+    async fn a_taken_game_port_stops_the_update_before_the_services() {
+        let (h, net) = updated_to_games().await;
+        let mut cfg = h.orch.require_config().unwrap();
+        cfg.game_port = Some(16189);
+        h.orch.paths.save_config(&cfg).unwrap();
+        net.taken.lock().unwrap().push(16189);
+        let calls = h.engine.calls().len();
+        let err = apply(
+            &h.orch,
+            &NetworkRuntime::default(),
+            &ApplyOptions::default(),
+            ChannelReport::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Port 16189"), "{err}");
+        let calls = h.engine.calls()[calls..].to_vec();
+        for name in SERVICES.map(container_name) {
+            let touched = [format!("stop {name}"), format!("remove {name}")];
+            assert!(!calls.iter().any(|c| touched.contains(c)), "{calls:?}");
+            assert!(h.engine.with(|s| s.containers[&name].running), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn current_versions_without_the_games_key_are_pending() {
+        let (h, _) = games_harness();
+        h.orch.init(test_config(), &user(), None).await.unwrap();
+        let mut cfg = h.orch.paths.load_config().unwrap().unwrap();
+        cfg.app_gateway = false;
+        h.orch.paths.save_config(&cfg).unwrap();
+        let u = inspect(&h.orch, ChannelReport::default()).await.unwrap();
+        assert_eq!(pending_ids(&u), vec!["pylon", "combine"]);
+        let calls = h.engine.calls().len();
+        apply(
+            &h.orch,
+            &NetworkRuntime::default(),
+            &ApplyOptions::default(),
+            ChannelReport::default(),
+        )
+        .await
+        .unwrap();
+        assert_games_set_up(&h, calls);
     }
 
     #[tokio::test]

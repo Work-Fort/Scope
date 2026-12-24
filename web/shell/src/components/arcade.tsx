@@ -4,6 +4,10 @@ import { timestampDate } from '@bufbuild/protobuf/wkt';
 import type { ListPromotedWebBundlesResponse, PromotedWebBundle } from '@workfort/proto';
 import { ArcadeError, arcadeBase, arcadeService, coverUrl, listArcadeGames } from '../lib/arcade';
 import { AppLaunchError, launchApp, type AppBuild } from '../lib/app-launch';
+import { BrowserUnfitError, canPlay, gamesError, opensLocally, refreshLocalGames } from '../lib/local-games';
+import type { LocalBrowser } from '../lib/mobile';
+import { localStack } from '../stores/local-stack';
+import { requestOpenSettings } from '../stores/settings-request';
 import { voidOn } from '../lib/void-events';
 import { GamepadIcon } from './app-icon';
 
@@ -36,37 +40,168 @@ export function launchProblem(code: string): [string, string] {
       return ['Your browser blocked the new tab', 'Allow pop-ups for this site, then try again.'];
     case 'browser_failed':
       return ["Couldn't open your browser", 'Check that a default browser is set, then try again.'];
+    case 'local_not_ready':
+      return ["Games can't open yet", 'Update Local WorkFort in Settings, then press Play again.'];
+    case 'no_apps':
+      return ["Games can't open yet", 'No game is set up on this computer.'];
     default:
       return ["The game didn't start", 'Something went wrong. Try again.'];
   }
 }
 
-/** Starts builds of games and keeps the last problem. */
+/** Why a browser can't open games: title and explanation. */
+export function browserProblem(e: BrowserUnfitError): [string, string] {
+  const name = e.browser?.name ?? 'Your default browser';
+  const why = () => {
+    if (e.failures.includes('cookie_dropped')) return "It doesn't keep the secure cookie that games on this computer need.";
+    if (e.failures.includes('secure_context')) return "It doesn't treat games on this computer as secure.";
+    if (e.failures.includes('storage_unavailable')) return "It can't store saved games. A private window can cause this.";
+    if (e.failures.includes('not_reached')) return "It couldn't open a test page on this computer, or took too long to start.";
+    return "The test page didn't finish.";
+  };
+  const next = e.others.length
+    ? 'Try another browser. WorkFort tests it first and uses it for games from then on.'
+    : 'Install Chrome, Edge or Firefox, then press Play again.';
+  return [`${name} can't open games`, `${why()} ${next}`];
+}
+
+/**
+ * Starts builds of games and keeps the last problem. `released`: they are the
+ * games' current releases, not test builds.
+ */
 export function createPlayer<T extends AppBuild>(
   fort: () => string,
   explain: (code: string, build: T) => [string, string] = launchProblem,
+  released = false,
 ) {
   const [starting, setStarting] = createSignal<T | null>(null);
   const [problem, setProblem] = createSignal<[string, string] | null>(null);
+  const [checking, setChecking] = createSignal(false);
+  const [browsers, setBrowsers] = createSignal<LocalBrowser[]>([]);
+  let last: { build: T; title: string } | undefined;
   // `launchApp` opens the tab, so nothing may be awaited before it.
-  const play = (build: T, title: string) => {
+  const play = (build: T, title: string, browser?: string) => {
     if (starting()) return;
+    last = { build, title };
     setStarting(() => build);
     setProblem(null);
-    launchApp(fort(), { projectId: build.projectId, appId: build.appId, digest: build.digest }, title)
+    setBrowsers([]);
+    const app = { projectId: build.projectId, appId: build.appId, digest: build.digest };
+    launchApp(fort(), app, title, { browser, released, onCheck: () => setChecking(true) })
       .catch((e) => {
+        if (e instanceof BrowserUnfitError) {
+          console.warn(`A browser can't open games: ${e.failures.join(', ') || 'no result'}`);
+          setProblem(browserProblem(e));
+          setBrowsers(e.others);
+          return;
+        }
         const code = e instanceof AppLaunchError ? e.code : '';
         console.warn(`Could not start a game: ${code || 'unknown error'}`);
         setProblem(explain(code, build));
       })
-      .finally(() => setStarting(null));
+      .finally(() => {
+        setChecking(false);
+        setStarting(null);
+      });
   };
-  return { starting, problem, play };
+  /** Starts the last game again, in another browser. */
+  const playIn = (browser: LocalBrowser) => {
+    if (last) play(last.build, last.title, browser.id);
+  };
+  return { starting, checking, problem, browsers, play, playIn, canPlay: () => canPlay(fort()) };
 }
 
+type Player = Pick<ReturnType<typeof createPlayer>, 'checking' | 'problem' | 'browsers' | 'playIn'>;
+
+/**
+ * On Local WorkFort: asks whether games can open here, and says so if not. The
+ * Play buttons follow the answer. Once per page.
+ */
+export const LocalGamesNote: Component<{ fort: string }> = (props) => {
+  // The note below shows the reason.
+  const refresh = () => void refreshLocalGames().catch(() => {});
+  createEffect(
+    // Again after an update of Local WorkFort.
+    () => opensLocally(props.fort) && !localStack().applying,
+    (ask) => {
+      if (ask) refresh();
+    },
+  );
+  return (
+    <>
+      <Show when={canPlay(props.fort) === 'no'}>
+        <void-alert color="info" data-play-update>
+          <void-alert-title>Update Local WorkFort to play</void-alert-title>
+          <void-alert-description>This version can't open games yet.</void-alert-description>
+          <void-alert-actions>
+            <void-button size="sm" ref={voidOn('void-button', 'void-click', () => requestOpenSettings('local'))} data-action="local-update">
+              Open settings
+            </void-button>
+          </void-alert-actions>
+        </void-alert>
+      </Show>
+      <Show when={canPlay(props.fort) === 'unknown' && gamesError()}>
+        {(reason) => (
+          <void-alert color="error" data-play-unknown>
+            <void-alert-title>Games can't open yet</void-alert-title>
+            <void-alert-description>Local WorkFort reported a problem: {reason()}</void-alert-description>
+            <void-alert-actions>
+              <void-button size="sm" ref={voidOn('void-button', 'void-click', refresh)} data-action="local-retry">
+                Try again
+              </void-button>
+            </void-alert-actions>
+          </void-alert>
+        )}
+      </Show>
+    </>
+  );
+};
+
+/**
+ * What the player needs to know besides the button: a check, or a problem.
+ * `reveal` scrolls to it, for a button that can be far below.
+ */
+export const PlayMessages: Component<{ player: Player; reveal?: boolean }> = (props) => {
+  const reveal = (el: HTMLElement) => {
+    if (props.reveal) queueMicrotask(() => el.scrollIntoView?.({ block: 'nearest' }));
+  };
+  return (
+    <>
+      <Show when={props.player.checking()}>
+        <void-alert color="info" ref={reveal} data-play-checking>
+          <void-alert-title>Checking your browser</void-alert-title>
+          <void-alert-description>A test page opens in it. The game follows if the browser passes.</void-alert-description>
+        </void-alert>
+      </Show>
+      <Show when={props.player.problem()}>
+        {(text) => (
+          <void-alert color="error" ref={reveal} data-play-error>
+            <void-alert-title>{text()[0]}</void-alert-title>
+            <void-alert-description>{text()[1]}</void-alert-description>
+            <Show when={props.player.browsers().length > 0}>
+              <void-alert-actions>
+                <For each={props.player.browsers()}>
+                  {(b) => (
+                    <void-button
+                      size="sm"
+                      ref={voidOn('void-button', 'void-click', () => props.player.playIn(b))}
+                      data-browser={b.id}
+                    >
+                      Try {b.name}
+                    </void-button>
+                  )}
+                </For>
+              </void-alert-actions>
+            </Show>
+          </void-alert>
+        )}
+      </Show>
+    </>
+  );
+};
+
 export const PlayGame: Component<{ game: PromotedWebBundle; title: string; fort: string }> = (props) => {
-  const player = createPlayer(() => props.fort);
-  const { problem } = player;
+  const player = createPlayer(() => props.fort, launchProblem, true);
   const starting = () => player.starting() !== null;
   const play = () => {
     const p = props.game.promotion;
@@ -75,25 +210,20 @@ export const PlayGame: Component<{ game: PromotedWebBundle; title: string; fort:
 
   return (
     <div class="arcade__play">
-      <void-button
-        variant="filled"
-        aria-label={`Play ${props.title}`}
-        aria-busy={starting() ? 'true' : 'false'}
-        prop:disabled={!props.game.promotion}
-        ref={voidOn('void-button', 'void-click', play)}
-        data-action="play"
-      >
-        {starting() ? 'Starting…' : 'Play'}
-      </void-button>
-      <p class="arcade__saves">Saves are kept separately for each build.</p>
-      <Show when={problem()}>
-        {(text) => (
-          <void-alert color="error" data-play-error>
-            <void-alert-title>{text()[0]}</void-alert-title>
-            <void-alert-description>{text()[1]}</void-alert-description>
-          </void-alert>
-        )}
+      <Show when={player.canPlay() === 'yes'}>
+        <void-button
+          variant="filled"
+          aria-label={`Play ${props.title}`}
+          aria-busy={starting() ? 'true' : 'false'}
+          prop:disabled={!props.game.promotion}
+          ref={voidOn('void-button', 'void-click', play)}
+          data-action="play"
+        >
+          {starting() ? 'Starting…' : 'Play'}
+        </void-button>
+        <p class="arcade__saves">Saves are kept separately for each build.</p>
       </Show>
+      <PlayMessages player={player} />
     </div>
   );
 };
@@ -372,6 +502,7 @@ const Arcade: Component = () => {
                 </void-tag>
               </Show>
             </div>
+            <LocalGamesNote fort={params.fort} />
             <p class="arcade__status" role="status">{status()}</p>
 
             <Show when={error()}>

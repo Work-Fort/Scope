@@ -507,6 +507,17 @@ pub mod mock {
                 if s.sticky_volumes.contains(name) {
                     return Ok(());
                 }
+                // Also by a stopped container, as in real engines.
+                let used = s.containers.values().any(|c| {
+                    c.spec.as_ref().is_some_and(|sp| {
+                        sp.mounts
+                            .iter()
+                            .any(|m| m.kind == MountKind::Volume && m.source == name)
+                    })
+                });
+                if used {
+                    return Err(EngineError::Conflict(format!("volume {name} is in use")));
+                }
                 s.volumes
                     .remove(name)
                     .map(|_| ())

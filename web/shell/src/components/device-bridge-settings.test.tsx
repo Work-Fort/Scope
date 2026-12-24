@@ -36,6 +36,7 @@ const pixel = (over: Partial<DeviceBridgeDevice> = {}): DeviceBridgeDevice => ({
   lease: null,
   streaming: false,
   last_error: null,
+  busy: false,
   ...over,
 });
 
@@ -53,6 +54,13 @@ describe('deviceLine', () => {
     expect(deviceLine(pixel({ lease: { lease_id: 'l', lessee: 'scope-dev' } }))).toBe('Pixel 5 — leased by scope-dev');
     expect(deviceLine(pixel())).toBe('Pixel 5 — available');
     expect(deviceLine(pixel({ device_id: null }))).toBe('Pixel 5');
+  });
+
+  it('does not call a phone available while another program holds it', () => {
+    expect(deviceLine(pixel({ busy: true }))).toBe('Pixel 5');
+    expect(deviceLine(pixel({ busy: true, lease: { lease_id: 'l', lessee: 'scope-dev' } }))).toBe(
+      'Pixel 5 — leased by scope-dev',
+    );
   });
 });
 

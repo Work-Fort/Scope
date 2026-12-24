@@ -26,7 +26,7 @@ const SKIP_FILE = /(^|\/)(tests?|.*_tests)\.rs$|\.(test|fixture)\.tsx?$|(^|\/)te
 // What makes a request, or names the endpoint for a helper that does.
 // In TypeScript the helpers have their own pattern: `call` and `read` are common names.
 const TS_HELPERS =
-  /(?<![\w.])(?:safeFetch|refetch|request|call|read|ask|getJson|fetchList|fetchEntity|postRead|send)(?:<[^()]*?>)?\((?!\))/g;
+  /(?<![\w.])(?:safeFetch|refetch|request|call|read|ask|askPylon|getJson|fetchList|fetchEntity|postRead|send)(?:<[^()]*?>)?\((?!\))/g;
 /** Files where a helper's name means something else, such as a command of the desktop app. */
 const NO_HELPERS = new Set([
   'web/shell/src/access/bundle-save.ts',
