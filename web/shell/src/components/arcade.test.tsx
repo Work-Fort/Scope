@@ -5,6 +5,7 @@ import { renderAtRoute } from '../test-router';
 import Arcade from './arcade';
 import { ARCADE_PAGE_SIZE, WEB_BUNDLE_CAPABILITY } from '../lib/arcade';
 import { answerPromoted, GAMES } from '../lib/arcade.fixture';
+import { resetLocalGames } from '../lib/local-games';
 import { handleShellWsMessage } from '../stores/services';
 
 const combine = (extra: Record<string, unknown> = {}) => ({
@@ -347,5 +348,59 @@ describe('Play', () => {
       expect($('[data-play-error]')).toBeNull();
     });
     expect(launches).toHaveLength(2);
+  });
+});
+
+describe('Play on Local WorkFort', () => {
+  let ready: boolean;
+  let broken: boolean;
+  const local = '/forts/local/arcade';
+
+  beforeEach(() => {
+    resetLocalGames();
+    broken = false;
+    window.__TAURI_INTERNALS__ = {
+      invoke: vi.fn(async (cmd: string) => {
+        if (cmd !== 'local_games') return null;
+        if (broken) throw 'config.json is damaged';
+        return { ready, port: ready ? 16189 : null, browsers: [], default_browser: null };
+      }),
+    } as unknown as typeof window.__TAURI_INTERNALS__;
+    handleShellWsMessage('local', { type: 'services_changed', data: [combine()] });
+  });
+  afterEach(() => {
+    delete window.__TAURI_INTERNALS__;
+  });
+
+  it.each([[true], [false]])('shows Play only when the versions can open games (%s)', async (can) => {
+    ready = can;
+    mount(local);
+    await vi.waitFor(() => {
+      flush();
+      expect(cards().length).toBeGreaterThan(0);
+      expect(document.querySelectorAll('[data-action="play"]')).toHaveLength(can ? cards().length : 0);
+      // Said once, not on every card.
+      expect(document.querySelectorAll('[data-play-update]')).toHaveLength(can ? 0 : 1);
+      expect($('[data-play-unknown]')).toBeNull();
+    });
+  });
+
+  it('says why Play is missing when Local WorkFort cannot answer', async () => {
+    broken = true;
+    ready = true;
+    mount(local);
+    await vi.waitFor(() => {
+      flush();
+      expect(cards().length).toBeGreaterThan(0);
+      expect($('[data-play-unknown]')?.textContent).toContain('config.json is damaged');
+      expect($('[data-action="play"]')).toBeNull();
+    });
+    broken = false;
+    $('[data-action="local-retry"]')!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    await vi.waitFor(() => {
+      flush();
+      expect($('[data-play-unknown]')).toBeNull();
+      expect($('[data-action="play"]')).not.toBeNull();
+    });
   });
 });

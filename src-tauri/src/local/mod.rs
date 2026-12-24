@@ -8,8 +8,10 @@
 pub mod apps;
 pub mod bollard_engine;
 pub mod bootstrap;
+pub mod browsers;
 pub mod commands;
 pub mod engine;
+pub mod games;
 pub mod keeper;
 pub mod llm_scan;
 pub mod manifest;
@@ -33,6 +35,8 @@ pub const SEED_CONSUMERS: [&str; 5] = ["sharkfin", "hive", "flow", "combine", "s
 pub const LABEL_LOCAL: &str = "dev.workfort.local";
 pub const LABEL_SERVICE: &str = "dev.workfort.service";
 pub const LABEL_SEED: &str = "dev.workfort.seed";
+/// The game port that a Pylon container publishes.
+pub const LABEL_GAME_PORT: &str = "dev.workfort.game-port";
 /// Fingerprint of a service container's settings (image, env, mounts, …), so a
 /// changed setting (e.g. Flow's worker image) is seen as an update.
 pub const LABEL_SPEC: &str = "dev.workfort.spec";

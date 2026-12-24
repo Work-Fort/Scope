@@ -558,6 +558,31 @@ export function localStatus(): Promise<LocalStatus> {
   return desktopOnly('local_status');
 }
 
+export interface LocalBrowser {
+  id: string;
+  name: string;
+}
+
+/** Whether Local WorkFort can open games, and where (`local/games.rs`). */
+export interface LocalGames {
+  ready: boolean;
+  port: number | null;
+  /** Pylon's side of the port, which a game's route names. */
+  listen_port: number;
+  browsers: LocalBrowser[];
+  /** An ID in `browsers`, or null when the default browser is another one. */
+  default_browser: string | null;
+}
+
+export function localGames(): Promise<LocalGames> {
+  return desktopOnly('local_games');
+}
+
+/** Opens a game or a browser check in an installed browser, or in the default one. */
+export function localOpenGame(url: string, browser?: string): Promise<void> {
+  return desktopOnly('local_open_game', { url, browser: browser ?? null });
+}
+
 /** Downloads the vendor tools of a sign-in provider (`antigravity`, `claude` or `github_copilot`). */
 export function localDownloadTools(kind: 'antigravity' | 'claude' | 'github_copilot'): Promise<LocalToolsRun> {
   return desktopOnly('local_download_tools', { kind });

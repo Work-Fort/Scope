@@ -389,6 +389,10 @@ pub fn run() {
             #[cfg(desktop)]
             local::commands::local_reset,
             #[cfg(desktop)]
+            local::commands::local_games,
+            #[cfg(desktop)]
+            local::commands::local_open_game,
+            #[cfg(desktop)]
             local::commands::get_local_stack_updates,
             #[cfg(desktop)]
             local::commands::apply_local_stack_updates,
@@ -719,6 +723,13 @@ async fn try_handle_direct_oidc_route_parts(
             }
             "apps" if rest == "/launch" && method.eq_ignore_ascii_case("POST") => {
                 return Some(fort_apps::launch(state, fort, &stored, body).await);
+            }
+            // A game in Local WorkFort needs a route; its first Play makes it.
+            "routes" if fort == "local" => {
+                return fort_apps::routes(state, fort, &stored, method, &rest, query, body).await;
+            }
+            "browser-checks" => {
+                return fort_apps::browser_checks(state, fort, &stored, method, &rest, body).await;
             }
             "admin" => {
                 // The raw path: `..%2F` or `%2e%2e` fail the service-name check.

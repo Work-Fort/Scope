@@ -44,7 +44,7 @@ function installProbes(): void {
 }
 
 /** Minimal Tauri v2 IPC: commands the shell calls at start, plus event listen/emit. */
-function installTauriMock(): void {
+export function installTauriMock(): void {
   const w = window as any;
   let next = 1;
   const callbacks = new Map<number, (data: unknown) => unknown>();

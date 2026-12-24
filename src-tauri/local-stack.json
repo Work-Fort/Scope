@@ -10,7 +10,7 @@
   "services": [
     {
       "name": "pylon",
-      "image": "ghcr.io/work-fort/pylon:v0.21.0",
+      "image": "ghcr.io/work-fort/pylon:v0.40.0",
       "digest": null,
       "owner": "10001:10001",
       "ports": [{ "name": "http", "container": 18000, "host_offset": 0 }],
@@ -46,7 +46,7 @@
     },
     {
       "name": "combine",
-      "image": "ghcr.io/work-fort/combine:v0.33.1",
+      "image": "ghcr.io/work-fort/combine:v0.69.3",
       "digest": null,
       "owner": "0:0",
       "ports": [
