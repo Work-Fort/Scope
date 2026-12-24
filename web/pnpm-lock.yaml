@@ -8,15 +8,6 @@ importers:
 
   .: {}
 
-  packages/auth:
-    dependencies:
-      '@tauri-apps/api':
-        specifier: ^2
-        version: 2.10.1
-      '@workfort/auth':
-        specifier: ^0.1.0
-        version: 0.1.1
-
   shell:
     dependencies:
       '@bufbuild/protobuf':
@@ -1017,9 +1008,6 @@ packages:
 
   '@vue/shared@3.5.30':
     resolution: {integrity: sha512-YXgQ7JjaO18NeK2K9VTbDHaFy62WrObMa6XERNfNOkAhD1F1oDSf3ZJ7K6GqabZ0BvSDHajp8qfS5Sa2I9n8uQ==}
-
-  '@workfort/auth@0.1.1':
-    resolution: {integrity: sha512-mD65LQj9Jj8Evmt+o50tBy676Qc1oJAwce1ZXQ8Yt/UzVRMQZPlLky/IfQpfeCjefxMjL1JRmDRj3/JzJiWC0g==}
 
   '@workfort/proto@0.48.0':
     resolution: {integrity: sha512-bPRG8EpSwkIBXYgMhMyHhP3TVt3zYu2S/SoPHp3NLSr1cxmKHxwL+wQ39H95uezeA+I3M98sbte4FTeWO9ks4A==}
@@ -2656,8 +2644,6 @@ snapshots:
 
   '@vue/shared@3.5.30':
     optional: true
-
-  '@workfort/auth@0.1.1': {}
 
   '@workfort/proto@0.48.0':
     dependencies:

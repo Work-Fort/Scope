@@ -4,7 +4,7 @@
 
 **Key Principle:** The Tauri Rust backend IS the BFF. It holds the JWT in memory and proxies all webview requests to the real API with auth headers attached. The webview never touches tokens. The shell web app stays almost unchanged.
 
-> **Note:** The Tauri-specific auth client lives in `@workfort/auth-tauri` (`web/packages/auth/` in this repo). The general `@workfort/auth` package is published from the Passport repo and should not be duplicated here.
+> **Outdated:** the auth client described below is from before per-fort OIDC. The shell uses neither `@workfort/auth` nor the Tauri-specific `@workfort/auth-tauri`, which has been removed from this repo. See [frontend/auth.md](frontend/auth.md).
 
 ---
 
