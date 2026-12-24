@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /** One service's policy while its editor is open: what is saved, the draft, and whether it can be saved. */
 import { createEffect, createMemo, createSignal, onCleanup, type Accessor } from 'solid-js';
-import type { Policy, PolicyRevision } from '@workfort/proto';
+import type { Bundle, Policy, PolicyRevision } from '@workfort/proto';
 import {
-  AccessError, getBundles, getCapabilities, getDirectory, getPolicy, servesWriting,
+  AccessError, askWriting, getBundles, getCapabilities, getDirectory, getPolicy,
 } from './api';
 import { buildWorld, countChanges, diffPolicies, toService, type DiffGroup, type Source, type World } from './model';
 
@@ -13,6 +13,8 @@ interface Loaded {
   revision?: PolicyRevision;
   /** Why nothing can be changed, or undefined when it can. */
   lock?: string;
+  /** False when the service can't use Hive's bundles, so they give nothing in it. */
+  takesBundles: boolean;
   /** What couldn't be loaded, so that the answers may be incomplete. */
   gaps: string[];
 }
@@ -26,13 +28,15 @@ const orGap = <T,>(p: Promise<T>, signal: AbortSignal): Promise<T | undefined> =
   return undefined;
 });
 
-async function lockOf(base: string, label: string, policy: Policy, canReplace: boolean): Promise<string | undefined> {
-  if (!canReplace) return `You can see who has access to ${label}, but not change it.`;
+async function writingOf(
+  base: string, label: string, policy: Policy, bundles: Bundle[], canReplace: boolean,
+): Promise<{ lock?: string; takesBundles: boolean }> {
+  if (!canReplace) return { lock: `You can see who has access to ${label}, but not change it.`, takesBundles: true };
   try {
-    if (await servesWriting(base, policy)) return undefined;
-    return `You can look at everything here. ${label} can’t save changes from this page yet.`;
+    const { saves, takesBundles } = await askWriting(base, policy, bundles);
+    return { lock: saves ? undefined : `You can look at everything here. ${label} can’t save changes from this page yet.`, takesBundles };
   } catch {
-    return `Scope couldn’t check whether ${label} can save changes, so nothing can be changed for now.`;
+    return { lock: `Scope couldn’t check whether ${label} can save changes, so nothing can be changed for now.`, takesBundles: true };
   }
 }
 
@@ -43,11 +47,13 @@ async function load(fort: string, base: string, label: string, signal: AbortSign
   ]);
   const { snapshot } = answer;
   if (!snapshot?.policy) throw new AccessError(200, `${label} can’t show its saved access in a readable form.`);
+  const { lock, takesBundles } = await writingOf(base, label, snapshot.policy, hive?.bundles ?? [], answer.canReplace);
   return {
-    source: { service: toService(label, capabilities), bundles: hive?.bundles ?? [], central: hive?.assignments ?? [], directory },
+    source: { service: toService(label, capabilities), bundles: hive?.bundles ?? [], central: takesBundles ? hive?.assignments ?? [] : [], directory },
     policy: snapshot.policy,
     revision: snapshot.revision,
-    lock: await lockOf(base, label, snapshot.policy, answer.canReplace),
+    lock,
+    takesBundles,
     gaps: [
       ...(hive ? [] : ['Bundles from Hive couldn’t be loaded, so access they give is missing here.']),
       ...(directory ? [] : ['Teams couldn’t be loaded from Hive, so access through a team is missing here.']),

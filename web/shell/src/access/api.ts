@@ -110,17 +110,29 @@ export async function validatePolicy(base: string, policy: Policy): Promise<Vali
     ValidatePolicyResponseSchema, 'POST', `${base}/validate`, toWireJson(ValidatePolicyRequestSchema, body),
   )).report;
 }
+export interface Writing {
+  /** Some services serve only the reading part, and still say that the caller may replace the policy. */
+  saves: boolean;
+  /** Whether its policy can assign Hive's bundles. Flow's can't yet. */
+  takesBundles: boolean;
+}
 /**
- * Whether the service can save: some serve only the reading part, and still
- * say that the caller may replace the policy. Validating never saves, and
- * comes with saving.
+ * What the service can save. Validating never saves, and comes with saving. The
+ * contract has no other way to ask about bundles, so the draft assigns each of
+ * `bundles` to a made-up name. Only a service that refuses every one doesn't take
+ * them: a new bundle may not have reached it yet.
  */
-export async function servesWriting(base: string, policy: Policy): Promise<boolean> {
+export async function askWriting(base: string, policy: Policy, bundles: Bundle[]): Promise<Writing> {
+  const first = policy.bundleAssignments.length;
+  const draft = clone(PolicySchema, policy);
+  draft.bundleAssignments.push(...bundles.map((b) => create(BundleAssignmentSchema, { bundle: b.name, principals: ['scope-check'] })));
   try {
-    await validatePolicy(base, policy);
-    return true;
+    const issues = (await validatePolicy(base, draft))?.issues ?? [];
+    const refused = (at: number) => issues.some((i) => (
+      i.severity === 'error' && i.code === 'unknown_bundle' && i.path.startsWith(`bundle_assignments[${at}]`)));
+    return { saves: true, takesBundles: !bundles.length || bundles.some((_, i) => !refused(first + i)) };
   } catch (e) {
-    if (e instanceof AccessError && e.notServed) return false;
+    if (e instanceof AccessError && e.notServed) return { saves: false, takesBundles: true };
     throw e;
   }
 }

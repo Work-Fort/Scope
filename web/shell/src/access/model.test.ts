@@ -6,8 +6,8 @@ import {
 } from '@workfort/proto';
 import { bundlesBody, capabilitiesBody, directoryBody, EXPLICIT, getPolicyBody, PEOPLE_AND_AGENTS } from './fixture';
 import {
-  addAccess, buildWorld, bundleCapabilities, changeEntry, cleanScope, covers, countChanges, diffPolicies, gives, isUnscoped, permissionLabel,
-  scopeText, toService, whoCan, type Scope, type World,
+  addAccess, buildWorld, bundleCapabilities, changeEntry, cleanScope, covers, countChanges, diffPolicies, gives, isUnscoped, permissionLabel, placeOf,
+  plainMessage, scopeText, toService, whoCan, type Scope, type World,
 } from './model';
 
 const service = toService('Combine', fromWireJson(ListCapabilitiesResponseSchema, capabilitiesBody as JsonValue));
@@ -205,5 +205,24 @@ describe('with 1,200 people and agents', () => {
   it('gives nothing through a bundle that Hive no longer has', () => {
     const w = buildWorld({ ...world, bundles: [create(BundleSchema, { name: 'x' })] });
     expect(w.direct('team:payments-core').filter((r) => r.bundle)).toEqual([]);
+  });
+});
+
+describe('what a service says about a draft', () => {
+  const world = buildWorld({
+    service, bundles: [], central: [],
+    policy: fromJson(PolicySchema, { rules: [{ principals: ['a'] }, { principals: ['a', 'b', 'group:c', 'd'] }], bundleAssignments: [{ principals: ['a', 'b'] }] }),
+  });
+  it('names who it is about instead of a path', () => {
+    expect(placeOf(world, world.policy, 'rules[0].grants[2].permission')).toBe('Rule for a');
+    expect(placeOf(world, world.policy, 'rules[1]')).toBe('Rule for a, b and 2 more');
+    expect(placeOf(world, world.policy, 'bundle_assignments[0].bundle')).toBe('Bundle for a and b');
+    for (const path of ['', 'groups[0].name', 'rules[9]']) expect(placeOf(world, world.policy, path)).toBeUndefined();
+  });
+  it('drops the path and "permission denied" from the message', () => {
+    expect(plainMessage('rules[3].grants[0]: a rule has one scope', 'Rule for a')).toBe('Rule for a: a rule has one scope');
+    expect(plainMessage('flow[4] (id "polr_1"): no instance has the key "x"')).toBe('No instance has the key "x"');
+    expect(plainMessage('permission denied: only policy:super_admin may')).toBe('Only policy:super_admin may');
+    expect(plainMessage('unknown group: x')).toBe('Unknown group: x');
   });
 });
