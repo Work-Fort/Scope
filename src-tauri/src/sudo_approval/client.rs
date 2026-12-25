@@ -11,7 +11,8 @@ use serde::de::DeserializeOwned;
 use sudo_approver::config::{Config, DEFAULT_CONFIG};
 use sudo_approver::protocol::{
     from_wire_value, to_wire_json, SudoApprovalAnswerFrame, SudoApprovalErrorFrame,
-    SudoApprovalFinishedAckFrame, SudoApprovalSignFrame, SudoApprovalSignedFrame, MAX_LINE,
+    SudoApprovalFinishedAckFrame, SudoApprovalSignFrame, SudoApprovalSignJobOffFrame,
+    SudoApprovalSignedFrame, MAX_LINE,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -19,6 +20,7 @@ use tokio::sync::mpsc::{channel, unbounded_channel, UnboundedReceiver, Unbounded
 use tokio::sync::{oneshot, Notify};
 use tokio::time::Instant;
 
+use super::jobs::{JobItem, Jobs};
 use super::remote::{Broken, Remote};
 use super::state::{Approvals, Effect, NextWake, Notice, Snapshot, Summary, View};
 
@@ -44,11 +46,14 @@ pub struct Hub {
     /// Lines for the service, while connected.
     out: Mutex<Option<UnboundedSender<String>>>,
     effects: UnboundedSender<Effect>,
-    /// The one `sign` that waits for its answer, with the request's ID.
+    /// The one `sign` or `sign_job_off` that waits for its answer, with the ID
+    /// that the answer will have.
     signing: Mutex<Option<Signing>>,
     /// Held while the requests are read from Flow and while one is answered, so
     /// that a list from before an answer never brings its request back.
     pub flow: tokio::sync::Mutex<Vec<Arc<Remote>>>,
+    /// The fixed jobs as last read. Held while they are read.
+    pub jobs: tokio::sync::Mutex<Vec<JobItem>>,
     /// Something may have changed in Flow, or this computer can sign now.
     pub flow_changed: Notify,
 }
@@ -62,6 +67,7 @@ impl Hub {
             effects,
             signing: Mutex::default(),
             flow: Default::default(),
+            jobs: Default::default(),
             flow_changed: Notify::new(),
         };
         (Arc::new(hub), receiver)
@@ -145,6 +151,14 @@ impl Hub {
         self.change(|a| a.show_device());
     }
 
+    pub fn show_jobs(&self) {
+        self.change(|a| a.show_jobs());
+    }
+
+    pub fn change_jobs(&self, f: impl FnOnce(&mut Jobs)) {
+        self.change(|a| a.change_jobs(f));
+    }
+
     pub fn can_sign(&self) -> bool {
         self.lock().device().is_some()
     }
@@ -172,13 +186,39 @@ impl Hub {
         request: &[u8],
         decision: &str,
     ) -> Result<SudoApprovalSignedFrame, String> {
-        let (done, signed) = oneshot::channel();
-        *self.signing.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_owned(), done));
-        let sent = self.send(to_wire_json(&SudoApprovalSignFrame {
+        let frame = to_wire_json(&SudoApprovalSignFrame {
             r#type: "sign".into(),
             request: request.to_vec(),
             decision: decision.into(),
-        }));
+        });
+        self.ask_to_sign(id, frame).await
+    }
+
+    /// Has it sign that a fixed job of another machine is switched off. Call with
+    /// [`Self::flow`] locked, too.
+    pub async fn sign_job_off(
+        &self,
+        machine_id: &str,
+        job_name: &str,
+        nonce: &str,
+    ) -> Result<SudoApprovalSignedFrame, String> {
+        let frame = to_wire_json(&SudoApprovalSignJobOffFrame {
+            r#type: "sign_job_off".into(),
+            machine_id: machine_id.into(),
+            job_name: job_name.into(),
+            nonce: nonce.into(),
+        });
+        self.ask_to_sign(nonce, frame).await
+    }
+
+    async fn ask_to_sign(
+        &self,
+        id: &str,
+        frame: Result<String, impl std::fmt::Display>,
+    ) -> Result<SudoApprovalSignedFrame, String> {
+        let (done, signed) = oneshot::channel();
+        *self.signing.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_owned(), done));
+        let sent = self.send(frame);
         let result = if sent {
             tokio::time::timeout(SIGN_TIMEOUT, signed).await
         } else {

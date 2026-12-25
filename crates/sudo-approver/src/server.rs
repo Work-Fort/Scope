@@ -16,7 +16,7 @@ use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 
 use crate::protocol::{
     from_wire_value, read_line, Submit, SudoApprovalAnswerFrame, SudoApprovalFinishedAckFrame,
-    SudoApprovalSignFrame, WrapperReply, WrapperRequest,
+    SudoApprovalSignFrame, SudoApprovalSignJobOffFrame, WrapperReply, WrapperRequest,
 };
 use crate::service::{Refusal, Service};
 
@@ -203,6 +203,14 @@ fn admin_message(
                 }
                 Err((id, e)) => (id, Err(e)),
             },
+            Err(_) => (String::new(), invalid()),
+        },
+        Some("sign_job_off") => match from_wire_value::<SudoApprovalSignJobOffFrame>(value) {
+            Ok(job) => {
+                let signed = service.sign_job_off(uid, &job);
+                let result = signed.map(|signed| service.send(session, &signed));
+                (job.nonce, result)
+            }
             Err(_) => (String::new(), invalid()),
         },
         // The wrapper, run by an admin. This refuses it, and logs that.

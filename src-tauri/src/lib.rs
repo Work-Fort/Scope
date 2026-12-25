@@ -496,6 +496,14 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_show_device,
             #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_open_jobs,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_show_jobs,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_load_jobs,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_job_off,
+            #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_state,
             #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_request,

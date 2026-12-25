@@ -92,7 +92,33 @@ export interface SudoNotice {
   why: string;
 }
 
-export type SudoView = { kind: 'list' } | { kind: 'review'; id: string; from_list: boolean } | { kind: 'device' };
+export type SudoView = { kind: 'list' } | { kind: 'review'; id: string; from_list: boolean } | { kind: 'device' } | { kind: 'jobs' };
+
+/** The item of another machine's fixed job in Flow, with its fields as they are there; `jobs.ts` reads them. */
+export interface SudoJobItem {
+  item: string;
+  fields: Partial<Record<string, string>>;
+}
+
+export interface SudoJobs {
+  /** Read at least once. */
+  loaded: boolean;
+  items: SudoJobItem[];
+  /** Why the last look at Flow failed. */
+  failed: string | null;
+  /** Items for which an Off is on its way to Flow. */
+  sending: string[];
+  /** Why an Off given here didn't get there, by item. */
+  not_sent: Partial<Record<string, string>>;
+}
+
+/** What an Off is signed for: exactly the job that was shown. */
+export interface SudoJobOff {
+  item: string;
+  machine_id: string;
+  job_name: string;
+  nonce: string;
+}
 
 export interface SudoState {
   connected: boolean;
@@ -101,6 +127,8 @@ export interface SudoState {
   notices: SudoNotice[];
   broken?: SudoBroken[];
   device?: SudoDevice | null;
+  /** Only while the window shows the jobs. */
+  jobs?: SudoJobs | null;
 }
 
 export const sudoSummary = () => invoke<SudoSummary>('sudo_approval_summary');
@@ -109,6 +137,7 @@ export const openSudoRequests = () => invoke<void>('sudo_approval_open');
 /** Whether this computer has a key to sign with. */
 export const canSignSudo = () => invoke<boolean>('sudo_approval_can_sign');
 export const openSudoDevice = () => invoke<void>('sudo_approval_open_device');
+export const openSudoJobs = () => invoke<void>('sudo_approval_open_jobs');
 
 // Only for the approval window: Rust refuses these from any other.
 export const sudoState = () => invoke<SudoState>('sudo_approval_state');
@@ -118,4 +147,8 @@ export const answerSudoRequest = (id: string, approve: boolean) =>
   invoke<void>('sudo_approval_answer', { id, approve });
 export const dismissSudoNotice = (id: string) => invoke<void>('sudo_approval_dismiss_notice', { id });
 export const showSudoDevice = () => invoke<void>('sudo_approval_show_device');
+export const showSudoJobs = () => invoke<void>('sudo_approval_show_jobs');
+/** Reads the jobs again; what was found comes with the state. */
+export const loadSudoJobs = () => invoke<void>('sudo_approval_load_jobs');
+export const switchSudoJobOff = (job: SudoJobOff) => invoke<void>('sudo_approval_job_off', { job });
 export const closeSudoWindow = () => invoke<void>('sudo_approval_close');

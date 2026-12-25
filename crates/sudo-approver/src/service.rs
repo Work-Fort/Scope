@@ -72,8 +72,6 @@ pub(crate) struct State {
     sent: HashMap<String, Sent>,
     /// The job runs whose agents couldn't be told yet, which was logged.
     untold: HashSet<String>,
-    /// Something for the exchange with Flow to do (`sync.rs`).
-    pub(crate) remote_changed: bool,
 }
 
 pub struct Service {
@@ -92,7 +90,10 @@ pub struct Service {
     /// How long to wait for a `finished_ack` before sending `finished` again.
     pub repeat_finished: Duration,
     state: Mutex<State>,
-    pub(crate) changed: Condvar,
+    changed: Condvar,
+    /// Something for the exchange with Flow to do (`sync.rs`). It has a lock of its
+    /// own, because jobs also tell of a change while `state` is held.
+    pub(crate) remote_changed: (Mutex<bool>, Condvar),
 }
 
 pub(crate) fn audit(event: &str, record: Option<&Record>, more: serde_json::Value) {
@@ -160,6 +161,7 @@ impl Service {
             repeat_finished: Duration::from_secs(30),
             state: Mutex::default(),
             changed: Condvar::new(),
+            remote_changed: Default::default(),
         });
         service.recover(records);
         Ok(service)
@@ -453,7 +455,7 @@ impl Service {
         }
         let uid = record.uid;
         state.records.insert(record.id.clone(), record);
-        state.remote_changed = true;
+        self.remote_changed();
         self.changed.notify_all();
         self.prune(state, uid);
         if !open {
@@ -924,7 +926,7 @@ impl Service {
             return refuse("internal", format!("the change can't be stored: {e}"));
         }
         state.records.insert(record.id.clone(), record);
-        state.remote_changed = true;
+        self.remote_changed();
         self.changed.notify_all();
         Ok(())
     }
@@ -953,7 +955,7 @@ impl Service {
             Some(record),
             json!({ "result": phase, "exit_code": record.exit_code, "reason": record.reason }),
         );
-        state.remote_changed = true;
+        self.remote_changed();
         self.close_job(state, id);
         self.changed.notify_all();
         if phase == Phase::Expired {
@@ -1178,7 +1180,7 @@ pub fn error_frame(id: &str, refusal: &Refusal) -> SudoApprovalErrorFrame {
     }
 }
 
-fn timestamp(at: chrono::DateTime<Utc>) -> Timestamp {
+pub(crate) fn timestamp(at: chrono::DateTime<Utc>) -> Timestamp {
     at.into()
 }
 

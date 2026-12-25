@@ -142,7 +142,7 @@ pub fn read_request(bytes: &[u8], expected: &str) -> Result<RemoteApprovalReques
 // ---- Calls to Flow -------------------------------------------------------
 
 #[derive(Debug, PartialEq)]
-enum Failure {
+pub(super) enum Failure {
     /// Trying again may help.
     Later(String),
     /// Flow's answer, other than success.
@@ -158,7 +158,7 @@ impl std::fmt::Display for Failure {
     }
 }
 
-async fn call(
+pub(super) async fn call(
     state: &AppState,
     method: &str,
     path: &str,
@@ -182,7 +182,7 @@ async fn call(
     }
 }
 
-fn read<T: DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
+pub(super) fn read<T: DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
     std::str::from_utf8(body)
         .map_err(|e| e.to_string())
         .and_then(|text| decode_str(text).map_err(|e| e.to_string()))
@@ -214,7 +214,7 @@ async fn waiting(state: &AppState) -> Result<Vec<WorkItemRow>, Failure> {
 }
 
 /// The IDs in Flow's paths come from Flow, but still mustn't lead elsewhere.
-fn plain(id: &str) -> bool {
+pub(super) fn plain(id: &str) -> bool {
     !id.is_empty()
         && id
             .chars()

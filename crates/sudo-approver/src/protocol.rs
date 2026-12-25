@@ -16,10 +16,11 @@ use crate::job_file::Definition;
 pub use workfort_proto::pbjson_types::Timestamp;
 pub use workfort_proto::wire::{from_wire_json, from_wire_value, to_wire_json};
 pub use workfort_proto::workfort::scope::v1::{
-    RemoteApprovalRequest, RemoteApprovalStatement, SudoApprovalAnswerFrame,
-    SudoApprovalDeviceKeyFrame, SudoApprovalErrorFrame, SudoApprovalFinishedAckFrame,
-    SudoApprovalFinishedFrame, SudoApprovalRequestFrame, SudoApprovalResolvedFrame,
-    SudoApprovalSignFrame, SudoApprovalSignedFrame,
+    FixedJobInput, FixedJobRun, FixedJobState, RemoteApprovalRequest, RemoteApprovalStatement,
+    RemoteJobDisableStatement, SudoApprovalAnswerFrame, SudoApprovalDeviceKeyFrame,
+    SudoApprovalErrorFrame, SudoApprovalFinishedAckFrame, SudoApprovalFinishedFrame,
+    SudoApprovalRequestFrame, SudoApprovalResolvedFrame, SudoApprovalSignFrame,
+    SudoApprovalSignJobOffFrame, SudoApprovalSignedFrame,
 };
 
 /// The longest line either side reads. Room for the largest script and command

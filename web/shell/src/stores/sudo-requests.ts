@@ -4,6 +4,7 @@ import {
   ANDROID_SUDO_CHANGED_EVENT,
   canSignSudo,
   openSudoDevice,
+  openSudoJobs,
   openSudoRequests,
   sudoSummary,
   SUDO_CHANGED_EVENT,
@@ -19,10 +20,10 @@ import { addBanner, isBannerDismissed, removeBanner } from './banners';
 const KEY = 'sudo-requests';
 let shown: SudoSummary = { open: 0, notices: 0 };
 
-/** Opens the window with the requests, or with this device's key. */
-export function showSudoWindow(view: 'list' | 'device'): void {
+/** Opens the window with the requests, this device's key, or other machines' fixed jobs. */
+export function showSudoWindow(view: 'list' | 'device' | 'jobs'): void {
   if (isAndroid()) window.WorkFortAndroid?.openSudoApprovals?.(view);
-  else void (view === 'device' ? openSudoDevice() : openSudoRequests());
+  else void { list: openSudoRequests, device: openSudoDevice, jobs: openSudoJobs }[view]();
 }
 
 /** Whether this device can sign answers to other machines' requests. */

@@ -10,14 +10,19 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use chrono::{DateTime, Utc};
 use common::*;
 use serde_json::{json, Value};
 use sudo_approver::devices::Devices;
 use sudo_approver::files::sha256;
-use sudo_approver::flow::{Error, Flow, Item, NewItem, OPEN_STEPS};
+use sudo_approver::flow::{
+    Error, Flow, Item, JobItem, NewItem, JOB_NAME, JOB_OFF, JOB_OFF_REFUSED, JOB_OFF_SEEN,
+    JOB_REMOVED, JOB_RUNS, JOB_STATE, JOB_STEP, OPEN_STEPS,
+};
+use sudo_approver::job_sync::{reconcile_jobs, Told};
 use sudo_approver::keys::{verify, SigningKey, ALGORITHM};
 use sudo_approver::remote::Answer;
-use sudo_approver::sync::{flow_template, pause, reconcile, REFUSAL_FIELD};
+use sudo_approver::sync::{flow_template, pass, pause, reconcile, REFUSAL_FIELD};
 use workfort_proto::workfort::flow::v1::ApprovalSignature;
 
 const REMOTE: &str = r#"
@@ -59,6 +64,8 @@ struct FakeItem {
 
 #[derive(Default)]
 struct State {
+    /// A call that fails each time.
+    broken: Option<&'static str>,
     items: Vec<FakeItem>,
     down: bool,
     /// Leaves every item out of the list of open ones.
@@ -69,6 +76,8 @@ struct State {
     /// Agents woken by the rule, with the step.
     wakes: Vec<(String, String)>,
     transitions: Vec<Value>,
+    /// Calls that wrote a job's fields.
+    writes: usize,
 }
 
 struct FakeFlow(Mutex<State>);
@@ -114,7 +123,7 @@ impl FakeFlow {
         f: impl FnOnce(&mut State) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut state = self.0.lock().unwrap();
-        if state.down {
+        if state.down || state.broken == Some(name) {
             return Err(broken());
         }
         let fail = state.fail.filter(|(n, _)| *n == name);
@@ -221,6 +230,37 @@ impl Flow for FakeFlow {
             Ok(())
         })
     }
+    fn set_fields(&self, item: &str, fields: &[(&str, String)]) -> Result<(), Error> {
+        self.on("set_fields", |s| {
+            s.writes += 1;
+            let all = &mut s.items[index(item)].fields;
+            all.extend(fields.iter().map(|(k, v)| (k.to_string(), v.clone())));
+            Ok(())
+        })
+    }
+    fn job_items(&self) -> Result<Vec<JobItem>, Error> {
+        self.on("job_items", |s| {
+            let all = s.items.iter().enumerate();
+            Ok(all
+                .filter(|(_, i)| ["draft", JOB_STEP].contains(&i.step.as_str()))
+                .filter(|(_, i)| i.fields.contains_key(JOB_NAME))
+                .map(|(n, i)| {
+                    let field = |name: &str| i.fields.get(name).cloned().unwrap_or_default();
+                    JobItem {
+                        id: format!("wi_{n}"),
+                        step: i.step.clone(),
+                        machine_id: field("machine_id"),
+                        job_name: field(JOB_NAME),
+                        state: field(JOB_STATE),
+                        runs: field(JOB_RUNS),
+                        off: field(JOB_OFF),
+                        off_seen: field(JOB_OFF_SEEN),
+                        off_refused: field(JOB_OFF_REFUSED),
+                    }
+                })
+                .collect())
+        })
+    }
     fn transition(&self, item: &str, key: &str, reason: &str) -> Result<(), Error> {
         self.on("transition", |s| {
             let n = index(item);
@@ -256,6 +296,7 @@ fn view(n: usize, item: &FakeItem) -> Item {
         request_id: field("request_id"),
         request_sha256: field("request_sha256"),
         last_refusal: field(REFUSAL_FIELD),
+        job_name: field(JOB_NAME),
     }
 }
 
@@ -1223,4 +1264,449 @@ fn a_change_wakes_the_exchange() {
     std::thread::sleep(Duration::from_millis(50));
     s.submit();
     assert!(waiting.join().unwrap() < long / 2);
+}
+
+// ---- Fixed jobs ----------------------------------------------------------
+
+/// A server with the job `deploy`, which bot may start.
+struct JobSetup {
+    s: Setup,
+    told: Told,
+}
+
+impl JobSetup {
+    fn new(body: &str) -> Self {
+        let s = Setup::new(REMOTE_ONLY);
+        let program = s.m.program("deploy", body);
+        std::fs::create_dir_all(s.m.path("jobs")).unwrap();
+        let text = format!(
+            "name = \"deploy\"\ndescription = \"Deploys a service\"\nexecutable = {program:?}\n\
+             args = [{{ input = \"service\" }}]\naccounts = [\"bot\"]\ntimeout_seconds = 30\n\
+             [inputs.service]\nchoices = [\"web\", \"chat\"]\n"
+        );
+        let file = s.m.path("jobs/deploy.toml");
+        std::fs::write(&file, text).unwrap();
+        mode(&file, 0o644);
+        let mut j = Self {
+            s,
+            told: Told::default(),
+        };
+        j.sync();
+        j
+    }
+
+    fn sync(&mut self) {
+        // As `sync::run` does, the requests first.
+        self.s.sync();
+        for _ in 0..3 {
+            reconcile_jobs(&self.s.m.service, &self.s.flow, &mut self.told).unwrap();
+        }
+    }
+
+    fn field(&self, name: &str) -> String {
+        let state = self.s.flow.state();
+        state.items[0].fields.get(name).cloned().unwrap_or_default()
+    }
+
+    fn state(&self) -> Value {
+        serde_json::from_str(&self.field(JOB_STATE)).unwrap()
+    }
+
+    fn runs(&self) -> Vec<Value> {
+        serde_json::from_str(&self.field(JOB_RUNS)).unwrap()
+    }
+
+    fn start(&self) -> Value {
+        self.s.m.connect(BOT).ask(json!({
+            "type": "job_start", "job": "deploy", "inputs": { "service": "web" },
+        }))
+    }
+
+    /// A signed Off for the job as it is now, unless `change` makes it another.
+    fn off(&self, key: &SigningKey, change: impl FnOnce(&mut Value)) -> ApprovalSignature {
+        let mut statement = json!({
+            "version": 1, "purpose": "workfort-remote-job-disable", "machine_id": "web-1",
+            "job_name": "deploy", "nonce": self.state()["nonce"],
+        });
+        change(&mut statement);
+        let statement = statement.to_string().into_bytes();
+        ApprovalSignature {
+            key_id: key.key_id.clone(),
+            algorithm: ALGORITHM.into(),
+            signature: key.sign(&statement).unwrap(),
+            statement,
+        }
+    }
+
+    fn put(&mut self, signed: &ApprovalSignature) {
+        let text = sudo_approver::protocol::to_wire_json(signed).unwrap();
+        self.put_text(text);
+    }
+
+    fn put_text(&mut self, text: String) {
+        let item = |s: &mut State| s.items[0].fields.insert(JOB_OFF.into(), text);
+        item(&mut self.s.flow.state());
+        self.sync();
+    }
+
+    /// The Off didn't count: the job is on, with the same nonce, and starts.
+    fn refused(&mut self, signed: &ApprovalSignature, why: &str) {
+        let before = self.state();
+        self.put(signed);
+        assert_eq!(self.state(), before, "{why}");
+        assert_eq!(before["enabled"], true, "{why}");
+        let said = self.field(JOB_OFF_REFUSED);
+        assert!(said.contains(why), "{said:?} should have {why:?}");
+        assert_eq!(
+            self.field(JOB_OFF_SEEN),
+            sha256(self.field(JOB_OFF).as_bytes())
+        );
+        let started = self.start();
+        assert_eq!(started["type"], "job_started", "{why}: {started}");
+        let id = started["id"].as_str().unwrap();
+        self.s.m.connect(BOT).wait(id);
+    }
+}
+
+#[test]
+fn a_job_and_its_runs_are_shown_without_output() {
+    let mut j = JobSetup::new("echo a-secret-in-the-output; exit 3");
+    assert_eq!(j.s.flow.steps(), [JOB_STEP]);
+    let state = j.state();
+    assert_eq!(
+        (&state["machine_id"], &state["job_name"], &state["enabled"]),
+        (&json!("web-1"), &json!("deploy"), &json!(true))
+    );
+    assert_eq!(state["description"], "Deploys a service");
+    assert!(j.runs().is_empty());
+
+    let id = j.start()["id"].as_str().unwrap().to_owned();
+    j.s.m.connect(BOT).wait(&id);
+    j.sync();
+    let runs = j.runs();
+    assert_eq!(runs.len(), 1);
+    let run = &runs[0];
+    assert_eq!(
+        (&run["id"], &run["requester"], &run["result"]),
+        (&json!(id), &json!("bot"), &json!("completed"))
+    );
+    assert_eq!(run["exit_code"], 3);
+    assert_eq!(
+        run["inputs"],
+        json!([{ "name": "service", "value": "web" }])
+    );
+    assert!(run["started_at"].is_string() && run["finished_at"].is_string());
+    let all = format!("{:?}", j.s.flow.state().items[0].fields);
+    assert!(!all.contains("a-secret-in-the-output"));
+
+    // Nothing changed, so nothing is written.
+    let writes = j.s.flow.state().writes;
+    j.sync();
+    assert_eq!(j.s.flow.state().writes, writes);
+}
+
+#[test]
+fn a_signed_off_stops_new_starts_and_lets_the_run_finish() {
+    let mut j = JobSetup::new(
+        "d=$(dirname \"$0\"); touch $d/began; while [ ! -e $d/go ]; do sleep 0.02; done",
+    );
+    let id = j.start()["id"].as_str().unwrap().to_owned();
+    let began = Instant::now();
+    while !j.s.m.path("began").exists() {
+        assert!(began.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    j.sync();
+    assert!(j.runs()[0].get("result").is_none(), "still running");
+
+    let nonce = j.state()["nonce"].clone();
+    let off = j.off(&j.s.phone, |_| {});
+    j.put(&off);
+    let state = j.state();
+    // ProtoJSON leaves out false.
+    assert!(state.get("enabled").is_none(), "{state}");
+    assert_ne!(state["nonce"], nonce);
+    assert_eq!(j.field(JOB_OFF_REFUSED), "");
+    assert_eq!(j.start()["code"], "job_off");
+    assert_eq!(j.s.m.connect(BOT).state(&id), "running");
+    std::fs::write(j.s.m.path("go"), "").unwrap();
+    let end = j.s.m.connect(BOT).wait(&id);
+    assert_eq!(
+        (&end["state"], &end["exit_code"]),
+        (&json!("completed"), &json!(0))
+    );
+    j.sync();
+    assert_eq!(j.runs()[0]["result"], "completed");
+}
+
+#[test]
+fn an_old_off_never_counts_again() {
+    let mut j = JobSetup::new("true");
+    let off = j.off(&j.s.phone, |_| {});
+    j.put(&off);
+    assert_eq!(j.start()["code"], "job_off");
+    // Root switches it on, as with an approved request.
+    let on = json!({ "type": "job_switch", "job": "deploy", "enabled": true });
+    assert_eq!(j.s.m.connect(0).ask(on)["type"], "job_switched");
+    j.sync();
+    assert_eq!(j.state()["enabled"], true, "it is still in Flow");
+
+    // Neither for the same service, nor for one that starts again and is told
+    // that nobody has dealt with it.
+    j.s.m.restart();
+    j.told = Told::default();
+    j.s.flow.state().items[0].fields.remove(JOB_OFF_SEEN);
+    j.refused(&off, "switched or changed since");
+}
+
+#[test]
+fn only_an_off_signed_by_an_enrolled_admin_for_this_job_counts() {
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 7] = [
+        ("doesn't switch a job off", |s| {
+            s["purpose"] = json!("workfort-remote-approval")
+        }),
+        ("doesn't switch a job off", |s| s["purpose"] = json!("")),
+        ("doesn't switch a job off", |s| s["version"] = json!(2)),
+        ("another machine", |s| s["machine_id"] = json!("web-2")),
+        ("another job", |s| s["job_name"] = json!("other")),
+        ("switched or changed since", |s| s["nonce"] = json!("")),
+        ("switched or changed since", |s| s["nonce"] = json!("0123")),
+    ];
+    let mut j = JobSetup::new("true");
+    for (why, change) in changes {
+        let off = j.off(&j.s.phone, change);
+        j.refused(&off, why);
+    }
+    // A real approval of a command.
+    let request = json!({ "machine_id": "web-1", "id": "r1" }).to_string();
+    let approval = signed(&j.s.phone, request.as_bytes(), "approve", |_| {}).unwrap();
+    j.refused(&approval, "doesn't switch a job off");
+
+    let unknown = j.off(&key(), |_| {});
+    j.refused(&unknown, "not on this machine's list");
+    let mut forged = j.off(&key(), |_| {});
+    forged.key_id = j.s.phone.key_id.clone();
+    j.refused(&forged, "the signature is not valid");
+    let mut unsigned = j.off(&j.s.phone, |_| {});
+    unsigned.signature.clear();
+    j.refused(&unsigned, "the signature is not valid");
+    j.s.m.groups(ANN, vec!["ann"]);
+    let former = j.off(&j.s.phone, |_| {});
+    j.refused(&former, "not an admin");
+
+    j.put_text("not even JSON".into());
+    assert!(j.field(JOB_OFF_REFUSED).contains("no readable signature"));
+    assert_eq!(j.state()["enabled"], true);
+
+    // And after all of those, a valid one does.
+    j.s.m.groups(ANN, vec!["ann", "wheel"]);
+    let off = j.off(&j.s.phone, |s| s["extra"] = json!(1));
+    j.put(&off);
+    assert!(j.state().get("enabled").is_none());
+}
+
+#[test]
+fn a_statement_that_switches_a_job_off_approves_no_command() {
+    refused("not an answer", |s, request, _| {
+        let r: Value = serde_json::from_slice(request).unwrap();
+        signed(&s.phone, request, "approve", |v| {
+            *v = json!({
+                "version": 1, "purpose": "workfort-remote-job-disable",
+                "machine_id": r["machine_id"], "job_name": "deploy", "nonce": r["id"],
+            })
+        })
+    });
+}
+
+#[test]
+fn nothing_in_flow_switches_a_job_on() {
+    let mut j = JobSetup::new("true");
+    let off = j.off(&j.s.phone, |_| {});
+    j.put(&off);
+    let real = j.field(JOB_STATE);
+    let mut state = j.state();
+    state["enabled"] = json!(true);
+    j.s.flow.state().items[0]
+        .fields
+        .insert(JOB_STATE.into(), state.to_string());
+    j.sync();
+    assert_eq!(j.field(JOB_STATE), real, "written again");
+    assert_eq!(j.start()["code"], "job_off");
+    let on = j.off(&j.s.phone, |s| s["enabled"] = json!(true));
+    j.put(&on);
+    assert_eq!(j.start()["code"], "job_off");
+}
+
+#[test]
+fn job_items_are_finished_after_a_break_and_end_with_the_job() {
+    // Flow breaks off at each call that makes an item.
+    for call in ["create", "set_fields", "transition"] {
+        for done in [false, true] {
+            let mut j = JobSetup::new("true");
+            j.s.flow.state().items.clear();
+            j.s.flow.state().fail = Some((call, done));
+            assert!(reconcile_jobs(&j.s.m.service, &j.s.flow, &mut j.told).is_err());
+            // The service starts again.
+            j.told = Told::default();
+            j.sync();
+            assert_eq!(j.s.flow.steps(), [JOB_STEP], "{call} {done}");
+            assert_eq!(j.state()["enabled"], true);
+        }
+    }
+    let mut j = JobSetup::new("true");
+    std::fs::remove_file(j.s.m.path("jobs/deploy.toml")).unwrap();
+    j.sync();
+    assert_eq!(j.s.flow.steps(), [JOB_REMOVED]);
+}
+
+#[test]
+fn trouble_in_flow_with_something_else_never_keeps_a_job_on() {
+    // Writing another job's item, and everything about requests.
+    for call in ["set_fields", "create", "open_items"] {
+        let mut j = JobSetup::new("true");
+        let file = j.s.m.path("jobs/deploy.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        // Comes before `deploy`.
+        let other = j.s.m.path("jobs/able.toml");
+        std::fs::write(&other, text.replace("\"deploy\"", "\"able\"")).unwrap();
+        mode(&other, 0o644);
+        let off = j.off(&j.s.phone, |_| {});
+        let off = sudo_approver::protocol::to_wire_json(&off).unwrap();
+        {
+            let mut state = j.s.flow.state();
+            state.items[0].fields.insert(JOB_OFF.into(), off);
+            state.broken = Some(call);
+        }
+        assert!(pass(&j.s.m.service, &j.s.flow, &mut j.told).is_err());
+        assert_eq!(j.start()["code"], "job_off", "{call}");
+        j.s.flow.state().broken = None;
+        j.sync();
+        assert!(j.state().get("enabled").is_none(), "{call}");
+        assert_eq!(j.field(JOB_OFF_REFUSED), "", "{call}");
+    }
+}
+
+/// Fails instead of hanging when `f` never returns.
+fn in_time<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(f()));
+    let result = result.recv_timeout(Duration::from_secs(10));
+    result.unwrap_or_else(|_| panic!("{what} hangs"))
+}
+
+#[test]
+fn a_job_that_ends_unapproved_tells_the_exchange_and_blocks_nothing() {
+    for how in ["denied", "cancelled", "expired"] {
+        let extra = if how == "expired" {
+            REMOTE_EXPIRING
+        } else {
+            REMOTE
+        };
+        let m = Machine::with(extra, Duration::from_secs(60));
+        // As `sync::run` does.
+        m.service.follow_jobs();
+        m.ask_job(PREVIEW, &m.apply());
+        let (mut admin, mut bot) = (m.connect(ANN), m.connect(BOT));
+        let id = bot.asked();
+        assert_eq!(admin.expect("request")["id"], json!(id));
+        m.service.wait_remote_change(Duration::ZERO);
+        match how {
+            "denied" => admin.answer(&id, "deny"),
+            "cancelled" => bot.send(json!({ "type": "cancel", "id": id })),
+            _ => std::thread::sleep(Duration::from_millis(1100)),
+        }
+        let service = Arc::clone(&m.service);
+        in_time(how, move || {
+            service.tick();
+            let since = Instant::now();
+            service.wait_remote_change(Duration::from_secs(9));
+            assert!(since.elapsed() < Duration::from_secs(5), "not told");
+        });
+        assert_eq!(m.connect(BOT).state(&id), how);
+        m.nothing_left(&id);
+        // The service still answers, and the job is free again.
+        m.connect(BOT).asked();
+    }
+}
+
+#[test]
+fn a_job_that_asks_every_time_shows_only_the_runs_that_started() {
+    let s = Setup::new(REMOTE_BUSY);
+    let mut told = Told::default();
+    let go = s.m.path("go");
+    let slow = format!("while [ ! -e {go:?} ]; do sleep 0.02; done; {PREVIEW}");
+    s.m.ask_job(&slow, &s.m.apply());
+    let (mut admin, mut bot) = (s.m.connect(ANN), s.m.connect(BOT));
+    let mut shown = || -> Vec<Value> {
+        reconcile_jobs(&s.m.service, &s.flow, &mut told).unwrap();
+        let state = s.flow.state();
+        let item = state.items.iter().find(|i| i.fields.contains_key(JOB_NAME));
+        serde_json::from_str(&item.unwrap().fields[JOB_RUNS]).unwrap()
+    };
+    let id = bot.asked();
+    assert_eq!(bot.state(&id), "preparing");
+    assert_eq!(shown(), [] as [Value; 0], "being prepared");
+    std::fs::write(&go, "").unwrap();
+    admin.expect("request");
+    assert_eq!(shown(), [] as [Value; 0], "waits for an answer");
+    // So that the two times differ.
+    std::thread::sleep(Duration::from_millis(20));
+    admin.answer(&id, "approve");
+    admin.expect("resolved");
+    assert_eq!(bot.wait(&id)["state"], "completed");
+
+    // More than are shown, so they would push it out.
+    for n in 0..12 {
+        let id = bot.asked();
+        admin.expect("request");
+        if n % 2 == 0 {
+            admin.answer(&id, "deny");
+        } else {
+            bot.ask(json!({ "type": "cancel", "id": id }));
+        }
+        admin.expect("resolved");
+    }
+    let runs = shown();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        (&runs[0]["id"], &runs[0]["result"], &runs[0]["exit_code"]),
+        (&json!(id), &json!("completed"), &json!(0))
+    );
+    let record = std::fs::read(s.m.path(&format!("state/job-runs/{id}/run.json"))).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    let time = |v: &Value| v.as_str().unwrap().parse::<DateTime<Utc>>().unwrap();
+    assert_eq!(time(&runs[0]["started_at"]), time(&record["began_at"]));
+    assert!(time(&record["began_at"]) > time(&record["started_at"]));
+}
+
+#[test]
+fn a_desktop_signs_an_off_for_a_server() {
+    let mut j = JobSetup::new("true");
+    let desktop = Machine::new();
+    let mut ann = desktop.connect(ANN);
+    let device = raw(&mut ann);
+    let public = bytes(&device, "public_key");
+    j.s.devices.add("ann", &public, "ann").unwrap();
+    let nonce = j.state()["nonce"].clone();
+    let ask = |job: &str, nonce: &Value| json!({ "type": "sign_job_off", "machine_id": "web-1", "job_name": job, "nonce": nonce });
+    let answer = ann.ask(ask("deploy", &nonce));
+    assert_eq!((&answer["type"], &answer["id"]), (&json!("signed"), &nonce));
+    let signed = ApprovalSignature {
+        key_id: answer["key_id"].as_str().unwrap().into(),
+        algorithm: ALGORITHM.into(),
+        statement: bytes(&answer, "statement"),
+        signature: bytes(&answer, "signature"),
+    };
+    j.put(&signed);
+    assert!(j.state().get("enabled").is_none());
+
+    let refused = ann.ask(ask("", &nonce));
+    assert_eq!(
+        (&refused["code"], &refused["id"]),
+        (&json!("invalid"), &nonce)
+    );
+    // No longer an admin, though still connected.
+    desktop.groups(ANN, vec!["ann"]);
+    assert_eq!(ann.ask(ask("deploy", &nonce))["code"], "not_admin");
 }

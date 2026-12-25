@@ -22,7 +22,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::client::{serve, Hub};
 use super::state::{Approvals, Effect, NextWake, Summary, View};
 use super::toasts::{escape, Event, Key, What};
-use super::{on_toast_event, remote, text, wake, window};
+use super::{jobs, on_toast_event, remote, text, wake, window};
 
 const ANN: u32 = 1001;
 const BOT: u32 = 2001;
@@ -893,4 +893,126 @@ fn a_remote_toast_needs_all_of_the_request_on_it_for_approve() {
         machine_id: "m".repeat(200),
         ..remote_request("1")
     }));
+}
+
+/// Flow with the items of fixed jobs, and what was written to them.
+#[derive(Default)]
+struct JobBoard {
+    items: Vec<serde_json::Value>,
+    status: u16,
+    reads: usize,
+    patches: Vec<(String, serde_json::Value)>,
+}
+
+async fn job_board() -> (
+    Arc<Mutex<JobBoard>>,
+    crate::proxy::AppState,
+    tempfile::TempDir,
+) {
+    use axum::http::{Method, StatusCode, Uri};
+    let board = Arc::new(Mutex::new(JobBoard {
+        status: 200,
+        ..Default::default()
+    }));
+    let flow = board.clone();
+    let app = axum::Router::new().fallback(
+        move |method: Method, uri: Uri, body: axum::body::Bytes| async move {
+            let mut board = flow.lock().unwrap();
+            let status = StatusCode::from_u16(board.status).unwrap();
+            if method == Method::PATCH {
+                let body = serde_json::from_slice(&body).unwrap();
+                board.patches.push((uri.path().to_owned(), body));
+                return (status, "{}".to_owned());
+            }
+            if uri.path() == "/v1/items" {
+                let query = uri.query().unwrap();
+                assert!(query.contains("step_id=fixed_job&state=open"), "{query}");
+                let rows: Vec<_> = (board.items.iter())
+                    .map(|i| serde_json::json!({ "id": i["id"], "updated_at": i["updated_at"] }))
+                    .collect();
+                return (status, serde_json::json!({ "items": rows }).to_string());
+            }
+            board.reads += 1;
+            let id = uri.path().rsplit('/').next().unwrap();
+            let item = board.items.iter().find(|i| i["id"] == id).unwrap();
+            (status, item.to_string())
+        },
+    );
+    let (state, dir) = signed_in(app).await;
+    (board, state, dir)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fixed_job_is_shown_and_its_off_signed() {
+    let (board, state, _dir) = job_board().await;
+    let m = Machine::new();
+    let ann = signer(&m).await;
+    board.lock().unwrap().items = vec![serde_json::json!({
+        "id": "wi_7", "updated_at": "2026-12-25T09:00:00Z", "title": "HARMLESS",
+        "fields": { "machine_id": "srv-1", "job_name": "deploy", "fixed_job_state": "{}", "x": "HARMLESS" },
+    })];
+    jobs::load(&ann.hub, &state).await;
+    assert!(ann.hub.snapshot().jobs.is_none(), "not shown");
+    ann.hub.show_jobs();
+    let shown = || ann.hub.snapshot().jobs.unwrap();
+    assert!(shown().loaded && shown().failed.is_none());
+    assert_eq!(shown().items[0].fields["job_name"], "deploy");
+    assert!(!serde_json::to_string(&shown())
+        .unwrap()
+        .contains("HARMLESS"));
+    jobs::load(&ann.hub, &state).await;
+    assert_eq!(
+        board.lock().unwrap().reads,
+        1,
+        "unchanged, so not read again"
+    );
+
+    let job = jobs::JobOff {
+        item: "wi_7".into(),
+        machine_id: "srv-1".into(),
+        job_name: "deploy".into(),
+        nonce: "n1".into(),
+    };
+    jobs::switch_off(&ann.hub, &state, &job).await;
+    assert!(shown().sending.is_empty() && shown().not_sent.is_empty());
+    let (path, sent) = board.lock().unwrap().patches.pop().unwrap();
+    assert_eq!(path, "/v1/items/wi_7");
+    let fields = sent["fields_patch"].as_object().unwrap();
+    assert_eq!(fields.len(), 1);
+    let signed: serde_json::Value =
+        serde_json::from_str(fields["fixed_job_off"].as_str().unwrap()).unwrap();
+    let field = |name: &str| STANDARD.decode(signed[name].as_str().unwrap()).unwrap();
+    let said: serde_json::Value = serde_json::from_slice(&field("statement")).unwrap();
+    assert_eq!(
+        said,
+        serde_json::json!({
+            "version": 1, "purpose": "workfort-remote-job-disable",
+            "machine_id": "srv-1", "job_name": "deploy", "nonce": "n1",
+        })
+    );
+    let device = ann.hub.snapshot().device.unwrap();
+    let public_key = STANDARD.decode(&device.public_key).unwrap();
+    assert_eq!(signed["key_id"], device.key_id);
+    let (statement, signature) = (field("statement"), field("signature"));
+    assert!(verify(
+        &device.algorithm,
+        &public_key,
+        &statement,
+        &signature
+    ));
+
+    // It didn't get to Flow, and the user hears why.
+    board.lock().unwrap().status = 403;
+    jobs::switch_off(&ann.hub, &state, &job).await;
+    assert!(shown().not_sent["wi_7"].contains("may not"));
+    assert!(shown().sending.is_empty());
+    jobs::load(&ann.hub, &state).await;
+    assert_eq!(shown().items.len(), 1, "what was read before stays");
+    assert!(shown().failed.is_some());
+
+    // No longer an admin of this computer: nothing is signed.
+    board.lock().unwrap().patches.clear();
+    *m.ann_is_admin.lock().unwrap() = false;
+    jobs::switch_off(&ann.hub, &state, &job).await;
+    assert!(board.lock().unwrap().patches.is_empty());
 }

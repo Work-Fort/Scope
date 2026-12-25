@@ -69,11 +69,12 @@ class FlowApprovals(
         return Waiting(requests, broken, complete)
     }
 
-    private fun rows(): List<JSONObject> {
+    private fun rows(
+        filter: String = "action_kind=approval&subject_kind=${RemoteApproval.SUBJECT_KIND}&include=subject",
+    ): List<JSONObject> {
         val rows = LinkedHashMap<String, JSONObject>()
         for (page in 0 until MAX_PAGES) {
-            val query = "action_kind=approval&subject_kind=${RemoteApproval.SUBJECT_KIND}&include=subject" +
-                "&sort=created_desc&limit=$PAGE&offset=${page * PAGE}"
+            val query = "$filter&sort=created_desc&limit=$PAGE&offset=${page * PAGE}"
             val found = json { JSONObject(text(get("/v1/items?$query"))).optJSONArray("items") } ?: JSONArray()
             for (i in 0 until found.length()) {
                 val row = json { found.getJSONObject(i) }
@@ -111,17 +112,57 @@ class FlowApprovals(
         (0 until list.length()).map { list.getJSONObject(it) }
     }
 
+    /** Reads the fixed jobs of all machines into [jobs]. */
+    @Throws(IOException::class)
+    fun readJobs(jobs: FixedJobs) {
+        val found = mutableListOf<FixedJobItem>()
+        var complete = true
+        for (row in rows("step_id=${FixedJobs.STEP}&state=open")) {
+            val item = row.optString("id")
+            if (!ID.matches(item)) continue
+            val updatedAt = row.optString("updated_at")
+            val same = jobs.unchanged(item, updatedAt)
+            if (same != null) {
+                found += same
+                continue
+            }
+            try {
+                val fields = json { JSONObject(text(get("/v1/items/$item"))) }.optJSONObject("fields") ?: JSONObject()
+                val texts = FixedJobs.FIELDS.mapNotNull { name -> (fields.opt(name) as? String)?.let { name to it } }
+                found += FixedJobItem(item, updatedAt, texts.toMap())
+            } catch (e: FlowStatus) {
+                // 404: gone since it was listed.
+                if (e.status == 401) throw e
+                if (e.status != 404) complete = false
+            } catch (_: IOException) {
+                complete = false
+            } catch (_: UnreadableRequest) {
+                complete = false
+            }
+        }
+        jobs.found(found, complete)
+    }
+
+    /** Leaves a signed [FixedJobs.statement] in the job's item, for its machine. */
+    @Throws(IOException::class)
+    fun switchOff(item: String, signed: SignedDecision) {
+        if (!ID.matches(item)) throw FlowStatus(404)
+        val fields = JSONObject().put(FixedJobs.OFF_FIELD, signature(signed).toString())
+        val body = JSONObject().put("fields_patch", fields).toString().toRequestBody(JSON)
+        send(request("/v1/items/$item", signedIn = true).patch(body).build())
+    }
+
+    private fun signature(signed: SignedDecision): JSONObject =
+        JSONObject()
+            .put("key_id", signed.keyId)
+            .put("algorithm", RemoteApproval.ALGORITHM)
+            .put("statement", base64(signed.statement))
+            .put("signature", base64(signed.signature))
+
     /** Passes a signed decision on. */
     @Throws(IOException::class)
     fun decide(remote: RemoteRequest, approve: Boolean, signed: SignedDecision) {
-        val body = JSONObject().put(
-            "signature",
-            JSONObject()
-                .put("key_id", signed.keyId)
-                .put("algorithm", RemoteApproval.ALGORITHM)
-                .put("statement", base64(signed.statement))
-                .put("signature", base64(signed.signature)),
-        )
+        val body = JSONObject().put("signature", signature(signed))
         if (approve) body.put("subject_digest", remote.digest)
         val path = "/v1/items/${remote.item}/${if (approve) "approve" else "reject"}"
         send(request(path, signedIn = true).post(body.toString().toRequestBody(JSON)).build())

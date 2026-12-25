@@ -18,7 +18,8 @@ use crate::files::sha256;
 use crate::keys::{verify, ALGORITHM};
 use crate::protocol::{
     from_wire_json, to_wire_json, RemoteApprovalRequest, RemoteApprovalStatement,
-    SudoApprovalDeviceKeyFrame, SudoApprovalRequestFrame, SudoApprovalSignedFrame,
+    RemoteJobDisableStatement, SudoApprovalDeviceKeyFrame, SudoApprovalRequestFrame,
+    SudoApprovalSignJobOffFrame, SudoApprovalSignedFrame,
 };
 use crate::service::{audit, frame_line, refuse, Refusal, Service, State};
 use crate::store::{Phase, Record, Remote};
@@ -27,6 +28,8 @@ use crate::store::{Phase, Record, Remote};
 const VERSION: i32 = 1;
 /// Keeps a signature that was made for something else from approving anything.
 const PURPOSE: &str = "workfort-remote-approval";
+/// The same for switching a job off. There is none for switching one on.
+const JOB_OFF_PURPOSE: &str = "workfort-remote-job-disable";
 /// After this many answers that don't count, the request ends.
 pub const MAX_INVALID: u32 = 3;
 
@@ -192,6 +195,67 @@ impl Service {
         })
     }
 
+    /// Signs that an admin switches off a job of another machine, with that
+    /// admin's key. The answer to it has the job's nonce as its ID.
+    pub fn sign_job_off(
+        &self,
+        uid: u32,
+        job: &SudoApprovalSignJobOffFrame,
+    ) -> Result<SudoApprovalSignedFrame, Refusal> {
+        let refusal = |code, message: &str| {
+            audit(
+                "sign_job_off_refused",
+                None,
+                json!({
+                    "uid": uid, "machine_id": job.machine_id, "job": job.job_name, "code": code,
+                }),
+            );
+            let message = message.to_owned();
+            Refusal { code, message }
+        };
+        // Looked up now, not when the client connected.
+        let Some(admin) = self.admin(uid) else {
+            let group = &self.config.admin_group;
+            let message = format!("you are not in the group {group}");
+            return Err(refusal("not_admin", &message));
+        };
+        if [&job.machine_id, &job.job_name, &job.nonce]
+            .iter()
+            .any(|s| s.is_empty())
+        {
+            let message = "the machine, the job or its current value is missing";
+            return Err(refusal("invalid", message));
+        }
+        let internal = |e: String| refusal("internal", &e);
+        let statement = to_wire_json(&RemoteJobDisableStatement {
+            version: VERSION,
+            purpose: JOB_OFF_PURPOSE.into(),
+            machine_id: job.machine_id.clone(),
+            job_name: job.job_name.clone(),
+            nonce: job.nonce.clone(),
+        })
+        .map_err(|e| internal(e.to_string()))?
+        .into_bytes();
+        let key = self.keys.of(&admin).map_err(internal)?;
+        let signature = key.sign(&statement).map_err(internal)?;
+        audit(
+            "signed_job_off",
+            None,
+            json!({
+                "by": admin.name, "uid": uid, "key_id": key.key_id,
+                "machine_id": job.machine_id, "job": job.job_name,
+            }),
+        );
+        Ok(SudoApprovalSignedFrame {
+            r#type: "signed".into(),
+            id: job.nonce.clone(),
+            statement,
+            signature,
+            key_id: key.key_id,
+            algorithm: ALGORITHM.into(),
+        })
+    }
+
     // ---- Answers through Flow --------------------------------------------
 
     /// Takes an answer from Flow. An error means that it can't be checked at the
@@ -239,29 +303,11 @@ impl Service {
         let Some(signed) = &answer.signature else {
             return invalid("the answer has no signature");
         };
-        // 1. The device is on the list, for someone who is an admin right now.
-        let Some(device) = self.devices.find(&signed.key_id)? else {
-            return invalid("the device is not on this machine's list");
+        // 1. and 2. Signed by a device on the list, of an admin.
+        let (admin, key_id) = match self.signer(signed)? {
+            Ok(signer) => signer,
+            Err(why) => return invalid(why),
         };
-        let key = device.key()?;
-        let groups = match self.accounts.by_name(&device.user)? {
-            Some(account) => Some((self.accounts.groups(&account)?, account)),
-            None => None,
-        };
-        let Some((_, admin)) = groups.filter(|(g, _)| g.contains(&self.config.admin_group)) else {
-            return invalid("the device's owner is not an admin of this machine");
-        };
-        // 2. The signature is valid for the algorithm stored with the key.
-        if signed.algorithm != device.algorithm
-            || !verify(
-                &device.algorithm,
-                &key,
-                &signed.statement,
-                &signed.signature,
-            )
-        {
-            return invalid("the signature is not valid");
-        }
         // 3. It is about this request.
         let Some(statement) = std::str::from_utf8(&signed.statement)
             .ok()
@@ -278,7 +324,102 @@ impl Service {
         }
         // 4. The checks of a local approval follow: used once, on disk, before
         // anything runs, and everything is still as it was (`Service::run`).
-        Ok(Ok((admin, device.key_id, approve)))
+        Ok(Ok((admin, key_id, approve)))
+    }
+
+    /// Whose device made a valid signature, and its key ID, or why it doesn't
+    /// count. What was signed still has to be checked. The outer error means that
+    /// this can't be told now.
+    #[allow(clippy::type_complexity)]
+    fn signer(
+        &self,
+        signed: &ApprovalSignature,
+    ) -> Result<Result<(Account, String), &'static str>, String> {
+        let no = |why| Ok(Err(why));
+        // 1. The device is on the list, for someone who is an admin right now.
+        let Some(device) = self.devices.find(&signed.key_id)? else {
+            return no("the device is not on this machine's list");
+        };
+        let key = device.key()?;
+        let groups = match self.accounts.by_name(&device.user)? {
+            Some(account) => Some((self.accounts.groups(&account)?, account)),
+            None => None,
+        };
+        let Some((_, admin)) = groups.filter(|(g, _)| g.contains(&self.config.admin_group)) else {
+            return no("the device's owner is not an admin of this machine");
+        };
+        // 2. The signature is valid for the algorithm stored with the key.
+        if signed.algorithm != device.algorithm
+            || !verify(
+                &device.algorithm,
+                &key,
+                &signed.statement,
+                &signed.signature,
+            )
+        {
+            return no("the signature is not valid");
+        }
+        Ok(Ok((admin, device.key_id)))
+    }
+
+    /// Switches the job `name` off, if `signed` says so for this machine and the
+    /// job's current nonce. The inner error is why it doesn't count; the outer one
+    /// means that this can't be told now.
+    pub(crate) fn remote_job_off(
+        &self,
+        name: &str,
+        signed: Option<&ApprovalSignature>,
+    ) -> Result<Result<(), &'static str>, String> {
+        let result = self.check_job_off(name, signed)?;
+        let key_id = signed.map(|s| &s.key_id);
+        match &result {
+            Ok(by) => audit(
+                "remote_job_off",
+                None,
+                json!({ "job": name, "by": by, "key_id": key_id }),
+            ),
+            Err(why) => audit(
+                "remote_job_off_refused",
+                None,
+                json!({ "job": name, "why": why, "key_id": key_id }),
+            ),
+        }
+        Ok(result.map(drop))
+    }
+
+    fn check_job_off(
+        &self,
+        name: &str,
+        signed: Option<&ApprovalSignature>,
+    ) -> Result<Result<String, &'static str>, String> {
+        let Some(machine) = self.config.remote.as_ref().map(|r| &r.machine_id) else {
+            return Err("remote approval is off".into());
+        };
+        let Some(signed) = signed else {
+            return Ok(Err("it has no readable signature"));
+        };
+        let admin = match self.signer(signed)? {
+            Ok((admin, _)) => admin,
+            Err(why) => return Ok(Err(why)),
+        };
+        let Some(s) = std::str::from_utf8(&signed.statement)
+            .ok()
+            .and_then(|text| from_wire_json::<RemoteJobDisableStatement>(text).ok())
+        else {
+            return Ok(Err("what was signed can't be read"));
+        };
+        if s.version != VERSION || s.purpose != JOB_OFF_PURPOSE {
+            return Ok(Err("what was signed doesn't switch a job off"));
+        }
+        if &s.machine_id != machine {
+            return Ok(Err("it is for another machine"));
+        }
+        if s.job_name != name {
+            return Ok(Err("it is for another job"));
+        }
+        // Compares the nonce and replaces it in one step.
+        let switched = self.jobs.switch_off(name, &s.nonce)?;
+        Ok(switched.map(|()| admin.name))
     }
 
     /// Logs and counts an answer that doesn't count. The request stays open
@@ -387,20 +528,29 @@ impl Service {
         Ok(())
     }
 
-    /// Something may have changed in Flow.
+    /// Something changed for Flow, or may have changed in it. Can be called with
+    /// any lock held.
     pub fn remote_changed(&self) {
-        self.lock().remote_changed = true;
-        self.changed.notify_all();
+        let (flag, told) = &self.remote_changed;
+        *flag.lock().expect("remote change lock") = true;
+        told.notify_all();
+    }
+
+    /// Has the jobs tell of their changes too.
+    pub fn follow_jobs(self: &Arc<Self>) {
+        let service = Arc::clone(self);
+        self.jobs.on_change(move || service.remote_changed());
     }
 
     /// Waits until something changed for Flow or in it, for `limit` at most.
     pub fn wait_remote_change(&self, limit: Duration) {
-        let mut state = self
-            .changed
-            .wait_timeout_while(self.lock(), limit, |s| !s.remote_changed)
-            .expect("state lock")
+        let (flag, told) = &self.remote_changed;
+        let flag = flag.lock().expect("remote change lock");
+        let mut flag = told
+            .wait_timeout_while(flag, limit, |changed| !*changed)
+            .expect("remote change lock")
             .0;
-        state.remote_changed = false;
+        *flag = false;
     }
 }
 

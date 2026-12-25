@@ -35,6 +35,27 @@ const MAX_ANSWER: u64 = 32 * 1024 * 1024;
 /// item moves through them.
 pub const OPEN_STEPS: [&str; 4] = ["draft", "waiting", "approved", "refused"];
 
+/// The step where the item of each fixed job stays for as long as the machine has
+/// the job. WorkFort finds the jobs of all machines by this key.
+pub const JOB_STEP: &str = "fixed_job";
+/// Its end.
+pub const JOB_REMOVED: &str = "fixed_job_removed";
+
+/// The fields of a job's item, all text. The machine writes them, except
+/// [`JOB_OFF`]. Nobody vouches for them: only the signature in `JOB_OFF` counts.
+pub const JOB_NAME: &str = "job_name";
+/// `workfort.scope.v1.FixedJobState`, as JSON.
+pub const JOB_STATE: &str = "fixed_job_state";
+/// A JSON array of `workfort.scope.v1.FixedJobRun`, newest first.
+pub const JOB_RUNS: &str = "fixed_job_runs";
+/// From WorkFort: `workfort.flow.v1.ApprovalSignature`, as JSON, over a
+/// `RemoteJobDisableStatement`.
+pub const JOB_OFF: &str = "fixed_job_off";
+/// SHA-256 of the `JOB_OFF` that the machine has dealt with.
+pub const JOB_OFF_SEEN: &str = "fixed_job_off_seen";
+/// Why that one didn't count. Empty if it did.
+pub const JOB_OFF_REFUSED: &str = "fixed_job_off_refused";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
     /// Flow can't be reached or doesn't work: nothing else will either.
@@ -66,6 +87,23 @@ pub struct Item {
     pub request_sha256: String,
     /// Why the last answer didn't count, as noted in Flow.
     pub last_refusal: String,
+    /// Set for the item of a fixed job, which is no request.
+    pub job_name: String,
+}
+
+/// The item of a fixed job, with its fields by name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JobItem {
+    pub id: String,
+    /// `draft` until it is complete, then [`JOB_STEP`].
+    pub step: String,
+    pub machine_id: String,
+    pub job_name: String,
+    pub state: String,
+    pub runs: String,
+    pub off: String,
+    pub off_seen: String,
+    pub off_refused: String,
 }
 
 /// What a new item says. Approvers decide on the attached request only.
@@ -87,6 +125,10 @@ pub trait Flow {
     fn attachments(&self, item: &str) -> Result<Vec<(String, u64)>, Error>;
     fn attach(&self, item: &str, name: &str, bytes: &[u8]) -> Result<(), Error>;
     fn set_field(&self, item: &str, name: &str, value: &str) -> Result<(), Error>;
+    /// Sets some fields at once and leaves the others.
+    fn set_fields(&self, item: &str, fields: &[(&str, String)]) -> Result<(), Error>;
+    /// The items of this machine's fixed jobs, half-made ones included.
+    fn job_items(&self) -> Result<Vec<JobItem>, Error>;
     /// Moves the item along the transition with this key.
     fn transition(&self, item: &str, key: &str, reason: &str) -> Result<(), Error>;
     /// The newest answer at the gate.
@@ -273,7 +315,19 @@ impl Client {
             request_id: field(&item.fields, "request_id"),
             request_sha256: field(&item.fields, "request_sha256"),
             last_refusal: field(&item.fields, REFUSAL_FIELD),
+            job_name: field(&item.fields, JOB_NAME),
         }
+    }
+
+    /// The items at one step of the workflow.
+    fn items_at(&self, step: &str) -> Result<Vec<WorkItem>, Error> {
+        let path = format!(
+            "/v1/instances/{}/items?horizon=all&step_id={}",
+            self.config.flow_instance,
+            self.config.step_id(step)
+        );
+        let json = self.call(Method::GET, &path, None)?;
+        list::<WorkItem>(&json, "items")
     }
 
     /// Follows the instance's events until the connection ends, and calls
@@ -332,13 +386,7 @@ impl Flow for Client {
         // In this order, an item that an approver moves meanwhile is seen twice
         // rather than not at all; the later step is the newer one.
         for step in OPEN_STEPS {
-            let path = format!(
-                "/v1/instances/{}/items?horizon=all&step_id={}",
-                self.config.flow_instance,
-                self.config.step_id(step)
-            );
-            let json = self.call(Method::GET, &path, None)?;
-            for item in list::<WorkItem>(&json, "items")? {
+            for item in self.items_at(step)? {
                 let item = self.read_item(item);
                 found.retain(|i| i.id != item.id);
                 found.push(item);
@@ -394,15 +442,45 @@ impl Flow for Client {
     }
 
     fn set_field(&self, item: &str, name: &str, value: &str) -> Result<(), Error> {
+        self.set_fields(item, &[(name, value.to_owned())])
+    }
+
+    fn set_fields(&self, item: &str, fields: &[(&str, String)]) -> Result<(), Error> {
+        let fields = fields.iter();
         let body = Self::json(&UpdateWorkItemRequest {
             fields_patch: Some(Struct {
-                fields: [(name.to_owned(), text(value))].into(),
+                fields: fields.map(|(k, v)| ((*k).to_owned(), text(v))).collect(),
             }),
             ..Default::default()
         })?;
         let path = format!("/v1/items/{item}");
         let json = Some(("application/json", body.as_bytes()));
         self.call(Method::PATCH, &path, json).map(drop)
+    }
+
+    fn job_items(&self) -> Result<Vec<JobItem>, Error> {
+        let mut found: Vec<JobItem> = Vec::new();
+        for step in ["draft", JOB_STEP] {
+            for item in self.items_at(step)? {
+                let name = field(&item.fields, JOB_NAME);
+                if name.is_empty() {
+                    continue;
+                }
+                found.retain(|i| i.id != item.id);
+                found.push(JobItem {
+                    id: item.id,
+                    step: step.into(),
+                    machine_id: field(&item.fields, "machine_id"),
+                    job_name: name,
+                    state: field(&item.fields, JOB_STATE),
+                    runs: field(&item.fields, JOB_RUNS),
+                    off: field(&item.fields, JOB_OFF),
+                    off_seen: field(&item.fields, JOB_OFF_SEEN),
+                    off_refused: field(&item.fields, JOB_OFF_REFUSED),
+                });
+            }
+        }
+        Ok(found)
     }
 
     fn transition(&self, item: &str, key: &str, reason: &str) -> Result<(), Error> {

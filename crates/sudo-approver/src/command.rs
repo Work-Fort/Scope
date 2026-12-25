@@ -172,7 +172,14 @@ pub fn prepare(submit: &Submit, trusted_uid: u32, own_paths: &[&Path]) -> Result
             preparation_account = job.preparation.map(|p| p.account);
         }
         Some(_) => {}
-        None => warnings.extend(program_warning(&target)),
+        None => {
+            warnings.extend(program_warning(&target));
+            // With a warning it takes a look in Review: a job is never switched
+            // on from a notification.
+            if is_approver(&target) && args.iter().any(|a| a == "job-on") {
+                warnings.push("This switches a fixed job back on, so that the accounts in its file can start it again".into());
+            }
+        }
     }
     if args.iter().any(|a| a.chars().any(hidden)) || submit.cwd.chars().any(hidden) {
         warnings.push("The command contains control or invisible characters".to_owned());
