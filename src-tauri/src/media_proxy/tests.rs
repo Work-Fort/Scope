@@ -922,7 +922,7 @@ async fn writersroom_harness(backend: &str) -> Harness {
             expires_at: None,
             identity_json: None,
             last_notification_id: 0,
-            pylon_url: None,
+            pylon_url: Some("http://127.0.0.1:9".into()),
             oidc_token: Some("wr-oidc".into()),
             oidc_refresh_token: None,
         })
@@ -1429,4 +1429,29 @@ async fn cancel_stops_the_transfer_and_removes_the_part_file() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!events.is_empty(), "progress was reported before the stall");
     assert!(files_in(&dir).is_empty(), "{:?}", files_in(&dir));
+}
+
+#[tokio::test]
+async fn hosted_services_get_no_uploads_or_media_requests() {
+    let stub = stub().await;
+    let hx = writersroom_harness(&stub.url).await;
+    let mut services = hx.state.get_discovered_services("default");
+    services[0].project_id = Some("prj_1".into());
+    hx.state.set_discovered_services("default", services);
+    let media = client()
+        .get(format!("{}{WR_MEDIA_PATH}?{SIGNED_QUERY}", hx.base))
+        .header("origin", ORIGIN);
+    let upload = client()
+        .post(format!(
+            "{}/forts/default/api/writersroom/v1/takes/attachments",
+            hx.base
+        ))
+        .header(SECRET_HEADER, &hx.secret)
+        .header("origin", ORIGIN)
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(vec![7u8; 10]);
+    for req in [media, upload] {
+        assert_eq!(req.send().await.unwrap().status(), 502);
+    }
+    assert_eq!(stub.hits.load(Ordering::SeqCst), 0);
 }

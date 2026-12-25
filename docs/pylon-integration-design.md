@@ -21,7 +21,23 @@ forts:
   acme:
     local: false
     pylon: "https://pylon.acme.workfort.dev"
+    # Optional: the sign-in service (Passport). Without it, scope-server uses the
+    # `passport_url` Pylon names. A fort without Pylon needs it to sign in.
+    passport_url: "https://passport.acme.workfort.dev"
 ```
+
+Which credentials scope-server sends where:
+
+| Service | Session cookie | User's token |
+|---|---|---|
+| The sign-in service (`passport_url`) | yes | yes |
+| Listed by Pylon, no `project_id` | never | yes |
+| Listed by Pylon with a `project_id` | not proxied | not proxied |
+| Only in the config's `services` (probed) | never | never |
+
+A service that calls itself `auth` is not the sign-in service. Signed media gets
+no credentials, the client's own `Authorization` is never passed on, and
+redirects are never followed.
 
 `FortYaml.pylon` and `Fort.pylon` are parsed and stored but currently
 unused. This work activates them.

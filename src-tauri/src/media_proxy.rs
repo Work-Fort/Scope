@@ -35,7 +35,7 @@ use scope_core::infra::proxy::{StreamError, StreamedResponse, Upload};
 
 use crate::proxy::{
     direct_bearer, extract_fort_service_path, forwardable_request_headers, is_local_fort_service,
-    resolve_direct_target, AppState, DirectTarget,
+    refresh_direct_bearer, resolve_direct_target, AppState, DirectTarget, HOSTED_REFUSED,
 };
 
 /// Header carrying the per-launch secret for uploads and deletes.
@@ -261,7 +261,7 @@ async fn upload_bearer(
                     scope_core::infra::oidc::jwt_expires_within(tok, REFRESH_BEFORE_UPLOAD)
                 })
             {
-                if let Some(fresh) = crate::auth::refresh_oidc_token(state, fort).await {
+                if let Some(fresh) = refresh_direct_bearer(state, fort, t).await {
                     return Some(fresh);
                 }
             }
@@ -291,6 +291,9 @@ async fn open_media(
     let Some((fort, service, rest)) = extract_fort_service_path(path) else {
         return Err(StreamError::Failed("not a media path".into()));
     };
+    if state.is_hosted_service(fort, service) {
+        return Err(StreamError::Failed(HOSTED_REFUSED.into()));
+    }
     let target = resolve_direct_target(state, fort, service).await;
     let (base_url, target_path) = upstream(state, target.as_ref(), path, &rest);
     state
@@ -473,6 +476,9 @@ async fn forward_authorized(
         {
             headers.push(("content-length".into(), len.into()));
         }
+    }
+    if state.is_hosted_service(fort, service) {
+        return Err(StreamError::Failed(HOSTED_REFUSED.into()));
     }
     let target = resolve_direct_target(state, fort, service).await;
     let token = upload_bearer(state, fort, target.as_ref()).await;

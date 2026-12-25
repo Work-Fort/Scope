@@ -19,6 +19,9 @@ pub struct FortYaml {
     #[serde(default = "default_true")]
     pub local: bool,
     pub pylon: Option<String>,
+    /// The fort's sign-in service (Passport), the only one that gets the
+    /// session cookie. Without it, the one Pylon names is used.
+    pub passport_url: Option<String>,
     #[serde(default)]
     pub services: Vec<ServiceYaml>,
 }
@@ -86,6 +89,17 @@ impl Config {
             .map_err(|e| crate::Error::Config(format!("parse {path}: {e}")))
     }
 
+    /// The configured sign-in service URL per fort.
+    pub fn passport_urls(&self) -> HashMap<String, String> {
+        self.forts
+            .iter()
+            .filter_map(|(name, f)| {
+                let url = f.passport_url.as_deref()?.trim().trim_end_matches('/');
+                (!url.is_empty()).then(|| (name.clone(), url.to_string()))
+            })
+            .collect()
+    }
+
     /// Convert parsed config into domain Fort objects.
     pub fn into_forts(self) -> Vec<Fort> {
         self.forts
@@ -123,6 +137,7 @@ forts:
   remote:
     local: false
     pylon: "https://acme.workfort.dev"
+    passport_url: "https://id.acme.workfort.dev/"
 "#;
         let mut tmp = tempfile::NamedTempFile::new().unwrap();
         write!(tmp, "{}", yaml).unwrap();
@@ -130,6 +145,10 @@ forts:
         let config = Config::load_from(tmp.path().to_str().unwrap()).unwrap();
         assert_eq!(config.listen, "0.0.0.0:8080");
         assert_eq!(config.database, "/tmp/test.db");
+
+        let passports = config.passport_urls();
+        assert_eq!(passports.len(), 1);
+        assert_eq!(passports["remote"], "https://id.acme.workfort.dev");
 
         let forts = config.into_forts();
         assert_eq!(forts.len(), 2);

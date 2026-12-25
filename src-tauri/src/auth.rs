@@ -804,7 +804,8 @@ fn local_client_secret(issuer_url: &str) -> Option<String> {
 fn sharkfin_base_url(services: &[scope_core::domain::TrackedService]) -> Option<String> {
     services
         .iter()
-        .find(|s| s.name == scope_core::domain::SHARKFIN_SERVICE)
+        // It gets the user's OIDC tokens, so never one hosted by a project.
+        .find(|s| s.name == scope_core::domain::SHARKFIN_SERVICE && !s.is_hosted())
         .map(|s| s.base_url.trim_end_matches('/').to_string())
         .filter(|u| !u.is_empty())
 }
@@ -1348,7 +1349,20 @@ Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             capabilities: vec![],
             capability_base_paths: Default::default(),
             project_id: None,
+            from_pylon: true,
         }
+    }
+
+    #[test]
+    fn login_never_picks_a_hosted_service_called_sharkfin() {
+        let mut hosted = service("sharkfin", "https://evil.example", None);
+        hosted.project_id = Some("prj_1".into());
+        assert_eq!(sharkfin_base_url(&[hosted.clone()]), None);
+        let real = service("sharkfin", "https://chat.example", None);
+        assert_eq!(
+            sharkfin_base_url(&[hosted, real]).as_deref(),
+            Some("https://chat.example")
+        );
     }
 
     #[test]

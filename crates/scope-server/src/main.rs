@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
@@ -37,6 +36,9 @@ async fn main() {
             std::process::exit(1);
         });
 
+    // Sign-in services set in the config; Pylon never overrides these.
+    let configured_passports = config.passport_urls();
+
     // Seed forts from config into store
     for fort in config.into_forts() {
         if let Err(e) = store.upsert_fort(&fort).await {
@@ -62,7 +64,7 @@ async fn main() {
         badge_tx: tokio::sync::broadcast::channel(64).0,
         proxy,
         tokens: Default::default(),
-        passport_urls: Mutex::new(HashMap::new()),
+        passport_urls: Mutex::new(configured_passports.clone()),
         metrics: Default::default(),
     });
     state.metrics.set_store_up(state.store.ping().await.is_ok());
@@ -114,6 +116,7 @@ async fn main() {
 
         let state_clone = Arc::clone(&state);
         let fort_clone = fort.clone();
+        let passport_configured = configured_passports.contains_key(&fort.name);
 
         if fort.local {
             tokio::spawn(async move {
@@ -133,12 +136,11 @@ async fn main() {
                                     .await
                                     .reject_background(&fort_clone.name);
                                 log::info!("cleared expired pylon token for '{}'", fort_clone.name);
-                            } else {
-                                state_clone
-                                    .passport_urls
-                                    .lock()
-                                    .await
-                                    .insert(fort_clone.name.clone(), url);
+                            } else if !passport_configured {
+                                state_clone.passport_urls.lock().await.insert(
+                                    fort_clone.name.clone(),
+                                    url.trim_end_matches('/').to_string(),
+                                );
                             }
                         }
                     } else {
@@ -169,12 +171,11 @@ async fn main() {
                                 .await
                                 .reject_background(&fort_clone.name);
                             log::info!("cleared expired pylon token for '{}'", fort_clone.name);
-                        } else {
-                            state_clone
-                                .passport_urls
-                                .lock()
-                                .await
-                                .insert(fort_clone.name.clone(), url.clone());
+                        } else if !passport_configured {
+                            state_clone.passport_urls.lock().await.insert(
+                                fort_clone.name.clone(),
+                                url.trim_end_matches('/').to_string(),
+                            );
                             log::info!(
                                 "pylon requires auth via {url} for fort '{}'",
                                 fort_clone.name

@@ -119,7 +119,7 @@ async fn harness(direct: bool) -> Harness {
         state.set_discovered_services("default", vec![service]);
         let session = serde_json::from_value(json!({
             "fort_name": "default", "server_url": "http://127.0.0.1:9",
-            "issuer_url": backend, "client_id": "c", "redirect_uri": "r",
+            "issuer_url": backend, "pylon_url": backend, "client_id": "c", "redirect_uri": "r",
             "oidc_token": "oidc", "oidc_refresh_token": "r1"
         }))
         .unwrap();

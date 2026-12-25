@@ -136,10 +136,11 @@ async fn setup() -> (String, Arc<Mutex<Seen>>) {
 
     let store = scope_core::open_store(":memory:").await.unwrap();
     let discovery = Arc::new(scope_core::infra::discovery::ServiceDiscovery::new());
-    let svcs: Vec<scope_core::domain::TrackedService> = serde_json::from_value(serde_json::json!([
+    let mut svcs: Vec<scope_core::domain::TrackedService> = serde_json::from_value(serde_json::json!([
         { "name": "hive", "label": "Hive", "route": "/hive", "base_url": hive, "ui": true, "connected": true }
     ]))
     .unwrap();
+    svcs.iter_mut().for_each(|s| s.from_pylon = true);
     discovery.set_services(svcs).await;
     let mut tokens = crate::tokens::TokenCache::default();
     tokens.insert("default", SESSION_COOKIE, "fort-jwt");

@@ -1,4 +1,5 @@
-//! Hosted services reach only the caller Pylon lists them for.
+//! Hosted services are listed only for the caller Pylon lists them for, and are
+//! never proxied.
 
 use crate::state::AppState;
 use axum::{extract::Request, http::HeaderMap, routing::get, Json, Router};
@@ -11,14 +12,21 @@ use tokio::sync::{broadcast, Mutex};
 
 use super::media_tests::serve;
 
-const ALICE: &str = "s=alice";
-const BOB: &str = "s=bob";
+const ALICE: &str = "better-auth.session_token=alice";
+const BOB: &str = "better-auth.session_token=bob";
 
 /// A Scope server whose Pylon lists Flow for everyone, and for each user the
 /// hosted service of their own project.
 async fn setup() -> String {
     let backend = serve(
         Router::new()
+            .route(
+                "/credentials",
+                get(|h: HeaderMap| async move {
+                    let seen = |name| h.get(name).map_or("none", |v| v.to_str().unwrap());
+                    format!("{}|{}", seen("authorization"), seen("cookie"))
+                }),
+            )
             .fallback(|req: Request| async move { format!("hosted {}", req.uri().path()) }),
     )
     .await;
@@ -124,16 +132,21 @@ async fn everyone_gets_their_own_hosted_services() {
 }
 
 #[tokio::test]
-async fn the_proxy_finds_a_hosted_service_only_for_its_caller() {
+async fn the_proxy_refuses_hosted_services_even_for_their_caller() {
     let scope = setup().await;
     let url = format!("{scope}/forts/acme/api/rt_bob/ui/remoteEntry.js");
-    let bob = ask(url.clone(), Some(BOB)).await;
-    assert_eq!(bob.status().as_u16(), 200);
-    assert_eq!(bob.text().await.unwrap(), "hosted /ui/remoteEntry.js");
     // The same answer as for a service that doesn't exist.
-    for cookie in [Some(ALICE), None] {
-        let other = ask(url.clone(), cookie).await;
-        assert_eq!(other.status().as_u16(), 502);
-        assert_eq!(other.text().await.unwrap(), "service not found: rt_bob");
+    for cookie in [Some(BOB), Some(ALICE), None] {
+        let resp = ask(url.clone(), cookie).await;
+        assert_eq!(resp.status().as_u16(), 502);
+        assert_eq!(resp.text().await.unwrap(), "service not found: rt_bob");
     }
+}
+
+#[tokio::test]
+async fn a_fort_wide_service_never_gets_the_session_cookie() {
+    let scope = setup().await;
+    let url = format!("{scope}/forts/acme/api/flow/credentials");
+    let seen = ask(url, Some(BOB)).await.text().await.unwrap();
+    assert_eq!(seen, "Bearer jwt-bob|none");
 }

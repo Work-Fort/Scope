@@ -85,6 +85,8 @@ pub fn build_rustls_config(extra_ca_paths: &[PathBuf]) -> Result<Arc<ClientConfi
 }
 
 /// Build a `reqwest::Client` using the shared TLS root store configuration.
+/// It never follows redirects: its requests can carry a session cookie or a
+/// token, which must not travel to an address the peer chose.
 pub fn build_reqwest_client(
     timeout: Duration,
     extra_ca_paths: &[PathBuf],
@@ -92,6 +94,7 @@ pub fn build_reqwest_client(
     let tls_config = build_rustls_config(extra_ca_paths)?;
     reqwest::Client::builder()
         .use_preconfigured_tls((*tls_config).clone())
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
         .build()
         .map_err(|e| crate::Error::Other(format!("build HTTP client failed: {e}")))
@@ -99,7 +102,7 @@ pub fn build_reqwest_client(
 
 /// Build a `reqwest::Client` for streamed proxying: only a connect timeout, and
 /// no transparent decompression, so bodies and `Content-Length` pass through
-/// byte for byte. Callers time the rest themselves: reqwest's `read_timeout`
+/// byte for byte. Redirects are not followed either. Callers time the rest themselves: reqwest's `read_timeout`
 /// also counts the time spent uploading, so it would cut off slow uploads.
 pub fn build_streaming_reqwest_client(
     connect_timeout: Duration,
@@ -108,6 +111,7 @@ pub fn build_streaming_reqwest_client(
     let tls_config = build_rustls_config(extra_ca_paths)?;
     reqwest::Client::builder()
         .use_preconfigured_tls((*tls_config).clone())
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)
         .no_gzip()
         .no_brotli()
