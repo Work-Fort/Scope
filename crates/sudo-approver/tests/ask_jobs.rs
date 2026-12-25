@@ -342,7 +342,7 @@ fn an_open_request_survives_a_restart_and_a_preparation_does_not() {
         assert!(since.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(10));
     }
-    m.restart();
+    m.restart_while_preparing();
     assert_eq!(m.connect(BOT).wait(&id)["state"], "not_run");
     let pid = std::fs::read_to_string(&began).unwrap();
     let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
@@ -537,7 +537,7 @@ fn the_agent_is_told_when_the_service_stopped_before_anyone_was_asked() {
         assert!(since.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(10));
     }
-    m.restart();
+    m.restart_while_preparing();
     assert_eq!(m.connect(BOT).wait(&preparing)["state"], "not_run");
     m.service.tick();
     let mut admin = m.connect(ANN);
