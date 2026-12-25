@@ -47,12 +47,29 @@ install -m 755 "$bins/workfort-sudo-approver" /usr/bin/workfort-sudo-approver
 groupadd t-admins
 useradd -M -G t-admins t-ann
 for user in t-bot t-bot2 t-guest; do useradd -M "$user"; done
-# Fedora builds sudo without log_subcmds. Setting it there makes sudo kill some
-# commands with SIGHUP, with or without this service.
-subcmds='log_subcmds, '
-if sudo --version | grep -q -- --disable-intercept; then subcmds=''; fi
+# Whether this machine's sudo knows a setting. Ubuntu's sudo-rs has neither
+# log_subcmds nor a log file, and refuses a whole file with an unknown setting.
+knows() {
+  printf 'Defaults %s\n' "$1" > "$work/probe"
+  chmod 440 "$work/probe"
+  visudo -cqf "$work/probe" >/dev/null 2>&1
+}
+defaults=''
+logfile=''
+if knows "logfile=$work/sudo.log, loglinelen=0"; then
+  logfile="$work/sudo.log"
+  defaults="Defaults logfile=$logfile, loglinelen=0"
+fi
+# Fedora builds sudo without log_subcmds, though its visudo accepts it. Setting
+# it there makes sudo kill some commands with SIGHUP, with or without this
+# service.
+subcmds=''
+if [ -n "$logfile" ] && knows log_subcmds && ! sudo --version | grep -- --disable-intercept >/dev/null; then
+  subcmds=1
+  defaults="$defaults, log_subcmds"
+fi
 cat > "$rules" <<EOF
-Defaults ${subcmds}logfile=$work/sudo.log, loglinelen=0
+$defaults
 %t-admins ALL=(ALL:ALL) NOPASSWD: ALL
 t-bot ALL=(root) NOPASSWD: $wrapper
 EOF
@@ -122,6 +139,7 @@ expect 'no such request' as t-bot2 "$wrapper" --output "$id"
 expect 'Permission denied' as t-bot cat "$state/requests/$id/stdout"
 pass 'approved command ran as root; only its account reads the output'
 
+began="$(date +%s)"
 printf '#!/usr/bin/env bash\necho "$1 $(id -un) ${SUDO_ASKPASS-clean}"\n/usr/bin/uname -s\nexit 4\n' > "$work/script"
 id="$(as t-bot env SUDO_ASKPASS=x "$wrapper" --script "$work/script" hello 2>/dev/null)"
 echo 'echo changed' > "$work/script"
@@ -129,12 +147,21 @@ expect '"approved"' admin t-ann approve
 code=0; out="$(as t-bot "$wrapper" --wait "$id")" || code=$?
 [ "$code $out" = "4 hello root clean
 Linux" ] || fail "script: $code $out"
-grep -q 'COMMAND=.*/script hello' "$work/sudo.log" || fail 'sudo did not log the command'
-pass 'script ran from its copy, and sudo logged it'
+pass 'script ran from its copy'
+if [ -n "$logfile" ]; then
+  grep -q 'COMMAND=.*/script hello' "$logfile" || fail 'sudo did not log the command'
+  pass 'sudo logged it'
+elif [ -d /run/systemd/journal ] && journalctl --sync 2>/dev/null; then
+  journalctl -q -o cat --since "@$began" SYSLOG_IDENTIFIER=sudo > "$work/journal"
+  grep -q "COMMAND=.*/$id/script hello" "$work/journal" || fail 'sudo did not log the command to the journal'
+  pass 'sudo logged it to the journal'
+else
+  echo 'skipped: this sudo has no log file, and there is no journal to read'
+fi
 if [ -z "$subcmds" ]; then
   echo 'skipped: this sudo has no log_subcmds'
 else
-  grep -q 'COMMAND=.*uname -s' "$work/sudo.log" || fail "log_subcmds did not log the script's commands"
+  grep -q 'COMMAND=.*uname -s' "$logfile" || fail "log_subcmds did not log the script's commands"
   pass "sudo logged the script's own commands"
 fi
 
