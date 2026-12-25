@@ -159,6 +159,25 @@ describe('workfort.pylon.v1.ServiceEntry', () => {
     expect(services.map((s) => s.name)).toEqual(['chat', 'ok']);
   });
 
+  it('keeps who listed a service, and skips one with a blank project', () => {
+    const list = decodeServiceEntries([
+      { name: 'a', from_pylon: true },
+      { name: 'b', from_pylon: false },
+      { name: 'c', from_pylon: 'true' },
+      { name: 'd', from_pylon: true, project_id: 'prj_1' },
+      { name: 'e', from_pylon: true, project_id: '' },
+      { name: 'f', from_pylon: true, project_id: ' ' },
+      { name: 'g', from_pylon: true, project_id: null },
+    ]);
+    expect(list.map((s) => [s.name, s.from_pylon, s.project_id])).toEqual([
+      ['a', true, undefined],
+      ['b', undefined, undefined],
+      ['c', undefined, undefined],
+      ['d', true, 'prj_1'],
+      ['g', true, undefined],
+    ]);
+  });
+
   it('adds the BFF `enabled` flag on top of the wire fields', () => {
     const infos = toServiceInfos(
       decodeServiceEntries([

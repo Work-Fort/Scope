@@ -375,8 +375,11 @@ mod tests {
         assert_eq!(services.len(), 1);
         let svc = &services[0];
 
-        // BFF JSON towards web/shell keeps every key and value.
-        assert_eq!(serde_json::to_value(svc).unwrap(), input);
+        // BFF JSON towards web/shell keeps every key and value, and adds who
+        // listed the service.
+        let mut bff = input.clone();
+        bff["from_pylon"] = true.into();
+        assert_eq!(serde_json::to_value(svc).unwrap(), bff);
 
         // And re-encoding through the shared contract gives the same wire JSON.
         let entry = pylonv1::ServiceEntry::from(svc);
@@ -427,7 +430,8 @@ mod tests {
                 "setup_mode": false,
                 "admin_only": false,
                 "display": "nav",
-                "ws_paths": []
+                "ws_paths": [],
+                "from_pylon": true
             })
         );
     }
@@ -593,7 +597,8 @@ mod tests {
                 "notification_path": "/n",
                 "version": "1.0.0",
                 "ui_hash": "h",
-                "commands_path": "/ui/commands.json"
+                "commands_path": "/ui/commands.json",
+                "from_pylon": false
             })
         );
 

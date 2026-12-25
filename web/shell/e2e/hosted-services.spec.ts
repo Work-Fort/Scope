@@ -76,3 +76,78 @@ test('a fort-wide push keeps the hosted services', async ({ page }) => {
   await expect(page.locator('.app-launcher__tile')).toHaveCount(2);
   await expect(page.locator('.app-launcher__row')).toHaveCount(6);
 });
+
+/** Opens `path` with `entries` listed, and records every script the page asks a service for. */
+async function openService(page: Page, path: string, entries: unknown[], fort?: Record<string, unknown>) {
+  const h = new ShellHarness(page, 'web');
+  if (fort) h.fort = fort;
+  const scripts: string[] = [];
+  page.on('request', (r) => {
+    const { pathname } = new URL(r.url());
+    if (/^\/forts\/[^/]+\/api\/[^/]+\/ui\//.test(pathname)) scripts.push(pathname);
+  });
+  await h.install();
+  h.serviceEntries = () => entries;
+  await page.goto(path);
+  await h.waitForShell();
+  return { h, scripts };
+}
+
+const CHAT = { ...APPS[0], from_pylon: true };
+const HOSTED_ADMIN = {
+  name: 'rt_1', label: 'Admin', route: '/rt_1', connected: true, ui: true, display: 'nav', from_pylon: true, project_id: 'prj_1',
+};
+const CHAT_ENTRY = `/forts/${FORT}/api/chat/ui/remoteEntry.js`;
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`a project-hosted UI is never loaded, and says so (${scheme})`, async ({ page }) => {
+    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    const { h, scripts } = await openService(page, CHAT_PATH, [CHAT, HOSTED_ADMIN]);
+    // The fort's own app loads, so a hosted script would have been seen.
+    await expect(page.locator('.mock-chat')).toBeVisible();
+    expect(scripts).toEqual([CHAT_ENTRY]);
+
+    await page.locator('.app-launcher__trigger').click();
+    await page.locator('.app-launcher__row[data-service="rt_1"]').click();
+    await expect(page).toHaveURL(new RegExp('/rt_1$'));
+    const notice = page.locator('.shell-unavailable');
+    await expect(notice).toContainText('Admin is unavailable');
+    await expect(notice).toContainText("Project-hosted apps aren't available in WorkFort yet.");
+    await expect(notice).not.toContainText('Scope');
+    await expect(page.locator('.mock-chat')).toHaveCount(0);
+    await shot(page, `hosted-refused-${scheme}`);
+
+    // Nor after the next poll.
+    const polls = h.servicePolls;
+    await page.clock.fastForward(31_000);
+    await expect.poll(() => h.servicePolls).toBeGreaterThan(polls);
+    await expect(notice).toBeVisible();
+    expect(scripts).toEqual([CHAT_ENTRY]);
+  });
+}
+
+test('a project-hosted UI is not loaded from its URL either, nor from a push', async ({ page }) => {
+  const { h, scripts } = await openService(page, `/forts/${FORT}/rt_1/some/page`, [CHAT, HOSTED_ADMIN]);
+  const notice = page.locator('.shell-unavailable');
+  await expect(notice).toContainText("Project-hosted apps aren't available in WorkFort yet.");
+  h.sendShellFrame({ type: 'services_changed', data: [CHAT, { ...HOSTED_ADMIN, label: 'Pushed' }] });
+  await expect(notice).toContainText('Pushed is unavailable');
+  expect(scripts).toEqual([]);
+});
+
+test("a hosted service can't take over the route or name of the fort's own app", async ({ page }) => {
+  const { scripts } = await openService(page, CHAT_PATH, [{ ...HOSTED_ADMIN, route: '/chat' }, { ...HOSTED_ADMIN, name: 'chat', route: '/chat' }, CHAT]);
+  await expect(page.locator('.mock-chat')).toBeVisible();
+  expect(scripts).toEqual([CHAT_ENTRY]);
+});
+
+test("a remote fort loads only what Pylon's list names", async ({ page }) => {
+  const fort = { name: FORT, local: false, pylon: 'https://pylon.example' };
+  const { from_pylon: _, ...unlisted } = CHAT;
+  const { h, scripts } = await openService(page, CHAT_PATH, [unlisted], fort);
+  await expect(page.locator('.shell-unavailable')).toContainText("isn't in your fort's app catalog, so WorkFort can't open it.");
+  expect(scripts).toEqual([]);
+  h.sendShellFrame({ type: 'services_changed', fort_wide: true, data: [CHAT] });
+  await expect(page.locator('.mock-chat')).toBeVisible();
+  expect(scripts).toEqual([CHAT_ENTRY]);
+});

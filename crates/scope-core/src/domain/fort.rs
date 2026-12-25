@@ -87,8 +87,8 @@ pub struct TrackedService {
     pub project_id: Option<String>,
     /// Whether Pylon's own listing named this service, rather than a probe of
     /// a configured URL. Never read from JSON: only the code that decodes
-    /// Pylon's answer sets it.
-    #[serde(skip)]
+    /// Pylon's answer sets it. The shell is told, as it loads only such UIs.
+    #[serde(skip_deserializing)]
     pub from_pylon: bool,
 }
 
@@ -169,6 +169,13 @@ mod tests {
         v["from_pylon"] = true.into();
         let s: TrackedService = serde_json::from_value(v).unwrap();
         assert!(!s.from_pylon);
+        // The shell is told Scope's own answer.
+        assert_eq!(serde_json::to_value(&s).unwrap()["from_pylon"], false);
+        let listed = TrackedService {
+            from_pylon: true,
+            ..s
+        };
+        assert_eq!(serde_json::to_value(&listed).unwrap()["from_pylon"], true);
     }
 
     #[test]

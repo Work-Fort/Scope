@@ -162,6 +162,8 @@ export class ShellHarness {
   private nextId = 1000;
   private nexusConnected = true;
   servicePolls = 0;
+  /** The fort as `/api/forts` lists it. */
+  fort: Record<string, unknown> = { name: FORT, local: true };
 
   constructor(
     readonly page: Page,
@@ -184,7 +186,7 @@ export class ShellHarness {
 
     await page.route(
       (url) => url.pathname === '/api/forts',
-      (route) => route.fulfill({ json: [{ name: FORT, local: true }] }),
+      (route) => route.fulfill({ json: [this.fort] }),
     );
     await page.route(
       (url) => url.pathname === '/api/notifications',

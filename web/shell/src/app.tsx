@@ -11,8 +11,8 @@ import {
 } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { createRouter, useLocation, useNavigate, useParams } from '@solidjs/router';
-import { services, startPolling, stopPolling, isSetupMode, isAuthRequired, isSessionChecked, clearAuthRequired, clearSetupMode } from './stores/services';
-import { fetchForts } from './lib/api';
+import { services, startPolling, stopPolling, isLocalFort, isSetupMode, isAuthRequired, isSessionChecked, clearAuthRequired, clearSetupMode } from './stores/services';
+import { fetchForts, type ServiceInfo } from './lib/api';
 import { consumePendingRoute, peekPendingRoute } from './lib/mobile';
 import { savedSubRoute, setLocationPersistenceEnabled } from './lib/last-location';
 import { listenOpenRoute, navigateDeepLink } from './lib/deep-link';
@@ -24,6 +24,7 @@ import FortPicker from './components/fort-picker';
 import SetupForm from './components/setup-form';
 import SignInForm from './components/sign-in-form';
 import type { ServiceModule } from './lib/remotes';
+import { REFUSAL_MESSAGES, uiRefusal } from './lib/page-trust';
 import ServiceStatus from './components/service-status';
 import AppStore from './components/app-store';
 import Arcade from './components/arcade';
@@ -148,9 +149,12 @@ const ServicePage: Component = () => {
     );
   };
 
-  const svc = createMemo(() =>
-    services().find((s) => s.enabled && s.route === `/${params.service}`),
-  );
+  const refusal = (s: ServiceInfo) => uiRefusal(s, isLocalFort());
+  // A project's service can't take over the route of one of the fort's apps.
+  const svc = createMemo(() => {
+    const matches = services().filter((s) => s.enabled && s.route === `/${params.service}`);
+    return matches.find((s) => !refusal(s)) ?? matches[0];
+  });
 
   return (
     <Show
@@ -168,7 +172,12 @@ const ServicePage: Component = () => {
     >
       {(service) => (
         <Show when={service().ui} fallback={<Unavailable label={service().label} />}>
-          <ServiceMount name={service().name} label={service().label} connected={service().connected} onModule={handleModule} />
+          <Show
+            when={!refusal(service())}
+            fallback={<Unavailable label={service().label} message={REFUSAL_MESSAGES[refusal(service()) ?? 'project']} />}
+          >
+            <ServiceMount name={service().name} label={service().label} connected={service().connected} onModule={handleModule} />
+          </Show>
         </Show>
       )}
     </Show>

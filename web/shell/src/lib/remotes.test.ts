@@ -11,7 +11,7 @@ vi.mock('@module-federation/runtime', () => ({
 vi.mock('./hour-cycle', () => ({ hourCycleReady: () => Promise.resolve() }));
 vi.mock('./time-zone', () => ({ timeZoneReady: () => Promise.resolve() }));
 
-const base = { label: '', route: '', enabled: true, connected: true, ui: true };
+const base = { label: '', route: '', enabled: true, connected: true, ui: true, from_pylon: true };
 type Services = Parameters<typeof import('./remotes').registerNewRemotes>[1];
 
 /** Fresh module per test: the registry is module state. */
@@ -81,6 +81,45 @@ describe('loaded remote tracking', () => {
     flush();
     expect(seen).toEqual([undefined, 'v1', undefined]);
     dispose();
+  });
+
+  it('never registers or loads the UI of a project-hosted service', async () => {
+    const remotes = await load();
+    const mf = await import('@module-federation/runtime');
+    const hosted = { ...base, name: 'rt_1', project_id: 'prj_1' };
+    // Nor on a local fort.
+    for (const local of [false, true]) {
+      remotes.registerNewRemotes('home', [hosted] as Services, local);
+      await expect(remotes.loadServiceModule('rt_1')).rejects.toThrow('may not run in this page');
+    }
+    expect(mf.registerRemotes).not.toHaveBeenCalled();
+    expect(mf.loadRemote).not.toHaveBeenCalled();
+    expect(remotes.registeredRemoteEntries()).toEqual([]);
+  });
+
+  it('loads a service that Pylon does not list only on a local fort', async () => {
+    const remotes = await load();
+    const mf = await import('@module-federation/runtime');
+    const probed = [{ ...base, name: 'flow', from_pylon: undefined }] as Services;
+    remotes.registerNewRemotes('home', probed);
+    await expect(remotes.loadServiceModule('flow')).rejects.toThrow('may not run in this page');
+    expect(mf.registerRemotes).not.toHaveBeenCalled();
+    remotes.registerNewRemotes('home', probed, true);
+    await remotes.loadServiceModule('flow');
+    expect(mf.loadRemote).toHaveBeenCalledWith('flow/index');
+  });
+
+  it('stops loading a name that a project took over, but not one it only shares', async () => {
+    const remotes = await load();
+    const mf = await import('@module-federation/runtime');
+    const own = { ...base, name: 'flow' };
+    const hosted = { ...base, name: 'flow', project_id: 'prj_1' };
+    remotes.registerNewRemotes('home', [hosted, own] as Services);
+    expect(mf.registerRemotes).toHaveBeenCalledTimes(1);
+    await remotes.loadServiceModule('flow');
+    remotes.registerNewRemotes('home', [hosted] as Services);
+    await expect(remotes.loadServiceModule('flow')).rejects.toThrow('may not run in this page');
+    expect(mf.loadRemote).toHaveBeenCalledTimes(1);
   });
 
   it('prefers ui_hash over version as the stamp', async () => {
