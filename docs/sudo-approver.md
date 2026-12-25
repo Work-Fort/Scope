@@ -1,7 +1,8 @@
 # Approving `sudo` commands at the machine (Linux)
 
 An agent that needs root for one command asks for it, and an admin of the machine approves or denies it on the desktop.
-The agent's account never gets root itself. This works offline and is off until you set it up.
+The agent's account never gets root itself. It is off until you set it up. Approving at the machine works offline;
+[approving from elsewhere](#approving-from-elsewhere) goes through Flow and is a separate setting.
 
 | Part | What it does |
 |---|---|
@@ -51,7 +52,8 @@ wrapper then becomes the calling account again. Your own `sudo` doesn't depend o
 ## Approving
 
 WorkFort connects to the service by itself, also when it runs in the background (`workfort.service`, `--background`).
-It needs no sign-in and no network for this. Someone who isn't in the admin group sees nothing. After joining the group,
+It needs no sign-in and no network for this. With `local_approval = false`, a click at the machine is refused, and only
+signed answers count. Someone who isn't in the admin group sees nothing. After joining the group,
 restart WorkFort.
 
 - **Each new request is a notification** that stays until it is answered. **Deny** is always there. **Approve** is there
@@ -95,6 +97,88 @@ in. The message holds only the request's ID, the machine and the result: which a
 that an agent wrote is passed on. The agent reads the output itself with `--output ID`. Without a connection to the fort,
 this waits. If Flow refuses, WorkFort says so in the list, and the result stays on the machine.
 
+When Flow knows the request, exactly one of the two wakes the agent:
+
+| How it ended | Who wakes the agent |
+|---|---|
+| Answered at the machine | WorkFort, as above |
+| Answered from elsewhere, expired, or ended without being run | The rule in Flow |
+| Withdrawn by the agent | Nobody |
+
+## Approving from elsewhere
+
+An approver can answer on another desktop, with a signature that this machine checks itself. **Flow only carries the
+request and the answer; it can't approve anything.** The machine connects to Flow, and nothing connects to the machine.
+With `local_approval = true` (the default) both ways work at once, and the first valid answer counts.
+
+### Before you turn it on
+
+- **A device on the list is as good as a password for root here.** Its desktop signs whatever its admin clicks, so the
+  rule for agents applies there too: no agent may run under that account or be able to log in to it.
+- **The desktop needs this root service as well.** The service there keeps one signing key per admin, in a file that only
+  root can read, and signs only answers to requests. It doesn't need `[remote]`, but it needs its own config, with at
+  least one existing account in `agent_accounts` (one made for this is enough if no agent works there).
+- **Requests are stored in Flow**: the command, the folder and the script. Everybody who may read the instance can read
+  them, so don't put secrets in them.
+
+### Setting it up
+
+1. In Flow, create an instance for this machine only, and an identity for the machine that may read, write and
+   transition work items on that instance and nothing else (`work_item:read`, `work_item:write`,
+   `work_item:transition`). It must not be an approver.
+2. Fill in `[remote]` in `/etc/workfort/sudo-approver.toml`. The example explains the settings. The token, or the key of
+   the client certificate, must be root's file with mode 0600. It is read again for each connection, so another program
+   can renew it. Don't change `machine_id` while requests are open: they name the old one, so no answer to them counts.
+
+   **On a server, also set `local_approval = false`** (above `[remote]`). With the default, `true`, any program that runs
+   under an admin's account there can approve through the service's socket, without a signature and without a `sudo`
+   password. Keep `true` only on a desktop where an admin answers the popups.
+3. Print the workflow, and give it to the instance: `template` is the body of `PATCH /v1/templates/{id}`, and `rules`
+   are the instance's rules.
+
+   ```sh
+   sudo workfort-sudo-approver flow-template ROLE_ID
+   ```
+
+   `ROLE_ID` is the role whose members may answer. For people who sign in with OIDC, Flow takes roles from the groups of
+   their sign-in, so it must be one of those. This only decides who may press the button in Flow. Which answers count is
+   decided by the list of devices on the machine.
+4. Restart `workfort-sudo-approver.service`. The journal says `Flow has this machine's requests` once it works.
+
+### Devices
+
+WorkFort shows the public key and the fingerprint of the desktop it runs on. On the machine that is to be approved, as an
+admin and with your own `sudo`:
+
+```sh
+sudo workfort-sudo-approver device add USER PUBLIC_KEY   # USER is the admin of this machine that it answers for
+sudo workfort-sudo-approver device list
+sudo workfort-sudo-approver device remove FINGERPRINT
+```
+
+**Compare the fingerprint with the one on the device itself** before you type `yes`: the key may have been swapped on its
+way to you. A removed device stops counting at once, without a restart. A change is logged in
+`/var/lib/workfort-sudo-approver/devices.log` and the system's log. An agent's request can't change the list, not even an
+approved one that runs this command directly. (An approved script runs as root and can change anything.)
+
+### What is checked
+
+An answer counts only if all of this is true. Denying is checked in the same way.
+
+1. The device is on this machine's list, and its owner is in the admin group now.
+2. The signature (ECDSA with P-256 and SHA-256) is valid for the key on the list.
+3. What was signed names this machine, this request, the SHA-256 of the exact bytes that the machine sent, and the same
+   decision that Flow reports.
+4. The request is still open, and then everything that is checked for an answer at the machine.
+
+An answer that fails is logged as `remote_answer_refused`, and the request goes back to the approvers with the reason in
+the field `last_answer_refused`. **After three of them the request ends as `not_run`.** An item that somebody closes in
+Flow counts as one of the three, and the request is filed again.
+
+**When Flow can't be reached**, requests wait on the machine, however long that takes, and answers at the machine still
+work. Afterwards the machine compares all its requests with Flow's items and does what is missing. Someone who controls
+Flow can hold answers back or use up the three attempts, but can't approve or deny.
+
 ## For agents
 
 ```sh
@@ -115,7 +199,8 @@ workfort-sudo-approve --cancel ID                     # withdraws it
   and apart from them the last 100 others.
 - With `--notify-agent ID`, WorkFort wakes that Hive agent when the request has ended.
 - `--wait` exits with 125 if the command didn't run or its exit code is unknown.
-- Don't put secrets in a command: admins see it, and it is logged.
+- Don't put secrets in a command or a script: admins see them, the command is logged, and with approval from elsewhere
+  both are stored in Flow.
 
 **Programs and scripts.** Only root may be able to change the program. To run something of your own, use `--script`: the
 service stores its own copy, shows the admin that text and runs that copy. A script must be valid UTF-8, start with `#!`
@@ -220,6 +305,8 @@ anyone is asked.
 - **Who is calling** comes from the kernel (`SO_PEERCRED`), and only the user ID. The groups are looked up again when a
   client connects, when it answers, and for each message it is sent.
 - **Admins can't ask, and others can't answer.** Accounts that aren't admins are never told about others' requests.
+- **Answers from elsewhere** count only with a valid signature by a device on the machine's list
+  ([what is checked](#what-is-checked)).
 - **At most once.** An approved request is stored as used before its command starts. If the service or the machine stops
   meanwhile, the command isn't run again: the result says `not_run`, or that the outcome is unknown.
 - **What was approved is what runs.** The service checks the program's SHA-256, the folder, the script's copy and the
@@ -254,18 +341,22 @@ same version had none.
 (`proto/workfort/scope/v1/sudo_approval.proto`), and with the wrapper the messages in
 `crates/sudo-approver/src/protocol.rs`.
 
+- `device_key` comes first after connecting: the public key with which this machine signs for the connected admin.
+- `sign` has the bytes of another machine's request and a decision, and is answered with `signed` or an `error`. The
+  service writes the signed statement itself, so nothing else can be signed. This needs no `[remote]`.
 - `finished` goes to one admin, first the one who answered, and again every 30 seconds until `finished_ack`.
 - For jobs, admins can send the wrapper's messages too, on the same connection.
 - `error` codes: `invalid`, `unknown_type`, `invalid_decision`, `not_found`, `not_open` (answered, expired or withdrawn
-  already), `not_admin` (the connection closes too), `not_finished`, `internal`; for jobs also `not_allowed`,
-  `invalid_input`, `broken_job`, `unsafe_files`, `job_off` and `already_running`.
+  already), `not_admin` (the connection closes too), `not_finished`, `local_approval_off`, `unsupported_version` (of a
+  request to sign), `internal`; for jobs also `not_allowed`, `invalid_input`, `broken_job`, `unsafe_files`, `job_off` and
+  `already_running`.
 
 A password or fingerprint prompt after Approve could be added later as a setting: the service would ask for it itself
 before it runs the command, and the messages would stay the same.
 
 ## Tests
 
-`cargo test -p sudo-approver` needs no root: it uses made-up accounts and a stand-in for `sudo`.
+`cargo test -p sudo-approver` needs no root: it uses made-up accounts and a stand-in for `sudo` and for Flow.
 The job tests fail where others can write to a folder in `PATH`, such as `/usr/local/bin` on GitHub's runners, because
 the service refuses to run jobs there.
 `mise run test-sudo-approver-root` uses real ones. It adds accounts and `sudo` rules, so run it on a throwaway machine

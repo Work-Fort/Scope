@@ -17,14 +17,17 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::io::Write;
     use std::path::PathBuf;
     use std::process::Command;
     use std::sync::Arc;
 
-    use sudo_approver::accounts::SystemAccounts;
+    use sudo_approver::accounts::{Accounts, SystemAccounts};
     use sudo_approver::config::{Config, DEFAULT_CONFIG};
+    use sudo_approver::devices::{decode_key, fingerprint, Devices};
+    use sudo_approver::keys::key_id;
     use sudo_approver::service::Service;
-    use sudo_approver::{client, job_file, server, setup};
+    use sudo_approver::{client, job_file, server, setup, sync};
 
     const UNIT: &str = "workfort-sudo-approver.service";
     const USAGE: &str = "\
@@ -42,7 +45,16 @@ Approved jobs, which the accounts in the job file start without asking:
   job-on NAME       allow new runs again
   check-job FILE    check a job file
   install-job FILE  add the job, or replace the one of the same name
-  remove-job NAME   remove the job; a run in progress goes on";
+  remove-job NAME   remove the job; a run in progress goes on
+
+Devices whose signed answers count on this machine (remote approval):
+  device list
+  device add USER PUBLIC_KEY   USER is an admin of this machine; WorkFort shows
+                               the public key and its fingerprint on the device
+  device remove FINGERPRINT
+
+  flow-template ROLE_ID        print the workflow that this machine's instance in
+                               Flow needs; ROLE_ID is its approvers' role";
 
     pub fn run() -> Result<(), String> {
         let mut args = std::env::args().skip(1).peekable();
@@ -50,23 +62,35 @@ Approved jobs, which the accounts in the job file start without asking:
         if args.next_if(|a| a == "--config").is_some() {
             path = args.next().ok_or(USAGE)?.into();
         }
-        let action = args.next().ok_or(USAGE)?;
-        let value = args.next();
-        let known = match action.as_str() {
-            "check" | "setup" | "serve" | "jobs" => value.is_none(),
-            "runs" => true,
-            "job-off" | "job-on" | "check-job" | "install-job" | "remove-job" => value.is_some(),
-            _ => false,
+        let args: Vec<String> = args.collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let action = match args[..] {
+            [action @ ("check" | "setup" | "serve" | "jobs" | "runs")]
+            | [action @ ("runs" | "job-off" | "job-on" | "check-job" | "install-job"
+            | "remove-job"), _]
+            | [action @ "device", "list"]
+            | [action @ "device", "add", _, _]
+            | [action @ "device", "remove", _]
+            | [action @ "flow-template", _] => action,
+            _ => return Err(USAGE.into()),
         };
-        if !known || args.next().is_some() {
-            return Err(USAGE.into());
-        }
         if !nix::unistd::geteuid().is_root() {
             return Err("this must run as root".into());
         }
         let config = Config::load(&path, 0)?;
-        if !["check", "setup", "serve"].contains(&action.as_str()) {
-            return job(&config, &action, value);
+        match action {
+            "check" | "setup" | "serve" => {}
+            // Works whatever is wrong with the agents' accounts, so that a
+            // device can always be removed.
+            "device" => return device(&config, &args[1..]),
+            "flow-template" => {
+                let remote = config.remote.ok_or("the config has no [remote]")?;
+                let template = sync::flow_template(&remote, args[1]);
+                let json = serde_json::to_string_pretty(&template).map_err(|e| e.to_string())?;
+                println!("{json}");
+                return Ok(());
+            }
+            _ => return job(&config, action, args.get(1).map(|v| (*v).to_owned())),
         }
         let rules = |name: &str| setup::sudo_rules(&config.sudo_path, name);
         let problems = setup::problems(&config, &SystemAccounts, 0, &rules);
@@ -77,7 +101,7 @@ Approved jobs, which the accounts in the job file start without asking:
             ));
         }
         setup::root_can_run(&config.sudo_path)?;
-        match action.as_str() {
+        match action {
             "serve" => serve(config),
             "setup" => {
                 let status = Command::new("systemctl")
@@ -109,6 +133,83 @@ Approved jobs, which the accounts in the job file start without asking:
                 Ok(())
             }
         }
+    }
+
+    /// Who changes the list: the admin who called `sudo`. An approved command of
+    /// an agent runs through root's own `sudo`, and is refused.
+    fn changed_by(config: &Config) -> Result<String, String> {
+        let Ok(uid) = std::env::var("SUDO_UID") else {
+            return Ok("root".into());
+        };
+        let account = uid
+            .parse()
+            .ok()
+            .filter(|uid| *uid != 0)
+            .map(|uid| SystemAccounts.by_uid(uid))
+            .transpose()?
+            .flatten()
+            .ok_or("run this yourself, with your own sudo")?;
+        if !SystemAccounts
+            .groups(&account)?
+            .contains(&config.admin_group)
+        {
+            return Err(format!(
+                "{} is not in the group {}",
+                account.name, config.admin_group
+            ));
+        }
+        Ok(account.name)
+    }
+
+    fn device(config: &Config, args: &[&str]) -> Result<(), String> {
+        std::fs::create_dir_all(&config.state_dir)
+            .map_err(|e| format!("{}: {e}", config.state_dir.display()))?;
+        let devices = Devices::new(&config.state_dir, 0);
+        match args {
+            ["add", user, public_key] => {
+                let by = changed_by(config)?;
+                let account = SystemAccounts
+                    .by_name(user)?
+                    .ok_or_else(|| format!("there is no account {user}"))?;
+                if !SystemAccounts
+                    .groups(&account)?
+                    .contains(&config.admin_group)
+                {
+                    let group = &config.admin_group;
+                    return Err(format!("{user} is not in the group {group}"));
+                }
+                let key = decode_key(public_key)?;
+                println!(
+                    "Fingerprint of the key:\n\n  {}\n",
+                    fingerprint(&key_id(&key))
+                );
+                println!("This device will approve commands as root on this machine, as {user}.");
+                print!("Does the device itself show the same fingerprint? Type yes to add it: ");
+                std::io::stdout().flush().map_err(|e| e.to_string())?;
+                let mut reply = String::new();
+                std::io::stdin()
+                    .read_line(&mut reply)
+                    .map_err(|e| e.to_string())?;
+                if reply.trim() != "yes" {
+                    return Err("nothing was added".into());
+                }
+                let device = devices.add(&account.name, &key, &by)?;
+                println!("Added {}", device.key_id);
+            }
+            ["remove", id] => {
+                let by = changed_by(config)?;
+                let id: String = id.split_whitespace().collect();
+                let device = devices.remove(&id.to_lowercase(), &by)?;
+                println!("Removed {} of {}", device.key_id, device.user);
+            }
+            _ => {
+                for d in devices.list()? {
+                    let added = d.added_at.format("%Y-%m-%dT%H:%M:%SZ");
+                    println!("{}\t{}\t{added}\tby {}", d.key_id, d.user, d.added_by);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn job(config: &Config, action: &str, value: Option<String>) -> Result<(), String> {
@@ -162,6 +263,13 @@ Approved jobs, which the accounts in the job file start without asking:
         let service = Service::new(config, host, Arc::new(SystemAccounts), 0)?;
         let listener = server::bind(&socket)?;
         println!("listening on {}", socket.display());
+        if service.remote_config().is_some() {
+            let service = std::sync::Arc::clone(&service);
+            std::thread::Builder::new()
+                .name("flow".into())
+                .spawn(move || sync::run(service))
+                .map_err(|e| format!("the exchange with Flow can't start: {e}"))?;
+        }
         server::serve(service, listener)
     }
 }

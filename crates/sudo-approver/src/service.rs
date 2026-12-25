@@ -17,15 +17,17 @@ use serde_json::json;
 
 use crate::accounts::{Account, Accounts};
 use crate::command::{one_line, prepare};
-use crate::config::Config;
+use crate::config::{Config, RemoteConfig};
+use crate::devices::Devices;
 use crate::files::{random_id, sha256};
 use crate::jobs::Jobs;
+use crate::keys::KeyStore;
 use crate::protocol::{
     to_wire_json, Status, Stream, Submit, SudoApprovalErrorFrame, SudoApprovalFinishedFrame,
     SudoApprovalRequestFrame, SudoApprovalResolvedFrame, Timestamp,
 };
-use crate::runner;
 use crate::store::{Phase, Record, Store};
+use crate::{remote, runner};
 
 /// Ended requests kept for each account, with their output: this many approved
 /// ones and as many others.
@@ -61,30 +63,36 @@ struct Sent {
 }
 
 #[derive(Default)]
-struct State {
-    records: HashMap<String, Record>,
+pub(crate) struct State {
+    pub(crate) records: HashMap<String, Record>,
     /// Connected admins.
     sessions: HashMap<u64, Session>,
     next_session: u64,
     sent: HashMap<String, Sent>,
+    /// Something for the exchange with Flow to do (`sync.rs`).
+    pub(crate) remote_changed: bool,
 }
 
 pub struct Service {
-    config: Config,
+    pub(crate) config: Config,
     host: String,
-    accounts: Arc<dyn Accounts>,
+    pub(crate) accounts: Arc<dyn Accounts>,
     /// Approved jobs, which start without asking.
     pub jobs: Arc<Jobs>,
     /// Root; the user running the tests in tests.
     trusted_uid: u32,
-    store: Store,
+    pub(crate) store: Store,
+    /// Signs for the admins of this desktop.
+    pub(crate) keys: KeyStore,
+    /// Whose signatures count here.
+    pub(crate) devices: Devices,
     /// How long to wait for a `finished_ack` before sending `finished` again.
     pub repeat_finished: Duration,
     state: Mutex<State>,
-    changed: Condvar,
+    pub(crate) changed: Condvar,
 }
 
-fn audit(event: &str, record: Option<&Record>, more: serde_json::Value) {
+pub(crate) fn audit(event: &str, record: Option<&Record>, more: serde_json::Value) {
     let mut line = json!({ "event": event, "detail": more });
     if let Some(r) = record {
         line["id"] = json!(r.id);
@@ -117,7 +125,7 @@ pub fn read_output(path: &Path, offset: u64) -> Result<String, Refusal> {
     Ok(base64::engine::general_purpose::STANDARD.encode(data))
 }
 
-fn frame_line<T: Serialize>(frame: &T) -> Option<String> {
+pub(crate) fn frame_line<T: Serialize>(frame: &T) -> Option<String> {
     to_wire_json(frame)
         .map_err(|e| eprintln!("can't encode a message: {e}"))
         .ok()
@@ -133,6 +141,8 @@ impl Service {
         let jobs = Jobs::new(&config, Arc::clone(&accounts), trusted_uid)?;
         let (store, records) = Store::open(&config.state_dir, trusted_uid)?;
         let service = Arc::new(Self {
+            keys: KeyStore::new(&config.state_dir, trusted_uid),
+            devices: Devices::new(&config.state_dir, trusted_uid),
             config,
             host,
             accounts,
@@ -147,7 +157,7 @@ impl Service {
         Ok(service)
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         // The service aborts on a panic (see the binary), so this isn't reached
         // with half a change in it.
         self.state.lock().expect("state lock")
@@ -156,7 +166,8 @@ impl Service {
     /// Takes over what an earlier run left. A used request never runs again.
     fn recover(&self, records: Vec<Record>) {
         let mut state = self.lock();
-        for record in records {
+        for mut record in records {
+            self.recover_remote(&mut record);
             let phase = record.phase;
             let id = record.id.clone();
             state.records.insert(id.clone(), record);
@@ -175,6 +186,48 @@ impl Service {
         }
     }
 
+    /// Remote approval may have been turned on or off since.
+    fn recover_remote(&self, record: &mut Record) {
+        let changed = match (&self.config.remote, &record.remote) {
+            (Some(_), None) if record.phase == Phase::Open => {
+                match self.request_frame(record).and_then(|f| self.remote_part(f)) {
+                    Ok(Some((bytes, remote))) => {
+                        record.remote = Some(remote);
+                        self.store.save_remote(&record.id, &bytes)
+                    }
+                    Ok(None) => return,
+                    Err(e) => Err(std::io::Error::other(e)),
+                }
+            }
+            (None, Some(remote)) => {
+                // Flow won't tell the agent any more.
+                let told = remote.closed || record.phase == Phase::Cancelled;
+                if record.phase.ended() && !told && !record.woken_from_here() {
+                    record.finished_unacked = record.notify_agent_id.is_some();
+                }
+                record.remote = None;
+                Ok(())
+            }
+            _ => return,
+        };
+        if let Err(e) = changed.and_then(|()| self.store.save(record)) {
+            eprintln!("can't store request {}: {e}", record.id);
+        }
+    }
+
+    pub fn remote_config(&self) -> Option<&RemoteConfig> {
+        self.config.remote.as_ref()
+    }
+
+    pub fn trusted_uid(&self) -> u32 {
+        self.trusted_uid
+    }
+
+    pub fn is_open(&self, id: &str) -> bool {
+        let state = self.lock();
+        (state.records.get(id)).is_some_and(|r| r.phase == Phase::Open)
+    }
+
     // ---- Who may do what -------------------------------------------------
 
     /// Whether the account is in the admin group at this moment.
@@ -182,7 +235,7 @@ impl Service {
         self.admin(uid).is_some()
     }
 
-    fn admin(&self, uid: u32) -> Option<Account> {
+    pub(crate) fn admin(&self, uid: u32) -> Option<Account> {
         let looked_up = self.accounts.by_uid(uid).and_then(|account| {
             let Some(account) = account else {
                 return Ok(None);
@@ -303,7 +356,7 @@ impl Service {
         argv.extend(prepared.args);
         let limit = self.config.inline_approve_max_length;
         let created_at = Utc::now();
-        let record = Record {
+        let mut record = Record {
             id: id.clone(),
             uid,
             requester: account.name,
@@ -329,19 +382,26 @@ impl Service {
             exit_code: None,
             reason: None,
             finished_unacked: false,
+            remote: None,
         };
+        let frame = request_frame(&self.host, &record, submit.script.clone());
+        let remote = self.remote_part(frame.clone()).map_err(internal)?;
+        let (bytes, remote) = remote.unzip();
+        record.remote = remote;
         self.store
-            .create(&record, submit.script.as_deref())
+            .create(&record, submit.script.as_deref(), bytes.as_deref())
             .map_err(|e| internal(e.to_string()))?;
         audit(
             "requested",
             Some(&record),
             json!({ "warnings": record.warnings }),
         );
-        if let Some(line) = self.request_line(&record) {
+        if let Some(line) = frame_line(&frame).filter(|_| self.config.local_approval) {
             self.tell_admins(&mut state, &line);
         }
         state.records.insert(id.clone(), record);
+        state.remote_changed = true;
+        self.changed.notify_all();
         self.prune(&mut state, uid);
         Ok((id, false))
     }
@@ -434,17 +494,18 @@ impl Service {
     pub fn connect(&self, uid: u32) -> Option<(u64, Receiver<String>)> {
         let mut state = self.lock();
         // Looked up under the lock, so that nothing is announced in between.
-        if !self.is_admin(uid) {
-            return None;
-        }
+        let admin = self.admin(uid)?;
         self.expire(&mut state);
         let (lines, receiver) = sync_channel(CLIENT_QUEUE);
         let mut open: Vec<&Record> = state
             .records
             .values()
-            .filter(|r| r.phase == Phase::Open)
+            .filter(|r| r.phase == Phase::Open && self.config.local_approval)
             .collect();
         open.sort_by_key(|r| r.created_at);
+        if let Some(line) = self.device_key_line(&admin) {
+            lines.try_send(line).ok()?;
+        }
         for line in open.into_iter().filter_map(|r| self.request_line(r)) {
             lines.try_send(line).ok()?;
         }
@@ -463,20 +524,25 @@ impl Service {
 
     /// Tells one client that its message was refused.
     pub fn send_error(&self, session: u64, id: &str, refusal: &Refusal) {
-        if let Some(line) = frame_line(&error_frame(id, refusal)) {
-            self.send(session, line);
+        self.send(session, &error_frame(id, refusal));
+    }
+
+    /// Answers one client.
+    pub fn send<T: Serialize>(&self, session: u64, frame: &T) {
+        if let Some(line) = frame_line(frame) {
+            self.send_line(session, line);
         }
     }
 
     /// Sends a line to one client.
-    pub fn send(&self, session: u64, line: String) {
+    pub fn send_line(&self, session: u64, line: String) {
         if let Some(s) = self.lock().sessions.get(&session) {
             // A client that doesn't read is dropped at the next announcement.
             let _ = s.lines.try_send(line);
         }
     }
 
-    /// An admin's answer. Only exactly `approve` approves.
+    /// An admin's answer at this machine. Only exactly `approve` approves.
     pub fn answer(self: &Arc<Self>, uid: u32, id: &str, decision: &str) -> Result<(), Refusal> {
         let result = self.try_answer(uid, id, decision);
         if let Err(e) = &result {
@@ -503,7 +569,24 @@ impl Service {
                 format!("you are not in the group {}", self.config.admin_group),
             );
         };
+        if !self.config.local_approval {
+            return remote::local_off();
+        }
         self.expire(&mut state);
+        self.decide(state, id, &admin, approve, None)
+    }
+
+    /// Acts on an answer that counts, by `admin` here or with a signature by
+    /// the device `key_id`. Still under the lock that it was checked under, so
+    /// that the first one wins.
+    pub(crate) fn decide(
+        self: &Arc<Self>,
+        mut state: MutexGuard<'_, State>,
+        id: &str,
+        admin: &Account,
+        approve: bool,
+        key_id: Option<String>,
+    ) -> Result<(), Refusal> {
         let Some(record) = state.records.get(id) else {
             return refuse("not_found", "there is no such request");
         };
@@ -512,13 +595,17 @@ impl Service {
         }
         let mut next = record.clone();
         next.answered_by = Some(admin.name.clone());
-        next.answered_uid = Some(uid);
+        next.answered_uid = Some(admin.uid);
+        if let Some(remote) = &mut next.remote {
+            remote.answered_with = key_id.clone();
+        }
+        let detail = json!({ "by": admin.name, "device": key_id });
         if !approve {
             next.phase = Phase::Denied;
             next.ended_at = Some(Utc::now());
-            next.finished_unacked = next.notify_agent_id.is_some();
+            next.finished_unacked = next.woken_from_here();
             self.commit(&mut state, next)?;
-            audit("denied", state.records.get(id), json!({ "by": admin.name }));
+            audit("denied", state.records.get(id), detail);
             self.tell_resolved(&mut state, id, "denied");
             self.send_finished(&mut state);
             return Ok(());
@@ -526,11 +613,7 @@ impl Service {
         // Used from here on, on disk too, whatever happens next.
         next.phase = Phase::Approved;
         self.commit(&mut state, next)?;
-        audit(
-            "approved",
-            state.records.get(id),
-            json!({ "by": admin.name }),
-        );
+        audit("approved", state.records.get(id), detail);
         self.tell_resolved(&mut state, id, "approved");
         drop(state);
 
@@ -579,7 +662,8 @@ impl Service {
         };
         {
             let mut state = self.lock();
-            let mut next = record.clone();
+            // As it is now: where it stands in Flow may have been noted since.
+            let mut next = state.records.get(id).unwrap_or(&record).clone();
             next.phase = Phase::Started;
             if let Err(e) = self.commit(&mut state, next) {
                 drop(state);
@@ -628,26 +712,33 @@ impl Service {
     // ---- Changes ---------------------------------------------------------
 
     /// Stores a change first and applies it only then.
-    fn commit(&self, state: &mut State, record: Record) -> Result<(), Refusal> {
+    pub(crate) fn commit(&self, state: &mut State, record: Record) -> Result<(), Refusal> {
         if let Err(e) = self.store.save(&record) {
             eprintln!("can't store request {}: {e}", record.id);
             return refuse("internal", format!("the change can't be stored: {e}"));
         }
         state.records.insert(record.id.clone(), record);
+        state.remote_changed = true;
         self.changed.notify_all();
         Ok(())
     }
 
     /// Ends a request. This happened, so it counts even if it can't be stored;
     /// after a restart the stored phase still keeps the command from running.
-    fn end(&self, state: &mut State, id: &str, phase: Phase, change: impl FnOnce(&mut Record)) {
+    pub(crate) fn end(
+        &self,
+        state: &mut State,
+        id: &str,
+        phase: Phase,
+        change: impl FnOnce(&mut Record),
+    ) {
         let Some(record) = state.records.get_mut(id) else {
             return;
         };
         change(record);
         record.phase = phase;
         record.ended_at = Some(Utc::now());
-        record.finished_unacked = record.notify_agent_id.is_some();
+        record.finished_unacked = record.woken_from_here();
         if let Err(e) = self.store.save(record) {
             eprintln!("can't store request {id}: {e}");
         }
@@ -656,6 +747,7 @@ impl Service {
             Some(record),
             json!({ "result": phase, "exit_code": record.exit_code, "reason": record.reason }),
         );
+        state.remote_changed = true;
         self.changed.notify_all();
         if phase == Phase::Expired {
             self.tell_resolved(state, id, "expired");
@@ -663,7 +755,7 @@ impl Service {
         self.send_finished(state);
     }
 
-    fn expire(&self, state: &mut State) {
+    pub(crate) fn expire(&self, state: &mut State) {
         let now = Utc::now();
         let due: Vec<String> = state
             .records
@@ -693,6 +785,7 @@ impl Service {
                 .records
                 .values()
                 .filter(|r| r.uid == uid && r.phase.ended() && !r.finished_unacked)
+                .filter(|r| r.remote.as_ref().is_none_or(|r| r.closed))
                 .filter(|r| r.phase.was_approved() == approved)
                 .map(|r| (r.ended_at, r.created_at, r.id.clone()))
                 .collect();
@@ -712,32 +805,21 @@ impl Service {
 
     // ---- Messages to WorkFort --------------------------------------------
 
-    fn request_line(&self, record: &Record) -> Option<String> {
-        let script = self
-            .store
-            .script(record)
-            .map_err(|e| eprintln!("not showing request {}: {e}", record.id))
-            .ok()?;
-        frame_line(&SudoApprovalRequestFrame {
-            r#type: "request".into(),
-            id: record.id.clone(),
-            host: self.host.clone(),
-            requester: record.requester.clone(),
-            cwd: record.target.cwd.to_string_lossy().into_owned(),
-            executable: record.target.executable.to_string_lossy().into_owned(),
-            argv: record.argv.clone(),
-            script,
-            warnings: record.warnings.clone(),
-            inline_approve: record.inline_approve,
-            expires_at: record.expires_at.map(timestamp),
-            created_at: Some(timestamp(record.created_at)),
-            notify_agent_id: record.notify_agent_id.clone(),
-            // There is no preparation step.
-            details: None,
-        })
+    /// The request with the service's own copy of the script.
+    fn request_frame(&self, record: &Record) -> Result<SudoApprovalRequestFrame, String> {
+        let script = self.store.script(record)?;
+        Ok(request_frame(&self.host, record, script))
     }
 
-    fn tell_resolved(&self, state: &mut State, id: &str, outcome: &str) {
+    fn request_line(&self, record: &Record) -> Option<String> {
+        let frame = self
+            .request_frame(record)
+            .map_err(|e| eprintln!("not showing request {}: {e}", record.id))
+            .ok()?;
+        frame_line(&frame)
+    }
+
+    pub(crate) fn tell_resolved(&self, state: &mut State, id: &str, outcome: &str) {
         let line = frame_line(&SudoApprovalResolvedFrame {
             r#type: "resolved".into(),
             id: id.to_owned(),
@@ -804,6 +886,26 @@ impl Service {
     }
 }
 
+fn request_frame(host: &str, record: &Record, script: Option<String>) -> SudoApprovalRequestFrame {
+    SudoApprovalRequestFrame {
+        r#type: "request".into(),
+        id: record.id.clone(),
+        host: host.to_owned(),
+        requester: record.requester.clone(),
+        cwd: record.target.cwd.to_string_lossy().into_owned(),
+        executable: record.target.executable.to_string_lossy().into_owned(),
+        argv: record.argv.clone(),
+        script,
+        warnings: record.warnings.clone(),
+        inline_approve: record.inline_approve,
+        expires_at: record.expires_at.map(timestamp),
+        created_at: Some(timestamp(record.created_at)),
+        notify_agent_id: record.notify_agent_id.clone(),
+        // There is no preparation step.
+        details: None,
+    }
+}
+
 fn finished_line(record: &Record) -> Option<String> {
     let result = match record.phase {
         Phase::Completed => "completed",
@@ -839,6 +941,7 @@ fn not_open(record: &Record) -> String {
         Phase::Denied => "denied",
         Phase::Expired => "expired",
         Phase::Cancelled => "withdrawn",
+        Phase::NotRun if record.answered_by.is_none() => "closed after answers that weren't valid",
         _ => "approved",
     };
     match &record.answered_by {

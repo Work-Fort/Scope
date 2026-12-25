@@ -15,6 +15,8 @@
 //!   twice.
 //! - A job that an admin approved once starts without asking, from files that
 //!   only root can change and with inputs that match what the job file allows.
+//! - An answer from another device counts only with a valid signature by a
+//!   device on this machine's own list (`remote.rs`). Flow only carries it.
 //! - Anything unknown, unreadable or changed means that nothing runs.
 #![cfg(target_os = "linux")]
 
@@ -22,13 +24,18 @@ pub mod accounts;
 pub mod client;
 pub mod command;
 pub mod config;
+pub mod devices;
 pub mod files;
+pub mod flow;
 pub mod job_file;
 pub mod jobs;
+pub mod keys;
 pub mod process;
 pub mod protocol;
+pub mod remote;
 pub mod runner;
 pub mod server;
 pub mod service;
 pub mod setup;
 pub mod store;
+pub mod sync;

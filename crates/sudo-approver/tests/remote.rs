@@ -1,0 +1,1106 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Answers signed by approvers' devices, through a made-up Flow that follows
+//! the workflow of `flow-template` and, like the real one, checks no signature.
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Barrier, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use common::*;
+use serde_json::{json, Value};
+use sudo_approver::devices::Devices;
+use sudo_approver::files::sha256;
+use sudo_approver::flow::{Error, Flow, Item, NewItem, OPEN_STEPS};
+use sudo_approver::keys::{verify, SigningKey, ALGORITHM};
+use sudo_approver::remote::Answer;
+use sudo_approver::sync::{flow_template, pause, reconcile, REFUSAL_FIELD};
+use workfort_proto::workfort::flow::v1::ApprovalSignature;
+
+const REMOTE: &str = r#"
+[remote]
+machine_id = "web-1"
+flow_url = "https://flow.example"
+flow_instance = "ins_1"
+token_file = "/etc/token"
+"#;
+const REMOTE_ONLY: &str = r#"local_approval = false
+[remote]
+machine_id = "web-1"
+flow_url = "https://flow.example"
+flow_instance = "ins_1"
+token_file = "/etc/token"
+"#;
+const REMOTE_BUSY: &str = r#"max_requests_per_window = 100
+[remote]
+machine_id = "web-1"
+flow_url = "https://flow.example"
+flow_instance = "ins_1"
+token_file = "/etc/token"
+"#;
+const REMOTE_EXPIRING: &str = r#"expires_after_seconds = 1
+[remote]
+machine_id = "web-1"
+flow_url = "https://flow.example"
+flow_instance = "ins_1"
+token_file = "/etc/token"
+"#;
+
+#[derive(Default, Clone)]
+struct FakeItem {
+    step: String,
+    fields: HashMap<String, String>,
+    files: Vec<(String, Vec<u8>)>,
+    answers: Vec<Answer>,
+}
+
+#[derive(Default)]
+struct State {
+    items: Vec<FakeItem>,
+    down: bool,
+    /// Leaves every item out of the list of open ones.
+    unlisted: bool,
+    /// Breaks the connection at the next call of this name: before Flow does
+    /// it, or only before it answers.
+    fail: Option<(&'static str, bool)>,
+    /// Agents woken by the rule, with the step.
+    wakes: Vec<(String, String)>,
+    transitions: Vec<Value>,
+}
+
+struct FakeFlow(Mutex<State>);
+
+fn broken() -> Error {
+    Error::Unavailable("connection reset".into())
+}
+
+fn index(id: &str) -> usize {
+    id.strip_prefix("wi_").unwrap().parse().unwrap()
+}
+
+impl State {
+    fn enter(&mut self, n: usize, step: &str, waking: &[&str]) {
+        let item = &mut self.items[n];
+        item.step = step.into();
+        let agent = item.fields.get("notify_agent_id").cloned();
+        if let Some(agent) = agent.filter(|_| waking.contains(&step)) {
+            self.wakes.push((agent, step.into()));
+        }
+    }
+}
+
+impl FakeFlow {
+    fn new(m: &Machine) -> Self {
+        let made = flow_template(m.service.remote_config().unwrap(), "role-1");
+        let transitions = made["template"]["transitions"].as_array().unwrap().clone();
+        // The rule of the template, which this can't evaluate.
+        assert!(made["rules"][0]["when"]
+            .as_str()
+            .unwrap()
+            .starts_with(r#"to_step in ["completed","denied","expired","not_run"] &&"#));
+        Self(Mutex::new(State {
+            transitions,
+            ..State::default()
+        }))
+    }
+
+    /// One call to Flow, which may be away or break off.
+    fn on<T>(
+        &self,
+        name: &str,
+        f: impl FnOnce(&mut State) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut state = self.0.lock().unwrap();
+        if state.down {
+            return Err(broken());
+        }
+        let fail = state.fail.filter(|(n, _)| *n == name);
+        if fail.is_some() {
+            state.fail = None;
+        }
+        if fail.is_some_and(|(_, done)| !done) {
+            return Err(broken());
+        }
+        let result = f(&mut state);
+        if fail.is_some() {
+            return Err(broken());
+        }
+        result
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+
+    fn steps(&self) -> Vec<String> {
+        self.state().items.iter().map(|i| i.step.clone()).collect()
+    }
+
+    fn wakes(&self) -> Vec<(String, String)> {
+        self.state().wakes.clone()
+    }
+
+    /// The request that an approver sees at the gate.
+    fn shown(&self, n: usize) -> Vec<u8> {
+        let item = self.state().items[n].clone();
+        assert_eq!(item.step, "waiting");
+        assert_eq!(item.files.len(), 1, "attached once");
+        let bytes = item.files[0].1.clone();
+        assert_eq!(item.fields["request_sha256"], sha256(&bytes));
+        bytes
+    }
+
+    /// Whatever an approver sends, Flow moves the item out of the gate.
+    fn decide(&self, n: usize, decision: &str, signature: Option<ApprovalSignature>) {
+        let mut state = self.state();
+        let id = format!("apr_{}", state.items[n].answers.len());
+        let item = &mut state.items[n];
+        assert_eq!(item.step, "waiting");
+        item.answers.push(Answer {
+            id,
+            decision: decision.into(),
+            signature,
+        });
+        let step = if decision == "approved" {
+            "approved"
+        } else {
+            "refused"
+        };
+        state.enter(n, step, &[]);
+    }
+}
+
+impl Flow for FakeFlow {
+    fn open_items(&self) -> Result<Vec<Item>, Error> {
+        self.on("open_items", |s| {
+            let open =
+                |i: &&(usize, &FakeItem)| !s.unlisted && OPEN_STEPS.contains(&i.1.step.as_str());
+            let all: Vec<_> = s.items.iter().enumerate().collect();
+            Ok(all.iter().filter(open).map(|(n, i)| view(*n, i)).collect())
+        })
+    }
+    fn item(&self, id: &str) -> Result<Option<Item>, Error> {
+        self.on("item", |s| {
+            Ok(s.items.get(index(id)).map(|i| view(index(id), i)))
+        })
+    }
+    fn create(&self, item: &NewItem) -> Result<String, Error> {
+        self.on("create", |s| {
+            s.items.push(FakeItem {
+                step: "draft".into(),
+                fields: item
+                    .fields
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.clone()))
+                    .collect(),
+                ..FakeItem::default()
+            });
+            Ok(format!("wi_{}", s.items.len() - 1))
+        })
+    }
+    fn attachments(&self, item: &str) -> Result<Vec<(String, u64)>, Error> {
+        self.on("attachments", |s| {
+            let files = s.items[index(item)].files.iter();
+            Ok(files.map(|(n, b)| (n.clone(), b.len() as u64)).collect())
+        })
+    }
+    fn attach(&self, item: &str, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        self.on("attach", |s| {
+            let files = &mut s.items[index(item)].files;
+            files.push((name.into(), bytes.into()));
+            Ok(())
+        })
+    }
+    fn set_field(&self, item: &str, name: &str, value: &str) -> Result<(), Error> {
+        self.on("set_field", |s| {
+            let fields = &mut s.items[index(item)].fields;
+            fields.insert(name.into(), value.into());
+            Ok(())
+        })
+    }
+    fn transition(&self, item: &str, key: &str, reason: &str) -> Result<(), Error> {
+        self.on("transition", |s| {
+            let n = index(item);
+            let from = s.items[n].step.clone();
+            let found = s.transitions.iter().find(|t| t["key"] == key).cloned();
+            let to = found
+                .filter(|_| key.starts_with(&format!("{from}_")))
+                .map(|t| t["to_step_id"].as_str().unwrap().to_owned())
+                .ok_or_else(|| Error::Refused(422, format!("no {key} from {from}")))?;
+            let to = to.strip_prefix("stp_sudo_web-1_").unwrap().to_owned();
+            // Leaving a gate takes an approval, or a reason to close.
+            let decided = ["approved", "refused"].contains(&to.as_str());
+            if from == "waiting" && (decided || reason.is_empty()) {
+                return Err(Error::Refused(422, "the gate needs an approval".into()));
+            }
+            s.enter(n, &to, &["completed", "denied", "expired", "not_run"]);
+            Ok(())
+        })
+    }
+    fn last_answer(&self, item: &str) -> Result<Option<Answer>, Error> {
+        self.on("last_answer", |s| {
+            Ok(s.items[index(item)].answers.last().cloned())
+        })
+    }
+}
+
+fn view(n: usize, item: &FakeItem) -> Item {
+    let field = |name: &str| item.fields.get(name).cloned().unwrap_or_default();
+    Item {
+        id: format!("wi_{n}"),
+        step: item.step.clone(),
+        machine_id: field("machine_id"),
+        request_id: field("request_id"),
+        request_sha256: field("request_sha256"),
+        last_refusal: field(REFUSAL_FIELD),
+    }
+}
+
+fn key() -> SigningKey {
+    SigningKey::from_pkcs8(&SigningKey::generate().unwrap()).unwrap()
+}
+
+/// What a device signs: for this request, unless `change` makes it another one.
+fn signed(
+    key: &SigningKey,
+    request: &[u8],
+    decision: &str,
+    change: impl FnOnce(&mut Value),
+) -> Option<ApprovalSignature> {
+    let r: Value = serde_json::from_slice(request).unwrap();
+    let mut statement = json!({
+        "version": 1, "purpose": "workfort-remote-approval", "machine_id": r["machine_id"],
+        "request_id": r["id"], "request_sha256": sha256(request), "decision": decision,
+    });
+    change(&mut statement);
+    let statement = statement.to_string().into_bytes();
+    Some(ApprovalSignature {
+        key_id: key.key_id.clone(),
+        algorithm: ALGORITHM.into(),
+        signature: key.sign(&statement).unwrap(),
+        statement,
+    })
+}
+
+/// A server with one enrolled device, of ann.
+struct Setup {
+    m: Machine,
+    flow: FakeFlow,
+    devices: Devices,
+    phone: SigningKey,
+    program: String,
+    count: std::path::PathBuf,
+}
+
+impl Setup {
+    fn new(extra: &'static str) -> Self {
+        let m = Machine::with(extra, Duration::from_secs(60));
+        let flow = FakeFlow::new(&m);
+        let devices = Devices::new(&m.path("state"), me());
+        let phone = key();
+        devices.add("ann", &phone.public_key, "ann").unwrap();
+        let count = m.path("count");
+        let program = m.program("tool", &format!("echo x >> {}", count.display()));
+        Self {
+            m,
+            flow,
+            devices,
+            phone,
+            program,
+            count,
+        }
+    }
+
+    fn submit(&self) -> String {
+        let submit = json!({ "argv": [self.program], "notify_agent_id": "agent-1" });
+        self.m.connect(BOT).submit_with(submit)
+    }
+
+    fn sync(&self) {
+        // Until nothing is left to do; what a running command changes comes later.
+        for _ in 0..4 {
+            reconcile(&self.m.service, &self.flow).unwrap();
+        }
+    }
+
+    fn approve(&self, n: usize, key: &SigningKey) {
+        let signature = signed(key, &self.flow.shown(n), "approve", |_| {});
+        self.flow.decide(n, "approved", signature);
+        self.sync();
+    }
+
+    fn state(&self, id: &str) -> String {
+        self.m.connect(BOT).state(id)
+    }
+
+    fn runs(&self) -> usize {
+        std::fs::read_to_string(&self.count).map_or(0, |t| t.lines().count())
+    }
+
+    fn ends(&self, id: &str) -> Value {
+        let status = self.m.connect(BOT).wait(id);
+        self.sync();
+        status
+    }
+
+    /// The answer didn't count: nothing ran, and approvers can answer again.
+    fn asked_again(&self, id: &str, why: &str) {
+        assert_eq!(self.state(id), "open", "{why}");
+        assert_eq!(self.runs(), 0, "{why}");
+        assert_eq!(self.flow.steps(), ["waiting"], "{why}");
+        let said = self.flow.state().items[0].fields[REFUSAL_FIELD].clone();
+        assert!(said.contains(why), "{said:?} should have {why:?}");
+    }
+}
+
+#[test]
+fn a_signed_approval_runs_the_command_once() {
+    let s = Setup::new(REMOTE_ONLY);
+    let id = s.submit();
+    s.sync();
+    let request: Value = serde_json::from_slice(&s.flow.shown(0)).unwrap();
+    assert_eq!(
+        (&request["version"], &request["machine_id"], &request["id"]),
+        (&json!(1), &json!("web-1"), &json!(id))
+    );
+    assert_eq!(request["argv"], json!([s.program]));
+    assert_eq!(
+        (&request["host"], &request["requester"]),
+        (&json!("pc"), &json!("bot"))
+    );
+    s.approve(0, &s.phone);
+    let status = s.ends(&id);
+    assert_eq!(
+        (
+            &status["state"],
+            &status["answered_by"],
+            &status["exit_code"]
+        ),
+        (&json!("completed"), &json!("ann"), &json!(0))
+    );
+    assert_eq!(s.runs(), 1);
+    assert_eq!(s.flow.steps(), ["completed"]);
+    assert_eq!(s.flow.wakes(), [("agent-1".into(), "completed".into())]);
+}
+
+#[test]
+fn a_signed_denial_runs_nothing() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    let signature = signed(&s.phone, &s.flow.shown(0), "deny", |_| {});
+    s.flow.decide(0, "rejected", signature);
+    s.sync();
+    assert_eq!(s.ends(&id)["state"], "denied");
+    assert_eq!((s.runs(), s.flow.steps()), (0, vec!["denied".into()]));
+    assert_eq!(s.flow.wakes(), [("agent-1".into(), "denied".into())]);
+}
+
+/// Sends one answer that must not count, for either decision, and then a valid
+/// one, which must.
+fn refused(why: &str, bad: impl Fn(&Setup, &[u8], &str) -> Option<ApprovalSignature>) {
+    for (signed_as, sent_as) in [("approve", "approved"), ("deny", "rejected")] {
+        let s = Setup::new(REMOTE);
+        let id = s.submit();
+        s.sync();
+        let signature = bad(&s, &s.flow.shown(0), signed_as);
+        s.flow.decide(0, sent_as, signature);
+        s.sync();
+        s.asked_again(&id, why);
+        s.approve(0, &s.phone);
+        assert_eq!(s.ends(&id)["state"], "completed");
+        assert_eq!((s.runs(), s.flow.steps()), (1, vec!["completed".into()]));
+    }
+}
+
+#[test]
+fn forged_signatures_do_not_count() {
+    // Another key's signature under the enrolled key's name.
+    refused("the signature is not valid", |s, request, decision| {
+        let mut forged = signed(&key(), request, decision, |_| {})?;
+        forged.key_id = s.phone.key_id.clone();
+        Some(forged)
+    });
+    // A real signature, over other bytes.
+    refused("the signature is not valid", |s, request, decision| {
+        let mut forged = signed(&s.phone, request, decision, |_| {})?;
+        forged.statement.push(b' ');
+        Some(forged)
+    });
+    refused("the signature is not valid", |s, request, decision| {
+        let mut forged = signed(&s.phone, request, decision, |_| {})?;
+        forged.algorithm = "none".into();
+        Some(forged)
+    });
+    refused("no signature", |_, _, _| None);
+}
+
+#[test]
+fn an_unknown_device_does_not_count_and_a_valid_answer_after_it_does() {
+    refused("not on this machine's list", |_, request, decision| {
+        signed(&key(), request, decision, |_| {})
+    });
+}
+
+#[test]
+fn an_answer_to_something_else_does_not_count() {
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 7] = [
+        ("another machine", |s| s["machine_id"] = json!("web-2")),
+        ("another request", |s| s["request_id"] = json!("other")),
+        ("differs", |s| s["request_sha256"] = json!(sha256(b"other"))),
+        ("not an answer", |s| {
+            s["purpose"] = json!("workfort-remote-job")
+        }),
+        ("not an answer", |s| s["version"] = json!(2)),
+        ("neither", |s| s["decision"] = json!("Approve")),
+        ("neither", |s| s["decision"] = json!("")),
+    ];
+    for (why, change) in changes {
+        refused(why, move |s, request, decision| {
+            signed(&s.phone, request, decision, change)
+        });
+    }
+    // Signed the other way round than Flow took it.
+    refused(
+        "differs from the one given in Flow",
+        |s, request, decision| {
+            let other = if decision == "deny" {
+                "approve"
+            } else {
+                "deny"
+            };
+            signed(&s.phone, request, other, |_| {})
+        },
+    );
+}
+
+#[test]
+fn a_replayed_answer_does_not_count() {
+    let s = Setup::new(REMOTE);
+    let first = s.submit();
+    s.sync();
+    let old = signed(&s.phone, &s.flow.shown(0), "approve", |_| {});
+    s.flow.decide(0, "approved", old.clone());
+    s.sync();
+    s.ends(&first);
+    assert_eq!(s.runs(), 1);
+    // The same command again: another request.
+    let second = s.submit();
+    assert_ne!(first, second);
+    s.sync();
+    s.flow.decide(1, "approved", old);
+    s.sync();
+    assert_eq!((s.state(&second).as_str(), s.runs()), ("open", 1));
+    assert_eq!(s.flow.steps(), ["completed", "waiting"]);
+}
+
+#[test]
+fn a_request_changed_in_flow_does_not_count() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    // Flow shows the approver something harmless, and a hash that fits it.
+    let mut request: Value = serde_json::from_slice(&s.flow.shown(0)).unwrap();
+    request["argv"] = json!(["/usr/bin/true"]);
+    let changed = request.to_string().into_bytes();
+    s.flow
+        .decide(0, "approved", signed(&s.phone, &changed, "approve", |_| {}));
+    s.sync();
+    s.asked_again(&id, "differs from the one made here");
+}
+
+#[test]
+fn a_removed_device_does_not_count() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    s.devices.remove(&s.phone.key_id, "ann").unwrap();
+    s.approve(0, &s.phone);
+    s.asked_again(&id, "not on this machine's list");
+}
+
+#[test]
+fn a_device_of_a_former_admin_does_not_count() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    s.m.groups(ANN, vec!["ann"]);
+    s.approve(0, &s.phone);
+    s.asked_again(&id, "not an admin");
+    // Nor does one whose account is gone.
+    s.m.accounts.lock().unwrap().remove(&ANN);
+    s.approve(0, &s.phone);
+    s.asked_again(&id, "not an admin");
+}
+
+#[test]
+fn three_invalid_answers_end_the_request() {
+    let mut s = Setup::new(REMOTE);
+    let mut ann = s.m.connect(ANN);
+    let id = s.submit();
+    ann.expect("request");
+    s.sync();
+    for n in 1..=3 {
+        s.flow.decide(
+            0,
+            "approved",
+            signed(&key(), &s.flow.shown(0), "approve", |_| {}),
+        );
+        if n == 2 {
+            // Stopped between judging the answer and asking again: counted once.
+            s.flow.state().fail = Some(("transition", false));
+            assert!(reconcile(&s.m.service, &s.flow).is_err());
+            s.m.restart();
+            ann = s.m.connect(ANN);
+            ann.expect("request");
+        }
+        s.sync();
+    }
+    let status = s.ends(&id);
+    assert_eq!(status["state"], "not_run");
+    assert!(status["reason"].as_str().unwrap().contains("not valid"));
+    assert_eq!((s.runs(), s.flow.steps()), (0, vec!["not_run".into()]));
+    assert_eq!(s.flow.wakes(), [("agent-1".into(), "not_run".into())]);
+    // It can't be answered here either any more, and Flow has told the agent.
+    assert_eq!(ann.expect("resolved")["outcome"], "not_run");
+    ann.answer(&id, "approve");
+    assert_eq!(ann.expect("error")["code"], "not_open");
+    ann.silent();
+}
+
+#[test]
+fn requests_wait_while_flow_is_away_for_days() {
+    let mut s = Setup::new(REMOTE_ONLY);
+    let filed = s.submit();
+    s.sync();
+    s.flow.state().down = true;
+    let unfiled =
+        s.m.connect(BOT)
+            .submit_with(json!({ "argv": [s.program, "2"] }));
+    assert!(reconcile(&s.m.service, &s.flow).is_err());
+    let days_ago = (chrono::Utc::now() - chrono::TimeDelta::days(3)).to_rfc3339();
+    for id in [&filed, &unfiled] {
+        s.m.set(id, "created_at", json!(days_ago));
+    }
+    s.m.restart();
+    assert!(reconcile(&s.m.service, &s.flow).is_err());
+    assert_eq!(
+        (s.state(&filed), s.state(&unfiled)),
+        ("open".into(), "open".into())
+    );
+    // Answered just before Flow went away: found on the way back.
+    let signature = signed(&s.phone, &s.flow.shown(0), "approve", |_| {});
+    s.flow.decide(0, "approved", signature);
+    s.flow.state().down = false;
+    s.sync();
+    assert_eq!(s.ends(&filed)["state"], "completed");
+    assert_eq!(s.flow.steps(), ["completed", "waiting"]);
+    s.approve(1, &s.phone);
+    assert_eq!(s.ends(&unfiled)["state"], "completed");
+    assert_eq!(s.runs(), 2);
+}
+
+#[test]
+fn half_made_items_are_finished_or_closed_after_a_restart() {
+    for call in ["create", "attachments", "attach", "transition"] {
+        for done in [false, true] {
+            for withdraw in [false, true] {
+                let what = format!("{call}, done: {done}, withdrawn: {withdraw}");
+                let mut s = Setup::new(REMOTE);
+                let id = s.submit();
+                s.flow.state().fail = Some((call, done));
+                assert!(reconcile(&s.m.service, &s.flow).is_err(), "{what}");
+                s.m.restart();
+                if withdraw {
+                    s.m.connect(BOT).ask(json!({ "type": "cancel", "id": id }));
+                    s.sync();
+                    let steps = s.flow.steps();
+                    assert!(steps.iter().all(|s| s == "withdrawn"), "{what}: {steps:?}");
+                    assert_eq!(s.flow.wakes(), [], "{what}");
+                } else {
+                    s.sync();
+                    assert_eq!(s.flow.steps(), ["waiting"], "{what}");
+                    s.approve(0, &s.phone);
+                    assert_eq!(s.ends(&id)["state"], "completed", "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_close_that_got_no_answer_is_not_repeated() {
+    let mut s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    s.m.connect(BOT).ask(json!({ "type": "cancel", "id": id }));
+    s.flow.state().fail = Some(("transition", true));
+    assert!(reconcile(&s.m.service, &s.flow).is_err());
+    s.m.restart();
+    s.sync();
+    assert_eq!(s.flow.steps(), ["withdrawn"]);
+}
+
+#[test]
+fn leftovers_and_copies_are_closed_and_other_machines_left_alone() {
+    let s = Setup::new(REMOTE);
+    let item = |machine: &str| NewItem {
+        title: "x".into(),
+        description: String::new(),
+        fields: vec![
+            ("machine_id", machine.into()),
+            ("request_id", "gone".into()),
+        ],
+    };
+    s.flow.create(&item("web-1")).unwrap();
+    s.flow.create(&item("web-2")).unwrap();
+    s.sync();
+    assert_eq!(s.flow.steps(), ["withdrawn", "draft"]);
+}
+
+/// Whether the next pass waits for a hint or for its time.
+fn rests(s: &Setup) -> bool {
+    let (since, limit) = (Instant::now(), Duration::from_millis(100));
+    s.m.service.wait_remote_change(limit);
+    since.elapsed() >= limit
+}
+
+#[test]
+fn an_item_whose_fields_were_changed_in_flow_is_still_the_requests() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    for name in ["machine_id", "request_id", "request_sha256"] {
+        let fields = &mut s.flow.state().items[0].fields;
+        fields.insert(name.into(), "other".into());
+    }
+    s.m.service.wait_remote_change(Duration::ZERO);
+    s.sync();
+    assert!(rests(&s), "no pass right after the other");
+    assert_eq!(
+        s.flow.steps(),
+        ["waiting"],
+        "neither closed nor filed again"
+    );
+    let request = s.flow.state().items[0].files[0].1.clone();
+    // An answer that doesn't count is still sent back, and a valid one counts.
+    s.flow
+        .decide(0, "approved", signed(&key(), &request, "approve", |_| {}));
+    s.sync();
+    s.asked_again(&id, "not on this machine's list");
+    s.flow
+        .decide(0, "approved", signed(&s.phone, &request, "approve", |_| {}));
+    s.sync();
+    assert_eq!(s.ends(&id)["state"], "completed");
+    assert_eq!((s.runs(), s.flow.steps()), (1, vec!["completed".into()]));
+}
+
+#[test]
+fn an_open_item_missing_from_the_list_is_looked_for_after_a_pause() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    s.m.service.wait_remote_change(Duration::ZERO);
+    s.flow.state().unlisted = true;
+    for _ in 0..4 {
+        let result = reconcile(&s.m.service, &s.flow);
+        assert!(matches!(result, Err(Error::Refused(..))), "{result:?}");
+    }
+    assert!(rests(&s), "no pass right after the other");
+    assert_eq!((s.state(&id).as_str(), s.flow.steps().len()), ("open", 1));
+    s.flow.state().unlisted = false;
+    s.approve(0, &s.phone);
+    assert_eq!(s.ends(&id)["state"], "completed");
+}
+
+#[test]
+fn a_hint_ends_the_pause_after_a_refused_call_but_not_at_once() {
+    let s = Setup::new(REMOTE);
+    let refused = Error::Refused(422, "no".into());
+    s.m.service.remote_changed();
+    let since = Instant::now();
+    pause(&s.m.service, &refused, Duration::from_secs(20));
+    let took = since.elapsed();
+    assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(10));
+}
+
+#[test]
+fn a_reason_is_noted_once_while_flow_refuses_to_ask_again() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    s.flow.decide(0, "approved", None);
+    let transitions = std::mem::take(&mut s.flow.state().transitions);
+    assert!(reconcile(&s.m.service, &s.flow).is_err());
+    // A second change of the field would break the connection.
+    s.flow.state().fail = Some(("set_field", false));
+    let result = reconcile(&s.m.service, &s.flow);
+    assert!(matches!(result, Err(Error::Refused(422, _))), "{result:?}");
+    s.flow.state().fail = None;
+    s.flow.state().transitions = transitions;
+    s.sync();
+    s.asked_again(&id, "no signature");
+}
+
+#[test]
+fn an_item_closed_by_someone_else_answers_nothing() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    for n in 0..3 {
+        s.sync();
+        assert_eq!(s.state(&id), "open");
+        assert_eq!(s.flow.steps()[n], "waiting");
+        s.flow.state().items[n].step = "completed".into();
+    }
+    s.sync();
+    assert_eq!((s.state(&id).as_str(), s.runs()), ("not_run", 0));
+}
+
+#[test]
+fn local_and_remote_answers_at_once_run_it_once() {
+    let s = Setup::new(REMOTE_BUSY);
+    let mut winners = HashMap::new();
+    for round in 0..20 {
+        let mut ann = s.m.connect(ANN);
+        let submit = json!({ "argv": [s.program, round.to_string()], "notify_agent_id": "a" });
+        let id = s.m.connect(BOT).submit_with(submit);
+        ann.expect("request");
+        s.sync();
+        let signature = signed(&s.phone, &s.flow.shown(round), "approve", |_| {});
+        s.flow.decide(round, "approved", signature);
+        let barrier = Barrier::new(2);
+        // Either side comes first now and then, and often they collide.
+        let late = 40 * (round as u64 / 2);
+        let (local, remote) = if round % 2 == 0 { (late, 0) } else { (0, late) };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                std::thread::sleep(Duration::from_micros(remote));
+                reconcile(&s.m.service, &s.flow).unwrap();
+            });
+            barrier.wait();
+            std::thread::sleep(Duration::from_micros(local));
+            ann.answer(&id, "approve");
+        });
+        assert_eq!(ann.expect("resolved")["outcome"], "approved");
+        assert_eq!(s.ends(&id)["state"], "completed");
+        assert_eq!(s.runs(), round + 1, "once each");
+        let step = s.flow.steps()[round].clone();
+        // Exactly one side wakes the agent.
+        let from_flow = s.flow.wakes().len();
+        s.flow.state().wakes.clear();
+        match step.as_str() {
+            "answered_locally" => {
+                assert_eq!(from_flow, 0);
+                ann.expect("finished");
+                ann.send(json!({ "type": "finished_ack", "id": id }));
+                // Answered after the message before it.
+                ann.send(json!({ "type": "?" }));
+                ann.expect("error");
+            }
+            "completed" => {
+                assert_eq!(from_flow, 1);
+                assert_eq!(ann.expect("error")["code"], "not_open");
+                ann.silent();
+            }
+            other => panic!("{other}"),
+        }
+        *winners.entry(step).or_insert(0) += 1;
+    }
+    println!("who came first: {winners:?}");
+}
+
+#[test]
+fn exactly_one_side_wakes_the_agent() {
+    // Answered at the machine: closed at once, while the command still runs.
+    let s = Setup::new(REMOTE);
+    let mut ann = s.m.connect(ANN);
+    let slow = s.m.program("slow", "sleep 0.5");
+    let submit = json!({ "argv": [slow], "notify_agent_id": "agent-1" });
+    let id = s.m.connect(BOT).submit_with(submit);
+    ann.expect("request");
+    s.sync();
+    ann.answer(&id, "approve");
+    ann.expect("resolved");
+    s.sync();
+    assert_eq!(
+        (s.state(&id).as_str(), s.flow.steps()),
+        ("running", vec!["answered_locally".into()])
+    );
+    assert_eq!(ann.expect("finished")["result"], "completed");
+    let denied = s.submit();
+    ann.expect("request");
+    s.sync();
+    ann.answer(&denied, "deny");
+    ann.expect("resolved");
+    assert_eq!(ann.expect("finished")["result"], "denied");
+    s.sync();
+    assert_eq!(s.flow.steps(), ["answered_locally", "answered_locally"]);
+    // Withdrawn: nobody.
+    let id = s.submit();
+    ann.expect("request");
+    s.sync();
+    s.m.connect(BOT).ask(json!({ "type": "cancel", "id": id }));
+    assert_eq!(ann.expect("resolved")["outcome"], "cancelled");
+    s.sync();
+    assert_eq!(s.flow.steps()[2], "withdrawn");
+    assert_eq!(s.flow.wakes(), []);
+    // Answered by a device: Flow, and the popup here closes.
+    let id = s.submit();
+    ann.expect("request");
+    s.sync();
+    s.approve(3, &s.phone);
+    assert_eq!(ann.expect("resolved")["outcome"], "approved");
+    s.ends(&id);
+    assert_eq!(s.flow.wakes(), [("agent-1".into(), "completed".into())]);
+    ann.silent();
+}
+
+#[test]
+fn flow_tells_of_an_expired_request_even_if_it_was_away() {
+    for away in [false, true] {
+        let s = Setup::new(REMOTE_EXPIRING);
+        let mut ann = s.m.connect(ANN);
+        s.flow.state().down = away;
+        let id = s.submit();
+        ann.expect("request");
+        assert_eq!(reconcile(&s.m.service, &s.flow).is_err(), away);
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(s.state(&id), "expired");
+        s.flow.state().down = false;
+        s.sync();
+        assert_eq!(s.flow.steps(), ["expired"]);
+        assert_eq!(s.flow.wakes(), [("agent-1".into(), "expired".into())]);
+        assert_eq!(ann.expect("resolved")["outcome"], "expired");
+        ann.silent();
+    }
+}
+
+#[test]
+fn what_changed_since_the_request_still_stops_it() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    s.m.program("tool", "echo other");
+    s.approve(0, &s.phone);
+    let status = s.ends(&id);
+    assert_eq!(status["state"], "not_run");
+    assert_eq!((s.runs(), s.flow.steps()), (0, vec!["not_run".into()]));
+}
+
+#[test]
+fn a_server_without_local_approval_takes_no_click() {
+    let s = Setup::new(REMOTE_ONLY);
+    let mut ann = s.m.connect(ANN);
+    let id = s.submit();
+    ann.silent();
+    ann.answer(&id, "approve");
+    assert_eq!(ann.expect("error")["code"], "local_approval_off");
+    s.m.connect(ANN).silent();
+    assert_eq!((s.state(&id).as_str(), s.runs()), ("open", 0));
+}
+
+#[test]
+fn turning_remote_approval_on_or_off_keeps_open_requests() {
+    let mut m = Machine::new();
+    let id = m.connect(BOT).submit(&["true"]);
+    m.extra = REMOTE;
+    m.restart();
+    let flow = FakeFlow::new(&m);
+    reconcile(&m.service, &flow).unwrap();
+    flow.shown(0);
+    m.extra = "";
+    m.restart();
+    let mut ann = m.connect(ANN);
+    assert_eq!(ann.expect("request")["id"], id);
+    ann.answer(&id, "approve");
+    assert_eq!(m.connect(BOT).wait(&id)["state"], "completed");
+}
+
+// ---- Signing at the desktop ----------------------------------------------
+
+/// Reads a message with bytes: `device_key` or `signed`.
+fn raw(client: &mut Client) -> Value {
+    use std::io::BufRead;
+    let mut line = String::new();
+    client.0.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+fn bytes(message: &Value, field: &str) -> Vec<u8> {
+    STANDARD.decode(message[field].as_str().unwrap()).unwrap()
+}
+
+fn sign(client: &mut Client, request: &[u8], decision: &str) -> Value {
+    let request = STANDARD.encode(request);
+    client.ask(json!({ "type": "sign", "request": request, "decision": decision }))
+}
+
+const REQUEST: &[u8] =
+    br#"{ "version":1, "machine_id":"web-1","id":"r1","argv":["true"], "new_field": 1 }"#;
+
+#[test]
+fn each_admin_signs_with_a_key_of_their_own() {
+    let mut m = Machine::new();
+    let (mut ann, mut ben) = (m.connect(ANN), m.connect(BEN));
+    let (ann_key, ben_key) = (raw(&mut ann), raw(&mut ben));
+    for key in [&ann_key, &ben_key] {
+        assert_eq!(key["type"], "device_key");
+        assert_eq!(key["algorithm"], ALGORITHM);
+        assert_eq!(key["key_id"], sha256(&bytes(key, "public_key")));
+    }
+    assert_ne!(ann_key["key_id"], ben_key["key_id"]);
+
+    for (client, own, other) in [
+        (&mut ann, &ann_key, &ben_key),
+        (&mut ben, &ben_key, &ann_key),
+    ] {
+        for decision in ["approve", "deny"] {
+            let signed = sign(client, REQUEST, decision);
+            assert_eq!(
+                (&signed["type"], &signed["id"]),
+                (&json!("signed"), &json!("r1"))
+            );
+            assert_eq!(signed["key_id"], own["key_id"]);
+            assert_eq!(signed["algorithm"], ALGORITHM);
+            let statement = bytes(&signed, "statement");
+            let signature = bytes(&signed, "signature");
+            let by =
+                |key: &Value| verify(ALGORITHM, &bytes(key, "public_key"), &statement, &signature);
+            assert!(by(own) && !by(other));
+            let statement: Value = serde_json::from_slice(&statement).unwrap();
+            assert_eq!(
+                statement,
+                json!({
+                    "version": 1, "purpose": "workfort-remote-approval", "machine_id": "web-1",
+                    "request_id": "r1", "request_sha256": sha256(REQUEST), "decision": decision,
+                })
+            );
+        }
+    }
+
+    // The keys stay, and only root can read them.
+    use std::os::unix::fs::PermissionsExt;
+    for path in [
+        "state/device-keys",
+        &format!("state/device-keys/{ANN}.json"),
+    ] {
+        let mode = m.path(path).metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{path}");
+    }
+    m.restart();
+    assert_eq!(raw(&mut m.connect(ANN)), ann_key);
+    // Another account that gets the user ID later doesn't get the key.
+    m.accounts.lock().unwrap().get_mut(&ANN).unwrap().0 = "eve";
+    assert_ne!(raw(&mut m.connect(ANN))["key_id"], ann_key["key_id"]);
+}
+
+#[test]
+fn only_a_decision_on_a_request_is_signed() {
+    let m = Machine::new();
+    let mut ann = m.connect(ANN);
+    raw(&mut ann);
+    for (request, decision, code, id) in [
+        (&b"no request"[..], "approve", "invalid", Value::Null),
+        (b"\xff\xfe", "approve", "invalid", Value::Null),
+        (b"", "approve", "invalid", Value::Null),
+        (b"{}", "approve", "invalid", Value::Null),
+        (br#"["version", 1]"#, "approve", "invalid", Value::Null),
+        (
+            br#"{"version":1,"id":"r1"}"#,
+            "approve",
+            "invalid",
+            json!("r1"),
+        ),
+        (
+            br#"{"version":2,"id":"r1","machine_id":"m"}"#,
+            "approve",
+            "unsupported_version",
+            json!("r1"),
+        ),
+        (REQUEST, "Approve", "invalid_decision", json!("r1")),
+        (REQUEST, "", "invalid_decision", json!("r1")),
+    ] {
+        let error = sign(&mut ann, request, decision);
+        assert_eq!(
+            (&error["type"], &error["code"], &error["id"]),
+            (&json!("error"), &json!(code), &id),
+            "{error}"
+        );
+    }
+    let error = ann.ask(json!({ "type": "sign", "request": "%%", "decision": "approve" }));
+    assert_eq!(
+        (&error["code"], &error["id"]),
+        (&json!("invalid"), &Value::Null)
+    );
+    assert_eq!(sign(&mut ann, REQUEST, "deny")["type"], "signed");
+
+    // Looked up again for each signature.
+    m.groups(ANN, vec!["ann"]);
+    let error = sign(&mut ann, REQUEST, "approve");
+    assert_eq!(
+        (&error["code"], &error["id"]),
+        (&json!("not_admin"), &json!("r1"))
+    );
+    assert_eq!(ann.read(), Value::Null);
+    // Nobody else gets a key or a signature.
+    let mut bot = m.connect(BOT);
+    assert_eq!(sign(&mut bot, REQUEST, "approve")["type"], "error");
+    assert!(!m.path(&format!("state/device-keys/{BOT}.json")).exists());
+}
+
+/// Both ends together: a desktop signs what a server asks, and the server runs
+/// it once the desktop's key is on its list.
+#[test]
+fn a_desktop_answers_for_a_server() {
+    let desktop = Machine::new();
+    let s = Setup::new(REMOTE_ONLY);
+    let mut ben = desktop.connect(BEN);
+    let device = raw(&mut ben);
+    s.devices
+        .add("ben", &bytes(&device, "public_key"), "ben")
+        .unwrap();
+    // The largest script, with every byte written as six.
+    let script = format!("#!/bin/sh\necho x >> {}\nexit\n", s.count.display());
+    let script = format!("{script}{}", "\u{1}".repeat(1024 * 1024 - script.len()));
+    let id =
+        s.m.connect(BOT)
+            .submit_with(json!({ "argv": [], "script": script }));
+    s.sync();
+    let signed = sign(&mut ben, &s.flow.shown(0), "approve");
+    assert_eq!(
+        (&signed["type"], &signed["id"]),
+        (&json!("signed"), &json!(id))
+    );
+    let signature = ApprovalSignature {
+        key_id: signed["key_id"].as_str().unwrap().into(),
+        algorithm: signed["algorithm"].as_str().unwrap().into(),
+        statement: bytes(&signed, "statement"),
+        signature: bytes(&signed, "signature"),
+    };
+    s.flow.decide(0, "approved", Some(signature));
+    s.sync();
+    let status = s.ends(&id);
+    assert_eq!((&status["answered_by"], s.runs()), (&json!("ben"), 1));
+}
+
+#[test]
+fn a_change_wakes_the_exchange() {
+    let s = Setup::new(REMOTE);
+    let long = Duration::from_secs(20);
+    // Whatever the setup did.
+    s.m.service.wait_remote_change(Duration::ZERO);
+    let service = Arc::clone(&s.m.service);
+    let waiting = std::thread::spawn(move || {
+        let since = Instant::now();
+        service.wait_remote_change(long);
+        since.elapsed()
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    s.submit();
+    assert!(waiting.join().unwrap() < long / 2);
+}

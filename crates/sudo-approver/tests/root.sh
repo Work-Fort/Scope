@@ -211,6 +211,35 @@ for n in $(seq 8); do
 done
 expect 'too_many_requests' as t-bot2 "$wrapper" true 9
 pass "warnings about an agent's own files, and a limit on new requests"
+
+# ---- Signing keys and approvers' devices
+frame="$(admin t-ann listen 1 | grep '"device_key"')"
+key="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["public_key"])' "$frame")"
+key_id="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["key_id"])' "$frame")"
+for account in t-ann t-bot; do
+  expect 'Permission denied' as "$account" ls "$state/device-keys"
+done
+[ "$(stat -c '%a %U' "$state/device-keys/$(id -u t-ann).json")" = '600 root' ] || fail 'the signing key is readable'
+approver=workfort-sudo-approver
+device() { as t-ann sudo -n "$approver" device "$@"; }
+expect 'nothing was added' device add t-ann "$key" <<<'no'
+[ -z "$(device list)" ] || fail 'a device was added without a yes'
+expect 'not in the group' device add t-guest "$key" <<<'yes'
+expect 'not a P-256 public key' device add t-ann AAAA <<<'yes'
+expect 'must run as root' as t-bot "$approver" device list
+expect "Added $key_id" device add t-ann "$key" <<<'yes'
+expect 'already' device add t-ann "$key" <<<'yes'
+expect "$key_id" device list
+# Not even with an approval: the list is for people and their own sudo.
+id="$(as t-bot "$wrapper" "$approver" device remove "$key_id" 2>/dev/null)"
+expect '"approved"' admin t-ann approve
+expect 'with your own sudo' as t-bot "$wrapper" --wait "$id"
+expect "$key_id" device list
+expect "Removed $key_id" device remove "$key_id"
+[ -z "$(device list)" ] || fail 'the device is still there'
+[ "$(grep -c '"by":"t-ann"' "$state/devices.log")" = 2 ] || fail 'changes of the device list are logged'
+pass 'devices are added and removed by an admin only, and logged'
+
 # ---- Approved jobs
 # Hosted runners may let everyone change programs in here, which stops jobs.
 chmod go-w /usr/local /usr/local/bin /usr/local/sbin

@@ -77,11 +77,110 @@ pub struct Config {
     /// logging (`log_subcmds`) covers them.
     #[serde(default = "default_sudo")]
     pub sudo_path: PathBuf,
+    /// Whether an admin's click at this machine answers its requests. Off on a
+    /// server that takes only signed answers through Flow.
+    #[serde(default = "default_local")]
+    pub local_approval: bool,
+    /// Signed answers from approvers' devices, through Flow. Absent: none.
+    #[serde(default)]
+    pub remote: Option<RemoteConfig>,
+}
+
+/// The way to Flow. The machine only connects out, as itself.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteConfig {
+    /// Names this machine to approvers. No two machines may share it.
+    pub machine_id: String,
+    /// Flow's base URL.
+    pub flow_url: String,
+    /// This machine's own workflow instance, which holds only its requests.
+    pub flow_instance: String,
+    /// What the IDs of the instance's steps start with. `flow-template` prints
+    /// a workflow with the default.
+    #[serde(default)]
+    pub step_id_prefix: Option<String>,
+    /// A bearer token: an OIDC access token or a Flow API key. Read again for
+    /// each connection, so that something else can renew it.
+    #[serde(default)]
+    pub token_file: Option<PathBuf>,
+    /// A client certificate and its key, in PEM, instead of or with a token.
+    #[serde(default)]
+    pub client_cert_file: Option<PathBuf>,
+    #[serde(default)]
+    pub client_key_file: Option<PathBuf>,
+    /// CA certificates for Flow, in PEM, instead of the machine's own.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+impl RemoteConfig {
+    /// The ID of one of the workflow's steps.
+    pub fn step_id(&self, step: &str) -> String {
+        match &self.step_id_prefix {
+            Some(prefix) => format!("{prefix}{step}"),
+            None => format!("stp_sudo_{}_{step}", self.machine_id),
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let word = |s: &str, more: &str| {
+            !s.is_empty()
+                && s.len() <= 100
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+        };
+        if !word(&self.machine_id, "-_.") {
+            return Err("remote.machine_id must be letters, digits, '-', '_' and '.'".into());
+        }
+        if !word(&self.flow_instance, "-_") {
+            return Err("remote.flow_instance must be the ID of a Flow instance".into());
+        }
+        if self
+            .step_id_prefix
+            .as_ref()
+            .is_some_and(|p| !word(p, "-_."))
+        {
+            return Err("remote.step_id_prefix must be letters, digits, '-', '_' and '.'".into());
+        }
+        // Anything else would send the credentials in the clear.
+        let secure = self.flow_url.strip_prefix("https://");
+        let local = ["http://127.0.0.1:", "http://[::1]:"]
+            .iter()
+            .find_map(|p| self.flow_url.strip_prefix(p));
+        if !secure
+            .or(local)
+            .is_some_and(|rest| !rest.is_empty() && !rest.contains(['?', '#', '@', ' ']))
+        {
+            return Err("remote.flow_url must start with https://".into());
+        }
+        if self.client_cert_file.is_some() != self.client_key_file.is_some() {
+            return Err(
+                "remote.client_cert_file and remote.client_key_file belong together".into(),
+            );
+        }
+        if self.token_file.is_none() && self.client_cert_file.is_none() {
+            return Err("remote needs token_file or client_cert_file".into());
+        }
+        let files = [
+            &self.token_file,
+            &self.client_cert_file,
+            &self.client_key_file,
+            &self.ca_file,
+        ];
+        if files.into_iter().flatten().any(|p| !p.is_absolute()) {
+            return Err("the files in remote must be absolute paths".into());
+        }
+        Ok(())
+    }
 }
 
 /// Where the service listens unless the config says otherwise.
 pub fn default_socket() -> PathBuf {
     "/run/workfort-sudo-approver/approver.sock".into()
+}
+fn default_local() -> bool {
+    true
 }
 fn default_open() -> usize {
     5
@@ -157,6 +256,13 @@ impl Config {
         if matches!(self.expires_after_seconds, Some(s) if s == 0 || s > 366 * 86_400) {
             return Err("expires_after_seconds must be between 1 and 31622400".into());
         }
+        match &self.remote {
+            Some(remote) => remote.validate()?,
+            None if !self.local_approval => {
+                return Err("without local_approval, nobody could answer: set up remote".into())
+            }
+            None => {}
+        }
         for (name, path) in [
             ("socket_path", &self.socket_path),
             ("state_dir", &self.state_dir),
@@ -204,6 +310,43 @@ mod tests {
         }
         let c = Config::parse("admin_group = \"wheel\"\nagent_accounts = [\"a\"]").unwrap();
         assert_eq!(c.expires_after_seconds, None);
+    }
+
+    #[test]
+    fn remote_approval_needs_a_machine_and_a_safe_way_to_flow() {
+        let base = "admin_group = \"wheel\"\nagent_accounts = [\"a\"]\n";
+        let good = [
+            "machine_id = \"web-1\"",
+            "flow_url = \"https://flow.example\"",
+            "flow_instance = \"ins_1\"",
+            "token_file = \"/etc/t\"",
+        ];
+        let parse = |lines: &[&str]| {
+            Config::parse(&format!(
+                "{base}local_approval = false\n[remote]\n{}",
+                lines.join("\n")
+            ))
+        };
+        let remote = parse(&good).unwrap().remote.unwrap();
+        assert_eq!(remote.step_id("waiting"), "stp_sudo_web-1_waiting");
+        for (at, bad) in [
+            (0, "machine_id = \"\""),
+            (0, "machine_id = \"a b\""),
+            (1, "flow_url = \"http://flow.example\""),
+            (1, "flow_url = \"http://127.0.0.1.example\""),
+            (1, "flow_url = \"https://user@flow.example\""),
+            (1, "flow_url = \"https://\""),
+            (2, "flow_instance = \"a/../b\""),
+            (3, ""),
+            (3, "token_file = \"t\""),
+            (3, "client_cert_file = \"/c\""),
+            (3, "token_file = \"/t\"\nuser = \"x\""),
+        ] {
+            let mut lines = good;
+            lines[at] = bad;
+            assert!(parse(&lines).is_err(), "{bad}");
+        }
+        assert!(Config::parse(&format!("{base}local_approval = false")).is_err());
     }
 
     #[test]

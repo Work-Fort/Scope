@@ -40,3 +40,30 @@
 
 # How long a job that ran out of time has to end by itself before it is killed.
 #job_stop_seconds = 10
+
+# Whether an admin's click at this machine answers its requests. Set it to false
+# on a server: with true, any program under an admin's account can approve there,
+# without a signature or a password. Only signed answers through Flow count then,
+# so [remote] is needed. With both, the first valid answer counts.
+#local_approval = true
+
+# Answers signed by approvers' devices, through Flow (docs/sudo-approver.md).
+# Keep this section last. The machine connects to Flow as itself; nothing
+# connects to it.
+#[remote]
+# Names this machine to approvers. No two machines may share it. Change it only
+# while no request is open: no answer to an older one would count.
+#machine_id = ""
+#flow_url = "https://flow.example.com"
+# The Flow instance that holds this machine's requests and nothing else.
+#flow_instance = ""
+# A bearer token (an OIDC access token or a Flow API key), or a client
+# certificate and its key in PEM. Root's own files; the token and the key must
+# not be readable by others.
+#token_file = "/etc/workfort/sudo-approver.token"
+#client_cert_file = ""
+#client_key_file = ""
+# CA certificates for Flow, if this machine's own don't include them.
+#ca_file = ""
+# What the IDs of the workflow's steps start with, if not stp_sudo_<machine_id>_
+#step_id_prefix = ""

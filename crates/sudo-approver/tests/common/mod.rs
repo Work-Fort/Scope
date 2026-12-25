@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A machine with made-up accounts, for the tests in this folder.
+//! A machine with made-up accounts and a stand-in for `sudo`, and a client for
+//! the service's socket protocol.
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -177,11 +178,17 @@ impl Client {
     pub fn send_raw(&mut self, line: &[u8]) {
         self.0.get_mut().write_all(line).unwrap();
     }
-    /// The next message, or null once the connection is closed.
+    /// The next message, or null once the connection is closed. The key that
+    /// every admin gets first is left out; tests/remote.rs covers it.
     pub fn read(&mut self) -> Value {
-        let mut line = String::new();
-        self.0.read_line(&mut line).expect("a message in time");
-        serde_json::from_str(&line).unwrap_or(Value::Null)
+        loop {
+            let mut line = String::new();
+            self.0.read_line(&mut line).expect("a message in time");
+            let message = serde_json::from_str(&line).unwrap_or(Value::Null);
+            if message["type"] != "device_key" {
+                return message;
+            }
+        }
     }
     pub fn expect(&mut self, kind: &str) -> Value {
         let message = self.read();
@@ -194,7 +201,11 @@ impl Client {
             .set_read_timeout(Some(Duration::from_millis(200)))
             .unwrap();
         let mut line = String::new();
-        let read = self.0.read_line(&mut line);
+        let mut read = self.0.read_line(&mut line);
+        if line.contains("device_key") {
+            line.clear();
+            read = self.0.read_line(&mut line);
+        }
         assert!(read.is_err(), "unexpected message: {line:?}");
         let stream = self.0.get_ref();
         stream

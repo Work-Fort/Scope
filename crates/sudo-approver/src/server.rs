@@ -16,7 +16,7 @@ use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 
 use crate::protocol::{
     from_wire_value, read_line, Submit, SudoApprovalAnswerFrame, SudoApprovalFinishedAckFrame,
-    WrapperReply, WrapperRequest,
+    SudoApprovalSignFrame, WrapperReply, WrapperRequest,
 };
 use crate::service::{Refusal, Service};
 
@@ -154,12 +154,12 @@ fn admin(service: &Arc<Service>, uid: u32, session: u64, stream: &UnixStream) {
             if !matches!(request, WrapperRequest::Submit(_)) {
                 let reply = requested(service, uid, request);
                 if let Ok(line) = serde_json::to_string(&reply) {
-                    service.send(session, line);
+                    service.send_line(session, line);
                 }
                 continue;
             }
         }
-        let (id, result) = admin_message(service, uid, &line);
+        let (id, result) = admin_message(service, uid, session, &line);
         if let Err(e) = result {
             service.send_error(session, &id, &e);
             if e.code == "not_admin" {
@@ -170,7 +170,12 @@ fn admin(service: &Arc<Service>, uid: u32, session: u64, stream: &UnixStream) {
     }
 }
 
-fn admin_message(service: &Arc<Service>, uid: u32, line: &[u8]) -> (String, Result<(), Refusal>) {
+fn admin_message(
+    service: &Arc<Service>,
+    uid: u32,
+    session: u64,
+    line: &[u8],
+) -> (String, Result<(), Refusal>) {
     let invalid = || Err(refusal("invalid", "the message can't be read"));
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
         return (String::new(), invalid());
@@ -188,6 +193,16 @@ fn admin_message(service: &Arc<Service>, uid: u32, line: &[u8]) -> (String, Resu
                 let result = service.acknowledge(uid, &a.id);
                 (a.id, result)
             }
+            Err(_) => (String::new(), invalid()),
+        },
+        Some("sign") => match from_wire_value::<SudoApprovalSignFrame>(value) {
+            Ok(s) => match service.sign(uid, &s.request, &s.decision) {
+                Ok(signed) => {
+                    service.send(session, &signed);
+                    (signed.id, Ok(()))
+                }
+                Err((id, e)) => (id, Err(e)),
+            },
             Err(_) => (String::new(), invalid()),
         },
         // The wrapper, run by an admin. This refuses it, and logs that.
