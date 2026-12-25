@@ -56,6 +56,22 @@ describe('blocks', () => {
     const shown = blocks(text, 'text');
     expect(shown.flat().map((p) => p.text).join('')).toBe('a⟨U+0001⟩'.repeat(512 * 1024));
     expect(shown.flat().length).toBeLessThan(20_000);
+    for (const b of shown) expect(b.length).toBeLessThanOrEqual(500);
+  });
+
+  it('spreads many highlights over blocks, broken only at line breaks unless a line is very long', () => {
+    const lines = 'a\u0001b\u200b🙂\n'.repeat(1_000);
+    const shown = blocks(lines, 'text');
+    expect(join(lines)).toBe(revealed(lines, 'text'));
+    expect(shown.flat().filter((p) => p.hidden)).toHaveLength(2_000);
+    for (const b of shown) {
+      expect(b.length).toBeLessThanOrEqual(500);
+      expect(b[b.length - 1].text.endsWith('\n')).toBe(true);
+    }
+    // A line that is only long because of its hidden characters stays whole.
+    expect(blocks('a\u0001'.repeat(1_000), 'text')).toHaveLength(1);
+    const long = '🙂\u0001'.repeat(20_000);
+    expect(join(long)).toBe('🙂⟨U+0001⟩'.repeat(20_000));
   });
 });
 

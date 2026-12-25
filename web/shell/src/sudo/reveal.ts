@@ -69,12 +69,16 @@ export const revealed = (text: string, mode: RevealMode = 'line') =>
 /** Lines in one block of a long text; the browser lays out only the blocks in view. */
 const BLOCK_LINES = 100;
 const BLOCK_CHARS = 8_000;
+/** Pieces in one block: WebKit takes long to paint thousands of highlights, in view or not. */
+const BLOCK_PIECES = 500;
 /** More highlights than this are left out: the characters are still written out. */
 const MAX_MARKS = 5_000;
 
 /** A long text in blocks that each start on a new line, or continue a very long one. */
 export function blocks(text: string, mode: RevealMode): Piece[][] {
   const out: Piece[][] = [];
+  // Not in the middle of a character.
+  const whole = (i: number) => (/[\uD800-\uDBFF]/.test(text[i - 1]) ? i + 1 : i);
   let marks = 0;
   let at = 0;
   while (at < text.length) {
@@ -83,12 +87,18 @@ export function blocks(text: string, mode: RevealMode): Piece[][] {
       const next = text.indexOf('\n', end);
       end = next < 0 ? text.length : next + 1;
     }
-    if (end - at > 2 * BLOCK_CHARS) {
-      end = at + BLOCK_CHARS;
-      // Not in the middle of a character.
-      if (/[\uD800-\uDBFF]/.test(text[end - 1])) end += 1;
+    const long = end - at > 2 * BLOCK_CHARS;
+    if (long) end = whole(at + BLOCK_CHARS);
+    let pieces = reveal(text.slice(at, end), mode);
+    while (marks <= MAX_MARKS && pieces.length > BLOCK_PIECES) {
+      const half = at + Math.ceil((end - at) / 2);
+      const line = text.lastIndexOf('\n', half - 1) + 1;
+      // Only a very long line is broken where it has no line break.
+      const next = line > at ? line : long ? whole(half) : text.indexOf('\n', half) + 1;
+      if (next <= at || next >= end) break;
+      end = next;
+      pieces = reveal(text.slice(at, end), mode);
     }
-    const pieces = reveal(text.slice(at, end), mode);
     marks += pieces.filter((p) => p.hidden).length;
     out.push(marks > MAX_MARKS ? [{ text: pieces.map((p) => p.text).join(''), hidden: false }] : pieces);
     at = end;
