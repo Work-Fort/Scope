@@ -36,6 +36,12 @@ Windows clicking the icon shows or hides the window.
   `systemctl --user disable --now workfort` turns it off again. Quit from the
   tray stops the service until the next login.
 
+## Approving an agent's `sudo` commands (Linux)
+
+An optional root service lets agent accounts ask for one command at a time,
+which an admin of the machine approves. It is off until you set it up; see
+[`docs/sudo-approver.md`](docs/sudo-approver.md).
+
 ## Updates
 
 The desktop app checks GitHub for a newer stable release shortly after it

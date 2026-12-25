@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# Runs the service as root with real accounts and the real sudo: what
+# tests/approval.rs can only imitate. It adds accounts and sudo rules, so run it
+# on a throwaway machine only:
+#
+#   SUDO_APPROVER_THROWAWAY=1 crates/sudo-approver/tests/root.sh target/debug
+set -euo pipefail
+
+[ "${SUDO_APPROVER_THROWAWAY:-}" = 1 ] || { echo 'set SUDO_APPROVER_THROWAWAY=1 on a throwaway machine' >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo 'must run as root' >&2; exit 2; }
+bins="$(realpath "$1")"
+config=/etc/workfort/sudo-approver.toml
+state=/var/lib/workfort-sudo-approver
+socket=/run/workfort-sudo-approver/approver.sock
+wrapper=/usr/bin/workfort-sudo-approve
+rules=/etc/sudoers.d/sudo-approver-test
+for path in "$config" "$state" "$wrapper" "$rules"; do
+  [ ! -e "$path" ] || { echo "$path exists already" >&2; exit 2; }
+done
+work="$(mktemp -d)"
+chmod 755 "$work"
+service=''
+
+cleanup() {
+  [ -z "$service" ] || kill "$service" 2>/dev/null || true
+  rm -f "$config" "$rules" "$wrapper" /usr/bin/workfort-sudo-approver
+  rm -rf "$state" /run/workfort-sudo-approver "$work"
+  for user in t-ann t-bot t-bot2 t-guest; do userdel "$user" 2>/dev/null || true; done
+  groupdel t-admins 2>/dev/null || true
+}
+trap cleanup EXIT
+
+pass() { echo "ok: $*"; }
+fail() { echo "FAILED: $*" >&2; tail -20 "$work/log" >&2 || true; exit 1; }
+as() { local user="$1"; shift; runuser -u "$user" -- "$@"; }
+# expect TEXT COMMAND...: the command's output, errors included, has TEXT.
+expect() {
+  local text="$1" out; shift
+  out="$("$@" 2>&1)" || true
+  grep -qF -- "$text" <<<"$out" || fail "expected '$text' from '$*', got: $out"
+}
+
+install -m 755 "$bins/workfort-sudo-approve" "$wrapper"
+install -m 755 "$bins/workfort-sudo-approver" /usr/bin/workfort-sudo-approver
+groupadd t-admins
+useradd -M -G t-admins t-ann
+for user in t-bot t-bot2 t-guest; do useradd -M "$user"; done
+# Whether this machine's sudo knows a setting. Ubuntu's sudo-rs has neither
+# log_subcmds nor a log file, and refuses a whole file with an unknown setting.
+knows() {
+  printf 'Defaults %s\n' "$1" > "$work/probe"
+  chmod 440 "$work/probe"
+  visudo -cqf "$work/probe" >/dev/null 2>&1
+}
+defaults=''
+logfile=''
+if knows "logfile=$work/sudo.log, loglinelen=0"; then
+  logfile="$work/sudo.log"
+  defaults="Defaults logfile=$logfile, loglinelen=0"
+fi
+# Fedora builds sudo without log_subcmds, though its visudo accepts it. Setting
+# it there makes sudo kill some commands with SIGHUP, with or without this
+# service.
+subcmds=''
+if [ -n "$logfile" ] && knows log_subcmds && ! sudo --version | grep -- --disable-intercept >/dev/null; then
+  subcmds=1
+  defaults="$defaults, log_subcmds"
+fi
+cat > "$rules" <<EOF
+$defaults
+%t-admins ALL=(ALL:ALL) NOPASSWD: ALL
+t-bot ALL=(root) NOPASSWD: $wrapper
+EOF
+chmod 440 "$rules"
+visudo -cqf "$rules"
+mkdir -p "$(dirname "$config")" "$(dirname "$socket")"
+printf 'admin_group = "t-admins"\nagent_accounts = ["t-bot", "t-bot2"]\n' > "$config"
+
+# WorkFort's part: answers every request with $1, or only listens for $2 seconds.
+cat > "$work/admin.py" <<'EOF'
+import json, socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+decision, seconds = sys.argv[2], float(sys.argv[3])
+s.settimeout(seconds)
+done = time.time() + seconds
+try:
+    for line in s.makefile():
+        print(line, end="", flush=True)
+        m = json.loads(line)
+        if m["type"] == "request" and decision != "listen":
+            if decision == "slow-approve":
+                time.sleep(2)
+            s.sendall((json.dumps({"type": "answer", "id": m["id"], "decision": decision.removeprefix("slow-")}) + "\n").encode())
+        if m["type"] in ("resolved", "error") or time.time() > done:
+            break
+except TimeoutError:
+    pass
+EOF
+chmod 644 "$work/admin.py"
+admin() { as "$1" python3 -I "$work/admin.py" "$socket" "$2" "${3:-10}"; }
+start() {
+  workfort-sudo-approver serve >> "$work/log" 2>&1 &
+  service=$!
+  for _ in $(seq 50); do grep -q listening "$work/log" && [ -S "$socket" ] && return; sleep 0.1; done
+  fail 'the service did not start'
+}
+cd /
+
+# ---- Setup check
+workfort-sudo-approver check || fail 'check with only the wrapper rule'
+echo 't-bot2 ALL=(root) NOPASSWD: /usr/bin/id' >> "$rules"
+expect 't-bot2: it has another sudo rule' workfort-sudo-approver check
+expect 't-bot2: it has another sudo rule' workfort-sudo-approver serve
+sed -i '$d' "$rules"
+groupadd -f docker
+usermod -aG docker t-bot2
+expect 'in the group docker' workfort-sudo-approver check
+gpasswd -d t-bot2 docker >/dev/null
+chmod 666 "$config"
+expect 'writable by others' workfort-sudo-approver check
+chmod 644 "$config"
+echo 'root ALL=(ALL) !ALL' >> "$rules"
+expect "root can't run commands through sudo" workfort-sudo-approver check
+sed -i '$d' "$rules"
+pass 'setup refuses other ways to root'
+
+# ---- A request, directly and through sudo
+start
+id="$(as t-bot "$wrapper" id -u 2>/dev/null)"
+same="$(as t-bot sudo -n "$wrapper" id -u 2>/dev/null)"
+[ "$id" = "$same" ] || fail 'through sudo, the wrapper asks as the calling account'
+[ -z "$(admin t-guest listen 1)" ] || fail 'a normal user got something'
+expect '"approved"' admin t-ann approve
+[ "$(as t-bot "$wrapper" --wait "$id")" = 0 ] || fail 'the command ran as root'
+expect 'no such request' as t-bot2 "$wrapper" --output "$id"
+expect 'Permission denied' as t-bot cat "$state/requests/$id/stdout"
+pass 'approved command ran as root; only its account reads the output'
+
+began="$(date +%s)"
+printf '#!/usr/bin/env bash\necho "$1 $(id -un) ${SUDO_ASKPASS-clean}"\n/usr/bin/uname -s\nexit 4\n' > "$work/script"
+id="$(as t-bot env SUDO_ASKPASS=x "$wrapper" --script "$work/script" hello 2>/dev/null)"
+echo 'echo changed' > "$work/script"
+expect '"approved"' admin t-ann approve
+code=0; out="$(as t-bot "$wrapper" --wait "$id")" || code=$?
+[ "$code $out" = "4 hello root clean
+Linux" ] || fail "script: $code $out"
+pass 'script ran from its copy'
+if [ -n "$logfile" ]; then
+  grep -q 'COMMAND=.*/script hello' "$logfile" || fail 'sudo did not log the command'
+  pass 'sudo logged it'
+elif [ -d /run/systemd/journal ] && journalctl --sync 2>/dev/null; then
+  journalctl -q -o cat --since "@$began" SYSLOG_IDENTIFIER=sudo > "$work/journal"
+  grep -q "COMMAND=.*/$id/script hello" "$work/journal" || fail 'sudo did not log the command to the journal'
+  pass 'sudo logged it to the journal'
+else
+  echo 'skipped: this sudo has no log file, and there is no journal to read'
+fi
+if [ -z "$subcmds" ]; then
+  echo 'skipped: this sudo has no log_subcmds'
+else
+  grep -q 'COMMAND=.*uname -s' "$logfile" || fail "log_subcmds did not log the script's commands"
+  pass "sudo logged the script's own commands"
+fi
+
+# ---- Who is refused
+expect 'requester_is_admin' as t-ann "$wrapper" true
+expect 'requester_is_admin' env -u SUDO_UID "$wrapper" true
+expect 'not_allowed' as t-guest "$wrapper" true
+id="$(as t-bot "$wrapper" true 2>/dev/null)"
+admin t-ann slow-approve > "$work/removed" &
+sleep 1
+gpasswd -d t-ann t-admins >/dev/null
+wait $! || true
+grep -q not_admin "$work/removed" || fail "removed admin: $(cat "$work/removed")"
+gpasswd -a t-ann t-admins >/dev/null
+expect '"open"' as t-bot "$wrapper" --status "$id"
+as t-bot "$wrapper" --cancel "$id"
+pass 'admins, normal users and a removed admin are refused'
+
+# ---- A crash while a command runs, and requests across restarts
+printf '#!/bin/sh\necho x >> %s/count\nsleep 3\n' "$work" > "$work/script"
+id="$(as t-bot "$wrapper" --script "$work/script" 2>/dev/null)"
+expect '"approved"' admin t-ann approve
+sleep 1
+open="$(as t-bot "$wrapper" true later 2>/dev/null)"
+kill -9 "$service"; wait "$service" 2>/dev/null || true
+: > "$work/log"
+[ "$(as t-ann sudo -n id -u)" = 0 ] || fail "an admin's sudo without the service"
+expect "can't be reached" as t-bot "$wrapper" --status "$id"
+start
+expect 'unknown' as t-bot "$wrapper" --wait "$id"
+expect "$open" admin t-ann approve
+as t-bot "$wrapper" --wait "$open" || fail 'approved after a restart'
+[ "$(wc -l < "$work/count")" = 1 ] || fail 'the command ran twice'
+pass "nothing runs twice, open requests survive, and an admin's sudo needs no service"
+# ---- Files of the agent, and too many requests
+install -d -o t-bot "$work/bot"
+id="$(as t-bot2 "$wrapper" true "-f$work/bot/new.conf" 2>/dev/null)"
+expect 'can be created by others' admin t-ann listen 1
+as t-bot2 "$wrapper" --cancel "$id"
+id="$(cd "$work/bot" && as t-bot2 "$wrapper" true 2>/dev/null)"
+expect 'The folder' admin t-ann listen 1
+as t-bot2 "$wrapper" --cancel "$id"
+for n in $(seq 8); do
+  id="$(as t-bot2 "$wrapper" true "$n" 2>/dev/null)"
+  as t-bot2 "$wrapper" --cancel "$id"
+done
+expect 'too_many_requests' as t-bot2 "$wrapper" true 9
+pass "warnings about an agent's own files, and a limit on new requests"
+echo 'all root tests passed'

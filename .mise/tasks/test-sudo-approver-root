@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Test the sudo approval service as root with real accounts (throwaway machines only)"
+set -euo pipefail
+
+cargo build --locked -p sudo-approver
+as_root=()
+[ "$(id -u)" = 0 ] || as_root=(sudo)
+"${as_root[@]}" env SUDO_APPROVER_THROWAWAY="${SUDO_APPROVER_THROWAWAY:-}" \
+  crates/sudo-approver/tests/root.sh target/debug

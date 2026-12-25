@@ -1,0 +1,35 @@
+# WorkFort's sudo approval service. Copy this to /etc/workfort/sudo-approver.toml,
+# owned by root and writable by root only, and fill in the first two settings:
+# without them the service doesn't start. Restart it after a change.
+
+# Members of this group get the requests and answer them: usually "wheel" on
+# Arch and Fedora, "sudo" on Debian and Ubuntu.
+#admin_group = ""
+
+# The Linux accounts of the agents, the only ones that may ask. None may be an
+# admin, have another sudo rule or be in a group that amounts to root.
+#agent_accounts = []
+
+# Unanswered requests wait until an admin answers. Set this to let them expire.
+#expires_after_seconds = 86400
+
+# Unanswered requests one account may have.
+#max_open_requests = 5
+
+# New requests one account may make within this many seconds. Withdrawn and
+# denied ones count too, so that asking and cancelling can't flood the desktop.
+#max_requests_per_window = 10
+#request_window_seconds = 600
+
+# The longest command that can be approved on the notification itself, in
+# characters. Longer ones, and everything with a warning, open the Review
+# window. 0 always does.
+#inline_approve_max_length = 80
+
+# More groups that no agent account may be in.
+#forbidden_groups = []
+
+#socket_path = "/run/workfort-sudo-approver/approver.sock"
+#state_dir = "/var/lib/workfort-sudo-approver"
+#wrapper_path = "/usr/bin/workfort-sudo-approve"
+#sudo_path = "/usr/bin/sudo"

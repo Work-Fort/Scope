@@ -108,7 +108,7 @@ jobs:
       - uses: jdx/mise-action@v3
 
       - name: Build release binary
-        run: cargo build --release --package scope-server
+        run: cargo build --release --package scope-server --package sudo-approver
 
       - name: Compress and generate checksum
         env:
@@ -119,6 +119,20 @@ jobs:
           cd build
           xz -z -9 "workfort-linux-${ARCH}"
           sha256sum "workfort-linux-${ARCH}.xz" > "workfort-linux-${ARCH}.sha256"
+          # The optional sudo approval service, laid out as in the AUR package.
+          name="workfort-sudo-approver-linux-${ARCH}"
+          linux=../crates/sudo-approver/linux
+          for bin in workfort-sudo-approver workfort-sudo-approve; do
+            install -Dm755 "../target/release/${bin}" "${name}/usr/bin/${bin}"
+          done
+          install -Dm644 "${linux}/workfort-sudo-approver.service" \
+            "${name}/usr/lib/systemd/system/workfort-sudo-approver.service"
+          install -Dm644 "${linux}/sudo-approver.example.toml" \
+            "${name}/usr/share/doc/workfort/sudo-approver.example.toml"
+          install -Dm644 ../docs/sudo-approver.md \
+            "${name}/usr/share/doc/workfort/sudo-approver.md"
+          tar --owner=0 --group=0 -cJf "${name}.tar.xz" "${name}"
+          sha256sum "${name}.tar.xz" > "${name}.sha256"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -127,6 +141,8 @@ jobs:
           path: |
             build/workfort-linux-${{ matrix.arch }}.xz
             build/workfort-linux-${{ matrix.arch }}.sha256
+            build/workfort-sudo-approver-linux-${{ matrix.arch }}.tar.xz
+            build/workfort-sudo-approver-linux-${{ matrix.arch }}.sha256
           retention-days: 7
 
   build-desktop:
@@ -611,6 +627,7 @@ jobs:
           files: |
             release-artifacts/workfort-linux-amd64.xz
             release-artifacts/workfort-linux-arm64.xz
+            release-artifacts/workfort-sudo-approver-linux-*.tar.xz
             release-artifacts/workfort-desktop-*
             release-artifacts/SHA256SUMS
         env:
