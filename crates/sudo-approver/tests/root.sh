@@ -169,4 +169,18 @@ expect "$open" admin t-ann approve
 as t-bot "$wrapper" --wait "$open" || fail 'approved after a restart'
 [ "$(wc -l < "$work/count")" = 1 ] || fail 'the command ran twice'
 pass "nothing runs twice, open requests survive, and an admin's sudo needs no service"
+# ---- Files of the agent, and too many requests
+install -d -o t-bot "$work/bot"
+id="$(as t-bot2 "$wrapper" true "-f$work/bot/new.conf" 2>/dev/null)"
+expect 'can be created by others' admin t-ann listen 1
+as t-bot2 "$wrapper" --cancel "$id"
+id="$(cd "$work/bot" && as t-bot2 "$wrapper" true 2>/dev/null)"
+expect 'The folder' admin t-ann listen 1
+as t-bot2 "$wrapper" --cancel "$id"
+for n in $(seq 8); do
+  id="$(as t-bot2 "$wrapper" true "$n" 2>/dev/null)"
+  as t-bot2 "$wrapper" --cancel "$id"
+done
+expect 'too_many_requests' as t-bot2 "$wrapper" true 9
+pass "warnings about an agent's own files, and a limit on new requests"
 echo 'all root tests passed'
