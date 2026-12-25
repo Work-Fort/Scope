@@ -9,6 +9,7 @@
 //! - [`window`] is the list of open requests and the Review window.
 //! - [`remote`] brings the requests of other machines from Flow, and answers
 //!   them with a signature by the root service of this one.
+//! - [`jobs`] shows the fixed jobs of other machines and switches them off.
 //! - [`wake`] tells Flow to wake the agent once its command has ended.
 //!
 //! The service decides everything; who may approve is up to it. Here the rules
@@ -22,6 +23,7 @@
 //!   shown, never the title or description of its item in Flow.
 
 mod client;
+mod jobs;
 mod remote;
 mod state;
 #[cfg(test)]

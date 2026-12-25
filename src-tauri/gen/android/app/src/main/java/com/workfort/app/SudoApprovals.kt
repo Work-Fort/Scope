@@ -50,6 +50,7 @@ object SudoApprovals {
     private const val WAKE_MS = 60_000L
 
     private val requests = SudoRequests()
+    private val jobs = FixedJobs()
     private val worker = Executors.newSingleThreadScheduledExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
@@ -75,7 +76,9 @@ object SudoApprovals {
 
     fun summary(): String = requests.summary().toString()
 
-    fun snapshot(view: SudoView, device: JSONObject?): JSONObject = requests.snapshot(view, connected, device)
+    fun snapshot(view: SudoView, device: JSONObject?): JSONObject =
+        requests.snapshot(view, connected, device)
+            .put("jobs", if (view == SudoView.Jobs) jobs.toJson() else JSONObject.NULL)
 
     fun detail(key: String): JSONObject? = requests.detail(key)
 
@@ -148,6 +151,7 @@ object SudoApprovals {
             if (flow == null) {
                 complete = true
                 connected = false
+                jobs.clear()
                 requests.clear()
             } else {
                 val waiting = flow.waiting(requests)
@@ -214,13 +218,59 @@ object SudoApprovals {
         }
     }
 
-    private fun decide(app: Context, remote: RemoteRequest, approve: Boolean, signed: SignedDecision) {
+    private fun decide(app: Context, remote: RemoteRequest, approve: Boolean, signed: SignedDecision) =
+        withFlow(app) { it.decide(remote, approve, signed) }
+
+    /** Calls Flow, and once more with a new token if the old one has run out. */
+    private fun withFlow(app: Context, call: (FlowApprovals) -> Unit) {
         val old = SecureSessionStore(app).loadOidcToken()
         try {
-            (flow(app) ?: throw FlowStatus(401)).decide(remote, approve, signed)
+            call(flow(app) ?: throw FlowStatus(401))
         } catch (e: FlowStatus) {
             if (e.status != 401 || !newToken(app, old)) throw e
-            (flow(app) ?: throw e).decide(remote, approve, signed)
+            call(flow(app) ?: throw e)
+        }
+    }
+
+    // ---- Fixed jobs of other machines ------------------------------------
+
+    /** Reads the jobs again; the window hears of it like of any change. */
+    fun loadJobs(context: Context) {
+        val app = context.applicationContext
+        run(app) {
+            readJobs(app)
+            changed()
+        }
+    }
+
+    private fun readJobs(app: Context) {
+        try {
+            withFlow(app) { it.readJobs(jobs) }
+        } catch (e: Exception) {
+            Log.i(TAG, "No fixed jobs from Flow: ${(e as? FlowStatus)?.message ?: e.javaClass.simpleName}")
+            jobs.notFound(FixedJobs.explain(e))
+        }
+    }
+
+    /** Signs that [job] is switched off and leaves that in Flow for its machine. */
+    fun switchOff(context: Context, job: JobOff) {
+        val app = context.applicationContext
+        if (!jobs.start(job.item)) return
+        changed()
+        run(app) {
+            var why: String? = null
+            try {
+                val signed = SudoDeviceKey.sign(app, FixedJobs.statement(job))
+                withFlow(app) { it.switchOff(job.item, signed) }
+                // Before the button comes back, so that the page knows that the machine has yet to answer.
+                readJobs(app)
+            } catch (e: Exception) {
+                Log.w(TAG, "${job.item} isn't switched off: ${(e as? FlowStatus)?.message ?: e.javaClass.simpleName}")
+                why = signing(e) ?: FixedJobs.explain(e)
+            } finally {
+                jobs.end(job.item, why)
+                changed()
+            }
         }
     }
 
@@ -239,12 +289,15 @@ object SudoApprovals {
         }
     }
 
-    private fun explain(e: Exception): String = when (e) {
+    private fun explain(e: Exception): String = signing(e) ?: FlowApprovals.explain(e)
+
+    /** Why the phone's key didn't sign, if that is what went wrong. */
+    private fun signing(e: Exception): String? = when (e) {
         // Locked before the answer was signed. Or, on Android 12 to 14, unlocked with a face
         // or the like, which doesn't count for the key: hence not just "unlock your phone".
         is UserNotAuthenticatedException -> "Unlock your phone with its PIN, pattern or password, then try again."
-        is GeneralSecurityException, is ProviderException -> "This phone couldn't sign the answer."
-        else -> FlowApprovals.explain(e)
+        is GeneralSecurityException, is ProviderException -> "This phone couldn't sign it."
+        else -> null
     }
 
     // ---- Tray ------------------------------------------------------------

@@ -13,6 +13,7 @@ use sudo_approver::protocol::{
     SudoApprovalRequestFrame, Timestamp,
 };
 
+use super::jobs::Jobs;
 use super::remote::{Broken, Remote};
 
 /// Agents that couldn't be told, kept for the list. More drop the oldest.
@@ -40,6 +41,8 @@ pub enum View {
     },
     /// The key with which this computer signs.
     Device,
+    /// The fixed jobs of other machines.
+    Jobs,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +138,8 @@ pub struct Snapshot {
     /// Requests in Flow that can't be shown, so can't be answered here.
     pub broken: Vec<Broken>,
     pub device: Option<Device>,
+    /// Only while the window shows them: they can be long.
+    pub jobs: Option<Jobs>,
 }
 
 /// How far the wake for an ended request is.
@@ -165,6 +170,7 @@ pub struct Approvals {
     /// This machine's own requests, the latest last.
     seen: VecDeque<String>,
     device: Option<Device>,
+    jobs: Jobs,
     failed: HashMap<String, String>,
     /// Answered here; the service hasn't confirmed it yet.
     answering: HashSet<String>,
@@ -225,6 +231,7 @@ impl Approvals {
             notices: self.notices.clone(),
             broken: self.broken.clone(),
             device: self.device.clone(),
+            jobs: (self.view == Some(View::Jobs)).then(|| self.jobs.clone()),
         }
     }
 
@@ -257,6 +264,7 @@ impl Approvals {
         self.failed.clear();
         // Without the service nothing can be signed.
         self.device = None;
+        self.jobs = Jobs::default();
         self.remotes.clear();
         self.broken.clear();
         let mut effects: Vec<Effect> = std::mem::take(&mut self.open)
@@ -505,6 +513,16 @@ impl Approvals {
 
     pub fn show_device(&mut self) -> Vec<Effect> {
         self.view = Some(View::Device);
+        vec![self.changed()]
+    }
+
+    pub fn show_jobs(&mut self) -> Vec<Effect> {
+        self.view = Some(View::Jobs);
+        vec![self.changed()]
+    }
+
+    pub fn change_jobs(&mut self, f: impl FnOnce(&mut Jobs)) -> Vec<Effect> {
+        f(&mut self.jobs);
         vec![self.changed()]
     }
 

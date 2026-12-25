@@ -32,8 +32,8 @@ importers:
         specifier: 0.65.7
         version: 0.65.7(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       '@workfort/proto':
-        specifier: ^0.92.0
-        version: 0.92.0
+        specifier: ^0.95.0
+        version: 0.95.0
       age-encryption:
         specifier: 0.3.1
         version: 0.3.1
@@ -1012,8 +1012,8 @@ packages:
   '@vue/shared@3.5.30':
     resolution: {integrity: sha512-YXgQ7JjaO18NeK2K9VTbDHaFy62WrObMa6XERNfNOkAhD1F1oDSf3ZJ7K6GqabZ0BvSDHajp8qfS5Sa2I9n8uQ==}
 
-  '@workfort/proto@0.92.0':
-    resolution: {integrity: sha512-RfKHc4QmPtFH2dYAzT+rrFZJM7piJXVsshnucpUapIPva0AyAk+qJ7ACI2cb1Hs6456yioooaE+PbdtZxlACCA==}
+  '@workfort/proto@0.95.0':
+    resolution: {integrity: sha512-PjEfK/EEGrJlB0GBvpR4ZQiEBEk7OZVsQhwQvtNwoabhapFF5I1YLoEcYREtCQa9XWEhmLZh18SR3gPaelLxiA==}
 
   acorn@8.16.0:
     resolution: {integrity: sha512-UVJyE9MttOsBQIDKw1skb9nAwQuR5wuGD3+82K6JgJlm/Y+KI92oNsMNGZCYdDsVtRHSak0pcV5Dno5+4jh9sw==}
@@ -2648,7 +2648,7 @@ snapshots:
   '@vue/shared@3.5.30':
     optional: true
 
-  '@workfort/proto@0.92.0':
+  '@workfort/proto@0.95.0':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 

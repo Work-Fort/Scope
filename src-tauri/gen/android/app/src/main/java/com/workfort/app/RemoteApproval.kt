@@ -251,11 +251,13 @@ object RemoteApproval {
 sealed class SudoView {
     data object List : SudoView()
     data object Device : SudoView()
+    data object Jobs : SudoView()
     data class Review(val key: String, val fromList: Boolean) : SudoView()
 
     fun toJson(): JSONObject = when (this) {
         List -> JSONObject().put("kind", "list")
         Device -> JSONObject().put("kind", "device")
+        Jobs -> JSONObject().put("kind", "jobs")
         is Review -> JSONObject().put("kind", "review").put("id", key).put("from_list", fromList)
     }
 }

@@ -5,8 +5,10 @@
 
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use super::jobs::{self, JobOff};
 use super::state::{Detail, Snapshot, Summary, View};
 use super::SudoApprovals;
+use crate::proxy::AppState;
 
 pub const WINDOW: &str = "sudo-approval";
 
@@ -92,6 +94,47 @@ pub fn sudo_approval_can_sign(state: State<'_, SudoApprovals>) -> bool {
 #[tauri::command]
 pub fn sudo_approval_open_device(app: AppHandle) {
     open_view(&app, View::Device);
+}
+
+/// Shows the fixed jobs of other machines, in the approval window.
+#[tauri::command]
+pub fn sudo_approval_open_jobs(app: AppHandle) {
+    open_view(&app, View::Jobs);
+}
+
+#[tauri::command]
+pub fn sudo_approval_show_jobs(
+    window: WebviewWindow,
+    state: State<'_, SudoApprovals>,
+) -> Result<(), String> {
+    only_here(&window)?;
+    state.0.show_jobs();
+    Ok(())
+}
+
+/// Reads the fixed jobs again. What was found is in the state.
+#[tauri::command]
+pub async fn sudo_approval_load_jobs(
+    window: WebviewWindow,
+    state: State<'_, SudoApprovals>,
+    app_state: State<'_, AppState>,
+) -> Result<(), String> {
+    only_here(&window)?;
+    jobs::load(&state.0, &app_state).await;
+    Ok(())
+}
+
+/// Signs that a job is switched off, and passes that on.
+#[tauri::command]
+pub async fn sudo_approval_job_off(
+    window: WebviewWindow,
+    state: State<'_, SudoApprovals>,
+    app_state: State<'_, AppState>,
+    job: JobOff,
+) -> Result<(), String> {
+    only_here(&window)?;
+    jobs::switch_off(&state.0, &app_state, &job).await;
+    Ok(())
 }
 
 #[tauri::command]

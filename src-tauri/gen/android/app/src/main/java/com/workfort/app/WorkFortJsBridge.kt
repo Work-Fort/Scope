@@ -90,11 +90,15 @@ class WorkFortJsBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun getSudoSummary(): String = SudoApprovals.summary()
 
-    /** Opens the window for `sudo` requests, with the `list` or with this phone's key (`device`). */
+    /** Opens the window for `sudo` requests, with the `list`, this phone's key (`device`) or the fixed `jobs`. */
     @JavascriptInterface
     fun openSudoApprovals(view: String) {
         activity.runOnUiThread {
-            val target = if (view == "device") SudoView.Device else SudoView.List
+            val target = when (view) {
+                "device" -> SudoView.Device
+                "jobs" -> SudoView.Jobs
+                else -> SudoView.List
+            }
             activity.startActivity(SudoApprovalActivity.intent(activity, target))
         }
     }

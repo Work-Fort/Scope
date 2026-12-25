@@ -152,6 +152,20 @@ class SudoApprovalActivity : AppCompatActivity() {
                 "sudo_approval_show" ->
                     show(if (args.isNull("id")) SudoView.List else SudoView.Review(args.getString("id"), fromList = true))
                 "sudo_approval_show_device" -> show(SudoView.Device)
+                "sudo_approval_show_jobs" -> show(SudoView.Jobs)
+                "sudo_approval_load_jobs" -> SudoApprovals.loadJobs(applicationContext)
+                "sudo_approval_job_off" -> {
+                    val job = args.getJSONObject("job")
+                    SudoApprovals.switchOff(
+                        applicationContext,
+                        JobOff(
+                            item = job.getString("item"),
+                            machineId = job.getString("machine_id"),
+                            jobName = job.getString("job_name"),
+                            nonce = job.getString("nonce"),
+                        ),
+                    )
+                }
                 "sudo_approval_answer" ->
                     SudoApprovals.answer(applicationContext, args.getString("id"), args.getBoolean("approve"))
                 "sudo_approval_close" -> runOnUiThread { finish() }
@@ -199,6 +213,7 @@ class SudoApprovalActivity : AppCompatActivity() {
             return when (view) {
                 SudoView.List -> intent.putExtra(EXTRA_VIEW, "list")
                 SudoView.Device -> intent.putExtra(EXTRA_VIEW, "device")
+                SudoView.Jobs -> intent.putExtra(EXTRA_VIEW, "jobs")
                 // The data tells pending intents of two requests apart; extras don't.
                 is SudoView.Review -> intent.putExtra(EXTRA_VIEW, "review").putExtra(EXTRA_KEY, view.key)
                     .setData(Uri.fromParts("workfort-sudo", view.key, null))
@@ -209,6 +224,7 @@ class SudoApprovalActivity : AppCompatActivity() {
             val key = intent.getStringExtra(EXTRA_KEY)
             return when {
                 intent.getStringExtra(EXTRA_VIEW) == "device" -> SudoView.Device
+                intent.getStringExtra(EXTRA_VIEW) == "jobs" -> SudoView.Jobs
                 key != null -> SudoView.Review(key, fromList = false)
                 else -> SudoView.List
             }

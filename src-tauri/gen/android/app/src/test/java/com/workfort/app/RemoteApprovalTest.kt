@@ -181,6 +181,7 @@ class RemoteApprovalTest {
     private class FakeFlow(val attached: ByteArray, val ref: String) : Interceptor {
         val asked = mutableListOf<String>()
         var posted: Pair<String, JSONObject>? = null
+        var patched: Pair<String, JSONObject>? = null
         var fail: Int? = null
 
         override fun intercept(chain: Interceptor.Chain): Response {
@@ -195,6 +196,16 @@ class RemoteApprovalTest {
                 posted = path to JSONObject(sent)
                 return answer(request, 200, "{}".toByteArray())
             }
+            if (request.method == "PATCH") {
+                val sent = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+                patched = path to JSONObject(sent)
+                return answer(request, 200, "{}".toByteArray())
+            }
+            if (path == "/v1/items" && request.url.queryParameter("step_id") != null) {
+                assertEquals("fixed_job", request.url.queryParameter("step_id"))
+                assertEquals("open", request.url.queryParameter("state"))
+                return answer(request, 200, """{"items":[{"id":"wi_7","title":"HARMLESS","updated_at":"u1"}]}""".toByteArray())
+            }
             val body = when (path) {
                 "/v1/items" -> {
                     assertEquals("workfort-remote-approval", request.url.queryParameter("subject_kind"))
@@ -207,6 +218,9 @@ class RemoteApprovalTest {
                 "/media/m1" -> attached
                 "/v1/items/wi_1" ->
                     """{"id":"wi_1","title":"HARMLESS","fields":{"last_answer_refused":"unknown key"}}""".toByteArray()
+                "/v1/items/wi_7" ->
+                    """{"id":"wi_7","title":"HARMLESS","fields":{"machine_id":"srv-1","fixed_job_state":"{}","other":"x",
+                        "job_name":5}}""".toByteArray()
                 else -> return answer(request, 404, ByteArray(0))
             }
             return answer(request, 200, body)
@@ -276,6 +290,77 @@ class RemoteApprovalTest {
         }
         assertTrue(FlowApprovals.explain(FlowStatus(401)).contains("Open WorkFort"))
         assertTrue(FlowApprovals.explain(IOException()).contains("can't be reached"))
+    }
+
+    // ---- Fixed jobs ------------------------------------------------------
+
+    private val job = JobOff("wi_7", "srv-1", "deploy", "abc")
+
+    @Test
+    fun statesThatExactlyThisJobIsSwitchedOff() {
+        val statement = JSONObject(String(FixedJobs.statement(job)))
+        assertEquals(setOf("version", "purpose", "machine_id", "job_name", "nonce"), statement.keySet())
+        assertEquals(1, statement.get("version"))
+        assertEquals("workfort-remote-job-disable", statement.get("purpose"))
+        assertEquals("srv-1", statement.get("machine_id"))
+        assertEquals("deploy", statement.get("job_name"))
+        assertEquals("abc", statement.get("nonce"))
+        for (incomplete in listOf(job.copy(nonce = ""), job.copy(machineId = ""), job.copy(jobName = ""))) {
+            try {
+                FixedJobs.statement(incomplete)
+                fail("was stated")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+    }
+
+    @Test
+    fun readsJobsAndLeavesTheSignedOffInTheItem() {
+        val fake = FakeFlow(body(), "")
+        val flow = client(fake)
+        val jobs = FixedJobs()
+        flow.readJobs(jobs)
+        val state = jobs.toJson()
+        assertTrue(state.getBoolean("loaded"))
+        assertTrue(state.isNull("failed"))
+        val item = state.getJSONArray("items").getJSONObject(0)
+        assertEquals("wi_7", item.getString("item"))
+        assertEquals(setOf("machine_id", "fixed_job_state"), item.getJSONObject("fields").keySet())
+        assertFalse(state.toString().contains("HARMLESS"))
+
+        // Unchanged: only the list is read again.
+        fake.asked.clear()
+        flow.readJobs(jobs)
+        assertEquals(listOf("/v1/items"), fake.asked)
+
+        val statement = FixedJobs.statement(job)
+        flow.switchOff(job.item, SignedDecision("kid", statement, byteArrayOf(1, 2)))
+        val (path, sent) = fake.patched!!
+        assertEquals("/v1/items/wi_7", path)
+        val fields = sent.getJSONObject("fields_patch")
+        assertEquals(setOf("fixed_job_off"), fields.keySet())
+        val signature = JSONObject(fields.getString("fixed_job_off"))
+        assertEquals("kid", signature.getString("key_id"))
+        assertEquals("ecdsa-p256-sha256", signature.getString("algorithm"))
+        assertEquals("AQI=", signature.getString("signature"))
+        assertEquals(String(statement), String(Base64.getDecoder().decode(signature.getString("statement"))))
+    }
+
+    @Test
+    fun anOffIsSentOnceAndSaysWhyItWasNot() {
+        val jobs = FixedJobs()
+        assertTrue(jobs.start("wi_7"))
+        assertFalse(jobs.start("wi_7"))
+        assertEquals("wi_7", jobs.toJson().getJSONArray("sending").getString(0))
+        jobs.end("wi_7", FixedJobs.explain(FlowStatus(403)))
+        val state = jobs.toJson()
+        assertEquals(0, state.getJSONArray("sending").length())
+        assertTrue(state.getJSONObject("not_sent").getString("wi_7").contains("may not"))
+        assertTrue(jobs.start("wi_7"))
+        assertFalse(jobs.toJson().getJSONObject("not_sent").has("wi_7"))
+        jobs.notFound("Flow can't be reached.")
+        assertFalse(jobs.toJson().getBoolean("loaded"))
+        assertEquals("jobs", SudoView.Jobs.toJson().getString("kind"))
     }
 
     // ---- The window ------------------------------------------------------
