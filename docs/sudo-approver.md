@@ -14,11 +14,12 @@ The agent's account never gets root itself. This works offline and is off until 
 **One click approves, so the service must be able to trust who clicks.** It can tell which Linux user answered, but not
 which program did. Therefore:
 
-- **No agent may be able to run programs as an admin**, for example with an SSH key for an admin's account. It could
-  approve its own requests. The setup can't check this for you.
-- **Agent accounts must have no other way to become root**, or they don't need to ask. The setup and the service refuse
-  to run while an agent account has any `sudo` rule except one for the wrapper, or is in a group that amounts to root
-  (`wheel`, `sudo`, `docker`, `libvirt`, `disk`, `input` and others).
+- **No agent may run under an admin's account**, or be able to start programs there, for example with an SSH key. It
+  could approve its own requests: to the service, its click is the admin's. The setup can't check this for you.
+- **Agent accounts must have no other way to become root**, or approval would mean nothing: an agent with another `sudo`
+  rule, or in a group such as `docker`, can become root without asking. That is why the setup refuses to finish, and the
+  service to run, while an agent account has any `sudo` rule except one for the wrapper, or is in a group that amounts
+  to root (`wheel`, `sudo`, `docker`, `libvirt`, `disk`, `input` and others).
 - The setup can't see every way to root. Check for files that agents can change and root runs (scripts, systemd units,
   timers), and for rules of polkit or `doas`.
 
@@ -46,6 +47,53 @@ again for each request and each approval.
 
 Agents need no `sudo` rule: the wrapper runs as they are. An existing rule for the wrapper keeps working, because the
 wrapper then becomes the calling account again. Your own `sudo` doesn't depend on the service.
+
+## Approving
+
+WorkFort connects to the service by itself, also when it runs in the background (`workfort.service`, `--background`).
+It needs no sign-in and no network for this. Someone who isn't in the admin group sees nothing. After joining the group,
+restart WorkFort.
+
+- **Each new request is a notification** that stays until it is answered. **Deny** is always there. **Approve** is there
+  only for a short command that the notification shows in full (see below); otherwise it says **Review**. A click on the
+  notification itself opens Review and never approves.
+- **Review** is a window of its own with the full command, the program, the folder, the warnings and the script. Approve
+  works a second after the request appears, so that a click or key meant for something else can't approve.
+- **Closing a notification or the window only puts the request off.** It stays in the list: "Sudo Requests" in the tray
+  menu, or "Show" on the note in the main window.
+- After signing in, several waiting requests get one notification, which opens the list.
+- A countdown shows only if the request expires. An answer, on whichever admin's desktop, closes the notification and
+  the window everywhere.
+- **Characters that don't show**, or that change the order of the text, are written out, such as `⟨U+202E⟩`. This
+  changes only what you see, not what runs.
+
+Only that window and the notification can answer. WorkFort's main window can't, because it also runs the web interfaces
+of your fort's services.
+
+### Notification servers
+
+| Server | Buttons | What was checked |
+|---|---|---|
+| swaync 0.12 | Yes | Shown in full, closes with the request |
+| dunst 1.13 | In a menu (middle click by default, or `dunstctl context`) | Shown in full, Review |
+| mako 1.11 | None: a click opens Review; `makoctl menu` has the others | Four lines, Approve and Review through `makoctl` |
+| GNOME, KDE Plasma | Yes, by their documentation | Not tested yet |
+
+- **The limit for Approve on a notification.** mako shows four lines of about 35 characters with its default settings and
+  cuts off the rest without a sign: with a command of 80 characters, the folder was gone. So WorkFort offers Approve only
+  when the title, the command and the folder fit in four lines of 34 characters. That leaves two lines, about 60 characters, for
+  a command in `/` whose program isn't a link. `inline_approve_max_length` can only lower this. If your notifications are
+  smaller or your font is larger than the defaults, set it to 0.
+- **A server without buttons**, or none at all: Review opens by itself. WorkFort asks for no keyboard focus then, but on
+  Wayland the compositor decides, and sway gives it to new windows. Nothing in the window reacts to typing. To keep the
+  focus where it is, use a rule such as `no_focus [title="^Sudo Requests"]` (sway).
+
+### Waking the agent
+
+When a request made with `--notify-agent` has ended, WorkFort asks Flow to wake that agent, as the person who is signed
+in. The message holds only the request's ID, the machine and the result: which agent to wake is only a claim, so nothing
+that an agent wrote is passed on. The agent reads the output itself with `--output ID`. Without a connection to the fort,
+this waits. If Flow refuses, WorkFort says so in the list, and the result stays on the machine.
 
 ## For agents
 

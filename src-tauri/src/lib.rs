@@ -37,6 +37,8 @@ mod media_proxy;
 #[cfg(desktop)]
 mod provider_signin;
 mod proxy;
+#[cfg(target_os = "linux")]
+mod sudo_approval;
 mod time_zone;
 #[cfg(desktop)]
 mod tray;
@@ -349,6 +351,12 @@ pub fn run() {
         // Native folder picker for App Store bind volumes (`local_pick_directory`).
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
+            #[cfg(target_os = "linux")]
+            if window.label() == sudo_approval::window::WINDOW {
+                if let tauri::WindowEvent::Destroyed = event {
+                    sudo_approval::window::on_destroyed(window.app_handle());
+                }
+            }
             // Closing the main window quits, unless the user chose to keep
             // WorkFort running in the tray or it runs as a background service
             // (`--background`); see `tray.rs`.
@@ -477,6 +485,22 @@ pub fn run() {
             app_update::check_for_app_update,
             #[cfg(desktop)]
             app_update::dismiss_app_update,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_summary,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_open,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_state,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_request,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_show,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_answer,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_dismiss_notice,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_close,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -586,6 +610,9 @@ pub fn run() {
             tray::install(app.handle());
             #[cfg(desktop)]
             app_update::install(app.handle());
+            // After the tray, which shows the open requests.
+            #[cfg(target_os = "linux")]
+            sudo_approval::start(app.handle());
             #[cfg(desktop)]
             create_main_window(app)?;
 

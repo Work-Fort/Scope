@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "sudo-approval",
+  "description": "The window for sudo requests: only events. Its commands check the window themselves (src/sudo_approval/window.rs)",
+  "platforms": ["linux"],
+  "windows": ["sudo-approval"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

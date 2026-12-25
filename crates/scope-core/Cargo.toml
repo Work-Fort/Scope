@@ -33,7 +33,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 tower-service = "0.3"
-workfort-proto = { git = "https://github.com/Work-Fort/Proto", tag = "v0.90.0" }
+workfort-proto = { git = "https://github.com/Work-Fort/Proto", tag = "v0.95.0" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util", "macros"] }

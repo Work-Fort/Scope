@@ -106,7 +106,8 @@ export function installTauriMock(): void {
           localStorage.setItem('__mock_last_location_file', JSON.stringify(args.location));
           return null;
         default:
-          return null;
+          // Commands of one spec only.
+          return w.__tauriCommands?.[cmd]?.(args) ?? null;
       }
     },
   };

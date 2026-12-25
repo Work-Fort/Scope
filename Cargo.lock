@@ -8622,6 +8622,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sudo-approver",
  "tar",
  "tauri",
  "tauri-build",
@@ -8643,7 +8644,7 @@ dependencies = [
 [[package]]
 name = "workfort-proto"
 version = "0.0.0"
-source = "git+https://github.com/Work-Fort/Proto?tag=v0.90.0#192dc6f5e7c970850ef1c205ef8d8836871e36ed"
+source = "git+https://github.com/Work-Fort/Proto?tag=v0.95.0#8842844b298db8444471764f5632e7bca4478c6d"
 dependencies = [
  "chrono",
  "pbjson",

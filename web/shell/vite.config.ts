@@ -34,6 +34,8 @@ export default defineConfig({
   build: {
     target: 'esnext',
     outDir: 'dist',
+    // The desktop app's window for sudo requests has its own page (src/sudo).
+    rolldownOptions: { input: ['index.html', 'sudo-approval.html'] },
   },
   // Vite options tailored for Tauri development
   clearScreen: false,
