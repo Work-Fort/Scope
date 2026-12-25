@@ -6413,6 +6413,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "nix 0.30.1",
+ "regex",
  "ring",
  "serde",
  "serde_json",

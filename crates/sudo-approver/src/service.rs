@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::FileExt;
+use std::path::Path;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use crate::command::{one_line, prepare};
 use crate::config::{Config, RemoteConfig};
 use crate::devices::Devices;
 use crate::files::{random_id, sha256};
+use crate::jobs::Jobs;
 use crate::keys::KeyStore;
 use crate::protocol::{
     to_wire_json, Status, Stream, Submit, SudoApprovalErrorFrame, SudoApprovalFinishedFrame,
@@ -41,7 +43,7 @@ pub struct Refusal {
     pub message: String,
 }
 
-pub(crate) fn refuse<T>(code: &'static str, message: impl Into<String>) -> Result<T, Refusal> {
+pub fn refuse<T>(code: &'static str, message: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal {
         code,
         message: message.into(),
@@ -74,7 +76,9 @@ pub(crate) struct State {
 pub struct Service {
     pub(crate) config: Config,
     host: String,
-    pub(crate) accounts: Box<dyn Accounts>,
+    pub(crate) accounts: Arc<dyn Accounts>,
+    /// Approved jobs, which start without asking.
+    pub jobs: Arc<Jobs>,
     /// Root; the user running the tests in tests.
     trusted_uid: u32,
     pub(crate) store: Store,
@@ -88,8 +92,6 @@ pub struct Service {
     pub(crate) changed: Condvar,
 }
 
-/// One JSON object per line in the journal. JSON escapes what an agent sent, so
-/// that it can't forge a line.
 pub(crate) fn audit(event: &str, record: Option<&Record>, more: serde_json::Value) {
     let mut line = json!({ "event": event, "detail": more });
     if let Some(r) = record {
@@ -100,8 +102,27 @@ pub(crate) fn audit(event: &str, record: Option<&Record>, more: serde_json::Valu
         line["cwd"] = json!(r.target.cwd);
         line["script_sha256"] = json!(r.script_sha256);
     }
+    audit_line(line);
+}
+
+/// One JSON object per line in the journal. JSON escapes what an agent sent, so
+/// that it can't forge a line.
+pub fn audit_line(line: serde_json::Value) {
     // A closed log must not stop the service, so no println.
     let _ = writeln!(std::io::stdout(), "audit {line}");
+}
+
+/// A part of a file with output, as Base64. Empty at the end.
+pub fn read_output(path: &Path, offset: u64) -> Result<String, Refusal> {
+    let mut data = vec![0; OUTPUT_CHUNK];
+    let read = std::fs::File::open(path).and_then(|f| f.read_at(&mut data, offset));
+    match read {
+        Ok(n) => data.truncate(n),
+        // Nothing ran, so nothing was printed.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => data.clear(),
+        Err(e) => return refuse("internal", format!("the output can't be read: {e}")),
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(data))
 }
 
 pub(crate) fn frame_line<T: Serialize>(frame: &T) -> Option<String> {
@@ -114,9 +135,10 @@ impl Service {
     pub fn new(
         config: Config,
         host: String,
-        accounts: Box<dyn Accounts>,
+        accounts: Arc<dyn Accounts>,
         trusted_uid: u32,
     ) -> Result<Arc<Self>, String> {
+        let jobs = Jobs::new(&config, Arc::clone(&accounts), trusted_uid)?;
         let (store, records) = Store::open(&config.state_dir, trusted_uid)?;
         let service = Arc::new(Self {
             keys: KeyStore::new(&config.state_dir, trusted_uid),
@@ -124,6 +146,7 @@ impl Service {
             config,
             host,
             accounts,
+            jobs,
             trusted_uid,
             store,
             repeat_finished: Duration::from_secs(30),
@@ -444,16 +467,7 @@ impl Service {
         offset: u64,
     ) -> Result<String, Refusal> {
         self.own(&self.lock(), uid, id)?;
-        let mut data = vec![0; OUTPUT_CHUNK];
-        let read = std::fs::File::open(self.store.output_path(id, stream))
-            .and_then(|f| f.read_at(&mut data, offset));
-        match read {
-            Ok(n) => data.truncate(n),
-            // Nothing ran, so nothing was printed.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => data.clear(),
-            Err(e) => return refuse("internal", format!("the output can't be read: {e}")),
-        }
-        Ok(base64::engine::general_purpose::STANDARD.encode(data))
+        read_output(&self.store.output_path(id, stream), offset)
     }
 
     /// Withdraws a request that nobody has answered yet.
@@ -515,9 +529,14 @@ impl Service {
 
     /// Answers one client.
     pub fn send<T: Serialize>(&self, session: u64, frame: &T) {
-        let line = frame_line(frame);
-        let state = self.lock();
-        if let (Some(s), Some(line)) = (state.sessions.get(&session), line) {
+        if let Some(line) = frame_line(frame) {
+            self.send_line(session, line);
+        }
+    }
+
+    /// Sends a line to one client.
+    pub fn send_line(&self, session: u64, line: String) {
+        if let Some(s) = self.lock().sessions.get(&session) {
             // A client that doesn't read is dropped at the next announcement.
             let _ = s.lines.try_send(line);
         }
@@ -676,7 +695,13 @@ impl Service {
         }
         record.target.check_unchanged(self.trusted_uid)?;
         self.store.script(record)?;
-        runner::command(record, &self.store, &self.config.sudo_path)
+        runner::command(&runner::Launch {
+            sudo: &self.config.sudo_path,
+            target: &record.target,
+            args: &record.argv[1..],
+            output: &|stream| self.store.output_path(&record.id, stream),
+            process: None,
+        })
     }
 
     fn not_run(&self, id: &str, why: String) {

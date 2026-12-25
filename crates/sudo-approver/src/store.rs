@@ -155,10 +155,7 @@ impl Store {
     }
 
     pub fn output_path(&self, id: &str, stream: Stream) -> PathBuf {
-        self.dir(id).join(match stream {
-            Stream::Stdout => "stdout",
-            Stream::Stderr => "stderr",
-        })
+        self.dir(id).join(stream.file_name())
     }
 
     /// Stores a new request; `request.json` comes last, so half a request is

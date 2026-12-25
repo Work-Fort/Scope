@@ -13,10 +13,11 @@ set -euo pipefail
 bins="$(realpath "$1")"
 config=/etc/workfort/sudo-approver.toml
 state=/var/lib/workfort-sudo-approver
+jobs=/etc/workfort/sudo-jobs
 socket=/run/workfort-sudo-approver/approver.sock
 wrapper=/usr/bin/workfort-sudo-approve
 rules=/etc/sudoers.d/sudo-approver-test
-for path in "$config" "$state" "$wrapper" "$rules"; do
+for path in "$config" "$state" "$wrapper" "$rules" "$jobs"; do
   [ ! -e "$path" ] || { echo "$path exists already" >&2; exit 2; }
 done
 work="$(mktemp -d)"
@@ -26,7 +27,7 @@ service=''
 cleanup() {
   [ -z "$service" ] || kill "$service" 2>/dev/null || true
   rm -f "$config" "$rules" "$wrapper" /usr/bin/workfort-sudo-approver
-  rm -rf "$state" /run/workfort-sudo-approver "$work"
+  rm -rf "$state" "$jobs" /run/workfort-sudo-approver "$work"
   for user in t-ann t-bot t-bot2 t-guest; do userdel "$user" 2>/dev/null || true; done
   groupdel t-admins 2>/dev/null || true
 }
@@ -238,4 +239,92 @@ expect "Removed $key_id" device remove "$key_id"
 [ -z "$(device list)" ] || fail 'the device is still there'
 [ "$(grep -c '"by":"t-ann"' "$state/devices.log")" = 2 ] || fail 'changes of the device list are logged'
 pass 'devices are added and removed by an admin only, and logged'
+
+# ---- Approved jobs
+# Hosted runners may let everyone change programs in here, which stops jobs.
+chmod go-w /usr/local /usr/local/bin /usr/local/sbin
+approver=/usr/bin/workfort-sudo-approver
+mkdir "$work/root"
+cat > "$work/root/tool" <<EOF
+#!/usr/bin/env bash
+echo "\$(id -un) \$# \$1 \$2 \$PWD \${SUDO_ASKPASS-clean}"
+[ "\$2" != slow ] || { sleep 1000 & echo \$! > $work/slow; wait; }
+[ "\$2" != held ] || while [ ! -e $work/go ]; do sleep 0.1; done
+EOF
+chmod 755 "$work/root/tool"
+echo conf > "$work/root/conf"
+cat > "$work/job.toml" <<EOF
+#!$approver install-job
+name = "t-job"
+description = "A test"
+executable = "$work/root/tool"
+args = ["--how", { input = "how" }]
+accounts = ["t-bot"]
+timeout_seconds = 4
+files = ["$work/root/conf"]
+[inputs.how]
+pattern = "[a-z]+"
+EOF
+job() { as t-bot "$wrapper" --start-job t-job "how=$1"; }
+expect 'no such job' job fast
+sed 's/^timeout_seconds.*/timeout_seconds = 0/' "$work/job.toml" > "$work/bad.toml"
+expect 'timeout_seconds must be' as t-bot "$wrapper" --script "$work/bad.toml"
+id="$(as t-bot "$wrapper" --script "$work/job.toml" 2>/dev/null)"
+expect 'This installs the job t-job. t-bot can then run it as root' admin t-ann listen 1
+expect 'timeout_seconds = 4' admin t-ann approve
+expect 'The job t-job is installed' as t-bot "$wrapper" --wait "$id"
+[ "$(stat -c '%U %a' "$jobs/t-job.toml")" = 'root 644' ] || fail 'owner of the job file'
+workfort-sudo-approver check || fail 'check with a job'
+id="$(as t-bot env SUDO_ASKPASS=x "$wrapper" --start-job t-job how=fast 2>/dev/null)"
+out="$(as t-bot sudo -n "$wrapper" --wait "$id")" || true
+[ "$out" = 'root 2 --how fast / clean' ] || fail "the job ran as root: $out"
+expect 'invalid_input' job 'a;id'
+expect 'invalid_input' job -x
+expect 'not_allowed' as t-bot2 "$wrapper" --start-job t-job how=fast
+expect 'no such request' as t-bot2 "$wrapper" --output "$id"
+expect 'not_allowed' as t-ann "$wrapper" --start-job t-job how=fast
+expect 'must run as root' as t-bot "$approver" job-off t-job
+expect 'must run as root' as t-bot "$approver" install-job "$work/job.toml"
+pass 'an agent installs a job with approval, and starts it without'
+
+for path in tool conf .; do
+  chown t-bot "$work/root/$path"
+  expect 'unsafe_files' job fast
+  chown root "$work/root/$path"
+done
+mv "$work/root/conf" "$work/bot/conf"
+ln -s "$work/bot/conf" "$work/root/conf"
+expect 'unsafe_files' job fast
+rm "$work/root/conf"
+mv "$work/bot/conf" "$work/root/conf"
+pass "a job doesn't start when an agent can change its files"
+
+code=0; id="$(job slow 2>/dev/null)"
+as t-bot "$wrapper" --wait "$id" >/dev/null 2>&1 || code=$?
+[ "$code" = 124 ] || fail "exit code of a job that took too long: $code"
+! kill -0 "$(cat "$work/slow")" 2>/dev/null || fail 'what the job started still runs'
+pass 'a job that takes too long is stopped with what it started'
+
+sed -i 's/^timeout_seconds.*/timeout_seconds = 60/' "$work/job.toml"
+as t-ann sudo -n "$approver" install-job "$work/job.toml" >/dev/null
+held="$(job held 2>/dev/null)"
+expect 'already_running' job fast
+as t-ann sudo -n "$approver" job-off t-job >/dev/null
+expect 'job_off' job fast
+expect 'off, still running' as t-ann sudo -n "$approver" jobs
+kill -9 "$service"; wait "$service" 2>/dev/null || true
+: > "$work/log"
+start
+expect 'job_off' job fast
+as t-ann sudo -n "$approver" job-on t-job >/dev/null
+expect 'already_running' job fast
+touch "$work/go"
+expect 'unknown' as t-bot "$wrapper" --wait "$held"
+id="$(job fast 2>/dev/null)"
+as t-bot "$wrapper" --wait "$id" >/dev/null || fail 'the job after a restart'
+expect 'how="held"' as t-ann sudo -n "$approver" runs t-job
+expect "$id" as t-ann "$wrapper" --job-runs
+as t-ann sudo -n "$approver" remove-job t-job >/dev/null
+expect 'no such job' job fast
+pass 'a job runs once at a time, also across a restart, and an admin switches it off'
 echo 'all root tests passed'

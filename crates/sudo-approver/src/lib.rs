@@ -13,6 +13,8 @@
 //! - Group memberships are looked up again for every decision.
 //! - A request is stored as used before its command starts, so it never runs
 //!   twice.
+//! - A job that an admin approved once starts without asking, from files that
+//!   only root can change and with inputs that match what the job file allows.
 //! - An answer from another device counts only with a valid signature by a
 //!   device on this machine's own list (`remote.rs`). Flow only carries it.
 //! - Anything unknown, unreadable or changed means that nothing runs.
@@ -25,7 +27,10 @@ pub mod config;
 pub mod devices;
 pub mod files;
 pub mod flow;
+pub mod job_file;
+pub mod jobs;
 pub mod keys;
+pub mod process;
 pub mod protocol;
 pub mod remote;
 pub mod runner;

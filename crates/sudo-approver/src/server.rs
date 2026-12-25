@@ -149,6 +149,16 @@ fn refusal(code: &'static str, message: &str) -> Refusal {
 fn admin(service: &Arc<Service>, uid: u32, session: u64, stream: &UnixStream) {
     let mut reader = BufReader::new(stream);
     while let Ok(Some(line)) = read_line(&mut reader) {
+        // An admin's own jobs, and `sudo` of an admin where root is one too.
+        if let Ok(request) = serde_json::from_slice::<WrapperRequest>(&line) {
+            if !matches!(request, WrapperRequest::Submit(_)) {
+                let reply = requested(service, uid, request);
+                if let Ok(line) = serde_json::to_string(&reply) {
+                    service.send_line(session, line);
+                }
+                continue;
+            }
+        }
         let (id, result) = admin_message(service, uid, session, &line);
         if let Err(e) = result {
             service.send_error(session, &id, &e);
@@ -233,6 +243,11 @@ fn requester_message(service: &Service, uid: u32, line: &[u8]) -> WrapperReply {
             )
         }
     };
+    requested(service, uid, request)
+}
+
+fn requested(service: &Service, uid: u32, request: WrapperRequest) -> WrapperReply {
+    let jobs = &service.jobs;
     let (id, reply) = match request {
         WrapperRequest::Submit(submit) => (
             String::new(),
@@ -241,7 +256,9 @@ fn requester_message(service: &Service, uid: u32, line: &[u8]) -> WrapperReply {
                 .map(|(id, existing)| WrapperReply::Submitted { id, existing }),
         ),
         WrapperRequest::Status { id, wait } => {
-            let status = if wait {
+            let status = if jobs.has_run(&id) {
+                jobs.wait(uid, &id, if wait { WAIT } else { Duration::ZERO })
+            } else if wait {
                 service.wait(uid, &id, WAIT)
             } else {
                 service.status(uid, &id)
@@ -249,12 +266,38 @@ fn requester_message(service: &Service, uid: u32, line: &[u8]) -> WrapperReply {
             (id, status.map(WrapperReply::Status))
         }
         WrapperRequest::Output { id, stream, offset } => {
-            let data = service.output(uid, &id, stream, offset);
+            let data = if jobs.has_run(&id) {
+                jobs.output(uid, &id, stream, offset)
+            } else {
+                service.output(uid, &id, stream, offset)
+            };
             (id, data.map(|data| WrapperReply::Output { data }))
         }
         WrapperRequest::Cancel { id } => {
             let status = service.cancel(uid, &id);
             (id, status.map(WrapperReply::Status))
+        }
+        WrapperRequest::JobStart { job, inputs } => {
+            let id = jobs.start(uid, &job, inputs);
+            (String::new(), id.map(|id| WrapperReply::JobStarted { id }))
+        }
+        WrapperRequest::JobList => {
+            let jobs = jobs.list(uid);
+            (
+                String::new(),
+                jobs.map(|jobs| WrapperReply::JobList { jobs }),
+            )
+        }
+        WrapperRequest::JobRuns { job } => {
+            let runs = jobs.recent(uid, job.as_deref());
+            (
+                String::new(),
+                runs.map(|runs| WrapperReply::JobRuns { runs }),
+            )
+        }
+        WrapperRequest::JobSwitch { job, enabled } => {
+            let switched = jobs.switch(uid, &job, enabled);
+            (String::new(), switched.map(|()| WrapperReply::JobSwitched))
         }
     };
     reply.unwrap_or_else(|e| error(id, e))

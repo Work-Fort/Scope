@@ -5,12 +5,11 @@
 
 mod common;
 
+use common::*;
+use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
-
-use common::*;
-use serde_json::{json, Value};
 
 #[test]
 fn approve_runs_the_command_and_keeps_its_output() {

@@ -1,21 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Runs an approved command as root, through `sudo`, without a terminal.
+//! Runs an approved command or job as root, through `sudo`, without a terminal.
 
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 
+use nix::errno::Errno;
 use nix::fcntl::OFlag;
+use nix::sys::stat::Mode;
 
+use crate::command::Target;
 use crate::files::SECURE_PATH;
 use crate::protocol::Stream;
-use crate::store::{Record, Store};
+
+pub struct Launch<'a> {
+    pub sudo: &'a Path,
+    pub target: &'a Target,
+    pub args: &'a [String],
+    pub output: &'a dyn Fn(Stream) -> PathBuf,
+    /// Where the process leaves a copy of its `/proc/self/stat` before the
+    /// program starts.
+    pub process: Option<PathBuf>,
+}
 
 /// Everything that can still fail before the command starts.
-pub fn command(record: &Record, store: &Store, sudo: &Path) -> Result<Command, String> {
-    let target = &record.target;
+pub fn command(launch: &Launch) -> Result<Command, String> {
+    let target = launch.target;
     // Opened once, so that the folder that is checked is the one that is used.
     let cwd = OpenOptions::new()
         .read(true)
@@ -29,21 +41,22 @@ pub fn command(record: &Record, store: &Store, sudo: &Path) -> Result<Command, S
             target.cwd.display()
         ));
     }
-    let output = |stream| -> Result<File, String> {
+    let create = |path: PathBuf| -> Result<File, String> {
         OpenOptions::new()
             .append(true)
             .create_new(true)
             .mode(0o600)
-            .open(store.output_path(&record.id, stream))
+            .open(path)
             .map_err(|e| format!("the output can't be stored: {e}"))
     };
-    let mut command = Command::new(sudo);
+    let process = launch.process.clone().map(create).transpose()?;
+    let mut command = Command::new(launch.sudo);
     command
         // The command, not sudo, gets what follows `--`, and it is an absolute
         // path, so nothing in it is read as an option or a variable.
         .args(["-n", "-H", "-u", "root", "--"])
         .arg(&target.run_path)
-        .args(&record.argv[1..])
+        .args(launch.args)
         .env_clear()
         .env("PATH", SECURE_PATH)
         .env("HOME", "/root")
@@ -52,26 +65,38 @@ pub fn command(record: &Record, store: &Store, sudo: &Path) -> Result<Command, S
         .env("SHELL", "/bin/sh")
         .env("LANG", "C.UTF-8")
         .stdin(Stdio::null())
-        .stdout(output(Stream::Stdout)?)
-        .stderr(output(Stream::Stderr)?);
-    // SAFETY: only async-signal-safe calls between fork and exec; `cwd` is
-    // moved into the closure and stays open until then.
+        .stdout(create((launch.output)(Stream::Stdout))?)
+        .stderr(create((launch.output)(Stream::Stderr))?);
+    // SAFETY: only async-signal-safe calls between fork and exec; `cwd` and
+    // `process` are moved into the closure and stay open until then.
     unsafe {
         command.pre_exec(move || {
             // A session of its own: no terminal, and no signals meant for us.
             nix::unistd::setsid()?;
             nix::unistd::fchdir(&cwd)?;
-            nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
+            nix::sys::stat::umask(Mode::from_bits_truncate(0o022));
+            if let Some(file) = &process {
+                let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+                let stat = nix::fcntl::open(c"/proc/self/stat", flags, Mode::empty())?;
+                let mut text = [0; 2048];
+                let n = nix::unistd::read(&stat, &mut text)?;
+                if nix::unistd::write(file, &text[..n])? != n {
+                    return Err(Errno::EIO.into());
+                }
+            }
             Ok(())
         });
     }
     Ok(command)
 }
 
-/// The exit code as a shell reports it.
 pub fn wait(mut child: Child) -> std::io::Result<i32> {
-    let status: ExitStatus = child.wait()?;
-    Ok(status
+    child.wait().map(exit_code)
+}
+
+/// The exit code as a shell reports it.
+pub fn exit_code(status: ExitStatus) -> i32 {
+    status
         .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()))
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default())
 }

@@ -57,10 +57,10 @@ impl Accounts for FakeAccounts {
 
 /// One machine: its accounts and files stay when the service restarts.
 pub struct Machine {
-    dir: tempfile::TempDir,
+    pub dir: tempfile::TempDir,
     pub accounts: Table,
     pub extra: &'static str,
-    repeat: Duration,
+    pub repeat: Duration,
     pub service: Arc<Service>,
 }
 
@@ -157,12 +157,13 @@ impl Machine {
 pub fn start(dir: &Path, accounts: &Table, extra: &str, repeat: Duration) -> Arc<Service> {
     let dir = dir.canonicalize().unwrap();
     let config = Config::parse(&format!(
-        "admin_group = \"wheel\"\nagent_accounts = [\"bot\", \"bot2\"]\nstate_dir = {:?}\nsudo_path = {:?}\n{extra}",
+        "admin_group = \"wheel\"\nagent_accounts = [\"bot\", \"bot2\"]\nstate_dir = {:?}\njobs_dir = {:?}\nsudo_path = {:?}\n{extra}",
         dir.join("state"),
+        dir.join("jobs"),
         dir.join("sudo"),
     ))
     .unwrap();
-    let accounts = Box::new(FakeAccounts(Arc::clone(accounts)));
+    let accounts = Arc::new(FakeAccounts(Arc::clone(accounts)));
     let mut service = Service::new(config, "pc".into(), accounts, me()).unwrap();
     Arc::get_mut(&mut service).unwrap().repeat_finished = repeat;
     service
