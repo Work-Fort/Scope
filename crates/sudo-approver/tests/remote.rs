@@ -10,6 +10,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use chrono::{DateTime, Utc};
 use common::*;
 use serde_json::{json, Value};
 use sudo_approver::devices::Devices;
@@ -21,7 +22,7 @@ use sudo_approver::flow::{
 use sudo_approver::job_sync::{reconcile_jobs, Told};
 use sudo_approver::keys::{verify, SigningKey, ALGORITHM};
 use sudo_approver::remote::Answer;
-use sudo_approver::sync::{flow_template, pause, reconcile, REFUSAL_FIELD};
+use sudo_approver::sync::{flow_template, pass, pause, reconcile, REFUSAL_FIELD};
 use workfort_proto::workfort::flow::v1::ApprovalSignature;
 
 const REMOTE: &str = r#"
@@ -63,6 +64,8 @@ struct FakeItem {
 
 #[derive(Default)]
 struct State {
+    /// A call that fails each time.
+    broken: Option<&'static str>,
     items: Vec<FakeItem>,
     down: bool,
     /// Leaves every item out of the list of open ones.
@@ -120,7 +123,7 @@ impl FakeFlow {
         f: impl FnOnce(&mut State) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut state = self.0.lock().unwrap();
-        if state.down {
+        if state.down || state.broken == Some(name) {
             return Err(broken());
         }
         let fail = state.fail.filter(|(n, _)| *n == name);
@@ -1555,6 +1558,126 @@ fn job_items_are_finished_after_a_break_and_end_with_the_job() {
     std::fs::remove_file(j.s.m.path("jobs/deploy.toml")).unwrap();
     j.sync();
     assert_eq!(j.s.flow.steps(), [JOB_REMOVED]);
+}
+
+#[test]
+fn trouble_in_flow_with_something_else_never_keeps_a_job_on() {
+    // Writing another job's item, and everything about requests.
+    for call in ["set_fields", "create", "open_items"] {
+        let mut j = JobSetup::new("true");
+        let file = j.s.m.path("jobs/deploy.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        // Comes before `deploy`.
+        let other = j.s.m.path("jobs/able.toml");
+        std::fs::write(&other, text.replace("\"deploy\"", "\"able\"")).unwrap();
+        mode(&other, 0o644);
+        let off = j.off(&j.s.phone, |_| {});
+        let off = sudo_approver::protocol::to_wire_json(&off).unwrap();
+        {
+            let mut state = j.s.flow.state();
+            state.items[0].fields.insert(JOB_OFF.into(), off);
+            state.broken = Some(call);
+        }
+        assert!(pass(&j.s.m.service, &j.s.flow, &mut j.told).is_err());
+        assert_eq!(j.start()["code"], "job_off", "{call}");
+        j.s.flow.state().broken = None;
+        j.sync();
+        assert!(j.state().get("enabled").is_none(), "{call}");
+        assert_eq!(j.field(JOB_OFF_REFUSED), "", "{call}");
+    }
+}
+
+/// Fails instead of hanging when `f` never returns.
+fn in_time<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(f()));
+    let result = result.recv_timeout(Duration::from_secs(10));
+    result.unwrap_or_else(|_| panic!("{what} hangs"))
+}
+
+#[test]
+fn a_job_that_ends_unapproved_tells_the_exchange_and_blocks_nothing() {
+    for how in ["denied", "cancelled", "expired"] {
+        let extra = if how == "expired" {
+            REMOTE_EXPIRING
+        } else {
+            REMOTE
+        };
+        let m = Machine::with(extra, Duration::from_secs(60));
+        // As `sync::run` does.
+        m.service.follow_jobs();
+        m.ask_job(PREVIEW, &m.apply());
+        let (mut admin, mut bot) = (m.connect(ANN), m.connect(BOT));
+        let id = bot.asked();
+        assert_eq!(admin.expect("request")["id"], json!(id));
+        m.service.wait_remote_change(Duration::ZERO);
+        match how {
+            "denied" => admin.answer(&id, "deny"),
+            "cancelled" => bot.send(json!({ "type": "cancel", "id": id })),
+            _ => std::thread::sleep(Duration::from_millis(1100)),
+        }
+        let service = Arc::clone(&m.service);
+        in_time(how, move || {
+            service.tick();
+            let since = Instant::now();
+            service.wait_remote_change(Duration::from_secs(9));
+            assert!(since.elapsed() < Duration::from_secs(5), "not told");
+        });
+        assert_eq!(m.connect(BOT).state(&id), how);
+        m.nothing_left(&id);
+        // The service still answers, and the job is free again.
+        m.connect(BOT).asked();
+    }
+}
+
+#[test]
+fn a_job_that_asks_every_time_shows_only_the_runs_that_started() {
+    let s = Setup::new(REMOTE_BUSY);
+    let mut told = Told::default();
+    let go = s.m.path("go");
+    let slow = format!("while [ ! -e {go:?} ]; do sleep 0.02; done; {PREVIEW}");
+    s.m.ask_job(&slow, &s.m.apply());
+    let (mut admin, mut bot) = (s.m.connect(ANN), s.m.connect(BOT));
+    let mut shown = || -> Vec<Value> {
+        reconcile_jobs(&s.m.service, &s.flow, &mut told).unwrap();
+        let state = s.flow.state();
+        let item = state.items.iter().find(|i| i.fields.contains_key(JOB_NAME));
+        serde_json::from_str(&item.unwrap().fields[JOB_RUNS]).unwrap()
+    };
+    let id = bot.asked();
+    assert_eq!(bot.state(&id), "preparing");
+    assert_eq!(shown(), [] as [Value; 0], "being prepared");
+    std::fs::write(&go, "").unwrap();
+    admin.expect("request");
+    assert_eq!(shown(), [] as [Value; 0], "waits for an answer");
+    // So that the two times differ.
+    std::thread::sleep(Duration::from_millis(20));
+    admin.answer(&id, "approve");
+    admin.expect("resolved");
+    assert_eq!(bot.wait(&id)["state"], "completed");
+
+    // More than are shown, so they would push it out.
+    for n in 0..12 {
+        let id = bot.asked();
+        admin.expect("request");
+        if n % 2 == 0 {
+            admin.answer(&id, "deny");
+        } else {
+            bot.ask(json!({ "type": "cancel", "id": id }));
+        }
+        admin.expect("resolved");
+    }
+    let runs = shown();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        (&runs[0]["id"], &runs[0]["result"], &runs[0]["exit_code"]),
+        (&json!(id), &json!("completed"), &json!(0))
+    );
+    let record = std::fs::read(s.m.path(&format!("state/job-runs/{id}/run.json"))).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    let time = |v: &Value| v.as_str().unwrap().parse::<DateTime<Utc>>().unwrap();
+    assert_eq!(time(&runs[0]["started_at"]), time(&record["began_at"]));
+    assert!(time(&record["began_at"]) > time(&record["started_at"]));
 }
 
 #[test]

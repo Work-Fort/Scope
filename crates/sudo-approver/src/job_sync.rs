@@ -41,6 +41,9 @@ pub struct Told {
 
 /// Compares the jobs with their items and does what is missing. One job with a
 /// problem doesn't hold up the others; the first error is returned.
+///
+/// Every Off is dealt with before anything is written, so that trouble with
+/// writing one job's item never keeps another job on.
 pub fn reconcile_jobs(
     service: &Arc<Service>,
     flow: &dyn Flow,
@@ -70,6 +73,7 @@ pub fn reconcile_jobs(
         }
         Ok(()) => Ok(()),
     };
+    let mut jobs = Vec::new();
     for name in names {
         let of_job = |i: &JobItem| i.job_name == name;
         let item = items
@@ -77,7 +81,20 @@ pub fn reconcile_jobs(
             .position(|i| of_job(i) && i.step == JOB_STEP)
             .or_else(|| items.iter().position(of_job))
             .map(|n| items.remove(n));
-        keep(settle(service, flow, told, &config.machine_id, &name, item))?;
+        if let Some(item) = &item {
+            keep(take_off(service, told, &name, item))?;
+        }
+        jobs.push((name, item));
+    }
+    for (name, item) in jobs {
+        keep(publish(
+            service,
+            flow,
+            told,
+            &config.machine_id,
+            &name,
+            item,
+        ))?;
     }
     // Of jobs that were removed, and copies.
     for item in items {
@@ -92,7 +109,31 @@ pub fn reconcile_jobs(
     failed.map_or(Ok(()), Err)
 }
 
-fn settle(
+/// Deals with the signed statement in a job's item, once.
+fn take_off(
+    service: &Arc<Service>,
+    told: &mut Told,
+    name: &str,
+    item: &JobItem,
+) -> Result<(), Error> {
+    if item.off.is_empty() {
+        return Ok(());
+    }
+    let hash = sha256(item.off.as_bytes());
+    if item.off_seen == hash || told.seen.get(&item.id).is_some_and(|(h, _)| *h == hash) {
+        return Ok(());
+    }
+    let signed = from_wire_json::<ApprovalSignature>(&item.off).ok();
+    let result = service
+        .remote_job_off(name, signed.as_ref())
+        .map_err(|e| Error::Refused(0, format!("the job {name}: {e}")))?;
+    let refused = result.err().unwrap_or_default().to_owned();
+    told.seen.insert(item.id.clone(), (hash, refused));
+    Ok(())
+}
+
+/// Writes a job's state and runs, and what became of the last statement.
+fn publish(
     service: &Arc<Service>,
     flow: &dyn Flow,
     told: &mut Told,
@@ -119,23 +160,10 @@ fn settle(
         },
     };
 
-    // Before the state is read, so that it has the outcome.
-    let mut seen = (item.off_seen.clone(), item.off_refused.clone());
-    if !item.off.is_empty() {
-        let hash = sha256(item.off.as_bytes());
-        match told.seen.get(&item.id) {
-            Some(known) if known.0 == hash => seen = known.clone(),
-            _ if seen.0 == hash => {}
-            _ => {
-                let signed = from_wire_json::<ApprovalSignature>(&item.off).ok();
-                let result = service
-                    .remote_job_off(name, signed.as_ref())
-                    .map_err(here)?;
-                seen = (hash, result.err().unwrap_or_default().to_owned());
-                told.seen.insert(item.id.clone(), seen.clone());
-            }
-        }
-    }
+    let seen = match told.seen.get(&item.id) {
+        Some(known) if known.0 == sha256(item.off.as_bytes()) => known.clone(),
+        _ => (item.off_seen.clone(), item.off_refused.clone()),
+    };
 
     let report = service.jobs.report(machine_id, name, RUNS).map_err(here)?;
     let state = to_wire_json(&report.state).map_err(|e| here(e.to_string()))?;

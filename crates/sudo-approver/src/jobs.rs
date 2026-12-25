@@ -1136,7 +1136,8 @@ impl Jobs {
 
     // ---- For approvers elsewhere (`job_sync.rs`) -------------------------
 
-    /// Has `f` called after each change. Only the first call counts.
+    /// Has `f` called after each change. Only the first call counts. The service
+    /// may hold its state lock then, so `f` must not take it.
     pub(crate) fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.listener.set(Box::new(f));
     }

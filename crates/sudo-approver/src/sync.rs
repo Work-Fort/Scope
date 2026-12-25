@@ -276,6 +276,14 @@ fn judge(
     }
 }
 
+/// The requests, then the jobs. Trouble with a request, of whatever kind, doesn't
+/// keep a job from being switched off.
+pub fn pass(service: &Arc<Service>, flow: &dyn Flow, told: &mut Told) -> Result<(), Error> {
+    let requests = reconcile(service, flow);
+    let jobs = reconcile_jobs(service, flow, told);
+    requests.and(jobs)
+}
+
 /// Exchanges with Flow until the process ends.
 pub fn run(service: Arc<Service>) {
     let Some(config) = service.remote_config().cloned() else {
@@ -284,18 +292,13 @@ pub fn run(service: Arc<Service>) {
     let hints = Arc::clone(&service);
     let followed = config.clone();
     std::thread::spawn(move || follow(&hints, &followed));
-    let changed = Arc::clone(&service);
-    service.jobs.on_change(move || changed.remote_changed());
+    service.follow_jobs();
     let mut told = Told::default();
     let mut retry = Retry::default();
     loop {
         let result = Client::new(&config, service.trusted_uid())
             .map_err(Error::Unavailable)
-            .and_then(|flow| match reconcile(&service, &flow) {
-                Err(e @ Error::Unavailable(_)) => Err(e),
-                // One refused call about a request doesn't hold up the jobs.
-                requests => requests.and(reconcile_jobs(&service, &flow, &mut told)),
-            });
+            .and_then(|flow| pass(&service, &flow, &mut told));
         match result {
             Ok(()) => {
                 retry.worked("Flow has this machine's requests");

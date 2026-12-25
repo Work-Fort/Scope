@@ -455,7 +455,8 @@ anyone is asked.
 With `[remote]` set, WorkFort on another desktop or an Android phone shows the jobs of all your machines: open Settings,
 General, Fixed jobs and click **Show Jobs…**, or click **Fixed Jobs** in the list of requests. For each job it shows
 whether it is on, and its last 10 runs: who started them, when, with which inputs and how they ended. **The output of a
-run never leaves the machine.** The inputs do: everybody who may read the machine's instance in Flow can read them.
+run never leaves the machine.** A run of a job that asks every time is shown once it was approved and has started; until
+then it is a request. The inputs leave the machine: everybody who may read the machine's instance in Flow can read them.
 
 **Switch Off** takes one tap. The device signs it, and the machine switches the job off only if all of this is true:
 

@@ -176,7 +176,7 @@ pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
             // With a warning it takes a look in Review: a job is never switched
             // on from a notification.
             if is_approver(&target) && args.iter().any(|a| a == "job-on") {
-                warnings.push("This lets agents start a fixed job again without asking".into());
+                warnings.push("This switches a fixed job back on, so that the accounts in its file can start it again".into());
             }
         }
     }

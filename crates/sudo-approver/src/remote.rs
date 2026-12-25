@@ -528,20 +528,29 @@ impl Service {
         Ok(())
     }
 
-    /// Something may have changed in Flow.
+    /// Something changed for Flow, or may have changed in it. Can be called with
+    /// any lock held.
     pub fn remote_changed(&self) {
-        self.lock().remote_changed = true;
-        self.changed.notify_all();
+        let (flag, told) = &self.remote_changed;
+        *flag.lock().expect("remote change lock") = true;
+        told.notify_all();
+    }
+
+    /// Has the jobs tell of their changes too.
+    pub fn follow_jobs(self: &Arc<Self>) {
+        let service = Arc::clone(self);
+        self.jobs.on_change(move || service.remote_changed());
     }
 
     /// Waits until something changed for Flow or in it, for `limit` at most.
     pub fn wait_remote_change(&self, limit: Duration) {
-        let mut state = self
-            .changed
-            .wait_timeout_while(self.lock(), limit, |s| !s.remote_changed)
-            .expect("state lock")
+        let (flag, told) = &self.remote_changed;
+        let flag = flag.lock().expect("remote change lock");
+        let mut flag = told
+            .wait_timeout_while(flag, limit, |changed| !*changed)
+            .expect("remote change lock")
             .0;
-        state.remote_changed = false;
+        *flag = false;
     }
 }
 
