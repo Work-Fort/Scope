@@ -37,6 +37,9 @@ pub struct BellNotification {
     /// Sound key the sender asked for (`workfort.common.v1.Notification.sound`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>,
+    /// Only for the bell: something else already alerts the user about it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// A change the bell must show.
@@ -68,6 +71,7 @@ impl From<SubscriberEvent> for BellEvent {
                     from: delivery.from,
                     created_at: n.created_at.to_rfc3339(),
                     sound: n.sound,
+                    quiet: false,
                 }))
             }
             SubscriberEvent::Dismissed(dismissed) => Self::Read(dismissed.read),

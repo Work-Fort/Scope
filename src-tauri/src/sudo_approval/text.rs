@@ -6,6 +6,7 @@
 use sudo_approver::command::{hidden, one_line};
 use sudo_approver::protocol::SudoApprovalRequestFrame;
 
+use super::remote::Remote;
 use super::toasts::{Key, Toast};
 use crate::desktop_notify::DEFAULT_ACTION;
 
@@ -60,8 +61,21 @@ fn lines(text: &str) -> usize {
         .sum()
 }
 
-fn title(r: &SudoApprovalRequestFrame) -> String {
-    format!("Run as root for {}?", preview(&r.requester))
+fn title(r: &SudoApprovalRequestFrame, machine: Option<&str>) -> String {
+    let requester = preview(&r.requester);
+    match machine {
+        None => format!("Run as root for {requester}?"),
+        Some(id) => format!("Run as root on {} for {requester}?", machine_name(&r.host, id)),
+    }
+}
+
+/// Another machine, by its name for people and, if that differs, its ID.
+fn machine_name(host: &str, id: &str) -> String {
+    if host == id {
+        preview(id)
+    } else {
+        format!("{} ({})", preview(host), preview(id))
+    }
 }
 
 /// Everything there is to know about a request without a script or warnings.
@@ -74,22 +88,35 @@ fn in_full(r: &SudoApprovalRequestFrame) -> String {
 }
 
 /// Whether a notification may offer Approve: the service allows it, and all of
-/// the request can be seen there.
-pub fn can_approve(r: &SudoApprovalRequestFrame) -> bool {
+/// the request can be seen there. `machine` is the ID of another machine.
+pub fn can_approve(r: &SudoApprovalRequestFrame, machine: Option<&str>) -> bool {
     r.inline_approve
         && r.script.is_none()
         && r.details.is_none()
         && r.warnings.is_empty()
-        && lines(&title(r)) + lines(&in_full(r)) <= LINES
+        && lines(&title(r, machine)) + lines(&in_full(r)) <= LINES
 }
 
 /// The command comes first: a server that cuts off a long text cuts the end.
 pub fn request(r: &SudoApprovalRequestFrame) -> Toast {
+    toast(r, None)
+}
+
+/// The same for a request of another machine.
+pub fn remote(r: &Remote) -> Toast {
+    let mut toast = toast(&r.frame(), Some(&r.request.machine_id));
+    if r.refusal.is_some() {
+        toast.body.push_str("\nAn earlier answer didn't count.");
+    }
+    toast
+}
+
+fn toast(r: &SudoApprovalRequestFrame, machine: Option<&str>) -> Toast {
     let command = one_line(&r.argv);
     // A click on the notification itself. Never Approve: some servers (mako)
     // have no buttons, and only a click.
     let mut actions = vec![(DEFAULT_ACTION, "Review")];
-    let body = if can_approve(r) {
+    let body = if can_approve(r, machine) {
         actions.push((APPROVE, "Approve"));
         in_full(r)
     } else {
@@ -105,7 +132,7 @@ pub fn request(r: &SudoApprovalRequestFrame) -> Toast {
     actions.push((DENY, "Deny"));
     Toast {
         key: Key::Request(r.id.clone()),
-        title: title(r),
+        title: title(r, machine),
         body,
         actions,
         critical: true,
@@ -116,11 +143,11 @@ pub fn summary(count: usize) -> Toast {
     let (title, body) = match count {
         1 => (
             "1 sudo request is waiting".to_owned(),
-            "An agent on this computer wants to run a command as root.",
+            "An agent wants to run a command as root.",
         ),
         n => (
             format!("{n} sudo requests are waiting"),
-            "Agents on this computer want to run commands as root.",
+            "Agents want to run commands as root.",
         ),
     };
     Toast {

@@ -10,13 +10,16 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use sudo_approver::config::{Config, DEFAULT_CONFIG};
 use sudo_approver::protocol::{
-    from_wire_value, to_wire_json, SudoApprovalAnswerFrame, SudoApprovalFinishedAckFrame, MAX_LINE,
+    from_wire_value, to_wire_json, SudoApprovalAnswerFrame, SudoApprovalErrorFrame,
+    SudoApprovalFinishedAckFrame, SudoApprovalSignFrame, SudoApprovalSignedFrame, MAX_LINE,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc::{channel, unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{oneshot, Notify};
 use tokio::time::Instant;
 
+use super::remote::{Broken, Remote};
 use super::state::{Approvals, Effect, NextWake, Notice, Snapshot, Summary, View};
 
 /// The service first sends what is already open. There is no mark at the end of
@@ -27,6 +30,10 @@ const SETTLE_AT_MOST: Duration = Duration::from_secs(3);
 /// Between two tries. Most machines have no service, and a look is cheap.
 const MIN_RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
+/// For signing: the request goes through the socket once more.
+const SIGN_TIMEOUT: Duration = Duration::from_secs(20);
+
+type Signing = (String, oneshot::Sender<Result<SudoApprovalSignedFrame, String>>);
 
 /// The requests, the way to the service, and what is to be done.
 pub struct Hub {
@@ -34,6 +41,13 @@ pub struct Hub {
     /// Lines for the service, while connected.
     out: Mutex<Option<UnboundedSender<String>>>,
     effects: UnboundedSender<Effect>,
+    /// The one `sign` that waits for its answer, with the request's ID.
+    signing: Mutex<Option<Signing>>,
+    /// Held while the requests are read from Flow and while one is answered, so
+    /// that a list from before an answer never brings its request back.
+    pub flow: tokio::sync::Mutex<Vec<Arc<Remote>>>,
+    /// Something may have changed in Flow, or this computer can sign now.
+    pub flow_changed: Notify,
 }
 
 impl Hub {
@@ -43,6 +57,9 @@ impl Hub {
             approvals: Mutex::default(),
             out: Mutex::new(None),
             effects,
+            signing: Mutex::default(),
+            flow: Default::default(),
+            flow_changed: Notify::new(),
         };
         (Arc::new(hub), receiver)
     }
@@ -86,6 +103,10 @@ impl Hub {
     /// Passes the user's answer on.
     pub fn try_answer(&self, id: &str, approve: bool, on_toast: bool) -> Result<(), String> {
         self.lock().answer(id, approve, on_toast)?;
+        if let Some(remote) = self.lock().remote(id) {
+            self.change(|a| vec![Effect::AnswerRemote { remote, approve }, a.answered()]);
+            return Ok(());
+        }
         let sent = self.send(to_wire_json(&SudoApprovalAnswerFrame {
             r#type: "answer".into(),
             id: id.to_owned(),
@@ -113,6 +134,71 @@ impl Hub {
 
     pub fn show(&self, id: Option<String>) {
         self.change(|a| a.show(id));
+    }
+
+    pub fn show_device(&self) {
+        self.change(|a| a.show_device());
+    }
+
+    pub fn can_sign(&self) -> bool {
+        self.lock().device().is_some()
+    }
+
+    /// What waits in Flow.
+    pub fn sync_remote(&self, waiting: Vec<Arc<Remote>>, broken: Vec<Broken>) {
+        self.change(|a| a.sync_remote(waiting, broken));
+    }
+
+    /// Flow took the answer.
+    pub fn remote_answered(&self, key: &str) {
+        self.change(|a| a.resolved(key));
+    }
+
+    pub fn remote_failed(&self, key: &str, why: String) {
+        self.change(|a| a.remote_failed(key, why));
+    }
+
+    /// Has the root service sign a decision on another machine's request, given
+    /// as the exact bytes that were shown. Call with [`Self::flow`] locked: one
+    /// at a time, because only the request's ID says what an answer belongs to.
+    pub async fn sign(
+        &self,
+        id: &str,
+        request: &[u8],
+        decision: &str,
+    ) -> Result<SudoApprovalSignedFrame, String> {
+        let (done, signed) = oneshot::channel();
+        *self.signing.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_owned(), done));
+        let sent = self.send(to_wire_json(&SudoApprovalSignFrame {
+            r#type: "sign".into(),
+            request: request.to_vec(),
+            decision: decision.into(),
+        }));
+        let result = if sent {
+            tokio::time::timeout(SIGN_TIMEOUT, signed).await
+        } else {
+            Ok(Ok(Err("The approval service can't be reached.".into())))
+        };
+        self.signing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match result {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("The connection to the approval service was lost.".into()),
+            Err(_) => Err("The approval service didn't sign in time.".into()),
+        }
+    }
+
+    /// Hands on what the service answered to `sign`. Returns whether it was
+    /// about that. A refusal has no ID if the request can't be read.
+    fn signed(&self, id: &str, result: Result<SudoApprovalSignedFrame, String>) -> bool {
+        let mut signing = self.signing.lock().unwrap_or_else(|e| e.into_inner());
+        let about = |(of, _): &mut Signing| of == id || (id.is_empty() && result.is_err());
+        match signing.take_if(about) {
+            Some((_, done)) => done.send(result).is_ok(),
+            None => false,
+        }
     }
 
     pub fn window_closed(&self) {
@@ -163,10 +249,28 @@ impl Hub {
                 a.resolved(&f.id)
             }),
             "finished" => self.read(value, |_, f| vec![Effect::Finished(f)]),
-            "error" => self.read(value, |a, f: p::SudoApprovalErrorFrame| {
-                log::warn!("sudo approvals: refused ({}): {}", f.code, f.message);
-                a.refused(&f)
-            }),
+            "error" => match from_wire_value::<SudoApprovalErrorFrame>(value) {
+                Ok(f) => {
+                    log::warn!("sudo approvals: refused ({}): {}", f.code, f.message);
+                    let why = format!("This computer didn't sign it: {}.", f.message);
+                    if !self.signed(&f.id, Err(why)) {
+                        self.change(|a| a.refused(&f));
+                    }
+                }
+                Err(e) => log::warn!("sudo approvals: unreadable message: {e}"),
+            },
+            "device_key" => {
+                self.read(value, |a, f| a.device_key(f));
+                self.flow_changed.notify_one();
+            }
+            "signed" => match from_wire_value::<SudoApprovalSignedFrame>(value) {
+                Ok(f) => {
+                    if !self.signed(&f.id.clone(), Ok(f)) {
+                        log::warn!("sudo approvals: ignoring a signature nobody waits for");
+                    }
+                }
+                Err(e) => log::warn!("sudo approvals: unreadable message: {e}"),
+            },
             _ => log::debug!("sudo approvals: ignoring a message of type {kind:?}"),
         }
     }
@@ -268,6 +372,10 @@ pub async fn serve(hub: &Hub, stream: UnixStream) -> io::Result<()> {
     };
     reader.abort();
     *hub.out.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    hub.signing
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     hub.change(|a| a.disconnected());
     result
 }

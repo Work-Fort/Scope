@@ -419,6 +419,49 @@ fn start_other_services<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppS
     });
 }
 
+/// Passes the changes of a service's stream to the bell, in order. Flow's
+/// notification about a `sudo` request that this computer shows itself
+/// (`sudo_approval`) goes to the bell without another popup.
+fn service_sink<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    service: &str,
+) -> impl Fn(BellEvent) + Send + Sync + 'static {
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel::<BellEvent>();
+    let (app, state, is_flow) = (app.clone(), state.clone(), service == "flow");
+    tauri::async_runtime::spawn(async move {
+        while let Some(mut event) = received.recv().await {
+            if let (true, BellEvent::Notification(n)) = (is_flow, &mut event) {
+                n.quiet = shown_as_sudo_request(&app, &state, n.channel.as_deref()).await;
+            }
+            bell_events::emit(&app, &state, event);
+        }
+    });
+    move |event| drop(events.send(event))
+}
+
+/// `item`: Flow puts the work item's ID in the channel.
+#[cfg(target_os = "linux")]
+async fn shown_as_sudo_request<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    item: Option<&str>,
+) -> bool {
+    match item {
+        Some(item) => crate::sudo_approval::shows(app, state, item).await,
+        None => false,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn shown_as_sudo_request<R: tauri::Runtime>(
+    _: &tauri::AppHandle<R>,
+    _: &AppState,
+    _: Option<&str>,
+) -> bool {
+    false
+}
+
 fn spawn_service_stream<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: AppState,
@@ -454,8 +497,7 @@ fn spawn_service_stream<R: tauri::Runtime>(
                 .ok()
                 .filter(|id| *id > 0);
             let started = std::time::Instant::now();
-            let emitter = app.clone();
-            let badge_state = state.clone();
+            let sink = service_sink(&app, &state, &service);
             let stream = Stream {
                 service: &service,
                 url: url.clone(),
@@ -463,10 +505,7 @@ fn spawn_service_stream<R: tauri::Runtime>(
                 delay_secs: None,
                 save_cursor: true,
             };
-            let ok = run_stream(&state.store, stream, &token, move |event| {
-                bell_events::emit(&emitter, &badge_state, event)
-            })
-            .await;
+            let ok = run_stream(&state.store, stream, &token, sink).await;
             last_failed = !ok;
 
             if started.elapsed() >= HEALTHY_CONNECTION {

@@ -119,10 +119,38 @@
 }
 
 .sudo-warnings,
+.sudo-flow,
 .sudo-notice {
   padding: var(--void-space-3, 0.75rem);
   border: 1px solid var(--void-color-warning, #b45309);
   border-radius: var(--void-radius-md, 0.375rem);
+}
+
+/* From Flow, not from the request: it must not look like a part of it. */
+.sudo-flow {
+  border-style: dashed;
+  border-color: var(--void-color-border);
+}
+
+.sudo-flow p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sudo-key {
+  margin: 0 0 var(--void-space-2, 0.5rem);
+  font-family: var(--void-font-mono, monospace);
+  font-size: var(--void-text-sm);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Spaces to compare by, which aren't copied. */
+.sudo-fingerprint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1, 0.25rem) var(--void-space-3, 0.75rem);
+  font-size: var(--void-text-base);
 }
 
 .sudo-warnings ul {

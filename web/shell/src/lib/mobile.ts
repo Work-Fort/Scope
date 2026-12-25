@@ -108,6 +108,10 @@ interface WorkFortAndroidBridge {
    * instead of navigating the WebView (`mobile-back.ts`).
    */
   setBackInterceptEnabled?(enabled: boolean): void;
+  /** How many `sudo` requests are open, as JSON. What they are only the approval window learns. */
+  getSudoSummary?(): string;
+  /** Opens the approval window: `list` or `device`. */
+  openSudoApprovals?(view: string): void;
 }
 
 export interface WorkFortMedia {
@@ -828,6 +832,8 @@ export interface DesktopNotificationPayload {
   channel?: string | null;
   from?: string | null;
   created_at: string;
+  /** For the bell only: another popup already tells the user (a `sudo` request). */
+  quiet?: boolean;
   /** Sound key the sender asked for (`workfort.common.v1.Notification.sound`). */
   sound?: string | null;
 }

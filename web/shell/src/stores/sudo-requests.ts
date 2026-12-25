@@ -1,14 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
-import { isTauriDesktop, listenTauri } from '../lib/mobile';
-import { openSudoRequests, sudoSummary, SUDO_CHANGED_EVENT, type SudoSummary } from '../sudo/api';
+import { isAndroid, isTauriDesktop, listenTauri } from '../lib/mobile';
+import {
+  ANDROID_SUDO_CHANGED_EVENT,
+  canSignSudo,
+  openSudoDevice,
+  openSudoRequests,
+  sudoSummary,
+  SUDO_CHANGED_EVENT,
+  type SudoSummary,
+} from '../sudo/api';
 import { addBanner, isBannerDismissed, removeBanner } from './banners';
 
 /**
- * Agents' open `sudo` requests on this computer (Linux desktop). The shell only
- * knows how many there are; a window of its own shows and answers them.
+ * Agents' open `sudo` requests (Linux desktop and Android), of this computer and
+ * of others. The shell only knows how many there are; a window of its own shows
+ * and answers them.
  */
 const KEY = 'sudo-requests';
 let shown: SudoSummary = { open: 0, notices: 0 };
+
+/** Opens the window with the requests, or with this device's key. */
+export function showSudoWindow(view: 'list' | 'device'): void {
+  if (isAndroid()) window.WorkFortAndroid?.openSudoApprovals?.(view);
+  else void (view === 'device' ? openSudoDevice() : openSudoRequests());
+}
+
+/** Whether this device can sign answers to other machines' requests. */
+export async function canSignSudoRequests(): Promise<boolean> {
+  if (isAndroid()) return Boolean(window.WorkFortAndroid?.openSudoApprovals);
+  // Off Linux there is no such command.
+  return isTauriDesktop() && canSignSudo().catch(() => false);
+}
 
 export function applySudoSummary(next: SudoSummary): void {
   const before = shown;
@@ -18,15 +40,15 @@ export function applySudoSummary(next: SudoSummary): void {
   // Closed by the user: only something new brings it back.
   if (isBannerDismissed(KEY) && next.open + next.notices > 0 && !more) return;
   removeBanner(KEY);
-  const action = { label: 'Show', onAction: () => void openSudoRequests() };
+  const action = { label: 'Show', onAction: () => showSudoWindow('list') };
   if (next.open > 0) {
     addBanner(
       KEY,
       'warning',
       next.open === 1 ? '1 sudo request is waiting' : `${next.open} sudo requests are waiting`,
       next.open === 1
-        ? 'An agent on this computer wants to run a command as root.'
-        : 'Agents on this computer want to run commands as root.',
+        ? 'An agent wants to run a command as root.'
+        : 'Agents want to run commands as root.',
       'system',
       action,
     );
@@ -35,8 +57,16 @@ export function applySudoSummary(next: SudoSummary): void {
   }
 }
 
-/** Follows the requests. Off Linux there is no such command, and nothing shows. */
+/** Follows the requests. On other desktops there is no such command, and nothing shows. */
 export function startSudoRequests(): void {
+  if (isAndroid()) {
+    const read = () => {
+      const summary = window.WorkFortAndroid?.getSudoSummary?.();
+      if (summary) applySudoSummary(JSON.parse(summary) as SudoSummary);
+    };
+    window.addEventListener(ANDROID_SUDO_CHANGED_EVENT, read);
+    return read();
+  }
   if (!isTauriDesktop()) return;
   void listenTauri<SudoSummary>(SUDO_CHANGED_EVENT, applySudoSummary)
     .then(() => sudoSummary())

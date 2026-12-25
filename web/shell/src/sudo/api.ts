@@ -1,8 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
-/** The commands of `src-tauri/src/sudo_approval/window.rs`. */
-import { invoke } from '@tauri-apps/api/core';
+/**
+ * What answers the approval window: on Linux the commands of
+ * `src-tauri/src/sudo_approval/window.rs`, on Android `SudoApprovalBridge.kt`,
+ * which knows the same commands by the same names.
+ */
+import { invoke as invokeTauri } from '@tauri-apps/api/core';
+import { listenTauri } from '../lib/mobile';
 
 export const SUDO_CHANGED_EVENT = 'workfort://sudo-approvals';
+/** The same on Android, as an event of the page. */
+export const ANDROID_SUDO_CHANGED_EVENT = 'workfort:sudo-approvals';
+
+declare global {
+  interface Window {
+    /** Only in the approval window on Android, never where services' interfaces run. */
+    WorkFortSudo?: {
+      /** Answers with JSON: `{"ok": …}` or `{"error": "…"}`. */
+      call(command: string, args: string): string;
+    };
+  }
+}
+
+async function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  const android = window.WorkFortSudo;
+  if (!android) return invokeTauri<T>(command, args);
+  const answer = JSON.parse(android.call(command, JSON.stringify(args))) as { ok?: T; error?: string };
+  if (answer.error !== undefined) throw answer.error;
+  return (answer.ok ?? null) as T;
+}
+
+/** Calls `changed` whenever the requests did. Resolves to a function that ends it. */
+export async function onSudoChanged(changed: () => void): Promise<() => void> {
+  if (!window.WorkFortSudo) return listenTauri(SUDO_CHANGED_EVENT, changed);
+  window.addEventListener(ANDROID_SUDO_CHANGED_EVENT, changed);
+  return () => window.removeEventListener(ANDROID_SUDO_CHANGED_EVENT, changed);
+}
 
 export interface SudoSummary {
   open: number;
@@ -22,6 +54,27 @@ export interface SudoItem {
   expires_at: number | null;
   /** Answered here, not yet confirmed. */
   answering: boolean;
+  /** Why the last answer given here didn't get through. */
+  failed?: string | null;
+  /** Set for a request of another machine, which came through Flow. */
+  remote?: { machine_id: string; flow_refusal: string | null } | null;
+}
+
+/** The public half of the key with which this device signs answers. */
+export interface SudoDevice {
+  /** Its fingerprint: lowercase hex SHA-256 of the key in DER. */
+  key_id: string;
+  algorithm: string;
+  /** SPKI in DER, Base64. */
+  public_key: string;
+  /** `false`: the phone keeps the key in software only. */
+  hardware?: boolean;
+}
+
+/** A request in Flow that can't be shown, so can't be answered. */
+export interface SudoBroken {
+  id: string;
+  why: string;
 }
 
 export interface SudoDetail extends SudoItem {
@@ -39,17 +92,23 @@ export interface SudoNotice {
   why: string;
 }
 
-export type SudoView = { kind: 'list' } | { kind: 'review'; id: string; from_list: boolean };
+export type SudoView = { kind: 'list' } | { kind: 'review'; id: string; from_list: boolean } | { kind: 'device' };
 
 export interface SudoState {
   connected: boolean;
   view: SudoView | null;
   requests: SudoItem[];
   notices: SudoNotice[];
+  broken?: SudoBroken[];
+  device?: SudoDevice | null;
 }
 
 export const sudoSummary = () => invoke<SudoSummary>('sudo_approval_summary');
 export const openSudoRequests = () => invoke<void>('sudo_approval_open');
+
+/** Whether this computer has a key to sign with. */
+export const canSignSudo = () => invoke<boolean>('sudo_approval_can_sign');
+export const openSudoDevice = () => invoke<void>('sudo_approval_open_device');
 
 // Only for the approval window: Rust refuses these from any other.
 export const sudoState = () => invoke<SudoState>('sudo_approval_state');
@@ -58,4 +117,5 @@ export const showSudoRequest = (id: string | null) => invoke<void>('sudo_approva
 export const answerSudoRequest = (id: string, approve: boolean) =>
   invoke<void>('sudo_approval_answer', { id, approve });
 export const dismissSudoNotice = (id: string) => invoke<void>('sudo_approval_dismiss_notice', { id });
+export const showSudoDevice = () => invoke<void>('sudo_approval_show_device');
 export const closeSudoWindow = () => invoke<void>('sudo_approval_close');
