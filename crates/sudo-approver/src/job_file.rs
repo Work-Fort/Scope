@@ -15,11 +15,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{changeable_file, hidden, interpreter, Target};
 use crate::files::{hash_file, sha256, trusted_path, write_atomic, SECURE_PATH};
+use crate::folders;
 use crate::protocol::MAX_SCRIPT;
 
 /// The longest value of an input, in bytes.
 const MAX_INPUT: usize = 1024;
 const MAX_INPUTS: usize = 16;
+/// An admin reads it above each preview.
+const MAX_DESCRIPTION: usize = 1000;
 const MAX_TIMEOUT: u64 = 86_400;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +46,10 @@ pub struct Definition {
     /// are checked before each run.
     #[serde(default)]
     pub files: Vec<PathBuf>,
+    /// Folders that the program or the preparation reads files from, such as a
+    /// checkout. Everything in them is checked before each run.
+    #[serde(default)]
+    pub folders: Vec<PathBuf>,
     #[serde(default)]
     pub inputs: BTreeMap<String, Input>,
     /// An admin approves each run, always in the Review window.
@@ -183,8 +190,8 @@ impl Definition {
         Ok(job)
     }
 
-    /// Parses a job file and checks everything but the values of its inputs.
-    /// Returns the job and its program.
+    /// Parses a job file and checks everything but the values of its inputs and
+    /// what is in its folders. Returns the job and its program.
     pub fn check(text: &str, trusted_uid: u32) -> Result<(Self, Target), String> {
         let job = Self::parse(text)?;
         let fixed: Vec<String> = job
@@ -196,6 +203,9 @@ impl Definition {
             })
             .collect();
         let target = job.check_files(&fixed, trusted_uid)?;
+        for folder in &job.folders {
+            folders::resolve(folder, trusted_uid)?;
+        }
         if let Some(preparation) = &job.preparation {
             let fixed: Vec<String> = preparation
                 .args
@@ -220,6 +230,14 @@ impl Definition {
         }
         if self.description.trim().is_empty() || self.description.chars().any(hidden) {
             return Err("description must be one line of visible text".into());
+        }
+        if self.description.len() > MAX_DESCRIPTION {
+            return Err(format!(
+                "description is longer than {MAX_DESCRIPTION} bytes"
+            ));
+        }
+        if let Some(folder) = self.folders.iter().find(|f| !f.is_absolute()) {
+            return Err(format!("{} must be an absolute path", folder.display()));
         }
         // An admin reads these names in a warning, so they can't be sentences.
         let odd = |a: &String| a.is_empty() || a.chars().any(|c| c.is_whitespace() || hidden(c));
@@ -555,10 +573,12 @@ pub fn names(dir: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// Reads a job file from anywhere and checks everything but its inputs.
+/// Reads a job file from anywhere and checks everything but its inputs. This may
+/// take a while with large folders.
 pub fn check(file: &Path, trusted_uid: u32) -> Result<(Definition, String), String> {
     let (text, _) = read(file)?;
     let (job, _) = Definition::check(&text, trusted_uid)?;
+    folders::check(&job.folders, trusted_uid)?;
     Ok((job, text))
 }
 
@@ -692,6 +712,7 @@ pattern = "sha256:[0-9a-f]{64}|latest"
             ("timeout_seconds = 60", ""),
             ("timeout_seconds", "cwd = \"x\"\ntimeout_seconds"),
             ("timeout_seconds", "files = [\"x\"]\ntimeout_seconds"),
+            ("timeout_seconds", "folders = [\"x\"]\ntimeout_seconds"),
             ("timeout_seconds", "ask_every_tim = true\ntimeout_seconds"),
             ("{ input = \"digest\" }", "{ input = \"other\" }"),
             ("{ input = \"digest\" }", "\"x\""),

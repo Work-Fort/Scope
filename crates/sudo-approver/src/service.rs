@@ -498,7 +498,7 @@ impl Service {
                 name: ready.job,
                 inputs: ready.inputs,
             }),
-            details_sha256: ready.details.as_ref().map(|d| sha256(d.as_bytes())),
+            details_sha256: Some(sha256(ready.details.as_bytes())),
             notify_agent_id: None,
             warnings: ready.warnings,
             // Always Review: the command alone doesn't say what it will do.
@@ -516,7 +516,7 @@ impl Service {
             finished_unacked: false,
             remote: None,
         };
-        if let Err(e) = self.announce(&mut state, record, None, ready.details.as_deref()) {
+        if let Err(e) = self.announce(&mut state, record, None, Some(&ready.details)) {
             let why = format!("the request can't be stored: {e}");
             self.jobs.close(id, RunResult::NotRun, Some(why), None);
         }

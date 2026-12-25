@@ -271,10 +271,12 @@ pattern = "sha256:[0-9a-f]{64}"
 | Field | Meaning |
 |---|---|
 | `name` | Lowercase letters, digits and `-`. The file is `/etc/workfort/sudo-jobs/<name>.toml`. |
+| `description` | One line, at most 1000 bytes. |
 | `executable`, `args` | The program, as an absolute path, and its arguments. |
 | `accounts` | The Linux accounts that may start the job. Nobody else can, admins included. |
 | `timeout_seconds` | A run that takes longer is stopped, with everything it started. At most 86400. |
 | `files` | Every script and config that the program uses and that isn't in `args`. **The service can't find these by itself, so list all of them**, also those in `cwd` or in a folder that `args` names. |
+| `folders` | Folders that the program or the preparation reads files from, such as a checkout. Everything in them is checked at every start. |
 | `cwd` | The folder it runs in. `/` if absent. |
 | `ask_every_time` | `true`: an admin approves each run. |
 | `preparation` | Only with `ask_every_time`: what runs first, to show the admin what the run would do. |
@@ -285,11 +287,16 @@ file allows, a value can't be empty, start with `-`, be longer than 1024 bytes o
 ASCII. Don't use secrets as inputs: they are logged and listed.
 
 **At every start the service checks** that only root can change the job file, the program, the interpreter in its `#!`
-line, the folder, everything in `files`, each path in the arguments, and the folders in which programs are looked up.
+line, the folder, everything in `files` and `folders`, each path in the arguments, and the folders in which programs are looked up.
 Symlinks are resolved first, and every parent folder counts. If one fails, nothing runs.
 
 **For a folder in `args` or `cwd`, only the folder itself is checked, not the files in it.** If the program reads files
-there, list each of them in `files` too.
+there, list each of them in `files`, or the whole folder in `folders`.
+
+**In `folders`, one file that somebody else can change stops the job**, and so does anything but files, folders and
+symlinks. A symlink must lead to a file that only root can change, or into one of the `folders`. This is checked right
+after the start, so the reason is in `--wait ID`. An agent's request to install a job checks only the folders
+themselves; `install-job` then checks what is in them.
 
 ### Starting one
 
@@ -316,7 +323,8 @@ executable = "/usr/local/sbin/stack-up"
 args = [{ input = "stack" }, { saved_plan = true }]
 accounts = ["deployer"]
 timeout_seconds = 1800
-files = ["/srv/infra/Pulumi.yaml"]
+# The whole checkout, with everything that is installed in it.
+folders = ["/srv/infra"]
 ask_every_time = true
 
 [preparation]
@@ -324,7 +332,6 @@ account = "pulumi-preview"
 executable = "/usr/local/bin/stack-preview"
 args = [{ input = "stack" }, { saved_plan = true }]
 timeout_seconds = 600
-files = ["/srv/infra/Pulumi.yaml"]
 
 [inputs.stack]
 choices = ["dns", "ca"]
@@ -333,12 +340,15 @@ choices = ["dns", "ca"]
 1. The agent starts it like any job, and gets the ID at once.
 2. **The preparation runs** as `account`, through `sudo`, with a clean environment and that account's own home. What it
    prints on its standard output is the preview.
-3. **An admin gets a request with the preview**, always in the Review window. `--status` says `preparing`, then `open`.
+3. **An admin gets a request with the preview**, always in the Review window or, with `[remote]`, also through Flow.
+   Above the preview the service writes the job's name and description, the inputs, the account that made the preview and
+   the SHA-256 of the saved plan. Everything after "What follows was printed by" comes from the preparation. `--status`
+   says `preparing`, then `open`.
 4. **After the approval the service checks everything again** and runs the job as root, once.
 
 | Field of `preparation` | Meaning |
 |---|---|
-| `account` | A Linux account only for this, with credentials that can read but not change anything. Not root, an agent, an account that starts the job, or one in a group that amounts to root. `install-job`, `check-job` and `check` also refuse one with a `sudo` rule. |
+| `account` | A Linux account only for this, with credentials that can read but not change anything. Nobody else may be able to use it ([what is checked](#the-account-for-the-preparation)). |
 | `executable`, `args`, `cwd`, `files`, `timeout_seconds` | As for the job itself. Only root may be able to change these files too. |
 
 **`{ saved_plan = true }` stands for the path of the plan**, in both `args` or in neither. The preparation gets a path that
@@ -349,8 +359,38 @@ service can't check what a program does with it.
 
 **Without a saved plan, the preview is only a forecast.** The run then works out again what to do.
 
-**No agent may be able to change what the preparation reads**, such as its home or the credentials there. The admin
-believes the preview, and root runs its plan. The service can't check this for you.
+**The plan doesn't contain the code, so list the checkout in `folders`.** The service takes one SHA-256 of each folder
+before the preparation: of all paths, types, modes, link targets and contents in it. It compares them after the
+preparation and again right before the approved run. If a file was changed, added or removed, nothing runs. So neither
+program may write there, not even as root. **The preparation must print the full commit that it used**, such as with
+`git -C /srv/infra rev-parse HEAD`, because the service doesn't know about Git and the admin has to see it.
+
+#### The account for the preparation
+
+The admin believes the preview, and root runs its plan. So nobody but the service and root may be able to use the
+account or change what it reads. A fitting one, which can't log in:
+
+```sh
+sudo useradd --system --user-group --create-home --shell /usr/sbin/nologin pulumi-preview
+```
+
+It is refused if it
+
+- is root, an agent or an account that starts the job, or is in a group that amounts to root;
+- is in the same group as an agent, its primary group included;
+- isn't in `/etc/passwd` itself, but for example in a directory service, or shares its user ID;
+- has a password that isn't locked in `/etc/shadow`;
+- has SSH keys in the files that `sshd -T -C user=…` names, or `sshd` may accept others for it (`AuthorizedKeysCommand`,
+  `TrustedUserCAKeys`). A `Match User` block with `PubkeyAuthentication no` in `sshd_config` rules those others out;
+- has a home that somebody else can change or, if it is missing, create;
+- has a `sudo` rule.
+
+`install-job`, `check-job` and `check` check all of this. The service checks it again before each preparation, except for
+the `sudo` rules. **If `sshd` is installed but doesn't answer, the account is refused**, for example when it has no host
+keys yet (`ssh-keygen -A`) or a `Match` block depends on the client's address.
+
+**The service can't check everything**: whether an agent can change files in that home or the credentials there, or log in
+in another way, such as with Kerberos or another SSH server.
 
 **Nobody is asked, and nothing runs, when the preparation**
 
@@ -361,8 +401,8 @@ believes the preview, and root runs its plan. The service can't check this for y
 `--wait` then says why and prints its error output to the agent, so don't let it print secrets. An admin sees only the
 standard output: if problems on the standard error matter for the review, let the program redirect them there.
 
-**An approved run is refused** if the job file, the program, a file in `files` or one that is a whole argument, the
-folder, or the saved plan isn't what it was when the job was started, if the job was switched off, or if the account may
+**An approved run is refused** if the job file, the program, a file in `files` or one that is a whole argument,
+anything in `folders`, the folder, or the saved plan isn't what it was when the job was started, if the job was switched off, or if the account may
 no longer start it. The agent then has to start the job again.
 
 - From its start to its end a job is busy, also while it waits for an admin, so that no other run of it makes the preview
@@ -409,8 +449,9 @@ anyone is asked.
 - **Admins can't ask, and others can't answer.** Accounts that aren't admins are never told about others' requests.
 - **Answers from elsewhere** count only with a valid signature by a device on the machine's list
   ([what is checked](#what-is-checked)).
-- **A preview comes from an account that isn't root or an agent**, and the plan that runs is the root-owned copy made
-  before anyone was asked, with the same SHA-256.
+- **A preview comes from an account that only the service and root can use**, as far as
+  [this can be checked](#the-account-for-the-preparation). The plan that runs is the root-owned copy made before anyone
+  was asked, with the SHA-256 that the admin saw, and everything in the job's `folders` is as it was for the preview.
 - **At most once.** An approved request is stored as used before its command starts. If the service or the machine stops
   meanwhile, the command isn't run again: the result says `not_run`, or that the outcome is unknown.
 - **What was approved is what runs.** The service checks the program's SHA-256, the folder, the script's copy and the

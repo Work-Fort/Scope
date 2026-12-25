@@ -26,13 +26,14 @@ use crate::accounts::{Account, Accounts};
 use crate::command::{hidden, Target};
 use crate::config::Config;
 use crate::files::{hash_file, only_changeable_by, random_id, sha256, write_atomic};
-use crate::job_file::{self, valid_name, Loaded, Preparation};
+use crate::folders;
+use crate::job_file::{self, valid_name, Definition, Loaded, Preparation};
 use crate::preparation::{capture, End, PlanFolder};
 use crate::process::{boot_id, Process};
 use crate::protocol::{JobInfo, JobRun, JobState, RunResult, Stage, Status, Stream, MAX_ARGV};
 use crate::runner;
 use crate::service::{audit_line, read_output, refuse, Refusal};
-use crate::setup::preparation_account;
+use crate::setup::{preparation_account, unused_preparation_account};
 
 /// Ended runs kept for each job, with their output.
 const KEPT_PER_JOB: usize = 100;
@@ -62,6 +63,9 @@ struct Asked {
     target: Target,
     /// The SHA-256 of the files that the job names.
     pins: BTreeMap<PathBuf, String>,
+    /// The hash of each folder that the job names, from before the preparation.
+    #[serde(default)]
+    folders: BTreeMap<PathBuf, String>,
     plan_sha256: Option<String>,
     answered_by: Option<String>,
     /// The preparation is to stop.
@@ -83,8 +87,8 @@ pub struct Ready {
     pub inputs: BTreeMap<String, String>,
     pub target: Target,
     pub argv: Vec<String>,
-    /// What the preparation printed.
-    pub details: Option<String>,
+    /// What the job is, and what the preparation printed.
+    pub details: String,
     pub warnings: Vec<String>,
 }
 
@@ -379,6 +383,7 @@ impl Jobs {
             Some(Asked {
                 target: target.clone(),
                 pins: job.pins(&args).or_else(|e| refuse("unsafe_files", e))?,
+                folders: BTreeMap::new(),
                 plan_sha256: None,
                 answered_by: None,
                 cancel: false,
@@ -469,9 +474,16 @@ impl Jobs {
 
         let jobs = Arc::clone(self);
         let run_id = id.clone();
+        let folders = loaded.job.folders;
         let spawned = std::thread::Builder::new()
             .name("job".into())
-            .spawn(move || jobs.run(&record, &target));
+            .spawn(move || {
+                // Here, because it may take a while and nothing else should wait.
+                match folders::check(&folders, jobs.trusted_uid) {
+                    Ok(()) => jobs.run(&record, &target),
+                    Err(why) => jobs.end(&record.run.id, RunResult::NotRun, None, Some(why)),
+                }
+            });
         if let Err(e) = spawned {
             let why = format!("the job can't be started: {e}");
             self.end(&run_id, RunResult::NotRun, None, Some(why));
@@ -495,8 +507,8 @@ impl Jobs {
     /// Runs the preparation, if the job has one. `None`: the run has ended, and
     /// nobody is to be asked. Otherwise `open` or `end` has to follow.
     pub fn prepare(&self, id: &str) -> Option<Ready> {
-        let record = self.lock().get(id).cloned()?;
-        let failed = match self.try_prepare(&record) {
+        let mut record = self.lock().get(id).cloned()?;
+        let failed = match self.try_prepare(&mut record) {
             Ok(ready) => return Some(ready),
             Err(failed) => failed,
         };
@@ -520,28 +532,42 @@ impl Jobs {
         }));
     }
 
-    fn try_prepare(&self, record: &Record) -> Result<Ready, Unprepared> {
-        let inputs = &record.run.inputs;
+    fn try_prepare(&self, record: &mut Record) -> Result<Ready, Unprepared> {
         let (loaded, target) = self.recheck(record)?;
         let job = &loaded.job;
-        let mut details = None;
+        // Before the preparation reads them, so that a change meanwhile shows.
+        let folders = folders::hash(&job.folders, self.trusted_uid)?;
+        self.note(record, |asked| asked.folders = folders);
+        let mut printed = None;
         let mut warnings = Vec::new();
         if let Some(preparation) = &job.preparation {
-            let text = self.run_preparation(record, preparation, job.saves_plan())?;
+            let (text, plan) = self.run_preparation(record, preparation, job.saves_plan())?;
+            self.note(record, |asked| asked.plan_sha256 = plan);
             if text.chars().any(|c| hidden(c) && !"\n\t".contains(c)) {
                 warnings.push("The preview contains control or invisible characters".to_owned());
             }
-            details = Some(text);
+            printed = Some(text);
             // The job's files may have been replaced meanwhile.
             self.recheck(record)?;
+            self.recheck_folders(job, record)?;
         }
+        let inputs = &record.run.inputs;
         for name in job.unseen_inputs() {
             warnings.push(format!(
                 "Only the preparation got this input, so the command doesn't show it: {name}={:?}",
                 inputs[name]
             ));
         }
-        self.audit("job_prepared", record, json!({ "warnings": warnings }));
+        let asked = record.asked.as_ref();
+        self.audit(
+            "job_prepared",
+            record,
+            json!({
+                "warnings": warnings,
+                "plan_sha256": asked.and_then(|a| a.plan_sha256.as_ref()),
+                "folders": asked.map(|a| &a.folders),
+            }),
+        );
         Ok(Ready {
             uid: record.uid,
             account: record.run.account.clone(),
@@ -549,22 +575,33 @@ impl Jobs {
             inputs: inputs.clone(),
             target,
             argv: record.argv.clone(),
-            details,
+            details: about(job, record) + &printed.unwrap_or_default(),
             warnings,
         })
     }
 
+    /// Notes something about a run, here and in the caller's copy.
+    fn note(&self, record: &mut Record, change: impl FnOnce(&mut Asked)) {
+        let mut records = self.lock();
+        let current = records.get_mut(&record.run.id);
+        if let Some(asked) = current.and_then(|r| r.asked.as_mut()) {
+            change(asked);
+            record.asked = Some(asked.clone());
+        }
+    }
+
     /// Runs the preparation as its account and returns what it printed. Its plan
-    /// is then stored where only root can change it.
+    /// is then stored where only root can change it, and its SHA-256 returned.
     fn run_preparation(
         &self,
         record: &Record,
         preparation: &Preparation,
         saves_plan: bool,
-    ) -> Result<String, Unprepared> {
+    ) -> Result<(String, Option<String>), Unprepared> {
         let id = &record.run.id;
         let inputs = &record.run.inputs;
         let account = self.preparation_account(preparation, record.uid)?;
+        unused_preparation_account(&self.config, &*self.accounts, &account.name)?;
         let target = preparation.check_files(&preparation.fill(inputs, None), self.trusted_uid)?;
         let folder = saves_plan
             .then(|| {
@@ -608,10 +645,8 @@ impl Jobs {
                     "the preparation printed nothing, so there is nothing to review".into()
                 }
                 Ok(text) => {
-                    if let Some(folder) = folder {
-                        self.keep_plan(id, &folder)?;
-                    }
-                    return Ok(text);
+                    let plan = folder.map(|f| self.keep_plan(id, &f)).transpose()?;
+                    return Ok((text, plan));
                 }
                 Err(_) => "the preparation printed something that is not valid UTF-8 text".into(),
             },
@@ -634,21 +669,36 @@ impl Jobs {
         Err(failed)
     }
 
-    /// Copies the plan to where the preparation's account can't reach it.
-    fn keep_plan(&self, id: &str, folder: &PlanFolder) -> Result<(), String> {
+    /// Copies the plan to where the preparation's account can't reach it, and
+    /// returns its SHA-256.
+    fn keep_plan(&self, id: &str, folder: &PlanFolder) -> Result<String, String> {
         let data = folder
             .read()
             .map_err(|e| format!("the preparation failed: {e}"))?;
         write_atomic(&self.plan_path(id), &data, 0o400)
             .map_err(|e| format!("the plan can't be stored: {e}"))?;
-        if let Some(asked) = self.lock().get_mut(id).and_then(|r| r.asked.as_mut()) {
-            asked.plan_sha256 = Some(sha256(&data));
-        }
-        Ok(())
+        Ok(sha256(&data))
     }
 
-    /// Whether everything is still as it was when the run was requested. Returns
-    /// the job, and its program as it is now.
+    /// Whether the job's folders are as they were before the preparation. This
+    /// reads all of them, so don't hold the lock.
+    fn recheck_folders(&self, job: &Definition, record: &Record) -> Result<(), String> {
+        let asked = record.asked.as_ref().ok_or("the job doesn't ask")?;
+        let now = folders::hash(&job.folders, self.trusted_uid)?;
+        match now
+            .iter()
+            .find(|(f, sha)| asked.folders.get(*f) != Some(sha))
+        {
+            Some((folder, _)) => Err(format!(
+                "something in {} changed after the request was made",
+                folder.display()
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether everything but the folders is still as it was when the run was
+    /// requested. Returns the job, and its program as it is now.
     fn recheck(&self, record: &Record) -> Result<(Loaded, Target), String> {
         let name = &record.run.job;
         let asked = record.asked.as_ref().ok_or("the job doesn't ask")?;
@@ -735,6 +785,9 @@ impl Jobs {
         let record = record
             .filter(|r| r.run.result.is_none() && r.run.stage == Stage::Open)
             .ok_or("the run doesn't wait for an answer any more")?;
+        // First, because it takes the longest.
+        let (loaded, _) = self.recheck(&record)?;
+        self.recheck_folders(&loaded.job, &record)?;
         let (loaded, target) = self.recheck(&record)?;
         let plan_sha256 = record.asked.as_ref().and_then(|a| a.plan_sha256.as_ref());
         if loaded.job.saves_plan() {
@@ -1080,6 +1133,25 @@ impl Jobs {
         self.own(&self.lock(), uid, id)?;
         read_output(&self.output_path(id, stream), offset)
     }
+}
+
+/// What an admin reads above the preview. It comes first, so nothing that the
+/// preparation prints can pass for it.
+fn about(job: &Definition, record: &Record) -> String {
+    let mut text = format!("Job: {}\nDescription: {}\n", job.name, job.description);
+    for (name, value) in &record.run.inputs {
+        text += &format!("Input {name}: {value}\n");
+    }
+    if let Some(preparation) = &job.preparation {
+        let account = &preparation.account;
+        text += &format!("Preview made by the account: {account}\n");
+        let plan = record.asked.as_ref().and_then(|a| a.plan_sha256.as_ref());
+        if let Some(sha256) = plan {
+            text += &format!("SHA-256 of the saved plan: {sha256}\n");
+        }
+        text += &format!("\nWhat follows was printed by {account}:\n\n");
+    }
+    text
 }
 
 const UNKNOWN: &str = "the service stopped while the job ran: how it ended is unknown";

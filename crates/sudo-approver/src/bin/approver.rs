@@ -25,8 +25,8 @@ mod linux {
     use sudo_approver::accounts::{Accounts, SystemAccounts};
     use sudo_approver::config::{Config, DEFAULT_CONFIG};
     use sudo_approver::devices::{decode_key, fingerprint, Devices};
-    use sudo_approver::keys::key_id;
     use sudo_approver::job_file::Definition;
+    use sudo_approver::keys::key_id;
     use sudo_approver::service::Service;
     use sudo_approver::{client, job_file, server, setup, sync};
 

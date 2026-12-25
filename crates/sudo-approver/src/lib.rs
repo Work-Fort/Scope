@@ -18,8 +18,9 @@
 //! - An answer from another device counts only with a valid signature by a
 //!   device on this machine's own list (`remote.rs`). Flow only carries it.
 //! - A job that asks every time shows an admin what its preparation printed, and
-//!   runs with the plan that was saved then. The preparation is never root, and
-//!   nothing it can still change is used after it ended.
+//!   runs with the plan and the code that were used then. The preparation is
+//!   never root, nobody else can use its account, and nothing it can still
+//!   change is used after it ended.
 //! - Anything unknown, unreadable or changed means that nothing runs.
 #![cfg(target_os = "linux")]
 
@@ -30,9 +31,11 @@ pub mod config;
 pub mod devices;
 pub mod files;
 pub mod flow;
+pub mod folders;
 pub mod job_file;
 pub mod jobs;
 pub mod keys;
+pub mod logins;
 pub mod preparation;
 pub mod process;
 pub mod protocol;

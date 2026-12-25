@@ -9,104 +9,9 @@
 mod common;
 
 use common::*;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::time::{Duration, Instant};
-
-/// Prints a preview and saves it as the plan.
-const PREVIEW: &str = "echo \"$RUN_AS would change $1\" | tee \"$2\"";
-
-impl Machine {
-    /// Installs the job `up`: `prepare` gets the stack and where to save the
-    /// plan, `apply` the stack and the plan.
-    fn ask_job(&self, prepare: &str, apply: &str) {
-        let account = ("preview", vec!["preview"]);
-        assert_ne!(me(), 0, "these tests don't run as root");
-        self.accounts.lock().unwrap().insert(me(), account);
-        let prepare = self.program("prepare", prepare);
-        let apply = self.program("apply", apply);
-        std::fs::write(self.path("Pulumi.yaml"), "x").unwrap();
-        mode(&self.path("Pulumi.yaml"), 0o644);
-        self.install(&format!(
-            r#"
-name = "up"
-description = "Deploys a stack"
-executable = {apply:?}
-args = [{{ input = "stack" }}, {{ saved_plan = true }}]
-accounts = ["bot", "bot2"]
-files = [{:?}]
-timeout_seconds = 30
-ask_every_time = true
-[preparation]
-account = "preview"
-executable = {prepare:?}
-args = [{{ input = "stack" }}, {{ saved_plan = true }}]
-timeout_seconds = 30
-[inputs.stack]
-choices = ["dns", "ca"]
-"#,
-            self.path("Pulumi.yaml")
-        ));
-    }
-
-    fn install(&self, text: &str) {
-        std::fs::create_dir_all(self.path("jobs")).unwrap();
-        let file = self.path("jobs/up.toml");
-        let _ = std::fs::remove_file(&file);
-        std::fs::write(&file, text).unwrap();
-        mode(&file, 0o644);
-    }
-
-    fn edit_job(&self, from: &str, to: &str) {
-        let text = std::fs::read_to_string(self.path("jobs/up.toml")).unwrap();
-        assert!(text.contains(from), "{from}");
-        self.install(&text.replacen(from, to, 1));
-    }
-
-    fn plan(&self, id: &str) -> std::path::PathBuf {
-        self.path(&format!("state/job-runs/{id}/plan"))
-    }
-
-    /// Nothing of the plan is left, and the job never ran.
-    fn nothing_left(&self, id: &str) {
-        assert!(!self.plan(id).exists());
-        let folders = std::fs::read_dir(self.path("plans"));
-        assert_eq!(folders.map_or(0, |f| f.count()), 0);
-        assert!(!self.path("applied").exists());
-    }
-
-    /// An `apply` that leaves what it got in the file `applied`.
-    fn apply(&self) -> String {
-        format!(
-            "echo \"$RUN_AS $1 $(cat \"$2\")\" >> {}; echo done",
-            self.path("applied").display()
-        )
-    }
-}
-
-impl Client {
-    fn up(&mut self) -> Value {
-        self.ask(json!({ "type": "job_start", "job": "up", "inputs": { "stack": "ca" } }))
-    }
-    fn asked(&mut self) -> String {
-        let reply = self.up();
-        assert_eq!(
-            (&reply["type"], &reply["asks"]),
-            (&json!("job_started"), &json!(true))
-        );
-        reply["id"].as_str().unwrap().to_owned()
-    }
-    /// Starts the job, and expects that it ends before anyone is asked.
-    fn unprepared(&mut self, why: &str) -> String {
-        let id = self.asked();
-        let end = self.wait(&id);
-        assert!(end["reason"].as_str().unwrap_or("").contains(why), "{end}");
-        assert!(
-            end["state"] == "not_run" || end["state"] == "timed_out",
-            "{end}"
-        );
-        id
-    }
-}
+use sudo_approver::files::sha256;
 
 #[test]
 fn an_admin_reviews_the_preview_and_the_job_runs_with_its_plan() {
@@ -117,7 +22,9 @@ fn an_admin_reviews_the_preview_and_the_job_runs_with_its_plan() {
     let request = admin.expect("request");
     assert_eq!(request["id"], id);
     assert_eq!(request["requester"], "bot");
-    assert_eq!(request["details"], "preview would change ca\n");
+    let (sha, preview) = parts(&request);
+    assert_eq!(preview, "preview would change ca\n");
+    assert_eq!(sha, sha256(preview.as_bytes()));
     assert_ne!(request["inline_approve"], true);
     let plan = m.plan(&id);
     assert_eq!(request["argv"], json!([m.path("apply"), "ca", plan]));
@@ -172,7 +79,7 @@ fn a_job_without_a_preparation_asks_too() {
     let reply = bot.ask(json!({ "type": "job_start", "job": "up" }));
     let id = reply["id"].as_str().unwrap().to_owned();
     let request = admin.expect("request");
-    assert!(request["details"].is_null());
+    assert_eq!(request["details"], "Job: up\nDescription: x\n");
     assert_ne!(request["inline_approve"], true);
     admin.answer(&id, "approve");
     bot.wait(&id);
@@ -210,14 +117,15 @@ fn a_preview_that_can_not_be_reviewed_asks_nobody() {
         }
     }
     admin.silent();
-    // Exactly the limit is fine, and none of it is cut off.
+    // Exactly the limit is fine, and none of it is cut off: neither for what the
+    // service writes above it, nor when JSON writes each character as six.
     m.ask_job(
-        &format!("echo x > $2; head -c {limit} /dev/zero | tr '\\0' x"),
+        &format!("echo x > $2; head -c {limit} /dev/zero | tr '\\0' '\\1'"),
         &m.apply(),
     );
     bot.asked();
     let request = admin.expect("request");
-    assert_eq!(request["details"].as_str().unwrap().len(), limit);
+    assert!(parts(&request).1 == "\u{1}".repeat(limit), "cut off");
 }
 
 #[test]
@@ -287,12 +195,16 @@ fn without_approval_the_plan_is_removed_and_nothing_runs() {
 
 #[test]
 fn a_change_after_the_preview_stops_the_run() {
-    let m = Machine::new();
+    let m = Machine::with("max_requests_per_window = 100", Duration::from_secs(60));
     let mut bot = m.connect(BOT);
     for (what, why) in [
         ("plan", "saved plan changed"),
         ("plan mode", "writable by others"),
         ("Pulumi.yaml", "Pulumi.yaml changed"),
+        ("repo/src/dns.ts", "repo changed"),
+        ("added", "repo changed"),
+        ("removed", "repo changed"),
+        ("someone's file", "dns.ts is writable by others"),
         ("apply", "program or folder changed"),
         ("folder", "writable by others"),
         ("job", "job file changed"),
@@ -309,7 +221,16 @@ fn a_change_after_the_preview_stops_the_run() {
                 std::fs::write(m.plan(&id), "another").unwrap();
             }
             "plan mode" => mode(&m.plan(&id), 0o666),
-            "Pulumi.yaml" => std::fs::write(m.path(what), "y").unwrap(),
+            "Pulumi.yaml" | "repo/src/dns.ts" => std::fs::write(m.path(what), "y").unwrap(),
+            "added" => {
+                std::fs::write(m.path("repo/src/new.ts"), "").unwrap();
+                mode(&m.path("repo/src/new.ts"), 0o644);
+            }
+            "removed" => {
+                // The one that was added is still there from the last time.
+                std::fs::remove_file(m.path("repo/src/new.ts")).unwrap();
+            }
+            "someone's file" => mode(&m.path("repo/src/dns.ts"), 0o666),
             "apply" => drop(m.program("apply", "touch applied")),
             "folder" => mode(&m.path(""), 0o777),
             "job" => m.edit_job("Deploys", "Deployed"),
@@ -344,6 +265,13 @@ fn the_preparation_needs_an_account_that_no_agent_controls() {
     m.groups(me(), vec!["preview", "docker"]);
     let reply = bot.up();
     assert_eq!(reply["code"], "broken_job", "{reply}");
+    m.groups(me(), vec!["preview", "bot"]);
+    let reply = bot.up();
+    let why = reply["message"].as_str().unwrap();
+    assert!(
+        why.contains("in the group bot, like the agent account bot"),
+        "{reply}"
+    );
     m.groups(me(), vec!["preview"]);
     m.edit_job("[\"bot\", \"bot2\"]", "[\"bot\"]");
     for (account, why) in [
@@ -373,10 +301,8 @@ fn an_open_request_survives_a_restart_and_a_preparation_does_not() {
     m.connect(ANN).expect("request");
     m.restart();
     let mut admin = m.connect(ANN);
-    assert_eq!(
-        admin.expect("request")["details"],
-        "preview would change ca\n"
-    );
+    let request = admin.expect("request");
+    assert_eq!(parts(&request).1, "preview would change ca\n");
     admin.answer(&id, "approve");
     assert_eq!(m.connect(BOT).wait(&id)["exit_code"], 0);
     let applied = m.path("applied");
@@ -458,4 +384,36 @@ fn requests_of_jobs_count_towards_the_limits() {
     m.connect(ANN).expect("request");
     bot.ask(json!({ "type": "cancel", "id": id }));
     assert_eq!(bot.up()["code"], "too_many_requests");
+}
+
+#[test]
+fn a_key_for_the_preparations_account_stops_the_next_preparation() {
+    let m = Machine::new();
+    m.ask_job(PREVIEW, &m.apply());
+    let (mut admin, mut bot) = (m.connect(ANN), m.connect(BOT));
+    m.groups(me(), vec!["preview", "has-key"]);
+    let id = bot.unprepared("preview can't prepare a job: it has SSH keys");
+    m.nothing_left(&id);
+    admin.silent();
+    m.groups(me(), vec!["preview"]);
+    bot.asked();
+    admin.expect("request");
+}
+
+#[test]
+fn a_folder_that_changes_during_the_preparation_asks_nobody() {
+    let m = Machine::new();
+    let file = m.path("repo/src/dns.ts");
+    let change = format!("{PREVIEW}; echo y > {}", file.display());
+    m.ask_job(&change, &m.apply());
+    let (mut admin, mut bot) = (m.connect(ANN), m.connect(BOT));
+    let id = bot.unprepared("repo changed after the request was made");
+    m.nothing_left(&id);
+    // Before anything runs: one file that others can change.
+    m.ask_job(&format!("touch {}", m.path("began").display()), "true");
+    mode(&file, 0o666);
+    let id = bot.unprepared("dns.ts is writable by others");
+    m.nothing_left(&id);
+    assert!(!m.path("began").exists());
+    admin.silent();
 }

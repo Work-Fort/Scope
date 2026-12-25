@@ -97,19 +97,43 @@ pub fn preparation_account(
     if account.uid == 0 {
         return Err(not("it is root".into()));
     }
+    let groups = accounts.groups(&account).map_err(not)?;
     for agent in &config.agent_accounts {
         let same = |a: Account| a.uid == account.uid;
-        if agent == name || accounts.by_name(agent).map_err(not)?.is_some_and(same) {
+        let found = accounts.by_name(agent).map_err(not)?;
+        if agent == name || found.clone().is_some_and(same) {
             return Err(not(format!("it is the agent account {agent}")));
         }
+        // What one of them lets its group change, the other can.
+        let Some(agent) = found else { continue };
+        let theirs = accounts.groups(&agent).map_err(not)?;
+        if let Some(group) = groups.iter().find(|g| theirs.contains(g)) {
+            return Err(not(format!(
+                "it is in the group {group}, like the agent account {}",
+                agent.name
+            )));
+        }
     }
-    let groups = accounts.groups(&account).map_err(not)?;
     if let Some(group) = config.root_group(&groups) {
         return Err(not(format!(
             "it is in the group {group}, which amounts to root"
         )));
     }
     Ok(account)
+}
+
+/// The same, if nobody but root can use the account directly either. Checked
+/// before each preparation: a key may have been added since the job was installed.
+pub fn unused_preparation_account(
+    config: &Config,
+    accounts: &dyn Accounts,
+    name: &str,
+) -> Result<Account, String> {
+    let account = preparation_account(config, accounts, name)?;
+    match accounts.direct_use(&account) {
+        found if found.is_empty() => Ok(account),
+        found => Err(format!("{name} can't prepare a job: {}", found.join("; "))),
+    }
 }
 
 /// Like `problems`, for the account that prepares a job.
@@ -119,7 +143,7 @@ pub fn preparation_problems(
     name: &str,
     rules: SudoRules,
 ) -> Vec<String> {
-    if let Err(e) = preparation_account(config, accounts, name) {
+    if let Err(e) = unused_preparation_account(config, accounts, name) {
         return vec![e];
     }
     let mut found = Vec::new();

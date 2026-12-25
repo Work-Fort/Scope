@@ -574,3 +574,30 @@ fn a_job_file_that_could_not_be_installed_is_refused_at_once() {
 fn lines(path: &Path) -> usize {
     std::fs::read_to_string(path).unwrap().lines().count()
 }
+
+#[test]
+fn everything_in_the_jobs_folders_is_checked_at_every_start() {
+    let m = Machine::new();
+    std::fs::create_dir_all(m.path("repo/deep")).unwrap();
+    std::fs::write(m.path("repo/deep/file"), "x").unwrap();
+    for (name, usual) in [
+        ("repo", 0o755),
+        ("repo/deep", 0o755),
+        ("repo/deep/file", 0o644),
+    ] {
+        mode(&m.path(name), usual);
+    }
+    let more = format!("timeout_seconds = 30\nfolders = [{:?}]", m.path("repo"));
+    m.job_with(&format!("echo x >> {}", m.path("ran").display()), &more);
+    let mut bot = m.connect(BOT);
+    let id = bot.started();
+    assert_eq!(bot.wait(&id)["state"], "completed");
+    mode(&m.path("repo/deep/file"), 0o666);
+    let id = bot.started();
+    let end = bot.wait(&id);
+    assert_eq!(end["state"], "not_run", "{end}");
+    let why = end["reason"].as_str().unwrap();
+    assert!(why.contains("deep/file is writable by others"), "{why}");
+    let ran = std::fs::read_to_string(m.path("ran")).unwrap();
+    assert_eq!(ran.lines().count(), 1);
+}
