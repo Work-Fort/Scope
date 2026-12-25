@@ -5,9 +5,10 @@ import { canSignSudoRequests, showSudoWindow } from '../stores/sudo-requests';
 
 /**
  * Settings > General: this device's key for approving `sudo` commands on other
- * machines. Hidden where nothing can sign. The key itself is only shown in the
- * approval window: services' interfaces run in this one, and one of them could
- * show the user a key of its own to put on a server.
+ * machines, and those machines' fixed jobs. Hidden where nothing can sign. The
+ * key itself is only shown in the approval window: services' interfaces run in
+ * this one, and one of them could show the user a key of its own to put on a
+ * server.
  */
 const SudoDeviceSettings: Component<{ open: boolean }> = (props) => {
   const [able, setAble] = createSignal(false);
@@ -28,6 +29,17 @@ const SudoDeviceSettings: Component<{ open: boolean }> = (props) => {
         </void-row-text>
         <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => showSudoWindow('device'))}>
           Show Key…
+        </void-button>
+      </void-row>
+      <void-row data-sudo-jobs-settings>
+        <void-row-text>
+          <span>Fixed jobs</span>
+          <span data-void-type="caption">
+            Commands that agents can start or ask for on your servers: recent runs, and a switch to stop each job.
+          </span>
+        </void-row-text>
+        <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => showSudoWindow('jobs'))}>
+          Show Jobs…
         </void-button>
       </void-row>
     </Show>

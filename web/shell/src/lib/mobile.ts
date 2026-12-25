@@ -110,7 +110,7 @@ interface WorkFortAndroidBridge {
   setBackInterceptEnabled?(enabled: boolean): void;
   /** How many `sudo` requests are open, as JSON. What they are only the approval window learns. */
   getSudoSummary?(): string;
-  /** Opens the approval window: `list` or `device`. */
+  /** Opens the approval window: `list`, `device` or `jobs`. */
   openSudoApprovals?(view: string): void;
 }
 

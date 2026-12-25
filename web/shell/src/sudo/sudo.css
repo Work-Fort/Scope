@@ -69,6 +69,9 @@
 .sudo-block,
 .sudo-facts dd,
 .sudo-list code,
+.sudo-job h3,
+.sudo-job code,
+.sudo-inputs,
 .sudo-notice code {
   font-family: var(--void-font-mono, monospace);
   font-size: var(--void-text-sm);
@@ -225,4 +228,112 @@
   width: 100%;
   margin: 0;
   color: var(--void-color-error);
+}
+
+.sudo-header void-input {
+  display: block;
+  margin-top: var(--void-space-3, 0.75rem);
+}
+
+.sudo-machine {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-3, 0.75rem);
+}
+
+.sudo-machine > h2 {
+  margin: 0;
+}
+
+.sudo-job {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--void-space-2, 0.5rem);
+  padding: var(--void-space-3, 0.75rem);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md, 0.375rem);
+}
+
+.sudo-job > * {
+  max-width: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sudo-job > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--void-space-3, 0.75rem);
+  width: 100%;
+}
+
+.sudo-job-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1, 0.25rem) var(--void-space-2, 0.5rem);
+  min-width: 0;
+}
+
+.sudo-job h3 {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--void-text-base);
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.sudo-job h4 {
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.sudo-job code {
+  display: block;
+  margin-top: var(--void-space-1, 0.25rem);
+  color: var(--void-color-text);
+  user-select: text;
+}
+
+.sudo-runs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2, 0.5rem);
+  width: 100%;
+  padding: 0;
+  list-style: none;
+  font-size: var(--void-text-sm);
+}
+
+.sudo-runs li + li {
+  padding-top: var(--void-space-2, 0.5rem);
+  border-top: 1px solid var(--void-color-border);
+}
+
+.sudo-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1, 0.25rem) var(--void-space-3, 0.75rem);
+}
+
+.sudo-inputs {
+  margin: var(--void-space-1, 0.25rem) 0 0;
+}
+
+.sudo-inputs div {
+  display: flex;
+  gap: var(--void-space-2, 0.5rem);
+}
+
+.sudo-inputs dt {
+  flex-shrink: 0;
+  max-width: 50%;
+  color: var(--void-color-text-secondary);
+}
+
+.sudo-inputs dd {
+  min-width: 0;
+  margin: 0;
 }

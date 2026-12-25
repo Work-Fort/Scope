@@ -7,6 +7,7 @@ import {
   dismissSudoNotice,
   onSudoChanged,
   showSudoDevice,
+  showSudoJobs,
   showSudoRequest,
   sudoRequest,
   sudoState,
@@ -15,7 +16,9 @@ import {
   type SudoItem,
   type SudoState,
 } from './api';
-import { age, blocks, commandLine, countdown, reveal, revealed, size, type RevealMode } from './reveal';
+import JobsView from './jobs-view';
+import { Plain } from './plain';
+import { age, blocks, commandLine, countdown, revealed, size, type RevealMode } from './reveal';
 
 /**
  * Approve does nothing for this long after a request appeared: the window may
@@ -33,16 +36,7 @@ const RESULTS: Record<string, string> = {
   not_run: 'was approved but not run',
 };
 
-/** Text an agent wrote, as plain text with its hidden characters made visible. */
-const Plain: Component<{ text: string; mode?: RevealMode }> = (props) => (
-  <span class="sudo-plain">
-    <For each={reveal(props.text, props.mode ?? 'line')}>
-      {(p) => (p.hidden ? <mark class="sudo-hidden">{p.text}</mark> : <>{p.text}</>)}
-    </For>
-  </span>
-);
-
-/** The same for long texts, in blocks that are only laid out when in view. */
+/** `Plain` for long texts, in blocks that are only laid out when in view. */
 const Block: Component<{ text: string; mode: RevealMode; label: string }> = (props) => (
   <div class="sudo-block" role="region" aria-label={props.label} tabindex="0">
     <Show when={props.text} fallback={<span class="sudo-muted">(empty)</span>}>
@@ -190,6 +184,9 @@ const List: Component<{ state: SudoState; now: number }> = (props) => {
           <Show when={props.state.device}>
             <void-button size="sm" variant="ghost" data-show-device ref={voidOn('void-button', 'void-click', () => void showSudoDevice())}>
               This Device’s Key
+            </void-button>
+            <void-button size="sm" variant="ghost" data-show-jobs ref={voidOn('void-button', 'void-click', () => void showSudoJobs())}>
+              Fixed Jobs
             </void-button>
           </Show>
         </p>
@@ -376,7 +373,14 @@ const SudoWindow: Component = () => {
           <Show
             when={reviewed() !== null}
             fallback={
-              <Show when={s().view?.kind === 'device' && s().device} fallback={<List state={s()} now={now()} />}>
+              <Show
+                when={s().view?.kind === 'device' && s().device}
+                fallback={
+                  <Show when={s().view?.kind === 'jobs' && s().jobs} fallback={<List state={s()} now={now()} />}>
+                    {(jobs) => <JobsView jobs={jobs()} now={now()} />}
+                  </Show>
+                }
+              >
                 {(device) => <Device device={device()} />}
               </Show>
             }

@@ -118,7 +118,8 @@ With `local_approval = true` (the default) both ways work at once, and the first
   desktop where agents can log in as the approver, or start programs under that account. They could approve their own
   requests.** Use a phone for that, or another desktop.
 - **The desktop needs this root service as well.** The service there keeps one signing key per admin, in a file that only
-  root can read, and signs only answers to requests. It doesn't need `[remote]`, but it needs its own config, with at
+  root can read, and signs only answers to requests and
+  [switching jobs off](#seeing-and-switching-off-jobs-from-elsewhere). It doesn't need `[remote]`, but it needs its own config, with at
   least one existing account in `agent_accounts` (one made for this is enough if no agent works there).
 - **Requests are stored in Flow**: the command, the folder, the script and the preview. Everybody who may read the
   instance can read them, also later. **They must never contain secrets** such as passwords, tokens or keys. Say so in
@@ -442,11 +443,44 @@ its program is a shell or can start other programs. A job file that couldn't be 
 anyone is asked.
 
 - A job that is off stays off when its file is installed again.
+- A request for `job-on` always needs Review: Approve isn't offered on its notification.
 - Changes count at once. The service needs no restart.
 - The last 100 runs of each job are kept. The journal has all of them, with the account, the inputs and the result.
 - If the service restarts during a run, the run goes on, keeps its time limit and keeps the job busy. Its exit code is
   then `unknown`. While the service is stopped, nothing enforces the time limit.
 - A timeout doesn't reach what the program started through another service, such as a container or a systemd unit.
+
+### Seeing and switching off jobs from elsewhere
+
+With `[remote]` set, WorkFort on another desktop or an Android phone shows the jobs of all your machines: open Settings,
+General, Fixed jobs and click **Show Jobs…**, or click **Fixed Jobs** in the list of requests. For each job it shows
+whether it is on, and its last 10 runs: who started them, when, with which inputs and how they ended. **The output of a
+run never leaves the machine.** The inputs do: everybody who may read the machine's instance in Flow can read them.
+
+**Switch Off** takes one tap. The device signs it, and the machine switches the job off only if all of this is true:
+
+1. The device is on this machine's list, its owner is in the admin group now, and the signature is valid.
+2. What was signed says that it switches a job off, and names this machine and this job. An approval of a command doesn't
+   count, and this doesn't count as one.
+3. It names the job's current `nonce`, a random value that changes each time the job is switched. So an old Off can't be
+   used again.
+
+No new run starts then, and one in progress goes on. WorkFort shows the job as on until the machine reports that it is
+off. If the machine refuses, WorkFort shows why, and the journal has it as `remote_job_off_refused`.
+
+**There is no way to switch a job on from there.** That takes `job-on` on the machine: by an admin with `sudo`, or as an
+agent's request that an admin approves in Review.
+
+What Flow holds about jobs isn't signed. Someone who controls Flow can show wrong runs or a wrong state and hold an Off
+back, but can't switch a job on or off.
+
+**What this needs in Flow:**
+
+- The steps `fixed_job` and `fixed_job_removed` in the workflow. **If you set the instance up before they existed, print
+  the workflow again with `flow-template` and update the template.** Until then the journal has an error about it once
+  the machine has a job; requests work as before.
+- `work_item:write` on the machine's instance for the people who may switch jobs off, because WorkFort leaves the signed
+  Off in the job's item. Without it WorkFort says "You may not do this in Flow."
 
 ## What the service guarantees
 
@@ -495,6 +529,8 @@ same version had none.
 - `device_key` comes first after connecting: the public key with which this machine signs for the connected admin.
 - `sign` has the bytes of another machine's request and a decision, and is answered with `signed` or an `error`. The
   service writes the signed statement itself, so nothing else can be signed. This needs no `[remote]`.
+- `sign_job_off` names another machine, its job and the job's `nonce`, and is answered in the same way, with the nonce as
+  the `id`. There is no message for switching a job on.
 - `finished` goes to one admin, first the one who answered, and again every 30 seconds until `finished_ack`.
 - For jobs, admins can send the wrapper's messages too, on the same connection.
 - `error` codes: `invalid`, `unknown_type`, `invalid_decision`, `not_found`, `not_open` (answered, expired or withdrawn
