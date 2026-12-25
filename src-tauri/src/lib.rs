@@ -485,6 +485,16 @@ pub fn run() {
             app_update::check_for_app_update,
             #[cfg(desktop)]
             app_update::dismiss_app_update,
+            #[cfg(desktop)]
+            media_download::desktop::list_media_downloads,
+            #[cfg(desktop)]
+            media_download::desktop::cancel_media_download,
+            #[cfg(desktop)]
+            media_download::desktop::retry_media_download,
+            #[cfg(desktop)]
+            media_download::desktop::dismiss_media_download,
+            #[cfg(desktop)]
+            media_download::desktop::reveal_media_download,
             #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_summary,
             #[cfg(target_os = "linux")]
@@ -602,6 +612,7 @@ pub fn run() {
                 // Reads WORKFORT_LOCAL_KEEPERS (testing only) now, and logs it.
                 let _ = local::manifest::embedded();
                 app.manage(local::commands::LocalState::new(&config_dir));
+                app.manage(media_download::desktop::Downloads::default());
                 app.manage(app_update::AppUpdateManager::new(config_dir.clone()));
                 app.manage(tray::TrayState::new(
                     config_dir.clone(),

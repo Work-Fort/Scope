@@ -356,6 +356,47 @@ export async function dismissAppUpdate(version?: string): Promise<AppUpdateState
   return invokeTauri<AppUpdateState>('dismiss_app_update', { version: version ?? null });
 }
 
+// ── Desktop downloads (`media_download/desktop.rs`) ──────────────────────────
+
+export interface MediaDownload {
+  id: number;
+  /** Unknown until the server answered. */
+  name: string | null;
+  state: 'running' | 'finished' | 'failed' | 'cancelled';
+  downloaded: number;
+  total: number | null;
+  /** Null while not measured yet, reconnecting or stalled. */
+  bytes_per_sec: number | null;
+  /** Where the file was saved, once finished. */
+  path: string | null;
+  /** Why it failed. */
+  reason: string | null;
+  retryable: boolean;
+}
+
+export interface MediaDownloads {
+  /** Goes up with every change. */
+  revision: number;
+  /** Newest first. */
+  downloads: MediaDownload[];
+}
+
+/** Emitted with the new `MediaDownloads` whenever a download changes. */
+export const MEDIA_DOWNLOAD_EVENT = 'workfort://media-download';
+
+export async function listMediaDownloads(): Promise<MediaDownloads | null> {
+  if (!isTauriDesktop()) return null;
+  return invokeTauri<MediaDownloads | null>('list_media_downloads');
+}
+
+/** Each resolves to false when the download is no longer in a state for it. */
+export const cancelMediaDownload = (id: number): Promise<boolean> => invokeTauri('cancel_media_download', { id });
+export const retryMediaDownload = (id: number): Promise<boolean> => invokeTauri('retry_media_download', { id });
+export const dismissMediaDownload = (id: number): Promise<boolean> => invokeTauri('dismiss_media_download', { id });
+
+/** Shows a finished download in the file manager. Rejects with a text for the user. */
+export const revealMediaDownload = (id: number): Promise<void> => invokeTauri('reveal_media_download', { id });
+
 // ── Local WorkFort stack & runtime updates (`local/updates.rs`) ──────────
 
 export type LocalStackComponentKind = 'service' | 'worker_runtime' | 'tools';

@@ -861,6 +861,74 @@ void-nav-bar {
   color: var(--void-color-text-tertiary);
 }
 
+/* --- Downloads (desktop) --- */
+
+.download-indicator__icon {
+  display: block;
+}
+
+.download-indicator void-badge {
+  font-variant-numeric: tabular-nums;
+}
+
+.downloads-dropdown {
+  width: min(360px, calc(100vw - 2 * var(--void-space-md)));
+  max-height: 440px;
+  overflow-y: auto;
+  text-align: left;
+}
+
+.downloads-dropdown__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--void-space-xs);
+  min-height: 2.5rem;
+  padding: var(--void-space-xs) var(--void-space-md);
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text-secondary);
+  border-bottom: 1px solid var(--void-color-border);
+}
+
+.download-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-xs);
+  padding: var(--void-space-sm) var(--void-space-md);
+  border-bottom: 1px solid var(--void-color-border);
+}
+
+.download-item:last-child {
+  border-bottom: none;
+}
+
+.download-item__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-medium);
+  color: var(--void-color-text);
+}
+
+.download-item__status {
+  font-size: var(--void-text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--void-color-text-secondary);
+}
+
+.download-item--failed .download-item__status {
+  color: var(--void-color-error);
+}
+
+.download-item__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--void-space-xs);
+}
+
 /* --- Sidebar toggle (phones only) --- */
 .shell-sidebar-toggle {
   display: none;
