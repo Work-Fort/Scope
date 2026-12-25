@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::config::RemoteConfig;
-use crate::flow::{Client, Error, Flow, Item, NewItem, OPEN_STEPS};
+use crate::flow::{Client, Error, Flow, Item, NewItem, JOB_REMOVED, JOB_STEP, OPEN_STEPS};
+use crate::job_sync::{reconcile_jobs, Told};
 use crate::remote::{Verdict, MAX_INVALID};
 use crate::service::Service;
 use crate::store::{Phase, Record, Remote};
@@ -93,7 +94,8 @@ pub fn reconcile(service: &Arc<Service>, flow: &dyn Flow) -> Result<(), Error> {
         keep(settle(service, flow, config, &record, &remote, item))?;
     }
     // Copies, and what an earlier installation left. No approver should see them.
-    items.retain(|i| i.machine_id == config.machine_id);
+    // Half-made items of jobs are for `job_sync.rs`.
+    items.retain(|i| i.machine_id == config.machine_id && i.job_name.is_empty());
     for item in items {
         let key = format!("{}_withdrawn", item.step);
         keep(flow.transition(&item.id, &key, "The machine has no such open request"))?;
@@ -282,11 +284,18 @@ pub fn run(service: Arc<Service>) {
     let hints = Arc::clone(&service);
     let followed = config.clone();
     std::thread::spawn(move || follow(&hints, &followed));
+    let changed = Arc::clone(&service);
+    service.jobs.on_change(move || changed.remote_changed());
+    let mut told = Told::default();
     let mut retry = Retry::default();
     loop {
         let result = Client::new(&config, service.trusted_uid())
             .map_err(Error::Unavailable)
-            .and_then(|flow| reconcile(&service, &flow));
+            .and_then(|flow| match reconcile(&service, &flow) {
+                Err(e @ Error::Unavailable(_)) => Err(e),
+                // One refused call about a request doesn't hold up the jobs.
+                requests => requests.and(reconcile_jobs(&service, &flow, &mut told)),
+            });
         match result {
             Ok(()) => {
                 retry.worked("Flow has this machine's requests");
@@ -367,6 +376,7 @@ pub fn flow_template(config: &RemoteConfig, approver_role: &str) -> Value {
     let steps: Vec<Value> = OPEN_STEPS
         .iter()
         .chain(&ends)
+        .chain(&[JOB_STEP, JOB_REMOVED])
         .enumerate()
         .map(|(position, key)| {
             let name = key.replace('_', " ");
@@ -405,6 +415,7 @@ pub fn flow_template(config: &RemoteConfig, approver_role: &str) -> Value {
             moves.push((from, to));
         }
     }
+    moves.extend([("draft", JOB_STEP), (JOB_STEP, JOB_REMOVED)]);
     let transitions: Vec<Value> = moves
         .iter()
         .map(|(from, to)| {

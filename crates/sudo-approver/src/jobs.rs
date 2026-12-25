@@ -15,7 +15,7 @@ use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -30,9 +30,12 @@ use crate::folders;
 use crate::job_file::{self, valid_name, Definition, Loaded, Preparation};
 use crate::preparation::{capture, End, PlanFolder};
 use crate::process::{boot_id, Process};
-use crate::protocol::{JobInfo, JobRun, JobState, RunResult, Stage, Status, Stream, MAX_ARGV};
+use crate::protocol::{
+    FixedJobInput, FixedJobRun, FixedJobState, JobInfo, JobRun, JobState, RunResult, Stage, Status,
+    Stream, MAX_ARGV,
+};
 use crate::runner;
-use crate::service::{audit_line, read_output, refuse, Refusal};
+use crate::service::{audit_line, read_output, refuse, timestamp, Refusal};
 use crate::setup::{preparation_account, unused_preparation_account};
 
 /// Ended runs kept for each job, with their output.
@@ -144,6 +147,15 @@ pub struct Jobs {
     /// Also held while a job's state on disk is read or changed.
     records: Mutex<HashMap<String, Record>>,
     changed: Condvar,
+    /// Told after a run started or ended and after a job was switched.
+    listener: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// What approvers elsewhere are told about a job.
+pub struct Report {
+    pub state: FixedJobState,
+    /// Newest first.
+    pub runs: Vec<FixedJobRun>,
 }
 
 fn internal<T>(e: impl std::fmt::Display) -> Result<T, Refusal> {
@@ -179,6 +191,7 @@ impl Jobs {
             runs: folder(&config.state_dir, "job-runs", trusted_uid)?,
             records: Mutex::default(),
             changed: Condvar::new(),
+            listener: OnceLock::new(),
         });
         jobs.remove_old_plan_folders();
         let boot = boot_id().map_err(|e| format!("the boot ID: {e}"))?;
@@ -497,6 +510,7 @@ impl Jobs {
         if asks {
             return Ok(Started { id, asks });
         }
+        self.tell();
 
         let jobs = Arc::clone(self);
         let run_id = id.clone();
@@ -1006,6 +1020,8 @@ impl Jobs {
         }
         self.remove_plan(id);
         self.changed.notify_all();
+        drop(records);
+        self.tell();
     }
 
     fn save(&self, record: &Record) -> std::io::Result<()> {
@@ -1082,12 +1098,92 @@ impl Jobs {
         if !valid_name(name) || !job_file::path_of(&self.config.jobs_dir, name).exists() {
             return refuse("not_found", "there is no such job");
         }
-        let _records = self.lock();
+        let records = self.lock();
         // Off works for a broken file too.
         let version = job_file::load(&self.config.jobs_dir, name, self.trusted_uid)
             .map(|loaded| loaded.version)
             .unwrap_or_default();
-        self.set_state(name, &version, enabled).map(drop)
+        self.set_state(name, &version, enabled)?;
+        drop(records);
+        self.tell();
+        Ok(())
+    }
+
+    /// Switches a job off for an admin elsewhere, whose signature was checked, if
+    /// `nonce` is still the job's. The inner error says why it isn't switched. A
+    /// run in progress goes on. There is no such way to switch a job on.
+    pub(crate) fn switch_off(
+        &self,
+        name: &str,
+        nonce: &str,
+    ) -> Result<Result<(), &'static str>, String> {
+        if !valid_name(name) || !job_file::path_of(&self.config.jobs_dir, name).exists() {
+            return Ok(Err("this machine has no such job"));
+        }
+        // From the comparison to the new nonce, so that each is used once.
+        let _records = self.lock();
+        let version = job_file::load(&self.config.jobs_dir, name, self.trusted_uid)
+            .map(|loaded| loaded.version)
+            .unwrap_or_default();
+        let current = self.state(name, &version).map_err(|e| e.message)?;
+        if nonce.is_empty() || nonce != current.nonce {
+            return Ok(Err("the job was switched or changed since"));
+        }
+        self.set_state(name, &version, false)
+            .map_err(|e| e.message)?;
+        Ok(Ok(()))
+    }
+
+    // ---- For approvers elsewhere (`job_sync.rs`) -------------------------
+
+    /// Has `f` called after each change. Only the first call counts.
+    pub(crate) fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.listener.set(Box::new(f));
+    }
+
+    /// Call this without the lock.
+    fn tell(&self) {
+        if let Some(listener) = self.listener.get() {
+            listener();
+        }
+    }
+
+    pub(crate) fn names(&self) -> Result<Vec<String>, String> {
+        job_file::names(&self.config.jobs_dir)
+    }
+
+    /// The state of a job and its latest runs, never with their output.
+    pub(crate) fn report(
+        &self,
+        machine_id: &str,
+        name: &str,
+        limit: usize,
+    ) -> Result<Report, String> {
+        let records = self.lock();
+        // A job with a broken file doesn't start, but it can be switched off.
+        let (version, description) = job_file::load(&self.config.jobs_dir, name, self.trusted_uid)
+            .map(|loaded| (loaded.version, loaded.job.description))
+            .unwrap_or_default();
+        let state = self.state(name, &version).map_err(|e| e.message)?;
+        let mut runs: Vec<FixedJobRun> = records
+            .values()
+            .filter(|r| r.run.job == name)
+            .filter_map(|r| published(machine_id, r))
+            .collect();
+        let started = |r: &FixedJobRun| r.started_at.as_ref().map(|t| (t.seconds, t.nanos));
+        runs.sort_by(|a, b| (started(b), &b.id).cmp(&(started(a), &a.id)));
+        runs.truncate(limit);
+        Ok(Report {
+            state: FixedJobState {
+                machine_id: machine_id.to_owned(),
+                job_name: name.to_owned(),
+                enabled: state.enabled,
+                nonce: state.nonce,
+                updated_at: Some(timestamp(state.updated_at)),
+                description,
+            },
+            runs,
+        })
     }
 
     // ---- Looking ---------------------------------------------------------
@@ -1232,6 +1328,46 @@ fn running<'a>(records: &'a HashMap<String, Record>, job: &str) -> Option<&'a Jo
         .values()
         .map(|r| &r.run)
         .find(|r| r.job == job && r.result.is_none())
+}
+
+/// A run as approvers elsewhere see it. `None` for a job that asks every time and
+/// wasn't started, whether it is still being prepared, waits or was refused: it
+/// is no run, and without a result it would look like one that is going on.
+fn published(machine_id: &str, record: &Record) -> Option<FixedJobRun> {
+    let run = &record.run;
+    let started_at = match &record.asked {
+        Some(_) => record.began_at?,
+        None => run.started_at,
+    };
+    let result = run.result.map(|r| match r {
+        RunResult::Completed => "completed",
+        RunResult::TimedOut => "timed_out",
+        // The contract has no word for "never started", and this one never
+        // passes for a success. The last three end before the start.
+        RunResult::NotRun
+        | RunResult::Unknown
+        | RunResult::Denied
+        | RunResult::Expired
+        | RunResult::Cancelled => "unknown",
+    });
+    Some(FixedJobRun {
+        id: run.id.clone(),
+        machine_id: machine_id.to_owned(),
+        job_name: run.job.clone(),
+        requester: run.account.clone(),
+        inputs: run
+            .inputs
+            .iter()
+            .map(|(name, value)| FixedJobInput {
+                name: name.clone(),
+                value: value.clone(),
+            })
+            .collect(),
+        started_at: Some(timestamp(started_at)),
+        finished_at: run.ended_at.map(timestamp),
+        result: result.unwrap_or_default().to_owned(),
+        exit_code: run.exit_code,
+    })
 }
 
 fn is_own(record: &Record, account: &Account) -> bool {

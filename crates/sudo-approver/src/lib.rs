@@ -33,6 +33,7 @@ pub mod files;
 pub mod flow;
 pub mod folders;
 pub mod job_file;
+pub mod job_sync;
 pub mod jobs;
 pub mod keys;
 pub mod logins;

@@ -1173,7 +1173,7 @@ pub fn error_frame(id: &str, refusal: &Refusal) -> SudoApprovalErrorFrame {
     }
 }
 
-fn timestamp(at: chrono::DateTime<Utc>) -> Timestamp {
+pub(crate) fn timestamp(at: chrono::DateTime<Utc>) -> Timestamp {
     at.into()
 }
 
