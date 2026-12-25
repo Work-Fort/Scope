@@ -102,6 +102,7 @@ async fn everyone_gets_their_own_hosted_services() {
                 .as_array()
                 .unwrap()
                 .iter()
+                .inspect(|s| assert_eq!(s["from_pylon"], true))
                 .map(|s| (s["name"].to_string(), s["project_id"].to_string()))
                 .collect::<Vec<_>>()
         }

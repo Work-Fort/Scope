@@ -88,6 +88,11 @@ export interface ServiceEntryWire {
   capability_base_paths?: Record<string, string>;
   /** Hive project of a hosted service; missing for a fort-wide one. For grouping only: Pylon filters by access. */
   project_id?: string;
+  /**
+   * BFF-only: whether Pylon's own listing named the service. Set by Scope's
+   * backend, never by a service (see `page-trust.ts`).
+   */
+  from_pylon?: boolean;
 }
 
 /** `workfort.common.v1.ThemePayload` as snake_case ProtoJSON. */
@@ -218,14 +223,19 @@ export function serviceEntryFromWire(s: ServiceEntryWire): ServiceEntry {
 /**
  * Decodes a list of service entries (a `ServiceList.services` array or a WS
  * `services_changed` payload). A missing list is empty; entries that do not
- * decode are skipped rather than dropping the whole catalog.
+ * decode are skipped rather than dropping the whole catalog. So is one with a
+ * blank `project_id`: it is broken, and must not pass for a fort-wide service.
  */
 export function decodeServiceEntries(raw: unknown): ServiceEntryWire[] {
   if (!Array.isArray(raw)) return [];
   const out: ServiceEntryWire[] = [];
   for (const item of raw) {
     try {
-      out.push(serviceEntryToWire(decodeServiceEntry(item)));
+      const entry = decodeServiceEntry(item);
+      if (entry.projectId !== undefined && !entry.projectId.trim()) continue;
+      const service = serviceEntryToWire(entry);
+      if (item.from_pylon === true) service.from_pylon = true;
+      out.push(service);
     } catch {
       // Skip a malformed entry.
     }

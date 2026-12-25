@@ -15,7 +15,7 @@ vi.mock('@module-federation/runtime', () => ({
 async function load() {
   vi.resetModules();
   const { registerNewRemotes } = await import('./remotes');
-  const base = { label: '', route: '', enabled: true, connected: true, ui: true };
+  const base = { label: '', route: '', enabled: true, connected: true, ui: true, from_pylon: true };
   registerNewRemotes('home', [
     { ...base, name: 'sharkfin', ui_hash: 'abc' },
     { ...base, name: 'hive', version: '1.2.3' },

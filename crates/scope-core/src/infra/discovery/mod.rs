@@ -285,6 +285,7 @@ impl ServiceDiscovery {
                 || a.version != b.version
                 || a.ui_hash != b.ui_hash
                 || a.commands_path != b.commands_path
+                || a.from_pylon != b.from_pylon
             {
                 return true;
             }

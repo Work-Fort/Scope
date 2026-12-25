@@ -69,6 +69,8 @@ const [setupMode, setSetupMode] = createSyncSignal(false);
 const [fortInfo, setFortInfo] = createSyncSignal<FortInfo | null>(null);
 const [passportUrl, setPassportUrl] = createSyncSignal<string | null>(null);
 export const isPylonFort = () => !!fortInfo()?.pylon;
+/** Whether the fort is a local one; false while its info isn't known. */
+export const isLocalFort = () => fortInfo()?.local === true;
 
 registerSoundSources({
   fort: () => currentFort(),
@@ -192,7 +194,7 @@ function handlePollResult(res: ServicesResponse): void {
 
   const services = toServiceInfos(res.services);
 
-  registerNewRemotes(res.fort, services);
+  registerNewRemotes(res.fort, services, isLocalFort());
   handleServiceUpdate(services, res.fort);
 }
 
@@ -213,7 +215,7 @@ export function handleShellWsMessage(fort: string, msg: any): void {
       const services = msg.fort_wide === true
         ? [...pushed, ...serviceList().filter((s) => s.project_id && !pushed.some((p) => p.name === s.name))]
         : pushed;
-      registerNewRemotes(fort, services);
+      registerNewRemotes(fort, services, isLocalFort());
       handleServiceUpdate(services);
       break;
     }

@@ -2,6 +2,7 @@ import { init, registerRemotes, loadRemote } from '@module-federation/runtime';
 import { hourCycleReady } from './hour-cycle';
 import { timeZoneReady } from './time-zone';
 import type { ServiceInfo } from './api';
+import { uiRefusal } from './page-trust';
 import { createSyncSignal } from './sync-signal';
 
 // Bootstrap the MF runtime once. Solid is deliberately not shared with remotes
@@ -11,6 +12,8 @@ init({ name: 'shell', remotes: [] });
 
 const registeredEntries = new Map<string, string>();
 const loadedNames = new Set<string>();
+/** Services of the current list whose UI must not run in this page. */
+let refusedNames: ReadonlySet<string> = new Set();
 
 /** What a remote was registered with: the service's advertised build. */
 export interface RemoteInfo {
@@ -56,12 +59,21 @@ function buildRemoteEntryUrl(fort: string, svc: ServiceInfo): string {
   return stamp ? `${base}?v=${encodeURIComponent(stamp)}` : base;
 }
 
-export function registerNewRemotes(fort: string, services: ServiceInfo[]): void {
+/**
+ * Registers the UIs that may run in this page (see `uiRefusal`); the others are
+ * never registered, so their code is never fetched. `localFort`: the fort is a
+ * local one, whose configured services need no Pylon.
+ */
+export function registerNewRemotes(fort: string, services: ServiceInfo[], localFort = false): void {
   type Pending = { name: string; entry: string; type: 'module'; info: RemoteInfo };
   const freshRemotes: Pending[] = [];
   const updatedRemotes: Pending[] = [];
 
-  for (const s of services) {
+  const trusted = services.filter((s) => uiRefusal(s, localFort) === null);
+  const trustedNames = new Set(trusted.map((s) => s.name));
+  refusedNames = new Set(services.map((s) => s.name).filter((name) => !trustedNames.has(name)));
+
+  for (const s of trusted) {
     if (!s.enabled || !s.ui) continue;
     const entry = buildRemoteEntryUrl(fort, s);
     const info: RemoteInfo = { entry, version: s.version?.trim() || undefined, ui_hash: s.ui_hash?.trim() || undefined };
@@ -106,6 +118,10 @@ export interface ServiceModule {
 export async function loadServiceModule(
   serviceName: string,
 ): Promise<ServiceModule> {
+  // Also covers a name registered while a trusted service had it.
+  if (refusedNames.has(serviceName)) {
+    throw new Error(`The UI of "${serviceName}" may not run in this page`);
+  }
   // Remotes read the host hour cycle and time zone at mount; publish them first.
   await Promise.all([hourCycleReady(), timeZoneReady()]);
   const mod = await loadRemote<ServiceModule>(`${serviceName}/index`);

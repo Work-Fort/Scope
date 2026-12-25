@@ -168,11 +168,16 @@ Discovery:        Pylon  -> probe_url (or url)/ui/health
 - **Services enforce access themselves.** Validate the OIDC JWT and check roles or groups on every HTTP and WebSocket route. `admin_only` only hides the service from non-admins in Scope's UI; it does not block requests.
 - **Long-lived streams need a keepalive.** Scope closes a response after 90 s without data. Send something at least every 15 s, for example an SSE comment (`: keepalive`), and have the client reconnect.
 
+### Which UIs load into the shell
+
+The shell loads a `remoteEntry.js` only for a service that Pylon's own `GET /api/services` lists without a `project_id` (`from_pylon: true` in Scope's service list, which Scope's backend sets and a service can't). On a fort with `local: true`, the services of Scope's own configuration load too. For any other service the shell fetches no code and shows a notice.
+
 ### Hosted services
 
 Pylon also lists the services that Hive projects host, each with the `project_id` it belongs to, and only to callers who can access that project. Scope asks with the caller's own token and makes no access decision itself.
 
 - They appear under their project in the 9-dot menu (a few, with a search) and in App Store > Hosted services (all of them, a page at a time), not as app tiles.
+- Their UI never loads into the shell's page, where it would run with the user's session. Opening one shows that project-hosted apps aren't available in WorkFort yet. The shell goes by `project_id` in Pylon's list, and neither proxy forwards requests to them.
 - `commands_path` is ignored for them, and Scope shows no message when one stops: there can be hundreds.
 - scope-server's shared list and its `services_changed` push hold only fort-wide services (`fort_wide: true`). A browser sees changes to hosted services at its next service poll. scope-server opens no notification stream for them.
 
