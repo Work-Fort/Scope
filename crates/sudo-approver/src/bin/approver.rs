@@ -26,6 +26,7 @@ mod linux {
     use sudo_approver::config::{Config, DEFAULT_CONFIG};
     use sudo_approver::devices::{decode_key, fingerprint, Devices};
     use sudo_approver::keys::key_id;
+    use sudo_approver::job_file::Definition;
     use sudo_approver::service::Service;
     use sudo_approver::{client, job_file, server, setup, sync};
 
@@ -38,7 +39,8 @@ Usage: workfort-sudo-approver [--config FILE] ACTION
   setup             the first of these, and then enable and start the service
   serve             run the service (systemd does this)
 
-Approved jobs, which the accounts in the job file start without asking:
+Approved jobs, which the accounts in the job file start, without asking unless
+the job says ask_every_time:
   jobs              list them
   runs [NAME]       list the latest runs
   job-off NAME      start no new runs; one in progress goes on
@@ -122,6 +124,7 @@ Devices whose signed answers count on this machine (remote approval):
                         let file = job_file::path_of(&config.jobs_dir, name);
                         let why = job_file::load(&config.jobs_dir, name, 0)
                             .and_then(|_| job_file::check(&file, 0))
+                            .and_then(|(job, _)| check_account(&config, &job))
                             .err()?;
                         Some(format!("the job {name}: {why}"))
                     })
@@ -212,6 +215,20 @@ Devices whose signed answers count on this machine (remote approval):
         Ok(())
     }
 
+    /// Whether the account that prepares the job can become root, or is an agent.
+    fn check_account(config: &Config, job: &Definition) -> Result<(), String> {
+        let Some(preparation) = &job.preparation else {
+            return Ok(());
+        };
+        let rules = |name: &str| setup::sudo_rules(&config.sudo_path, name);
+        let name = &preparation.account;
+        let problems = setup::preparation_problems(config, &SystemAccounts, name, &rules);
+        match problems.is_empty() {
+            true => Ok(()),
+            false => Err(problems.join("; ")),
+        }
+    }
+
     fn job(config: &Config, action: &str, value: Option<String>) -> Result<(), String> {
         let socket = config.socket_path.clone();
         let given = value.clone().unwrap_or_default();
@@ -228,11 +245,14 @@ Devices whose signed answers count on this machine (remote approval):
             }
             "check-job" => {
                 let (job, _) = job_file::check(given.as_ref(), 0)?;
+                check_account(config, &job)?;
                 println!("No problem found in the job {}", job.name);
                 Ok(())
             }
             "install-job" => {
-                let job = job_file::install(given.as_ref(), &config.jobs_dir, 0)?;
+                let (job, text) = job_file::check(given.as_ref(), 0)?;
+                check_account(config, &job)?;
+                job_file::install(&job, &text, &config.jobs_dir, 0)?;
                 println!("The job {} is installed", job.name);
                 Ok(())
             }

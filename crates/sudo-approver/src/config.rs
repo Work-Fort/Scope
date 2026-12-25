@@ -66,6 +66,10 @@ pub struct Config {
     /// The job files: commands that listed accounts may start without asking.
     #[serde(default = "default_jobs")]
     pub jobs_dir: PathBuf,
+    /// Where the preparation of a job writes its plan. Root's, and everyone may
+    /// pass through.
+    #[serde(default = "default_plans")]
+    pub plans_dir: PathBuf,
     /// How long a job that ran out of time has to end by itself, before it is
     /// killed.
     #[serde(default = "default_job_stop")]
@@ -200,6 +204,9 @@ fn default_state() -> PathBuf {
 fn default_jobs() -> PathBuf {
     "/etc/workfort/sudo-jobs".into()
 }
+fn default_plans() -> PathBuf {
+    "/run/workfort-sudo-approver/plans".into()
+}
 fn default_job_stop() -> u64 {
     10
 }
@@ -267,6 +274,7 @@ impl Config {
             ("socket_path", &self.socket_path),
             ("state_dir", &self.state_dir),
             ("jobs_dir", &self.jobs_dir),
+            ("plans_dir", &self.plans_dir),
             ("wrapper_path", &self.wrapper_path),
             ("sudo_path", &self.sudo_path),
         ] {

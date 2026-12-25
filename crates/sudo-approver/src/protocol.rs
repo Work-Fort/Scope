@@ -30,6 +30,8 @@ pub const MAX_LINE: u64 = 12 * 1024 * 1024;
 pub const MAX_SCRIPT: usize = 1024 * 1024;
 pub const SCRIPT_TOO_LONG: &str =
     "larger than 1 MiB: split the change into several smaller scripts and request each one";
+/// The most that a preparation may print. More is refused, never cut off.
+pub const MAX_DETAILS: usize = 1024 * 1024;
 /// The largest command, all arguments together.
 pub const MAX_ARGV: usize = 64 * 1024;
 
@@ -53,7 +55,7 @@ pub enum WrapperRequest {
     Cancel {
         id: String,
     },
-    /// Starts an approved job. `Status` and `Output` take the run's ID too.
+    /// Starts an approved job, or its preparation. `Status` and `Output` take the run's ID too.
     JobStart {
         job: String,
         #[serde(default)]
@@ -115,6 +117,9 @@ pub enum WrapperReply {
     JobStarted {
         /// The ID of the run.
         id: String,
+        /// An admin has to approve it first.
+        #[serde(default)]
+        asks: bool,
     },
     JobList {
         jobs: Vec<JobInfo>,
@@ -137,7 +142,7 @@ pub enum WrapperReply {
 pub struct Status {
     pub id: String,
     /// `open`, `running`, `completed`, `denied`, `expired`, `cancelled` or
-    /// `not_run`; for a job's run `running` or a `RunResult`.
+    /// `not_run`; for a job's run a `Stage` or a `RunResult`.
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
@@ -150,7 +155,7 @@ pub struct Status {
 
 impl Status {
     pub fn ended(&self) -> bool {
-        !matches!(self.state.as_str(), "open" | "running")
+        !matches!(self.state.as_str(), "preparing" | "open" | "running")
     }
 }
 
@@ -166,12 +171,35 @@ pub struct JobState {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct JobInfo {
     pub name: String,
-    /// The ID of the run in progress.
+    /// The ID of the run in progress, also of one that waits for an admin.
     pub running: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
     pub state: Option<JobState>,
     pub definition: Option<Definition>,
     /// Why the job can't be started.
     pub error: Option<String>,
+}
+
+/// Where a run that hasn't ended stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Preparing,
+    /// Waiting for an admin's answer.
+    Open,
+    #[default]
+    Running,
+}
+
+impl Stage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Stage::Preparing => "preparing",
+            Stage::Open => "open",
+            Stage::Running => "running",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +210,10 @@ pub enum RunResult {
     TimedOut,
     NotRun,
     Unknown,
+    /// The rest are for jobs that ask every time.
+    Denied,
+    Expired,
+    Cancelled,
 }
 
 impl RunResult {
@@ -191,6 +223,9 @@ impl RunResult {
             RunResult::TimedOut => "timed_out",
             RunResult::NotRun => "not_run",
             RunResult::Unknown => "unknown",
+            RunResult::Denied => "denied",
+            RunResult::Expired => "expired",
+            RunResult::Cancelled => "cancelled",
         }
     }
 }
@@ -205,7 +240,9 @@ pub struct JobRun {
     pub inputs: BTreeMap<String, String>,
     pub started_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
-    /// Absent while it runs.
+    #[serde(default)]
+    pub stage: Stage,
+    /// Absent until it has ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<RunResult>,
     pub exit_code: Option<i32>,

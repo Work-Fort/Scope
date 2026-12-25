@@ -8,17 +8,17 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use nix::unistd::{initgroups, setresgid, setresuid, Uid, User};
 
 use crate::command::hidden;
 use crate::config::{Config, DEFAULT_CONFIG};
-use crate::job_file::{Arg, Definition};
+use crate::job_file::Arg;
 use crate::protocol::{
-    read_line, JobInfo, JobRun, Status, Stream, Submit, WrapperReply, WrapperRequest, MAX_SCRIPT,
-    SCRIPT_TOO_LONG,
+    read_line, JobInfo, JobRun, Stage, Status, Stream, Submit, WrapperReply, WrapperRequest,
+    MAX_SCRIPT, SCRIPT_TOO_LONG,
 };
 
 pub const USAGE: &str = "\
@@ -42,7 +42,9 @@ Usage:
   workfort-sudo-approve --jobs        list the approved jobs you may start
   workfort-sudo-approve --start-job NAME [INPUT=VALUE...]
       Start an approved job at once, without asking, and print the ID of the
-      run. --wait, --output and --status take that ID too.
+      run. --wait, --output and --status take that ID too. A job that asks
+      every time first prepares a preview and then waits for an admin; --cancel
+      withdraws it.
   workfort-sudo-approve --job-runs    list your latest runs of jobs
 
 Options:
@@ -312,19 +314,37 @@ fn visible(text: &str) -> String {
     text.chars().map(show).collect()
 }
 
+fn stage(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Preparing => "being prepared",
+        Stage::Open => "waiting for an admin",
+        Stage::Running => "running",
+    }
+}
+
 fn describe_job(info: &JobInfo) -> String {
     let state = match (&info.error, &info.state, &info.running) {
         (Some(_), _, _) => "broken",
         (_, Some(state), None) if !state.enabled => "off",
-        (_, Some(state), Some(_)) if !state.enabled => "off, still running",
-        (_, _, Some(_)) => "running",
+        (_, Some(state), Some(_)) if !state.enabled => match info.stage {
+            Some(Stage::Preparing | Stage::Open) => "off",
+            _ => "off, still running",
+        },
+        (_, _, Some(_)) => stage(info.stage.unwrap_or_default()),
         _ => "on",
     };
     let mut lines = vec![format!("{} ({state})", info.name)];
     lines.extend(info.error.as_ref().map(|e| format!("  {e}")));
     if let Some(job) = &info.definition {
         lines.push(format!("  {}", job.description));
-        lines.push(format!("  runs: {}", template(job)));
+        lines.push(format!("  runs: {}", template(&job.executable, &job.args)));
+        if job.ask_every_time {
+            lines.push("  an admin approves each run".to_owned());
+        }
+        if let Some(p) = &job.preparation {
+            let command = template(&p.executable, &p.args);
+            lines.push(format!("  prepared by: {} as {}", command, p.account));
+        }
         lines.push(format!("  started by: {}", job.accounts.join(", ")));
         for (name, input) in &job.inputs {
             let allowed = match (&input.choices, &input.pattern) {
@@ -340,12 +360,13 @@ fn describe_job(info: &JobInfo) -> String {
     lines.join("\n")
 }
 
-fn template(job: &Definition) -> String {
-    let mut text = job.executable.display().to_string();
-    for arg in &job.args {
+fn template(executable: &Path, args: &[Arg]) -> String {
+    let mut text = executable.display().to_string();
+    for arg in args {
         text += &match arg {
             Arg::Fixed(fixed) => format!(" {fixed:?}"),
             Arg::Input(arg) => format!(" <{}>", arg.input),
+            Arg::SavedPlan(_) => " <the saved plan>".to_owned(),
         };
     }
     text
@@ -353,7 +374,7 @@ fn template(job: &Definition) -> String {
 
 fn describe_run(run: &JobRun) -> String {
     let result = match (run.result, run.exit_code) {
-        (None, _) => "running".to_owned(),
+        (None, _) => stage(run.stage).to_owned(),
         (Some(_), Some(code)) => format!("exit code {code}"),
         (Some(result), None) => result.as_str().replace('_', " "),
     };
@@ -474,10 +495,15 @@ pub fn run(args: Vec<OsString>) -> Result<i32, String> {
         }
         Action::StartJob(job, inputs) => {
             match connection.ask(&WrapperRequest::JobStart { job, inputs })? {
-                WrapperReply::JobStarted { id } => {
+                WrapperReply::JobStarted { id, asks } => {
                     println!("{id}");
+                    let what = if asks {
+                        "is being prepared and then waits for an admin"
+                    } else {
+                        "has started"
+                    };
                     eprintln!(
-                        "The job has started. Get its result with: workfort-sudo-approve --wait {id}"
+                        "The job {what}. Get its result with: workfort-sudo-approve --wait {id}"
                     );
                     Ok(0)
                 }

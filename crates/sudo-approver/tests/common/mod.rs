@@ -82,7 +82,7 @@ impl Machine {
         let sudo = dir.path().join("sudo");
         std::fs::write(
             &sudo,
-            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do [ \"$1\" != -u ] || export RUN_AS=\"$2\"; shift; done\nshift\nexec \"$@\"\n",
         )
         .unwrap();
         mode(&sudo, 0o755);
@@ -157,9 +157,10 @@ impl Machine {
 pub fn start(dir: &Path, accounts: &Table, extra: &str, repeat: Duration) -> Arc<Service> {
     let dir = dir.canonicalize().unwrap();
     let config = Config::parse(&format!(
-        "admin_group = \"wheel\"\nagent_accounts = [\"bot\", \"bot2\"]\nstate_dir = {:?}\njobs_dir = {:?}\nsudo_path = {:?}\n{extra}",
+        "admin_group = \"wheel\"\nagent_accounts = [\"bot\", \"bot2\"]\nstate_dir = {:?}\njobs_dir = {:?}\nplans_dir = {:?}\nsudo_path = {:?}\n{extra}",
         dir.join("state"),
         dir.join("jobs"),
+        dir.join("plans"),
         dir.join("sudo"),
     ))
     .unwrap();

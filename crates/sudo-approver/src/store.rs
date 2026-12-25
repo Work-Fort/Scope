@@ -2,9 +2,11 @@
 //! Requests on disk, in root-owned files, so that they survive a restart.
 //!
 //! `<state_dir>/requests/<id>/` holds `request.json`, for a script the copy
-//! that is shown and run (`script`), the request as approvers elsewhere get it
-//! (`request-remote`), and what the command printed (`stdout` and `stderr`).
+//! that is shown and run (`script`), for a job what its preparation printed
+//! (`details`), the request as approvers elsewhere get it (`request-remote`),
+//! and what the command printed (`stdout` and `stderr`).
 
+use std::collections::BTreeMap;
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -55,6 +57,12 @@ pub struct Record {
     pub notify_agent_id: Option<String>,
     pub warnings: Vec<String>,
     pub inline_approve: bool,
+    /// The run of a job that asks every time. It has the request's ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<JobRequest>,
+    /// Of what the job's preparation printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details_sha256: Option<String>,
     /// Equal for identical requests.
     pub fingerprint: String,
     pub created_at: DateTime<Utc>,
@@ -101,6 +109,12 @@ impl Record {
         let answered_here = self.answered_uid.is_some() && !self.answered_remotely();
         self.notify_agent_id.is_some() && (self.remote.is_none() || answered_here)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRequest {
+    pub name: String,
+    pub inputs: BTreeMap<String, String>,
 }
 
 pub struct Store {
@@ -154,6 +168,10 @@ impl Store {
         self.dir(id).join("script")
     }
 
+    fn details_path(&self, id: &str) -> PathBuf {
+        self.dir(id).join("details")
+    }
+
     pub fn output_path(&self, id: &str, stream: Stream) -> PathBuf {
         self.dir(id).join(stream.file_name())
     }
@@ -164,14 +182,16 @@ impl Store {
         &self,
         record: &Record,
         script: Option<&str>,
+        details: Option<&str>,
         remote: Option<&[u8]>,
     ) -> std::io::Result<()> {
         let dir = self.dir(&record.id);
         DirBuilder::new().mode(0o700).create(&dir)?;
-        let written = script
-            .map_or(Ok(()), |s| {
-                write_atomic(&self.script_path(&record.id), s.as_bytes(), 0o400)
-            })
+        let write = |path: PathBuf, text: Option<&str>| {
+            text.map_or(Ok(()), |t| write_atomic(&path, t.as_bytes(), 0o400))
+        };
+        let written = write(self.script_path(&record.id), script)
+            .and_then(|()| write(self.details_path(&record.id), details))
             .and_then(|()| remote.map_or(Ok(()), |bytes| self.save_remote(&record.id, bytes)))
             .and_then(|()| self.save(record))
             .and_then(|()| std::fs::File::open(&self.requests)?.sync_all());
@@ -208,16 +228,27 @@ impl Store {
 
     /// The service's copy of the script, if it is still what was submitted.
     pub fn script(&self, record: &Record) -> Result<Option<String>, String> {
-        let Some(expected) = &record.script_sha256 else {
-            return Ok(None);
-        };
-        let text = std::fs::read(self.script_path(&record.id))
-            .map_err(|e| format!("the copy of the script can't be read: {e}"))?;
-        if sha256(&text) != *expected {
-            return Err("the copy of the script changed after the request was made".into());
-        }
-        String::from_utf8(text)
-            .map(Some)
-            .map_err(|_| "the copy of the script is not valid UTF-8".into())
+        let path = self.script_path(&record.id);
+        unchanged(&path, "the copy of the script", &record.script_sha256)
     }
+
+    /// What the preparation printed, if it is still that.
+    pub fn details(&self, record: &Record) -> Result<Option<String>, String> {
+        let path = self.details_path(&record.id);
+        unchanged(&path, "the preview", &record.details_sha256)
+    }
+}
+
+/// The text of a file that was stored with this SHA-256; `None` without one.
+fn unchanged(path: &Path, what: &str, sha: &Option<String>) -> Result<Option<String>, String> {
+    let Some(expected) = sha else {
+        return Ok(None);
+    };
+    let text = std::fs::read(path).map_err(|e| format!("{what} can't be read: {e}"))?;
+    if sha256(&text) != *expected {
+        return Err(format!("{what} changed after the request was made"));
+    }
+    String::from_utf8(text)
+        .map(Some)
+        .map_err(|_| format!("{what} is not valid UTF-8"))
 }

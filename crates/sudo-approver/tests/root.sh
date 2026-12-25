@@ -28,7 +28,7 @@ cleanup() {
   [ -z "$service" ] || kill "$service" 2>/dev/null || true
   rm -f "$config" "$rules" "$wrapper" /usr/bin/workfort-sudo-approver
   rm -rf "$state" "$jobs" /run/workfort-sudo-approver "$work"
-  for user in t-ann t-bot t-bot2 t-guest; do userdel "$user" 2>/dev/null || true; done
+  for user in t-ann t-bot t-bot2 t-guest t-preview; do userdel "$user" 2>/dev/null || true; done
   groupdel t-admins 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -47,7 +47,7 @@ install -m 755 "$bins/workfort-sudo-approve" "$wrapper"
 install -m 755 "$bins/workfort-sudo-approver" /usr/bin/workfort-sudo-approver
 groupadd t-admins
 useradd -M -G t-admins t-ann
-for user in t-bot t-bot2 t-guest; do useradd -M "$user"; done
+for user in t-bot t-bot2 t-guest t-preview; do useradd -M "$user"; done
 # Whether this machine's sudo knows a setting. Ubuntu's sudo-rs has neither
 # log_subcmds nor a log file, and refuses a whole file with an unknown setting.
 knows() {
@@ -327,4 +327,71 @@ expect "$id" as t-ann "$wrapper" --job-runs
 as t-ann sudo -n "$approver" remove-job t-job >/dev/null
 expect 'no such job' job fast
 pass 'a job runs once at a time, also across a restart, and an admin switches it off'
+
+# ---- A job that asks every time, with a preparation
+cat > "$work/root/prepare" <<EOF
+#!/usr/bin/env bash
+echo "\$(id -un) in \$(id -Gn) plans \$1 \${SUDO_ASKPASS-clean}"
+[ ! -r $state/lock ] || echo 'reads the state'
+echo "plan for \$1" > "\$2"
+[ "\$1" != big ] || head -c 1048577 /dev/zero
+EOF
+cat > "$work/root/apply" <<'EOF'
+#!/usr/bin/env bash
+echo "$(id -un) applies $(cat "$1")"
+EOF
+chmod 755 "$work/root/prepare" "$work/root/apply"
+cat > "$work/ask.toml" <<EOF
+#!$approver install-job
+name = "t-ask"
+description = "A test"
+executable = "$work/root/apply"
+args = [{ saved_plan = true }]
+accounts = ["t-bot"]
+timeout_seconds = 20
+ask_every_time = true
+[preparation]
+account = "t-preview"
+executable = "$work/root/prepare"
+args = [{ input = "stack" }, { saved_plan = true }]
+timeout_seconds = 20
+[inputs.stack]
+choices = ["ca", "big"]
+EOF
+install_ask() { as t-ann sudo -n "$approver" install-job "$1"; }
+sed 's/"t-preview"/"t-bot2"/' "$work/ask.toml" > "$work/bad.toml"
+expect 'it is the agent account t-bot2' install_ask "$work/bad.toml"
+expect 'it is the agent account t-bot2' as t-bot "$wrapper" --script "$work/bad.toml"
+echo 't-preview ALL=(root) NOPASSWD: /usr/bin/id' >> "$rules"
+expect 'it has another sudo rule' install_ask "$work/ask.toml"
+sed -i '$d' "$rules"
+expect 'The job t-ask is installed' install_ask "$work/ask.toml"
+workfort-sudo-approver check || fail 'check with a job that asks'
+ask() { as t-bot env SUDO_ASKPASS=x "$wrapper" --start-job t-ask "stack=$1" 2>/dev/null; }
+
+id="$(ask big)"
+expect 'split the change' as t-bot "$wrapper" --wait "$id"
+[ -z "$(admin t-ann listen 1)" ] || fail 'an admin was asked about a preview that is too long'
+[ ! -e "$state/job-runs/$id/plan" ] || fail 'the plan of a failed preparation is still there'
+
+id="$(ask ca)"
+seen="$(admin t-ann listen 3)"
+grep -qF 't-preview in t-preview plans ca clean' <<<"$seen" || fail "the preview: $seen"
+! grep -qF 'reads the state' <<<"$seen" || fail 'the preparation reads the state'
+plan="$state/job-runs/$id/plan"
+[ "$(stat -c '%U %a' "$plan")" = 'root 400' ] || fail 'owner of the saved plan'
+expect 'Permission denied' as t-preview cat "$plan"
+expect '"open"' as t-bot "$wrapper" --status "$id"
+expect '"approved"' admin t-ann approve
+[ "$(as t-bot "$wrapper" --wait "$id")" = 'root applies plan for ca' ] || fail 'the run used another plan'
+[ ! -e "$plan" ] || fail 'the plan is still there after the run'
+for event in job_requested job_preparation_started job_preparation_failed job_prepared; do
+  grep -q "\"event\":\"$event\"" "$work/log" || fail "no $event in the log"
+done
+
+id="$(ask ca)"
+expect '"denied"' admin t-ann deny
+expect 'denied by t-ann' as t-bot "$wrapper" --wait "$id"
+[ ! -e "$state/job-runs/$id/plan" ] || fail 'the plan is still there after a denial'
+pass "a job that asks every time shows what an unprivileged account prepared, and runs only that plan"
 echo 'all root tests passed'

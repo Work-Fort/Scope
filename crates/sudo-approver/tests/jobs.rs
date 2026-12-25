@@ -463,8 +463,21 @@ fn a_job_file_is_shown_in_full_when_an_agent_asks_to_install_it() {
     admin.answer(&id, "approve");
     assert_eq!(bot.wait(&id)["exit_code"], 0);
     assert_eq!(text(&bot.output(&id)), file);
-    // Switching a job on needs the Review window too.
+    // One that asks every time says so, and who prepares it.
     admin.expect("resolved");
+    let more = "= 30\nask_every_time = true\n[preparation]\naccount = \"guest\"\nexecutable = \"/usr/bin/true\"\ntimeout_seconds = 9";
+    let asks = file.replace("= 30", more);
+    bot.submit_with(json!({ "argv": [], "script": asks }));
+    let warnings = admin.expect("request")["warnings"].to_string();
+    assert!(
+        warnings.contains("an admin approves each run"),
+        "{warnings}"
+    );
+    assert!(warnings.contains("preparation runs as guest"), "{warnings}");
+    let agent = asks.replace("guest", "bot2");
+    let reply = bot.ask(json!({ "type": "submit", "cwd": "/", "argv": [], "script": agent }));
+    assert_eq!(reply["code"], "invalid", "{reply}");
+    // Switching a job on needs the Review window too.
     bot.submit(&[&installer, "job-on", "deploy"]);
     let request = admin.expect("request");
     assert_ne!(request["inline_approve"], true);

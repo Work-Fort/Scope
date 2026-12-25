@@ -246,7 +246,7 @@ open the Review window.
 
 A job is a command that was approved once and then starts without asking, such as the deploy of a service that happens many
 times a day. A file that only root can change says exactly what runs, who may start it and which values may differ. There
-are none until you install one.
+are none until you install one. A job can also [ask every time](#jobs-that-ask-every-time), with a preview.
 
 ```toml
 #!/usr/bin/workfort-sudo-approver install-job
@@ -276,6 +276,8 @@ pattern = "sha256:[0-9a-f]{64}"
 | `timeout_seconds` | A run that takes longer is stopped, with everything it started. At most 86400. |
 | `files` | Every script and config that the program uses and that isn't in `args`. **The service can't find these by itself, so list all of them**, also those in `cwd` or in a folder that `args` names. |
 | `cwd` | The folder it runs in. `/` if absent. |
+| `ask_every_time` | `true`: an admin approves each run. |
+| `preparation` | Only with `ask_every_time`: what runs first, to show the admin what the run would do. |
 | `inputs` | Each has `choices`, or a `pattern` (a regular expression) that must match the whole value. |
 
 **An input is always one whole argument** and never goes through a shell. Every input must be given. Whatever the job
@@ -300,6 +302,74 @@ workfort-sudo-approve --job-runs                                      # your lat
 
 A job runs once at a time: a second start is refused, not queued. It runs like an approved command: as root through
 `sudo`, without a terminal or input, with a clean environment.
+
+### Jobs that ask every time
+
+For what an admin has to see each time, such as a deploy with Pulumi, an Ansible play or an upgrade. An unprivileged account
+first prepares a preview. The admin reviews it, and the approved run then uses the plan that was saved with it.
+
+```toml
+#!/usr/bin/workfort-sudo-approver install-job
+name = "pulumi-up"
+description = "Deploys a Pulumi stack"
+executable = "/usr/local/sbin/stack-up"
+args = [{ input = "stack" }, { saved_plan = true }]
+accounts = ["deployer"]
+timeout_seconds = 1800
+files = ["/srv/infra/Pulumi.yaml"]
+ask_every_time = true
+
+[preparation]
+account = "pulumi-preview"
+executable = "/usr/local/bin/stack-preview"
+args = [{ input = "stack" }, { saved_plan = true }]
+timeout_seconds = 600
+files = ["/srv/infra/Pulumi.yaml"]
+
+[inputs.stack]
+choices = ["dns", "ca"]
+```
+
+1. The agent starts it like any job, and gets the ID at once.
+2. **The preparation runs** as `account`, through `sudo`, with a clean environment and that account's own home. What it
+   prints on its standard output is the preview.
+3. **An admin gets a request with the preview**, always in the Review window. `--status` says `preparing`, then `open`.
+4. **After the approval the service checks everything again** and runs the job as root, once.
+
+| Field of `preparation` | Meaning |
+|---|---|
+| `account` | A Linux account only for this, with credentials that can read but not change anything. Not root, an agent, an account that starts the job, or one in a group that amounts to root. `install-job`, `check-job` and `check` also refuse one with a `sudo` rule. |
+| `executable`, `args`, `cwd`, `files`, `timeout_seconds` | As for the job itself. Only root may be able to change these files too. |
+
+**`{ saved_plan = true }` stands for the path of the plan**, in both `args` or in neither. The preparation gets a path that
+it can write to. Once it has ended, the service copies the file to where only root can read or change it, and the
+approved run gets the path of that copy. The plan is at most 64 MiB. It is deleted when the run has ended, or when the
+request is denied, withdrawn or expires. **The program must use only that plan and stop when it no longer fits**: the
+service can't check what a program does with it.
+
+**Without a saved plan, the preview is only a forecast.** The run then works out again what to do.
+
+**No agent may be able to change what the preparation reads**, such as its home or the credentials there. The admin
+believes the preview, and root runs its plan. The service can't check this for you.
+
+**Nobody is asked, and nothing runs, when the preparation**
+
+- prints more than 1 MiB (nothing is ever cut off: split the change), text that isn't valid UTF-8, or nothing;
+- exits with another code than 0, or runs out of time;
+- should save a plan and leaves none.
+
+`--wait` then says why and prints its error output to the agent, so don't let it print secrets. An admin sees only the
+standard output: if problems on the standard error matter for the review, let the program redirect them there.
+
+**An approved run is refused** if the job file, the program, a file in `files` or one that is a whole argument, the
+folder, or the saved plan isn't what it was when the job was started, if the job was switched off, or if the account may
+no longer start it. The agent then has to start the job again.
+
+- From its start to its end a job is busy, also while it waits for an admin, so that no other run of it makes the preview
+  wrong. A second start is refused with the ID of the first. `--cancel ID` withdraws it, also during the preparation.
+- It counts as a request for `max_open_requests` and `max_requests_per_window`, and expires like one.
+- An input that only the preparation gets doesn't show in the command, so the admin gets a warning with its value.
+- If the service restarts, a request that waits stays. A preparation is stopped, and the job has to be started again.
 
 ### Adding, changing and switching off
 
@@ -339,6 +409,8 @@ anyone is asked.
 - **Admins can't ask, and others can't answer.** Accounts that aren't admins are never told about others' requests.
 - **Answers from elsewhere** count only with a valid signature by a device on the machine's list
   ([what is checked](#what-is-checked)).
+- **A preview comes from an account that isn't root or an agent**, and the plan that runs is the root-owned copy made
+  before anyone was asked, with the same SHA-256.
 - **At most once.** An approved request is stored as used before its command starts. If the service or the machine stops
   meanwhile, the command isn't run again: the result says `not_run`, or that the outcome is unknown.
 - **What was approved is what runs.** The service checks the program's SHA-256, the folder, the script's copy and the
@@ -353,7 +425,7 @@ create gets a warning. Use `--script` instead of `bash some-file`.
 ## Logging
 
 The service writes a line of JSON to the journal for each request, answer, start and end, for each job that is switched
-or changed, and for everything it refuses:
+or changed, for each preparation that starts, succeeds or fails, and for everything it refuses:
 
 ```sh
 journalctl -u workfort-sudo-approver
@@ -389,6 +461,7 @@ before it runs the command, and the messages would stay the same.
 ## Tests
 
 `cargo test -p sudo-approver` needs no root: it uses made-up accounts and a stand-in for `sudo` and for Flow.
+Those for jobs that ask every time can't run as root.
 The job tests fail where others can write to a folder in `PATH`, such as `/usr/local/bin` on GitHub's runners, because
 the service refuses to run jobs there.
 `mise run test-sudo-approver-root` uses real ones. It adds accounts and `sudo` rules, so run it on a throwaway machine

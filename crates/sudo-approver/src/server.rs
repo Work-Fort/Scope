@@ -218,7 +218,7 @@ fn admin_message(
 }
 
 /// The wrapper, or anyone else who isn't an admin.
-fn requester(service: &Service, uid: u32, stream: &UnixStream, mut writer: UnixStream) {
+fn requester(service: &Arc<Service>, uid: u32, stream: &UnixStream, mut writer: UnixStream) {
     let mut reader = BufReader::new(stream);
     while let Ok(Some(line)) = read_line(&mut reader) {
         let reply = requester_message(service, uid, &line);
@@ -232,7 +232,7 @@ fn requester(service: &Service, uid: u32, stream: &UnixStream, mut writer: UnixS
     }
 }
 
-fn requester_message(service: &Service, uid: u32, line: &[u8]) -> WrapperReply {
+fn requester_message(service: &Arc<Service>, uid: u32, line: &[u8]) -> WrapperReply {
     // Text that isn't valid UTF-8 fails here too.
     let request = match serde_json::from_slice(line) {
         Ok(request) => request,
@@ -246,7 +246,7 @@ fn requester_message(service: &Service, uid: u32, line: &[u8]) -> WrapperReply {
     requested(service, uid, request)
 }
 
-fn requested(service: &Service, uid: u32, request: WrapperRequest) -> WrapperReply {
+fn requested(service: &Arc<Service>, uid: u32, request: WrapperRequest) -> WrapperReply {
     let jobs = &service.jobs;
     let (id, reply) = match request {
         WrapperRequest::Submit(submit) => (
@@ -278,8 +278,12 @@ fn requested(service: &Service, uid: u32, request: WrapperRequest) -> WrapperRep
             (id, status.map(WrapperReply::Status))
         }
         WrapperRequest::JobStart { job, inputs } => {
-            let id = jobs.start(uid, &job, inputs);
-            (String::new(), id.map(|id| WrapperReply::JobStarted { id }))
+            let started = service.start_job(uid, &job, inputs);
+            let reply = started.map(|s| WrapperReply::JobStarted {
+                id: s.id,
+                asks: s.asks,
+            });
+            (String::new(), reply)
         }
         WrapperRequest::JobList => {
             let jobs = jobs.list(uid);

@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::accounts::Accounts;
+use crate::accounts::{Account, Accounts};
 use crate::config::Config;
 use crate::files::{only_changeable_by, SECURE_PATH};
 
@@ -77,6 +77,54 @@ pub fn problems(
         if let Err(e) = agent_problems(config, accounts, name, rules, &mut found) {
             found.push(format!("{name}: {e}"));
         }
+    }
+    found
+}
+
+/// The account that prepares a job, if it is an unprivileged one that no agent
+/// is or shares. What the preparation prints is what an admin believes, and its
+/// plan is what root then runs, so an agent must not be able to change either.
+pub fn preparation_account(
+    config: &Config,
+    accounts: &dyn Accounts,
+    name: &str,
+) -> Result<Account, String> {
+    let not = |why: String| format!("{name} can't prepare a job: {why}");
+    let account = accounts
+        .by_name(name)
+        .map_err(not)?
+        .ok_or_else(|| not("there is no such account".into()))?;
+    if account.uid == 0 {
+        return Err(not("it is root".into()));
+    }
+    for agent in &config.agent_accounts {
+        let same = |a: Account| a.uid == account.uid;
+        if agent == name || accounts.by_name(agent).map_err(not)?.is_some_and(same) {
+            return Err(not(format!("it is the agent account {agent}")));
+        }
+    }
+    let groups = accounts.groups(&account).map_err(not)?;
+    if let Some(group) = config.root_group(&groups) {
+        return Err(not(format!(
+            "it is in the group {group}, which amounts to root"
+        )));
+    }
+    Ok(account)
+}
+
+/// Like `problems`, for the account that prepares a job.
+pub fn preparation_problems(
+    config: &Config,
+    accounts: &dyn Accounts,
+    name: &str,
+    rules: SudoRules,
+) -> Vec<String> {
+    if let Err(e) = preparation_account(config, accounts, name) {
+        return vec![e];
+    }
+    let mut found = Vec::new();
+    if let Err(e) = agent_problems(config, accounts, name, rules, &mut found) {
+        found.push(format!("{name}: {e}"));
     }
     found
 }
