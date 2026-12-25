@@ -167,14 +167,19 @@ impl Machine {
 
 pub fn start(dir: &Path, accounts: &Table, extra: &str, repeat: Duration) -> Arc<Service> {
     let dir = dir.canonicalize().unwrap();
-    let config = Config::parse(&format!(
+    let file = dir.join("conf/my.toml");
+    std::fs::create_dir_all(dir.join("conf")).unwrap();
+    let text = format!(
         "admin_group = \"wheel\"\nagent_accounts = [\"bot\", \"bot2\"]\nstate_dir = {:?}\njobs_dir = {:?}\nplans_dir = {:?}\nsudo_path = {:?}\n{extra}",
         dir.join("state"),
         dir.join("jobs"),
         dir.join("plans"),
         dir.join("sudo"),
-    ))
-    .unwrap();
+    );
+    std::fs::write(&file, text).unwrap();
+    mode(&dir.join("conf"), 0o755);
+    mode(&file, 0o644);
+    let config = Config::load(&file, me()).unwrap();
     let accounts = Arc::new(FakeAccounts(Arc::clone(accounts)));
     let mut service = Service::new(config, "pc".into(), accounts, me()).unwrap();
     Arc::get_mut(&mut service).unwrap().repeat_finished = repeat;

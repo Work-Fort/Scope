@@ -36,6 +36,9 @@ pub const ROOT_GROUPS: &[&str] = &[
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// The file that this was loaded from, as an absolute path. Not a setting.
+    #[serde(skip)]
+    pub loaded_from: Option<PathBuf>,
     /// The group whose members approve: `wheel` on Arch, `sudo` on Debian.
     pub admin_group: String,
     /// The accounts that may ask. Nobody else can.
@@ -224,7 +227,9 @@ impl Config {
         let real = path.canonicalize().map_err(|e| at(e.to_string()))?;
         files::only_changeable_by(&real, trusted_uid).map_err(at)?;
         let text = std::fs::read_to_string(&real).map_err(|e| at(e.to_string()))?;
-        Self::parse(&text).map_err(at)
+        let mut config = Self::parse(&text).map_err(at)?;
+        config.loaded_from = Some(std::path::absolute(path).map_err(|e| at(e.to_string()))?);
+        Ok(config)
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -370,7 +375,10 @@ mod tests {
         let path = dir.path().join("c.toml");
         std::fs::write(&path, "admin_group = \"wheel\"\nagent_accounts = [\"a\"]").unwrap();
         let me = nix::unistd::getuid().as_raw();
-        assert!(Config::load(&path, me).is_ok());
+        assert_eq!(
+            Config::load(&path, me).unwrap().loaded_from,
+            Some(path.clone())
+        );
         assert!(Config::load(&path, me + 1).is_err());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
         assert!(Config::load(&path, me).is_err());

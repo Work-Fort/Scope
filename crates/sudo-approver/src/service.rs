@@ -338,7 +338,12 @@ impl Service {
 
     fn try_submit(&self, uid: u32, submit: Submit) -> Result<(String, bool), Refusal> {
         let account = self.may_ask(uid)?;
-        let prepared = prepare(&submit, self.trusted_uid).or_else(|e| refuse("invalid", e))?;
+        let config = &self.config;
+        let mut own_paths = vec![&*config.state_dir, &*config.jobs_dir, &*config.plans_dir];
+        // It says where the others are.
+        own_paths.extend(config.loaded_from.as_deref());
+        let prepared =
+            prepare(&submit, self.trusted_uid, &own_paths).or_else(|e| refuse("invalid", e))?;
         if let Some(name) = &prepared.preparation_account {
             preparation_account(&self.config, &*self.accounts, name)
                 .or_else(|e| refuse("invalid", format!("the job file can't be installed: {e}")))?;
