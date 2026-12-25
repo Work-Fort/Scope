@@ -30,6 +30,7 @@ import { installPinchTextZoom } from './lib/text-zoom';
 import { installUpdateHandler } from './lib/updates';
 import { startAppUpdates } from './stores/app-update';
 import { startLocalStackUpdates } from './stores/local-stack';
+import { startSudoRequests } from './stores/sudo-requests';
 import { installLocalAppBackend } from './lib/local-apps';
 import { hydrateLastLocation, installLocationPersistence } from './lib/last-location';
 import App from './app';
@@ -50,6 +51,7 @@ installPinchTextZoom();
 installUpdateHandler();
 startAppUpdates();
 startLocalStackUpdates();
+startSudoRequests();
 installLocalAppBackend();
 installLocationPersistence();
 

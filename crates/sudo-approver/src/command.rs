@@ -219,7 +219,7 @@ fn interpreter(script: &str) -> Result<(PathBuf, Option<String>), String> {
 }
 
 /// Characters that don't show, or change how the text around them shows.
-fn hidden(c: char) -> bool {
+pub fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
@@ -393,7 +393,7 @@ fn paths_in(arg: &str) -> Vec<&str> {
     found
 }
 
-/// The command as one line, quoted for a shell. Only to measure it.
+/// The command as one line, quoted for a shell. Only to measure and show it.
 pub fn one_line(argv: &[String]) -> String {
     let quote = |a: &String| {
         let safe = |c: char| c.is_ascii_alphanumeric() || "_-./:=@%+,".contains(c);

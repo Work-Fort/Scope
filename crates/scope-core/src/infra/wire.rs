@@ -145,6 +145,8 @@ impl From<&TrackedService> for pylonv1::ServiceEntry {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             project_id: s.project_id.clone(),
+            // Not kept here: nothing opens a service through its route yet.
+            route_id: None,
         }
     }
 }

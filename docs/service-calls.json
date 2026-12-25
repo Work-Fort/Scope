@@ -85,6 +85,8 @@
     {"file": "src-tauri/src/provider_signin/openai.rs", "call": "exchange: .send()", "none": "The provider's own sign-in."},
     {"file": "src-tauri/src/provider_signin/openai.rs", "call": "check_id_token: .send()", "none": "The provider's own sign-in."},
     {"file": "src-tauri/src/proxy.rs", "call": "try_refresh: .send()", "none": "The sign-in service's own fixed protocol, like OpenID Connect (#workfort#3332)."},
+    {"file": "src-tauri/src/sudo_approval/wake.rs", "call": "pass_on: send(state, &wake(frame, &host()))", "types": ["CreateWakeRequest"]},
+    {"file": "src-tauri/src/sudo_approval/wake.rs", "call": "send: proxy_with_refresh(state, \"POST\", PATH)", "types": ["CreateWakeRequest"]},
     {"file": "web/shell/src/access/api.ts", "call": "request: fetch(url)", "none": "Helper: its callers are listed on their own."},
     {"file": "web/shell/src/access/api.ts", "call": "call: request(method, url, body)", "none": "Helper: its callers are listed on their own."},
     {"file": "web/shell/src/access/api.ts", "call": "getCapabilities: call(ListCapabilitiesResponseSchema, 'GET', `${base}/capabilities`)", "types": ["ListCapabilitiesResponse"]},

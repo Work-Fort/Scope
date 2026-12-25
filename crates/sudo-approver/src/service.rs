@@ -707,6 +707,8 @@ impl Service {
             expires_at: record.expires_at.map(timestamp),
             created_at: Some(timestamp(record.created_at)),
             notify_agent_id: record.notify_agent_id.clone(),
+            // There is no preparation step.
+            details: None,
         })
     }
 

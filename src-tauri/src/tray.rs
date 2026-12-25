@@ -60,6 +60,8 @@ const MENU_SETTINGS: &str = "tray-settings";
 const MENU_DEVICE_STATUS: &str = "tray-device-status";
 const MENU_DEVICE_TOGGLE: &str = "tray-device-toggle";
 const MENU_UPDATE: &str = "tray-update";
+#[cfg(target_os = "linux")]
+const MENU_SUDO: &str = "tray-sudo";
 /// Prefix of the items in a phone's submenu: `tray-phone:<action>:<local id>`.
 const MENU_PHONE: &str = "tray-phone:";
 /// The phones follow the window toggle, its separator and the fort status.
@@ -298,6 +300,8 @@ struct MenuItems {
     device_status: MenuItem<tauri::Wry>,
     device_toggle: MenuItem<tauri::Wry>,
     update: MenuItem<tauri::Wry>,
+    #[cfg(target_os = "linux")]
+    sudo: MenuItem<tauri::Wry>,
 }
 
 /// Label of the menu's device bridge kill-switch item.
@@ -400,6 +404,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit WorkFort", true, None::<&str>)?;
     // Inserted by `set_update_entry` while an update is available.
     let update = MenuItem::with_id(app, MENU_UPDATE, update_label(""), true, None::<&str>)?;
+    // Inserted by `set_sudo_entry` while there is something to look at.
+    #[cfg(target_os = "linux")]
+    let sudo = MenuItem::with_id(app, MENU_SUDO, sudo_label(0), true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -421,6 +428,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             device_status,
             device_toggle,
             update,
+            #[cfg(target_os = "linux")]
+            sudo,
         });
     }
 
@@ -435,6 +444,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             MENU_SETTINGS => open_settings(app),
             MENU_DEVICE_TOGGLE => toggle_device_bridge(app),
             MENU_UPDATE => open_about(app),
+            #[cfg(target_os = "linux")]
+            MENU_SUDO => crate::sudo_approval::window::open_list(app),
             MENU_QUIT => quit(app),
             id => {
                 if let Some((action, local_id)) = parse_phone_item(id) {
@@ -713,29 +724,58 @@ pub fn set_update_entry<R: Runtime>(app: &AppHandle<R>, version: Option<&str>) {
     let Some(items) = items else {
         return;
     };
-    let shown = items.menu.get(MENU_UPDATE).is_some();
-    match version {
-        Some(version) => {
-            let _ = items.update.set_text(update_label(version));
-            if !shown {
-                // Right above "Open Settings…", wherever the phones put it.
-                let position = items
-                    .menu
-                    .items()
-                    .ok()
-                    .and_then(|all| all.iter().position(|i| i.id() == MENU_SETTINGS))
-                    .unwrap_or(0);
-                if let Err(e) = items.menu.insert(&items.update, position) {
-                    log::warn!("tray update item: {e}");
-                }
-            }
+    if let Some(version) = version {
+        let _ = items.update.set_text(update_label(version));
+    }
+    show_above_settings(&items, &items.update, version.is_some());
+}
+
+/// Adds `item` to the menu right above "Open Settings…", wherever the phones
+/// put that, or removes it.
+fn show_above_settings(items: &MenuItems, item: &MenuItem<tauri::Wry>, show: bool) {
+    let changed = match (items.menu.get(item.id()).is_some(), show) {
+        (false, true) => {
+            let position = items
+                .menu
+                .items()
+                .ok()
+                .and_then(|all| all.iter().position(|i| i.id() == MENU_SETTINGS))
+                .unwrap_or(0);
+            items.menu.insert(item, position)
         }
-        None if shown => {
-            if let Err(e) = items.menu.remove(&items.update) {
-                log::warn!("tray update item: {e}");
-            }
-        }
-        None => {}
+        (true, false) => items.menu.remove(item),
+        _ => Ok(()),
+    };
+    if let Err(e) = changed {
+        log::warn!("tray item {}: {e}", item.id().as_ref());
+    }
+}
+
+/// Label of the tray's item for `sudo` requests (`sudo_approval`).
+#[cfg(target_os = "linux")]
+pub fn sudo_label(open: usize) -> String {
+    match open {
+        // Only a note about an agent that wasn't told.
+        0 => "Sudo Requests…".into(),
+        n => format!("Sudo Requests ({n})…"),
+    }
+}
+
+/// Shows "Sudo Requests (n)…" in the tray menu while there are any.
+#[cfg(target_os = "linux")]
+pub fn set_sudo_entry<R: Runtime>(app: &AppHandle<R>, summary: crate::sudo_approval::Summary) {
+    let Some(state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    // Clone out of the lock (see `refresh_menu`).
+    let items = state
+        .items
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(items) = items {
+        let _ = items.sudo.set_text(sudo_label(summary.open));
+        show_above_settings(&items, &items.sudo, summary.open + summary.notices > 0);
     }
 }
 

@@ -72,7 +72,8 @@ pub struct Config {
     pub sudo_path: PathBuf,
 }
 
-fn default_socket() -> PathBuf {
+/// Where the service listens unless the config says otherwise.
+pub fn default_socket() -> PathBuf {
     "/run/workfort-sudo-approver/approver.sock".into()
 }
 fn default_open() -> usize {

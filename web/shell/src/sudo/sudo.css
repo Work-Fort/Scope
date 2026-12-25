@@ -1,0 +1,200 @@
+.sudo-window {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.sudo-window h1 {
+  margin: 0;
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold, 600);
+  overflow-wrap: anywhere;
+}
+
+.sudo-window h2 {
+  margin: 0 0 var(--void-space-2, 0.5rem);
+  font-size: var(--void-text-base);
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.sudo-window h2 small,
+.sudo-meta,
+.sudo-muted,
+.sudo-empty {
+  color: var(--void-color-text-secondary);
+  font-size: var(--void-text-sm);
+  font-weight: normal;
+}
+
+.sudo-header {
+  padding: var(--void-space-4, 1rem);
+  border-bottom: 1px solid var(--void-color-border);
+}
+
+.sudo-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1, 0.25rem) var(--void-space-4, 1rem);
+  margin: var(--void-space-1, 0.25rem) 0 0;
+}
+
+.sudo-countdown {
+  font-variant-numeric: tabular-nums;
+}
+
+.sudo-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4, 1rem);
+  padding: var(--void-space-4, 1rem);
+}
+
+.sudo-body > * {
+  flex-shrink: 0;
+}
+
+.sudo-block {
+  max-height: 55vh;
+  overflow-y: auto;
+  padding: var(--void-space-3, 0.75rem);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md, 0.375rem);
+  background: var(--void-color-bg-subtle, var(--void-color-surface));
+}
+
+.sudo-block,
+.sudo-facts dd,
+.sudo-list code,
+.sudo-notice code {
+  font-family: var(--void-font-mono, monospace);
+  font-size: var(--void-text-sm);
+}
+
+/* Every character in the order it was written, also right-to-left letters, and
+   every space takes its room: nothing can be pushed out of view sideways. */
+.sudo-block,
+.sudo-plain,
+.sudo-list code {
+  direction: ltr;
+  unicode-bidi: bidi-override;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.sudo-chunk {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100lh;
+}
+
+.sudo-block > .sudo-chunk:only-child {
+  content-visibility: visible;
+}
+
+.sudo-hidden {
+  padding: 0 0.15em;
+  border-radius: var(--void-radius-sm, 0.25rem);
+  background: var(--void-color-warning, #b45309);
+  color: var(--void-color-bg);
+}
+
+.sudo-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--void-space-1, 0.25rem) var(--void-space-3, 0.75rem);
+  margin: var(--void-space-3, 0.75rem) 0 0;
+}
+
+.sudo-facts dt {
+  color: var(--void-color-text-secondary);
+}
+
+.sudo-facts dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.sudo-warnings,
+.sudo-notice {
+  padding: var(--void-space-3, 0.75rem);
+  border: 1px solid var(--void-color-warning, #b45309);
+  border-radius: var(--void-radius-md, 0.375rem);
+}
+
+.sudo-warnings ul {
+  margin: 0;
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+
+.sudo-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3, 0.75rem);
+}
+
+.sudo-notice p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sudo-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2, 0.5rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sudo-list button {
+  display: block;
+  width: 100%;
+  padding: var(--void-space-3, 0.75rem);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md, 0.375rem);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sudo-list button:hover {
+  background: var(--void-color-bg-subtle, var(--void-color-surface));
+}
+
+.sudo-list button:focus-visible,
+.sudo-block:focus-visible {
+  outline: 2px solid var(--void-color-primary);
+  outline-offset: 2px;
+}
+
+.sudo-empty {
+  margin: auto;
+  padding: var(--void-space-4, 1rem);
+}
+
+.sudo-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2, 0.5rem);
+  padding: var(--void-space-3, 0.75rem) var(--void-space-4, 1rem);
+  border-top: 1px solid var(--void-color-border);
+}
+
+.sudo-gap {
+  flex: 1;
+}
+
+.sudo-error {
+  width: 100%;
+  margin: 0;
+  color: var(--void-color-error);
+}
