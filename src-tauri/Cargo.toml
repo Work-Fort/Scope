@@ -116,7 +116,7 @@ libc = "0.2"
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 tauri = { version = "2", features = ["test"] }
-axum = { version = "0.8", default-features = false, features = ["form", "json"] }
+axum = { version = "0.8", default-features = false, features = ["form", "json", "ws"] }
 sha2 = "0.10"
 # Signs ID tokens for the stand-in OpenAI server.
 rsa = "0.9"
