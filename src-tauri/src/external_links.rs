@@ -12,7 +12,8 @@
 //! so there the shell catches the clicks and `window.open` calls itself
 //! (`installExternalLinkHandler` in `web/shell/src/lib/mobile.ts`) and hands
 //! each address to [`open_link`], which applies the same rules. Android opens
-//! links with an `ACTION_VIEW` intent (`ExternalLinks.kt`).
+//! links with an `ACTION_VIEW` intent (`ExternalLinks.kt`). On iOS the shell
+//! hands over media files the same way.
 //!
 //! All of this happens in Rust, so the page needs no permission to open URLs.
 
@@ -21,7 +22,6 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime};
 use url::Url;
 
-#[cfg(any(desktop, target_os = "android"))]
 use crate::media_download;
 use crate::proxy::AppState;
 
@@ -225,10 +225,7 @@ fn perform<R: Runtime>(app: &AppHandle<R>, action: LinkAction, url: &Url) {
                 log::warn!("could not open a {}: link in the browser", url.scheme());
             }
         }
-        #[cfg(any(desktop, target_os = "android"))]
         LinkAction::SaveMedia => media_download::start(app, url),
-        #[cfg(not(any(desktop, target_os = "android")))]
-        LinkAction::SaveMedia => log::warn!("cannot save media files on this platform"),
         LinkAction::Block => log::warn!("blocked a {}: link", url.scheme()),
     }
 }

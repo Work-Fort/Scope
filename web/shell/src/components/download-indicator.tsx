@@ -1,6 +1,6 @@
 import { For, Show, createMemo, type Accessor, type Component } from 'solid-js';
 import { overallPercent, percent, progressText } from '../lib/download-format';
-import type { MediaDownload } from '../lib/mobile';
+import { isTauriDesktop, type MediaDownload } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
 import {
   cancelDownload,
@@ -16,7 +16,8 @@ function statusText(d: MediaDownload): string {
     case 'running':
       return progressText(d);
     case 'finished':
-      return 'Saved to Downloads';
+      // iOS: the app's own folder in the Files app.
+      return isTauriDesktop() ? 'Saved to Downloads' : 'Saved to Files';
     case 'failed':
       return d.reason ? `Download failed: ${d.reason}` : 'Download failed';
     case 'cancelled':
@@ -51,7 +52,7 @@ const Item: Component<{ download: Accessor<MediaDownload> }> = (props) => {
       <div class="download-item__status">{statusText(d())}</div>
       <div class="download-item__actions">
         <Show when={d().state === 'running'}>{action('Cancel', cancelDownload)}</Show>
-        <Show when={d().state === 'finished'}>{action('Show in folder', revealDownload)}</Show>
+        <Show when={d().state === 'finished' && isTauriDesktop()}>{action('Show in folder', revealDownload)}</Show>
         <Show when={d().state === 'failed' && d().retryable}>{action('Retry', retryDownload)}</Show>
         <Show when={d().state !== 'running'}>{action('Dismiss', dismissDownload)}</Show>
       </div>
@@ -59,7 +60,7 @@ const Item: Component<{ download: Accessor<MediaDownload> }> = (props) => {
   );
 };
 
-/** Top bar: the desktop app's downloads. Nothing at all while there are none. */
+/** Top bar: the desktop and iOS app's downloads. Nothing at all while there are none. */
 const DownloadIndicator: Component = () => {
   const some = createMemo(() => downloads().length > 0);
   const running = createMemo(() => downloads().filter((d) => d.state === 'running').length);

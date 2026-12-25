@@ -1,6 +1,6 @@
 import type { MediaDownload } from './mobile';
 
-// Texts of desktop downloads, the same as Android's `DownloadFormat.kt`.
+// Texts of downloads, the same as Android's `DownloadFormat.kt`.
 
 function human(bytes: number, oneDecimalBelow: number): string {
   if (bytes < 1000) return `${Math.max(bytes, 0)} B`;

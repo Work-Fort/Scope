@@ -1,5 +1,7 @@
-//! Desktop downloads (Linux, macOS, Windows): the list the shell shows, the
-//! taskbar / Dock / launcher progress bar, and the final notification.
+//! Downloads the shell shows itself (Linux, macOS, Windows, iOS; Android has
+//! `MediaDownloadService`). Desktop systems also get a taskbar / Dock /
+//! launcher progress bar ([`taskbar`]), a final notification and "Show in
+//! folder".
 //!
 //! [`Downloads`] keeps running and recently ended downloads in memory. Every
 //! change sends the whole list ([`Snapshot`]) as [`EVENT`]; its `revision` lets
@@ -12,12 +14,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::window::{ProgressBarState, ProgressBarStatus};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use super::{registry, save_with, Cancel, Event, Options, Progress, Retry, SaveError, STALL_AFTER};
-use crate::desktop_notify::MAIN_WINDOW;
 use crate::proxy::AppState;
+
+#[cfg(desktop)]
+mod taskbar;
 
 /// Carries a [`Snapshot`] to the shell whenever a download changes.
 pub const EVENT: &str = "workfort://media-download";
@@ -26,8 +29,8 @@ pub const EVENT: &str = "workfort://media-download";
 /// so that a listed Retry button always works.
 const MAX_RECENT: usize = registry::MAX_FAILED;
 
-/// Unfinished files not written to for this long are leftovers. The Downloads
-/// folder is shared, for example with another user session's WorkFort.
+/// Unfinished files not written to for this long are leftovers. A desktop's
+/// Downloads folder is shared, for example with another user session's WorkFort.
 const STALE_PART_AGE: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -147,61 +150,16 @@ impl List {
     }
 }
 
-/// What the taskbar button, Dock icon or launcher entry shows.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum Taskbar {
-    #[default]
-    Hidden,
-    /// A running download's size is unknown.
-    Indeterminate,
-    Percent(u64),
-}
-
-impl Taskbar {
-    /// All running downloads together, by bytes.
-    fn of(downloads: &[Download]) -> Self {
-        let (mut running, mut done, mut all) = (false, 0u128, 0u128);
-        for d in downloads.iter().filter(|d| d.state == Status::Running) {
-            let Some(total) = d.total else {
-                return Self::Indeterminate;
-            };
-            running = true;
-            done += u128::from(d.downloaded.min(total));
-            all += u128::from(total);
-        }
-        match running {
-            false => Self::Hidden,
-            // Only empty files.
-            true if all == 0 => Self::Percent(0),
-            true => Self::Percent((done * 100 / all) as u64),
-        }
-    }
-
-    fn state(self) -> ProgressBarState {
-        let (status, progress) = match self {
-            Self::Hidden => (ProgressBarStatus::None, None),
-            // Windows leaves the indeterminate state as soon as a value is set.
-            // The others draw it as a normal bar: clear the last one's value.
-            Self::Indeterminate => (
-                ProgressBarStatus::Indeterminate,
-                (!cfg!(windows)).then_some(0),
-            ),
-            Self::Percent(p) => (ProgressBarStatus::Normal, Some(p)),
-        };
-        ProgressBarState {
-            status: Some(status),
-            progress,
-        }
-    }
-}
-
 /// The app's downloads (Tauri state).
 #[derive(Default)]
 pub struct Downloads {
     list: Mutex<List>,
-    /// What the taskbar shows. Held while publishing, so that lists and
-    /// progress reach the shell and the taskbar in order.
-    taskbar: Mutex<Taskbar>,
+    /// Held while publishing, so that lists and progress reach the shell and
+    /// the taskbar in order.
+    publishing: Mutex<()>,
+    /// What the taskbar shows.
+    #[cfg(desktop)]
+    taskbar: Mutex<taskbar::Taskbar>,
     swept: AtomicBool,
     #[cfg(test)]
     pub announced: Mutex<Vec<(String, String)>>,
@@ -221,26 +179,20 @@ impl Downloads {
     }
 }
 
-/// Sends the current list to the shell and the taskbar.
+/// Sends the current list to the shell and, on desktop, to the taskbar.
 fn publish<R: Runtime>(app: &AppHandle<R>) {
     let downloads = app.state::<Downloads>();
-    let mut shown = lock(&downloads.taskbar);
+    let _in_order = lock(&downloads.publishing);
     let snapshot = downloads.snapshot();
-    let taskbar = Taskbar::of(&snapshot.downloads);
+    #[cfg(desktop)]
+    let taskbar = taskbar::Taskbar::of(&snapshot.downloads);
     if let Err(e) = app.emit(EVENT, snapshot) {
         log::warn!("failed to send the downloads to the shell: {e}");
     }
-    if taskbar == *shown {
-        return;
+    #[cfg(desktop)]
+    if std::mem::replace(&mut *lock(&downloads.taskbar), taskbar) != taskbar {
+        taskbar::show(app, taskbar);
     }
-    *shown = taskbar;
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        if let Err(e) = window.set_progress_bar(taskbar.state()) {
-            log::warn!("failed to show download progress in the taskbar: {e}");
-        }
-    }
-    #[cfg(all(target_os = "linux", not(test)))]
-    launcher::show(taskbar);
 }
 
 /// Where a download goes and how often it is tried again.
@@ -250,13 +202,27 @@ pub struct Target {
     pub retry: Retry,
 }
 
-/// Saves a media file to the Downloads folder in the background.
-pub fn start<R: Runtime>(app: &AppHandle<R>, state: AppState, url: url::Url) {
-    let dir = app
-        .path()
+/// The user's Downloads folder.
+#[cfg(desktop)]
+fn folder<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
+    app.path()
         .download_dir()
         .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))
-        .map_err(|e| e.to_string());
+}
+
+/// The app's Documents folder: the one the Files app can show
+/// (`UIFileSharingEnabled`). iOS has no Downloads folder for all apps.
+#[cfg(target_os = "ios")]
+fn folder<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
+    app.path()
+        .document_dir()
+        .or_else(|_| app.path().download_dir())
+        .or_else(|_| app.path().app_data_dir())
+}
+
+/// Saves a media file to the user's folder in the background.
+pub fn start<R: Runtime>(app: &AppHandle<R>, state: AppState, url: url::Url) {
+    let dir = folder(app).map_err(|e| e.to_string());
     let retry = Retry::default();
     start_in(app.clone(), state, url, Target { dir, retry });
 }
@@ -319,7 +285,7 @@ async fn run<R: Runtime>(
             let saved = save_with(&state, &url, &dir, opts).await;
             saved.map(|saved| saved.path)
         }
-        Err(e) => Err(SaveError::Storage(format!("no Downloads folder: {e}"))),
+        Err(e) => Err(SaveError::Storage(format!("no folder for downloads: {e}"))),
     };
     // The registry first: a listed Retry button has to work.
     match &result {
@@ -329,27 +295,34 @@ async fn run<R: Runtime>(
             registry::failed(id, e.retryable());
         }
     }
-    let name = app.state::<Downloads>().edit(|l| {
-        l.end(id, &result);
-        l.get(id).and_then(|d| d.name.clone())
-    });
+    app.state::<Downloads>().edit(|l| l.end(id, &result));
     publish(&app);
+    #[cfg(desktop)]
+    announce_end(&app, id, result);
+}
+
+/// Tells the end of a download, unless the user cancelled it.
+#[cfg(desktop)]
+fn announce_end<R: Runtime>(app: &AppHandle<R>, id: u64, result: Result<PathBuf, SaveError>) {
     match result {
         Ok(path) => announce(
-            &app,
+            app,
             "Download finished",
             path.to_string_lossy().into_owned(),
         ),
-        // The user knows.
         Err(SaveError::Cancelled) => {}
         Err(e) => {
             let reason = e.reason();
+            let name = app
+                .state::<Downloads>()
+                .edit(|l| l.get(id).and_then(|d| d.name.clone()));
             let body = name.map_or(reason.clone(), |name| format!("{name}: {reason}"));
-            announce(&app, "Download failed", body);
+            announce(app, "Download failed", body);
         }
     }
 }
 
+#[cfg(desktop)]
 fn announce<R: Runtime>(app: &AppHandle<R>, title: &str, body: String) {
     #[cfg(test)]
     lock(&app.state::<Downloads>().announced).push((title.into(), body));
@@ -414,6 +387,7 @@ pub fn dismiss_media_download<R: Runtime>(app: AppHandle<R>, id: u64) -> bool {
 }
 
 /// Shows a finished download in the file manager.
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn reveal_media_download<R: Runtime>(app: AppHandle<R>, id: u64) -> Result<(), String> {
     let path = saved_path(&app.state::<Downloads>(), id)?;
@@ -431,69 +405,12 @@ pub async fn reveal_media_download<R: Runtime>(app: AppHandle<R>, id: u64) -> Re
 }
 
 /// The file of a finished download.
+#[cfg(desktop)]
 fn saved_path(downloads: &Downloads, id: u64) -> Result<PathBuf, String> {
     downloads
         .edit(|l| l.get(id).and_then(|d| d.path.clone()))
         .map(PathBuf::from)
         .ok_or_else(|| "This download has no saved file".to_string())
-}
-
-/// Progress on the launcher entry of KDE's task manager, GNOME's docks and
-/// others (`com.canonical.Unity.LauncherEntry`). Tauri's own progress bar needs
-/// `libunity` for it, and looks for `WorkFort.desktop`, while packages install
-/// `workfort.desktop`.
-#[cfg(target_os = "linux")]
-mod launcher {
-    use std::collections::HashMap;
-    use std::sync::mpsc::{channel, Sender};
-    use std::sync::LazyLock;
-
-    use zbus::zvariant::Value;
-
-    use super::Taskbar;
-
-    const APP_URI: &str = "application://workfort.desktop";
-    const PATH: &str = "/com/workfort/app";
-    const INTERFACE: &str = "com.canonical.Unity.LauncherEntry";
-
-    /// D-Bus calls run on their own thread and never hold up a download.
-    static UPDATES: LazyLock<Sender<Taskbar>> = LazyLock::new(|| {
-        let (tx, rx) = channel::<Taskbar>();
-        let thread = std::thread::Builder::new().name("launcher-progress".into());
-        let spawned = thread.spawn(move || {
-            let conn = match zbus::blocking::Connection::session() {
-                Ok(conn) => conn,
-                Err(e) => return log::info!("no launcher progress without D-Bus: {e}"),
-            };
-            for taskbar in rx {
-                let body = (APP_URI, properties(taskbar));
-                if let Err(e) = conn.emit_signal(None::<&str>, PATH, INTERFACE, "Update", &body) {
-                    log::info!("launcher progress: {e}");
-                }
-            }
-        });
-        if let Err(e) = spawned {
-            log::warn!("launcher progress: {e}");
-        }
-        tx
-    });
-
-    #[cfg_attr(test, allow(dead_code))]
-    pub fn show(taskbar: Taskbar) {
-        // Fails without D-Bus, when the thread has ended.
-        let _ = UPDATES.send(taskbar);
-    }
-
-    pub fn properties(taskbar: Taskbar) -> HashMap<&'static str, Value<'static>> {
-        let progress = match taskbar {
-            Taskbar::Percent(p) => p as f64 / 100.0,
-            Taskbar::Hidden | Taskbar::Indeterminate => 0.0,
-        };
-        HashMap::from([
-            ("progress", Value::from(progress)),
-            ("progress-visible", Value::from(taskbar != Taskbar::Hidden)),
-        ])
-    }
 }
 
 #[cfg(test)]
@@ -502,13 +419,6 @@ mod tests {
 
     fn saved(path: &str) -> Result<PathBuf, SaveError> {
         Ok(PathBuf::from(path))
-    }
-
-    fn running(downloaded: u64, total: Option<u64>) -> Download {
-        let mut list = List::default();
-        list.add(1);
-        list.change(1, |d| (d.downloaded, d.total) = (downloaded, total));
-        list.items.remove(0)
     }
 
     #[test]
@@ -580,53 +490,6 @@ mod tests {
                 "bytes_per_sec": null, "path": null, "reason": null, "retryable": false
             }]})
         );
-    }
-
-    #[test]
-    fn taskbar_sums_up_the_running_downloads() {
-        assert_eq!(Taskbar::of(&[]), Taskbar::Hidden);
-        assert_eq!(Taskbar::of(&[running(33, Some(100))]), Taskbar::Percent(33));
-        // By bytes, not the average of the percentages.
-        let two = [running(100, Some(100)), running(0, Some(300))];
-        assert_eq!(Taskbar::of(&two), Taskbar::Percent(25));
-        let unknown = [running(50, Some(100)), running(5, None)];
-        assert_eq!(Taskbar::of(&unknown), Taskbar::Indeterminate);
-        assert_eq!(Taskbar::of(&[running(0, Some(0))]), Taskbar::Percent(0));
-        let huge = [running(u64::MAX, Some(u64::MAX)), running(9, Some(5))];
-        assert_eq!(Taskbar::of(&huge), Taskbar::Percent(100));
-        // Ended ones don't count.
-        let mut done = running(50, Some(100));
-        done.state = Status::Finished;
-        assert_eq!(Taskbar::of(&[done.clone()]), Taskbar::Hidden);
-        assert_eq!(
-            Taskbar::of(&[done, running(1, Some(10))]),
-            Taskbar::Percent(10)
-        );
-    }
-
-    #[test]
-    fn taskbar_states() {
-        let s = Taskbar::Hidden.state();
-        assert!(matches!(s.status, Some(ProgressBarStatus::None)));
-        // A value would show the bar again on Windows.
-        assert_eq!(s.progress, None);
-        let s = Taskbar::Percent(42).state();
-        assert!(matches!(s.status, Some(ProgressBarStatus::Normal)));
-        assert_eq!(s.progress, Some(42));
-        let s = Taskbar::Indeterminate.state();
-        assert!(matches!(s.status, Some(ProgressBarStatus::Indeterminate)));
-        assert_eq!(s.progress, (!cfg!(windows)).then_some(0));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn launcher_entry_properties() {
-        use zbus::zvariant::Value;
-        let p = launcher::properties(Taskbar::Percent(25));
-        assert_eq!(p["progress"], Value::from(0.25));
-        assert_eq!(p["progress-visible"], Value::from(true));
-        let p = launcher::properties(Taskbar::Hidden);
-        assert_eq!(p["progress-visible"], Value::from(false));
     }
 
     #[test]

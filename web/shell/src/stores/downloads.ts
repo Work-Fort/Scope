@@ -3,19 +3,19 @@ import {
   MEDIA_DOWNLOAD_EVENT,
   cancelMediaDownload,
   dismissMediaDownload,
-  isTauriDesktop,
   listMediaDownloads,
   listenTauri,
   retryMediaDownload,
   revealMediaDownload,
+  showsMediaDownloads,
   type MediaDownload,
   type MediaDownloads,
 } from '../lib/mobile';
 import { addToast } from './toasts';
 
 /**
- * The desktop app's running and recent downloads, newest first, as Rust
- * (`media_download/desktop.rs`) keeps them. Always empty in the browser and on
+ * The desktop or iOS app's running and recent downloads, newest first, as Rust
+ * (`media_download/in_app.rs`) keeps them. Always empty in the browser and on
  * Android, which show downloads themselves.
  */
 const [downloads, setDownloads] = createSyncSignal<MediaDownload[]>([]);
@@ -36,9 +36,9 @@ export function resetDownloads(): void {
   setDownloads([]);
 }
 
-/** Desktop only: follows the downloads. Returns a function that stops listening. */
+/** Desktop and iOS: follows the downloads. Returns a function that stops listening. */
 export function startDownloads(): () => void {
-  if (!isTauriDesktop()) return () => {};
+  if (!showsMediaDownloads()) return () => {};
   let disposed = false;
   let unlisten: (() => void) | undefined;
   void listenTauri<MediaDownloads>(MEDIA_DOWNLOAD_EVENT, (next) => {

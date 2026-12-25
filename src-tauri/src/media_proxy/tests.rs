@@ -1431,7 +1431,7 @@ async fn cancel_stops_the_transfer_and_removes_the_part_file() {
     assert!(files_in(&dir).is_empty(), "{:?}", files_in(&dir));
 }
 
-/// A desktop download through [`media_download::desktop`], followed by its events.
+/// A desktop download through [`media_download::in_app`], followed by its events.
 #[cfg(desktop)]
 struct DesktopDownload {
     app: tauri::App<tauri::test::MockRuntime>,
@@ -1446,22 +1446,22 @@ struct DesktopDownload {
 impl DesktopDownload {
     /// Downloads the stub's `mode` file, with `attempts` retries.
     async fn start(mode: &str, attempts: u32) -> Self {
-        use crate::media_download::{desktop, Retry};
+        use crate::media_download::{in_app, Retry};
         use tauri::{Listener, Manager};
         let (backend, log) = download_stub(tokio::sync::watch::channel(None).1).await;
         let hx = harness(&backend).await;
         let dir = tempfile::tempdir().unwrap();
         let app = tauri::test::mock_app();
-        app.manage(desktop::Downloads::default());
+        app.manage(in_app::Downloads::default());
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
-        app.listen(desktop::EVENT, move |e| {
+        app.listen(in_app::EVENT, move |e| {
             let _ = tx.send(serde_json::from_str(e.payload()).unwrap());
         });
         let url = format!(
             "{}/forts/default/api/sharkfin/media/{mode}?{SIGNED_QUERY}",
             hx.base
         );
-        let target = desktop::Target {
+        let target = in_app::Target {
             dir: Ok(dir.path().to_path_buf()),
             retry: Retry {
                 attempts,
@@ -1470,7 +1470,7 @@ impl DesktopDownload {
             },
         };
         let url = url.parse().unwrap();
-        let first = desktop::start_in(app.handle().clone(), hx.state.clone(), url, target);
+        let first = in_app::start_in(app.handle().clone(), hx.state.clone(), url, target);
         Self {
             app,
             first,
@@ -1502,7 +1502,7 @@ impl DesktopDownload {
 
     fn list(&self) -> Vec<serde_json::Value> {
         use tauri::Manager;
-        let list = crate::media_download::desktop::list_media_downloads(self.app.state());
+        let list = crate::media_download::in_app::list_media_downloads(self.app.state());
         serde_json::to_value(list.downloads)
             .unwrap()
             .as_array()
@@ -1513,9 +1513,7 @@ impl DesktopDownload {
     /// The notifications so far, once the download's task had time to end.
     async fn announced(&self, count: usize) -> Vec<(String, String)> {
         use tauri::Manager;
-        let downloads = self
-            .app
-            .state::<crate::media_download::desktop::Downloads>();
+        let downloads = self.app.state::<crate::media_download::in_app::Downloads>();
         for _ in 0..100 {
             if downloads.announced.lock().unwrap().len() >= count.max(1) {
                 break;
@@ -1531,7 +1529,7 @@ impl DesktopDownload {
 #[cfg(desktop)]
 #[tokio::test]
 async fn desktop_download_reports_its_life_and_can_be_dismissed() {
-    use crate::media_download::desktop::{dismiss_media_download, reveal_media_download};
+    use crate::media_download::in_app::{dismiss_media_download, reveal_media_download};
     let mut dl = DesktopDownload::start("drop", 3).await;
     let id = dl.first;
     assert_eq!(dl.list()[0]["state"], "running", "listed at once");
@@ -1574,7 +1572,7 @@ async fn desktop_download_reports_its_life_and_can_be_dismissed() {
 #[cfg(desktop)]
 #[tokio::test]
 async fn desktop_download_can_be_cancelled_without_a_notification() {
-    use crate::media_download::desktop::{
+    use crate::media_download::in_app::{
         cancel_media_download, dismiss_media_download, retry_media_download,
     };
     let mut dl = DesktopDownload::start("stall", 3).await;
@@ -1594,7 +1592,7 @@ async fn desktop_download_can_be_cancelled_without_a_notification() {
 #[cfg(desktop)]
 #[tokio::test]
 async fn failed_desktop_download_is_replaced_by_its_retry() {
-    use crate::media_download::desktop::retry_media_download;
+    use crate::media_download::in_app::retry_media_download;
     let mut dl = DesktopDownload::start("flaky", 0).await;
     let (id, app) = (dl.first, dl.app.handle().clone());
     let failed = dl.until_state("failed").await.pop().unwrap();
@@ -1615,7 +1613,7 @@ async fn failed_desktop_download_is_replaced_by_its_retry() {
 #[cfg(desktop)]
 #[tokio::test]
 async fn expired_desktop_download_offers_no_retry() {
-    use crate::media_download::desktop::retry_media_download;
+    use crate::media_download::in_app::retry_media_download;
     let mut dl = DesktopDownload::start("gone", 3).await;
     let failed = dl.until_state("failed").await.pop().unwrap();
     assert_eq!(failed["retryable"], false);

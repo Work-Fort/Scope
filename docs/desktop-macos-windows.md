@@ -43,7 +43,11 @@ Code:
   Alberta (`Mountain Standard Time`) reports `America/Denver`, while the
   offsets still follow Windows' own rules (UTC-6 year-round once Windows
   ships the change).
-- Downloads: `src-tauri/src/media_download/desktop.rs`.
+- Downloads: `src-tauri/src/media_download/in_app.rs`, shared with iOS; the
+  progress outside the window: `in_app/taskbar.rs`. iOS saves to the app's Documents
+  folder, has neither notifications nor "Show in folder", and needs
+  `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` in its
+  `Info.plist`, once `src-tauri/gen/apple` exists, for the Files app to show it.
 - Decorations: `create_main_window` in `src-tauri/src/lib.rs`.
 
 ### Native toasts

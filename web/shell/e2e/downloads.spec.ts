@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Desktop downloads in the top bar, with the Tauri IPC mocked: Rust
- * (`media_download/desktop.rs`) lists downloads and reports changes; the shell
+ * Desktop and iOS downloads in the top bar, with the Tauri IPC mocked: Rust
+ * (`media_download/in_app.rs`) lists downloads and reports changes; the shell
  * shows an indicator with a popover.
  *
- * Set `SCREENSHOT_DIR` to also save the bar and the open popover in both
- * colour schemes.
+ * Set `SCREENSHOT_DIR` to also save the bar and the open popover (desktop and
+ * phone) in both colour schemes.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
@@ -102,6 +102,44 @@ test('a reloaded shell offers Retry, Show in folder, Dismiss and Clear finished'
   await page.locator('.downloads-dropdown void-button', { hasText: 'Clear finished' }).click();
   await expect(page.locator('.download-item__name')).toHaveText([RUNNING.name, FAILED.name]);
   await expect(page.locator('void-button', { hasText: 'Clear finished' })).toHaveCount(0);
+});
+
+test.describe('on an iPhone', () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+  });
+
+  for (const scheme of ['light', 'dark'] as const) {
+    test(`fits, without Show in folder (${scheme})`, async ({ page }, info) => {
+      const long = item(5, { name: `${'a-very-long-file-name-'.repeat(8)}.zip`, total: 4_240_000_000, downloaded: 1_420_000_000 });
+      await openShell(page, [], scheme);
+      await expect.poll(() => page.evaluate(() => (window as any).__tauriListening('workfort://media-download'))).toBe(true);
+      await setDownloads(page, [long, RUNNING, FINISHED, FAILED]);
+      await trigger(page).click();
+      await expect(row(page, FINISHED.name)).toContainText('Saved to Files');
+      await expect(button(page, FINISHED.name, 'Dismiss')).toBeVisible();
+      await expect(button(page, FAILED.name, 'Retry')).toBeVisible();
+      await expect(page.locator('void-button', { hasText: 'Show in folder' })).toHaveCount(0);
+      // Let the opening animation finish.
+      await page.waitForTimeout(800);
+
+      const box = (await page.locator('.downloads-dropdown').boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(8);
+      expect(box.x + box.width).toBeLessThanOrEqual(390 - 8);
+      const overflow = await page.evaluate(() =>
+        [document.documentElement, ...document.querySelectorAll('.downloads-dropdown, .download-item, .download-item__actions, void-nav-bar')]
+          .filter((el) => el.scrollWidth > el.clientWidth)
+          .map((el) => `${el.tagName}.${el.className}`));
+      expect(overflow).toEqual([]);
+
+      await setDownloads(page, [RUNNING, FINISHED, FAILED]);
+      await expect(page.locator('.download-item')).toHaveCount(3);
+      const dir = process.env.SCREENSHOT_DIR;
+      if (dir) await page.screenshot({ path: `${dir}/downloads-phone-${scheme}-${info.project.name}.png` });
+    });
+  }
 });
 
 for (const scheme of ['light', 'dark'] as const) {

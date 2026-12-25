@@ -861,7 +861,7 @@ void-nav-bar {
   color: var(--void-color-text-tertiary);
 }
 
-/* --- Downloads (desktop) --- */
+/* --- Downloads (desktop, iOS) --- */
 
 .download-indicator__icon {
   display: block;
@@ -876,6 +876,13 @@ void-nav-bar {
   max-height: 440px;
   overflow-y: auto;
   text-align: left;
+}
+
+/* Wider than the room left of the button: keep off the screen's edge. */
+@media (max-width: 640px) {
+  .downloads-dropdown {
+    margin-inline: var(--void-space-md);
+  }
 }
 
 .downloads-dropdown__header {

@@ -5,6 +5,8 @@ import type { MediaDownload, MediaDownloads } from '../lib/mobile';
 
 const desktop = vi.hoisted(() => ({
   isDesktop: true,
+  /** The desktop or iOS app. */
+  shows: true,
   listeners: new Map<string, (payload: unknown) => void>(),
   list: vi.fn(),
   cancel: vi.fn(),
@@ -16,6 +18,7 @@ const desktop = vi.hoisted(() => ({
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isTauriDesktop: () => desktop.isDesktop,
+  showsMediaDownloads: () => desktop.shows,
   listMediaDownloads: desktop.list,
   cancelMediaDownload: desktop.cancel,
   retryMediaDownload: desktop.retry,
@@ -57,6 +60,7 @@ describe('download indicator', () => {
 
   beforeEach(() => {
     desktop.isDesktop = true;
+    desktop.shows = true;
     desktop.listeners.clear();
     desktop.list.mockReset().mockResolvedValue({ revision: 0, downloads: [] });
     for (const f of [desktop.cancel, desktop.retry, desktop.dismiss]) f.mockReset().mockResolvedValue(true);
@@ -88,11 +92,12 @@ describe('download indicator', () => {
   };
   const trigger = () => root.querySelector('.download-indicator');
 
-  it('renders nothing without downloads, and outside the desktop app', async () => {
+  it('renders nothing without downloads, and in the browser or on Android', async () => {
     await mount();
     expect(root.children).toHaveLength(0);
     stop();
     desktop.isDesktop = false;
+    desktop.shows = false;
     desktop.listeners.clear();
     desktop.list.mockClear();
     stop = store.startDownloads();
@@ -156,6 +161,17 @@ describe('download indicator', () => {
     expect(desktop.retry).toHaveBeenCalledWith(3);
     expect(desktop.reveal).toHaveBeenCalledWith(2);
     expect(desktop.dismiss).toHaveBeenCalledWith(5);
+  });
+
+  it('on iOS has everything but Show in folder', async () => {
+    desktop.isDesktop = false;
+    desktop.list.mockResolvedValue({ revision: 1, downloads: [failed(3, true), finished(2), download(1)] });
+    await mount();
+    expect(desktop.listeners.has(MEDIA_DOWNLOAD_EVENT)).toBe(true);
+    expect(items().map(buttons)).toEqual([['Retry', 'Dismiss'], ['Dismiss'], ['Cancel']]);
+    expect(status(items()[1])).toBe('Saved to Files');
+    emit(2, finished(1));
+    expect(items().map(status)).toEqual(['Saved to Files']);
   });
 
   it('clears everything but running downloads', async () => {

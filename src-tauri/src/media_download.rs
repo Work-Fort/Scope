@@ -3,7 +3,7 @@
 //! A click on a signed media link would navigate the app's only window to the
 //! file. `external_links.rs` refuses every navigation to the loopback media
 //! proxy (`media_proxy.rs`) and hands the address to [`start`], which streams
-//! the file to the Downloads folder.
+//! the file to the Downloads folder (on iOS, the app's Documents folder).
 //!
 //! Transfers go through Scope's own client (never Android's `DownloadManager`,
 //! which runs in another process and can neither trust a fort's private CA nor
@@ -11,10 +11,9 @@
 //! `If-Range` when the server advertises `Accept-Ranges: bytes`, with bounded
 //! exponential backoff ([`Retry`]).
 //!
-//! On desktop ([`desktop`]) the file goes straight to the Downloads folder; the
-//! shell and the taskbar show the progress and a desktop notification tells the
-//! result. Android apps cannot write there directly:
-//! the file is streamed to the app's cache while `MediaDownloadService`
+//! On desktop the file goes straight to the Downloads folder, on iOS to the
+//! app's Documents folder, and the shell shows the progress ([`in_app`]).
+//! Android apps cannot write to Downloads directly: the file is streamed to the app's cache while `MediaDownloadService`
 //! (Kotlin) shows a progress notification with a Cancel button; then
 //! `MediaDownloads.kt` moves it to Downloads through `MediaStore` and posts a
 //! completion (or failure + Retry) notification. Cancel and Retry come back
@@ -38,17 +37,17 @@ use tokio::time::Instant;
 use crate::media_proxy;
 use crate::proxy::AppState;
 
-#[cfg(desktop)]
-pub mod desktop;
+#[cfg(not(target_os = "android"))]
+pub mod in_app;
 
 const FALLBACK_NAME: &str = "download";
 /// Longest file name, in bytes (most file systems allow 255).
 const MAX_NAME: usize = 200;
-/// Suffix of files still being written. On desktop they are in the shared
-/// Downloads folder, where browsers have `.part` files of their own.
-#[cfg(desktop)]
+/// Suffix of files still being written. Except on Android they are in a folder
+/// the user sees; on desktop, browsers have `.part` files of their own there.
+#[cfg(not(target_os = "android"))]
 const PART_SUFFIX: &str = ".workfort.part";
-#[cfg(not(desktop))]
+#[cfg(target_os = "android")]
 const PART_SUFFIX: &str = ".part";
 /// Least time between two progress events.
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
@@ -65,8 +64,8 @@ pub const STALL_AFTER: Duration = Duration::from_secs(5);
 pub fn start<R: Runtime>(app: &AppHandle<R>, url: &url::Url) {
     let state = app.state::<AppState>().inner().clone();
     if media_proxy::is_media_url(&state, url) {
-        #[cfg(desktop)]
-        desktop::start(app, state, url.clone());
+        #[cfg(not(target_os = "android"))]
+        in_app::start(app, state, url.clone());
         #[cfg(target_os = "android")]
         android::start(app.clone(), state, url.clone());
     }
@@ -849,7 +848,7 @@ pub mod registry {
     }
 
     /// Drops the restart of a failed download the user dismissed.
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     pub fn forget(id: u64) {
         with(|r| r.failed.retain(|(f, _)| *f != id));
     }

@@ -305,7 +305,6 @@ async fn open_media(
 /// [`open_media`] for a loopback media URL; `None` if it is not one of ours.
 /// `headers` may only carry [`MEDIA_REQUEST_HEADERS`] (`Range`, `If-Range`,
 /// ...); others are dropped, so no credential can be added here.
-#[cfg(any(desktop, target_os = "android"))]
 pub async fn open_media_url(
     state: &AppState,
     url: &url::Url,
@@ -323,7 +322,6 @@ pub async fn open_media_url(
 }
 
 /// True for a signed media URL on the running listener.
-#[cfg(any(desktop, target_os = "android"))]
 pub fn is_media_url(state: &AppState, url: &url::Url) -> bool {
     url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
