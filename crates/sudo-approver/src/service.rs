@@ -2,7 +2,7 @@
 //! The requests, who may do what with them, and what each connected admin is
 //! told. Callers are named by the user ID of their socket and nothing else.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -70,6 +70,8 @@ pub(crate) struct State {
     sessions: HashMap<u64, Session>,
     next_session: u64,
     sent: HashMap<String, Sent>,
+    /// The job runs whose agents couldn't be told yet, which was logged.
+    untold: HashSet<String>,
     /// Something for the exchange with Flow to do (`sync.rs`).
     pub(crate) remote_changed: bool,
 }
@@ -512,7 +514,8 @@ impl Service {
     }
 
     /// Has the agents woken whose jobs ended before anyone was asked. Each gets
-    /// a request that has ended already, which goes the way of all others.
+    /// a request that has ended already, which goes the way of all others. One
+    /// that can't be stored is tried again on the next `tick`.
     fn tell_unprepared(&self, state: &mut State) {
         for run in self.jobs.untold() {
             // The service may have stopped right after it stored the request. And
@@ -523,9 +526,13 @@ impl Service {
                 record.ended_at = Some(record.created_at);
                 record.reason = run.reason;
                 if let Err(e) = self.announce(state, record, None, None) {
-                    eprintln!("the agent of job run {} isn't woken: {e}", run.id);
+                    if state.untold.insert(run.id.clone()) {
+                        eprintln!("the agent of job run {} isn't woken yet: {e}", run.id);
+                    }
+                    continue;
                 }
             }
+            state.untold.remove(&run.id);
             self.jobs.told(&run.id);
         }
     }

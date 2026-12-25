@@ -550,6 +550,81 @@ fn the_agent_is_told_when_the_service_stopped_before_anyone_was_asked() {
     admin.silent();
 }
 
+/// The agent is told once that nobody was asked, also after another restart.
+fn told_once(m: &mut Machine, id: &str) {
+    let mut admin = m.connect(ANN);
+    m.service.tick();
+    let finished = admin.expect("finished");
+    assert_eq!(
+        finished,
+        json!({ "type": "finished", "id": id, "notify_agent_id": "agt_1", "result": "not_run" })
+    );
+    admin.send(json!({ "type": "finished_ack", "id": id }));
+    m.service.tick();
+    admin.silent();
+    m.restart();
+    m.service.tick();
+    m.connect(ANN).silent();
+}
+
+#[test]
+fn the_agent_is_told_when_the_service_stopped_while_it_stored_the_request() {
+    let mut m = Machine::new();
+    m.ask_job(PREVIEW, &m.apply());
+    let id = m.connect(BOT).asked_for("agt_1");
+    m.connect(ANN).expect("request");
+    // Waits until the request is stored and the run knows it.
+    m.service.tick();
+    // Back to where the run is open and the request only has its folder.
+    let run = m.path(&format!("state/job-runs/{id}/run.json"));
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&run).unwrap()).unwrap();
+    assert_eq!(stored["stage"], "open", "{stored}");
+    assert_eq!(stored["asked"]["notify_agent_id"], json!(null));
+    stored["asked"]["notify_agent_id"] = json!("agt_1");
+    std::fs::write(&run, stored.to_string()).unwrap();
+    let request = m.path(&format!("state/requests/{id}"));
+    std::fs::remove_dir_all(&request).unwrap();
+    std::fs::create_dir(&request).unwrap();
+    // One that is there but can't be read is kept.
+    let unreadable = m.record("unreadable");
+    std::fs::create_dir(unreadable.parent().unwrap()).unwrap();
+    std::fs::write(&unreadable, "{").unwrap();
+
+    m.restart();
+    assert!(!request.exists());
+    assert_eq!(m.connect(BOT).wait(&id)["state"], "not_run");
+    told_once(&mut m, &id);
+    assert_eq!(std::fs::read_to_string(&unreadable).unwrap(), "{");
+    m.nothing_left(&id);
+}
+
+#[test]
+fn the_agent_is_told_once_the_request_can_be_stored() {
+    // The preparation fails, or only storing the request for the admins does.
+    for (prepare, why) in [("exit 4", "exit code 4"), (PREVIEW, "can't be stored")] {
+        let mut m = Machine::new();
+        m.ask_job(prepare, &m.apply());
+        let mut admin = m.connect(ANN);
+        let requests = m.path("state/requests");
+        mode(&requests, 0o500);
+        let mut bot = m.connect(BOT);
+        let id = bot.asked_for("agt_1");
+        let end = bot.wait(&id);
+        assert_eq!(end["state"], "not_run", "{end}");
+        assert!(end["reason"].as_str().unwrap().contains(why), "{end}");
+        for _ in 0..2 {
+            m.service.tick();
+        }
+        assert!(!m.record(&id).exists());
+        admin.silent();
+        drop(admin);
+        mode(&requests, 0o700);
+        told_once(&mut m, &id);
+        m.nothing_left(&id);
+    }
+}
+
 #[test]
 fn only_a_job_that_asks_can_wake_an_agent() {
     let m = Machine::new();

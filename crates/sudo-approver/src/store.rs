@@ -123,7 +123,8 @@ pub struct Store {
 
 impl Store {
     /// Opens the store and reads every request in it. One that can't be read is
-    /// left out, which means that it never runs.
+    /// left out, which means that it never runs. Half a request is removed, so
+    /// that its ID is free again.
     pub fn open(state_dir: &Path, trusted_uid: u32) -> Result<(Self, Vec<Record>), String> {
         let at = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
         let requests = state_dir.join("requests");
@@ -143,6 +144,13 @@ impl Store {
         for entry in std::fs::read_dir(&store.requests).map_err(|e| at(&store.requests, e))? {
             let entry = entry.map_err(|e| at(&store.requests, e))?;
             let id = entry.file_name().to_string_lossy().into_owned();
+            if is_half_a_request(&entry) {
+                match std::fs::remove_dir_all(entry.path()) {
+                    Ok(()) => eprintln!("removed request {id:?}, which was never fully stored"),
+                    Err(e) => eprintln!("can't remove half of request {id:?}: {e}"),
+                }
+                continue;
+            }
             match store.read(&id) {
                 Ok(record) => records.push(record),
                 Err(e) => eprintln!("skipping request {id:?}: {e}"),
@@ -237,6 +245,14 @@ impl Store {
         let path = self.details_path(&record.id);
         unchanged(&path, "the preview", &record.details_sha256)
     }
+}
+
+/// Whether this is a folder without a `request.json`: the service stopped while
+/// it stored or removed the request. Any doubt means no.
+fn is_half_a_request(entry: &std::fs::DirEntry) -> bool {
+    let file = std::fs::symlink_metadata(entry.path().join("request.json"));
+    entry.file_type().is_ok_and(|t| t.is_dir())
+        && file.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// The text of a file that was stored with this SHA-256; `None` without one.
