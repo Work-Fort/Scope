@@ -448,7 +448,7 @@ fn a_job_file_is_shown_in_full_when_an_agent_asks_to_install_it() {
     let m = Machine::new();
     // The real program insists on root, so a stand-in takes its place.
     let installer = m.program("workfort-sudo-approver", "cat \"$2\"");
-    let file = format!("#!{installer} install-job\nname = \"deploy\"\n");
+    let file = job_script(&installer, "/usr/bin/true");
     let mut bot = m.connect(BOT);
     let id = bot.submit_with(json!({ "argv": [], "script": file }));
     let mut admin = m.connect(ANN);
@@ -456,6 +456,10 @@ fn a_job_file_is_shown_in_full_when_an_agent_asks_to_install_it() {
     assert_eq!(request["script"], file);
     assert_ne!(request["inline_approve"], true);
     assert_eq!(request["argv"][1], "install-job");
+    let warnings = json!([
+        "This installs the job deploy. deployer, bot can then run it as root at any time, without asking"
+    ]);
+    assert_eq!(request["warnings"], warnings);
     admin.answer(&id, "approve");
     assert_eq!(bot.wait(&id)["exit_code"], 0);
     assert_eq!(text(&bot.output(&id)), file);
@@ -465,6 +469,93 @@ fn a_job_file_is_shown_in_full_when_an_agent_asks_to_install_it() {
     let request = admin.expect("request");
     assert_ne!(request["inline_approve"], true);
     assert!(request["warnings"][0].as_str().unwrap().contains("jobs"));
+}
+
+/// A job file that installs itself.
+fn job_script(installer: &str, executable: &str) -> String {
+    format!(
+        r#"#!{installer} install-job
+name = "deploy"
+description = "Deploys a service"
+executable = {executable:?}
+args = ["now"]
+accounts = ["deployer", "bot"]
+timeout_seconds = 30
+"#
+    )
+}
+
+#[test]
+fn a_job_that_can_run_anything_is_pointed_out() {
+    let m = Machine::new();
+    let installer = m.program("workfort-sudo-approver", "true");
+    let docker = m.program("docker", "true");
+    let mut admin = m.connect(ANN);
+    for (program, why) in [
+        ("/bin/sh", "is a shell or interpreter"),
+        (&docker, "docker can start other programs"),
+        (&installer, "can change which jobs run as root"),
+    ] {
+        let script = job_script(&installer, program);
+        m.connect(BOT)
+            .submit_with(json!({ "argv": [], "script": script }));
+        let request = admin.expect("request");
+        let warnings = request["warnings"].as_array().unwrap();
+        assert!(warnings[0].as_str().unwrap().contains("without asking"));
+        let second = warnings[1].as_str().unwrap();
+        assert!(
+            second.starts_with("The job's program ") && second.contains(why),
+            "{second}"
+        );
+    }
+}
+
+#[test]
+fn a_job_file_that_could_not_be_installed_is_refused_at_once() {
+    let m = Machine::new();
+    let installer = m.program("workfort-sudo-approver", "true");
+    let open = m.program("open", "true");
+    mode(&m.path("open"), 0o777);
+    let good = job_script(&installer, "/usr/bin/true");
+    let mut admin = m.connect(ANN);
+    let mut bot = m.connect(BOT);
+    for (script, args, why) in [
+        (good.replace("= 30", "= 0"), json!([]), "timeout_seconds"),
+        (good.replace("name =", "nam ="), json!([]), "nam"),
+        (
+            good.replace("\"now\"", "{ input = \"x\" }"),
+            json!([]),
+            "no input",
+        ),
+        (job_script(&installer, "/no/such"), json!([]), "/no/such"),
+        // Opening a device can do something, so it must not come to that.
+        (job_script(&installer, "/dev/null"), json!([]), "/dev/null"),
+        (
+            job_script(&installer, &open),
+            json!([]),
+            "writable by others",
+        ),
+        // The script must be the job file and nothing else.
+        (good.clone(), json!(["x"]), "no arguments"),
+        (
+            good.replace("install-job", "--config"),
+            json!([]),
+            "install-job in",
+        ),
+        (
+            good.replace(" install-job", ""),
+            json!([]),
+            "install-job in",
+        ),
+    ] {
+        let reply =
+            bot.ask(json!({ "type": "submit", "cwd": "/", "argv": args, "script": script }));
+        assert_eq!(reply["code"], "invalid", "{why}: {reply}");
+        assert!(reply["message"].as_str().unwrap().contains(why), "{reply}");
+    }
+    admin.silent();
+    bot.submit_with(json!({ "argv": [], "script": good }));
+    admin.expect("request");
 }
 
 fn lines(path: &Path) -> usize {

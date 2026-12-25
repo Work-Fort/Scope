@@ -72,9 +72,37 @@ impl Process {
         read(self.pid).is_some_and(|e| e.process == self && !e.ended)
     }
 
+    /// Adds to `ours`, which has this process, all that belong to it.
+    fn find_all(self, processes: &[Entry], ours: &mut HashSet<Self>) {
+        // Children of children, until no more are found.
+        loop {
+            let mut parents = HashSet::new();
+            let mut sessions = HashSet::from([self.pid]);
+            for e in processes.iter().filter(|e| ours.contains(&e.process)) {
+                parents.insert(e.process.pid);
+                // 0 is the kernel's, and -1 that of one that is just ending.
+                if e.process != self && e.session > 0 {
+                    sessions.insert(e.session);
+                }
+            }
+            let before = ours.len();
+            ours.extend(
+                processes
+                    .iter()
+                    .filter(|e| sessions.contains(&e.session) || parents.contains(&e.parent))
+                    .map(|e| e.process),
+            );
+            if ours.len() == before {
+                return;
+            }
+        }
+    }
+
     /// Ends the session that this process leads and everything it started:
     /// first politely, and after `grace` by force. Returns once all are gone.
-    /// Only a process that left both the session and its parents is missed.
+    /// Processes in a session that one of them began count too: with `use_pty`,
+    /// `sudo` runs the command in another. Only a process that left both these
+    /// sessions and its parents is missed.
     pub fn stop(self, grace: Duration) {
         let began = Instant::now();
         let mut ours = HashSet::from([self]);
@@ -88,24 +116,7 @@ impl Process {
                     continue;
                 }
             };
-            // Children of children, until no more are found.
-            loop {
-                let parents: HashSet<i32> = processes
-                    .iter()
-                    .filter(|e| ours.contains(&e.process))
-                    .map(|e| e.process.pid)
-                    .collect();
-                let before = ours.len();
-                ours.extend(
-                    processes
-                        .iter()
-                        .filter(|e| e.session == self.pid || parents.contains(&e.parent))
-                        .map(|e| e.process),
-                );
-                if ours.len() == before {
-                    break;
-                }
-            }
+            self.find_all(&processes, &mut ours);
             let left: Vec<Process> = processes
                 .iter()
                 .filter(|e| !e.ended && ours.contains(&e.process))
@@ -147,5 +158,34 @@ mod tests {
         let me = Process::find(std::process::id()).unwrap();
         assert!(me.is_running());
         assert!(!Process { start: 1, ..me }.is_running());
+    }
+
+    #[test]
+    fn orphans_in_a_session_that_ours_began_are_found() {
+        let entry = |pid, parent, session| Entry {
+            process: Process { pid, start: 1 },
+            parent,
+            session,
+            ended: false,
+        };
+        let processes = [
+            entry(2, 0, 0),
+            entry(10, 1, 10),
+            // `sudo`, its monitor in a session of its own, and the command.
+            entry(20, 10, 20),
+            entry(21, 20, 21),
+            entry(22, 21, 21),
+            // Its parent has ended.
+            entry(23, 1, 21),
+            // One whose session can't be read any more.
+            entry(24, 21, 0),
+            entry(30, 1, 30),
+        ];
+        let first = processes[2].process;
+        let mut ours = HashSet::from([first]);
+        first.find_all(&processes, &mut ours);
+        let mut pids: Vec<i32> = ours.iter().map(|p| p.pid).collect();
+        pids.sort();
+        assert_eq!(pids, [20, 21, 22, 23, 24]);
     }
 }

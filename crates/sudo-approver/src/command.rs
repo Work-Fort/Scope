@@ -7,6 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::files::{find_program, hash_file, only_changeable_by, others_can};
+use crate::job_file::Definition;
 use crate::protocol::{Submit, MAX_ARGV, MAX_SCRIPT, SCRIPT_TOO_LONG};
 
 /// The program and folder of a request, pinned to what they are now.
@@ -116,7 +117,7 @@ fn utf8(path: &Path) -> Result<&str, String> {
 }
 
 /// Checks a submission. Runs as root on what an agent sent, so it reads only
-/// the program (which must be root's own) and file metadata.
+/// programs (which must be root's own regular files) and file metadata.
 pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
     if submit.argv.iter().map(|a| a.len() + 1).sum::<usize>() > MAX_ARGV {
         return Err(format!("the command is longer than {MAX_ARGV} bytes"));
@@ -153,8 +154,13 @@ pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
         }
     };
     let target = Target::new(&program, &cwd, trusted_uid)?;
-    if submit.script.is_none() {
-        warnings.extend(program_warning(&target));
+    match &submit.script {
+        Some(script) if is_approver(&target) => {
+            let action = interpreter_arg.as_deref();
+            warnings.extend(job_warnings(script, action, &args, trusted_uid)?);
+        }
+        Some(_) => {}
+        None => warnings.extend(program_warning(&target)),
     }
     if args.iter().any(|a| a.chars().any(hidden)) || submit.cwd.chars().any(hidden) {
         warnings.push("The command contains control or invisible characters".to_owned());
@@ -334,6 +340,39 @@ const LAUNCHERS: &[&str] = &[
     "batch",
 ];
 
+const APPROVER: &str = "workfort-sudo-approver";
+
+/// Whether this is the program that installs jobs, by either of its names.
+fn is_approver(target: &Target) -> bool {
+    [&target.run_path, &target.executable]
+        .iter()
+        .any(|p| p.file_name().is_some_and(|n| n == APPROVER))
+}
+
+/// What an admin must know before approving a script that installs itself as a
+/// job. Fails when it couldn't be installed, so that nobody approves it in vain.
+fn job_warnings(
+    script: &str,
+    action: Option<&str>,
+    args: &[String],
+    trusted_uid: u32,
+) -> Result<Vec<String>, String> {
+    if action != Some("install-job") || !args.is_empty() {
+        return Err(format!(
+            "a script for {APPROVER} must be a job file with install-job in its #! line, and takes no arguments"
+        ));
+    }
+    let (job, target) = Definition::check(script, trusted_uid)
+        .map_err(|e| format!("the job file can't be installed: {e}"))?;
+    let mut warnings = vec![format!(
+        "This installs the job {}. {} can then run it as root at any time, without asking",
+        job.name,
+        job.accounts.join(", ")
+    )];
+    warnings.extend(program_warning(&target).map(|w| format!("The job's program {w}")));
+    Ok(warnings)
+}
+
 /// Warns about a program that can do anything, whatever the command looks like.
 fn program_warning(target: &Target) -> Option<String> {
     [&target.run_path, &target.executable].iter().find_map(|p| {
@@ -341,7 +380,7 @@ fn program_warning(target: &Target) -> Option<String> {
         // python3.13 -> python
         let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
         let is = |list: &[&str]| list.contains(&name) || list.contains(&base);
-        if name == "workfort-sudo-approver" {
+        if name == APPROVER {
             Some(format!(
                 "{name} can change which jobs run as root without asking"
             ))

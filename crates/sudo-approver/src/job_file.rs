@@ -151,6 +151,22 @@ impl Definition {
         Ok(job)
     }
 
+    /// Parses a job file and checks everything but the values of its inputs.
+    /// Returns the job and its program.
+    pub fn check(text: &str, trusted_uid: u32) -> Result<(Self, Target), String> {
+        let job = Self::parse(text)?;
+        let fixed: Vec<String> = job
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                Arg::Fixed(text) => Some(text.clone()),
+                Arg::Input(_) => None,
+            })
+            .collect();
+        let target = job.check_files(&fixed, trusted_uid)?;
+        Ok((job, target))
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !valid_name(&self.name) {
             return Err(
@@ -160,8 +176,10 @@ impl Definition {
         if self.description.trim().is_empty() || self.description.chars().any(hidden) {
             return Err("description must be one line of visible text".into());
         }
-        if self.accounts.is_empty() || self.accounts.iter().any(|a| a.trim() != a || a.is_empty()) {
-            return Err("accounts must list at least one account".into());
+        // An admin reads these names in a warning, so they can't be sentences.
+        let odd = |a: &String| a.is_empty() || a.chars().any(|c| c.is_whitespace() || hidden(c));
+        if self.accounts.is_empty() || self.accounts.iter().any(odd) {
+            return Err("accounts must list at least one account, by names without spaces".into());
         }
         if self.timeout_seconds == 0 || self.timeout_seconds > MAX_TIMEOUT {
             return Err(format!(
@@ -276,6 +294,12 @@ impl Definition {
 /// The `#!` line of a script, with its end. `None` for other programs.
 fn first_line(program: &Path) -> Result<Option<String>, String> {
     let at = |e: String| format!("{}: {e}", program.display());
+    // An agent may have named it, and merely opening a device such as
+    // /dev/watchdog does something, while a FIFO would block.
+    let meta = program.metadata().map_err(|e| at(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(at("not a regular file".into()));
+    }
     let mut head = Vec::new();
     std::fs::File::open(program)
         .and_then(|f| f.take(512).read_to_end(&mut head))
@@ -310,9 +334,9 @@ pub fn load(dir: &Path, name: &str, trusted_uid: u32) -> Result<Loaded, String> 
         return Err(format!("the file {name}.toml has the job {}", job.name));
     }
     let sha256 = sha256(text.as_bytes());
+    // Without the device number: on Btrfs it can change when the machine starts.
     let version = format!(
-        "{sha256}:{}:{}:{}.{}",
-        meta.dev(),
+        "{sha256}:{}:{}.{}",
         meta.ino(),
         meta.ctime(),
         meta.ctime_nsec()
@@ -363,16 +387,7 @@ pub fn names(dir: &Path) -> Result<Vec<String>, String> {
 /// Reads a job file from anywhere and checks everything but its inputs.
 pub fn check(file: &Path, trusted_uid: u32) -> Result<(Definition, String), String> {
     let (text, _) = read(file)?;
-    let job = Definition::parse(&text)?;
-    let fixed: Vec<String> = job
-        .args
-        .iter()
-        .filter_map(|arg| match arg {
-            Arg::Fixed(text) => Some(text.clone()),
-            Arg::Input(_) => None,
-        })
-        .collect();
-    job.check_files(&fixed, trusted_uid)?;
+    let (job, _) = Definition::check(&text, trusted_uid)?;
     Ok((job, text))
 }
 
@@ -491,6 +506,9 @@ pattern = "sha256:[0-9a-f]{64}|latest"
             ("Deploys a service", "a\\nb"),
             ("/usr/bin/true", "true"),
             ("[\"bot\"]", "[]"),
+            ("[\"bot\"]", "[\"\"]"),
+            ("[\"bot\"]", "[\"no one\"]"),
+            ("[\"bot\"]", "[\"b\\u202Eot\"]"),
             ("= 60", "= 0"),
             ("= 60", "= 86401"),
             ("timeout_seconds = 60", ""),
@@ -589,6 +607,12 @@ pattern = "sha256:[0-9a-f]{64}|latest"
         ] {
             assert!(refused(&job, &[&arg]).contains("by others"), "{arg}");
         }
+        // Opening this one would block.
+        let fifo = root.join("fifo");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let usual = std::mem::replace(&mut job.executable, fifo);
+        assert!(refused(&job, &[]).contains("not a regular file"));
+        job.executable = usual;
         job.cwd = open.clone();
         assert!(refused(&job, &[]).contains("writable by others"));
         job.cwd = "/".into();
@@ -613,6 +637,11 @@ pattern = "sha256:[0-9a-f]{64}|latest"
         let second = load(&jobs, "deploy", me()).unwrap();
         assert_eq!(first.sha256, second.sha256);
         assert_ne!(first.version, second.version);
+        // Only what stays the same across a restart of the machine: the device
+        // number (`st_dev`) may not on Btrfs.
+        let meta = jobs.join("deploy.toml").metadata().unwrap();
+        let (ino, s, ns) = (meta.ino(), meta.ctime(), meta.ctime_nsec());
+        assert_eq!(second.version, format!("{}:{ino}:{s}.{ns}", second.sha256));
 
         std::fs::write(&file, text.replace("/usr/bin/true", "/no/such")).unwrap();
         assert!(install(&file, &jobs, me()).is_err());

@@ -109,7 +109,7 @@ pattern = "sha256:[0-9a-f]{64}"
 | `executable`, `args` | The program, as an absolute path, and its arguments. |
 | `accounts` | The Linux accounts that may start the job. Nobody else can, admins included. |
 | `timeout_seconds` | A run that takes longer is stopped, with everything it started. At most 86400. |
-| `files` | Every script and config that the program uses and that isn't in `args`. **The service can't find these by itself, so list all of them.** |
+| `files` | Every script and config that the program uses and that isn't in `args`. **The service can't find these by itself, so list all of them**, also those in `cwd` or in a folder that `args` names. |
 | `cwd` | The folder it runs in. `/` if absent. |
 | `inputs` | Each has `choices`, or a `pattern` (a regular expression) that must match the whole value. |
 
@@ -120,6 +120,9 @@ ASCII. Don't use secrets as inputs: they are logged and listed.
 **At every start the service checks** that only root can change the job file, the program, the interpreter in its `#!`
 line, the folder, everything in `files`, each path in the arguments, and the folders in which programs are looked up.
 Symlinks are resolved first, and every parent folder counts. If one fails, nothing runs.
+
+**For a folder in `args` or `cwd`, only the folder itself is checked, not the files in it.** If the program reads files
+there, list each of them in `files` too.
 
 ### Starting one
 
@@ -152,6 +155,10 @@ a job, it submits the job file itself, so that Review shows all of it:
 ```sh
 workfort-sudo-approve --script deploy.toml    # needs the first line of the example above
 ```
+
+The admin gets a warning that names the job and the accounts that can then run it as root without asking, and another if
+its program is a shell or can start other programs. A job file that couldn't be installed is refused right away, before
+anyone is asked.
 
 - A job that is off stays off when its file is installed again.
 - Changes count at once. The service needs no restart.

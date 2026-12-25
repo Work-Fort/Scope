@@ -238,7 +238,10 @@ pattern = "[a-z]+"
 EOF
 job() { as t-bot "$wrapper" --start-job t-job "how=$1"; }
 expect 'no such job' job fast
+sed 's/^timeout_seconds.*/timeout_seconds = 0/' "$work/job.toml" > "$work/bad.toml"
+expect 'timeout_seconds must be' as t-bot "$wrapper" --script "$work/bad.toml"
 id="$(as t-bot "$wrapper" --script "$work/job.toml" 2>/dev/null)"
+expect 'This installs the job t-job. t-bot can then run it as root' admin t-ann listen 1
 expect 'timeout_seconds = 4' admin t-ann approve
 expect 'The job t-job is installed' as t-bot "$wrapper" --wait "$id"
 [ "$(stat -c '%U %a' "$jobs/t-job.toml")" = 'root 644' ] || fail 'owner of the job file'

@@ -219,6 +219,9 @@ impl Jobs {
         if !valid_name(name) || !job_file::path_of(&self.dir, name).exists() {
             return refuse("not_found", "there is no such job");
         }
+        // Held from before the file is read, so that the version that is checked
+        // and started is also the one whose state is looked up.
+        let mut records = self.lock();
         let loaded = job_file::load(&self.dir, name, self.trusted_uid)
             .or_else(|e| refuse("broken_job", format!("the job file can't be used: {e}")))?;
         let job = &loaded.job;
@@ -235,7 +238,6 @@ impl Jobs {
             .check_files(&args, self.trusted_uid)
             .or_else(|e| refuse("unsafe_files", e))?;
 
-        let mut records = self.lock();
         if !self.state(name, &loaded.version)?.enabled {
             return refuse("job_off", format!("an admin switched the job {name} off"));
         }
