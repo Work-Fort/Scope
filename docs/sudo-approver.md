@@ -218,5 +218,7 @@ before it runs the command, and the messages would stay the same.
 ## Tests
 
 `cargo test -p sudo-approver` needs no root: it uses made-up accounts and a stand-in for `sudo`.
+The job tests fail where others can write to a folder in `PATH`, such as `/usr/local/bin` on GitHub's runners, because
+the service refuses to run jobs there.
 `mise run test-sudo-approver-root` uses real ones. It adds accounts and `sudo` rules, so run it on a throwaway machine
 only.
