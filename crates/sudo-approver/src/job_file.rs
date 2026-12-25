@@ -14,12 +14,15 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{changeable_file, hidden, interpreter, Target};
-use crate::files::{sha256, trusted_path, write_atomic, SECURE_PATH};
+use crate::files::{hash_file, sha256, trusted_path, write_atomic, SECURE_PATH};
+use crate::folders;
 use crate::protocol::MAX_SCRIPT;
 
 /// The longest value of an input, in bytes.
 const MAX_INPUT: usize = 1024;
 const MAX_INPUTS: usize = 16;
+/// An admin reads it above each preview.
+const MAX_DESCRIPTION: usize = 1000;
 const MAX_TIMEOUT: u64 = 86_400;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,8 +46,35 @@ pub struct Definition {
     /// are checked before each run.
     #[serde(default)]
     pub files: Vec<PathBuf>,
+    /// Folders that the program or the preparation reads files from, such as a
+    /// checkout. Everything in them is checked before each run.
+    #[serde(default)]
+    pub folders: Vec<PathBuf>,
     #[serde(default)]
     pub inputs: BTreeMap<String, Input>,
+    /// An admin approves each run, always in the Review window.
+    #[serde(default)]
+    pub ask_every_time: bool,
+    /// Runs before an admin is asked. What it prints is what the admin reviews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation: Option<Preparation>,
+}
+
+/// A command that shows what a run would do. It never runs as root.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preparation {
+    /// The unprivileged Linux account it runs as. No agent may control it: it
+    /// says what the admin gets to see.
+    pub account: String,
+    pub executable: PathBuf,
+    #[serde(default)]
+    pub args: Vec<Arg>,
+    pub timeout_seconds: u64,
+    #[serde(default = "default_cwd")]
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub files: Vec<PathBuf>,
 }
 
 /// One whole argument. An input can't be a part of one, by design.
@@ -53,6 +83,15 @@ pub struct Definition {
 pub enum Arg {
     Fixed(String),
     Input(InputArg),
+    SavedPlan(SavedPlanArg),
+}
+
+/// The path of the file that the preparation writes and the approved run gets:
+/// each has its own, and the run's is a copy that only root can change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedPlanArg {
+    pub saved_plan: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151,8 +190,8 @@ impl Definition {
         Ok(job)
     }
 
-    /// Parses a job file and checks everything but the values of its inputs.
-    /// Returns the job and its program.
+    /// Parses a job file and checks everything but the values of its inputs and
+    /// what is in its folders. Returns the job and its program.
     pub fn check(text: &str, trusted_uid: u32) -> Result<(Self, Target), String> {
         let job = Self::parse(text)?;
         let fixed: Vec<String> = job
@@ -160,10 +199,26 @@ impl Definition {
             .iter()
             .filter_map(|arg| match arg {
                 Arg::Fixed(text) => Some(text.clone()),
-                Arg::Input(_) => None,
+                Arg::Input(_) | Arg::SavedPlan(_) => None,
             })
             .collect();
         let target = job.check_files(&fixed, trusted_uid)?;
+        for folder in &job.folders {
+            folders::resolve(folder, trusted_uid)?;
+        }
+        if let Some(preparation) = &job.preparation {
+            let fixed: Vec<String> = preparation
+                .args
+                .iter()
+                .filter_map(|arg| match arg {
+                    Arg::Fixed(text) => Some(text.clone()),
+                    Arg::Input(_) | Arg::SavedPlan(_) => None,
+                })
+                .collect();
+            preparation
+                .check_files(&fixed, trusted_uid)
+                .map_err(|e| format!("preparation: {e}"))?;
+        }
         Ok((job, target))
     }
 
@@ -176,20 +231,32 @@ impl Definition {
         if self.description.trim().is_empty() || self.description.chars().any(hidden) {
             return Err("description must be one line of visible text".into());
         }
+        if self.description.len() > MAX_DESCRIPTION {
+            return Err(format!(
+                "description is longer than {MAX_DESCRIPTION} bytes"
+            ));
+        }
+        if let Some(folder) = self.folders.iter().find(|f| !f.is_absolute()) {
+            return Err(format!("{} must be an absolute path", folder.display()));
+        }
         // An admin reads these names in a warning, so they can't be sentences.
         let odd = |a: &String| a.is_empty() || a.chars().any(|c| c.is_whitespace() || hidden(c));
         if self.accounts.is_empty() || self.accounts.iter().any(odd) {
             return Err("accounts must list at least one account, by names without spaces".into());
         }
-        if self.timeout_seconds == 0 || self.timeout_seconds > MAX_TIMEOUT {
-            return Err(format!(
-                "timeout_seconds must be between 1 and {MAX_TIMEOUT}"
-            ));
-        }
-        for path in [&self.executable, &self.cwd].into_iter().chain(&self.files) {
-            if !path.is_absolute() {
-                return Err(format!("{} must be an absolute path", path.display()));
+        check_program(
+            &self.executable,
+            &self.cwd,
+            &self.files,
+            self.timeout_seconds,
+        )?;
+        if let Some(preparation) = &self.preparation {
+            if !self.ask_every_time {
+                return Err("a preparation needs ask_every_time = true".into());
             }
+            preparation
+                .validate(&self.accounts)
+                .map_err(|e| format!("preparation: {e}"))?;
         }
         if self.inputs.len() > MAX_INPUTS {
             return Err(format!("a job can have {MAX_INPUTS} inputs at most"));
@@ -202,7 +269,8 @@ impl Definition {
             input.validate().map_err(|e| format!("input {name}: {e}"))?;
         }
         let mut used = HashSet::new();
-        for arg in &self.args {
+        let prepared = self.preparation.iter().flat_map(|p| &p.args);
+        for arg in self.args.iter().chain(prepared) {
             match arg {
                 Arg::Fixed(text) if text.contains('\0') => {
                     return Err("an argument contains a NUL character".into())
@@ -212,7 +280,20 @@ impl Definition {
                     used.insert(&arg.input);
                 }
                 Arg::Input(arg) => return Err(format!("there is no input {:?}", arg.input)),
+                Arg::SavedPlan(arg) if !arg.saved_plan => {
+                    return Err("saved_plan can only be true".into())
+                }
+                Arg::SavedPlan(_) => {}
             }
+        }
+        // A plan that only one of them knows would be reviewed and not used, or
+        // used and not made.
+        let prepared = self.preparation.as_ref().map_or(0, |p| plans(&p.args));
+        if plans(&self.args) != prepared || prepared > 1 {
+            return Err(
+                "saved_plan must be one argument of the preparation and one of the job, or of neither"
+                    .into(),
+            );
         }
         match self.inputs.keys().find(|name| !used.contains(name)) {
             Some(name) => Err(format!("the input {name} is not used in args")),
@@ -220,8 +301,22 @@ impl Definition {
         }
     }
 
-    /// The arguments with these inputs, each of them checked.
-    pub fn fill(&self, inputs: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+    /// Whether the preparation hands a file to the approved run.
+    pub fn saves_plan(&self) -> bool {
+        plans(&self.args) > 0
+    }
+
+    /// The inputs that only the preparation gets, so that the command that an
+    /// admin approves doesn't show them.
+    pub fn unseen_inputs(&self) -> impl Iterator<Item = &String> {
+        self.inputs.keys().filter(|name| {
+            let is = |arg: &Arg| matches!(arg, Arg::Input(arg) if arg.input == **name);
+            !self.args.iter().any(is)
+        })
+    }
+
+    /// Checks that these are the job's inputs, each with a value it allows.
+    pub fn check_inputs(&self, inputs: &BTreeMap<String, String>) -> Result<(), String> {
         if inputs.keys().any(|name| !self.inputs.contains_key(name)) {
             let names: Vec<&str> = self.inputs.keys().map(String::as_str).collect();
             return Err(match names.as_slice() {
@@ -237,58 +332,152 @@ impl Definition {
                 .check(value)
                 .map_err(|e| format!("input {name}: {e}"))?;
         }
-        Ok(self
-            .args
-            .iter()
-            .map(|arg| match arg {
-                Arg::Fixed(text) => text.clone(),
-                Arg::Input(arg) => inputs[&arg.input].clone(),
-            })
-            .collect())
+        Ok(())
     }
 
-    /// Checks that only root can change what a run uses: the program, what its
-    /// `#!` line starts, the folder, the listed files, each file or folder that
-    /// an argument names, and the folders programs are looked up in.
-    pub fn check_files(&self, args: &[String], trusted_uid: u32) -> Result<Target, String> {
-        let trusted = |path: &Path| {
-            trusted_path(path, trusted_uid)
-                .map_err(|e| format!("only root may be able to change what a job uses, but {e}"))
-        };
-        for dir in SECURE_PATH.split(':').map(Path::new) {
-            if dir.exists() {
-                trusted(dir)?;
-            }
-        }
-        let cwd = trusted(&self.cwd)?;
-        for file in &self.files {
-            // A folder would say nothing about the files in it.
-            if !trusted(file)?.is_file() {
-                return Err(format!("{} is not a regular file", file.display()));
-            }
-        }
-        let mut program = trusted(&self.executable)?;
-        // The kernel follows a few of these too.
-        for _ in 0..5 {
-            let Some(line) = first_line(&program)? else {
-                break;
-            };
-            let at = |e: String| format!("{}: {e}", program.display());
-            // `env` itself, and then what it finds.
-            let named = line.trim_start_matches("#!").split_whitespace().next();
-            trusted(Path::new(named.unwrap_or_default()))?;
-            let (next, _) = interpreter(&line).map_err(at)?;
-            program = trusted(&next)?;
-        }
-        for arg in args {
-            if let Some(why) = changeable_file(arg, &cwd, trusted_uid) {
-                return Err(format!(
-                    "only root may be able to change what a job uses, but {why}"
-                ));
-            }
-        }
-        Target::new(&self.executable, &cwd, trusted_uid)
+    /// The job's arguments with inputs that `check_inputs` allowed. Without a
+    /// path for the saved plan, that argument is left out.
+    pub fn fill(&self, inputs: &BTreeMap<String, String>, plan: Option<&str>) -> Vec<String> {
+        fill(&self.args, inputs, plan)
     }
+
+    /// Checks what the job itself uses. See `check_program_files`.
+    pub fn check_files(&self, args: &[String], trusted_uid: u32) -> Result<Target, String> {
+        check_program_files(&self.executable, &self.cwd, &self.files, args, trusted_uid)
+    }
+
+    /// The SHA-256 of each file that the job names, to notice between the
+    /// preparation and the approved run that one was replaced.
+    pub fn pins(&self, args: &[String]) -> Result<BTreeMap<PathBuf, String>, String> {
+        let named = args.iter().map(|arg| self.cwd.join(arg));
+        let named = named.filter(|path| path.is_file());
+        self.files
+            .iter()
+            .cloned()
+            .chain(named)
+            .map(|path| {
+                let real = path
+                    .canonicalize()
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                Ok((path, hash_file(&real)?))
+            })
+            .collect()
+    }
+}
+
+impl Preparation {
+    fn validate(&self, starters: &[String]) -> Result<(), String> {
+        let ok = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+        let name = &self.account;
+        // It becomes an argument of `sudo -u`.
+        if name.is_empty() || name.starts_with('-') || !name.chars().all(ok) {
+            return Err("account must be the name of a Linux account".into());
+        }
+        if name == "root" || starters.contains(name) {
+            return Err(format!(
+                "it can't run as {name}: it needs an account of its own, not root and none that starts the job"
+            ));
+        }
+        check_program(
+            &self.executable,
+            &self.cwd,
+            &self.files,
+            self.timeout_seconds,
+        )
+    }
+
+    pub fn fill(&self, inputs: &BTreeMap<String, String>, plan: Option<&str>) -> Vec<String> {
+        fill(&self.args, inputs, plan)
+    }
+
+    pub fn check_files(&self, args: &[String], trusted_uid: u32) -> Result<Target, String> {
+        check_program_files(&self.executable, &self.cwd, &self.files, args, trusted_uid)
+    }
+}
+
+fn plans(args: &[Arg]) -> usize {
+    let is = |arg: &&Arg| matches!(arg, Arg::SavedPlan(_));
+    args.iter().filter(is).count()
+}
+
+fn fill(args: &[Arg], inputs: &BTreeMap<String, String>, plan: Option<&str>) -> Vec<String> {
+    args.iter()
+        .filter_map(|arg| match arg {
+            Arg::Fixed(text) => Some(text.clone()),
+            Arg::Input(arg) => Some(inputs[&arg.input].clone()),
+            Arg::SavedPlan(_) => plan.map(str::to_owned),
+        })
+        .collect()
+}
+
+/// What holds for the job's program and for that of its preparation.
+fn check_program(
+    executable: &Path,
+    cwd: &Path,
+    files: &[PathBuf],
+    timeout_seconds: u64,
+) -> Result<(), String> {
+    if timeout_seconds == 0 || timeout_seconds > MAX_TIMEOUT {
+        return Err(format!(
+            "timeout_seconds must be between 1 and {MAX_TIMEOUT}"
+        ));
+    }
+    let files = files.iter().map(PathBuf::as_path);
+    for path in [executable, cwd].into_iter().chain(files) {
+        if !path.is_absolute() {
+            return Err(format!("{} must be an absolute path", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Checks that only root can change what a run uses: the program, what its
+/// `#!` line starts, the folder, the listed files, each file or folder that
+/// an argument names, and the folders programs are looked up in.
+fn check_program_files(
+    executable: &Path,
+    cwd: &Path,
+    files: &[PathBuf],
+    args: &[String],
+    trusted_uid: u32,
+) -> Result<Target, String> {
+    let trusted = |path: &Path| {
+        trusted_path(path, trusted_uid)
+            .map_err(|e| format!("only root may be able to change what a job uses, but {e}"))
+    };
+    for dir in SECURE_PATH.split(':').map(Path::new) {
+        if dir.exists() {
+            trusted(dir)?;
+        }
+    }
+    let cwd = trusted(cwd)?;
+    for file in files {
+        // A folder would say nothing about the files in it.
+        if !trusted(file)?.is_file() {
+            return Err(format!("{} is not a regular file", file.display()));
+        }
+    }
+    let mut program = trusted(executable)?;
+    // The kernel follows a few of these too.
+    for _ in 0..5 {
+        let Some(line) = first_line(&program)? else {
+            break;
+        };
+        let at = |e: String| format!("{}: {e}", program.display());
+        // `env` itself, and then what it finds.
+        let named = line.trim_start_matches("#!").split_whitespace().next();
+        trusted(Path::new(named.unwrap_or_default()))?;
+        let (next, _) = interpreter(&line).map_err(at)?;
+        program = trusted(&next)?;
+    }
+    for arg in args {
+        if let Some(why) = changeable_file(arg, &cwd, trusted_uid) {
+            return Err(format!(
+                "only root may be able to change what a job uses, but {why}"
+            ));
+        }
+    }
+    Target::new(executable, &cwd, trusted_uid)
 }
 
 /// The `#!` line of a script, with its end. `None` for other programs.
@@ -384,21 +573,22 @@ pub fn names(dir: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// Reads a job file from anywhere and checks everything but its inputs.
+/// Reads a job file from anywhere and checks everything but its inputs. This may
+/// take a while with large folders.
 pub fn check(file: &Path, trusted_uid: u32) -> Result<(Definition, String), String> {
     let (text, _) = read(file)?;
     let (job, _) = Definition::check(&text, trusted_uid)?;
+    folders::check(&job.folders, trusted_uid)?;
     Ok((job, text))
 }
 
-/// Adds the job in `file`, or replaces the one of the same name.
-pub fn install(file: &Path, dir: &Path, trusted_uid: u32) -> Result<Definition, String> {
-    let (job, text) = check(file, trusted_uid)?;
+/// Adds a job that `check` returned with its text, or replaces the one of the
+/// same name.
+pub fn install(job: &Definition, text: &str, dir: &Path, trusted_uid: u32) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     trusted_path(dir, trusted_uid)?;
     let path = path_of(dir, &job.name);
-    write_atomic(&path, text.as_bytes(), 0o644).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(job)
+    write_atomic(&path, text.as_bytes(), 0o644).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn remove(name: &str, dir: &Path) -> Result<(), String> {
@@ -438,10 +628,12 @@ pattern = "sha256:[0-9a-f]{64}|latest"
 "#;
 
     fn fill(job: &Definition, service: &str, digest: &str) -> Result<Vec<String>, String> {
-        job.fill(&BTreeMap::from([
+        let inputs = BTreeMap::from([
             ("service".to_owned(), service.to_owned()),
             ("digest".to_owned(), digest.to_owned()),
-        ]))
+        ]);
+        job.check_inputs(&inputs)?;
+        Ok(job.fill(&inputs, None))
     }
 
     #[test]
@@ -477,9 +669,15 @@ pattern = "sha256:[0-9a-f]{64}|latest"
         ] {
             assert!(fill(&job, "web", bad).is_err(), "{bad:?}");
         }
-        assert!(job.fill(&BTreeMap::new()).unwrap_err().contains("missing"));
+        assert!(job
+            .check_inputs(&BTreeMap::new())
+            .unwrap_err()
+            .contains("missing"));
         let more = ["service", "digest", "x"].map(|n| (n.to_owned(), "latest".to_owned()));
-        assert!(job.fill(&more.into()).unwrap_err().contains("no others"));
+        assert!(job
+            .check_inputs(&more.into())
+            .unwrap_err()
+            .contains("no others"));
     }
 
     #[test]
@@ -514,7 +712,8 @@ pattern = "sha256:[0-9a-f]{64}|latest"
             ("timeout_seconds = 60", ""),
             ("timeout_seconds", "cwd = \"x\"\ntimeout_seconds"),
             ("timeout_seconds", "files = [\"x\"]\ntimeout_seconds"),
-            ("timeout_seconds", "ask_every_time = true\ntimeout_seconds"),
+            ("timeout_seconds", "folders = [\"x\"]\ntimeout_seconds"),
+            ("timeout_seconds", "ask_every_tim = true\ntimeout_seconds"),
             ("{ input = \"digest\" }", "{ input = \"other\" }"),
             ("{ input = \"digest\" }", "\"x\""),
             ("{ input = \"digest\" }", "{ input = \"digest\", x = 1 }"),
@@ -530,6 +729,89 @@ pattern = "sha256:[0-9a-f]{64}|latest"
             let text = JOB.replacen(from, to, 1);
             assert_ne!(text, JOB);
             assert!(Definition::parse(&text).is_err(), "{from} -> {to}");
+        }
+    }
+
+    const PREPARED: &str = r#"
+name = "deploy"
+description = "Deploys a stack"
+executable = "/usr/bin/true"
+args = ["up", "--plan", { saved_plan = true }]
+accounts = ["bot"]
+timeout_seconds = 60
+ask_every_time = true
+
+[preparation]
+account = "preview"
+executable = "/usr/bin/true"
+args = ["preview", { input = "stack" }, "--save-plan", { saved_plan = true }]
+timeout_seconds = 30
+
+[inputs.stack]
+choices = ["dns", "ca"]
+"#;
+
+    #[test]
+    fn a_preparation_and_the_run_each_get_the_plan() {
+        let job = Definition::parse(PREPARED).unwrap();
+        let inputs = BTreeMap::from([("stack".to_owned(), "ca".to_owned())]);
+        job.check_inputs(&inputs).unwrap();
+        let preparation = job.preparation.as_ref().unwrap();
+        assert_eq!(
+            preparation.fill(&inputs, Some("/a")),
+            ["preview", "ca", "--save-plan", "/a"]
+        );
+        assert_eq!(job.fill(&inputs, Some("/b")), ["up", "--plan", "/b"]);
+        assert!(job.saves_plan());
+        assert_eq!(job.unseen_inputs().collect::<Vec<_>>(), ["stack"]);
+        Definition::check(PREPARED, me()).unwrap();
+        // It is optional.
+        let text = JOB.replace("timeout_seconds", "ask_every_time = true\ntimeout_seconds");
+        let job = Definition::parse(&text).unwrap();
+        assert!(job.ask_every_time && !job.saves_plan());
+        assert_eq!(job.unseen_inputs().count(), 0);
+    }
+
+    #[test]
+    fn a_malformed_preparation_is_refused() {
+        for (from, to) in [
+            ("ask_every_time = true", ""),
+            ("ask_every_time = true", "ask_every_time = false"),
+            ("\"preview\"\nexec", "\"root\"\nexec"),
+            ("\"preview\"\nexec", "\"bot\"\nexec"),
+            ("\"preview\"\nexec", "\"-x\"\nexec"),
+            ("\"preview\"\nexec", "\"#0\"\nexec"),
+            ("\"preview\"\nexec", "\"\"\nexec"),
+            ("account = \"preview\"", ""),
+            ("= 30", "= 0"),
+            ("timeout_seconds = 30", ""),
+            ("timeout_seconds = 30", "timeout_seconds = 30\ncwd = \"x\""),
+            ("timeout_seconds = 30", "timeout_seconds = 30\nx = 1"),
+            // Reviewed and not used, or used and not made.
+            ("\"--plan\", { saved_plan = true }", "\"x\""),
+            ("\"--save-plan\", { saved_plan = true }", "\"x\""),
+            ("{ saved_plan = true }", "{ saved_plan = false }"),
+            ("\"up\"", "{ saved_plan = true }"),
+            ("{ input = \"stack\" }", "{ input = \"other\" }"),
+            ("{ input = \"stack\" }", "\"dns\""),
+        ] {
+            let text = PREPARED.replacen(from, to, 1);
+            assert_ne!(text, PREPARED, "{from}");
+            assert!(Definition::parse(&text).is_err(), "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn a_replaced_file_has_another_pin() {
+        let (_dir, root, job) = on_disk();
+        std::fs::write(root.join("arg"), "a").unwrap();
+        let args = [root.join("arg").display().to_string(), "word".into()];
+        let before = job.pins(&args).unwrap();
+        assert_eq!(before.len(), 2);
+        for name in ["arg", "conf"] {
+            let last = job.pins(&args).unwrap();
+            std::fs::write(root.join(name), "b").unwrap();
+            assert_ne!(job.pins(&args).unwrap(), last, "{name}");
         }
     }
 
@@ -630,10 +912,14 @@ pattern = "sha256:[0-9a-f]{64}|latest"
         // The first line makes the file a script that installs itself.
         let text = format!("#!/usr/bin/workfort-sudo-approver install-job{JOB}");
         std::fs::write(&file, &text).unwrap();
-        install(&file, &jobs, me()).unwrap();
+        let add = || {
+            let (job, text) = check(&file, me())?;
+            install(&job, &text, &jobs, me())
+        };
+        add().unwrap();
         assert_eq!(names(&jobs).unwrap(), ["deploy"]);
         let first = load(&jobs, "deploy", me()).unwrap();
-        install(&file, &jobs, me()).unwrap();
+        add().unwrap();
         let second = load(&jobs, "deploy", me()).unwrap();
         assert_eq!(first.sha256, second.sha256);
         assert_ne!(first.version, second.version);
@@ -644,7 +930,7 @@ pattern = "sha256:[0-9a-f]{64}|latest"
         assert_eq!(second.version, format!("{}:{ino}:{s}.{ns}", second.sha256));
 
         std::fs::write(&file, text.replace("/usr/bin/true", "/no/such")).unwrap();
-        assert!(install(&file, &jobs, me()).is_err());
+        assert!(add().is_err());
         assert_eq!(load(&jobs, "deploy", me()).unwrap().sha256, first.sha256);
 
         std::fs::rename(jobs.join("deploy.toml"), jobs.join("other.toml")).unwrap();
@@ -657,11 +943,14 @@ pattern = "sha256:[0-9a-f]{64}|latest"
     }
 
     #[test]
-    fn the_example_in_the_docs_is_a_job_file() {
+    fn the_examples_in_the_docs_are_job_files() {
         let docs = include_str!("../../../docs/sudo-approver.md");
-        let start = docs.find("#!/usr/bin/workfort-sudo-approver").unwrap();
-        let text = docs[start..].split("```").next().unwrap();
-        let job = Definition::parse(text).unwrap();
-        assert_eq!(job.name, "deploy");
+        let names: Vec<String> = docs
+            .split("```toml\n")
+            .filter(|text| text.starts_with("#!/usr/bin/workfort-sudo-approver"))
+            .map(|text| Definition::parse(text.split("```").next().unwrap()))
+            .map(|job| job.unwrap().name)
+            .collect();
+        assert_eq!(names, ["deploy", "pulumi-up"]);
     }
 }

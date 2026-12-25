@@ -3,6 +3,7 @@
 
 use std::ffi::CString;
 
+use crate::logins;
 use nix::unistd::{getgrouplist, Gid, Group, Uid, User};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,9 @@ pub trait Accounts: Send + Sync {
     /// The names of all groups the account is in now, its primary one included.
     fn groups(&self, account: &Account) -> Result<Vec<String>, String>;
     fn group_exists(&self, name: &str) -> Result<bool, String>;
+    /// How someone other than root could use the account directly, one text for
+    /// each way. Whatever can't be found out counts as one.
+    fn direct_use(&self, account: &Account) -> Vec<String>;
 }
 
 /// The accounts of this machine, through NSS.
@@ -56,9 +60,8 @@ impl Accounts for SystemAccounts {
             if gid.as_raw() == 0 {
                 names.push("root".to_owned());
             }
-            if let Some(g) = Group::from_gid(gid).map_err(|e| fail(e.to_string()))? {
-                names.push(g.name);
-            }
+            let group = Group::from_gid(gid).map_err(|e| fail(e.to_string()))?;
+            names.push(group.map_or_else(|| format!("#{gid}"), |g| g.name));
         }
         Ok(names)
     }
@@ -67,5 +70,9 @@ impl Accounts for SystemAccounts {
         Group::from_name(name)
             .map(|g| g.is_some())
             .map_err(|e| format!("group {name}: {e}"))
+    }
+
+    fn direct_use(&self, account: &Account) -> Vec<String> {
+        logins::problems(account, &logins::Sources::default())
     }
 }

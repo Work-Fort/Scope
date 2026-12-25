@@ -402,6 +402,7 @@ fn the_wrapper_starts_and_lists_jobs() {
         "timeout_seconds = 1",
     );
     let account = ("ann", vec!["ann", "wheel"]);
+    m.accounts.lock().unwrap().remove(&ANN);
     m.accounts.lock().unwrap().insert(me(), account);
     let socket = m.path("socket");
     let listener = sudo_approver::server::bind(&socket).unwrap();
@@ -463,8 +464,21 @@ fn a_job_file_is_shown_in_full_when_an_agent_asks_to_install_it() {
     admin.answer(&id, "approve");
     assert_eq!(bot.wait(&id)["exit_code"], 0);
     assert_eq!(text(&bot.output(&id)), file);
-    // Switching a job on needs the Review window too.
+    // One that asks every time says so, and who prepares it.
     admin.expect("resolved");
+    let more = "= 30\nask_every_time = true\n[preparation]\naccount = \"guest\"\nexecutable = \"/usr/bin/true\"\ntimeout_seconds = 9";
+    let asks = file.replace("= 30", more);
+    bot.submit_with(json!({ "argv": [], "script": asks }));
+    let warnings = admin.expect("request")["warnings"].to_string();
+    assert!(
+        warnings.contains("an admin approves each run"),
+        "{warnings}"
+    );
+    assert!(warnings.contains("preparation runs as guest"), "{warnings}");
+    let agent = asks.replace("guest", "bot2");
+    let reply = bot.ask(json!({ "type": "submit", "cwd": "/", "argv": [], "script": agent }));
+    assert_eq!(reply["code"], "invalid", "{reply}");
+    // Switching a job on needs the Review window too.
     bot.submit(&[&installer, "job-on", "deploy"]);
     let request = admin.expect("request");
     assert_ne!(request["inline_approve"], true);
@@ -560,4 +574,31 @@ fn a_job_file_that_could_not_be_installed_is_refused_at_once() {
 
 fn lines(path: &Path) -> usize {
     std::fs::read_to_string(path).unwrap().lines().count()
+}
+
+#[test]
+fn everything_in_the_jobs_folders_is_checked_at_every_start() {
+    let m = Machine::new();
+    std::fs::create_dir_all(m.path("repo/deep")).unwrap();
+    std::fs::write(m.path("repo/deep/file"), "x").unwrap();
+    for (name, usual) in [
+        ("repo", 0o755),
+        ("repo/deep", 0o755),
+        ("repo/deep/file", 0o644),
+    ] {
+        mode(&m.path(name), usual);
+    }
+    let more = format!("timeout_seconds = 30\nfolders = [{:?}]", m.path("repo"));
+    m.job_with(&format!("echo x >> {}", m.path("ran").display()), &more);
+    let mut bot = m.connect(BOT);
+    let id = bot.started();
+    assert_eq!(bot.wait(&id)["state"], "completed");
+    mode(&m.path("repo/deep/file"), 0o666);
+    let id = bot.started();
+    let end = bot.wait(&id);
+    assert_eq!(end["state"], "not_run", "{end}");
+    let why = end["reason"].as_str().unwrap();
+    assert!(why.contains("deep/file is writable by others"), "{why}");
+    let ran = std::fs::read_to_string(m.path("ran")).unwrap();
+    assert_eq!(ran.lines().count(), 1);
 }

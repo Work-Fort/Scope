@@ -2,7 +2,7 @@
 //! The requests, who may do what with them, and what each connected admin is
 //! told. Callers are named by the user ID of their socket and nothing else.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -20,13 +20,14 @@ use crate::command::{one_line, prepare};
 use crate::config::{Config, RemoteConfig};
 use crate::devices::Devices;
 use crate::files::{random_id, sha256};
-use crate::jobs::Jobs;
+use crate::jobs::{Jobs, Ready, Started};
 use crate::keys::KeyStore;
 use crate::protocol::{
-    to_wire_json, Status, Stream, Submit, SudoApprovalErrorFrame, SudoApprovalFinishedFrame,
-    SudoApprovalRequestFrame, SudoApprovalResolvedFrame, Timestamp,
+    to_wire_json, RunResult, Status, Stream, Submit, SudoApprovalErrorFrame,
+    SudoApprovalFinishedFrame, SudoApprovalRequestFrame, SudoApprovalResolvedFrame, Timestamp,
 };
-use crate::store::{Phase, Record, Store};
+use crate::setup::preparation_account;
+use crate::store::{JobRequest, Phase, Record, Store};
 use crate::{remote, runner};
 
 /// Ended requests kept for each account, with their output: this many approved
@@ -101,6 +102,11 @@ pub(crate) fn audit(event: &str, record: Option<&Record>, more: serde_json::Valu
         line["argv"] = json!(r.argv);
         line["cwd"] = json!(r.target.cwd);
         line["script_sha256"] = json!(r.script_sha256);
+        if let Some(job) = &r.job {
+            line["job"] = json!(job.name);
+            line["inputs"] = json!(job.inputs);
+            line["details_sha256"] = json!(r.details_sha256);
+        }
     }
     audit_line(line);
 }
@@ -183,6 +189,26 @@ impl Service {
                 }),
                 _ => {}
             }
+        }
+        // A request and its job's run are stored one after the other, so the
+        // service may have stopped in between. Then neither goes on.
+        let mut waiting = self.jobs.open_runs();
+        let open = |r: &&Record| r.phase == Phase::Open && r.job.is_some();
+        let requests: Vec<String> = (state.records.values().filter(open))
+            .map(|r| r.id.clone())
+            .collect();
+        for id in &requests {
+            if !waiting.contains(id) {
+                self.end(&mut state, id, Phase::NotRun, |r| {
+                    r.reason = Some("the job's run is gone".into());
+                });
+            }
+        }
+        waiting.retain(|id| !requests.contains(id));
+        for id in waiting {
+            let why = "the service stopped before the job started";
+            self.jobs
+                .close(&id, RunResult::NotRun, Some(why.into()), None);
         }
     }
 
@@ -313,6 +339,10 @@ impl Service {
     fn try_submit(&self, uid: u32, submit: Submit) -> Result<(String, bool), Refusal> {
         let account = self.may_ask(uid)?;
         let prepared = prepare(&submit, self.trusted_uid).or_else(|e| refuse("invalid", e))?;
+        if let Some(name) = &prepared.preparation_account {
+            preparation_account(&self.config, &*self.accounts, name)
+                .or_else(|e| refuse("invalid", format!("the job file can't be installed: {e}")))?;
+        }
         let internal = |e: String| Refusal {
             code: "internal",
             message: format!("the request can't be stored: {e}"),
@@ -330,22 +360,16 @@ impl Service {
 
         let mut state = self.lock();
         self.expire(&mut state);
-        let mut open = 0;
-        for r in state.records.values() {
-            if r.phase == Phase::Open && r.uid == uid && r.requester == account.name {
-                if r.fingerprint == fingerprint {
-                    return Ok((r.id.clone(), true));
-                }
-                open += 1;
-            }
+        let same = |r: &&Record| {
+            r.phase == Phase::Open
+                && r.uid == uid
+                && r.requester == account.name
+                && r.fingerprint == fingerprint
+        };
+        if let Some(r) = state.records.values().find(same) {
+            return Ok((r.id.clone(), true));
         }
-        if open >= self.config.max_open_requests {
-            return refuse(
-                "too_many_open",
-                format!("{open} of your requests still wait for an answer; cancel one or wait"),
-            );
-        }
-        self.check_rate(&state, uid)?;
+        self.check_limits(&state, uid)?;
 
         let id = random_id().map_err(|e| internal(e.to_string()))?;
         let mut argv = vec![prepared.target.run_path.to_string_lossy().into_owned()];
@@ -356,7 +380,7 @@ impl Service {
         argv.extend(prepared.args);
         let limit = self.config.inline_approve_max_length;
         let created_at = Utc::now();
-        let mut record = Record {
+        let record = Record {
             id: id.clone(),
             uid,
             requester: account.name,
@@ -367,14 +391,13 @@ impl Service {
             target: prepared.target,
             argv,
             script_sha256,
+            job: None,
+            details_sha256: None,
             notify_agent_id: submit.notify_agent_id,
             warnings: prepared.warnings,
             fingerprint,
             created_at,
-            expires_at: self
-                .config
-                .expires_after_seconds
-                .map(|s| created_at + TimeDelta::seconds(s as i64)),
+            expires_at: self.expires_at(created_at),
             phase: Phase::Open,
             answered_by: None,
             answered_uid: None,
@@ -384,26 +407,132 @@ impl Service {
             finished_unacked: false,
             remote: None,
         };
-        let frame = request_frame(&self.host, &record, submit.script.clone());
-        let remote = self.remote_part(frame.clone()).map_err(internal)?;
-        let (bytes, remote) = remote.unzip();
+        self.announce(&mut state, record, submit.script.as_deref(), None)
+            .map_err(internal)?;
+        Ok((id, false))
+    }
+
+    fn expires_at(&self, created_at: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let after = self.config.expires_after_seconds?;
+        Some(created_at + TimeDelta::seconds(after as i64))
+    }
+
+    /// Stores a new request and shows it to the admins.
+    fn announce(
+        &self,
+        state: &mut State,
+        mut record: Record,
+        script: Option<&str>,
+        details: Option<&str>,
+    ) -> Result<(), String> {
+        let owned = |text: Option<&str>| text.map(str::to_owned);
+        let frame = request_frame(&self.host, &record, owned(script), owned(details));
+        let (bytes, remote) = self.remote_part(frame.clone())?.unzip();
         record.remote = remote;
         self.store
-            .create(&record, submit.script.as_deref(), bytes.as_deref())
-            .map_err(|e| internal(e.to_string()))?;
+            .create(&record, script, details, bytes.as_deref())
+            .map_err(|e| e.to_string())?;
         audit(
             "requested",
             Some(&record),
             json!({ "warnings": record.warnings }),
         );
         if let Some(line) = frame_line(&frame).filter(|_| self.config.local_approval) {
-            self.tell_admins(&mut state, &line);
+            self.tell_admins(state, &line);
         }
-        state.records.insert(id.clone(), record);
+        let uid = record.uid;
+        state.records.insert(record.id.clone(), record);
         state.remote_changed = true;
         self.changed.notify_all();
-        self.prune(&mut state, uid);
-        Ok((id, false))
+        self.prune(state, uid);
+        Ok(())
+    }
+
+    /// Starts a job. One that asks every time is prepared first, and then waits
+    /// as a request with the ID that this returns.
+    pub fn start_job(
+        self: &Arc<Self>,
+        uid: u32,
+        name: &str,
+        inputs: BTreeMap<String, String>,
+    ) -> Result<Started, Refusal> {
+        let may_ask = {
+            let mut state = self.lock();
+            self.expire(&mut state);
+            self.check_limits(&state, uid)
+        };
+        let started = self.jobs.start(uid, name, inputs, may_ask)?;
+        if started.asks {
+            let service = Arc::clone(self);
+            let id = started.id.clone();
+            let spawned = std::thread::Builder::new()
+                .name("prepare".into())
+                .spawn(move || {
+                    if let Some(ready) = service.jobs.prepare(&id) {
+                        service.ask_for_job(&id, ready);
+                    }
+                });
+            if let Err(e) = spawned {
+                let why = format!("the job can't be prepared: {e}");
+                self.jobs
+                    .end(&started.id, RunResult::NotRun, None, Some(why));
+            }
+        }
+        Ok(started)
+    }
+
+    fn ask_for_job(&self, id: &str, ready: Ready) {
+        let mut state = self.lock();
+        if !self.jobs.open(id) {
+            return;
+        }
+        let created_at = Utc::now();
+        let record = Record {
+            id: id.to_owned(),
+            uid: ready.uid,
+            requester: ready.account,
+            target: ready.target,
+            argv: ready.argv,
+            script_sha256: None,
+            job: Some(JobRequest {
+                name: ready.job,
+                inputs: ready.inputs,
+            }),
+            details_sha256: Some(sha256(ready.details.as_bytes())),
+            notify_agent_id: None,
+            warnings: ready.warnings,
+            // Always Review: the command alone doesn't say what it will do.
+            inline_approve: false,
+            // The job itself is busy, so there is no identical one.
+            fingerprint: id.to_owned(),
+            created_at,
+            expires_at: self.expires_at(created_at),
+            phase: Phase::Open,
+            answered_by: None,
+            answered_uid: None,
+            ended_at: None,
+            exit_code: None,
+            reason: None,
+            finished_unacked: false,
+            remote: None,
+        };
+        if let Err(e) = self.announce(&mut state, record, None, Some(&ready.details)) {
+            let why = format!("the request can't be stored: {e}");
+            self.jobs.close(id, RunResult::NotRun, Some(why), None);
+        }
+    }
+
+    /// Fails when the account may not make another request now.
+    fn check_limits(&self, state: &State, uid: u32) -> Result<(), Refusal> {
+        let is_open = |r: &&Record| r.phase == Phase::Open && r.uid == uid;
+        let open = state.records.values().filter(is_open).count();
+        if open >= self.config.max_open_requests {
+            return refuse(
+                "too_many_open",
+                format!("{open} of your requests still wait for an answer; cancel one or wait"),
+            );
+        }
+        self.check_rate(state, uid)
     }
 
     /// Fails when the account has made too many requests lately. Each one is a
@@ -472,6 +601,9 @@ impl Service {
 
     /// Withdraws a request that nobody has answered yet.
     pub fn cancel(&self, uid: u32, id: &str) -> Result<Status, Refusal> {
+        if let Some(stopping) = self.jobs.cancel(uid, id) {
+            return stopping;
+        }
         let mut state = self.lock();
         self.expire(&mut state);
         let record = self.own(&state, uid, id)?;
@@ -483,6 +615,7 @@ impl Service {
         next.ended_at = Some(Utc::now());
         self.commit(&mut state, next)?;
         audit("cancelled", state.records.get(id), json!({}));
+        self.close_job(&state, id);
         self.tell_resolved(&mut state, id, "cancelled");
         self.own(&state, uid, id).map(status_of)
     }
@@ -606,6 +739,7 @@ impl Service {
             next.finished_unacked = next.woken_from_here();
             self.commit(&mut state, next)?;
             audit("denied", state.records.get(id), detail);
+            self.close_job(&state, id);
             self.tell_resolved(&mut state, id, "denied");
             self.send_finished(&mut state);
             return Ok(());
@@ -656,6 +790,9 @@ impl Service {
         let Some(record) = self.lock().records.get(id).cloned() else {
             return;
         };
+        if record.job.is_some() {
+            return self.run_job(&record);
+        }
         let mut command = match self.recheck(&record) {
             Ok(command) => command,
             Err(why) => return self.not_run(id, why),
@@ -686,6 +823,54 @@ impl Service {
         });
     }
 
+    /// The same for the run of a job, which the jobs check and run.
+    fn run_job(&self, record: &Record) {
+        let id = &record.id;
+        let (run, target) = match self.jobs.begin(id, record.answered_by.clone()) {
+            Ok(begun) => begun,
+            Err(why) => return self.not_run(id, why),
+        };
+        {
+            let mut state = self.lock();
+            // As it is now: where it stands in Flow may have been noted since.
+            let mut next = state.records.get(id).unwrap_or(record).clone();
+            next.phase = Phase::Started;
+            if let Err(e) = self.commit(&mut state, next) {
+                drop(state);
+                let why = Some(e.message.clone());
+                self.jobs.end(id, RunResult::NotRun, None, why);
+                return self.not_run(id, e.message);
+            }
+        }
+        self.jobs.run(&run, &target);
+        let end = self.jobs.wait(record.uid, id, Duration::ZERO);
+        let mut state = self.lock();
+        let phase = match &end {
+            Ok(s) if s.state == RunResult::NotRun.as_str() => Phase::NotRun,
+            _ => Phase::Completed,
+        };
+        self.end(&mut state, id, phase, |r| match end {
+            Ok(status) => (r.exit_code, r.reason) = (status.exit_code, status.reason),
+            Err(e) => r.reason = Some(e.message),
+        });
+    }
+
+    /// Ends the run of a job whose request has ended without it.
+    fn close_job(&self, state: &State, id: &str) {
+        let Some(record) = state.records.get(id).filter(|r| r.job.is_some()) else {
+            return;
+        };
+        let result = match record.phase {
+            Phase::Denied => RunResult::Denied,
+            Phase::Expired => RunResult::Expired,
+            Phase::Cancelled => RunResult::Cancelled,
+            Phase::NotRun => RunResult::NotRun,
+            _ => return,
+        };
+        let by = record.answered_by.clone();
+        self.jobs.close(id, result, record.reason.clone(), by);
+    }
+
     /// The command, if the account, the program, the folder and the script are
     /// still what the admin approved.
     fn recheck(&self, record: &Record) -> Result<std::process::Command, String> {
@@ -697,9 +882,10 @@ impl Service {
         self.store.script(record)?;
         runner::command(&runner::Launch {
             sudo: &self.config.sudo_path,
+            user: "root",
             target: &record.target,
             args: &record.argv[1..],
-            output: &|stream| self.store.output_path(&record.id, stream),
+            output: Some(&|stream| self.store.output_path(&record.id, stream)),
             process: None,
         })
     }
@@ -748,6 +934,7 @@ impl Service {
             json!({ "result": phase, "exit_code": record.exit_code, "reason": record.reason }),
         );
         state.remote_changed = true;
+        self.close_job(state, id);
         self.changed.notify_all();
         if phase == Phase::Expired {
             self.tell_resolved(state, id, "expired");
@@ -805,10 +992,11 @@ impl Service {
 
     // ---- Messages to WorkFort --------------------------------------------
 
-    /// The request with the service's own copy of the script.
+    /// The request with the service's own copies of the script and the preview.
     fn request_frame(&self, record: &Record) -> Result<SudoApprovalRequestFrame, String> {
         let script = self.store.script(record)?;
-        Ok(request_frame(&self.host, record, script))
+        let details = self.store.details(record)?;
+        Ok(request_frame(&self.host, record, script, details))
     }
 
     fn request_line(&self, record: &Record) -> Option<String> {
@@ -886,7 +1074,12 @@ impl Service {
     }
 }
 
-fn request_frame(host: &str, record: &Record, script: Option<String>) -> SudoApprovalRequestFrame {
+fn request_frame(
+    host: &str,
+    record: &Record,
+    script: Option<String>,
+    details: Option<String>,
+) -> SudoApprovalRequestFrame {
     SudoApprovalRequestFrame {
         r#type: "request".into(),
         id: record.id.clone(),
@@ -901,8 +1094,7 @@ fn request_frame(host: &str, record: &Record, script: Option<String>) -> SudoApp
         expires_at: record.expires_at.map(timestamp),
         created_at: Some(timestamp(record.created_at)),
         notify_agent_id: record.notify_agent_id.clone(),
-        // There is no preparation step.
-        details: None,
+        details,
     }
 }
 

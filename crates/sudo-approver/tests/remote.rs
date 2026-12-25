@@ -572,6 +572,83 @@ fn three_invalid_answers_end_the_request() {
     ann.silent();
 }
 
+/// A job that asks every time, waiting in Flow.
+fn asked_in_flow(extra: &'static str) -> (Setup, String) {
+    let s = Setup::new(extra);
+    s.m.ask_job(PREVIEW, &s.m.apply());
+    let mut bot = s.m.connect(BOT);
+    let id = bot.asked();
+    let began = Instant::now();
+    while bot.state(&id) == "preparing" {
+        assert!(began.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.sync();
+    assert!(s.m.plan(&id).exists());
+    let request: Value = serde_json::from_slice(&s.flow.shown(0)).unwrap();
+    assert_eq!(request["id"], json!(id));
+    assert_ne!(request["inline_approve"], true);
+    let (sha, preview) = parts(&request);
+    assert_eq!(preview, "preview would change ca\n");
+    assert_eq!(sha, sha256(&std::fs::read(s.m.plan(&id)).unwrap()));
+    (s, id)
+}
+
+#[test]
+fn a_signed_approval_runs_a_job_with_its_plan() {
+    let (s, id) = asked_in_flow(REMOTE_ONLY);
+    s.approve(0, &s.phone);
+    let end = s.ends(&id);
+    assert_eq!(
+        (&end["state"], &end["answered_by"], &end["exit_code"]),
+        (&json!("completed"), &json!("ann"), &json!(0))
+    );
+    let applied = std::fs::read_to_string(s.m.path("applied")).unwrap();
+    assert_eq!(applied, "root ca preview would change ca\n");
+    assert!(!s.m.plan(&id).exists());
+    // The request still knows its item, which ended with the run.
+    assert_eq!(s.flow.steps(), ["completed"]);
+    let record = std::fs::read(s.m.record(&id)).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    assert_eq!(
+        (&record["remote"]["item"], &record["remote"]["closed"]),
+        (&json!("wi_0"), &json!(true))
+    );
+}
+
+#[test]
+fn a_signed_denial_ends_a_job_and_removes_its_plan() {
+    let (s, id) = asked_in_flow(REMOTE_ONLY);
+    let signature = signed(&s.phone, &s.flow.shown(0), "deny", |_| {});
+    s.flow.decide(0, "rejected", signature);
+    s.sync();
+    assert_eq!(s.ends(&id)["state"], "denied");
+    s.m.nothing_left(&id);
+    assert_eq!(s.flow.steps(), ["denied"]);
+    // The job is free again.
+    s.m.connect(BOT).asked();
+}
+
+#[test]
+fn three_invalid_answers_end_a_job_and_remove_its_plan() {
+    let (s, id) = asked_in_flow(REMOTE_ONLY);
+    for n in 1..=3 {
+        assert!(s.m.plan(&id).exists(), "{n}");
+        let forged = signed(&key(), &s.flow.shown(0), "approve", |_| {});
+        s.flow.decide(0, "approved", forged);
+        s.sync();
+    }
+    let end = s.ends(&id);
+    assert_eq!(end["state"], "not_run");
+    assert!(
+        end["reason"].as_str().unwrap().contains("not valid"),
+        "{end}"
+    );
+    s.m.nothing_left(&id);
+    assert_eq!(s.flow.steps(), ["not_run"]);
+    s.m.connect(BOT).asked();
+}
+
 #[test]
 fn requests_wait_while_flow_is_away_for_days() {
     let mut s = Setup::new(REMOTE_ONLY);

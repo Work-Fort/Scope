@@ -4,6 +4,11 @@
 //! `<state_dir>/job-state/<name>.json` says whether a job is on, and
 //! `<state_dir>/job-runs/<id>/` holds `run.json`, what the run printed
 //! (`stdout` and `stderr`) and which process it was (`process`).
+//!
+//! A run of a job that asks every time begins with its preparation, and then
+//! waits as a request of the same ID, which the service keeps. It counts as in
+//! progress all that time, so nothing else changes what it was prepared for.
+//! Until it ends, its folder has the saved plan (`plan`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::DirBuilder;
@@ -18,20 +23,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::accounts::{Account, Accounts};
-use crate::command::Target;
+use crate::command::{hidden, Target};
 use crate::config::Config;
-use crate::files::{only_changeable_by, random_id, write_atomic};
-use crate::job_file::{self, valid_name};
+use crate::files::{hash_file, only_changeable_by, random_id, sha256, write_atomic};
+use crate::folders;
+use crate::job_file::{self, valid_name, Definition, Loaded, Preparation};
+use crate::preparation::{capture, End, PlanFolder};
 use crate::process::{boot_id, Process};
-use crate::protocol::{JobInfo, JobRun, JobState, RunResult, Status, Stream};
+use crate::protocol::{JobInfo, JobRun, JobState, RunResult, Stage, Status, Stream, MAX_ARGV};
 use crate::runner;
 use crate::service::{audit_line, read_output, refuse, Refusal};
+use crate::setup::{preparation_account, unused_preparation_account};
 
 /// Ended runs kept for each job, with their output.
 const KEPT_PER_JOB: usize = 100;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Record {
+pub struct Record {
     #[serde(flatten)]
     run: JobRun,
     uid: u32,
@@ -41,6 +49,67 @@ struct Record {
     job_sha256: String,
     timeout_seconds: u64,
     boot_id: String,
+    /// When the job itself started, if that wasn't at once.
+    #[serde(default)]
+    began_at: Option<DateTime<Utc>>,
+    /// Only for a job that asks every time.
+    #[serde(default)]
+    asked: Option<Asked>,
+}
+
+/// What an admin approves, to compare it before the job runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Asked {
+    target: Target,
+    /// The SHA-256 of the files that the job names.
+    pins: BTreeMap<PathBuf, String>,
+    /// The hash of each folder that the job names, from before the preparation.
+    #[serde(default)]
+    folders: BTreeMap<PathBuf, String>,
+    plan_sha256: Option<String>,
+    answered_by: Option<String>,
+    /// The preparation is to stop.
+    #[serde(skip)]
+    cancel: bool,
+}
+
+pub struct Started {
+    pub id: String,
+    /// It has yet to be prepared and approved.
+    pub asks: bool,
+}
+
+/// A run that an admin can be asked about.
+pub struct Ready {
+    pub uid: u32,
+    pub account: String,
+    pub job: String,
+    pub inputs: BTreeMap<String, String>,
+    pub target: Target,
+    pub argv: Vec<String>,
+    /// What the job is, and what the preparation printed.
+    pub details: String,
+    pub warnings: Vec<String>,
+}
+
+/// Why nobody is asked.
+struct Unprepared {
+    result: RunResult,
+    why: String,
+    /// For the account that started the job.
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl From<String> for Unprepared {
+    fn from(why: String) -> Self {
+        Self {
+            result: RunResult::NotRun,
+            why,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -52,9 +121,7 @@ struct StoredState {
 }
 
 pub struct Jobs {
-    dir: PathBuf,
-    sudo: PathBuf,
-    admin_group: String,
+    config: Config,
     grace: Duration,
     accounts: Arc<dyn Accounts>,
     trusted_uid: u32,
@@ -90,9 +157,7 @@ impl Jobs {
         trusted_uid: u32,
     ) -> Result<Arc<Self>, String> {
         let jobs = Arc::new(Self {
-            dir: config.jobs_dir.clone(),
-            sudo: config.sudo_path.clone(),
-            admin_group: config.admin_group.clone(),
+            config: config.clone(),
             grace: Duration::from_secs(config.job_stop_seconds),
             accounts,
             trusted_uid,
@@ -101,6 +166,7 @@ impl Jobs {
             records: Mutex::default(),
             changed: Condvar::new(),
         });
+        jobs.remove_old_plan_folders();
         let boot = boot_id().map_err(|e| format!("the boot ID: {e}"))?;
         for entry in std::fs::read_dir(&jobs.runs).map_err(|e| e.to_string())? {
             let id = entry.map_err(|e| e.to_string())?.file_name();
@@ -122,21 +188,60 @@ impl Jobs {
         Ok(record)
     }
 
+    /// What preparations of an earlier service left.
+    fn remove_old_plan_folders(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.config.plans_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let ours = |n: &str| n.len() == 32 && n.chars().all(|c| c.is_ascii_hexdigit());
+            if name.to_str().is_some_and(ours) {
+                if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+                    eprintln!("can't remove {}: {e}", entry.path().display());
+                }
+            }
+        }
+    }
+
     /// Takes over a run of an earlier service. It is never started again.
     fn recover(self: &Arc<Self>, record: Record, boot: &str) -> Result<(), String> {
         let id = record.run.id.clone();
         let unfinished = record.run.result.is_none();
         let same_boot = record.boot_id == boot;
-        let ends_at = record.run.started_at + Duration::from_secs(record.timeout_seconds);
+        let began_at = record.began_at.unwrap_or(record.run.started_at);
+        let ends_at = began_at + Duration::from_secs(record.timeout_seconds);
+        let stage = record.run.stage;
         self.lock().insert(id.clone(), record);
         if !unfinished {
+            self.remove_plan(&id);
             return Ok(());
+        }
+        match stage {
+            // The service knows whether the request is still open.
+            Stage::Open => return Ok(()),
+            Stage::Preparing => {
+                let left = self
+                    .process(&self.preparing_path(&id))
+                    .filter(|_| same_boot);
+                let jobs = Arc::clone(self);
+                return std::thread::Builder::new()
+                    .name("job".into())
+                    .spawn(move || {
+                        if let Some(process) = left.filter(|p| p.is_running()) {
+                            process.stop(jobs.grace);
+                        }
+                        let why = "the service stopped before the job was prepared";
+                        jobs.end(&id, RunResult::NotRun, None, Some(why.into()));
+                    })
+                    .map(drop)
+                    .map_err(|e| format!("a preparation can't be stopped: {e}"));
+            }
+            Stage::Running => {}
         }
         // The process writes this itself before the program starts, so without
         // it nothing ran, unless the machine stopped before it was on disk.
-        let process = std::fs::read_to_string(self.process_path(&id))
-            .ok()
-            .and_then(|stat| Process::from_stat(&stat));
+        let process = self.process(&self.process_path(&id));
         let process = match process {
             Some(process) if same_boot && process.is_running() => process,
             None if same_boot => {
@@ -166,6 +271,30 @@ impl Jobs {
         self.runs.join(id).join("process")
     }
 
+    /// The process of the preparation.
+    fn preparing_path(&self, id: &str) -> PathBuf {
+        self.runs.join(id).join("prepare-process")
+    }
+
+    fn process(&self, path: &Path) -> Option<Process> {
+        let stat = std::fs::read_to_string(path).ok()?;
+        Process::from_stat(&stat)
+    }
+
+    fn plan_path(&self, id: &str) -> PathBuf {
+        self.runs.join(id).join("plan")
+    }
+
+    /// A plan is used once at most, and may have secrets.
+    fn remove_plan(&self, id: &str) {
+        match std::fs::remove_file(self.plan_path(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("can't remove the plan of job run {id}: {e}");
+            }
+            _ => {}
+        }
+    }
+
     fn output_path(&self, id: &str, stream: Stream) -> PathBuf {
         self.runs.join(id).join(stream.file_name())
     }
@@ -186,19 +315,21 @@ impl Jobs {
             || self
                 .accounts
                 .groups(account)
-                .is_ok_and(|groups| groups.contains(&self.admin_group))
+                .is_ok_and(|groups| groups.contains(&self.config.admin_group))
     }
 
     // ---- Starting --------------------------------------------------------
 
-    /// Starts a job right away and returns the run's ID.
+    /// Starts a job right away. One that asks every time is only accepted here
+    /// if `may_ask`, and then has to be prepared (`prepare`).
     pub fn start(
         self: &Arc<Self>,
         uid: u32,
         name: &str,
         inputs: BTreeMap<String, String>,
-    ) -> Result<String, Refusal> {
-        let result = self.try_start(uid, name, inputs);
+        may_ask: Result<(), Refusal>,
+    ) -> Result<Started, Refusal> {
+        let result = self.try_start(uid, name, inputs, may_ask);
         if let Err(e) = &result {
             // The name comes from the caller and may be anything.
             let job = valid_name(name).then_some(name);
@@ -214,15 +345,16 @@ impl Jobs {
         uid: u32,
         name: &str,
         inputs: BTreeMap<String, String>,
-    ) -> Result<String, Refusal> {
+        may_ask: Result<(), Refusal>,
+    ) -> Result<Started, Refusal> {
         let account = self.account(uid)?;
-        if !valid_name(name) || !job_file::path_of(&self.dir, name).exists() {
+        if !valid_name(name) || !job_file::path_of(&self.config.jobs_dir, name).exists() {
             return refuse("not_found", "there is no such job");
         }
         // Held from before the file is read, so that the version that is checked
         // and started is also the one whose state is looked up.
         let mut records = self.lock();
-        let loaded = job_file::load(&self.dir, name, self.trusted_uid)
+        let loaded = job_file::load(&self.config.jobs_dir, name, self.trusted_uid)
             .or_else(|e| refuse("broken_job", format!("the job file can't be used: {e}")))?;
         let job = &loaded.job;
         if !job.accounts.contains(&account.name) {
@@ -231,12 +363,34 @@ impl Jobs {
                 format!("{} may not start the job {name}", account.name),
             );
         }
-        let args = job.fill(&inputs).or_else(|e| refuse("invalid_input", e))?;
+        job.check_inputs(&inputs)
+            .or_else(|e| refuse("invalid_input", e))?;
+        let args = job.fill(&inputs, None);
         // Only root can change these files, so agents can't between now and the
         // moment the program reads them.
         let target = job
             .check_files(&args, self.trusted_uid)
             .or_else(|e| refuse("unsafe_files", e))?;
+        let asked = if job.ask_every_time {
+            may_ask?;
+            if let Some(preparation) = &job.preparation {
+                self.preparation_account(preparation, uid)
+                    .or_else(|e| refuse("broken_job", e))?;
+                preparation
+                    .check_files(&preparation.fill(&inputs, None), self.trusted_uid)
+                    .or_else(|e| refuse("unsafe_files", e))?;
+            }
+            Some(Asked {
+                target: target.clone(),
+                pins: job.pins(&args).or_else(|e| refuse("unsafe_files", e))?,
+                folders: BTreeMap::new(),
+                plan_sha256: None,
+                answered_by: None,
+                cancel: false,
+            })
+        } else {
+            None
+        };
 
         if !self.state(name, &loaded.version)?.enabled {
             return refuse("job_off", format!("an admin switched the job {name} off"));
@@ -244,12 +398,32 @@ impl Jobs {
         if let Some(running) = running(&records, name) {
             return refuse(
                 "already_running",
-                format!("the job {name} is running already, as {}", running.id),
+                match running.stage {
+                    Stage::Running => {
+                        format!("the job {name} is running already, as {}", running.id)
+                    }
+                    Stage::Preparing => {
+                        format!("the job {name} is being prepared already, as {}", running.id)
+                    }
+                    Stage::Open => format!(
+                        "the job {name} already waits for an admin, as {}: wait, or withdraw it with --cancel",
+                        running.id
+                    ),
+                },
             );
         }
         let id = random_id().or_else(internal)?;
         let mut argv = vec![target.run_path.to_string_lossy().into_owned()];
-        argv.extend(args);
+        let plan = self.plan_path(&id);
+        argv.extend(job.fill(&inputs, Some(&plan.to_string_lossy())));
+        // Together with the preview it must fit in one message.
+        if asked.is_some() && argv.iter().map(|a| a.len() + 1).sum::<usize>() > MAX_ARGV {
+            return refuse(
+                "broken_job",
+                format!("the job's command is longer than {MAX_ARGV} bytes"),
+            );
+        }
+        let asks = asked.is_some();
         let record = Record {
             run: JobRun {
                 id: id.clone(),
@@ -257,6 +431,11 @@ impl Jobs {
                 account: account.name,
                 inputs,
                 started_at: Utc::now(),
+                stage: if asks {
+                    Stage::Preparing
+                } else {
+                    Stage::Running
+                },
                 ended_at: None,
                 result: None,
                 exit_code: None,
@@ -267,6 +446,8 @@ impl Jobs {
             job_sha256: loaded.sha256,
             timeout_seconds: job.timeout_seconds,
             boot_id: boot_id().or_else(internal)?,
+            began_at: None,
+            asked,
         };
         let dir = self.runs.join(&id);
         let stored = DirBuilder::new()
@@ -279,39 +460,423 @@ impl Jobs {
             return internal(format!("the run can't be stored: {e}"));
         }
         audit_line(json!({
-            "event": "job_started", "id": id, "job": name, "uid": uid,
+            "event": if asks { "job_requested" } else { "job_started" },
+            "id": id, "job": name, "uid": uid,
             "account": record.run.account, "inputs": record.run.inputs,
             "argv": record.argv, "job_sha256": record.job_sha256,
         }));
         records.insert(id.clone(), record.clone());
         self.prune(&mut records, name);
         drop(records);
+        if asks {
+            return Ok(Started { id, asks });
+        }
 
         let jobs = Arc::clone(self);
         let run_id = id.clone();
+        let folders = loaded.job.folders;
         let spawned = std::thread::Builder::new()
             .name("job".into())
-            .spawn(move || jobs.run(&record, &target));
+            .spawn(move || {
+                // Here, because it may take a while and nothing else should wait.
+                match folders::check(&folders, jobs.trusted_uid) {
+                    Ok(()) => jobs.run(&record, &target),
+                    Err(why) => jobs.end(&record.run.id, RunResult::NotRun, None, Some(why)),
+                }
+            });
         if let Err(e) = spawned {
             let why = format!("the job can't be started: {e}");
             self.end(&run_id, RunResult::NotRun, None, Some(why));
         }
-        Ok(id)
+        Ok(Started { id, asks })
     }
 
-    fn run(&self, record: &Record, target: &Target) {
+    // ---- Asking every time -----------------------------------------------
+
+    fn preparation_account(&self, p: &Preparation, starter: u32) -> Result<Account, String> {
+        let account = preparation_account(&self.config, &*self.accounts, &p.account)?;
+        if account.uid == starter {
+            return Err(format!(
+                "{} starts the job, so it can't prepare it",
+                account.name
+            ));
+        }
+        Ok(account)
+    }
+
+    /// Runs the preparation, if the job has one. `None`: the run has ended, and
+    /// nobody is to be asked. Otherwise `open` or `end` has to follow.
+    pub fn prepare(&self, id: &str) -> Option<Ready> {
+        let mut record = self.lock().get(id).cloned()?;
+        let failed = match self.try_prepare(&mut record) {
+            Ok(ready) => return Some(ready),
+            Err(failed) => failed,
+        };
+        for (stream, data) in [
+            (Stream::Stdout, &failed.stdout),
+            (Stream::Stderr, &failed.stderr),
+        ] {
+            if let Err(e) = write_atomic(&self.output_path(id, stream), data, 0o600) {
+                eprintln!("can't store the output of job run {id}: {e}");
+            }
+        }
+        self.audit("job_preparation_failed", &record, json!(failed.why));
+        self.end(id, failed.result, None, Some(failed.why));
+        None
+    }
+
+    fn audit(&self, event: &str, record: &Record, detail: serde_json::Value) {
+        audit_line(json!({
+            "event": event, "id": record.run.id, "job": record.run.job, "uid": record.uid,
+            "account": record.run.account, "inputs": record.run.inputs, "detail": detail,
+        }));
+    }
+
+    fn try_prepare(&self, record: &mut Record) -> Result<Ready, Unprepared> {
+        let (loaded, target) = self.recheck(record)?;
+        let job = &loaded.job;
+        // Before the preparation reads them, so that a change meanwhile shows.
+        let folders = folders::hash(&job.folders, self.trusted_uid)?;
+        self.note(record, |asked| asked.folders = folders);
+        let mut printed = None;
+        let mut warnings = Vec::new();
+        if let Some(preparation) = &job.preparation {
+            let (text, plan) = self.run_preparation(record, preparation, job.saves_plan())?;
+            self.note(record, |asked| asked.plan_sha256 = plan);
+            if text.chars().any(|c| hidden(c) && !"\n\t".contains(c)) {
+                warnings.push("The preview contains control or invisible characters".to_owned());
+            }
+            printed = Some(text);
+            // The job's files may have been replaced meanwhile.
+            self.recheck(record)?;
+            self.recheck_folders(job, record)?;
+        }
+        let inputs = &record.run.inputs;
+        for name in job.unseen_inputs() {
+            warnings.push(format!(
+                "Only the preparation got this input, so the command doesn't show it: {name}={:?}",
+                inputs[name]
+            ));
+        }
+        let asked = record.asked.as_ref();
+        self.audit(
+            "job_prepared",
+            record,
+            json!({
+                "warnings": warnings,
+                "plan_sha256": asked.and_then(|a| a.plan_sha256.as_ref()),
+                "folders": asked.map(|a| &a.folders),
+            }),
+        );
+        Ok(Ready {
+            uid: record.uid,
+            account: record.run.account.clone(),
+            job: record.run.job.clone(),
+            inputs: inputs.clone(),
+            target,
+            argv: record.argv.clone(),
+            details: about(job, record) + &printed.unwrap_or_default(),
+            warnings,
+        })
+    }
+
+    /// Notes something about a run, here and in the caller's copy.
+    fn note(&self, record: &mut Record, change: impl FnOnce(&mut Asked)) {
+        let mut records = self.lock();
+        let current = records.get_mut(&record.run.id);
+        if let Some(asked) = current.and_then(|r| r.asked.as_mut()) {
+            change(asked);
+            record.asked = Some(asked.clone());
+        }
+    }
+
+    /// Runs the preparation as its account and returns what it printed. Its plan
+    /// is then stored where only root can change it, and its SHA-256 returned.
+    fn run_preparation(
+        &self,
+        record: &Record,
+        preparation: &Preparation,
+        saves_plan: bool,
+    ) -> Result<(String, Option<String>), Unprepared> {
+        let id = &record.run.id;
+        let inputs = &record.run.inputs;
+        let account = self.preparation_account(preparation, record.uid)?;
+        unused_preparation_account(&self.config, &*self.accounts, &account.name)?;
+        let target = preparation.check_files(&preparation.fill(inputs, None), self.trusted_uid)?;
+        let folder = saves_plan
+            .then(|| {
+                let parent = &self.config.plans_dir;
+                PlanFolder::new(parent, id, account.uid, self.trusted_uid)
+            })
+            .transpose()?;
+        let plan = folder.as_ref().map(PlanFolder::plan);
+        let plan = plan.as_ref().map(|p| p.to_string_lossy());
+        let args = preparation.fill(inputs, plan.as_deref());
+        let command = runner::command(&runner::Launch {
+            sudo: &self.config.sudo_path,
+            user: &account.name,
+            target: &target,
+            args: &args,
+            output: None,
+            process: Some(self.preparing_path(id)),
+        })?;
+        self.audit(
+            "job_preparation_started",
+            record,
+            json!({ "as": account.name, "program": target.run_path, "args": args }),
+        );
+        let cancelled = || {
+            let records = self.lock();
+            let asked = records.get(id).and_then(|r| r.asked.as_ref());
+            asked.is_none_or(|a| a.cancel)
+        };
+        let timeout = Duration::from_secs(preparation.timeout_seconds);
+        let captured = capture(command, timeout, self.grace, &cancelled)
+            .map_err(|e| format!("the preparation failed: {e}"))?;
+        let mut failed = Unprepared {
+            result: RunResult::NotRun,
+            why: String::new(),
+            stdout: Vec::new(),
+            stderr: captured.stderr,
+        };
+        failed.why = match captured.end {
+            End::Exited(0) => match String::from_utf8(captured.stdout) {
+                Ok(text) if text.trim().is_empty() => {
+                    "the preparation printed nothing, so there is nothing to review".into()
+                }
+                Ok(text) => {
+                    let plan = folder.map(|f| self.keep_plan(id, &f)).transpose()?;
+                    return Ok((text, plan));
+                }
+                Err(_) => "the preparation printed something that is not valid UTF-8 text".into(),
+            },
+            End::Exited(code) => {
+                failed.stdout = captured.stdout;
+                format!("the preparation failed with exit code {code}")
+            }
+            End::PrintedTooMuch => {
+                "the preparation printed more than 1 MiB: split the change into several smaller ones and request each one".into()
+            }
+            End::TimedOut => {
+                failed.result = RunResult::TimedOut;
+                "the preparation ran longer than its timeout_seconds and was stopped".into()
+            }
+            End::Cancelled => {
+                failed.result = RunResult::Cancelled;
+                "withdrawn during the preparation".into()
+            }
+        };
+        Err(failed)
+    }
+
+    /// Copies the plan to where the preparation's account can't reach it, and
+    /// returns its SHA-256.
+    fn keep_plan(&self, id: &str, folder: &PlanFolder) -> Result<String, String> {
+        let data = folder
+            .read()
+            .map_err(|e| format!("the preparation failed: {e}"))?;
+        write_atomic(&self.plan_path(id), &data, 0o400)
+            .map_err(|e| format!("the plan can't be stored: {e}"))?;
+        Ok(sha256(&data))
+    }
+
+    /// Whether the job's folders are as they were before the preparation. This
+    /// reads all of them, so don't hold the lock.
+    fn recheck_folders(&self, job: &Definition, record: &Record) -> Result<(), String> {
+        let asked = record.asked.as_ref().ok_or("the job doesn't ask")?;
+        let now = folders::hash(&job.folders, self.trusted_uid)?;
+        match now
+            .iter()
+            .find(|(f, sha)| asked.folders.get(*f) != Some(sha))
+        {
+            Some((folder, _)) => Err(format!(
+                "something in {} changed after the request was made",
+                folder.display()
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether everything but the folders is still as it was when the run was
+    /// requested. Returns the job, and its program as it is now.
+    fn recheck(&self, record: &Record) -> Result<(Loaded, Target), String> {
+        let name = &record.run.job;
+        let asked = record.asked.as_ref().ok_or("the job doesn't ask")?;
+        let loaded = {
+            // As in `try_start`.
+            let _records = self.lock();
+            let loaded = job_file::load(&self.config.jobs_dir, name, self.trusted_uid)
+                .map_err(|e| format!("the job file can't be used: {e}"))?;
+            if loaded.sha256 != record.job_sha256 {
+                return Err("the job file changed after the request was made".into());
+            }
+            let state = self.state(name, &loaded.version).map_err(|e| e.message)?;
+            if !state.enabled {
+                return Err(format!("an admin switched the job {name} off"));
+            }
+            loaded
+        };
+        let job = &loaded.job;
+        let account = self.account(record.uid).map_err(|e| e.message)?;
+        if account.name != record.run.account || !job.accounts.contains(&account.name) {
+            return Err("your account changed after the request was made".into());
+        }
+        job.check_inputs(&record.run.inputs)?;
+        let args = job.fill(&record.run.inputs, None);
+        let target = job.check_files(&args, self.trusted_uid)?;
+        if target != asked.target {
+            return Err("the job's program or folder changed after the request was made".into());
+        }
+        let pins = job.pins(&args)?;
+        if pins != asked.pins {
+            let changed = pins.iter().find(|(p, sha)| asked.pins.get(*p) != Some(sha));
+            let which =
+                changed.map_or("a file of the job".into(), |(p, _)| p.display().to_string());
+            return Err(format!("{which} changed after the request was made"));
+        }
+        Ok((loaded, target))
+    }
+
+    /// Marks a prepared run as one that waits for an answer. `false`: it was
+    /// withdrawn or can't be stored, and has ended.
+    pub fn open(&self, id: &str) -> bool {
+        let changed = self.change(id, |record| match &record.asked {
+            Some(asked) if !asked.cancel => {
+                record.run.stage = Stage::Open;
+                Ok(())
+            }
+            _ => Err((RunResult::Cancelled, "withdrawn".into())),
+        });
+        match changed {
+            Ok(_) => true,
+            Err((result, why)) => {
+                self.end(id, result, None, Some(why));
+                false
+            }
+        }
+    }
+
+    /// Changes a run that hasn't ended, on disk first.
+    fn change(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Record) -> Result<(), (RunResult, String)>,
+    ) -> Result<Record, (RunResult, String)> {
+        let mut records = self.lock();
+        let stale = || (RunResult::NotRun, "the run has ended already".to_owned());
+        let record = records.get(id).filter(|r| r.run.result.is_none());
+        let mut next = record.ok_or_else(stale)?.clone();
+        f(&mut next)?;
+        self.save(&next).map_err(|e| {
+            (
+                RunResult::NotRun,
+                format!("the change can't be stored: {e}"),
+            )
+        })?;
+        records.insert(id.to_owned(), next.clone());
+        self.changed.notify_all();
+        Ok(next)
+    }
+
+    /// Checks an approved run once more and marks it as started. After this,
+    /// `run` has to follow, and it never can a second time.
+    pub fn begin(&self, id: &str, answered_by: Option<String>) -> Result<(Record, Target), String> {
+        let record = self.lock().get(id).cloned();
+        let record = record
+            .filter(|r| r.run.result.is_none() && r.run.stage == Stage::Open)
+            .ok_or("the run doesn't wait for an answer any more")?;
+        // First, because it takes the longest.
+        let (loaded, _) = self.recheck(&record)?;
+        self.recheck_folders(&loaded.job, &record)?;
+        let (loaded, target) = self.recheck(&record)?;
+        let plan_sha256 = record.asked.as_ref().and_then(|a| a.plan_sha256.as_ref());
+        if loaded.job.saves_plan() {
+            let plan = self.plan_path(id);
+            only_changeable_by(&plan, self.trusted_uid)?;
+            if Some(&hash_file(&plan)?) != plan_sha256 {
+                return Err("the saved plan changed after the request was made".into());
+            }
+        }
+        let boot = boot_id().map_err(|e| e.to_string())?;
+        let record = self
+            .change(id, |record| {
+                if record.run.stage != Stage::Open {
+                    return Err((RunResult::NotRun, "it has started already".into()));
+                }
+                record.run.stage = Stage::Running;
+                record.began_at = Some(Utc::now());
+                record.boot_id = boot;
+                if let Some(asked) = &mut record.asked {
+                    asked.answered_by = answered_by;
+                }
+                Ok(())
+            })
+            .map_err(|(_, why)| why)?;
+        audit_line(json!({
+            "event": "job_started", "id": id, "job": record.run.job, "uid": record.uid,
+            "account": record.run.account, "inputs": record.run.inputs,
+            "argv": record.argv, "job_sha256": record.job_sha256,
+            "plan_sha256": record.asked.as_ref().and_then(|a| a.plan_sha256.as_ref()),
+            "approved_by": record.asked.as_ref().and_then(|a| a.answered_by.as_ref()),
+        }));
+        Ok((record, target))
+    }
+
+    /// Ends a run that waits for an answer and won't be run.
+    pub fn close(&self, id: &str, result: RunResult, why: Option<String>, by: Option<String>) {
+        {
+            let mut records = self.lock();
+            let Some(record) = records
+                .get_mut(id)
+                .filter(|r| r.run.result.is_none() && r.run.stage == Stage::Open)
+            else {
+                return;
+            };
+            if let Some(asked) = &mut record.asked {
+                asked.answered_by = by;
+            }
+        }
+        self.end(id, result, None, why);
+    }
+
+    /// Stops the preparation of the account's own run. `None` if there is none.
+    pub fn cancel(&self, uid: u32, id: &str) -> Option<Result<Status, Refusal>> {
+        let mut records = self.lock();
+        let run = &records.get(id)?.run;
+        if run.result.is_some() || run.stage != Stage::Preparing {
+            return None;
+        }
+        if let Err(e) = self.own(&records, uid, id) {
+            return Some(Err(e));
+        }
+        let record = records.get_mut(id)?;
+        record.asked.as_mut()?.cancel = true;
+        Some(Ok(status_of(record)))
+    }
+
+    /// The runs that wait for an answer.
+    pub fn open_runs(&self) -> Vec<String> {
+        let records = self.lock();
+        let open = |r: &&Record| r.run.result.is_none() && r.run.stage == Stage::Open;
+        let ids = records.values().filter(open).map(|r| r.run.id.clone());
+        ids.collect()
+    }
+
+    /// Starts the program of a run and stays until it has ended.
+    pub fn run(&self, record: &Record, target: &Target) {
         let id = &record.run.id;
         let started = runner::command(&runner::Launch {
-            sudo: &self.sudo,
+            sudo: &self.config.sudo_path,
+            user: "root",
             target,
             args: &record.argv[1..],
-            output: &|stream| self.output_path(id, stream),
+            output: Some(&|stream| self.output_path(id, stream)),
             process: Some(self.process_path(id)),
         })
         .and_then(|mut command| {
             command
                 .spawn()
-                .map_err(|e| format!("{} can't be started: {e}", self.sudo.display()))
+                .map_err(|e| format!("{} can't be started: {e}", self.config.sudo_path.display()))
         });
         let mut child = match started {
             Ok(child) => child,
@@ -362,12 +927,15 @@ impl Jobs {
     }
 
     /// This happened, so it counts even if it can't be stored.
-    fn end(&self, id: &str, result: RunResult, code: Option<i32>, reason: Option<String>) {
+    pub fn end(&self, id: &str, result: RunResult, code: Option<i32>, reason: Option<String>) {
         let mut records = self.lock();
         let Some(record) = records.get_mut(id) else {
             return;
         };
         let run = &mut record.run;
+        if run.result.is_some() {
+            return;
+        }
         run.result = Some(result);
         run.exit_code = code;
         run.reason = reason;
@@ -380,6 +948,7 @@ impl Jobs {
         if let Err(e) = self.save(record) {
             eprintln!("can't store job run {id}: {e}");
         }
+        self.remove_plan(id);
         self.changed.notify_all();
     }
 
@@ -454,12 +1023,12 @@ impl Jobs {
         if uid != 0 {
             return refuse("not_allowed", "only root can switch a job off or on");
         }
-        if !valid_name(name) || !job_file::path_of(&self.dir, name).exists() {
+        if !valid_name(name) || !job_file::path_of(&self.config.jobs_dir, name).exists() {
             return refuse("not_found", "there is no such job");
         }
         let _records = self.lock();
         // Off works for a broken file too.
-        let version = job_file::load(&self.dir, name, self.trusted_uid)
+        let version = job_file::load(&self.config.jobs_dir, name, self.trusted_uid)
             .map(|loaded| loaded.version)
             .unwrap_or_default();
         self.set_state(name, &version, enabled).map(drop)
@@ -471,18 +1040,20 @@ impl Jobs {
     pub fn list(&self, uid: u32) -> Result<Vec<JobInfo>, Refusal> {
         let account = self.account(uid)?;
         let all = self.sees_all(&account);
-        let names = job_file::names(&self.dir).or_else(internal)?;
+        let names = job_file::names(&self.config.jobs_dir).or_else(internal)?;
         let records = self.lock();
         let mut found = Vec::new();
         for name in names {
+            let busy = running(&records, &name);
             let mut info = JobInfo {
-                running: running(&records, &name).map(|r| r.id.clone()),
+                running: busy.map(|r| r.id.clone()),
+                stage: busy.map(|r| r.stage),
                 name,
                 state: None,
                 definition: None,
                 error: None,
             };
-            match job_file::load(&self.dir, &info.name, self.trusted_uid) {
+            match job_file::load(&self.config.jobs_dir, &info.name, self.trusted_uid) {
                 Ok(l) if all || l.job.accounts.contains(&account.name) => {
                     match self.state(&info.name, &l.version) {
                         Ok(state) => info.state = Some(state),
@@ -539,7 +1110,7 @@ impl Jobs {
         let deadline = Instant::now() + limit;
         let mut records = self.lock();
         loop {
-            let status = status_of(&self.own(&records, uid, id)?.run);
+            let status = status_of(self.own(&records, uid, id)?);
             let left = deadline.saturating_duration_since(Instant::now());
             if status.ended() || left.is_zero() {
                 return Ok(status);
@@ -564,6 +1135,25 @@ impl Jobs {
     }
 }
 
+/// What an admin reads above the preview. It comes first, so nothing that the
+/// preparation prints can pass for it.
+fn about(job: &Definition, record: &Record) -> String {
+    let mut text = format!("Job: {}\nDescription: {}\n", job.name, job.description);
+    for (name, value) in &record.run.inputs {
+        text += &format!("Input {name}: {value}\n");
+    }
+    if let Some(preparation) = &job.preparation {
+        let account = &preparation.account;
+        text += &format!("Preview made by the account: {account}\n");
+        let plan = record.asked.as_ref().and_then(|a| a.plan_sha256.as_ref());
+        if let Some(sha256) = plan {
+            text += &format!("SHA-256 of the saved plan: {sha256}\n");
+        }
+        text += &format!("\nWhat follows was printed by {account}:\n\n");
+    }
+    text
+}
+
 const UNKNOWN: &str = "the service stopped while the job ran: how it ended is unknown";
 
 fn running<'a>(records: &'a HashMap<String, Record>, job: &str) -> Option<&'a JobRun> {
@@ -577,12 +1167,16 @@ fn is_own(record: &Record, account: &Account) -> bool {
     record.uid == account.uid && record.run.account == account.name
 }
 
-fn status_of(run: &JobRun) -> Status {
+fn status_of(record: &Record) -> Status {
+    let run = &record.run;
     Status {
         id: run.id.clone(),
-        state: run.result.map_or("running", RunResult::as_str).into(),
+        state: run
+            .result
+            .map_or(run.stage.as_str(), RunResult::as_str)
+            .into(),
         exit_code: run.exit_code,
         reason: run.reason.clone(),
-        answered_by: None,
+        answered_by: record.asked.as_ref().and_then(|a| a.answered_by.clone()),
     }
 }

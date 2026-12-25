@@ -17,11 +17,13 @@ use sudo_approver::config::Config;
 use sudo_approver::server::connection;
 use sudo_approver::service::Service;
 
-pub const ANN: u32 = 1001;
-pub const BEN: u32 = 1002;
-pub const BOT: u32 = 2001;
-pub const BOT2: u32 = 2002;
-pub const GUEST: u32 = 3001;
+// Far from the user IDs that real accounts get: some tests give the account that
+// runs them (1001 on GitHub's runners) a made-up name next to these.
+pub const ANN: u32 = 4_000_001;
+pub const BEN: u32 = 4_000_002;
+pub const BOT: u32 = 4_000_003;
+pub const BOT2: u32 = 4_000_004;
+pub const GUEST: u32 = 4_000_005;
 
 pub type Table = Arc<Mutex<HashMap<u32, (&'static str, Vec<&'static str>)>>>;
 
@@ -53,6 +55,15 @@ impl Accounts for FakeAccounts {
     fn group_exists(&self, _: &str) -> Result<bool, String> {
         Ok(true)
     }
+    /// Someone with the made-up group `has-key` has a login key.
+    fn direct_use(&self, account: &Account) -> Vec<String> {
+        let groups = self.groups(account).unwrap_or_default();
+        let found = groups.contains(&"has-key".to_owned());
+        found
+            .then(|| "it has SSH keys".to_owned())
+            .into_iter()
+            .collect()
+    }
 }
 
 /// One machine: its accounts and files stay when the service restarts.
@@ -82,7 +93,7 @@ impl Machine {
         let sudo = dir.path().join("sudo");
         std::fs::write(
             &sudo,
-            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do [ \"$1\" != -u ] || export RUN_AS=\"$2\"; shift; done\nshift\nexec \"$@\"\n",
         )
         .unwrap();
         mode(&sudo, 0o755);
@@ -157,9 +168,10 @@ impl Machine {
 pub fn start(dir: &Path, accounts: &Table, extra: &str, repeat: Duration) -> Arc<Service> {
     let dir = dir.canonicalize().unwrap();
     let config = Config::parse(&format!(
-        "admin_group = \"wheel\"\nagent_accounts = [\"bot\", \"bot2\"]\nstate_dir = {:?}\njobs_dir = {:?}\nsudo_path = {:?}\n{extra}",
+        "admin_group = \"wheel\"\nagent_accounts = [\"bot\", \"bot2\"]\nstate_dir = {:?}\njobs_dir = {:?}\nplans_dir = {:?}\nsudo_path = {:?}\n{extra}",
         dir.join("state"),
         dir.join("jobs"),
+        dir.join("plans"),
         dir.join("sudo"),
     ))
     .unwrap();
@@ -252,4 +264,129 @@ pub fn text(output: &Value) -> String {
         .decode(data)
         .unwrap();
     String::from_utf8(data).unwrap()
+}
+
+// ---- A job that asks every time
+
+/// Prints a preview and saves it as the plan.
+pub const PREVIEW: &str = "echo \"$RUN_AS would change $1\" | tee \"$2\"";
+
+impl Machine {
+    /// Installs the job `up`: `prepare` gets the stack and where to save the
+    /// plan, `apply` the stack and the plan.
+    pub fn ask_job(&self, prepare: &str, apply: &str) {
+        let account = ("preview", vec!["preview"]);
+        assert_ne!(me(), 0, "these tests don't run as root");
+        let before = self.accounts.lock().unwrap().insert(me(), account);
+        assert!(
+            before.is_none_or(|a| a.0 == "preview"),
+            "a made-up account has the user ID of these tests"
+        );
+        let prepare = self.program("prepare", prepare);
+        let apply = self.program("apply", apply);
+        std::fs::write(self.path("Pulumi.yaml"), "x").unwrap();
+        mode(&self.path("Pulumi.yaml"), 0o644);
+        std::fs::create_dir_all(self.path("repo/src")).unwrap();
+        for name in ["repo", "repo/src"] {
+            mode(&self.path(name), 0o755);
+        }
+        for name in ["repo/index.ts", "repo/src/dns.ts"] {
+            std::fs::write(self.path(name), "x").unwrap();
+            mode(&self.path(name), 0o644);
+        }
+        self.install(&format!(
+            r#"
+name = "up"
+description = "Deploys a stack"
+executable = {apply:?}
+args = [{{ input = "stack" }}, {{ saved_plan = true }}]
+accounts = ["bot", "bot2"]
+files = [{:?}]
+folders = [{:?}]
+timeout_seconds = 30
+ask_every_time = true
+[preparation]
+account = "preview"
+executable = {prepare:?}
+args = [{{ input = "stack" }}, {{ saved_plan = true }}]
+timeout_seconds = 30
+[inputs.stack]
+choices = ["dns", "ca"]
+"#,
+            self.path("Pulumi.yaml"),
+            self.path("repo")
+        ));
+    }
+
+    pub fn install(&self, text: &str) {
+        std::fs::create_dir_all(self.path("jobs")).unwrap();
+        let file = self.path("jobs/up.toml");
+        let _ = std::fs::remove_file(&file);
+        std::fs::write(&file, text).unwrap();
+        mode(&file, 0o644);
+    }
+
+    pub fn edit_job(&self, from: &str, to: &str) {
+        let text = std::fs::read_to_string(self.path("jobs/up.toml")).unwrap();
+        assert!(text.contains(from), "{from}");
+        self.install(&text.replacen(from, to, 1));
+    }
+
+    pub fn plan(&self, id: &str) -> std::path::PathBuf {
+        self.path(&format!("state/job-runs/{id}/plan"))
+    }
+
+    /// Nothing of the plan is left, and the job never ran.
+    pub fn nothing_left(&self, id: &str) {
+        assert!(!self.plan(id).exists());
+        let folders = std::fs::read_dir(self.path("plans"));
+        assert_eq!(folders.map_or(0, |f| f.count()), 0);
+        assert!(!self.path("applied").exists());
+    }
+
+    /// An `apply` that leaves what it got in the file `applied`.
+    pub fn apply(&self) -> String {
+        format!(
+            "echo \"$RUN_AS $1 $(cat \"$2\")\" >> {}; echo done",
+            self.path("applied").display()
+        )
+    }
+}
+
+impl Client {
+    pub fn up(&mut self) -> Value {
+        self.ask(json!({ "type": "job_start", "job": "up", "inputs": { "stack": "ca" } }))
+    }
+    pub fn asked(&mut self) -> String {
+        let reply = self.up();
+        assert_eq!(
+            (&reply["type"], &reply["asks"]),
+            (&json!("job_started"), &json!(true))
+        );
+        reply["id"].as_str().unwrap().to_owned()
+    }
+    /// Starts the job, and expects that it ends before anyone is asked.
+    pub fn unprepared(&mut self, why: &str) -> String {
+        let id = self.asked();
+        let end = self.wait(&id);
+        assert!(end["reason"].as_str().unwrap_or("").contains(why), "{end}");
+        assert!(
+            end["state"] == "not_run" || end["state"] == "timed_out",
+            "{end}"
+        );
+        id
+    }
+}
+
+/// The start of what an admin reads about the job `up` of `ask_job`.
+pub const ABOUT: &str = "Job: up\nDescription: Deploys a stack\nInput stack: ca\nPreview made by the account: preview\nSHA-256 of the saved plan: ";
+/// What separates it from the preview.
+pub const PRINTED: &str = "\n\nWhat follows was printed by preview:\n\n";
+
+/// The SHA-256 of the plan and the preview, as an admin reads them.
+pub fn parts(request: &Value) -> (String, String) {
+    let details = request["details"].as_str().unwrap();
+    let rest = details.strip_prefix(ABOUT).expect(details);
+    let (sha, preview) = rest.split_once(PRINTED).expect(details);
+    (sha.to_owned(), preview.to_owned())
 }

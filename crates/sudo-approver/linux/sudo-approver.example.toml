@@ -38,6 +38,9 @@
 # Each is owned by root and writable by root only.
 #jobs_dir = "/etc/workfort/sudo-jobs"
 
+# Where the preparation of a job that asks every time writes its plan.
+#plans_dir = "/run/workfort-sudo-approver/plans"
+
 # How long a job that ran out of time has to end by itself before it is killed.
 #job_stop_seconds = 10
 

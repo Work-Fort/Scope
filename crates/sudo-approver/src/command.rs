@@ -34,6 +34,8 @@ pub struct Prepared {
     pub warnings: Vec<String>,
     /// Whether the notification may offer Approve, the limit on length aside.
     pub plain: bool,
+    /// The account that would prepare the job that this installs.
+    pub preparation_account: Option<String>,
 }
 
 impl Target {
@@ -154,10 +156,13 @@ pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
         }
     };
     let target = Target::new(&program, &cwd, trusted_uid)?;
+    let mut preparation_account = None;
     match &submit.script {
         Some(script) if is_approver(&target) => {
             let action = interpreter_arg.as_deref();
-            warnings.extend(job_warnings(script, action, &args, trusted_uid)?);
+            let (job, about) = job_warnings(script, action, &args, trusted_uid)?;
+            warnings.extend(about);
+            preparation_account = job.preparation.map(|p| p.account);
         }
         Some(_) => {}
         None => warnings.extend(program_warning(&target)),
@@ -187,6 +192,7 @@ pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
         args,
         warnings,
         plain,
+        preparation_account,
     })
 }
 
@@ -356,7 +362,7 @@ fn job_warnings(
     action: Option<&str>,
     args: &[String],
     trusted_uid: u32,
-) -> Result<Vec<String>, String> {
+) -> Result<(Definition, Vec<String>), String> {
     if action != Some("install-job") || !args.is_empty() {
         return Err(format!(
             "a script for {APPROVER} must be a job file with install-job in its #! line, and takes no arguments"
@@ -364,13 +370,26 @@ fn job_warnings(
     }
     let (job, target) = Definition::check(script, trusted_uid)
         .map_err(|e| format!("the job file can't be installed: {e}"))?;
-    let mut warnings = vec![format!(
-        "This installs the job {}. {} can then run it as root at any time, without asking",
-        job.name,
-        job.accounts.join(", ")
-    )];
+    let accounts = job.accounts.join(", ");
+    let mut warnings = vec![if job.ask_every_time {
+        format!(
+            "This installs the job {}. {accounts} can then ask to run it as root, and an admin approves each run",
+            job.name
+        )
+    } else {
+        format!(
+            "This installs the job {}. {accounts} can then run it as root at any time, without asking",
+            job.name
+        )
+    }];
+    if let Some(preparation) = &job.preparation {
+        warnings.push(format!(
+            "The job's preparation runs as {} at any time, without asking, and says what the admin sees",
+            preparation.account
+        ));
+    }
     warnings.extend(program_warning(&target).map(|w| format!("The job's program {w}")));
-    Ok(warnings)
+    Ok((job, warnings))
 }
 
 /// Warns about a program that can do anything, whatever the command looks like.

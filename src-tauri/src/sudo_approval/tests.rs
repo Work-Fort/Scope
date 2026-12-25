@@ -12,8 +12,9 @@ use sudo_approver::config::Config;
 use sudo_approver::files::sha256;
 use sudo_approver::keys::verify;
 use sudo_approver::protocol::{
-    to_wire_json, RemoteApprovalRequest, Submit, SudoApprovalErrorFrame, SudoApprovalFinishedFrame,
-    SudoApprovalRequestFrame, MAX_SCRIPT,
+    from_wire_json, to_wire_json, RemoteApprovalRequest, Submit, SudoApprovalErrorFrame,
+    SudoApprovalFinishedFrame, SudoApprovalRequestFrame, MAX_ARGV, MAX_DETAILS, MAX_LINE,
+    MAX_SCRIPT,
 };
 use sudo_approver::service::Service;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -51,6 +52,9 @@ impl Accounts for FakeAccounts {
     }
     fn group_exists(&self, _: &str) -> Result<bool, String> {
         Ok(true)
+    }
+    fn direct_use(&self, _: &Account) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -289,6 +293,28 @@ async fn the_largest_script_arrives_whole_and_needs_review() {
     );
     assert!(!detail.warning_texts.is_empty());
     assert_eq!(m.service.status(BOT, &id).unwrap().state, "open");
+}
+
+#[test]
+fn a_preview_a_little_over_the_limit_arrives_whole() {
+    // The service writes a few lines above what the preparation may print, and
+    // JSON writes each of these characters as six.
+    let about = "Input: x\n".repeat(3000);
+    let details = about + &"\u{1}".repeat(MAX_DETAILS);
+    let sent = SudoApprovalRequestFrame {
+        r#type: "request".into(),
+        argv: vec!["\u{1}".repeat(MAX_ARGV)],
+        details: Some(details.clone()),
+        inline_approve: false,
+        ..frame("1")
+    };
+    let line = to_wire_json(&sent).unwrap();
+    // Another machine's request comes back in Base64 to be signed.
+    assert!((line.len() as u64) * 4 / 3 + 1024 < MAX_LINE);
+    let mut a = approvals(&[]);
+    a.request(from_wire_json(&line).unwrap());
+    let shown = a.detail("1").unwrap();
+    assert!(shown.details == Some(details), "the preview changed");
 }
 
 fn frame(id: &str) -> SudoApprovalRequestFrame {
