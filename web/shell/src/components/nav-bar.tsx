@@ -16,6 +16,7 @@ import { clearPreferencesSession } from '../lib/preferences';
 import { onOpenSettingsRequest } from '../stores/settings-request';
 import { clearFortLocation } from '../lib/last-location';
 import AppLauncher from './app-launcher';
+import DownloadIndicator from './download-indicator';
 import NotificationBell from './notification-bell';
 import SettingsDialog, { type SettingsTab } from './settings-dialog';
 import { dragRegion } from '../lib/drag-region';
@@ -123,6 +124,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       <AppLauncher />
     </void-brand>,
     <void-spacer data-tauri-drag-region={dragRegion} />,
+    <DownloadIndicator />,
     <NotificationBell />,
   ];
 

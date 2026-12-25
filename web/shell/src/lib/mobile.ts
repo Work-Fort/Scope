@@ -183,9 +183,16 @@ export function isAndroid(): boolean {
   return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid);
 }
 
-/** Tauri on a desktop OS (Linux/macOS/Windows), not the Android app. */
+/** The iOS app. An iPad may call itself a Mac, but Macs have no touch screen. */
+export function isTauriIos(): boolean {
+  if (!isTauri() || isAndroid()) return false;
+  const { userAgent, maxTouchPoints } = navigator;
+  return /iPhone|iPad|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1);
+}
+
+/** Tauri on a desktop OS (Linux/macOS/Windows), not a phone or tablet app. */
 export function isTauriDesktop(): boolean {
-  return isTauri() && !isAndroid();
+  return isTauri() && !isAndroid() && !isTauriIos();
 }
 
 async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -355,6 +362,50 @@ export async function dismissAppUpdate(version?: string): Promise<AppUpdateState
   if (!isTauriDesktop()) return null;
   return invokeTauri<AppUpdateState>('dismiss_app_update', { version: version ?? null });
 }
+
+// ── Downloads: desktop and iOS (`media_download/in_app.rs`) ─────────────────
+
+export interface MediaDownload {
+  id: number;
+  /** Unknown until the server answered. */
+  name: string | null;
+  state: 'running' | 'finished' | 'failed' | 'cancelled';
+  downloaded: number;
+  total: number | null;
+  /** Null while not measured yet, reconnecting or stalled. */
+  bytes_per_sec: number | null;
+  /** Where the file was saved, once finished. */
+  path: string | null;
+  /** Why it failed. */
+  reason: string | null;
+  retryable: boolean;
+}
+
+export interface MediaDownloads {
+  /** Goes up with every change. */
+  revision: number;
+  /** Newest first. */
+  downloads: MediaDownload[];
+}
+
+/** Emitted with the new `MediaDownloads` whenever a download changes. */
+export const MEDIA_DOWNLOAD_EVENT = 'workfort://media-download';
+
+/** True where the shell shows downloads. The browser and Android do it themselves. */
+export const showsMediaDownloads = (): boolean => isTauri() && !isAndroid();
+
+export async function listMediaDownloads(): Promise<MediaDownloads | null> {
+  if (!showsMediaDownloads()) return null;
+  return invokeTauri<MediaDownloads | null>('list_media_downloads');
+}
+
+/** Each resolves to false when the download is no longer in a state for it. */
+export const cancelMediaDownload = (id: number): Promise<boolean> => invokeTauri('cancel_media_download', { id });
+export const retryMediaDownload = (id: number): Promise<boolean> => invokeTauri('retry_media_download', { id });
+export const dismissMediaDownload = (id: number): Promise<boolean> => invokeTauri('dismiss_media_download', { id });
+
+/** Desktop only: shows a finished download in the file manager. Rejects with a text for the user. */
+export const revealMediaDownload = (id: number): Promise<void> => invokeTauri('reveal_media_download', { id });
 
 // ── Local WorkFort stack & runtime updates (`local/updates.rs`) ──────────
 
@@ -1140,7 +1191,7 @@ export function createWorkFortProviderSignIn(
  * saving a file doesn't depend on how the webview treats new windows. Rust saves
  * the file behind the loopback address instead of following it, and never opens
  * that address in the browser (`external_links.rs`, `media_download.rs`). On
- * Android `navigate` hands the address to Rust directly ({@link openLink}).
+ * Android and iOS `navigate` hands the address to Rust directly ({@link openLink}).
  */
 export function installMediaLinkHandler(
   media: WorkFortMedia,
@@ -1302,9 +1353,9 @@ export function installTauriShims(): void {
     .then((info) => {
       const media = createWorkFortMedia(info);
       window.__WORKFORT_MEDIA__ = media;
-      // Android has no Rust side that catches the navigation: hand the file
-      // to Rust, which saves it to Downloads (`media_download.rs`).
-      installMediaLinkHandler(media, isAndroid() ? openLink : undefined);
+      // Android and iOS have no Rust side that catches the navigation: hand
+      // the file to Rust, which saves it (`media_download.rs`).
+      installMediaLinkHandler(media, isTauriDesktop() ? undefined : openLink);
     })
     .catch((e) => console.error('Media proxy unavailable; attachments will not work:', e));
   const portOrTimeout = Promise.race([

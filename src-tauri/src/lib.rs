@@ -31,7 +31,6 @@ mod linux_video;
 #[cfg(desktop)]
 mod local;
 mod loopback;
-#[cfg(any(desktop, target_os = "android"))]
 mod media_download;
 mod media_proxy;
 #[cfg(desktop)]
@@ -485,6 +484,16 @@ pub fn run() {
             app_update::check_for_app_update,
             #[cfg(desktop)]
             app_update::dismiss_app_update,
+            #[cfg(not(target_os = "android"))]
+            media_download::in_app::list_media_downloads,
+            #[cfg(not(target_os = "android"))]
+            media_download::in_app::cancel_media_download,
+            #[cfg(not(target_os = "android"))]
+            media_download::in_app::retry_media_download,
+            #[cfg(not(target_os = "android"))]
+            media_download::in_app::dismiss_media_download,
+            #[cfg(desktop)]
+            media_download::in_app::reveal_media_download,
             #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_summary,
             #[cfg(target_os = "linux")]
@@ -617,6 +626,8 @@ pub fn run() {
             #[cfg(target_os = "android")]
             android_bell::BELL.attach(app.handle().clone(), state.clone());
             app.manage(state);
+            #[cfg(not(target_os = "android"))]
+            app.manage(media_download::in_app::Downloads::default());
             // No download runs yet: `.part` files are leftovers of a killed run.
             #[cfg(target_os = "android")]
             media_download::android::sweep(app.handle());

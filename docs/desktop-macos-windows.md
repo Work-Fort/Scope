@@ -20,6 +20,7 @@ checked on real machines before GA.
 | OIDC callback | loopback `http://127.0.0.1:<port>/auth/callback` (RFC 8252) | same | same (binding `127.0.0.1` raises no firewall prompt) |
 | Native toasts | `notify-rust`, click opens the route | plugin toast, click not routed (gap) | plugin toast, click not routed (gap) |
 | Critical notifications | pinned toast (critical urgency, no timeout) until clicked, closed or read elsewhere; window attention; repeats | plugin toast, not pinned (gap); Dock icon bounces until focused; repeats | plugin toast, not pinned (gap); taskbar button flashes until focused; repeats |
+| Download progress outside the window | launcher entry (`com.canonical.Unity.LauncherEntry` over D-Bus, `workfort.desktop`; KDE and GNOME docks) | Dock icon; unknown size shows an empty bar | taskbar button |
 | Clock hour cycle | GNOME `clock-format`, else `LC_TIME` `t_fmt` | `AppleICUForce24HourTime` / `AppleICUForce12HourTime`, else the locale's short time pattern (CoreFoundation) | `LOCALE_STIMEFORMAT` of the user locale |
 | Time zone offsets | libc `localtime_r` (system tzdata) | libc `localtime_r` (system tzdata) | `SystemTimeToTzSpecificLocalTimeEx` on the active dynamic zone (Windows Update rules) |
 | Time zone name | `$TZ`, else `/etc/localtime` → `zoneinfo/...` | `$TZ`, else `/etc/localtime` → `/var/db/timezone/zoneinfo/...` | zone key name (e.g. `Mountain Standard Time`) → IANA via CLDR `windowsZones` (territory `001`) |
@@ -42,6 +43,11 @@ Code:
   Alberta (`Mountain Standard Time`) reports `America/Denver`, while the
   offsets still follow Windows' own rules (UTC-6 year-round once Windows
   ships the change).
+- Downloads: `src-tauri/src/media_download/in_app.rs`, shared with iOS; the
+  progress outside the window: `in_app/taskbar.rs`. iOS saves to the app's Documents
+  folder, has neither notifications nor "Show in folder", and needs
+  `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` in its
+  `Info.plist`, once `src-tauri/gen/apple` exists, for the Files app to show it.
 - Decorations: `create_main_window` in `src-tauri/src/lib.rs`.
 
 ### Native toasts
@@ -307,6 +313,9 @@ standard, non-admin user on Windows), with the release installers.
       WebView only when the two disagree.
 - [ ] Notifications: a toast appears for a new mention (click routing is a
       known gap, see "Native toasts").
+- [ ] Downloads: a large attachment shows progress in the top bar and on the
+      Dock icon / taskbar button, which clears at the end; Cancel, Retry and
+      Show in folder work.
 - [ ] Corporate network: behind a system proxy with a custom root CA, sign-in
       and chat work without `HTTPS_PROXY` set.
 - [ ] Local mode: preflight finds Docker Desktop, OrbStack, Colima and Podman

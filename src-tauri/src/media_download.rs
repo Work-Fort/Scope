@@ -3,7 +3,7 @@
 //! A click on a signed media link would navigate the app's only window to the
 //! file. `external_links.rs` refuses every navigation to the loopback media
 //! proxy (`media_proxy.rs`) and hands the address to [`start`], which streams
-//! the file to the Downloads folder.
+//! the file to the Downloads folder (on iOS, the app's Documents folder).
 //!
 //! Transfers go through Scope's own client (never Android's `DownloadManager`,
 //! which runs in another process and can neither trust a fort's private CA nor
@@ -11,9 +11,9 @@
 //! `If-Range` when the server advertises `Accept-Ranges: bytes`, with bounded
 //! exponential backoff ([`Retry`]).
 //!
-//! On desktop the file goes straight to the Downloads folder and a desktop
-//! notification tells the result. Android apps cannot write there directly:
-//! the file is streamed to the app's cache while `MediaDownloadService`
+//! On desktop the file goes straight to the Downloads folder, on iOS to the
+//! app's Documents folder, and the shell shows the progress ([`in_app`]).
+//! Android apps cannot write to Downloads directly: the file is streamed to the app's cache while `MediaDownloadService`
 //! (Kotlin) shows a progress notification with a Cancel button; then
 //! `MediaDownloads.kt` moves it to Downloads through `MediaStore` and posts a
 //! completion (or failure + Retry) notification. Cancel and Retry come back
@@ -37,10 +37,17 @@ use tokio::time::Instant;
 use crate::media_proxy;
 use crate::proxy::AppState;
 
+#[cfg(not(target_os = "android"))]
+pub mod in_app;
+
 const FALLBACK_NAME: &str = "download";
 /// Longest file name, in bytes (most file systems allow 255).
 const MAX_NAME: usize = 200;
-/// Suffix of files still being written.
+/// Suffix of files still being written. Except on Android they are in a folder
+/// the user sees; on desktop, browsers have `.part` files of their own there.
+#[cfg(not(target_os = "android"))]
+const PART_SUFFIX: &str = ".workfort.part";
+#[cfg(target_os = "android")]
 const PART_SUFFIX: &str = ".part";
 /// Least time between two progress events.
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
@@ -57,35 +64,10 @@ pub const STALL_AFTER: Duration = Duration::from_secs(5);
 pub fn start<R: Runtime>(app: &AppHandle<R>, url: &url::Url) {
     let state = app.state::<AppState>().inner().clone();
     if media_proxy::is_media_url(&state, url) {
-        #[cfg(desktop)]
-        tauri::async_runtime::spawn(download(app.clone(), state, url.clone()));
+        #[cfg(not(target_os = "android"))]
+        in_app::start(app, state, url.clone());
         #[cfg(target_os = "android")]
         android::start(app.clone(), state, url.clone());
-    }
-}
-
-#[cfg(desktop)]
-async fn download<R: Runtime>(app: AppHandle<R>, state: AppState, url: url::Url) {
-    let dir = app
-        .path()
-        .download_dir()
-        .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")));
-    let result = match dir {
-        Ok(dir) => save(&state, &url, &dir).await.map_err(|e| e.to_string()),
-        Err(e) => Err(format!("no Downloads folder: {e}")),
-    };
-    let (title, body) = match result {
-        Ok(saved) => (
-            "Download finished".to_string(),
-            saved.path.to_string_lossy().into_owned(),
-        ),
-        Err(e) => {
-            log::warn!("media download failed: {e}");
-            ("Download failed".to_string(), e)
-        }
-    };
-    if let Err(e) = crate::desktop_notify::show(&app, title, Some(body), None, false) {
-        log::warn!("failed to announce download: {e}");
     }
 }
 
@@ -265,11 +247,12 @@ pub enum SaveError {
     Cancelled,
     /// The server refused it (expired link, missing file, ...).
     Refused(StatusCode),
-    /// Network or disk trouble that outlasted the retries.
+    /// Network trouble that outlasted the retries.
     Failed(String),
+    /// The file can't be written (disk full, no permission, ...).
+    Storage(String),
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 impl SaveError {
     /// Short reason for a notification.
     pub fn reason(&self) -> String {
@@ -279,6 +262,7 @@ impl SaveError {
             Self::Refused(s) if s.as_u16() == 404 => "File not found".into(),
             Self::Refused(s) => format!("Server error {}", s.as_u16()),
             Self::Failed(_) => "Network error".into(),
+            Self::Storage(_) => "Could not save the file".into(),
         }
     }
 
@@ -288,7 +272,7 @@ impl SaveError {
         match self {
             Self::Cancelled => false,
             Self::Refused(s) => !matches!(s.as_u16(), 401 | 403 | 404 | 410 | 416),
-            Self::Failed(_) => true,
+            Self::Failed(_) | Self::Storage(_) => true,
         }
     }
 }
@@ -298,7 +282,7 @@ impl std::fmt::Display for SaveError {
         match self {
             Self::Cancelled => f.write_str("cancelled"),
             Self::Refused(s) => write!(f, "the server answered {s}"),
-            Self::Failed(e) => f.write_str(e),
+            Self::Failed(e) | Self::Storage(e) => f.write_str(e),
         }
     }
 }
@@ -322,7 +306,7 @@ pub struct Options<'a> {
 
 /// Streams the file behind a loopback media URL into `dir` with the default
 /// retries and no progress reports.
-#[cfg(desktop)]
+#[cfg(all(desktop, test))]
 pub async fn save(state: &AppState, url: &url::Url, dir: &Path) -> Result<Saved, SaveError> {
     let mut ignore = |_| {};
     let opts = Options {
@@ -461,10 +445,10 @@ async fn request(
             let name = file_name(&h);
             tokio::fs::create_dir_all(dir)
                 .await
-                .map_err(|e| SaveError::Failed(e.to_string()))?;
-            let (path, file) = create_unique(dir, &format!("{name}{PART_SUFFIX}"))
+                .map_err(|e| SaveError::Storage(e.to_string()))?;
+            let (path, file) = create_unique(dir, &name, PART_SUFFIX)
                 .await
-                .map_err(SaveError::Failed)?;
+                .map_err(SaveError::Storage)?;
             (opts.on_event)(Event::Named(name.clone()));
             *part = Some(Part {
                 path,
@@ -525,7 +509,7 @@ async fn request(
                 p.file
                     .write_all(&chunk)
                     .await
-                    .map_err(|e| SaveError::Failed(e.to_string()))?;
+                    .map_err(|e| SaveError::Storage(e.to_string()))?;
                 *offset += chunk.len() as u64;
                 let now = Instant::now();
                 speed.record(*offset, now);
@@ -545,7 +529,7 @@ async fn request(
     p.file
         .flush()
         .await
-        .map_err(|e| SaveError::Failed(e.to_string()))?;
+        .map_err(|e| SaveError::Storage(e.to_string()))?;
     match p.total {
         Some(total) if *offset < total => Ok(Attempt::Transient(format!(
             "connection closed at {offset} of {total} bytes"
@@ -563,7 +547,7 @@ async fn request(
 
 /// Empties the `.part` file to write it again from the first byte.
 async fn restart(p: &mut Part, offset: &mut u64) -> Result<(), SaveError> {
-    let fail = |e: std::io::Error| SaveError::Failed(e.to_string());
+    let fail = |e: std::io::Error| SaveError::Storage(e.to_string());
     p.file.set_len(0).await.map_err(fail)?;
     p.file
         .seek(std::io::SeekFrom::Start(0))
@@ -585,7 +569,7 @@ async fn finish(dir: &Path, p: Part) -> Result<Saved, SaveError> {
     drop(file);
     let result = async {
         // Reserve a free name, then replace the empty file.
-        let (path, _) = create_unique(dir, &name).await?;
+        let (path, _) = create_unique(dir, &name, "").await?;
         if let Err(e) = tokio::fs::rename(&part, &path).await {
             let _ = tokio::fs::remove_file(&path).await;
             return Err(e.to_string());
@@ -597,7 +581,7 @@ async fn finish(dir: &Path, p: Part) -> Result<Saved, SaveError> {
         Ok(path) => Ok(Saved { path, content_type }),
         Err(e) => {
             let _ = tokio::fs::remove_file(&part).await;
-            Err(SaveError::Failed(e))
+            Err(SaveError::Storage(e))
         }
     }
 }
@@ -647,28 +631,39 @@ fn content_range_start(h: &HeaderMap) -> Option<u64> {
     rest.split_once('-')?.0.trim().parse().ok()
 }
 
-/// Deletes leftover `.part` files in `dir` (a download cut short by the app
-/// being killed). Called at startup, when no download runs.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub fn sweep_stale_parts(dir: &Path) -> usize {
+/// Deletes leftover unfinished files in `dir` (a download cut short by the app
+/// being killed) that nobody wrote to for `min_age`. Other files, such as a
+/// browser's `.part` files on desktop, are left alone.
+pub fn sweep_stale_parts(dir: &Path, min_age: Duration) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
+    };
+    let old = |e: &std::fs::DirEntry| {
+        let modified = e.metadata().and_then(|m| m.modified());
+        // A time in the future (changed clock) is no age.
+        min_age.is_zero() || modified.is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= min_age))
     };
     entries
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().ends_with(PART_SUFFIX))
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(old)
         .filter(|e| std::fs::remove_file(e.path()).is_ok())
         .count()
 }
 
-/// Creates `name` in `dir`, or `name (1)`, `name (2)`, ... if it exists.
-async fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, tokio::fs::File), String> {
+/// Creates `name` in `dir`, or `name (1)`, `name (2)`, ... if it exists, each
+/// followed by `suffix`.
+async fn create_unique(
+    dir: &Path,
+    name: &str,
+    suffix: &str,
+) -> Result<(PathBuf, tokio::fs::File), String> {
     let (stem, ext) = split_ext(name);
     for n in 0..1000 {
         let path = match n {
-            0 => dir.join(name),
-            n => dir.join(format!("{stem} ({n}){ext}")),
+            0 => dir.join(format!("{name}{suffix}")),
+            n => dir.join(format!("{stem} ({n}){ext}{suffix}")),
         };
         match tokio::fs::File::create_new(&path).await {
             Ok(file) => return Ok((path, file)),
@@ -769,7 +764,6 @@ fn sanitize(name: &str) -> Option<String> {
 
 /// Downloads in this process, by id: Cancel flags of running ones and the
 /// restart of failed ones (Retry, while the signed link is still in memory).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub mod registry {
     use std::collections::{HashMap, VecDeque};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -811,6 +805,7 @@ pub mod registry {
     }
 
     /// Cancels every running download (Android stopping the service).
+    #[cfg(target_os = "android")]
     pub fn cancel_all() -> usize {
         with(|r| {
             r.running.values().for_each(|(c, _)| c.cancel());
@@ -850,6 +845,12 @@ pub mod registry {
             }
             None => false,
         }
+    }
+
+    /// Drops the restart of a failed download the user dismissed.
+    #[cfg(not(target_os = "android"))]
+    pub fn forget(id: u64) {
+        with(|r| r.failed.retain(|(f, _)| *f != id));
     }
 
     #[cfg(test)]
@@ -960,7 +961,7 @@ pub mod android {
     /// Deletes `.part` leftovers of a previous run.
     pub fn sweep<R: Runtime>(app: &AppHandle<R>) {
         if let Ok(cache) = app.path().app_cache_dir() {
-            let n = super::sweep_stale_parts(&cache.join(STAGING_DIR));
+            let n = super::sweep_stale_parts(&cache.join(STAGING_DIR), std::time::Duration::ZERO);
             if n > 0 {
                 log::info!("removed {n} unfinished download(s)");
             }
@@ -1194,6 +1195,9 @@ mod tests {
         assert!(refused(429).retryable());
         assert!(SaveError::Failed("reset".into()).retryable());
         assert!(!SaveError::Cancelled.retryable());
+        let full = SaveError::Storage("no space left on device".into());
+        assert_eq!(full.reason(), "Could not save the file");
+        assert!(full.retryable());
         assert!(refused(429).to_string().contains("429"));
     }
 
@@ -1237,18 +1241,59 @@ mod tests {
     }
 
     #[test]
-    fn stale_parts_are_swept() {
+    fn only_our_stale_parts_are_swept() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.apk.part"), b"x").unwrap();
-        std::fs::write(dir.path().join("b.png.part"), b"x").unwrap();
-        std::fs::write(dir.path().join("keep.png"), b"x").unwrap();
-        assert_eq!(sweep_stale_parts(dir.path()), 2);
-        let left: Vec<_> = std::fs::read_dir(dir.path())
+        let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+        let write = |name: &str, time| {
+            let file = std::fs::File::create(dir.path().join(name)).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        write(&format!("a.apk{PART_SUFFIX}"), old);
+        write(&format!("b (1).png{PART_SUFFIX}"), old);
+        write(
+            &format!("now.png{PART_SUFFIX}"),
+            std::time::SystemTime::now(),
+        );
+        // A browser's unfinished file, and finished ones.
+        for name in [
+            "movie.mkv.part",
+            "x.crdownload",
+            "keep.png",
+            "workfort.part",
+        ] {
+            write(name, old);
+        }
+        std::fs::create_dir(dir.path().join(format!("dir{PART_SUFFIX}"))).unwrap();
+        let hour = Duration::from_secs(3600);
+        assert_eq!(sweep_stale_parts(dir.path(), hour), 2);
+        let mut left: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
-            .map(|e| e.unwrap().file_name())
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(left, vec![std::ffi::OsString::from("keep.png")]);
-        assert_eq!(sweep_stale_parts(&dir.path().join("missing")), 0);
+        left.sort();
+        let mut expected = vec![
+            format!("dir{PART_SUFFIX}"),
+            "keep.png".into(),
+            "movie.mkv.part".into(),
+            format!("now.png{PART_SUFFIX}"),
+            "workfort.part".into(),
+            "x.crdownload".into(),
+        ];
+        expected.sort();
+        assert_eq!(left, expected);
+        assert_eq!(sweep_stale_parts(dir.path(), Duration::ZERO), 1);
+        assert_eq!(sweep_stale_parts(&dir.path().join("missing"), hour), 0);
+    }
+
+    #[tokio::test]
+    async fn numbered_part_files_keep_the_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.ogg", "a (1).ogg"] {
+            let (path, _) = create_unique(dir.path(), "a.ogg", PART_SUFFIX)
+                .await
+                .unwrap();
+            assert_eq!(path, dir.path().join(format!("{name}{PART_SUFFIX}")));
+        }
     }
 
     #[test]
@@ -1279,6 +1324,11 @@ mod tests {
         let (id, _) = registry::register(Arc::new(|| {}));
         registry::finished(id);
         assert!(!registry::retry(id));
+
+        let (id, _) = registry::register(Arc::new(|| {}));
+        registry::failed(id, true);
+        registry::forget(id);
+        assert!(!registry::retry(id), "dismissed");
     }
 
     #[tokio::test]
