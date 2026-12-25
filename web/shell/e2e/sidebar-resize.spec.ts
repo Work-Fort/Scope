@@ -147,6 +147,70 @@ test.describe('desktop', () => {
   });
 });
 
+// A touch-screen laptop: a desktop-wide window with a coarse pointer among the
+// pointers. The separator may not cover the controls at the end of a row.
+test.describe('desktop with a touch screen', () => {
+  test.use({ viewport: { width: 1280, height: 800 }, hasTouch: true });
+
+  /** Puts a 20px button in a sidebar row, 20-40px from the sidebar's right edge. */
+  async function addTrailingButton(page: Page) {
+    await page.locator('.shell-sidebar-content .mock-sidebar-channel').first().evaluate((row) => {
+      const frame = row.closest('void-sidebar')!;
+      const button = document.createElement('button');
+      button.className = 'mock-trailing-button';
+      button.setAttribute('aria-label', 'Star');
+      button.style.cssText =
+        'position:absolute;top:10px;width:20px;height:20px;padding:0;margin:0;border:0;';
+      (row as HTMLElement).style.position = 'relative';
+      row.append(button);
+      const place = () => {
+        const inset = row.getBoundingClientRect().right - frame.getBoundingClientRect().right;
+        button.style.right = `${20 + inset}px`;
+      };
+      place();
+      (window as any).__trailingClicks = 0;
+      button.addEventListener('click', () => (window as any).__trailingClicks++);
+    });
+    return page.locator('.mock-trailing-button');
+  }
+
+  test('the separator does not cover controls near the right edge', async ({ page }) => {
+    await open(page);
+    expect(await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(true);
+    await expect.poll(() => width(page)).toBe(240);
+    const button = await addTrailingButton(page);
+
+    const frame = (await sidebar(page).boundingBox())!;
+    const box = (await button.boundingBox())!;
+    const right = frame.x + frame.width;
+    expect(Math.round(right - box.x)).toBe(40);
+    expect(Math.round(right - (box.x + box.width))).toBe(20);
+
+    // Every part of the button gets the press, not only its centre.
+    const y = box.y + box.height / 2;
+    const xs = [box.x + 1, box.x + box.width / 2, box.x + box.width - 1];
+    const hits = await page.evaluate(
+      ({ xs, y }) => xs.map((x) => document.elementFromPoint(x, y)?.className ?? null),
+      { xs, y },
+    );
+    expect(hits).toEqual(xs.map(() => 'mock-trailing-button'));
+
+    for (const x of xs) await page.mouse.click(x, y);
+    await expect.poll(() => page.evaluate(() => (window as any).__trailingClicks)).toBe(3);
+    for (const x of xs) await page.touchscreen.tap(x, y);
+    await expect.poll(() => page.evaluate(() => (window as any).__trailingClicks)).toBe(6);
+    expect(await width(page)).toBe(240);
+  });
+
+  test('dragging the separator still resizes', async ({ page }) => {
+    await open(page);
+    await expect.poll(() => width(page)).toBe(240);
+    await dragTo(page, 140);
+    await expect.poll(() => width(page)).toBe(380);
+    await expect.poll(async () => (await prefs(page)).sidebarWidths).toEqual({ chat: 380 });
+  });
+});
+
 test.describe('mobile', () => {
   test.use({ viewport: { width: 390, height: 800 }, hasTouch: true });
 
