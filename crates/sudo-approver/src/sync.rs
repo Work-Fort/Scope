@@ -24,6 +24,8 @@ use crate::store::{Phase, Record, Remote};
 /// How often to look without a hint.
 const INTERVAL: Duration = Duration::from_secs(60);
 const MAX_RETRY: Duration = Duration::from_secs(60);
+/// The least time between two passes when one failed, whatever Flow hints.
+const MIN_PAUSE: Duration = Duration::from_secs(1);
 /// The kind of the approval subject, by which WorkFort finds these gates.
 pub const SUBJECT_KIND: &str = "workfort-remote-approval";
 /// The field with the reason why the last answer didn't count.
@@ -71,7 +73,6 @@ pub fn reconcile(service: &Arc<Service>, flow: &dyn Flow) -> Result<(), Error> {
         return Ok(());
     };
     let mut items: Vec<Item> = flow.open_items()?;
-    items.retain(|i| i.machine_id == config.machine_id);
     let mut failed = None;
     let mut keep = |result: Result<(), Error>| match result {
         Err(e @ Error::Unavailable(_)) => Err(e),
@@ -86,10 +87,11 @@ pub fn reconcile(service: &Arc<Service>, flow: &dyn Flow) -> Result<(), Error> {
         let Some(remote) = record.remote.clone() else {
             continue;
         };
-        let item = take_item(&mut items, &record, &remote);
+        let item = take_item(&mut items, config, &record, &remote);
         keep(settle(service, flow, config, &record, &remote, item))?;
     }
     // Copies, and what an earlier installation left. No approver should see them.
+    items.retain(|i| i.machine_id == config.machine_id);
     for item in items {
         let key = format!("{}_withdrawn", item.step);
         keep(flow.transition(&item.id, &key, "The machine has no such open request"))?;
@@ -97,9 +99,14 @@ pub fn reconcile(service: &Arc<Service>, flow: &dyn Flow) -> Result<(), Error> {
     failed.map_or(Ok(()), Err)
 }
 
-/// Finds the request's item: the one that was noted or, if the service stopped
-/// before it could note it, one that names the request.
-fn take_item(items: &mut Vec<Item>, record: &Record, remote: &Remote) -> Option<Item> {
+/// Finds the request's item: the one that was noted, whatever its fields say now,
+/// or, if the service stopped before it could note it, one that names the request.
+fn take_item(
+    items: &mut Vec<Item>,
+    config: &RemoteConfig,
+    record: &Record,
+    remote: &Remote,
+) -> Option<Item> {
     let noted = items
         .iter()
         .position(|i| Some(&i.id) == remote.item.as_ref());
@@ -108,7 +115,8 @@ fn take_item(items: &mut Vec<Item>, record: &Record, remote: &Remote) -> Option<
         (0..items.len())
             .filter(|_| remote.item.is_none())
             .filter(|n| {
-                items[*n].request_id == record.id
+                items[*n].machine_id == config.machine_id
+                    && items[*n].request_id == record.id
                     && items[*n].request_sha256 == remote.request_sha256
             })
             .max_by_key(|n| progress(&items[*n]))
@@ -139,11 +147,12 @@ fn settle(
             Some(item)
         }
         (None, Some(id)) => {
-            // Not among the open ones. It may have moved while they were listed.
+            // Not among the open ones. It may have moved while they were listed; but
+            // Flow may also go on leaving it out, so this mustn't ask for a pass at once.
             if let Some(item) = flow.item(id)? {
                 if OPEN_STEPS.contains(&item.step.as_str()) {
-                    service.remote_changed();
-                    return Ok(());
+                    let why = format!("the open item {id} is missing from the list");
+                    return Err(Error::Refused(0, why));
                 }
             }
             if record.phase == Phase::Open {
@@ -249,7 +258,11 @@ fn judge(
         .map_err(|e| Error::Refused(0, format!("an answer can't be checked: {e}")))?;
     match verdict {
         Verdict::Invalid(why) if service.is_open(&record.id) => {
-            flow.set_field(&item.id, REFUSAL_FIELD, &why)?;
+            // Not again if only the transition failed: each change is a hint, and
+            // with it the next pass.
+            if item.last_refusal != why {
+                flow.set_field(&item.id, REFUSAL_FIELD, &why)?;
+            }
             let reason = format!("The answer didn't count: {why}");
             flow.transition(&item.id, &format!("{}_waiting", item.step), &reason)
         }
@@ -277,7 +290,19 @@ pub fn run(service: Arc<Service>) {
                 retry.worked("Flow has this machine's requests");
                 service.wait_remote_change(INTERVAL);
             }
-            Err(e) => std::thread::sleep(retry.failed(&e.to_string())),
+            Err(e) => pause(&service, &e, retry.failed(&e.to_string())),
+        }
+    }
+}
+
+/// Waits after a pass that failed. If only single calls were refused, a hint ends
+/// it early: the other requests shouldn't wait for the one with the problem.
+pub fn pause(service: &Service, failed: &Error, delay: Duration) {
+    match failed {
+        Error::Unavailable(_) => std::thread::sleep(delay),
+        Error::Refused(..) => {
+            std::thread::sleep(delay.min(MIN_PAUSE));
+            service.wait_remote_change(delay.saturating_sub(MIN_PAUSE));
         }
     }
 }

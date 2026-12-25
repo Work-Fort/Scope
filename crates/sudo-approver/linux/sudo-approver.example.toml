@@ -42,15 +42,17 @@
 #job_stop_seconds = 10
 
 # Whether an admin's click at this machine answers its requests. Set it to false
-# on a server that takes only signed answers through Flow; [remote] is needed
-# then. With both, the first valid answer counts.
+# on a server: with true, any program under an admin's account can approve there,
+# without a signature or a password. Only signed answers through Flow count then,
+# so [remote] is needed. With both, the first valid answer counts.
 #local_approval = true
 
 # Answers signed by approvers' devices, through Flow (docs/sudo-approver.md).
 # Keep this section last. The machine connects to Flow as itself; nothing
 # connects to it.
 #[remote]
-# Names this machine to approvers. No two machines may share it.
+# Names this machine to approvers. No two machines may share it. Change it only
+# while no request is open: no answer to an older one would count.
 #machine_id = ""
 #flow_url = "https://flow.example.com"
 # The Flow instance that holds this machine's requests and nothing else.

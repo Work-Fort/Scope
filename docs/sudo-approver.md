@@ -128,7 +128,11 @@ With `local_approval = true` (the default) both ways work at once, and the first
    `work_item:transition`). It must not be an approver.
 2. Fill in `[remote]` in `/etc/workfort/sudo-approver.toml`. The example explains the settings. The token, or the key of
    the client certificate, must be root's file with mode 0600. It is read again for each connection, so another program
-   can renew it.
+   can renew it. Don't change `machine_id` while requests are open: they name the old one, so no answer to them counts.
+
+   **On a server, also set `local_approval = false`** (above `[remote]`). With the default, `true`, any program that runs
+   under an admin's account there can approve through the service's socket, without a signature and without a `sudo`
+   password. Keep `true` only on a desktop where an admin answers the popups.
 3. Print the workflow, and give it to the instance: `template` is the body of `PATCH /v1/templates/{id}`, and `rules`
    are the instance's rules.
 

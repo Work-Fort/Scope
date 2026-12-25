@@ -20,6 +20,7 @@ use crate::config::RemoteConfig;
 use crate::files::only_changeable_by;
 use crate::protocol::{from_wire_json, to_wire_json};
 use crate::remote::Answer;
+use crate::sync::REFUSAL_FIELD;
 
 /// For one call, uploads of the largest request included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -46,6 +47,8 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Unavailable(e) => write!(f, "Flow can't be reached: {e}"),
+            // Found here, not an answer of Flow.
+            Error::Refused(0, e) => write!(f, "{e}"),
             Error::Refused(status, e) => write!(f, "Flow refused a call ({status}): {e}"),
         }
     }
@@ -61,6 +64,8 @@ pub struct Item {
     pub machine_id: String,
     pub request_id: String,
     pub request_sha256: String,
+    /// Why the last answer didn't count, as noted in Flow.
+    pub last_refusal: String,
 }
 
 /// What a new item says. Approvers decide on the attached request only.
@@ -267,6 +272,7 @@ impl Client {
             machine_id: field(&item.fields, "machine_id"),
             request_id: field(&item.fields, "request_id"),
             request_sha256: field(&item.fields, "request_sha256"),
+            last_refusal: field(&item.fields, REFUSAL_FIELD),
         }
     }
 

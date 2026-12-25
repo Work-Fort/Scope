@@ -17,7 +17,7 @@ use sudo_approver::files::sha256;
 use sudo_approver::flow::{Error, Flow, Item, NewItem, OPEN_STEPS};
 use sudo_approver::keys::{verify, SigningKey, ALGORITHM};
 use sudo_approver::remote::Answer;
-use sudo_approver::sync::{flow_template, reconcile, REFUSAL_FIELD};
+use sudo_approver::sync::{flow_template, pause, reconcile, REFUSAL_FIELD};
 use workfort_proto::workfort::flow::v1::ApprovalSignature;
 
 const REMOTE: &str = r#"
@@ -61,6 +61,8 @@ struct FakeItem {
 struct State {
     items: Vec<FakeItem>,
     down: bool,
+    /// Leaves every item out of the list of open ones.
+    unlisted: bool,
     /// Breaks the connection at the next call of this name: before Flow does
     /// it, or only before it answers.
     fail: Option<(&'static str, bool)>,
@@ -174,7 +176,8 @@ impl FakeFlow {
 impl Flow for FakeFlow {
     fn open_items(&self) -> Result<Vec<Item>, Error> {
         self.on("open_items", |s| {
-            let open = |i: &&(usize, &FakeItem)| OPEN_STEPS.contains(&i.1.step.as_str());
+            let open =
+                |i: &&(usize, &FakeItem)| !s.unlisted && OPEN_STEPS.contains(&i.1.step.as_str());
             let all: Vec<_> = s.items.iter().enumerate().collect();
             Ok(all.iter().filter(open).map(|(n, i)| view(*n, i)).collect())
         })
@@ -252,6 +255,7 @@ fn view(n: usize, item: &FakeItem) -> Item {
         machine_id: field("machine_id"),
         request_id: field("request_id"),
         request_sha256: field("request_sha256"),
+        last_refusal: field(REFUSAL_FIELD),
     }
 }
 
@@ -656,6 +660,90 @@ fn leftovers_and_copies_are_closed_and_other_machines_left_alone() {
     s.flow.create(&item("web-2")).unwrap();
     s.sync();
     assert_eq!(s.flow.steps(), ["withdrawn", "draft"]);
+}
+
+/// Whether the next pass waits for a hint or for its time.
+fn rests(s: &Setup) -> bool {
+    let (since, limit) = (Instant::now(), Duration::from_millis(100));
+    s.m.service.wait_remote_change(limit);
+    since.elapsed() >= limit
+}
+
+#[test]
+fn an_item_whose_fields_were_changed_in_flow_is_still_the_requests() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    for name in ["machine_id", "request_id", "request_sha256"] {
+        let fields = &mut s.flow.state().items[0].fields;
+        fields.insert(name.into(), "other".into());
+    }
+    s.m.service.wait_remote_change(Duration::ZERO);
+    s.sync();
+    assert!(rests(&s), "no pass right after the other");
+    assert_eq!(
+        s.flow.steps(),
+        ["waiting"],
+        "neither closed nor filed again"
+    );
+    let request = s.flow.state().items[0].files[0].1.clone();
+    // An answer that doesn't count is still sent back, and a valid one counts.
+    s.flow
+        .decide(0, "approved", signed(&key(), &request, "approve", |_| {}));
+    s.sync();
+    s.asked_again(&id, "not on this machine's list");
+    s.flow
+        .decide(0, "approved", signed(&s.phone, &request, "approve", |_| {}));
+    s.sync();
+    assert_eq!(s.ends(&id)["state"], "completed");
+    assert_eq!((s.runs(), s.flow.steps()), (1, vec!["completed".into()]));
+}
+
+#[test]
+fn an_open_item_missing_from_the_list_is_looked_for_after_a_pause() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    s.m.service.wait_remote_change(Duration::ZERO);
+    s.flow.state().unlisted = true;
+    for _ in 0..4 {
+        let result = reconcile(&s.m.service, &s.flow);
+        assert!(matches!(result, Err(Error::Refused(..))), "{result:?}");
+    }
+    assert!(rests(&s), "no pass right after the other");
+    assert_eq!((s.state(&id).as_str(), s.flow.steps().len()), ("open", 1));
+    s.flow.state().unlisted = false;
+    s.approve(0, &s.phone);
+    assert_eq!(s.ends(&id)["state"], "completed");
+}
+
+#[test]
+fn a_hint_ends_the_pause_after_a_refused_call_but_not_at_once() {
+    let s = Setup::new(REMOTE);
+    let refused = Error::Refused(422, "no".into());
+    s.m.service.remote_changed();
+    let since = Instant::now();
+    pause(&s.m.service, &refused, Duration::from_secs(20));
+    let took = since.elapsed();
+    assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(10));
+}
+
+#[test]
+fn a_reason_is_noted_once_while_flow_refuses_to_ask_again() {
+    let s = Setup::new(REMOTE);
+    let id = s.submit();
+    s.sync();
+    s.flow.decide(0, "approved", None);
+    let transitions = std::mem::take(&mut s.flow.state().transitions);
+    assert!(reconcile(&s.m.service, &s.flow).is_err());
+    // A second change of the field would break the connection.
+    s.flow.state().fail = Some(("set_field", false));
+    let result = reconcile(&s.m.service, &s.flow);
+    assert!(matches!(result, Err(Error::Refused(422, _))), "{result:?}");
+    s.flow.state().fail = None;
+    s.flow.state().transitions = transitions;
+    s.sync();
+    s.asked_again(&id, "no signature");
 }
 
 #[test]
