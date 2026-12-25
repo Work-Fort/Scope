@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Run scope-core and scope-server tests (no Tauri)"
+#MISE description="Run the tests of all Rust crates but the desktop app (no Tauri)"
 set -euo pipefail
 
-cargo test -p scope-core -p scope-server
+cargo test -p scope-core -p scope-server -p sudo-approver

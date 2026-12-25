@@ -131,7 +131,8 @@ fail=0
 check() {
   if "$@"; then echo "ok: ${*: -1}"; else echo "MISSING: $*" >&2; fail=1; fi
 }
-for bin in /usr/bin/workfort /usr/bin/workfort-server; do
+for bin in /usr/bin/workfort /usr/bin/workfort-server \
+  /usr/bin/workfort-sudo-approver /usr/bin/workfort-sudo-approve; do
   check test -x "$bin"
   if ldd "$bin" | grep -F 'not found'; then
     echo "unresolved libraries in $bin" >&2
@@ -141,7 +142,15 @@ done
 check test -f /usr/share/applications/workfort.desktop
 check test -f /usr/lib/systemd/user/workfort.service
 check grep -qx 'ExecStart=/usr/bin/workfort --background' /usr/lib/systemd/user/workfort.service
+approver=/usr/lib/systemd/system/workfort-sudo-approver.service
+check test -f "$approver"
+check test -f /usr/share/doc/workfort/sudo-approver.example.toml
+check test -f /usr/share/doc/workfort/sudo-approver.md
+# Off, and without a configuration, until an admin sets it up.
+check test ! -e /etc/workfort/sudo-approver.toml
+check test ! -e /etc/systemd/system/multi-user.target.wants/workfort-sudo-approver.service
 if command -v systemd-analyze >/dev/null; then
+  check systemd-analyze verify "$approver"
   # --user needs a runtime directory, which the container has none of.
   runtime="$(mktemp -d)"
   check env XDG_RUNTIME_DIR="$runtime" \

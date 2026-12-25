@@ -53,6 +53,32 @@ jobs:
       - name: Reject a call or BFF route without a Proto type
         run: node .mise/tasks/check/service-calls
 
+  sudo-approver:
+    name: Sudo approval service
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+          components: clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: sudo-approver-${{ hashFiles('Cargo.lock') }}
+          restore-keys: sudo-approver-
+      - name: clippy
+        run: cargo clippy --locked -p sudo-approver --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --locked -p sudo-approver
+      - name: Test it as root with real accounts and sudo
+        env:
+          SUDO_APPROVER_THROWAWAY: "1"
+        run: bash .mise/tasks/test-sudo-approver-root
+
   rerun-unassigned:
     name: Re-run script for jobs without a runner
     runs-on: ubuntu-latest

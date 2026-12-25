@@ -29,6 +29,7 @@ pkgbase = workfort
 	depends = libayatana-appindicator
 	optdepends = xdg-utils: open sign-in in the default browser
 	optdepends = libnotify: desktop notification daemon client
+	optdepends = sudo: approve the root commands of agents from the desktop
 	options = !lto
 	source = https://github.com/Work-Fort/Scope/archive/refs/tags/v0.26.2.tar.gz
 	sha256sums = 96b2a6cda5a1df0dcbfdf85faa9c384e67256c2f938d9a8d7bc036a93d3d8654
