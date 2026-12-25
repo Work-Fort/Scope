@@ -14,7 +14,7 @@ use nix::unistd::{initgroups, setresgid, setresuid, Uid, User};
 
 use crate::config::{Config, DEFAULT_CONFIG};
 use crate::protocol::{
-    read_line, Status, Stream, Submit, WrapperReply, WrapperRequest, MAX_SCRIPT,
+    read_line, Status, Stream, Submit, WrapperReply, WrapperRequest, MAX_SCRIPT, SCRIPT_TOO_LONG,
 };
 
 pub const USAGE: &str = "\
@@ -25,7 +25,10 @@ Usage:
   workfort-sudo-approve [options] --script FILE [ARGUMENT...]
       Make a request, print its ID and return at once. The command runs once
       an admin approves it, without a terminal and with a clean environment.
-      With --script the service runs its own copy of FILE.
+      With --script the service runs its own copy of FILE, of at most 1 MiB.
+      The command runs in the current folder. If that doesn't matter, run this
+      from /: in a folder that others can change, such as your home, the admin
+      gets a warning and can't approve on the notification.
   workfort-sudo-approve --wait ID     wait for the end, print the output
   workfort-sudo-approve --output ID   print the output so far
   workfort-sudo-approve --status ID   print where the request stands, as JSON
@@ -205,7 +208,7 @@ fn read_script(path: &PathBuf) -> Result<String, String> {
         .and_then(|f| f.take(MAX_SCRIPT as u64 + 1).read_to_end(&mut data))
         .map_err(|e| at(e.to_string()))?;
     if data.len() > MAX_SCRIPT {
-        return Err(at(format!("longer than {MAX_SCRIPT} bytes")));
+        return Err(at(SCRIPT_TOO_LONG.into()));
     }
     String::from_utf8(data).map_err(|_| at("not valid UTF-8".into()))
 }

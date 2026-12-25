@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Checks on files and directories.
 
-use std::fs::{File, OpenOptions};
+use std::ffi::OsString;
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use nix::fcntl::OFlag;
 use sha2::{Digest, Sha256};
@@ -33,6 +34,63 @@ pub fn only_changeable_by(path: &Path, trusted_uid: u32) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// How others could still change what `path`, an absolute path, refers to:
+/// "changed", or "created" when it doesn't exist yet. Every symlink on the way
+/// counts too, because others may be able to point it elsewhere.
+pub fn others_can(path: &Path, trusted_uid: u32) -> Option<&'static str> {
+    let unsafe_dir = |dir: &Path| only_changeable_by(dir, trusted_uid).is_err();
+    let parts = |p: &Path| -> Vec<OsString> {
+        let names = p.components().rev().filter_map(|c| match c {
+            Component::Normal(name) => Some(name.to_owned()),
+            Component::ParentDir => Some("..".into()),
+            _ => None,
+        });
+        names.collect()
+    };
+    // Has no symlinks and exists.
+    let mut here = PathBuf::from("/");
+    let mut rest = parts(path);
+    let mut links = 0;
+    while let Some(name) = rest.pop() {
+        if name == ".." {
+            // Others could replace this folder with a symlink.
+            if unsafe_dir(&here) {
+                return Some("changed");
+            }
+            here.pop();
+            continue;
+        }
+        let next = here.join(&name);
+        let Ok(meta) = next.symlink_metadata() else {
+            // `..` after a missing folder: where it leads isn't known yet.
+            let unknown = rest.iter().any(|n| n == "..");
+            return (unknown || unsafe_dir(&here)).then_some("created");
+        };
+        if !meta.is_symlink() {
+            here = next;
+            continue;
+        }
+        links += 1;
+        let foreign = |m: &Metadata| m.uid() != 0 && m.uid() != trusted_uid;
+        // In a sticky folder only its owner can replace a link of ours.
+        let sticky = here
+            .metadata()
+            .is_ok_and(|m| m.mode() & 0o1000 != 0 && !foreign(&m));
+        let folder = if sticky { here.parent() } else { Some(&*here) };
+        if foreign(&meta) || links > 40 || folder.is_some_and(unsafe_dir) {
+            return Some("changed");
+        }
+        let Ok(target) = next.read_link() else {
+            return Some("changed");
+        };
+        if target.is_absolute() {
+            here = PathBuf::from("/");
+        }
+        rest.extend(parts(&target));
+    }
+    unsafe_dir(&here).then_some("changed")
 }
 
 pub fn sha256(data: &[u8]) -> String {

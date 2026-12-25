@@ -2,6 +2,9 @@
 # Off by default. Turn it on with: sudo workfort-sudo-approver setup
 [Unit]
 Description=WorkFort sudo approval service
+# The accounts may come from a directory service such as LDAP.
+Wants=nss-user-lookup.target
+After=nss-user-lookup.target
 ConditionPathExists=/etc/workfort/sudo-approver.toml
 
 [Service]

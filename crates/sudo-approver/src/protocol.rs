@@ -16,10 +16,13 @@ pub use workfort_proto::workfort::scope::v1::{
     SudoApprovalFinishedFrame, SudoApprovalRequestFrame, SudoApprovalResolvedFrame,
 };
 
-/// The longest line either side reads.
-pub const MAX_LINE: u64 = 2 * 1024 * 1024;
-/// The largest script.
-pub const MAX_SCRIPT: usize = 256 * 1024;
+/// The longest line either side reads. Room for the largest script and command
+/// when JSON writes every byte as six, such as `\u0001`.
+pub const MAX_LINE: u64 = 8 * 1024 * 1024;
+/// The largest script. A longer one is refused, never cut off.
+pub const MAX_SCRIPT: usize = 1024 * 1024;
+pub const SCRIPT_TOO_LONG: &str =
+    "larger than 1 MiB: split the change into several smaller scripts and request each one";
 /// The largest command, all arguments together.
 pub const MAX_ARGV: usize = 64 * 1024;
 

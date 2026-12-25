@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 use serde_json::json;
 
@@ -25,7 +25,8 @@ use crate::protocol::{
 use crate::runner;
 use crate::store::{Phase, Record, Store};
 
-/// Ended requests kept for each account, with their output.
+/// Ended requests kept for each account, with their output: this many approved
+/// ones and as many others.
 const KEPT_PER_ACCOUNT: usize = 100;
 /// Lines waiting for one slow client before it is dropped.
 const CLIENT_QUEUE: usize = 4096;
@@ -268,6 +269,7 @@ impl Service {
                 format!("{open} of your requests still wait for an answer; cancel one or wait"),
             );
         }
+        self.check_rate(&state, uid)?;
 
         let id = random_id().map_err(|e| internal(e.to_string()))?;
         let mut argv = vec![prepared.target.run_path.to_string_lossy().into_owned()];
@@ -319,6 +321,33 @@ impl Service {
         state.records.insert(id.clone(), record);
         self.prune(&mut state, uid);
         Ok((id, false))
+    }
+
+    /// Fails when the account has made too many requests lately. Each one is a
+    /// popup for the admins, also if it is withdrawn right away.
+    fn check_rate(&self, state: &State, uid: u32) -> Result<(), Refusal> {
+        let since = self.window_start();
+        let made = state.records.values().filter(|r| r.uid == uid);
+        let mut recent: Vec<_> = made.map(|r| r.created_at).filter(|t| *t > since).collect();
+        let max = self.config.max_requests_per_window;
+        if recent.len() < max {
+            return Ok(());
+        }
+        recent.sort();
+        // Once this one is out of the window, there is room again.
+        let left = (recent[recent.len() - max] - since).num_seconds() + 1;
+        refuse(
+            "too_many_requests",
+            format!(
+                "you made {} requests in the last {} seconds, and {max} are allowed, withdrawn and denied ones included; try again in {left} seconds",
+                recent.len(),
+                self.config.request_window_seconds
+            ),
+        )
+    }
+
+    fn window_start(&self) -> DateTime<Utc> {
+        Utc::now() - TimeDelta::seconds(self.config.request_window_seconds as i64)
     }
 
     pub fn status(&self, uid: u32, id: &str) -> Result<Status, Refusal> {
@@ -629,20 +658,29 @@ impl Service {
         self.send_finished(&mut state);
     }
 
-    /// Forgets the account's oldest ended requests.
+    /// Forgets the account's oldest ended requests. Approved ones are counted
+    /// apart, so that withdrawn requests can't push out the record of what ran.
+    /// Those that `check_rate` still counts stay.
     fn prune(&self, state: &mut State, uid: u32) {
-        let mut ended: Vec<_> = state
-            .records
-            .values()
-            .filter(|r| r.uid == uid && r.phase.ended() && !r.finished_unacked)
-            .map(|r| (r.ended_at, r.id.clone()))
-            .collect();
-        ended.sort();
-        let excess = ended.len().saturating_sub(KEPT_PER_ACCOUNT);
-        for (_, id) in ended.into_iter().take(excess) {
-            match self.store.remove(&id) {
-                Ok(()) => drop(state.records.remove(&id)),
-                Err(e) => eprintln!("can't remove request {id}: {e}"),
+        let since = self.window_start();
+        for approved in [true, false] {
+            let mut ended: Vec<_> = state
+                .records
+                .values()
+                .filter(|r| r.uid == uid && r.phase.ended() && !r.finished_unacked)
+                .filter(|r| r.phase.was_approved() == approved)
+                .map(|r| (r.ended_at, r.created_at, r.id.clone()))
+                .collect();
+            ended.sort();
+            let excess = ended.len().saturating_sub(KEPT_PER_ACCOUNT);
+            for (_, created_at, id) in ended.into_iter().take(excess) {
+                if created_at > since {
+                    continue;
+                }
+                match self.store.remove(&id) {
+                    Ok(()) => drop(state.records.remove(&id)),
+                    Err(e) => eprintln!("can't remove request {id}: {e}"),
+                }
             }
         }
     }

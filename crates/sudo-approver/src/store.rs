@@ -36,6 +36,12 @@ impl Phase {
     pub fn ended(self) -> bool {
         !matches!(self, Phase::Open | Phase::Approved | Phase::Started)
     }
+
+    /// Whether an admin approved it, also when it didn't run after all.
+    pub fn was_approved(self) -> bool {
+        use Phase::*;
+        matches!(self, Approved | Started | Completed | NotRun)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

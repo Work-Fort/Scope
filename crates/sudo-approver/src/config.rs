@@ -48,6 +48,12 @@ pub struct Config {
     /// Unanswered requests one account may have.
     #[serde(default = "default_open")]
     pub max_open_requests: usize,
+    /// New requests one account may make within `request_window_seconds`,
+    /// whatever became of them.
+    #[serde(default = "default_requests")]
+    pub max_requests_per_window: usize,
+    #[serde(default = "default_window")]
+    pub request_window_seconds: u64,
     /// The longest command, in characters, that may be approved on the
     /// notification itself. 0: every request needs the Review window.
     #[serde(default = "default_inline")]
@@ -71,6 +77,12 @@ fn default_socket() -> PathBuf {
 }
 fn default_open() -> usize {
     5
+}
+fn default_requests() -> usize {
+    10
+}
+fn default_window() -> u64 {
+    600
 }
 fn default_inline() -> usize {
     80
@@ -114,6 +126,12 @@ impl Config {
         }
         if self.max_open_requests == 0 || self.max_open_requests > 100 {
             return Err("max_open_requests must be between 1 and 100".into());
+        }
+        if self.max_requests_per_window == 0 || self.max_requests_per_window > 1000 {
+            return Err("max_requests_per_window must be between 1 and 1000".into());
+        }
+        if self.request_window_seconds == 0 || self.request_window_seconds > 86_400 {
+            return Err("request_window_seconds must be between 1 and 86400".into());
         }
         if self.inline_approve_max_length > 200 {
             return Err("inline_approve_max_length must be 200 or less".into());
@@ -159,6 +177,8 @@ mod tests {
             "admin_group = \"wheel\"\nagent_accounts = []",
             "admin_group = \"wheel\"\nagent_accounts = [\"a\"]\nadmin_grop = 1",
             "admin_group = \"wheel\"\nagent_accounts = [\"a\"]\nmax_open_requests = 0",
+            "admin_group = \"wheel\"\nagent_accounts = [\"a\"]\nmax_requests_per_window = 0",
+            "admin_group = \"wheel\"\nagent_accounts = [\"a\"]\nrequest_window_seconds = 0",
             "admin_group = \"wheel\"\nagent_accounts = [\"a\"]\nexpires_after_seconds = 0",
             "admin_group = \"wheel\"\nagent_accounts = [\"a\"]\nsocket_path = \"x.sock\"",
         ] {

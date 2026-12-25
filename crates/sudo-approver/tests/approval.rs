@@ -137,11 +137,20 @@ impl Machine {
         self.path(&format!("state/requests/{id}/request.json"))
     }
 
-    fn set_phase(&self, id: &str, phase: &str) {
+    fn set(&self, id: &str, field: &str, value: Value) {
         let mut r: Value =
             serde_json::from_slice(&std::fs::read(self.record(id)).unwrap()).unwrap();
-        r["phase"] = json!(phase);
+        r[field] = value;
         std::fs::write(self.record(id), r.to_string()).unwrap();
+    }
+
+    fn set_phase(&self, id: &str, phase: &str) {
+        self.set(id, "phase", json!(phase));
+    }
+
+    /// Makes the request look as if it was made long ago.
+    fn age(&self, id: &str) {
+        self.set(id, "created_at", json!("2026-01-01T00:00:00Z"));
     }
 }
 
@@ -650,6 +659,85 @@ fn open_requests_are_limited_and_identical_ones_shared() {
     // Only an open request is shared.
     bot.ask(json!({ "type": "cancel", "id": one }));
     assert_ne!(bot.submit(&["true", "1"]), one);
+}
+
+#[test]
+fn new_requests_are_limited_over_time() {
+    let mut m = Machine::with(
+        "max_requests_per_window = 3\nrequest_window_seconds = 3",
+        Duration::from_secs(60),
+    );
+    let (mut ann, mut bot) = (m.connect(ANN), m.connect(BOT));
+    let submit = |n: &str| json!({ "type": "submit", "argv": ["true", n], "cwd": "/" });
+    // A withdrawn, a denied and an open one.
+    let id = bot.submit(&["true", "1"]);
+    bot.ask(json!({ "type": "cancel", "id": id }));
+    let id = bot.submit(&["true", "2"]);
+    ann.answer(&id, "deny");
+    assert_eq!(bot.wait(&id)["state"], "denied");
+    let open = bot.submit(&["true", "3"]);
+    let refused = bot.ask(submit("4"));
+    assert_eq!(refused["code"], "too_many_requests", "{refused}");
+    // An identical one is no new request, and others have their own limit.
+    assert_eq!(bot.ask(submit("3"))["id"], open);
+    m.connect(BOT2).submit(&["true", "4"]);
+    // A restart doesn't reset it, time does.
+    m.restart();
+    let mut bot = m.connect(BOT);
+    assert_eq!(bot.ask(submit("4"))["code"], "too_many_requests");
+    std::thread::sleep(Duration::from_millis(3100));
+    bot.submit(&["true", "4"]);
+}
+
+#[test]
+fn withdrawn_requests_do_not_push_out_what_ran() {
+    let mut m = Machine::with("max_requests_per_window = 1000", Duration::from_secs(60));
+    let (mut ann, mut bot) = (m.connect(ANN), m.connect(BOT));
+    let ran = bot.submit_with(json!({ "argv": [], "script": "#!/bin/sh\necho ran\n" }));
+    ann.expect("request");
+    ann.answer(&ran, "approve");
+    assert_eq!(bot.wait(&ran)["state"], "completed");
+    drop(ann);
+    let mut withdrawn = Vec::new();
+    for n in 0..102 {
+        let id = bot.submit(&["true", &n.to_string()]);
+        bot.ask(json!({ "type": "cancel", "id": id }));
+        withdrawn.push(id);
+    }
+    // Requests within the window stay, because they count for the limit.
+    assert_eq!(bot.state(&withdrawn[0]), "cancelled");
+    for id in withdrawn.iter().chain([&ran]) {
+        m.age(id);
+    }
+    m.restart();
+    let mut bot = m.connect(BOT);
+    bot.submit(&["true", "last"]);
+    assert_eq!(bot.state(&withdrawn[0]), "none");
+    assert_eq!(bot.state(&withdrawn[1]), "none");
+    assert_eq!(bot.state(&withdrawn[2]), "cancelled");
+    assert_eq!(text(&bot.output(&ran)), "ran\n");
+    let script = m.record(&ran).with_file_name("script");
+    assert!(std::fs::read_to_string(script)
+        .unwrap()
+        .contains("echo ran"));
+}
+
+#[test]
+fn the_largest_script_is_shown_in_full() {
+    let m = Machine::new();
+    let (mut ann, mut bot) = (m.connect(ANN), m.connect(BOT));
+    // JSON writes each of these characters as six.
+    let start = "#!/bin/sh\nexit 0\n";
+    let script = format!("{start}{}", "\u{1}".repeat(1024 * 1024 - start.len()));
+    let reader = std::thread::spawn(move || ann.expect("request"));
+    let id = bot.submit_with(json!({ "argv": [], "script": script }));
+    let request = reader.join().unwrap();
+    assert_eq!(request["id"], id);
+    assert!(request["script"] == script, "the script is cut or changed");
+    let more = json!({ "type": "submit", "argv": [], "cwd": "/", "script": script + "#" });
+    let refused = bot.ask(more);
+    assert_eq!(refused["code"], "invalid");
+    assert!(refused["message"].as_str().unwrap().contains("split"));
 }
 
 #[test]

@@ -39,6 +39,11 @@ which program did. Therefore:
    ```
 
 `sudo workfort-sudo-approver check` only checks. After a change to the config, restart `workfort-sudo-approver.service`.
+
+**A new `sudo` rule for an agent is only noticed at the next start of the service.** The setup and every start check the
+rules; a running service doesn't. After changing sudoers, run `sudo workfort-sudo-approver check`. Groups are looked up
+again for each request and each approval.
+
 Agents need no `sudo` rule: the wrapper runs as they are. An existing rule for the wrapper keeps working, because the
 wrapper then becomes the calling account again. Your own `sudo` doesn't depend on the service.
 
@@ -54,16 +59,23 @@ workfort-sudo-approve --cancel ID                     # withdraws it
 ```
 
 - A request waits until an admin answers, also across a restart of the machine. `expires_after_seconds` changes that.
-- An identical open request returns the ID of the first. Each account may have `max_open_requests` open.
+- An identical open request returns the ID of the first. Each account may have `max_open_requests` open,
+  and make 10 new ones in 10 minutes (`max_requests_per_window`, `request_window_seconds`). Withdrawn and denied ones
+  count.
 - Commands run without a terminal or input, with a clean environment, in the folder where the request was made.
-- Only the account that asked can read the output. The last 100 results of each account are kept.
+- Only the account that asked can read the output. The last 100 approved requests of each account are kept,
+  and apart from them the last 100 others.
 - With `--notify-agent ID`, WorkFort wakes that Hive agent when the request has ended.
 - `--wait` exits with 125 if the command didn't run or its exit code is unknown.
 - Don't put secrets in a command: admins see it, and it is logged.
 
 **Programs and scripts.** Only root may be able to change the program. To run something of your own, use `--script`: the
 service stores its own copy, shows the admin that text and runs that copy. A script must be valid UTF-8, start with `#!`
-and be at most 256 KiB.
+and be at most 1 MiB. A larger one is refused: split the change into several scripts.
+
+**Run from `/` when the folder doesn't matter** (`cd / && workfort-sudo-approve …`). Many programs read settings from the
+folder they run in. If others can change that folder, as with your home or a checkout, the admin gets a warning and has to
+open the Review window.
 
 ## What the service guarantees
 
@@ -75,11 +87,11 @@ and be at most 256 KiB.
 - **What was approved is what runs.** The service checks the program's SHA-256, the folder, the script's copy and the
   account's right to ask again after the approval. If one changed, nothing runs and the agent is told why.
 - **Approve on the notification** is only offered for a short command of plain characters without a warning. Shells,
-  interpreters, editors, programs that start others, arguments that name files others can change, and every script need
-  the Review window.
+  interpreters, editors, programs that start others, arguments that name files others can change or create, a folder
+  that others can change, and every script need the Review window.
 
-**Not covered:** the contents of other files that a command reads. A file named as an argument that others can change
-gets a warning. Use `--script` instead of `bash some-file`.
+**Not covered:** the contents of other files that a command reads. A file named as an argument that others can change or
+create gets a warning. Use `--script` instead of `bash some-file`.
 
 ## Logging
 
