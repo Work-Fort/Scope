@@ -277,8 +277,12 @@ fn requested(service: &Arc<Service>, uid: u32, request: WrapperRequest) -> Wrapp
             let status = service.cancel(uid, &id);
             (id, status.map(WrapperReply::Status))
         }
-        WrapperRequest::JobStart { job, inputs } => {
-            let started = service.start_job(uid, &job, inputs);
+        WrapperRequest::JobStart {
+            job,
+            inputs,
+            notify_agent_id,
+        } => {
+            let started = service.start_job(uid, &job, inputs, notify_agent_id);
             let reply = started.map(|s| WrapperReply::JobStarted {
                 id: s.id,
                 asks: s.asks,

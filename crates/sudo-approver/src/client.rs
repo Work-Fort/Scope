@@ -48,7 +48,8 @@ Usage:
   workfort-sudo-approve --job-runs    list your latest runs of jobs
 
 Options:
-  --notify-agent ID   the Hive agent that WorkFort wakes at the end
+  --notify-agent ID   the Hive agent that WorkFort wakes at the end. With
+                      --start-job, put it first; the job must ask every time
   --socket PATH       the service's socket, instead of the configured one
 
 --wait and --output exit with the command's exit code; with 125 if the command
@@ -75,7 +76,11 @@ enum Action {
     Status(String),
     Cancel(String),
     Jobs,
-    StartJob(String, BTreeMap<String, String>),
+    StartJob {
+        job: String,
+        inputs: BTreeMap<String, String>,
+        notify: Option<String>,
+    },
     JobRuns,
 }
 
@@ -84,7 +89,7 @@ fn parse_inputs(args: impl Iterator<Item = String>) -> Result<BTreeMap<String, S
     for arg in args {
         let (name, value) = arg
             .split_once('=')
-            .ok_or_else(|| format!("{arg:?} is not INPUT=VALUE"))?;
+            .ok_or_else(|| format!("{arg:?} is not INPUT=VALUE; options go before --start-job"))?;
         if inputs.insert(name.to_owned(), value.to_owned()).is_some() {
             return Err(format!("the input {name} is given twice"));
         }
@@ -150,10 +155,15 @@ fn parse(args: Vec<OsString>) -> Result<(Action, Option<PathBuf>), String> {
     }
     let argv: Vec<String> = args.collect();
     if let Some((job, inputs)) = inputs {
-        if lookup.is_some() || notify.is_some() {
-            return Err("--start-job can't be combined with other options".into());
+        if lookup.is_some() {
+            return Err("--start-job can't be combined with this option".into());
         }
-        return Ok((Action::StartJob(job, inputs), socket));
+        let start = Action::StartJob {
+            job,
+            inputs,
+            notify,
+        };
+        return Ok((start, socket));
     }
     let action = match lookup {
         Some(action) if argv.is_empty() && script.is_none() && notify.is_none() => action,
@@ -493,8 +503,17 @@ pub fn run(args: Vec<OsString>) -> Result<i32, String> {
             print_lines(runs.iter().map(describe_run), "There are no runs");
             Ok(0)
         }
-        Action::StartJob(job, inputs) => {
-            match connection.ask(&WrapperRequest::JobStart { job, inputs })? {
+        Action::StartJob {
+            job,
+            inputs,
+            notify,
+        } => {
+            let start = WrapperRequest::JobStart {
+                job,
+                inputs,
+                notify_agent_id: notify,
+            };
+            match connection.ask(&start)? {
                 WrapperReply::JobStarted { id, asks } => {
                     println!("{id}");
                     let what = if asks {
@@ -547,9 +566,15 @@ mod tests {
         );
         assert_eq!(p(&["--wait", "x"]), Ok(Action::Wait("x".into())));
         let inputs = BTreeMap::from([("a".into(), "b=c".into()), ("d".into(), String::new())]);
+        let start = |notify: Option<&str>| Action::StartJob {
+            job: "x".into(),
+            inputs: inputs.clone(),
+            notify: notify.map(Into::into),
+        };
+        assert_eq!(p(&["--start-job", "x", "a=b=c", "d="]), Ok(start(None)));
         assert_eq!(
-            p(&["--start-job", "x", "a=b=c", "d="]),
-            Ok(Action::StartJob("x".into(), inputs))
+            p(&["--notify-agent", "a1", "--start-job", "x", "a=b=c", "d="]),
+            Ok(start(Some("a1")))
         );
         assert_eq!(p(&["--jobs"]), Ok(Action::Jobs));
         for bad in [
@@ -564,6 +589,8 @@ mod tests {
             &["--start-job"],
             &["--start-job", "x", "y"],
             &["--start-job", "x", "a=1", "a=2"],
+            &["--start-job", "x", "--notify-agent", "a1"],
+            &["--notify-agent", "a1", "--wait", "x"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }

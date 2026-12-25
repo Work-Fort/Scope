@@ -73,6 +73,8 @@ pub struct Machine {
     pub extra: &'static str,
     pub repeat: Duration,
     pub service: Arc<Service>,
+    /// The name of the folder with the service's state.
+    state: &'static str,
 }
 
 pub fn me() -> u32 {
@@ -105,22 +107,51 @@ impl Machine {
             (BOT2, ("bot2", vec!["bot2"])),
             (GUEST, ("guest", vec!["guest"])),
         ])));
-        let service = start(dir.path(), &accounts, extra, repeat);
+        let service = start(dir.path(), "state", &accounts, extra, repeat);
         Self {
             dir,
             accounts,
             extra,
             repeat,
             service,
+            state: "state",
         }
     }
 
     pub fn restart(&mut self) {
-        self.service = start(self.dir.path(), &self.accounts, self.extra, self.repeat);
+        self.service = start(
+            self.dir.path(),
+            self.state,
+            &self.accounts,
+            self.extra,
+            self.repeat,
+        );
     }
 
+    /// Restarts the service while it prepares a job. A real service is gone by
+    /// then, but here its thread still waits for the preparation, and notes its
+    /// end once the new service stops it. So the new one gets a copy of the
+    /// state, which the old one can't change. Works once for each machine.
+    pub fn restart_while_preparing(&mut self) {
+        assert_eq!(self.state, "state");
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .args([self.path("state"), self.path("state-copy")])
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        self.state = "state-copy";
+        self.restart();
+    }
+
+    /// A path in the machine's folder. `state` is what the service uses now.
     pub fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().canonicalize().unwrap().join(name)
+        let dir = self.dir.path().canonicalize().unwrap();
+        match Path::new(name).strip_prefix("state") {
+            Ok(rest) if rest.as_os_str().is_empty() => dir.join(self.state),
+            Ok(rest) => dir.join(self.state).join(rest),
+            Err(_) => dir.join(name),
+        }
     }
 
     pub fn connect(&self, uid: u32) -> Client {
@@ -165,11 +196,17 @@ impl Machine {
     }
 }
 
-pub fn start(dir: &Path, accounts: &Table, extra: &str, repeat: Duration) -> Arc<Service> {
+pub fn start(
+    dir: &Path,
+    state: &str,
+    accounts: &Table,
+    extra: &str,
+    repeat: Duration,
+) -> Arc<Service> {
     let dir = dir.canonicalize().unwrap();
     let config = Config::parse(&format!(
         "admin_group = \"wheel\"\nagent_accounts = [\"bot\", \"bot2\"]\nstate_dir = {:?}\njobs_dir = {:?}\nplans_dir = {:?}\nsudo_path = {:?}\n{extra}",
-        dir.join("state"),
+        dir.join(state),
         dir.join("jobs"),
         dir.join("plans"),
         dir.join("sudo"),
@@ -363,6 +400,14 @@ impl Client {
             (&reply["type"], &reply["asks"]),
             (&json!("job_started"), &json!(true))
         );
+        reply["id"].as_str().unwrap().to_owned()
+    }
+    /// Starts the job for an agent that is to be woken at its end.
+    pub fn asked_for(&mut self, agent: &str) -> String {
+        let reply = self.ask(json!({
+            "type": "job_start", "job": "up", "inputs": { "stack": "ca" }, "notify_agent_id": agent,
+        }));
+        assert_eq!(reply["type"], "job_started", "{reply}");
         reply["id"].as_str().unwrap().to_owned()
     }
     /// Starts the job, and expects that it ends before anyone is asked.

@@ -577,7 +577,7 @@ fn asked_in_flow(extra: &'static str) -> (Setup, String) {
     let s = Setup::new(extra);
     s.m.ask_job(PREVIEW, &s.m.apply());
     let mut bot = s.m.connect(BOT);
-    let id = bot.asked();
+    let id = bot.asked_for("agent-1");
     let began = Instant::now();
     while bot.state(&id) == "preparing" {
         assert!(began.elapsed() < Duration::from_secs(10));
@@ -608,6 +608,7 @@ fn a_signed_approval_runs_a_job_with_its_plan() {
     assert!(!s.m.plan(&id).exists());
     // The request still knows its item, which ended with the run.
     assert_eq!(s.flow.steps(), ["completed"]);
+    assert_eq!(s.flow.wakes(), [("agent-1".into(), "completed".into())]);
     let record = std::fs::read(s.m.record(&id)).unwrap();
     let record: Value = serde_json::from_slice(&record).unwrap();
     assert_eq!(
@@ -625,6 +626,7 @@ fn a_signed_denial_ends_a_job_and_removes_its_plan() {
     assert_eq!(s.ends(&id)["state"], "denied");
     s.m.nothing_left(&id);
     assert_eq!(s.flow.steps(), ["denied"]);
+    assert_eq!(s.flow.wakes(), [("agent-1".into(), "denied".into())]);
     // The job is free again.
     s.m.connect(BOT).asked();
 }
@@ -646,7 +648,48 @@ fn three_invalid_answers_end_a_job_and_remove_its_plan() {
     );
     s.m.nothing_left(&id);
     assert_eq!(s.flow.steps(), ["not_run"]);
+    assert_eq!(s.flow.wakes(), [("agent-1".into(), "not_run".into())]);
     s.m.connect(BOT).asked();
+}
+
+#[test]
+fn flow_tells_of_an_expired_job() {
+    let (mut s, id) = asked_in_flow(REMOTE_ONLY);
+    s.m.set(&id, "expires_at", json!("2026-01-01T00:00:00Z"));
+    s.m.restart();
+    s.m.service.tick();
+    assert_eq!(s.ends(&id)["state"], "expired");
+    assert_eq!(s.flow.steps(), ["expired"]);
+    assert_eq!(s.flow.wakes(), [("agent-1".into(), "expired".into())]);
+    s.m.nothing_left(&id);
+}
+
+#[test]
+fn flow_tells_of_a_failed_preparation_even_if_it_was_away() {
+    for away in [false, true] {
+        let s = Setup::new(REMOTE);
+        s.m.ask_job("echo out; exit 4", &s.m.apply());
+        let (mut ann, mut bot) = (s.m.connect(ANN), s.m.connect(BOT));
+        s.flow.state().down = away;
+        let id = bot.asked_for("agent-1");
+        assert_eq!(bot.wait(&id)["state"], "not_run");
+        s.m.service.tick();
+        assert_eq!(reconcile(&s.m.service, &s.flow).is_err(), away);
+        s.flow.state().down = false;
+        s.sync();
+        // Never shown to an approver, and nothing of it is in Flow.
+        assert_eq!(s.flow.steps(), ["not_run"]);
+        let item = s.flow.state().items[0].clone();
+        assert!(item.files.is_empty());
+        assert_eq!(item.fields["request_id"], id);
+        assert_eq!(s.flow.wakes(), [("agent-1".into(), "not_run".into())]);
+        // Without an agent there is nobody to tell.
+        bot.unprepared("exit code 4");
+        s.m.service.tick();
+        s.sync();
+        assert_eq!(s.flow.steps().len(), 1);
+        ann.silent();
+    }
 }
 
 #[test]

@@ -55,8 +55,10 @@ fn outcome(record: &Record) -> Option<(&'static str, String)> {
             "not_run",
             if record.answered_uid.is_some() {
                 "Approved, but a check on the machine failed, so nothing ran".into()
-            } else {
+            } else if (record.remote.as_ref()).is_some_and(|r| r.invalid_answers >= MAX_INVALID) {
                 format!("{MAX_INVALID} answers were not valid, so nothing ran")
+            } else {
+                "It ended before anyone could answer, so nothing ran".into()
             },
         ),
     })

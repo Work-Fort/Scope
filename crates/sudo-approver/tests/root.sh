@@ -388,7 +388,7 @@ expect "repo/src/main doesn't belong to root" install_ask "$work/ask.toml"
 chown root "$work/root/repo/src/main"
 expect 'The job t-ask is installed' install_ask "$work/ask.toml"
 workfort-sudo-approver check || fail 'check with a job that asks'
-ask() { as t-bot env SUDO_ASKPASS=x "$wrapper" --start-job t-ask "stack=$1" 2>/dev/null; }
+ask() { as t-bot env SUDO_ASKPASS=x "$wrapper" "${@:2}" --start-job t-ask "stack=$1" 2>/dev/null; }
 
 if command -v sshd >/dev/null; then
   keys="$(sshd -T -C user=t-preview | awk '$1 == "authorizedkeysfile" { print $2 }')"
@@ -452,8 +452,8 @@ done
 chown root "$work/root/repo/src/main"
 pass 'a file changed, added, removed or given to an agent after the preview stops the run'
 
-id="$(ask ca)"
-expect '"denied"' admin t-ann deny
+id="$(ask ca --notify-agent agt_test)"
+expect '"notify_agent_id":"agt_test"' admin t-ann deny
 expect 'denied by t-ann' as t-bot "$wrapper" --wait "$id"
 [ ! -e "$state/job-runs/$id/plan" ] || fail 'the plan is still there after a denial'
 pass "a job that asks every time shows what an unprivileged account prepared, and runs only that plan"

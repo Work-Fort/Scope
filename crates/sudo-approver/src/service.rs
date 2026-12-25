@@ -2,7 +2,7 @@
 //! The requests, who may do what with them, and what each connected admin is
 //! told. Callers are named by the user ID of their socket and nothing else.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -70,6 +70,8 @@ pub(crate) struct State {
     sessions: HashMap<u64, Session>,
     next_session: u64,
     sent: HashMap<String, Sent>,
+    /// The job runs whose agents couldn't be told yet, which was logged.
+    untold: HashSet<String>,
     /// Something for the exchange with Flow to do (`sync.rs`).
     pub(crate) remote_changed: bool,
 }
@@ -417,7 +419,7 @@ impl Service {
         Some(created_at + TimeDelta::seconds(after as i64))
     }
 
-    /// Stores a new request and shows it to the admins.
+    /// Stores a new request and shows it to the admins, unless it has ended.
     fn announce(
         &self,
         state: &mut State,
@@ -429,22 +431,29 @@ impl Service {
         let frame = request_frame(&self.host, &record, owned(script), owned(details));
         let (bytes, remote) = self.remote_part(frame.clone())?.unzip();
         record.remote = remote;
+        let open = record.phase == Phase::Open;
+        record.finished_unacked = !open && record.woken_from_here();
         self.store
             .create(&record, script, details, bytes.as_deref())
             .map_err(|e| e.to_string())?;
-        audit(
-            "requested",
-            Some(&record),
-            json!({ "warnings": record.warnings }),
-        );
-        if let Some(line) = frame_line(&frame).filter(|_| self.config.local_approval) {
-            self.tell_admins(state, &line);
+        if open {
+            audit(
+                "requested",
+                Some(&record),
+                json!({ "warnings": record.warnings }),
+            );
+            if let Some(line) = frame_line(&frame).filter(|_| self.config.local_approval) {
+                self.tell_admins(state, &line);
+            }
         }
         let uid = record.uid;
         state.records.insert(record.id.clone(), record);
         state.remote_changed = true;
         self.changed.notify_all();
         self.prune(state, uid);
+        if !open {
+            self.send_finished(state);
+        }
         Ok(())
     }
 
@@ -455,13 +464,16 @@ impl Service {
         uid: u32,
         name: &str,
         inputs: BTreeMap<String, String>,
+        notify_agent_id: Option<String>,
     ) -> Result<Started, Refusal> {
         let may_ask = {
             let mut state = self.lock();
             self.expire(&mut state);
             self.check_limits(&state, uid)
         };
-        let started = self.jobs.start(uid, name, inputs, may_ask)?;
+        let started = self
+            .jobs
+            .start(uid, name, inputs, notify_agent_id, may_ask)?;
         if started.asks {
             let service = Arc::clone(self);
             let id = started.id.clone();
@@ -471,11 +483,13 @@ impl Service {
                     if let Some(ready) = service.jobs.prepare(&id) {
                         service.ask_for_job(&id, ready);
                     }
+                    service.tell_unprepared(&mut service.lock());
                 });
             if let Err(e) = spawned {
                 let why = format!("the job can't be prepared: {e}");
                 self.jobs
                     .end(&started.id, RunResult::NotRun, None, Some(why));
+                self.tell_unprepared(&mut self.lock());
             }
         }
         Ok(started)
@@ -486,39 +500,40 @@ impl Service {
         if !self.jobs.open(id) {
             return;
         }
-        let created_at = Utc::now();
-        let record = Record {
-            id: id.to_owned(),
-            uid: ready.uid,
-            requester: ready.account,
-            target: ready.target,
-            argv: ready.argv,
-            script_sha256: None,
-            job: Some(JobRequest {
-                name: ready.job,
-                inputs: ready.inputs,
-            }),
-            details_sha256: Some(sha256(ready.details.as_bytes())),
-            notify_agent_id: None,
-            warnings: ready.warnings,
-            // Always Review: the command alone doesn't say what it will do.
-            inline_approve: false,
-            // The job itself is busy, so there is no identical one.
-            fingerprint: id.to_owned(),
-            created_at,
-            expires_at: self.expires_at(created_at),
-            phase: Phase::Open,
-            answered_by: None,
-            answered_uid: None,
-            ended_at: None,
-            exit_code: None,
-            reason: None,
-            finished_unacked: false,
-            remote: None,
-        };
-        if let Err(e) = self.announce(&mut state, record, None, Some(&ready.details)) {
-            let why = format!("the request can't be stored: {e}");
-            self.jobs.close(id, RunResult::NotRun, Some(why), None);
+        let details = ready.details.clone();
+        let mut record = job_record(id, ready);
+        record.details_sha256 = Some(sha256(details.as_bytes()));
+        record.expires_at = self.expires_at(record.created_at);
+        match self.announce(&mut state, record, None, Some(&details)) {
+            Ok(()) => self.jobs.told(id),
+            Err(e) => {
+                let why = format!("the request can't be stored: {e}");
+                self.jobs.close(id, RunResult::NotRun, Some(why), None);
+            }
+        }
+    }
+
+    /// Has the agents woken whose jobs ended before anyone was asked. Each gets
+    /// a request that has ended already, which goes the way of all others. One
+    /// that can't be stored is tried again on the next `tick`.
+    fn tell_unprepared(&self, state: &mut State) {
+        for run in self.jobs.untold() {
+            // The service may have stopped right after it stored the request. And
+            // what the agent withdrew itself, it knows.
+            if !state.records.contains_key(&run.id) && run.result != RunResult::Cancelled {
+                let mut record = job_record(&run.id, run.ready);
+                record.phase = Phase::NotRun;
+                record.ended_at = Some(record.created_at);
+                record.reason = run.reason;
+                if let Err(e) = self.announce(state, record, None, None) {
+                    if state.untold.insert(run.id.clone()) {
+                        eprintln!("the agent of job run {} isn't woken yet: {e}", run.id);
+                    }
+                    continue;
+                }
+            }
+            state.untold.remove(&run.id);
+            self.jobs.told(&run.id);
         }
     }
 
@@ -959,6 +974,7 @@ impl Service {
     pub fn tick(&self) {
         let mut state = self.lock();
         self.expire(&mut state);
+        self.tell_unprepared(&mut state);
         self.send_finished(&mut state);
     }
 
@@ -973,7 +989,7 @@ impl Service {
                 .values()
                 .filter(|r| r.uid == uid && r.phase.ended() && !r.finished_unacked)
                 .filter(|r| r.remote.as_ref().is_none_or(|r| r.closed))
-                .filter(|r| r.phase.was_approved() == approved)
+                .filter(|r| r.was_approved() == approved)
                 .map(|r| (r.ended_at, r.created_at, r.id.clone()))
                 .collect();
             ended.sort();
@@ -1074,6 +1090,39 @@ impl Service {
     }
 }
 
+/// The request of a job's run, which has the same ID.
+fn job_record(id: &str, ready: Ready) -> Record {
+    Record {
+        id: id.to_owned(),
+        uid: ready.uid,
+        requester: ready.account,
+        target: ready.target,
+        argv: ready.argv,
+        script_sha256: None,
+        job: Some(JobRequest {
+            name: ready.job,
+            inputs: ready.inputs,
+        }),
+        details_sha256: None,
+        notify_agent_id: ready.notify_agent_id,
+        warnings: ready.warnings,
+        // Always Review: the command alone doesn't say what it will do.
+        inline_approve: false,
+        // The job itself is busy, so there is no identical one.
+        fingerprint: id.to_owned(),
+        created_at: Utc::now(),
+        expires_at: None,
+        phase: Phase::Open,
+        answered_by: None,
+        answered_uid: None,
+        ended_at: None,
+        exit_code: None,
+        reason: None,
+        finished_unacked: false,
+        remote: None,
+    }
+}
+
 fn request_frame(
     host: &str,
     record: &Record,
@@ -1133,7 +1182,7 @@ fn not_open(record: &Record) -> String {
         Phase::Denied => "denied",
         Phase::Expired => "expired",
         Phase::Cancelled => "withdrawn",
-        Phase::NotRun if record.answered_by.is_none() => "closed after answers that weren't valid",
+        Phase::NotRun if record.answered_by.is_none() => "closed without an answer that counts",
         _ => "approved",
     };
     match &record.answered_by {

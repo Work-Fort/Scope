@@ -118,6 +118,15 @@ fn utf8(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| format!("{} is not valid UTF-8", path.display()))
 }
 
+/// Whether this can be the ID of an agent to wake. Flow knows whether it is one.
+pub fn check_agent_id(id: &str) -> Result<(), String> {
+    let ok = |c: char| c.is_ascii_alphanumeric() || "_-.:".contains(c);
+    if id.is_empty() || id.len() > 128 || !id.chars().all(ok) {
+        return Err("the agent ID to notify is not valid".into());
+    }
+    Ok(())
+}
+
 /// Checks a submission. Runs as root on what an agent sent, so it reads only
 /// programs (which must be root's own regular files) and file metadata.
 pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
@@ -128,10 +137,7 @@ pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
         return Err("the command contains a NUL character".into());
     }
     if let Some(id) = &submit.notify_agent_id {
-        let ok = |c: char| c.is_ascii_alphanumeric() || "_-.:".contains(c);
-        if id.is_empty() || id.len() > 128 || !id.chars().all(ok) {
-            return Err("the agent ID to notify is not valid".into());
-        }
+        check_agent_id(id)?;
     }
     if !submit.cwd.starts_with('/') {
         return Err("the folder must be an absolute path".into());
