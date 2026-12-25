@@ -54,6 +54,10 @@ shows the release notes and how to update: `paru -S workfort` on Arch Linux,
 the installer download on macOS and Windows. **Check for updates** there checks
 right away. Dismissing the card hides it until the next release.
 
+An upgrade while WorkFort runs, for example in the tray, replaces only the file
+on disk. WorkFort notices within a minute, or when its window is opened, and
+offers **Restart** in a card and **Restart WorkFort (updated)** in the tray menu.
+
 ## Code signing
 
 Windows builds: free code signing provided by

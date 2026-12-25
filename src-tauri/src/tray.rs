@@ -5,7 +5,9 @@
 //!   on Windows) carries a menu: Show / Hide WorkFort, a fort status summary,
 //!   Open Settings… and Quit WorkFort. When a newer Scope release is out
 //!   (`app_update.rs`), an "Update available (vX.Y.Z)…" item opens
-//!   Settings > About; it is left out while WorkFort is up to date.
+//!   Settings > About; it is left out while WorkFort is up to date. "Restart
+//!   WorkFort (updated)" is there while a replaced binary waits on disk
+//!   (`binary_update.rs`).
 //! - Clicking the icon toggles the main window on macOS and Windows. Linux
 //!   StatusNotifierItem hosts open the menu on click instead (appindicator
 //!   reports no clicks), so the menu's first item toggles the window there.
@@ -60,6 +62,7 @@ const MENU_SETTINGS: &str = "tray-settings";
 const MENU_DEVICE_STATUS: &str = "tray-device-status";
 const MENU_DEVICE_TOGGLE: &str = "tray-device-toggle";
 const MENU_UPDATE: &str = "tray-update";
+const MENU_RESTART: &str = "tray-restart";
 #[cfg(target_os = "linux")]
 const MENU_SUDO: &str = "tray-sudo";
 /// Prefix of the items in a phone's submenu: `tray-phone:<action>:<local id>`.
@@ -283,6 +286,8 @@ pub enum PhoneRequest {
 pub struct TrayState {
     config_dir: PathBuf,
     background: bool,
+    /// Show the window of a background start (`binary_update::SHOW_FLAG`).
+    show: bool,
     close_to_tray: AtomicBool,
     tray_ready: AtomicBool,
     items: Mutex<Option<MenuItems>>,
@@ -300,6 +305,7 @@ struct MenuItems {
     device_status: MenuItem<tauri::Wry>,
     device_toggle: MenuItem<tauri::Wry>,
     update: MenuItem<tauri::Wry>,
+    restart: MenuItem<tauri::Wry>,
     #[cfg(target_os = "linux")]
     sudo: MenuItem<tauri::Wry>,
 }
@@ -319,6 +325,7 @@ impl TrayState {
         Self {
             config_dir,
             background,
+            show: false,
             close_to_tray: AtomicBool::new(prefs.close_to_tray),
             tray_ready: AtomicBool::new(false),
             items: Mutex::new(None),
@@ -327,9 +334,15 @@ impl TrayState {
         }
     }
 
+    /// Shows the window although this is a background start.
+    pub fn with_window(mut self, show: bool) -> Self {
+        self.show = show;
+        self
+    }
+
     /// Whether the main window starts hidden in the tray.
     pub fn start_hidden(&self) -> bool {
-        self.background && self.tray_ready.load(Ordering::Relaxed)
+        self.background && !self.show && self.tray_ready.load(Ordering::Relaxed)
     }
 
     pub fn close_action(&self) -> CloseAction {
@@ -404,6 +417,14 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit WorkFort", true, None::<&str>)?;
     // Inserted by `set_update_entry` while an update is available.
     let update = MenuItem::with_id(app, MENU_UPDATE, update_label(""), true, None::<&str>)?;
+    // Inserted by `set_restart_entry` while a replaced binary waits on disk.
+    let restart = MenuItem::with_id(
+        app,
+        MENU_RESTART,
+        "Restart WorkFort (updated)",
+        true,
+        None::<&str>,
+    )?;
     // Inserted by `set_sudo_entry` while there is something to look at.
     #[cfg(target_os = "linux")]
     let sudo = MenuItem::with_id(app, MENU_SUDO, sudo_label(0), true, None::<&str>)?;
@@ -428,6 +449,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             device_status,
             device_toggle,
             update,
+            restart,
             #[cfg(target_os = "linux")]
             sudo,
         });
@@ -444,6 +466,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             MENU_SETTINGS => open_settings(app),
             MENU_DEVICE_TOGGLE => toggle_device_bridge(app),
             MENU_UPDATE => open_about(app),
+            MENU_RESTART => restart_updated(app),
             #[cfg(target_os = "linux")]
             MENU_SUDO => crate::sudo_approval::window::open_list(app),
             MENU_QUIT => quit(app),
@@ -477,10 +500,7 @@ fn refresh_menu<R: Runtime>(app: &AppHandle<R>) {
         .try_state::<crate::proxy::AppState>()
         .map(|s| s.tokens.all().into_iter().map(|(name, _)| name).collect())
         .unwrap_or_default();
-    let visible = app
-        .get_webview_window(MAIN_WINDOW)
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
+    let visible = main_visible(app);
     // Clone out of the lock: `set_text` waits for the main thread, which may
     // itself be waiting for this lock in a menu or window event.
     let items = state
@@ -661,6 +681,13 @@ fn toggle_device_bridge<R: Runtime>(app: &AppHandle<R>) {
     refresh_menu(app);
 }
 
+/// Whether the main window is on screen or minimized, not hidden in the tray.
+pub fn main_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window(MAIN_WINDOW)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
 /// Unminimizes, shows and focuses the main window.
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
@@ -669,6 +696,7 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
         let _ = window.set_focus();
     }
     refresh_menu(app);
+    crate::binary_update::check(app);
 }
 
 /// Hides the main window to the tray.
@@ -728,6 +756,31 @@ pub fn set_update_entry<R: Runtime>(app: &AppHandle<R>, version: Option<&str>) {
         let _ = items.update.set_text(update_label(version));
     }
     show_above_settings(&items, &items.update, version.is_some());
+}
+
+/// Shows "Restart WorkFort (updated)" in the tray menu, or removes it. Called
+/// by `binary_update.rs` when the binary on disk changes.
+pub fn set_restart_entry<R: Runtime>(app: &AppHandle<R>, show: bool) {
+    let Some(state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    // Clone out of the lock (see `refresh_menu`).
+    let items = state
+        .items
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(items) = items {
+        show_above_settings(&items, &items.restart, show);
+    }
+}
+
+fn restart_updated<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(e) = crate::binary_update::restart(app) {
+        log::warn!("tray restart: {e}");
+        // The file is gone again: takes the item away.
+        crate::binary_update::check(app);
+    }
 }
 
 /// Adds `item` to the menu right above "Open Settings…", wherever the phones
@@ -1045,6 +1098,7 @@ mod tests {
         state.tray_ready.store(true, Ordering::Relaxed);
         assert!(state.start_hidden());
         assert_eq!(state.close_action(), CloseAction::Hide);
+        assert!(!state.with_window(true).start_hidden());
 
         let state = TrayState::new(dir.path().to_path_buf(), false);
         state.tray_ready.store(true, Ordering::Relaxed);

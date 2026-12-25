@@ -15,6 +15,8 @@ mod bell_events;
 #[cfg(any(desktop, target_os = "android"))]
 mod bell_routes;
 #[cfg(desktop)]
+mod binary_update;
+#[cfg(desktop)]
 mod critical_notify;
 #[cfg(desktop)]
 mod desktop_notify;
@@ -317,6 +319,9 @@ async fn set_last_location(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // First: the environment as WorkFort got it, for a restart after an update.
+    #[cfg(desktop)]
+    let launch = binary_update::Launch::record();
     // Before anything spawns threads or a webview (the web process inherits
     // the environment): no solid green <video> frames (#scope#1025).
     #[cfg(target_os = "linux")]
@@ -362,8 +367,12 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                tray::on_close_requested(window, api);
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    tray::on_close_requested(window, api);
+                }
+                tauri::WindowEvent::Focused(true) => binary_update::check(window.app_handle()),
+                _ => {}
             }
         });
     builder
@@ -484,6 +493,10 @@ pub fn run() {
             app_update::check_for_app_update,
             #[cfg(desktop)]
             app_update::dismiss_app_update,
+            #[cfg(desktop)]
+            binary_update::get_binary_updated,
+            #[cfg(desktop)]
+            binary_update::restart_workfort,
             #[cfg(not(target_os = "android"))]
             media_download::in_app::list_media_downloads,
             #[cfg(not(target_os = "android"))]
@@ -612,10 +625,14 @@ pub fn run() {
                 let _ = local::manifest::embedded();
                 app.manage(local::commands::LocalState::new(&config_dir));
                 app.manage(app_update::AppUpdateManager::new(config_dir.clone()));
-                app.manage(tray::TrayState::new(
-                    config_dir.clone(),
-                    tray::launched_in_background(std::env::args()),
-                ));
+                app.manage(launch);
+                app.manage(
+                    tray::TrayState::new(
+                        config_dir.clone(),
+                        tray::launched_in_background(std::env::args()),
+                    )
+                    .with_window(std::env::args().any(|a| a == binary_update::SHOW_FLAG)),
+                );
                 // USB phone forwarding to cluster VMs / local containers.
                 device_bridge::start(app.handle(), state.clone(), config_dir);
             }
@@ -635,6 +652,8 @@ pub fn run() {
             tray::install(app.handle());
             #[cfg(desktop)]
             app_update::install(app.handle());
+            #[cfg(desktop)]
+            binary_update::install(app.handle());
             // After the tray, which shows the open requests.
             #[cfg(target_os = "linux")]
             sudo_approval::start(app.handle());
@@ -651,7 +670,12 @@ pub fn run() {
         .run(|_app, _event| {
             #[cfg(desktop)]
             if let tauri::RunEvent::Exit = _event {
-                local::commands::on_exit(_app);
+                if binary_update::restarting(_app) {
+                    // WorkFort is back in a moment: the quit policy doesn't apply.
+                    binary_update::relaunch(_app);
+                } else {
+                    local::commands::on_exit(_app);
+                }
             }
             // Dock icon clicked while the window is hidden in the menu bar.
             #[cfg(target_os = "macos")]
