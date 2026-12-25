@@ -127,3 +127,36 @@ async fn answers_without_a_reachable_pylon() {
     let down = scope(Some("http://127.0.0.1:9".into())).await;
     assert_eq!(launch(&down, "app").await.0, 502);
 }
+
+#[tokio::test]
+async fn refuses_a_launch_that_another_site_asks_for() {
+    let scope = scope(Some(pylon().await)).await;
+    let ask = |content_type: &'static str, site: Option<&'static str>| {
+        let mut req = reqwest::Client::new()
+            .post(format!("{scope}/forts/default/api/apps/launch"))
+            .header("cookie", SESSION_COOKIE)
+            .header("content-type", content_type)
+            .body(r#"{"route_id":"rte_1"}"#);
+        if let Some(site) = site {
+            req = req.header("sec-fetch-site", site);
+        }
+        async move { req.send().await.unwrap() }
+    };
+    const JSON: &str = "application/json";
+    for site in ["cross-site", "same-site", "none", ""] {
+        let resp = ask(JSON, Some(site)).await;
+        assert_eq!(resp.status(), 403, "{site:?}");
+        assert!(!resp.text().await.unwrap().contains("ticket"));
+    }
+    // What a form or a simple request can send, from a browser without the header.
+    for content_type in ["text/plain", "application/x-www-form-urlencoded", ""] {
+        assert_eq!(ask(content_type, None).await.status(), 403);
+    }
+    // Scope's page, and the desktop app.
+    for site in [Some("same-origin"), None] {
+        let resp = ask("application/json; charset=utf-8", site).await;
+        assert_eq!(resp.status(), 200);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["body"], json!({ "route_id": "rte_1" }));
+    }
+}

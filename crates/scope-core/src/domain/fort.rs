@@ -85,6 +85,11 @@ pub struct TrackedService {
     /// a list with one belongs to that caller. The shell groups by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Pylon route that opens a hosted service in its own browser tab
+    /// (`POST /api/apps/launch`). Only Pylon sets it, and only when the caller
+    /// may launch the service now. Never set for a fort-wide service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_id: Option<String>,
     /// Whether Pylon's own listing named this service, rather than a probe of
     /// a configured URL. Never read from JSON: only the code that decodes
     /// Pylon's answer sets it. The shell is told, as it loads only such UIs.
@@ -152,6 +157,7 @@ mod tests {
             capabilities: vec![],
             capability_base_paths: Default::default(),
             project_id: None,
+            route_id: None,
             from_pylon: false,
         }
     }

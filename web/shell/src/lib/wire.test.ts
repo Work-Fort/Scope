@@ -178,6 +178,17 @@ describe('workfort.pylon.v1.ServiceEntry', () => {
     ]);
   });
 
+  it('keeps the launch route of a hosted service only', () => {
+    const list = decodeServiceEntries([
+      { name: 'a', project_id: 'prj_1', route_id: 'rte_1' },
+      { name: 'b', project_id: 'prj_1', route_id: ' ' },
+      { name: 'c', project_id: 'prj_1' },
+      { name: 'd', route_id: 'rte_2' },
+    ]);
+    expect(list.map((s) => s.route_id)).toEqual(['rte_1', undefined, undefined, undefined]);
+    expect(serviceEntryFromWire(list[0]).routeId).toBe('rte_1');
+  });
+
   it('adds the BFF `enabled` flag on top of the wire fields', () => {
     const infos = toServiceInfos(
       decodeServiceEntries([

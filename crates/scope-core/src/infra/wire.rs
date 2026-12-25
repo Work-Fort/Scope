@@ -109,6 +109,9 @@ impl From<pylonv1::ServiceEntry> for TrackedService {
             notification_sounds: sanitize_notification_sounds(e.notification_sounds),
             capabilities: e.capabilities,
             capability_base_paths: e.capability_base_paths.into_iter().collect(),
+            route_id: e
+                .route_id
+                .filter(|id| e.project_id.is_some() && !id.trim().is_empty()),
             project_id: e.project_id,
             from_pylon: true,
         }
@@ -145,8 +148,7 @@ impl From<&TrackedService> for pylonv1::ServiceEntry {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             project_id: s.project_id.clone(),
-            // Not kept here: nothing opens a service through its route yet.
-            route_id: None,
+            route_id: s.route_id.clone(),
         }
     }
 }
@@ -177,6 +179,7 @@ pub fn tracked_from_manifest(
         capabilities: m.capabilities,
         capability_base_paths: m.capability_base_paths.into_iter().collect(),
         project_id: None,
+        route_id: None,
         from_pylon: false,
     }
 }
@@ -561,6 +564,24 @@ mod tests {
         assert!(v[1].get("project_id").is_none());
         let entry = to_wire_value(&pylonv1::ServiceEntry::from(&list[0])).unwrap();
         assert_eq!(entry["project_id"], "prj_1");
+    }
+
+    #[test]
+    fn only_a_hosted_service_keeps_its_launch_route() {
+        let list = decode_service_list(json!({ "services": [
+            { "name": "rt_1", "project_id": "prj_1", "route_id": "rte_1" },
+            { "name": "rt_2", "project_id": "prj_1" },
+            { "name": "blank", "project_id": "prj_1", "route_id": " " },
+            { "name": "flow", "route_id": "rte_2" },
+        ]}))
+        .unwrap();
+        let routes: Vec<_> = list.iter().map(|s| s.route_id.as_deref()).collect();
+        assert_eq!(routes, [Some("rte_1"), None, None, None]);
+        let shown = serde_json::to_value(&list).unwrap();
+        assert_eq!(shown[0]["route_id"], "rte_1");
+        assert!(shown[1].get("route_id").is_none());
+        let entry = to_wire_value(&pylonv1::ServiceEntry::from(&list[0])).unwrap();
+        assert_eq!(entry["route_id"], "rte_1");
     }
 
     #[test]

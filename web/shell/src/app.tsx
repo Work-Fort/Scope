@@ -20,10 +20,12 @@ import './stores/theme';
 import ShellLayout from './components/shell-layout';
 import ServiceMount from './components/service-mount';
 import Unavailable from './components/unavailable';
+import HostedNotice from './components/hosted-notice';
 import FortPicker from './components/fort-picker';
 import SetupForm from './components/setup-form';
 import SignInForm from './components/sign-in-form';
 import type { ServiceModule } from './lib/remotes';
+import { canOpen } from './lib/hosted-services';
 import { REFUSAL_MESSAGES, uiRefusal } from './lib/page-trust';
 import ServiceStatus from './components/service-status';
 import AppStore from './components/app-store';
@@ -171,12 +173,14 @@ const ServicePage: Component = () => {
       }
     >
       {(service) => (
-        <Show when={service().ui} fallback={<Unavailable label={service().label} />}>
-          <Show
-            when={!refusal(service())}
-            fallback={<Unavailable label={service().label} message={REFUSAL_MESSAGES[refusal(service()) ?? 'project']} />}
-          >
-            <ServiceMount name={service().name} label={service().label} connected={service().connected} onModule={handleModule} />
+        <Show when={!canOpen(service())} fallback={<HostedNotice fort={params.fort} service={service()} />}>
+          <Show when={service().ui} fallback={<Unavailable label={service().label} />}>
+            <Show
+              when={!refusal(service())}
+              fallback={<Unavailable label={service().label} message={REFUSAL_MESSAGES[refusal(service()) ?? 'project']} />}
+            >
+              <ServiceMount name={service().name} label={service().label} connected={service().connected} onModule={handleModule} />
+            </Show>
           </Show>
         </Show>
       )}

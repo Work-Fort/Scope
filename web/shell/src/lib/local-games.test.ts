@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { launchApp } from './app-launch';
+import { launchApp, launchService } from './app-launch';
 import { BrowserUnfitError, canPlay, gamesError, refreshLocalGames, resetLocalGames } from './local-games';
 
 const PORT = 16189;
@@ -106,6 +106,14 @@ describe('games on Local WorkFort', () => {
     log = [];
     expect(await run()).toBeNull();
     expect(log).toEqual(['ticket', 'open game in chrome']);
+  });
+
+  it("opens a project's service the same way, and leaves its route alone", async () => {
+    routes = () => { throw new Error('a service has its route already'); };
+    const done = launchService('local', 'rte_9', 'Admin');
+    await vi.runAllTimersAsync();
+    await done;
+    expect(log).toEqual(['open check in chrome', 'ticket', 'open game in chrome']);
   });
 
   it('opens no game in a browser that failed, and offers the others', async () => {

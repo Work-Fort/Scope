@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppLaunchError, checkedLaunchUrl, launchApp } from './app-launch';
+import { AppLaunchError, checkedLaunchUrl, launchApp, launchService } from './app-launch';
 
 const DOMAIN = 'martianmoose.games';
 const PAGE = '/.well-known/workfort/app-launch/';
@@ -175,5 +175,41 @@ describe('launchApp', () => {
     invoke.mockRejectedValueOnce('no browser');
     expect(await failure()).toBe('browser_failed');
     expect(open).not.toHaveBeenCalled();
+  });
+
+  describe('launchService', () => {
+    const click = (isActive: boolean) =>
+      Object.defineProperty(navigator, 'userActivation', { value: { isActive }, configurable: true });
+    afterEach(() => { delete (navigator as { userActivation?: unknown }).userActivation; });
+
+    it('asks for the route alone, and cuts its tab off from WorkFort', async () => {
+      click(true);
+      await launchService('my fort', 'rte_1', 'Admin');
+      expect(tab.opener).toBeNull();
+      expect(log).toEqual(['tab', 'ask', `go noreferrer ${URL_OK}`]);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/forts/my%20fort/api/apps/launch');
+      expect(JSON.parse(String(init.body))).toEqual({ route_id: 'rte_1' });
+    });
+
+    it('opens and asks nothing without a click', async () => {
+      click(false);
+      const invoke = vi.fn();
+      const code = () => launchService('home', 'rte_1', 'Admin').then(() => 'started', (e) => e.code);
+      expect(await code()).toBe('no_click');
+      window.__TAURI_INTERNALS__ = { invoke } as unknown as typeof window.__TAURI_INTERNALS__;
+      expect(await code()).toBe('no_click');
+      expect(log).toEqual([]);
+      expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it.each([['desktop'], ['Android']])('uses the system browser, never a window of the app (%s)', async (platform) => {
+      const invoke = vi.fn(async (_cmd: string, _args?: unknown) => undefined);
+      window.__TAURI_INTERNALS__ = { invoke } as unknown as typeof window.__TAURI_INTERNALS__;
+      if (platform === 'Android') window.WorkFortAndroid = {} as typeof window.WorkFortAndroid;
+      await launchService('home', 'rte_1', 'Admin');
+      expect(invoke.mock.calls.map((c) => c.slice(0, 2))).toEqual([['open_external_url', { url: URL_OK }]]);
+      expect(open).not.toHaveBeenCalled();
+    });
   });
 });

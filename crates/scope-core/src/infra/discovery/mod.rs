@@ -467,6 +467,7 @@ mod tests {
                 capabilities: vec![],
                 capability_base_paths: Default::default(),
                 project_id: None,
+                route_id: None,
                 from_pylon: false,
             });
             svcs.push(TrackedService {
@@ -488,6 +489,7 @@ mod tests {
                 capabilities: vec![],
                 capability_base_paths: Default::default(),
                 project_id: None,
+                route_id: None,
                 from_pylon: false,
             });
         }
@@ -692,6 +694,7 @@ mod tests {
             capabilities: vec![],
             capability_base_paths: Default::default(),
             project_id: None,
+            route_id: None,
             from_pylon: false,
         };
 
@@ -752,6 +755,7 @@ mod tests {
                 capabilities: vec![],
                 capability_base_paths: Default::default(),
                 project_id: None,
+                route_id: None,
                 from_pylon: false,
             });
         }
