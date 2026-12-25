@@ -89,6 +89,11 @@ export interface ServiceEntryWire {
   /** Hive project of a hosted service; missing for a fort-wide one. For grouping only: Pylon filters by access. */
   project_id?: string;
   /**
+   * Pylon route that opens a hosted service in its own tab (`launchService`).
+   * Only there when the user may open it now; never for a fort-wide service.
+   */
+  route_id?: string;
+  /**
    * BFF-only: whether Pylon's own listing named the service. Set by Scope's
    * backend, never by a service (see `page-trust.ts`).
    */
@@ -193,6 +198,7 @@ export function serviceEntryToWire(e: ServiceEntry): ServiceEntryWire {
   if (e.capabilities.length > 0) out.capabilities = [...e.capabilities];
   if (Object.keys(e.capabilityBasePaths).length > 0) out.capability_base_paths = { ...e.capabilityBasePaths };
   if (e.projectId) out.project_id = e.projectId;
+  if (e.projectId && e.routeId?.trim()) out.route_id = e.routeId;
   return out;
 }
 
@@ -217,6 +223,7 @@ export function serviceEntryFromWire(s: ServiceEntryWire): ServiceEntry {
     capabilities: s.capabilities ?? [],
     capabilityBasePaths: { ...(s.capability_base_paths ?? {}) },
     projectId: s.project_id,
+    routeId: s.route_id,
   });
 }
 

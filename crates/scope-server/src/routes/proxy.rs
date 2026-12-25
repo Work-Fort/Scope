@@ -331,17 +331,37 @@ pub async fn fort_theme(
     }
 }
 
+/// Whether a launch request can only come from Scope's own page, or from the
+/// desktop and Android apps, which drop the `Sec-` headers. A cookie alone
+/// doesn't say so: a project-hosted service may be on the same site as Scope,
+/// where `SameSite` doesn't stop it.
+///
+/// Browsers put the caller in `Sec-Fetch-Site`, which a page can't change. For
+/// those that don't, the JSON content type is what another origin can't send
+/// without a CORS preflight, and Scope answers none.
+fn from_own_page(headers: &HeaderMap) -> bool {
+    let value = |name: &str| headers.get(name).map(|v| v.to_str().unwrap_or(""));
+    let json = value("content-type")
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    json && value("sec-fetch-site").is_none_or(|site| site == "same-origin")
+}
+
 /// POST /forts/{fort}/api/apps/launch
 ///
 /// Asks Pylon to open an app for the signed-in user (`POST /api/apps/launch`,
 /// `workfort.pylon.v1` `CreateAppLaunchRequest`), with the user's bearer.
 /// Status and JSON body pass through unchanged. The answer carries a single-use
-/// ticket: never log it. 404 for a fort without Pylon.
+/// ticket: never log it. 404 for a fort without Pylon, 403 for a request that
+/// didn't come from Scope's own page (see [`from_own_page`]).
 pub async fn launch_app(
     State(state): State<Arc<AppState>>,
     Path(fort): Path<String>,
     req: Request,
 ) -> Response {
+    if !from_own_page(req.headers()) {
+        return (StatusCode::FORBIDDEN, "not a request of the app's own page").into_response();
+    }
     let pylon = match state.store.get_fort(&fort).await {
         Ok(f) => f.pylon.filter(|u| !u.trim().is_empty()),
         Err(_) => None,

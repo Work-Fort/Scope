@@ -1,15 +1,15 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled, type Component } from 'solid-js';
-import { useNavigate, useParams } from '@solidjs/router';
+import { useParams } from '@solidjs/router';
 import { paged, Pager } from '../access/parts';
-import { canOpen, findHosted, groupByProject, hostedServices, loadProjectNames, projectName } from '../lib/hosted-services';
+import { canOpen, findHosted, groupByProject, hostedServices, loadProjectNames, openHosted, opensIn, projectName } from '../lib/hosted-services';
 import { voidOn } from '../lib/void-events';
+import ExternalLinkIcon from './external-link-icon';
 
 const PAGE_SIZE = 20;
 
 /** The App Store's list of all hosted services: search first, one page at a time, under their projects. */
 const HostedServices: Component<{ query: string }> = (props) => {
   const params = useParams<{ fort: string }>();
-  const navigate = useNavigate();
   const [query, setQuery] = createSignal('');
   const nameOf = (id: string) => projectName(params.fort, id);
   const total = () => hostedServices().length;
@@ -56,17 +56,17 @@ const HostedServices: Component<{ query: string }> = (props) => {
                           <void-status-dot status={svc().connected ? 'online' : 'offline'} />
                           <span>{svc().label}</span>
                         </span>
-                        <span data-void-type="caption">{svc().connected ? 'Running' : 'Not responding'}</span>
+                        <span data-void-type="caption">{svc().connected ? 'Running' : 'Not responding'}{canOpen(svc()) ? '' : ' · Not available in WorkFort yet'}</span>
                       </void-row-text>
                       <Show when={canOpen(svc())}>
                         <void-actions>
                           <void-button
                             size="sm"
                             variant="outline"
-                            aria-label={`Open ${svc().label}`}
-                            ref={voidOn('void-button', 'void-click', () => navigate(`/forts/${params.fort}${svc().route}`))}
+                            aria-label={`Open ${svc().label} in ${opensIn()}`}
+                            ref={voidOn('void-button', 'void-click', () => void openHosted(params.fort, svc()))}
                           >
-                            Open
+                            Open <ExternalLinkIcon />
                           </void-button>
                         </void-actions>
                       </Show>

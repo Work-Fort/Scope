@@ -3,9 +3,10 @@ import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import type { ServiceInfo } from '../lib/api';
 import { closeNotificationPanel } from '../stores/notifications';
 import { arcadeService } from '../lib/arcade';
-import { findHosted, groupByProject, isHosted, loadProjectNames, matchesWords, projectName } from '../lib/hosted-services';
+import { canOpen, findHosted, groupByProject, isHosted, loadProjectNames, matchesWords, openHosted, opensIn, projectName } from '../lib/hosted-services';
 import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
 import { GamepadIcon } from './app-icon';
+import ExternalLinkIcon from './external-link-icon';
 import { closeSidebar } from '../stores/theme';
 import { voidOn } from '../lib/void-events';
 import { formatBadgeCount, serviceBadge, totalServiceBadges } from '../stores/service-badges';
@@ -128,6 +129,15 @@ const AppLauncher: Component = () => {
     if (!isActive(svc)) {
       navigate(`/forts/${params.fort}${svc.route}`);
     }
+  };
+
+  // A project's service opens outside WorkFort. Without a route from Pylon,
+  // its page says that it isn't available.
+  const handleSelectHosted = (svc: ServiceInfo) => {
+    if (!canOpen(svc)) return handleSelectApp(svc);
+    // First, while the click still counts for the browser.
+    void openHosted(params.fort, svc);
+    onFlush(() => setOpen(false));
   };
 
   const arcadePath = () => `/forts/${params.fort}/arcade`;
@@ -280,10 +290,12 @@ const AppLauncher: Component = () => {
                           class={['app-launcher__row', { 'app-launcher__row--active': isActive(svc()) }]}
                           aria-current={isActive(svc()) ? 'page' : undefined}
                           data-service={svc().name}
-                          onClick={() => handleSelectApp(svc())}
+                          aria-label={canOpen(svc()) ? `${svc().label}, opens in ${opensIn()}` : undefined}
+                          onClick={() => handleSelectHosted(svc())}
                         >
                           <void-status-dot status={svc().connected ? 'online' : 'offline'} />
                           <span class="app-launcher__row-label">{svc().label}</span>
+                          <Show when={canOpen(svc())}><ExternalLinkIcon /></Show>
                         </button>
                       )}
                     </For>

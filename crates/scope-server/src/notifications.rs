@@ -243,6 +243,7 @@ mod tests {
             capabilities: vec![],
             capability_base_paths: Default::default(),
             project_id: None,
+            route_id: None,
             from_pylon: true,
         }
     }

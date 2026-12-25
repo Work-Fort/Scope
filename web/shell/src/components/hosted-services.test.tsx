@@ -5,7 +5,7 @@ import AppLauncher from './app-launcher';
 import HostedServices from './hosted-services';
 import ServiceStatus from './service-status';
 import { handleShellWsMessage, services } from '../stores/services';
-import { toasts } from '../stores/toasts';
+import { dismissToast, toasts } from '../stores/toasts';
 import { banners } from '../stores/banners';
 import { findHosted, groupByProject, resetProjectNames } from '../lib/hosted-services';
 
@@ -144,6 +144,80 @@ describe('Hosted services in the App Store', () => {
   it('starts with the search it was opened with', () => {
     show(() => <HostedServices query="prj_007 service 067" />);
     expect(all('[data-hosted]').map((e) => e.dataset.hosted)).toEqual(['rt_67']);
+  });
+});
+
+describe('Opening a hosted service', () => {
+  const svc = (i: number, extra = {}) => ({ name: `rt_${i}`, label: `Service ${i}`, route: `/rt_${i}`, ui: true, connected: true, project_id: 'prj_1', ...extra });
+  const launches = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/api/apps/launch'));
+  let tab: { closed: boolean; opener: unknown; document: Document; close: () => void };
+  let went: string[];
+  let respond: () => Promise<Response>;
+
+  beforeEach(() => {
+    went = [];
+    const doc = document.implementation.createHTMLDocument();
+    doc.addEventListener('click', (e) => { went.push((e.target as HTMLAnchorElement).href); e.preventDefault(); });
+    tab = { closed: false, opener: window, document: doc, close: vi.fn() };
+    vi.stubGlobal('open', vi.fn(() => tab));
+    respond = async () => new Response(JSON.stringify({ launch_url: 'https://a.apps.example/#t', app_domain: 'apps.example' }));
+    vi.stubGlobal('fetch', vi.fn((url: string) => String(url).endsWith('/api/apps/launch') ? respond() : Promise.resolve(new Response('{}'))));
+    push([...fortWide, svc(1, { route_id: 'rte_1' }), svc(2)]);
+  });
+  afterEach(() => { for (const t of toasts()) dismissToast(t.id); });
+
+  it('opens it from the menu in a tab of its own, marked as such', async () => {
+    show(() => <AppLauncher />);
+    openMenu();
+    const [open, closed] = all('.app-launcher__row');
+    expect(open.getAttribute('aria-label')).toBe('Service 1, opens in a new tab');
+    expect(open.querySelector('.external-link-icon')).not.toBeNull();
+    expect(closed.getAttribute('aria-label')).toBeNull();
+    expect(closed.querySelector('.external-link-icon')).toBeNull();
+    expect(document.querySelector('.app-launcher__tile .external-link-icon')).toBeNull();
+    expect(launches()).toHaveLength(0);
+
+    open.click();
+    // Twice is still one tab.
+    open.click();
+    flush();
+    await vi.waitFor(() => expect(went).toEqual(['https://a.apps.example/#t']));
+    expect(window.open).toHaveBeenCalledOnce();
+    expect(launches()).toHaveLength(1);
+    expect(JSON.parse(String(launches()[0][1]!.body))).toEqual({ route_id: 'rte_1' });
+    expect(tab.opener).toBeNull();
+    expect(history.get()).toBe('/forts/home/flow');
+  });
+
+  it('only shows the page of one that Pylon names no route for', () => {
+    show(() => <AppLauncher />);
+    all('.app-launcher__row')[1].click();
+    flush();
+    expect(history.get()).toBe('/forts/home/rt_2');
+    expect(window.open).not.toHaveBeenCalled();
+    expect(launches()).toHaveLength(0);
+  });
+
+  it('opens it from the App Store, and offers no button for the other', async () => {
+    show(() => <HostedServices query="" />);
+    const buttons = all('[data-hosted] void-button');
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Open Service 1 in a new tab']);
+    expect(document.querySelector('[data-hosted="rt_2"]')!.textContent).toContain('Not available in WorkFort yet');
+    buttons[0].dispatchEvent(new CustomEvent('void-click'));
+    await vi.waitFor(() => expect(went).toHaveLength(1));
+  });
+
+  it('says why it did not open, and can be tried again', async () => {
+    respond = async () => new Response(JSON.stringify({ code: 'no_access' }), { status: 404 });
+    show(() => <AppLauncher />);
+    all('.app-launcher__row')[0].click();
+    await vi.waitFor(() => expect(toasts().map((t) => t.message)).toEqual([
+      "You can't open Service 1. It's gone, or you don't have access to it any more.",
+    ]));
+    expect(tab.close).toHaveBeenCalled();
+    expect(went).toEqual([]);
+    all('.app-launcher__row')[0].click();
+    await vi.waitFor(() => expect(launches()).toHaveLength(2));
   });
 });
 

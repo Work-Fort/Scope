@@ -23,6 +23,6 @@ export function uiRefusal(s: Pick<ServiceInfo, 'project_id' | 'from_pylon'>, loc
 
 export const REFUSAL_MESSAGES: Record<UiRefusal, string> = {
   project:
-    "Project-hosted apps aren't available in WorkFort yet. They run a project's own code, so WorkFort will open them only once it can keep them separate from your account.",
+    "This service isn't available in WorkFort yet. Its project hasn't set it up to open from here, or you aren't in the project's team.",
   unlisted: "This app isn't in your fort's app catalog, so WorkFort can't open it.",
 };

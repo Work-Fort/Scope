@@ -177,7 +177,9 @@ The shell loads a `remoteEntry.js` only for a service that Pylon's own `GET /api
 Pylon also lists the services that Hive projects host, each with the `project_id` it belongs to, and only to callers who can access that project. Scope asks with the caller's own token and makes no access decision itself.
 
 - They appear under their project in the 9-dot menu (a few, with a search) and in App Store > Hosted services (all of them, a page at a time), not as app tiles.
-- Their UI never loads into the shell's page, where it would run with the user's session. Opening one shows that project-hosted apps aren't available in WorkFort yet. The shell goes by `project_id` in Pylon's list, and neither proxy forwards requests to them.
+- Their UI never loads into the shell's page, where it would run with the user's session. The shell goes by `project_id` in Pylon's list, and neither proxy forwards requests to them.
+- They open outside WorkFort, on their own address: in a new browser tab, or in the system browser from the desktop and Android apps. Pylon's `route_id` on the entry says that this user may open the service now; an entry without one is shown as not available in WorkFort yet. A click sends `{"route_id": …}` to Pylon's `POST /api/apps/launch`, and the shell opens the answer's single-use `launch_url` after checking that it is on the fort's domain for apps. The tab gets no opener, referrer, cookie or token of WorkFort.
+- Only a click in WorkFort starts a launch. The address of a hosted service (`/forts/{fort}{route}`) shows a button. `scope-server` answers 403 to a launch request that didn't come from its own page (`Sec-Fetch-Site`, or a body that isn't declared as JSON).
 - `commands_path` is ignored for them, and Scope shows no message when one stops: there can be hundreds.
 - scope-server's shared list and its `services_changed` push hold only fort-wide services (`fort_wide: true`). A browser sees changes to hosted services at its next service poll. scope-server opens no notification stream for them.
 

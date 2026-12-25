@@ -5,7 +5,7 @@
  *
  * Set `SCREENSHOT_DIR` to also save the menu and the list in both colour schemes.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
 
 const AREAS = ['Billing', 'Catalog', 'Checkout', 'Docs', 'Events', 'Identity', 'Ledger', 'Maps', 'Reports', 'Search'];
@@ -17,6 +17,8 @@ const APPS = ['chat', 'flow', 'hive', 'nexus'].map((name) => ({
 const HOSTED = Array.from({ length: 400 }, (_, i) => ({
   name: `rt_${i}`, label: KINDS[i % 5], route: `/rt_${i}`, connected: i % 9 !== 4, ui: true, display: 'nav',
   project_id: project(Math.floor(i / 5)).id,
+  // A few that the user can't open.
+  ...(i % 5 === 3 ? {} : { route_id: `rte_${i}` }),
 }));
 
 async function open(page: Page) {
@@ -88,9 +90,10 @@ async function openService(page: Page, path: string, entries: unknown[], fort?: 
   });
   await h.install();
   h.serviceEntries = () => entries;
+  const pylon = await stubLaunch(page);
   await page.goto(path);
   await h.waitForShell();
-  return { h, scripts };
+  return { h, scripts, pylon };
 }
 
 const CHAT = { ...APPS[0], from_pylon: true };
@@ -112,7 +115,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(page).toHaveURL(new RegExp('/rt_1$'));
     const notice = page.locator('.shell-unavailable');
     await expect(notice).toContainText('Admin is unavailable');
-    await expect(notice).toContainText("Project-hosted apps aren't available in WorkFort yet.");
+    await expect(notice).toContainText("This service isn't available in WorkFort yet.");
     await expect(notice).not.toContainText('Scope');
     await expect(page.locator('.mock-chat')).toHaveCount(0);
     await shot(page, `hosted-refused-${scheme}`);
@@ -129,7 +132,7 @@ for (const scheme of ['light', 'dark'] as const) {
 test('a project-hosted UI is not loaded from its URL either, nor from a push', async ({ page }) => {
   const { h, scripts } = await openService(page, `/forts/${FORT}/rt_1/some/page`, [CHAT, HOSTED_ADMIN]);
   const notice = page.locator('.shell-unavailable');
-  await expect(notice).toContainText("Project-hosted apps aren't available in WorkFort yet.");
+  await expect(notice).toContainText("This service isn't available in WorkFort yet.");
   h.sendShellFrame({ type: 'services_changed', data: [CHAT, { ...HOSTED_ADMIN, label: 'Pushed' }] });
   await expect(notice).toContainText('Pushed is unavailable');
   expect(scripts).toEqual([]);
@@ -151,3 +154,129 @@ test("a remote fort loads only what Pylon's list names", async ({ page }) => {
   await expect(page.locator('.mock-chat')).toBeVisible();
   expect(scripts).toEqual([CHAT_ENTRY]);
 });
+
+const DOMAIN = 'apps.example';
+const LAUNCH_PAGE = `https://k7q2m9.${DOMAIN}/.well-known/workfort/app-launch/`;
+const OPENABLE = { ...HOSTED_ADMIN, route_id: 'rte_1' };
+
+/** Pylon's launches, and a stand-in for the service on its own host. */
+async function stubLaunch(page: Page) {
+  const pylon = { launches: [] as unknown[], opened: [] as Request[], refusal: '' };
+  await page.route((u) => u.pathname === `/forts/${FORT}/api/apps/launch`, (route) => {
+    pylon.launches.push(route.request().postDataJSON());
+    if (pylon.refusal) return route.fulfill({ status: 404, json: { code: pylon.refusal } });
+    return route.fulfill({ json: { launch_url: `${LAUNCH_PAGE}#ticket-${pylon.launches.length}`, app_domain: DOMAIN } });
+  });
+  await page.context().route((u) => u.hostname.endsWith(`.${DOMAIN}`), (route) => {
+    pylon.opened.push(route.request());
+    return route.fulfill({ contentType: 'text/html', body: '<title>Admin</title><h1>Hosted</h1>' });
+  });
+  return pylon;
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`a hosted service opens in its own tab, on a click only (${scheme})`, async ({ page, context }) => {
+    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    // Its address, as a link on another site would open it.
+    const { scripts, pylon } = await openService(page, `/forts/${FORT}/rt_1`, [CHAT, OPENABLE]);
+    await context.addCookies([{ name: 'session', value: 'scope-secret', url: page.url() }]);
+    const notice = page.locator('[data-hosted-notice]');
+    await expect(notice).toContainText('Admin opens in a new tab');
+    await shot(page, `hosted-notice-${scheme}`);
+    expect(pylon.launches).toEqual([]);
+    expect(context.pages()).toHaveLength(1);
+
+    const row = page.locator('.app-launcher__row[data-service="rt_1"]');
+    await page.locator('.app-launcher__trigger').click();
+    await expect(row.locator('.external-link-icon')).toBeVisible();
+    await shot(page, `hosted-open-${scheme}`);
+    const first = page.waitForEvent('popup');
+    await row.click();
+    const tab = await first;
+    await expect(tab).toHaveURL(`${LAUNCH_PAGE}#ticket-1`);
+    expect(await tab.evaluate(() => [window.opener, document.referrer])).toEqual([null, '']);
+    const headers = await pylon.opened[0].allHeaders();
+    expect(headers.referer).toBeUndefined();
+    expect(headers.authorization).toBeUndefined();
+    expect(JSON.stringify(headers)).not.toContain('scope-secret');
+    expect(pylon.launches).toEqual([{ route_id: 'rte_1' }]);
+
+    // The button on the page is a click too, with a ticket of its own.
+    const second = page.waitForEvent('popup');
+    await notice.locator('void-button').click();
+    await expect(await second).toHaveURL(`${LAUNCH_PAGE}#ticket-2`);
+
+    await expect(page).toHaveURL(new RegExp('/rt_1$'));
+    expect(scripts).toEqual([]);
+    expect(await page.locator('iframe').count()).toBe(0);
+  });
+}
+
+test('a refused launch closes the tab and says why', async ({ page, context }) => {
+  const { pylon } = await openService(page, CHAT_PATH, [CHAT, OPENABLE]);
+  pylon.refusal = 'no_access';
+  await page.locator('.app-launcher__trigger').click();
+  await page.locator('.app-launcher__row[data-service="rt_1"]').click();
+  await expect(page.locator('void-toast')).toContainText("You can't open Admin.");
+  await shot(page, 'hosted-open-refused');
+  await expect.poll(() => context.pages().length).toBe(1);
+  expect(pylon.opened).toEqual([]);
+});
+
+test('scripts without a click launch nothing', async ({ page, context }) => {
+  const h = new ShellHarness(page, 'web');
+  await h.install();
+  h.serviceEntries = () => [CHAT, OPENABLE];
+  const pylon = await stubLaunch(page);
+  // Playwright's own scripts, locators too, count as a click for a few seconds.
+  // So wait that out in the page, and only listen until it has answered.
+  await page.addInitScript(() => {
+    const press = () => {
+      const button = document.querySelector('[data-hosted-notice] void-button');
+      if (button && !navigator.userActivation.isActive) button.dispatchEvent(new CustomEvent('void-click'));
+      else setTimeout(press, 100);
+    };
+    press();
+  });
+  const refused = page.waitForEvent('console', { predicate: (m) => m.text().includes('Could not open a hosted service'), timeout: 30_000 });
+  await page.goto(`/forts/${FORT}/rt_1`);
+  expect((await refused).text()).toContain('no_click');
+  expect(pylon.launches).toEqual([]);
+  expect(context.pages()).toHaveLength(1);
+});
+
+for (const platform of ['desktop', 'Android'] as const) {
+  test(`the ${platform} app hands a hosted service to the system browser`, async ({ page, context }) => {
+    const h = new ShellHarness(page, 'tauri');
+    await h.install();
+    h.serviceEntries = () => [CHAT, OPENABLE];
+    await page.addInitScript(([url, domain, android]) => {
+      const w = window as any;
+      if (android) {
+        w.WorkFortAndroid = {
+          getServiceStatus: () => '{}', startNotificationService() {}, stopNotificationService() {}, setNotificationAuth() {},
+          setSystemBarTheme() {}, setBackInterceptEnabled() {}, consumePendingCallbackUrl: () => '', consumePendingRoute: () => '',
+        };
+      }
+      const { invoke } = w.__TAURI_INTERNALS__;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        if (cmd === 'proxy_http' && args.path.endsWith('/api/apps/launch')) {
+          w.__tauriCalls.push({ cmd, args });
+          return { status: 200, content_type: 'application/json', body: JSON.stringify({ launch_url: url, app_domain: domain }) };
+        }
+        return invoke(cmd, args);
+      };
+    }, [`${LAUNCH_PAGE}#ticket`, DOMAIN, platform === 'Android'] as const);
+    await page.goto(CHAT_PATH);
+    await h.waitForShell();
+    await page.locator('.app-launcher__trigger').click();
+    const row = page.locator('.app-launcher__row[data-service="rt_1"]');
+    await expect(row).toHaveAttribute('aria-label', 'Admin, opens in your browser');
+    await row.click();
+    const calls = (cmd: string) => page.evaluate((c) => (window as any).__tauriCalls.filter((x: any) => x.cmd === c).map((x: any) => x.args), cmd);
+    await expect.poll(() => calls('open_external_url')).toEqual([{ url: `${LAUNCH_PAGE}#ticket` }]);
+    expect(await calls('proxy_http')).toHaveLength(1);
+    expect(context.pages()).toHaveLength(1);
+    await expect(page).toHaveURL(new RegExp(`${CHAT_PATH}$`));
+  });
+}

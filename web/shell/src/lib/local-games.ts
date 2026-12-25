@@ -282,23 +282,31 @@ export interface LocalPlay {
   onCheck?: () => void;
 }
 
+/** Where Local WorkFort's games open, and in which browser. */
+export interface LocalBrowserReady {
+  port: number;
+  /** Undefined for a default browser Scope doesn't know. */
+  browser: LocalBrowser | undefined;
+}
+
 /**
  * The game port and a browser that can open games on it: the picked one, else the one
  * picked before, else the default. A browser is checked before its first game.
- * Throws a {@link BrowserUnfitError} when it fails.
+ * Throws a {@link BrowserUnfitError} when it fails. `build` is null for a
+ * project's service, which has its route already.
  */
 export async function readyBrowser(
   fort: string,
-  build: AppBuild,
+  build: AppBuild | null,
   { browser: picked, released = false, onCheck }: LocalPlay,
-): Promise<{ port: number; browser: LocalBrowser | undefined }> {
+): Promise<LocalBrowserReady> {
   const now = await refreshLocalGames().catch(() => {
     throw new AppLaunchError('');
   });
   if (!now.ready || now.port === null) throw new AppLaunchError('local_not_ready');
   const { port } = now;
   // Also before a check: without any route Pylon refuses to check.
-  await ensureRoute(fort, build, now.listen_port, released);
+  if (build) await ensureRoute(fort, build, now.listen_port, released);
   const find = (id: string | null | undefined) => now.browsers.find((b) => b.id === id);
   const { passed, chosen } = remembered();
   const browser = picked ? find(picked) : (find(chosen) ?? find(now.default_browser));

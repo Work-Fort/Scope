@@ -1,5 +1,6 @@
 /**
- * Opening a hosted app (for Arcade: a game) on its own address, outside Scope.
+ * Opening a hosted app (for Arcade: a game) or a project's service on its own
+ * address, outside Scope.
  *
  * Scope asks the fort's Pylon for a launch URL (`workfort.pylon.v1`,
  * `app_access.proto`). The URL carries a single-use ticket in its fragment:
@@ -15,7 +16,7 @@ import {
   type CreateAppLaunchResponse,
 } from '@workfort/proto';
 import { AppLaunchError } from './app-launch-error';
-import { openGameUrl, opensLocally, readyBrowser, type LocalPlay } from './local-games';
+import { openGameUrl, opensLocally, readyBrowser, type LocalBrowserReady, type LocalPlay } from './local-games';
 import { isTauri, openInSystemBrowser } from './mobile';
 import { stripNulls } from './wire';
 
@@ -28,6 +29,11 @@ export interface AppBuild {
   projectId: string;
   appId: string;
   digest: string;
+}
+
+/** A hosted service, by the Pylon route that opens it. */
+interface ServiceRoute {
+  routeId: string;
 }
 
 const LABEL = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?';
@@ -57,7 +63,7 @@ export function checkedLaunchUrl(raw: string, appDomain: string, localPort?: num
   return url.protocol === 'https:' && APP_DOMAIN.test(appDomain) ? url.href : null;
 }
 
-async function requestLaunch(fort: string, build: AppBuild): Promise<CreateAppLaunchResponse> {
+async function requestLaunch(fort: string, target: AppBuild | ServiceRoute): Promise<CreateAppLaunchResponse> {
   let res: Response;
   let body: unknown;
   try {
@@ -65,7 +71,7 @@ async function requestLaunch(fort: string, build: AppBuild): Promise<CreateAppLa
       method: 'POST',
       cache: 'no-store',
       headers: { accept: 'application/json', 'content-type': 'application/json' },
-      body: JSON.stringify(toWireJson(CreateAppLaunchRequestSchema, create(CreateAppLaunchRequestSchema, build))),
+      body: JSON.stringify(toWireJson(CreateAppLaunchRequestSchema, create(CreateAppLaunchRequestSchema, target))),
       signal: AbortSignal.timeout(LAUNCH_TIMEOUT_MS),
     });
     // A refusal can be plain text (a proxy, or a Pylon without this route).
@@ -130,17 +136,37 @@ export async function launchApp(
   title: string,
   local: LocalPlay = {},
 ): Promise<void> {
+  return openTarget(fort, build, title, () => readyBrowser(fort, build, local));
+}
+
+/**
+ * Opens a project's service like {@link launchApp} opens a build. `routeId` is
+ * the `route_id` Pylon lists for the service. Only a person's click may start
+ * one: without it nothing is asked of Pylon.
+ */
+export async function launchService(fort: string, routeId: string, title: string): Promise<void> {
+  // Undefined in older webviews. There only the callers' click handlers count.
+  if (navigator.userActivation?.isActive === false) throw new AppLaunchError('no_click');
+  return openTarget(fort, { routeId }, title, () => readyBrowser(fort, null, {}));
+}
+
+async function openTarget(
+  fort: string,
+  target: AppBuild | ServiceRoute,
+  title: string,
+  readyLocally: () => Promise<LocalBrowserReady>,
+): Promise<void> {
   if (opensLocally(fort)) {
     // Before the ticket is made: it would run out during the check.
-    const { port, browser } = await readyBrowser(fort, build, local);
-    const launch = await requestLaunch(fort, build);
+    const { port, browser } = await readyLocally();
+    const launch = await requestLaunch(fort, target);
     const url = checkedLaunchUrl(launch.launchUrl, launch.appDomain, port);
     if (!url) throw new AppLaunchError('unsafe_url');
     return openGameUrl(url, browser);
   }
   const tab = isTauri() ? null : openTab(title);
   try {
-    const launch = await requestLaunch(fort, build);
+    const launch = await requestLaunch(fort, target);
     const url = checkedLaunchUrl(launch.launchUrl, launch.appDomain);
     if (!url) throw new AppLaunchError('unsafe_url');
     if (tab) {
