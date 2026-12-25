@@ -611,17 +611,19 @@ async fn a_confirmed_wake_reaches_the_service() {
 
 // ---- Requests of other machines ------------------------------------------
 
+/// Work item, when it changed, the hash that the gate names, the attachment, the refusal.
+type GateItem = (
+    &'static str,
+    &'static str,
+    String,
+    Vec<u8>,
+    Option<&'static str>,
+);
+
 /// A stand-in for Flow's gate. Titles and descriptions there must never matter.
 #[derive(Default)]
 struct Gate {
-    /// Work item, when it changed, the hash that the gate names, the attachment, the refusal.
-    items: Vec<(
-        &'static str,
-        &'static str,
-        String,
-        Vec<u8>,
-        Option<&'static str>,
-    )>,
+    items: Vec<GateItem>,
     /// What answers get.
     status: u16,
     posts: Vec<(String, serde_json::Value)>,
