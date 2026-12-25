@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# Off by default. Turn it on with: sudo workfort-sudo-approver setup
+[Unit]
+Description=WorkFort sudo approval service
+ConditionPathExists=/etc/workfort/sudo-approver.toml
+
+[Service]
+ExecStart=/usr/bin/workfort-sudo-approver serve
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=workfort-sudo-approver
+RuntimeDirectoryMode=0755
+StateDirectory=workfort-sudo-approver
+StateDirectoryMode=0700
+# An approved command, such as a system update, may restart this service and
+# must not be killed by that.
+KillMode=process
+# No sandboxing here: approved commands run as children of this service and
+# would inherit it.
+
+[Install]
+WantedBy=multi-user.target
