@@ -402,6 +402,7 @@ fn the_wrapper_starts_and_lists_jobs() {
         "timeout_seconds = 1",
     );
     let account = ("ann", vec!["ann", "wheel"]);
+    m.accounts.lock().unwrap().remove(&ANN);
     m.accounts.lock().unwrap().insert(me(), account);
     let socket = m.path("socket");
     let listener = sudo_approver::server::bind(&socket).unwrap();

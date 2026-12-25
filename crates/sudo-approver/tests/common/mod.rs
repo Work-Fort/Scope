@@ -17,11 +17,13 @@ use sudo_approver::config::Config;
 use sudo_approver::server::connection;
 use sudo_approver::service::Service;
 
-pub const ANN: u32 = 1001;
-pub const BEN: u32 = 1002;
-pub const BOT: u32 = 2001;
-pub const BOT2: u32 = 2002;
-pub const GUEST: u32 = 3001;
+// Far from the user IDs that real accounts get: some tests give the account that
+// runs them (1001 on GitHub's runners) a made-up name next to these.
+pub const ANN: u32 = 4_000_001;
+pub const BEN: u32 = 4_000_002;
+pub const BOT: u32 = 4_000_003;
+pub const BOT2: u32 = 4_000_004;
+pub const GUEST: u32 = 4_000_005;
 
 pub type Table = Arc<Mutex<HashMap<u32, (&'static str, Vec<&'static str>)>>>;
 
@@ -275,7 +277,11 @@ impl Machine {
     pub fn ask_job(&self, prepare: &str, apply: &str) {
         let account = ("preview", vec!["preview"]);
         assert_ne!(me(), 0, "these tests don't run as root");
-        self.accounts.lock().unwrap().insert(me(), account);
+        let before = self.accounts.lock().unwrap().insert(me(), account);
+        assert!(
+            before.is_none_or(|a| a.0 == "preview"),
+            "a made-up account has the user ID of these tests"
+        );
         let prepare = self.program("prepare", prepare);
         let apply = self.program("apply", apply);
         std::fs::write(self.path("Pulumi.yaml"), "x").unwrap();
