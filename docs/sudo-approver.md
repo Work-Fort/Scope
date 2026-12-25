@@ -156,6 +156,10 @@ A device is a Linux desktop with this root service, or an Android phone with Wor
 desktop, only the root service can read it. A phone makes it in the Android Keystore, in secure hardware if it has any, and
 it can't leave the phone. WorkFort says so if a phone keeps it in software only.
 
+On Android 12 to 14, bugs in Android affect this key. The phone needs a screen lock (PIN, pattern or password), or it can't
+make the key. Removing the screen lock deletes the key: remove it from the machines and add the new one. After unlocking
+with a face or another weak biometric, an answer can fail until the phone is unlocked with the PIN, pattern or password.
+
 To see a device's public key and fingerprint, open Settings, General, Sudo approvals in WorkFort on that device and click
 **Show Key…**. They are in a window of their own because web interfaces of other services run in the main one, and could
 show you a wrong key there.
@@ -185,7 +189,8 @@ If an answer didn't count, the request comes back with the reason. That reason i
 part of the signed request either.
 
 A notification offers Approve only if the machine allows it and the notification shows all of the request. On a locked
-phone, answering asks to unlock it first. While WorkFort is muted or in quiet hours, a phone shows requests without a sound.
+phone, answering asks to unlock it first, and from Android 9 on the key itself doesn't sign while the phone is locked.
+While WorkFort is muted or in quiet hours, a phone shows requests without a sound.
 
 ### What is checked
 

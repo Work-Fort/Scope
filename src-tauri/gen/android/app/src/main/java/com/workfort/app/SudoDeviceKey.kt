@@ -55,13 +55,18 @@ object SudoDeviceKey {
         val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
-        if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) spec.setIsStrongBoxBacked(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // The Keystore itself refuses to sign while the phone is locked.
+            spec.setUnlockedDeviceRequired(true)
+            if (strongBox) spec.setIsStrongBoxBacked(true)
+        }
         KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).apply {
             initialize(spec.build())
             generateKeyPair()
         }
     }
 
+    /** Throws `UserNotAuthenticatedException` while the phone is locked. */
     fun sign(context: Context, statement: ByteArray): SignedDecision {
         val key = load(context)
         val signature = Signature.getInstance("SHA256withECDSA").run {

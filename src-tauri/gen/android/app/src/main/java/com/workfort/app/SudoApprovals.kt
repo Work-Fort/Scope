@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.security.keystore.UserNotAuthenticatedException
 import android.util.Base64
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -22,6 +23,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import org.json.JSONObject
+import java.security.GeneralSecurityException
+import java.security.ProviderException
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -236,12 +239,13 @@ object SudoApprovals {
         }
     }
 
-    private fun explain(e: Exception): String =
-        if (e is java.security.GeneralSecurityException || e is java.security.ProviderException) {
-            "This phone couldn't sign the answer."
-        } else {
-            FlowApprovals.explain(e)
-        }
+    private fun explain(e: Exception): String = when (e) {
+        // Locked before the answer was signed. Or, on Android 12 to 14, unlocked with a face
+        // or the like, which doesn't count for the key: hence not just "unlock your phone".
+        is UserNotAuthenticatedException -> "Unlock your phone with its PIN, pattern or password, then try again."
+        is GeneralSecurityException, is ProviderException -> "This phone couldn't sign the answer."
+        else -> FlowApprovals.explain(e)
+    }
 
     // ---- Tray ------------------------------------------------------------
 

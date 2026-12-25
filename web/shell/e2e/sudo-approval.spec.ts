@@ -265,9 +265,9 @@ test('the list shows this device’s key and requests that can’t be shown', as
 });
 
 /** `SudoApprovalActivity.kt`, as far as the page can tell, with the policy it sends. */
-async function openAndroid(page: Page, requests: Fake[], view: any, device: unknown = null, scheme = 'dark'): Promise<void> {
+async function openAndroid(page: Page, requests: Fake[], view: any, device: unknown = null, scheme = 'dark', width = 360): Promise<void> {
   await page.clock.install({ time: NOW });
-  await page.setViewportSize({ width: 360, height: 740 });
+  await page.setViewportSize({ width, height: 740 });
   await page.addInitScript(
     ({ requests, view, device }) => {
       const w = window as any;
@@ -348,19 +348,62 @@ if (dir) {
     'Plan: 0 to add, 1 to change, 0 to destroy.\n'.repeat(60);
   const asked = remote({ details: plan, warnings: 1, warning_texts: ['bash is a shell or interpreter: it can run anything'],
     remote: { machine_id: 'srv-1', flow_refusal: 'The key isn’t on the list of devices.' } });
-  const phone: Record<string, [Fake[], unknown]> = {
-    review: [[asked], review(asked.id, true)],
-    list: [[asked, remote({ id: 'flow:wi_2:d', command: 'pacman -Syu' })], { kind: 'list' }],
-    device: [[], { kind: 'device' }],
+  // One that came back, a new one, and one that can't be shown.
+  const listed = [asked, remote({ id: 'flow:wi_2:d', command: 'pacman -Syu', created_at: NOW - 4_000 })];
+  const broken = [{ id: 'wi_9', why: 'the attached request isn’t the one to be approved' }];
+  const software = { ...DEVICE, hardware: false };
+  const views: Record<string, { requests: Fake[]; view: unknown; device: object; broken: object[] }> = {
+    review: { requests: [asked], view: review(asked.id, true), device: DEVICE, broken: [] },
+    list: { requests: listed, view: { kind: 'list' }, device: DEVICE, broken },
+    device: { requests: [], view: { kind: 'device' }, device: DEVICE, broken: [] },
+    'device-software-key': { requests: [], view: { kind: 'device' }, device: software, broken: [] },
   };
-  for (const [name, [requests, view]] of Object.entries(phone)) {
+  for (const [name, { requests, view, device, broken }] of Object.entries(views)) {
     for (const scheme of ['dark', 'light']) {
-      test(`screenshot phone ${name} ${scheme}`, async ({ page }) => {
-        await openAndroid(page, requests, view, DEVICE, scheme);
+      const save = async (page: Page, where: string) => {
+        await page.evaluate(({ device, broken }) => {
+          const w = window as any;
+          Object.assign(w.__sudo, { device, broken });
+          if (w.__sudoChanged) w.__sudoChanged();
+          else w.dispatchEvent(new Event('workfort:sudo-approvals'));
+        }, { device, broken });
         await expect(page.locator('h1')).toBeVisible();
+        await expect(page.locator('[data-broken]')).toHaveCount(broken.length);
+        await expect(page.locator('[data-fingerprint]')).toHaveCount(name.startsWith('device') ? 1 : 0);
         await page.clock.runFor(1_100);
-        await page.screenshot({ path: `${dir}/sudo-phone-${name}-${scheme}.png` });
+        await page.screenshot({ path: `${dir}/sudo-${where}-${name}-${scheme}.png` });
+      };
+      test(`screenshot phone ${name} ${scheme}`, async ({ page }) => {
+        await openAndroid(page, requests, view, device, scheme, 390);
+        await save(page, 'phone');
+      });
+      // Only a phone can have its key in software.
+      if (name === 'device-software-key') continue;
+      test(`screenshot remote ${name} ${scheme}`, async ({ page }) => {
+        await open(page, requests, view, scheme);
+        await save(page, 'remote');
       });
     }
+  }
+  for (const scheme of ['dark', 'light']) {
+    test(`screenshot settings ${scheme}`, async ({ page }) => {
+      await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+      const h = new ShellHarness(page, 'tauri');
+      await h.install();
+      await page.addInitScript(() => {
+        const w = window as any;
+        w.__tauriCommands = { ...w.__tauriCommands, sudo_approval_can_sign: () => true };
+      });
+      await page.goto(CHAT_PATH);
+      await h.waitForShell();
+      await page.getByRole('button', { name: 'Menu' }).click();
+      await page.getByText('Settings…').click();
+      const entry = page.locator('[data-sudo-device-settings]');
+      await expect(entry).toBeVisible();
+      await entry.scrollIntoViewIfNeeded();
+      // Let the dialog's opening animation finish.
+      await page.waitForTimeout(800);
+      await page.screenshot({ path: `${dir}/sudo-settings-${scheme}.png` });
+    });
   }
 }
