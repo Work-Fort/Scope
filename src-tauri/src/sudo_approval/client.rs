@@ -33,7 +33,10 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 /// For signing: the request goes through the socket once more.
 const SIGN_TIMEOUT: Duration = Duration::from_secs(20);
 
-type Signing = (String, oneshot::Sender<Result<SudoApprovalSignedFrame, String>>);
+type Signing = (
+    String,
+    oneshot::Sender<Result<SudoApprovalSignedFrame, String>>,
+);
 
 /// The requests, the way to the service, and what is to be done.
 pub struct Hub {
@@ -103,7 +106,9 @@ impl Hub {
     /// Passes the user's answer on.
     pub fn try_answer(&self, id: &str, approve: bool, on_toast: bool) -> Result<(), String> {
         self.lock().answer(id, approve, on_toast)?;
-        if let Some(remote) = self.lock().remote(id) {
+        // Its own statement: the lock must be free again for the change.
+        let remote = self.lock().remote(id);
+        if let Some(remote) = remote {
             self.change(|a| vec![Effect::AnswerRemote { remote, approve }, a.answered()]);
             return Ok(());
         }
@@ -372,10 +377,7 @@ pub async fn serve(hub: &Hub, stream: UnixStream) -> io::Result<()> {
     };
     reader.abort();
     *hub.out.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    hub.signing
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
+    hub.signing.lock().unwrap_or_else(|e| e.into_inner()).take();
     hub.change(|a| a.disconnected());
     result
 }

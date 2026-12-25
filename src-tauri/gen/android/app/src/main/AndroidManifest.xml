@@ -64,6 +64,19 @@
             </intent-filter>
         </activity>
 
+        <!-- Shows and answers agents' sudo requests, away from the services' web interfaces. -->
+        <activity
+            android:name=".SudoApprovalActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:exported="false"
+            android:label="Sudo requests"
+            android:launchMode="singleTop" />
+
+        <receiver
+            android:name=".SudoAnswerReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <service
             android:name=".SharkfinNotificationService"
             android:enabled="true"

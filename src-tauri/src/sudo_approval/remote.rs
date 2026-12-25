@@ -215,7 +215,10 @@ async fn waiting(state: &AppState) -> Result<Vec<WorkItemRow>, Failure> {
 
 /// The IDs in Flow's paths come from Flow, but still mustn't lead elsewhere.
 fn plain(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
 }
 
 /// Gets one request. `Ok(Err)`: it can't be shown, and trying again won't help.
@@ -236,9 +239,14 @@ async fn load(state: &AppState, row: &WorkItemRow) -> Result<Result<Remote, Stri
     if usize::try_from(file.size_bytes).map_or(true, |size| size > MAX_REQUEST) {
         return Ok(Err("the request is too large".into()));
     }
-    let Some((path, query)) = file.url.split_once('?').filter(|(p, _)| p.starts_with("/media/"))
+    let Some((path, query)) = file
+        .url
+        .split_once('?')
+        .filter(|(p, _)| p.starts_with("/media/"))
     else {
-        return Err(Failure::Later("Flow gave no address for the request".into()));
+        return Err(Failure::Later(
+            "Flow gave no address for the request".into(),
+        ));
     };
     let bytes = call(state, "GET", path, Some(query), None).await?;
     let request = match read_request(&bytes, hash) {
@@ -250,7 +258,7 @@ async fn load(state: &AppState, row: &WorkItemRow) -> Result<Result<Remote, Stri
     Ok(Ok(Remote {
         item: row.id.clone(),
         digest: subject.digest,
-        updated_at: row.updated_at.clone(),
+        updated_at: row.updated_at,
         sha256: hash.clone(),
         bytes,
         request,

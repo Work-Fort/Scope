@@ -72,12 +72,31 @@ class WorkFortJsBridge(private val activity: MainActivity) {
         val services = FortNotificationStreams.parseServices(servicesJson)
         store.saveNotificationAuth(oidcToken, FortNotificationStreams.servicesToJson(services))
         SharkfinNotificationService.updateAuth(activity)
+        SudoApprovals.authChanged(activity)
     }
 
     @JavascriptInterface
     fun stopNotificationService() {
         SecureSessionStore(activity).clearToken()
         SharkfinNotificationService.stop(activity)
+        SudoApprovals.authChanged(activity)
+    }
+
+    /**
+     * How many `sudo` requests wait, as `SudoSummary` in `web/shell/src/sudo/api.ts`. The
+     * services' interfaces run in this WebView too, so it gets no more than the number:
+     * showing and answering them is up to [SudoApprovalActivity].
+     */
+    @JavascriptInterface
+    fun getSudoSummary(): String = SudoApprovals.summary()
+
+    /** Opens the window for `sudo` requests, with the `list` or with this phone's key (`device`). */
+    @JavascriptInterface
+    fun openSudoApprovals(view: String) {
+        activity.runOnUiThread {
+            val target = if (view == "device") SudoView.Device else SudoView.List
+            activity.startActivity(SudoApprovalActivity.intent(activity, target))
+        }
     }
 
     @JavascriptInterface

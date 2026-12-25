@@ -95,6 +95,7 @@ object NotificationProtocol {
      * Adds the subscribe query (keepalive, `full_body`, `delay`, replay `since`,
      * `surface`) to a notification WebSocket endpoint, e.g. a non-Sharkfin service's
      * advertised `notification_path` ([FortNotificationStreams.serviceEndpointUrl]).
+     * [dismiss] asks Flow to also say when a notification has become pointless.
      */
     fun buildStreamUrl(
         endpointUrl: String,
@@ -103,6 +104,7 @@ object NotificationProtocol {
         pongTimeoutSec: Int = DEFAULT_PONG_TIMEOUT_SEC,
         delaySec: Int? = DEFAULT_DELAY_SEC,
         surface: String? = DEFAULT_SURFACE,
+        dismiss: Boolean = false,
     ): String {
         val params = mutableListOf(
             "ping_interval=${pingIntervalSec}s",
@@ -119,6 +121,7 @@ object NotificationProtocol {
         if (!cleanSurface.isNullOrEmpty()) {
             params.add("surface=${URLEncoder.encode(cleanSurface, "UTF-8")}")
         }
+        if (dismiss) params.add("dismiss=true")
         val sep = if (endpointUrl.contains('?')) "&" else "?"
         return "$endpointUrl$sep${params.joinToString("&")}"
     }

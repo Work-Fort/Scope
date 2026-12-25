@@ -1,0 +1,353 @@
+package com.workfort.app
+
+import android.Manifest
+import android.app.KeyguardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Base64
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import okhttp3.OkHttpClient
+import org.json.JSONObject
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Agents' `sudo` requests that wait in Flow: keeps [SudoRequests] in step with it, shows
+ * them in the tray, and signs and sends the answers. Everything that talks to Flow runs
+ * on one thread, so a look at Flow and an answer never overlap.
+ */
+object SudoApprovals {
+    /** Flow's name in the list of the fort's services. */
+    const val FLOW = "flow"
+
+    private const val TAG = "SudoApprovals"
+    private const val CHANNEL = "workfort_sudo"
+    private const val NOTIFICATION = 1003
+    private const val RETRY_MS = 10_000L
+    private const val MAX_RETRIES = 3
+    /** How often to look without a hint from the notifications. */
+    private const val STALE_MS = 10 * 60_000L
+    private const val TOKEN_WAIT_MS = 15_000L
+    private const val REFRESH_MIN_MS = 30_000L
+    private const val WAKE_MS = 60_000L
+
+    private val requests = SudoRequests()
+    private val worker = Executors.newSingleThreadScheduledExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val listeners = CopyOnWriteArraySet<() -> Unit>()
+    private val authLock = Object()
+
+    @Volatile private var lastCompleteMs = 0L
+    @Volatile private var retries = 0
+    @Volatile private var lastRefreshMs = 0L
+
+    /** Whether the last look at Flow succeeded. */
+    @Volatile var connected = false
+        private set
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .callTimeout(30, TimeUnit.SECONDS)
+            // The token is for Flow alone.
+            .followRedirects(false)
+            .build()
+    }
+
+    fun shows(item: String?): Boolean = requests.shows(item)
+
+    fun summary(): String = requests.summary().toString()
+
+    fun snapshot(view: SudoView, device: JSONObject?): JSONObject = requests.snapshot(view, connected, device)
+
+    fun detail(key: String): JSONObject? = requests.detail(key)
+
+    /** Where the window goes from [view]; stays until Flow was asked at least once. */
+    fun follow(view: SudoView): SudoView? = if (connected) requests.follow(view) else view
+
+    /** [changed] is called on the main thread. */
+    fun addListener(changed: () -> Unit) = listeners.add(changed)
+
+    fun removeListener(changed: () -> Unit) = listeners.remove(changed)
+
+    private fun changed() {
+        main.post {
+            listeners.forEach { it() }
+            MainActivity.sudoApprovalsChanged()
+        }
+    }
+
+    // ---- Following Flow --------------------------------------------------
+
+    /** Looks at Flow, then runs [then] on the main thread, whether or not that worked. */
+    fun sync(context: Context, then: (() -> Unit)? = null) {
+        val app = context.applicationContext
+        run(app) {
+            retries = 0
+            look(app)
+            then?.let { main.post(it) }
+        }
+    }
+
+    /** For the regular heartbeat: catches what no notification told. */
+    fun syncIfStale(context: Context) {
+        if (lastCompleteMs == 0L || SystemClock.elapsedRealtime() - lastCompleteMs > STALE_MS) sync(context)
+    }
+
+    /** Signed in, signed out, or got a new token. */
+    fun authChanged(context: Context) {
+        synchronized(authLock) { authLock.notifyAll() }
+        sync(context)
+    }
+
+    private fun run(app: Context, delayMs: Long = 0, work: () -> Unit) {
+        worker.schedule({
+            val lock = (app.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "workfort:sudo_approvals")
+            lock.acquire(WAKE_MS)
+            try {
+                work()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed: ${e.javaClass.simpleName}")
+            } finally {
+                if (lock.isHeld) lock.release()
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun flow(app: Context): FlowApprovals? {
+        val store = SecureSessionStore(app)
+        if (store.load() == null) return null
+        val service = store.loadNotificationServices().firstOrNull { it.name == FLOW } ?: return null
+        val token = store.loadOidcToken() ?: throw FlowStatus(401)
+        return FlowApprovals(client, service.baseUrl, token) { Base64.encodeToString(it, Base64.NO_WRAP) }
+    }
+
+    private fun look(app: Context) {
+        val before = connected
+        var complete = false
+        val change = try {
+            val flow = flow(app)
+            if (flow == null) {
+                complete = true
+                connected = false
+                requests.clear()
+            } else {
+                val waiting = flow.waiting(requests)
+                complete = waiting.complete
+                connected = true
+                requests.sync(waiting.requests, waiting.broken)
+            }
+        } catch (e: Exception) {
+            Log.i(TAG, "No requests from Flow: ${(e as? FlowStatus)?.message ?: e.javaClass.simpleName}")
+            connected = false
+            if ((e as? FlowStatus)?.status == 401) refreshToken()
+            null
+        }
+        if (change != null && change.any) {
+            post(app, alert = change.added.isNotEmpty())
+        }
+        if (change?.any == true || before != connected) changed()
+        if (complete) {
+            lastCompleteMs = SystemClock.elapsedRealtime()
+        } else {
+            lastCompleteMs = 0L
+            if (retries < MAX_RETRIES) {
+                retries += 1
+                run(app, RETRY_MS) { look(app) }
+            }
+        }
+    }
+
+    /** The new token starts another look. Not too often, in case Flow refuses the new one as well. */
+    private fun refreshToken() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastRefreshMs != 0L && now - lastRefreshMs < REFRESH_MIN_MS) return
+        lastRefreshMs = now
+        MainActivity.requestNotificationAuthRefresh(FLOW)
+    }
+
+    // ---- Answering -------------------------------------------------------
+
+    /**
+     * Signs the user's decision on exactly the request named by [key] and passes it to
+     * Flow. [done] runs in the end, in any case.
+     */
+    fun answer(context: Context, key: String, approve: Boolean, done: () -> Unit = {}) {
+        val app = context.applicationContext
+        val remote = requests.answer(key, System.currentTimeMillis(), approve)
+        if (remote == null) {
+            done()
+            return
+        }
+        changed()
+        run(app) {
+            try {
+                val signed = SudoDeviceKey.sign(app, RemoteApproval.statement(remote, approve))
+                decide(app, remote, approve, signed)
+                requests.answered(key)
+            } catch (e: Exception) {
+                Log.w(TAG, "No answer to ${remote.item}: ${(e as? FlowStatus)?.message ?: e.javaClass.simpleName}")
+                requests.answerFailed(key, explain(e))
+            }
+            post(app, alert = requests.get(key) != null)
+            changed()
+            done()
+            look(app)
+        }
+    }
+
+    private fun decide(app: Context, remote: RemoteRequest, approve: Boolean, signed: SignedDecision) {
+        val old = SecureSessionStore(app).loadOidcToken()
+        try {
+            (flow(app) ?: throw FlowStatus(401)).decide(remote, approve, signed)
+        } catch (e: FlowStatus) {
+            if (e.status != 401 || !newToken(app, old)) throw e
+            (flow(app) ?: throw e).decide(remote, approve, signed)
+        }
+    }
+
+    /** Asks the shell for another token than [old], and waits a moment for it. */
+    private fun newToken(app: Context, old: String?): Boolean {
+        val until = SystemClock.elapsedRealtime() + TOKEN_WAIT_MS
+        synchronized(authLock) {
+            if (!MainActivity.requestNotificationAuthRefresh(FLOW)) return false
+            while (true) {
+                val token = SecureSessionStore(app).loadOidcToken()
+                if (token != null && token != old) return true
+                val left = until - SystemClock.elapsedRealtime()
+                if (left <= 0) return false
+                authLock.wait(left)
+            }
+        }
+    }
+
+    private fun explain(e: Exception): String =
+        if (e is java.security.GeneralSecurityException || e is java.security.ProviderException) {
+            "This phone couldn't sign the answer."
+        } else {
+            FlowApprovals.explain(e)
+        }
+
+    // ---- Tray ------------------------------------------------------------
+
+    /** One notification for all requests. Without [alert] it only follows, and stays away if swiped away. */
+    private fun post(app: Context, alert: Boolean) {
+        val manager = NotificationManagerCompat.from(app)
+        val open = requests.all()
+        if (open.isEmpty()) {
+            manager.cancel(NOTIFICATION)
+            return
+        }
+        val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!allowed) return
+        val system = app.getSystemService(NotificationManager::class.java)
+        if (!alert && system.activeNotifications.none { it.id == NOTIFICATION }) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            system.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Sudo requests", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Agents that want to run a command as root"
+                },
+            )
+        }
+        val waiting = if (open.size == 1) "1 sudo request is waiting" else "${open.size} sudo requests are waiting"
+        val builder = NotificationCompat.Builder(app, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_workfort)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(false)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            // What the lock screen shows when it hides private content.
+            .setPublicVersion(
+                NotificationCompat.Builder(app, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_workfort)
+                    .setContentTitle(waiting)
+                    .build(),
+            )
+            // Muted or quiet hours: it is there, without a sound.
+            .setSilent(!alert || NotificationPreferencesStore(app).suppressionReasonNow() != null)
+        val remote = open.singleOrNull()
+        if (remote == null) {
+            val list = open(app, SudoView.List)
+            builder.setContentTitle(waiting)
+                .setContentText("Agents want to run commands as root.")
+                .setContentIntent(list)
+                .addAction(0, "Show", list)
+        } else {
+            val text = RemoteApproval.notificationText(remote)
+            val review = open(app, SudoView.Review(remote.key, fromList = false))
+            builder.setContentTitle(RemoteApproval.notificationTitle(remote.request))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(review)
+                .addAction(0, "Review", review)
+            if (RemoteApproval.canApproveInline(remote.request)) {
+                builder.addAction(answerAction(app, remote.key, approve = true))
+            }
+            builder.addAction(answerAction(app, remote.key, approve = false))
+        }
+        try {
+            manager.notify(NOTIFICATION, builder.build())
+        } catch (_: SecurityException) {
+            // The permission went away just now.
+        }
+    }
+
+    private const val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+    private fun open(app: Context, view: SudoView): PendingIntent =
+        PendingIntent.getActivity(app, 0, SudoApprovalActivity.intent(app, view), FLAGS)
+
+    private fun answerAction(app: Context, key: String, approve: Boolean): NotificationCompat.Action {
+        val intent = PendingIntent.getBroadcast(app, 0, SudoAnswerReceiver.intent(app, key, approve), FLAGS)
+        return NotificationCompat.Action.Builder(0, if (approve) "Approve" else "Deny", intent)
+            // Not from the lock screen without unlocking.
+            .setAuthenticationRequired(true)
+            .build()
+    }
+}
+
+/** Approve and Deny in the tray. Not exported: only this app's own notification reaches it. */
+class SudoAnswerReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val key = intent.getStringExtra(EXTRA_KEY) ?: return
+        val approve = when (intent.action) {
+            ACTION_APPROVE -> true
+            ACTION_DENY -> false
+            else -> return
+        }
+        // Before Android 12 the lock screen doesn't ask by itself.
+        if (context.getSystemService(KeyguardManager::class.java).isDeviceLocked) return
+        val pending = goAsync()
+        SudoApprovals.answer(context, key, approve) { pending.finish() }
+    }
+
+    companion object {
+        private const val ACTION_APPROVE = "com.workfort.app.action.SUDO_APPROVE"
+        private const val ACTION_DENY = "com.workfort.app.action.SUDO_DENY"
+        private const val EXTRA_KEY = "key"
+
+        fun intent(context: Context, key: String, approve: Boolean): Intent =
+            Intent(context, SudoAnswerReceiver::class.java)
+                .setAction(if (approve) ACTION_APPROVE else ACTION_DENY)
+                // Extras don't tell pending intents apart; this does.
+                .setData(Uri.fromParts("workfort-sudo", key, null))
+                .putExtra(EXTRA_KEY, key)
+    }
+}

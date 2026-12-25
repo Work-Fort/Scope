@@ -65,7 +65,10 @@ fn title(r: &SudoApprovalRequestFrame, machine: Option<&str>) -> String {
     let requester = preview(&r.requester);
     match machine {
         None => format!("Run as root for {requester}?"),
-        Some(id) => format!("Run as root on {} for {requester}?", machine_name(&r.host, id)),
+        Some(id) => format!(
+            "Run as root on {} for {requester}?",
+            machine_name(&r.host, id)
+        ),
     }
 }
 

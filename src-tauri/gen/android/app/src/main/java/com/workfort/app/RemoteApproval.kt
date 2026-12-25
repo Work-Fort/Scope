@@ -227,6 +227,9 @@ object RemoteApproval {
     fun canApproveInline(r: ApprovalRequest): Boolean =
         r.inlineApprove && r.script == null && r.details == null && r.warnings.isEmpty() && lines(inFull(r)) <= LINES
 
+    fun notificationTitle(r: ApprovalRequest): String =
+        "${preview(r.requester)} wants to run a command as root on ${preview(r.host)}"
+
     fun notificationText(remote: RemoteRequest): String {
         val r = remote.request
         val text = if (canApproveInline(r)) {
@@ -278,9 +281,12 @@ class SudoRequests {
     @Synchronized
     fun get(key: String): RemoteRequest? = open[key]
 
-    /** Whether [item] is one of the requests, also one that can't be shown. */
+    /** Whether the work item [item] is a request that is shown here. */
     @Synchronized
-    fun knows(item: String?): Boolean = open.values.any { it.item == item } || broken.any { it.item == item }
+    fun shows(item: String?): Boolean = open.values.any { it.item == item }
+
+    /** Forgets everything, as after signing out. */
+    fun clear(): Change = sync(emptyList(), emptyList())
 
     /** The same visit of an item to its gate, which needn't be read again. */
     @Synchronized
@@ -327,6 +333,13 @@ class SudoRequests {
     // ---- For the page (`web/shell/src/sudo/api.ts`) ---------------------
 
     fun summary(): JSONObject = JSONObject().put("open", count).put("notices", 0)
+
+    /** Where a window goes when its request is no longer open; `null`: it closes. */
+    fun follow(view: SudoView): SudoView? = when {
+        view !is SudoView.Review || get(view.key) != null -> view
+        view.fromList -> SudoView.List
+        else -> null
+    }
 
     @Synchronized
     fun snapshot(view: SudoView, connected: Boolean, device: JSONObject?): JSONObject =

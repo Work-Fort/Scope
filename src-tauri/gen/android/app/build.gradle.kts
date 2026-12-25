@@ -80,6 +80,18 @@ android {
     }
 }
 
+// The page of SudoApprovalActivity. It is loaded from the APK, not through Tauri, whose
+// commands and pages it must stay apart from. The Tauri build has made web/shell/dist by now.
+val sudoPage = tasks.register<Sync>("copySudoPage") {
+    from(rootProject.file("../../../web/shell/dist")) {
+        include("sudo-approval.html", "remoteEntry.js", "assets/**")
+        into("sudo")
+    }
+    into(layout.buildDirectory.dir("sudoPage"))
+}
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("sudoPage"))
+tasks.named("preBuild") { dependsOn(sudoPage) }
+
 rust {
     rootDirRel = "../../../"
 }

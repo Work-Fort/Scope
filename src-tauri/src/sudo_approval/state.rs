@@ -55,8 +55,13 @@ pub enum Effect {
     ShowSummary(usize),
     CloseRequest(String),
     CloseSummary,
-    Tell { title: String, body: String },
-    OpenWindow { focus: bool },
+    Tell {
+        title: String,
+        body: String,
+    },
+    OpenWindow {
+        focus: bool,
+    },
     CloseWindow,
     Changed(Summary),
     Finished(SudoApprovalFinishedFrame),

@@ -107,19 +107,24 @@ When Flow knows the request, exactly one of the two wakes the agent:
 
 ## Approving from elsewhere
 
-An approver can answer on another desktop, with a signature that this machine checks itself. **Flow only carries the
+An approver can answer on another desktop or on an Android phone, with a signature that this machine checks itself. **Flow only carries the
 request and the answer; it can't approve anything.** The machine connects to Flow, and nothing connects to the machine.
 With `local_approval = true` (the default) both ways work at once, and the first valid answer counts.
 
 ### Before you turn it on
 
 - **A device on the list is as good as a password for root here.** Its desktop signs whatever its admin clicks, so the
-  rule for agents applies there too: no agent may run under that account or be able to log in to it.
+  rule for agents applies there too: no agent may run under that account or be able to log in to it. **Never add a
+  desktop where agents can log in as the approver, or start programs under that account. They could approve their own
+  requests.** Use a phone for that, or another desktop.
 - **The desktop needs this root service as well.** The service there keeps one signing key per admin, in a file that only
   root can read, and signs only answers to requests. It doesn't need `[remote]`, but it needs its own config, with at
   least one existing account in `agent_accounts` (one made for this is enough if no agent works there).
-- **Requests are stored in Flow**: the command, the folder and the script. Everybody who may read the instance can read
-  them, so don't put secrets in them.
+- **Requests are stored in Flow**: the command, the folder, the script and the preview. Everybody who may read the
+  instance can read them, also later. **They must never contain secrets** such as passwords, tokens or keys. Say so in
+  the instructions of your agents too.
+- **For phones, Flow must advertise its notification path** (`--advertise-notification-path`). Without it, WorkFort on
+  Android doesn't find Flow and shows no requests. Desktops don't need it.
 
 ### Setting it up
 
@@ -147,8 +152,15 @@ With `local_approval = true` (the default) both ways work at once, and the first
 
 ### Devices
 
-WorkFort shows the public key and the fingerprint of the desktop it runs on. On the machine that is to be approved, as an
-admin and with your own `sudo`:
+A device is a Linux desktop with this root service, or an Android phone with WorkFort. Each has a key of its own. On a
+desktop, only the root service can read it. A phone makes it in the Android Keystore, in secure hardware if it has any, and
+it can't leave the phone. WorkFort says so if a phone keeps it in software only.
+
+To see a device's public key and fingerprint, open Settings, General, Sudo approvals in WorkFort on that device and click
+**Show Key…**. They are in a window of their own because web interfaces of other services run in the main one, and could
+show you a wrong key there.
+
+On the machine that is to be approved, as an admin and with your own `sudo` (not through a request of an agent):
 
 ```sh
 sudo workfort-sudo-approver device add USER PUBLIC_KEY   # USER is the admin of this machine that it answers for
@@ -157,9 +169,23 @@ sudo workfort-sudo-approver device remove FINGERPRINT
 ```
 
 **Compare the fingerprint with the one on the device itself** before you type `yes`: the key may have been swapped on its
-way to you. A removed device stops counting at once, without a restart. A change is logged in
+way to you. Remove a device that is lost, sold or reset, on every machine that has it. Reinstalling WorkFort on a phone or
+clearing its data makes a new key: remove the old one and add the new one. A removed device stops counting at once, without a restart. A change is logged in
 `/var/lib/workfort-sudo-approver/devices.log` and the system's log. An agent's request can't change the list, not even an
 approved one that runs this command directly. (An approved script runs as root and can change anything.)
+
+### What the approver sees
+
+The same window as at the machine: the list, and Review with the command, the folder, the script, the warnings and the
+preview. All of it is read from the exact bytes whose SHA-256 the gate in Flow names and the answer is signed for. **The
+title and description of the item in Flow are never shown there**, because they aren't part of what is signed. A request
+whose bytes don't match, or that needs a newer WorkFort, is listed as one that can't be shown and can't be answered.
+
+If an answer didn't count, the request comes back with the reason. That reason is marked as a message from Flow: it isn't
+part of the signed request either.
+
+A notification offers Approve only if the machine allows it and the notification shows all of the request. On a locked
+phone, answering asks to unlock it first. While WorkFort is muted or in quiet hours, a phone shows requests without a sound.
 
 ### What is checked
 
@@ -199,8 +225,9 @@ workfort-sudo-approve --cancel ID                     # withdraws it
   and apart from them the last 100 others.
 - With `--notify-agent ID`, WorkFort wakes that Hive agent when the request has ended.
 - `--wait` exits with 125 if the command didn't run or its exit code is unknown.
-- Don't put secrets in a command or a script: admins see them, the command is logged, and with approval from elsewhere
-  both are stored in Flow.
+- **Never put secrets in a command, a script or anything it prints as a preview**: admins see them, the command is
+  logged, and with approval from elsewhere all of it is stored in Flow. Have the command read a secret from a file that
+  only root can read.
 
 **Programs and scripts.** Only root may be able to change the program. To run something of your own, use `--script`: the
 service stores its own copy, shows the admin that text and runs that copy. A script must be valid UTF-8, start with `#!`

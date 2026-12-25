@@ -215,6 +215,99 @@ test('the main window says how many are waiting and opens the list', async ({ pa
   await expect(banner).toHaveCount(0);
 });
 
+const remote = (over: Partial<Fake> = {}): Fake =>
+  request('flow:wi_1:abc', { host: 'server', remote: { machine_id: 'srv-1', flow_refusal: null }, ...over });
+const DEVICE = {
+  key_id: '0123456789abcdef'.repeat(4),
+  algorithm: 'ecdsa-p256-sha256',
+  public_key: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE'.padEnd(124, 'x'),
+};
+
+test('a request of another machine names it, and what Flow says is marked as such', async ({ page }) => {
+  const why = '<b>unknown</b> key\u202e';
+  await open(page, [remote({ details: 'plan', remote: { machine_id: 'srv-1', flow_refusal: why } })], review('flow:wi_1:abc'));
+  await expect(page.locator('.sudo-meta').first()).toContainText('On server');
+  await expect(page.locator('[data-machine]')).toContainText('srv-1');
+  await expect(page.locator('[data-details]')).toContainText('Produced on server');
+  const flow = page.locator('[data-flow-refusal]');
+  await expect(flow).toContainText('<b>unknown</b> key⟨U+202E⟩');
+  await expect(flow).toContainText('comes from Flow. It is not part of the signed request');
+  await expect(flow.locator('b')).toHaveCount(0);
+
+  // The answer didn't get through.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__sudo.requests[0].failed = 'Flow can’t be reached.';
+    w.__sudoChanged();
+  });
+  await expect(page.getByRole('alert')).toHaveText('Flow can’t be reached.');
+});
+
+test('the list shows this device’s key and requests that can’t be shown', async ({ page }) => {
+  await open(page, [remote()], { kind: 'list' });
+  await page.evaluate((device) => {
+    const w = window as any;
+    w.__sudo.device = device;
+    w.__sudo.broken = [{ id: 'wi_9', why: 'the attached request isn’t the one to be approved' }];
+    w.__tauriCommands.sudo_approval_show_device = () => {
+      w.__sudo.view = { kind: 'device' };
+      w.__sudoChanged();
+    };
+    w.__sudoChanged();
+  }, DEVICE);
+  await expect(page.locator('[data-request]')).toContainText('on server');
+  await expect(page.locator('[data-broken=wi_9]')).toContainText('isn’t the one');
+  await page.locator('[data-show-device]').click();
+  await expect(page.locator('[data-fingerprint] span')).toHaveCount(16);
+  await expect(page.locator('[data-fingerprint]')).toHaveText(DEVICE.key_id);
+  await expect(page.locator('[data-public-key]')).toHaveText(DEVICE.public_key);
+  await expect(page.locator('.sudo-warnings')).toContainText('it could approve its own requests');
+});
+
+/** `SudoApprovalActivity.kt`, as far as the page can tell, with the policy it sends. */
+async function openAndroid(page: Page, requests: Fake[], view: any, device: unknown = null, scheme = 'dark'): Promise<void> {
+  await page.clock.install({ time: NOW });
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.addInitScript(
+    ({ requests, view, device }) => {
+      const w = window as any;
+      const s = (w.__sudo = { connected: true, view, requests, notices: [], broken: [], device });
+      const changed = () => w.dispatchEvent(new Event('workfort:sudo-approvals'));
+      w.__sudoAnswers = [];
+      const commands: Record<string, (args: any) => unknown> = {
+        sudo_approval_state: () => s,
+        sudo_approval_request: ({ id }) => s.requests.find((r: any) => r.id === id) ?? null,
+        sudo_approval_show: ({ id }) => {
+          s.view = id ? { kind: 'review', id, from_list: true } : { kind: 'list' };
+          setTimeout(changed);
+        },
+        sudo_approval_answer: ({ id, approve }) => void w.__sudoAnswers.push([id, approve]),
+      };
+      w.WorkFortSudo = {
+        call: (command: string, args: string) =>
+          JSON.stringify(commands[command] ? { ok: commands[command](JSON.parse(args)) ?? null } : { error: 'unknown command' }),
+      };
+    },
+    { requests, view, device },
+  );
+  await page.goto(`/sudo-approval.html?theme=${scheme}`);
+}
+
+test('on Android the page works through its bridge, on a narrow screen', async ({ page }) => {
+  const big = 'x'.repeat(300) + '\n' + 'resource "a" will be created\n'.repeat(36_000);
+  await openAndroid(page, [remote({ details: big })], { kind: 'list' });
+  await page.locator('[data-request]').click();
+  await expect(page.locator('[data-details]')).toContainText('will be created');
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  expect(wide).toBeLessThanOrEqual(0);
+  const block = page.getByRole('region', { name: 'Preview produced on the machine' });
+  expect(await block.evaluate((el) => { el.scrollTop = 1e9; return el.scrollTop; })).toBeGreaterThan(0);
+  await page.clock.runFor(1_100);
+  await expect(approve(page)).toBeInViewport();
+  await approve(page).click();
+  expect(await answers(page)).toEqual([['flow:wi_1:abc', true]]);
+});
+
 const dir = process.env.SCREENSHOT_DIR;
 if (dir) {
   const script = `#!/bin/bash\nset -euo pipefail\n\n# Move the logs to the new disk\nsystemctl stop nginx\nrsync -a /var/log/nginx/ /srv/logs/nginx/\nrm -rf /var/log/nginx\nln -s /srv/logs/nginx /var/log/nginx\nsystemctl start nginx\n`;
@@ -248,6 +341,25 @@ if (dir) {
         await page.clock.runFor(1_100);
         if ((view as any).kind === 'review') await expect(approve(page)).toHaveJSProperty('disabled', false);
         await page.screenshot({ path: `${dir}/sudo-${name}-${scheme}.png` });
+      });
+    }
+  }
+  const plan = 'Terraform will perform the following actions:\n\n  # aws_instance.web will be updated in-place\n  ~ instance_type = "t3.small" -> "t3.large"\n\n' +
+    'Plan: 0 to add, 1 to change, 0 to destroy.\n'.repeat(60);
+  const asked = remote({ details: plan, warnings: 1, warning_texts: ['bash is a shell or interpreter: it can run anything'],
+    remote: { machine_id: 'srv-1', flow_refusal: 'The key isn’t on the list of devices.' } });
+  const phone: Record<string, [Fake[], unknown]> = {
+    review: [[asked], review(asked.id, true)],
+    list: [[asked, remote({ id: 'flow:wi_2:d', command: 'pacman -Syu' })], { kind: 'list' }],
+    device: [[], { kind: 'device' }],
+  };
+  for (const [name, [requests, view]] of Object.entries(phone)) {
+    for (const scheme of ['dark', 'light']) {
+      test(`screenshot phone ${name} ${scheme}`, async ({ page }) => {
+        await openAndroid(page, requests, view, DEVICE, scheme);
+        await expect(page.locator('h1')).toBeVisible();
+        await page.clock.runFor(1_100);
+        await page.screenshot({ path: `${dir}/sudo-phone-${name}-${scheme}.png` });
       });
     }
   }
