@@ -184,7 +184,9 @@ export function installDesktopBridge(): void {
 
   void listenTauri<string>(DESKTOP_OPEN_ROUTE_EVENT, forwardOpenRoute);
 
-  installBellEvents((n, payload) => alertDesktop(n, toastRoute(payload)));
+  installBellEvents((n, payload) => {
+    if (!payload.quiet) alertDesktop(n, toastRoute(payload));
+  });
 
   void listenTauri<number>(DESKTOP_CRITICAL_HANDLED_EVENT, (id) => markNotificationRead(id));
   watchCriticalAlerts({

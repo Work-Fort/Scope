@@ -7,6 +7,8 @@
 //! - [`state`] knows the open requests and what follows from each message.
 //! - [`toasts`] puts them on the desktop, [`text`] says how they read.
 //! - [`window`] is the list of open requests and the Review window.
+//! - [`remote`] brings the requests of other machines from Flow, and answers
+//!   them with a signature by the root service of this one.
 //! - [`wake`] tells Flow to wake the agent once its command has ended.
 //!
 //! The service decides everything; who may approve is up to it. Here the rules
@@ -16,8 +18,11 @@
 //! - A notification offers Approve only when the service allows it. A click on
 //!   its body opens Review.
 //! - Nothing that opens by itself takes the keyboard focus.
+//! - Of another machine's request, only what is in the bytes that get signed is
+//!   shown, never the title or description of its item in Flow.
 
 mod client;
+mod remote;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -28,9 +33,10 @@ pub mod window;
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
+use crate::proxy::AppState;
 use client::Hub;
 pub use state::Summary;
 use state::{Effect, View};
@@ -52,7 +58,24 @@ pub fn start(app: &AppHandle) {
     tauri::async_runtime::spawn(toasts::run(commands, reports));
     tauri::async_runtime::spawn(on_toast_events(hub.clone(), events));
     tauri::async_runtime::spawn(apply(app.clone(), hub.clone(), effects, toasts));
+    if let Some(state) = app.try_state::<AppState>() {
+        let state = state.inner().clone();
+        tauri::async_runtime::spawn(remote::follow(hub.clone(), state.clone()));
+        tauri::async_runtime::spawn(remote::listen(hub.clone(), state));
+    }
     tauri::async_runtime::spawn(client::run(hub));
+}
+
+/// Whether an item in Flow is a request that is shown here, so that Flow's own
+/// notification about it doesn't pop up as well.
+pub async fn shows<R: Runtime>(app: &AppHandle<R>, state: &AppState, item: &str) -> bool {
+    match app.try_state::<SudoApprovals>() {
+        Some(approvals) => {
+            let hub = approvals.0.clone();
+            remote::shows(&hub, state, item).await
+        }
+        None => false,
+    }
 }
 
 /// The user acted on a toast, or it couldn't offer buttons.
@@ -96,6 +119,16 @@ async fn apply(
     while let Some(effect) = effects.recv().await {
         match effect {
             Effect::ShowRequest(request) => show(text::request(&request)),
+            Effect::ShowRemote(remote) => show(text::remote(&remote)),
+            Effect::AnswerRemote { remote, approve } => {
+                let Some(state) = app.try_state::<AppState>() else {
+                    continue;
+                };
+                let (state, hub) = (state.inner().clone(), hub.clone());
+                tauri::async_runtime::spawn(async move {
+                    remote::answer(&hub, &state, &remote, approve).await;
+                });
+            }
             Effect::ShowSummary(count) => show(text::summary(count)),
             Effect::CloseRequest(id) => drop(toasts.send(Command::Close(Key::Request(id)))),
             Effect::CloseSummary => drop(toasts.send(Command::Close(Key::Summary))),
@@ -112,7 +145,7 @@ async fn apply(
                 }
             }
             Effect::Finished(frame) => {
-                let Some(state) = app.try_state::<crate::proxy::AppState>() else {
+                let Some(state) = app.try_state::<AppState>() else {
                     continue;
                 };
                 let (state, hub) = (state.inner().clone(), hub.clone());

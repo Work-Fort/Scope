@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, type Component } from 'solid-js';
-import { listenTauri } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
 import {
-  SUDO_CHANGED_EVENT,
   answerSudoRequest,
   closeSudoWindow,
   dismissSudoNotice,
+  onSudoChanged,
+  showSudoDevice,
   showSudoRequest,
   sudoRequest,
   sudoState,
   type SudoDetail,
+  type SudoDevice,
   type SudoItem,
   type SudoState,
 } from './api';
@@ -73,6 +74,7 @@ const Times: Component<{ item: SudoItem; now: number }> = (props) => (
 
 const Review: Component<{ detail: SudoDetail; item: SudoItem; fromList: boolean; now: number; armed: boolean }> = (props) => {
   const [error, setError] = createSignal('');
+  const place = () => (props.detail.remote ? props.detail.host : 'this computer');
   const expired = () => props.item.expires_at !== null && props.item.expires_at <= props.now;
   const answer = (approve: boolean) => {
     if (props.item.answering || (approve && (!props.armed || expired()))) return;
@@ -89,10 +91,26 @@ const Review: Component<{ detail: SudoDetail; item: SudoItem; fromList: boolean;
           <span>
             On <Plain text={props.detail.host} />
           </span>
+          <Show when={props.detail.remote}>
+            {(remote) => (
+              <span data-machine>
+                Machine ID <Plain text={remote().machine_id} />
+              </span>
+            )}
+          </Show>
           <Times item={props.item} now={props.now} />
         </p>
       </header>
       <div class="sudo-body">
+        <Show when={props.item.remote?.flow_refusal}>
+          {(why) => (
+            <section class="sudo-flow" data-flow-refusal aria-label="Message from Flow">
+              <h2>An earlier answer didn't count</h2>
+              <p><Plain text={why()} /></p>
+              <p class="sudo-muted">This message comes from Flow. It is not part of the signed request.</p>
+            </section>
+          )}
+        </Show>
         <Show when={props.detail.warning_texts.length > 0}>
           <section class="sudo-warnings" aria-label="Warnings">
             <h2>{props.detail.warning_texts.length === 1 ? 'Warning' : `${props.detail.warning_texts.length} warnings`}</h2>
@@ -122,15 +140,15 @@ const Review: Component<{ detail: SudoDetail; item: SudoItem; fromList: boolean;
         <Show when={props.detail.details !== null}>
           <section data-details>
             <h2>
-              Preview <small>{size(props.detail.details!)}. Produced on this computer before asking.</small>
+              Preview <small>{size(props.detail.details!)}. Produced on <Plain text={place()} /> before asking.</small>
             </h2>
-            <Block text={props.detail.details!} mode="text" label="Preview produced on this computer" />
+            <Block text={props.detail.details!} mode="text" label="Preview produced on the machine" />
           </section>
         </Show>
       </div>
       <footer class="sudo-footer">
-        <Show when={error()}>
-          <p class="sudo-error" role="alert">{error()}</p>
+        <Show when={error() || props.item.failed}>
+          <p class="sudo-error" role="alert">{error() || props.item.failed}</p>
         </Show>
         <void-button
           variant="ghost"
@@ -167,9 +185,26 @@ const List: Component<{ state: SudoState; now: number }> = (props) => {
     <>
       <header class="sudo-header">
         <h1>Sudo requests</h1>
-        <p class="sudo-meta">Agents on this computer want to run these as root.</p>
+        <p class="sudo-meta">
+          <span>Agents want to run these as root.</span>
+          <Show when={props.state.device}>
+            <void-button size="sm" variant="ghost" data-show-device ref={voidOn('void-button', 'void-click', () => void showSudoDevice())}>
+              This Device’s Key
+            </void-button>
+          </Show>
+        </p>
       </header>
       <div class="sudo-body">
+        <For each={props.state.broken ?? []}>
+          {(b) => (
+            <section class="sudo-notice" data-broken={b.id}>
+              <p>
+                <strong>A request in Flow can't be shown</strong>, so it can't be answered here: {b.why}. Its item
+                is <code>{revealed(b.id)}</code>.
+              </p>
+            </section>
+          )}
+        </For>
         <For each={props.state.notices}>
           {(n) => (
             <section class="sudo-notice" data-notice={n.id}>
@@ -199,8 +234,10 @@ const List: Component<{ state: SudoState; now: number }> = (props) => {
                     <code>{short(r.command)}</code>
                     <span class="sudo-meta">
                       <span>{revealed(r.requester)}</span>
+                      <Show when={r.remote}><span>on {revealed(r.host)}</span></Show>
                       <Times item={r} now={props.now} />
                       <Show when={r.is_script}><void-badge>Script</void-badge></Show>
+                      <Show when={r.remote?.flow_refusal}><void-badge color="warning">Answer again</void-badge></Show>
                       <Show when={r.warnings > 0}>
                         <void-badge color="warning">{r.warnings === 1 ? '1 warning' : `${r.warnings} warnings`}</void-badge>
                       </Show>
@@ -212,6 +249,60 @@ const List: Component<{ state: SudoState; now: number }> = (props) => {
           </ul>
         </Show>
       </div>
+    </>
+  );
+};
+
+/** This device's key, to be put on the list of the machines it may approve for. */
+const Device: Component<{ device: SudoDevice }> = (props) => {
+  const [copied, setCopied] = createSignal('');
+  const copy = (what: string, text: string) =>
+    navigator.clipboard.writeText(text).then(
+      () => setCopied(`${what} copied.`),
+      () => setCopied('Copying didn’t work. Select the text instead.'),
+    );
+  return (
+    <>
+      <header class="sudo-header">
+        <h1>This device’s key</h1>
+        <p class="sudo-meta">Servers that have it on their list accept this device’s answers to sudo requests.</p>
+      </header>
+      <div class="sudo-body">
+        <Show when={props.device.hardware === false}>
+          <section class="sudo-warnings">
+            This phone keeps the key in software, not in secure hardware. Malware on the phone could use it.
+          </section>
+        </Show>
+        <section class="sudo-warnings">
+          Don’t add a device where an agent can sign in as you or start programs under your account: it could approve
+          its own requests.
+        </section>
+        <section>
+          <h2>Fingerprint</h2>
+          <p class="sudo-key sudo-fingerprint" data-fingerprint>
+            <For each={props.device.key_id.match(/.{1,4}/g) ?? []}>{(part) => <span>{part}</span>}</For>
+          </p>
+          <p class="sudo-muted">The server shows it before it adds the key. Compare all of it with this one.</p>
+        </section>
+        <section>
+          <h2>Public key</h2>
+          <p class="sudo-key" data-public-key>{props.device.public_key}</p>
+          <p class="sudo-muted">On the server, as an admin:</p>
+          <p class="sudo-key">sudo workfort-sudo-approver device add USER PUBLIC_KEY</p>
+        </section>
+      </div>
+      <footer class="sudo-footer">
+        <void-button variant="ghost" ref={voidOn('void-button', 'void-click', () => void showSudoRequest(null))}>
+          All Requests
+        </void-button>
+        <span class="sudo-gap sudo-muted" role="status">{copied()}</span>
+        <void-button
+          variant="filled"
+          ref={voidOn('void-button', 'void-click', () => void copy('Public key', props.device.public_key))}
+        >
+          Copy Public Key
+        </void-button>
+      </footer>
     </>
   );
 };
@@ -259,7 +350,7 @@ const SudoWindow: Component = () => {
     const clock = setInterval(() => setNow(Date.now()), 1_000);
     let stop: (() => void) | undefined;
     let gone = false;
-    void listenTauri(SUDO_CHANGED_EVENT, () => void load()).then((unlisten) => {
+    void onSudoChanged(() => void load()).then((unlisten) => {
       if (gone) return unlisten();
       stop = unlisten;
       void load();
@@ -282,7 +373,14 @@ const SudoWindow: Component = () => {
     <main class="sudo-window">
       <Show when={state()}>
         {(s) => (
-          <Show when={reviewed() !== null} fallback={<List state={s()} now={now()} />}>
+          <Show
+            when={reviewed() !== null}
+            fallback={
+              <Show when={s().view?.kind === 'device' && s().device} fallback={<List state={s()} now={now()} />}>
+                {(device) => <Device device={device()} />}
+              </Show>
+            }
+          >
             <Show
               when={item() && detail()?.id === reviewed()}
               fallback={

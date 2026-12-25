@@ -27,6 +27,7 @@ import BadgeWindowSettings from './badge-window-settings';
 import NotificationSoundSettings from './notification-sound-settings';
 import TraySettings from './tray-settings';
 import DeviceBridgeSettings from './device-bridge-settings';
+import SudoDeviceSettings from './sudo-device-settings';
 import LocalStackSettings from './local-stack-settings';
 import { localStack } from '../stores/local-stack';
 import { AccessSettings } from '../access/pages';
@@ -167,6 +168,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                 </void-row>
                 <TraySettings />
                 <DeviceBridgeSettings open={props.open} />
+                <SudoDeviceSettings open={props.open} />
               </void-rows>
             </void-tabs-content>
             <void-tabs-content value="notifications">

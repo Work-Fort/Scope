@@ -33,6 +33,8 @@ Usage:
       The command runs in the current folder. If that doesn't matter, run this
       from /: in a folder that others can change, such as your home, the admin
       gets a warning and can't approve on the notification.
+      Never put a password, token or key in a command or script, nor anything
+      that prints one: requests are logged, and may be stored in Flow.
   workfort-sudo-approve --wait ID     wait for the end, print the output
   workfort-sudo-approve --output ID   print the output so far
   workfort-sudo-approve --status ID   print where the request stands, as JSON

@@ -48,8 +48,12 @@ pub fn on_destroyed(app: &AppHandle) {
 
 /// Opens the list, from the tray or the main window.
 pub fn open_list(app: &AppHandle) {
+    open_view(app, View::List);
+}
+
+fn open_view(app: &AppHandle, view: View) {
     if let Some(state) = app.try_state::<SudoApprovals>() {
-        state.0.open(View::List, true);
+        state.0.open(view, true);
     }
 }
 
@@ -75,6 +79,29 @@ pub fn sudo_approval_summary(state: State<'_, SudoApprovals>) -> Summary {
 #[tauri::command]
 pub fn sudo_approval_open(app: AppHandle) {
     open_list(&app);
+}
+
+/// Whether this computer has a key to sign with.
+#[tauri::command]
+pub fn sudo_approval_can_sign(state: State<'_, SudoApprovals>) -> bool {
+    state.0.can_sign()
+}
+
+/// Shows this computer's key, in the approval window: in the main one, an
+/// interface of the fort could put another key in its place.
+#[tauri::command]
+pub fn sudo_approval_open_device(app: AppHandle) {
+    open_view(&app, View::Device);
+}
+
+#[tauri::command]
+pub fn sudo_approval_show_device(
+    window: WebviewWindow,
+    state: State<'_, SudoApprovals>,
+) -> Result<(), String> {
+    only_here(&window)?;
+    state.0.show_device();
+    Ok(())
 }
 
 #[tauri::command]

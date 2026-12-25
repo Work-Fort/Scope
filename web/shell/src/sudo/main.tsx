@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The desktop app's window for agents' `sudo` requests (Linux). It has its own
+ * The window for agents' `sudo` requests (Linux and Android). It has its own
  * page, not a route of the shell: the fort services' web interfaces run in the
- * shell and must never get to approve anything (`src-tauri/src/sudo_approval`).
+ * shell and must never get to approve anything (`src-tauri/src/sudo_approval`,
+ * `SudoApprovalActivity.kt`).
  */
 import '@voidable/ui';
 import '@voidable/theme';
@@ -19,9 +20,12 @@ import '@voidable/theme/skins/slab.css';
 import '../global.css';
 import './sudo.css';
 import { render } from '@solidjs/web';
-import '../stores/theme';
+import { applyTheme } from '../stores/theme';
 import { installTheme } from '../stores/theme-knobs';
 import SudoWindow from './sudo-window';
 
 installTheme(null);
+// Android's window doesn't share the main one's storage.
+const scheme = new URLSearchParams(location.search).get('theme');
+if (scheme === 'light' || scheme === 'dark') applyTheme(scheme);
 render(() => <SudoWindow />, document.getElementById('app')!);

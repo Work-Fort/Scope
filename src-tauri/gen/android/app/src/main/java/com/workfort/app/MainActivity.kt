@@ -243,6 +243,14 @@ class MainActivity : TauriActivity() {
     }
 
     companion object {
+        /** Tells the shell, while it runs, that the number of open `sudo` requests changed. */
+        fun sudoApprovalsChanged() {
+            current?.get()?.dispatchEventToWebView("workfort:sudo-approvals", "")
+        }
+
+        /** Whether the shell shows its light theme, for windows beside it. */
+        fun isLight(): Boolean = current?.get()?.isDarkSystemBars == false
+
         const val REQ_POST_NOTIFICATIONS = 1001
 
         /** Window event asking the shell to hand a refreshed OIDC token to the notification service. */

@@ -2,16 +2,24 @@
 //! The open requests, and what follows from each message of the service. No
 //! sockets, windows or toasts here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use sudo_approver::command::one_line;
 use sudo_approver::protocol::{
-    SudoApprovalErrorFrame, SudoApprovalFinishedFrame, SudoApprovalRequestFrame, Timestamp,
+    SudoApprovalDeviceKeyFrame, SudoApprovalErrorFrame, SudoApprovalFinishedFrame,
+    SudoApprovalRequestFrame, Timestamp,
 };
+
+use super::remote::{Broken, Remote};
 
 /// Agents that couldn't be told, kept for the list. More drop the oldest.
 const MAX_NOTICES: usize = 50;
+/// Requests of this machine that are remembered, so that their copies in Flow
+/// aren't shown as well.
+const MAX_SEEN: usize = 1000;
 
 /// What the main window and the tray may know.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -30,16 +38,30 @@ pub enum View {
         /// Opened from the list, which comes back afterwards.
         from_list: bool,
     },
+    /// The key with which this computer signs.
+    Device,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     ShowRequest(Box<SudoApprovalRequestFrame>),
+    /// A request of another machine.
+    ShowRemote(Arc<Remote>),
+    /// Sign the user's decision on it, and pass that to Flow.
+    AnswerRemote {
+        remote: Arc<Remote>,
+        approve: bool,
+    },
     ShowSummary(usize),
     CloseRequest(String),
     CloseSummary,
-    Tell { title: String, body: String },
-    OpenWindow { focus: bool },
+    Tell {
+        title: String,
+        body: String,
+    },
+    OpenWindow {
+        focus: bool,
+    },
     CloseWindow,
     Changed(Summary),
     Finished(SudoApprovalFinishedFrame),
@@ -66,6 +88,29 @@ pub struct Item {
     pub created_at: Option<i64>,
     pub expires_at: Option<i64>,
     pub answering: bool,
+    /// Why the user's last answer here didn't get through.
+    pub failed: Option<String>,
+    /// Set for a request of another machine.
+    pub remote: Option<Elsewhere>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Elsewhere {
+    /// From the signed request, like everything else that is shown.
+    pub machine_id: String,
+    /// Why an earlier answer didn't count. The only text that comes from Flow
+    /// and not from the request: always shown as such.
+    pub flow_refusal: Option<String>,
+}
+
+/// The public half of the key with which this computer signs for its admin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Device {
+    /// Lowercase hex SHA-256 of the public key.
+    pub key_id: String,
+    pub algorithm: String,
+    /// SPKI in DER, Base64: what `workfort-sudo-approver device add` takes.
+    pub public_key: String,
 }
 
 /// All of a request, for Review.
@@ -87,6 +132,9 @@ pub struct Snapshot {
     pub view: Option<View>,
     pub requests: Vec<Item>,
     pub notices: Vec<Notice>,
+    /// Requests in Flow that can't be shown, so can't be answered here.
+    pub broken: Vec<Broken>,
+    pub device: Option<Device>,
 }
 
 /// How far the wake for an ended request is.
@@ -109,8 +157,15 @@ pub struct Approvals {
     connected: bool,
     /// The requests that were waiting before this connection have all come.
     settled: bool,
-    /// Oldest first.
+    /// Oldest first. Those of other machines have the ID [`Remote::key`].
     open: Vec<SudoApprovalRequestFrame>,
+    /// What else there is to know about those, by that ID.
+    remotes: HashMap<String, Arc<Remote>>,
+    broken: Vec<Broken>,
+    /// This machine's own requests, the latest last.
+    seen: VecDeque<String>,
+    device: Option<Device>,
+    failed: HashMap<String, String>,
     /// Answered here; the service hasn't confirmed it yet.
     answering: HashSet<String>,
     /// The summary toast is up.
@@ -154,6 +209,11 @@ impl Approvals {
             created_at: r.created_at.as_ref().map(millis),
             expires_at: r.expires_at.as_ref().map(millis),
             answering: self.answering.contains(&r.id),
+            failed: self.failed.get(&r.id).cloned(),
+            remote: self.remotes.get(&r.id).map(|remote| Elsewhere {
+                machine_id: remote.request.machine_id.clone(),
+                flow_refusal: remote.refusal.clone(),
+            }),
         }
     }
 
@@ -163,6 +223,8 @@ impl Approvals {
             view: self.view.clone(),
             requests: self.open.iter().map(|r| self.item(r)).collect(),
             notices: self.notices.clone(),
+            broken: self.broken.clone(),
+            device: self.device.clone(),
         }
     }
 
@@ -192,6 +254,11 @@ impl Approvals {
         self.connected = false;
         self.settled = false;
         self.answering.clear();
+        self.failed.clear();
+        // Without the service nothing can be signed.
+        self.device = None;
+        self.remotes.clear();
+        self.broken.clear();
         let mut effects: Vec<Effect> = std::mem::take(&mut self.open)
             .into_iter()
             .map(|r| Effect::CloseRequest(r.id))
@@ -210,7 +277,7 @@ impl Approvals {
         }
         let mut effects = match self.open.as_slice() {
             [] => Vec::new(),
-            [one] => vec![Effect::ShowRequest(Box::new(one.clone()))],
+            [one] => vec![self.toast(one)],
             many => {
                 self.summary = true;
                 vec![Effect::ShowSummary(many.len())]
@@ -221,13 +288,29 @@ impl Approvals {
         effects
     }
 
+    fn toast(&self, r: &SudoApprovalRequestFrame) -> Effect {
+        match self.remotes.get(&r.id) {
+            Some(remote) => Effect::ShowRemote(remote.clone()),
+            None => Effect::ShowRequest(Box::new(r.clone())),
+        }
+    }
+
     // ---- Messages of the service -----------------------------------------
 
     pub fn request(&mut self, frame: SudoApprovalRequestFrame) -> Vec<Effect> {
         if frame.id.is_empty() || self.find(&frame.id).is_some() {
             return Vec::new();
         }
-        let mut effects = Vec::new();
+        self.seen.push_back(frame.id.clone());
+        if self.seen.len() > MAX_SEEN {
+            self.seen.pop_front();
+        }
+        // It can be answered right here, without Flow.
+        let copy = self.remotes.values().find(|r| r.request.id == frame.id);
+        let mut effects = match copy.map(|r| r.key()) {
+            Some(key) => self.resolved(&key),
+            None => Vec::new(),
+        };
         if self.settled {
             effects.push(Effect::ShowRequest(Box::new(frame.clone())));
         }
@@ -241,6 +324,8 @@ impl Approvals {
         let before = self.open.len();
         self.open.retain(|r| r.id != id);
         self.answering.remove(id);
+        self.failed.remove(id);
+        self.remotes.remove(id);
         if self.open.len() == before {
             return Vec::new();
         }
@@ -275,6 +360,87 @@ impl Approvals {
         effects
     }
 
+    pub fn device_key(&mut self, frame: SudoApprovalDeviceKeyFrame) -> Vec<Effect> {
+        self.device = Some(Device {
+            key_id: frame.key_id,
+            algorithm: frame.algorithm,
+            public_key: STANDARD.encode(frame.public_key),
+        });
+        vec![self.changed()]
+    }
+
+    pub fn device(&self) -> Option<&Device> {
+        self.device.as_ref()
+    }
+
+    // ---- Requests of other machines --------------------------------------
+
+    pub fn remote(&self, key: &str) -> Option<Arc<Remote>> {
+        self.remotes.get(key).cloned()
+    }
+
+    /// Takes what waits in Flow now, in place of what waited there before.
+    pub fn sync_remote(&mut self, waiting: Vec<Arc<Remote>>, broken: Vec<Broken>) -> Vec<Effect> {
+        if self.device.is_none() {
+            return Vec::new();
+        }
+        let waiting: Vec<_> = waiting
+            .into_iter()
+            .filter(|r| !self.seen.contains(&r.request.id))
+            .collect();
+        let gone: Vec<String> = self
+            .remotes
+            .iter()
+            // One that came back after an answer that didn't count is new.
+            .filter(|(_, old)| !waiting.iter().any(|r| r.same_visit(old)))
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut effects: Vec<Effect> = gone.iter().flat_map(|key| self.resolved(key)).collect();
+        let mut added = Vec::new();
+        for remote in waiting {
+            let key = remote.key();
+            if self.remotes.contains_key(&key) {
+                continue;
+            }
+            self.open.push(remote.frame());
+            self.remotes.insert(key, remote.clone());
+            added.push(remote);
+        }
+        if self.settled {
+            match added.as_slice() {
+                [] => {}
+                [one] => effects.push(Effect::ShowRemote(one.clone())),
+                _ => {
+                    self.summary = true;
+                    effects.push(Effect::ShowSummary(self.open.len()));
+                }
+            }
+        }
+        if !added.is_empty() || self.broken != broken {
+            self.broken = broken;
+            effects.push(self.changed());
+        }
+        effects
+    }
+
+    /// The answer to a request of another machine didn't get through.
+    pub fn remote_failed(&mut self, key: &str, why: String) -> Vec<Effect> {
+        if !self.answering.remove(key) {
+            return Vec::new();
+        }
+        self.failed.insert(key.to_owned(), why.clone());
+        let mut effects = Vec::new();
+        // Review shows it itself.
+        if !matches!(&self.view, Some(View::Review { id, .. }) if id == key) {
+            effects.push(Effect::Tell {
+                title: "Your answer didn't get through".into(),
+                body: why,
+            });
+        }
+        effects.push(self.changed());
+        effects
+    }
+
     /// Leaves Review once its request is gone: back to the list it was opened
     /// from, or closes the window.
     fn leave_review(&mut self) -> Option<Effect> {
@@ -302,12 +468,14 @@ impl Approvals {
         let Some(request) = self.find(id) else {
             return Err("This request isn't open any more.".into());
         };
-        if approve && on_toast && !super::text::can_approve(request) {
+        let machine = self.remotes.get(id).map(|r| r.request.machine_id.as_str());
+        if approve && on_toast && !super::text::can_approve(request, machine) {
             return Err("This request needs a look in the Review window first.".into());
         }
         if !self.answering.insert(id.to_owned()) {
             return Err("This request is being answered already.".into());
         }
+        self.failed.remove(id);
         Ok(())
     }
 
@@ -333,6 +501,11 @@ impl Approvals {
         }
         self.view = Some(view);
         vec![Effect::OpenWindow { focus }, self.changed()]
+    }
+
+    pub fn show_device(&mut self) -> Vec<Effect> {
+        self.view = Some(View::Device);
+        vec![self.changed()]
     }
 
     /// The user moved between the list and a request.

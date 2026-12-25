@@ -305,9 +305,13 @@ class SharkfinNotificationService : Service() {
             }
             bearer = token
             lastId = sessionStore.getServiceCursor(stream.service)
+            val isFlow = stream.service == SudoApprovals.FLOW
             wsUrl = NotificationProtocol.buildStreamUrl(
                 endpointUrl = stream.endpointUrl.orEmpty(),
                 since = if (lastId > 0L) lastId else null,
+                // An agent waits for the answer to its sudo request.
+                delaySec = if (isFlow) null else NotificationProtocol.DEFAULT_DELAY_SEC,
+                dismiss = isFlow,
             )
         }
 
@@ -343,6 +347,8 @@ class SharkfinNotificationService : Service() {
                         updateServiceNotification(connectedStatusText())
                     }
                     Log.i(TAG, "Notification WebSocket connected (${stream.service})")
+                    // Whatever happened to sudo requests while there was no connection.
+                    if (stream.service == SudoApprovals.FLOW) SudoApprovals.sync(this@SharkfinNotificationService)
                     publishStreamStatus()
                 }
             }
@@ -366,6 +372,12 @@ class SharkfinNotificationService : Service() {
                     is IncomingFrame.Dismiss -> {
                         BellNative.apply(this@SharkfinNotificationService, stream.service, text)
                         cancelNotificationsForChannel(stream.service, frame.channel, frame.upToId)
+                        if (stream.service == SudoApprovals.FLOW) {
+                            // Again after the look at Flow: one that waited for an earlier look may be posted by then.
+                            SudoApprovals.sync(this@SharkfinNotificationService) {
+                                cancelNotificationsForChannel(stream.service, frame.channel, frame.upToId)
+                            }
+                        }
                     }
                     is IncomingFrame.Message -> handleMessage(stream, cursorHold, frame, text)
                 }
@@ -452,6 +464,17 @@ class SharkfinNotificationService : Service() {
                 advanceCursor(stream, cursorHold, frame.id)
             }
         }
+        if (stream.service == SudoApprovals.FLOW) {
+            // A sudo request is read, checked and shown by itself, not as Flow's notification.
+            SudoApprovals.sync(this) {
+                if (!SudoApprovals.shows(frame.channel)) postUnlessSuppressed(stream, frame, critical)
+            }
+        } else {
+            postUnlessSuppressed(stream, frame, critical)
+        }
+    }
+
+    private fun postUnlessSuppressed(stream: Stream, frame: IncomingFrame.Message, critical: Boolean) {
         val suppressionReason = prefsStore.suppressionReasonNow(critical)
         if (suppressionReason != null) {
             Log.i(TAG, "Suppressed notification ${stream.service} id=${frame.id} channel=${frame.channel ?: "-"} reason=$suppressionReason")
@@ -543,6 +566,7 @@ class SharkfinNotificationService : Service() {
             if (isConnected) {
                 updateServiceNotification(connectedStatusText())
             }
+            SudoApprovals.syncIfStale(this)
         } finally {
             scheduleNextHeartbeat()
             if (wakeLock.isHeld) {

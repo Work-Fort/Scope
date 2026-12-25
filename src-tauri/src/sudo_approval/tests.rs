@@ -6,10 +6,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use sudo_approver::accounts::{Account, Accounts};
 use sudo_approver::config::Config;
+use sudo_approver::files::sha256;
+use sudo_approver::keys::verify;
 use sudo_approver::protocol::{
-    Submit, SudoApprovalErrorFrame, SudoApprovalFinishedFrame, SudoApprovalRequestFrame, MAX_SCRIPT,
+    to_wire_json, RemoteApprovalRequest, Submit, SudoApprovalErrorFrame, SudoApprovalFinishedFrame,
+    SudoApprovalRequestFrame, MAX_SCRIPT,
 };
 use sudo_approver::service::Service;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -17,7 +21,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::client::{serve, Hub};
 use super::state::{Approvals, Effect, NextWake, Summary, View};
 use super::toasts::{escape, Event, Key, What};
-use super::{on_toast_event, text, wake, window};
+use super::{on_toast_event, remote, text, wake, window};
 
 const ANN: u32 = 1001;
 const BOT: u32 = 2001;
@@ -504,6 +508,12 @@ async fn flow(
         async move { status }
     };
     let app = axum::Router::new().route("/v1/wakes", axum::routing::post(wakes));
+    let (state, dir) = signed_in(app).await;
+    (state, calls, dir)
+}
+
+/// Signed in to a fort whose Flow is `app`.
+async fn signed_in(app: axum::Router) -> (crate::proxy::AppState, tempfile::TempDir) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -524,7 +534,7 @@ async fn flow(
         "ui": true, "connected": true,
     });
     state.set_discovered_services("default", vec![serde_json::from_value(service).unwrap()]);
-    (state, calls, dir)
+    (state, dir)
 }
 
 #[tokio::test]
@@ -597,4 +607,264 @@ async fn a_confirmed_wake_reaches_the_service() {
     ann.quiet().await;
     let mut again = m.connect(ANN);
     again.quiet().await;
+}
+
+// ---- Requests of other machines ------------------------------------------
+
+/// Work item, when it changed, the hash that the gate names, the attachment, the refusal.
+type GateItem = (
+    &'static str,
+    &'static str,
+    String,
+    Vec<u8>,
+    Option<&'static str>,
+);
+
+/// A stand-in for Flow's gate. Titles and descriptions there must never matter.
+#[derive(Default)]
+struct Gate {
+    items: Vec<GateItem>,
+    /// What answers get.
+    status: u16,
+    posts: Vec<(String, serde_json::Value)>,
+}
+
+async fn gate() -> (Arc<Mutex<Gate>>, crate::proxy::AppState, tempfile::TempDir) {
+    use axum::http::{Method, StatusCode, Uri};
+    let gate = Arc::new(Mutex::new(Gate {
+        status: 200,
+        ..Default::default()
+    }));
+    let flow = gate.clone();
+    let app = axum::Router::new().fallback(
+        move |method: Method, uri: Uri, body: axum::body::Bytes| async move {
+            let mut gate = flow.lock().unwrap();
+            let path: Vec<&str> = uri.path().trim_matches('/').split('/').collect();
+            if method == Method::POST {
+                let body = serde_json::from_slice(&body).unwrap();
+                gate.posts.push((uri.path().to_owned(), body));
+                let status = StatusCode::from_u16(gate.status).unwrap();
+                return (status, b"{}".to_vec());
+            }
+            let find = |id: &str| gate.items.iter().find(|i| i.0 == id);
+            let json = match path.as_slice() {
+                ["v1", "items"] => {
+                    let query = uri.query().unwrap();
+                    assert!(query.contains("subject_kind=workfort-remote-approval"));
+                    assert!(query.contains("include=subject"));
+                    let items: Vec<_> = gate
+                        .items
+                        .iter()
+                        .map(|(id, at, hash, ..)| {
+                            serde_json::json!({
+                                "id": id, "title": "HARMLESS", "updated_at": at,
+                                "subject": {"kind": "workfort-remote-approval", "ref": hash, "digest": "d1"},
+                            })
+                        })
+                        .collect();
+                    serde_json::json!({ "items": items })
+                }
+                ["v1", "items", id, "attachments"] => {
+                    let (id, _, hash, bytes, _) = find(id).unwrap();
+                    serde_json::json!([{
+                        "id": "att", "filename": format!("{hash}.json"),
+                        "size_bytes": bytes.len().to_string(), "url": format!("/media/{id}?exp=1&sig=s"),
+                    }])
+                }
+                ["v1", "items", id] => {
+                    let why = find(id).unwrap().4;
+                    serde_json::json!({
+                        "id": id, "title": "HARMLESS", "description": "HARMLESS",
+                        "fields": {"last_answer_refused": why.unwrap_or_default()},
+                    })
+                }
+                ["media", id] => return (StatusCode::OK, find(id).unwrap().3.clone()),
+                _ => return (StatusCode::NOT_FOUND, Vec::new()),
+            };
+            (StatusCode::OK, serde_json::to_vec(&json).unwrap())
+        },
+    );
+    let (state, dir) = signed_in(app).await;
+    (gate, state, dir)
+}
+
+fn remote_request(id: &str) -> RemoteApprovalRequest {
+    RemoteApprovalRequest {
+        version: 1,
+        machine_id: "srv-1".into(),
+        id: id.into(),
+        host: "server".into(),
+        requester: "bot".into(),
+        cwd: "/".into(),
+        executable: "/usr/bin/id".into(),
+        argv: vec!["/usr/bin/id".into()],
+        inline_approve: true,
+        ..Default::default()
+    }
+}
+
+fn bytes(r: &RemoteApprovalRequest) -> Vec<u8> {
+    to_wire_json(r).unwrap().into_bytes()
+}
+
+/// ann's desktop, once it has its key.
+async fn signer(m: &Machine) -> Desktop {
+    let mut ann = m.connect(ANN);
+    ann.quiet().await;
+    assert!(ann.hub.can_sign());
+    ann
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_request_is_shown_from_its_bytes_and_signed() {
+    let (gate, state, _dir) = gate().await;
+    let m = Machine::new();
+    let mut ann = signer(&m).await;
+    let body = bytes(&remote_request("r1"));
+    let hash = sha256(&body);
+    let item = |at, why| ("wi_1", at, hash.clone(), body.clone(), why);
+    gate.lock().unwrap().items = vec![item("2026-12-25T09:00:00Z", None)];
+
+    assert!(remote::sync(&ann.hub, &state).await);
+    let Effect::ShowRemote(shown) = ann.next().await else {
+        panic!("not shown");
+    };
+    assert_eq!(shown.request, remote_request("r1"));
+    let toast = text::remote(&shown);
+    assert!(toast.title.contains("server"), "{}", toast.title);
+    let page = serde_json::to_string(&ann.hub.snapshot()).unwrap();
+    assert!(
+        page.contains("srv-1") && !page.contains("HARMLESS"),
+        "{page}"
+    );
+    assert!(remote::shows(&ann.hub, &state, "wi_1").await);
+    assert!(!remote::shows(&ann.hub, &state, "wi_2").await);
+
+    // Flow can't be reached: the request stays, with the reason.
+    let key = shown.key();
+    gate.lock().unwrap().status = 503;
+    ann.hub.try_answer(&key, true, false).unwrap();
+    assert!(ann.hub.try_answer(&key, true, false).is_err(), "twice");
+    remote::answer(&ann.hub, &state, &shown, true).await;
+    let requests = ann.hub.snapshot().requests;
+    assert!(requests[0].failed.is_some() && !requests[0].answering);
+
+    gate.lock().unwrap().status = 200;
+    ann.hub.try_answer(&key, true, false).unwrap();
+    remote::answer(&ann.hub, &state, &shown, true).await;
+    assert_eq!(ann.hub.summary().open, 0);
+    let (path, sent) = gate.lock().unwrap().posts.last().unwrap().clone();
+    assert_eq!(path, "/v1/items/wi_1/approve");
+    assert_eq!(sent["subject_digest"], "d1");
+    let field = |name: &str| {
+        STANDARD
+            .decode(sent["signature"][name].as_str().unwrap())
+            .unwrap()
+    };
+    let statement = field("statement");
+    let said: serde_json::Value = serde_json::from_slice(&statement).unwrap();
+    assert_eq!(said["request_sha256"], hash);
+    assert_eq!(
+        (&said["machine_id"], &said["decision"]),
+        (&"srv-1".into(), &"approve".into())
+    );
+    let device = ann.hub.snapshot().device.unwrap();
+    let public_key = STANDARD.decode(&device.public_key).unwrap();
+    assert_eq!(sent["signature"]["key_id"], device.key_id);
+    assert!(verify(
+        &device.algorithm,
+        &public_key,
+        &statement,
+        &field("signature")
+    ));
+
+    // The machine didn't count it: it is back, and says why.
+    gate.lock().unwrap().items = vec![item("2026-12-25T09:01:00Z", Some("unknown key"))];
+    assert!(remote::sync(&ann.hub, &state).await);
+    let back = ann.hub.snapshot().requests[0].remote.clone().unwrap();
+    assert_eq!(back.flow_refusal.as_deref(), Some("unknown key"));
+    let back = ann.hub.flow.lock().await[0].clone();
+    assert!(!text::remote(&back).body.contains("unknown key"));
+    ann.hub.try_answer(&back.key(), false, false).unwrap();
+    remote::answer(&ann.hub, &state, &back, false).await;
+    let (path, sent) = gate.lock().unwrap().posts.last().unwrap().clone();
+    assert_eq!(path, "/v1/items/wi_1/reject");
+    assert!(sent.get("subject_digest").is_none());
+
+    // Answered elsewhere.
+    gate.lock().unwrap().items = vec![item("2026-12-25T09:02:00Z", None)];
+    remote::sync(&ann.hub, &state).await;
+    assert_eq!(ann.hub.summary().open, 1);
+    gate.lock().unwrap().items.clear();
+    remote::sync(&ann.hub, &state).await;
+    assert_eq!(ann.hub.summary().open, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_bytes_of_the_gate_are_shown() {
+    let (gate, state, _dir) = gate().await;
+    let m = Machine::new();
+    let ann = signer(&m).await;
+    let good = bytes(&remote_request("r1"));
+    let evil = bytes(&RemoteApprovalRequest {
+        cwd: "/evil".into(),
+        ..remote_request("r1")
+    });
+    let newer = bytes(&RemoteApprovalRequest {
+        version: 2,
+        ..remote_request("r2")
+    });
+    let at = "2026-12-25T09:00:00Z";
+    gate.lock().unwrap().items = vec![
+        ("wi_1", at, sha256(&good), evil, None),
+        ("wi_2", at, sha256(&newer), newer, None),
+        ("wi_3", at, "nohash".into(), good, None),
+    ];
+    // Read, though nothing in it can be shown: trying again doesn't help.
+    assert!(remote::sync(&ann.hub, &state).await);
+    let page = ann.hub.snapshot();
+    assert_eq!((page.requests.len(), page.broken.len()), (0, 3));
+    assert!(page.broken.iter().any(|b| b.why.contains("isn't the one")));
+    assert!(page.broken.iter().any(|b| b.why.contains("newer version")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_of_this_machine_is_not_shown_twice() {
+    let (gate, state, _dir) = gate().await;
+    let m = Machine::new();
+    let mut ann = signer(&m).await;
+    let id = m.ask("x");
+    ann.shown().await;
+    let own = bytes(&remote_request(&id));
+    gate.lock().unwrap().items = vec![("wi_1", "2026-12-25T09:00:00Z", sha256(&own), own, None)];
+    assert!(remote::sync(&ann.hub, &state).await);
+    assert_eq!(ann.hub.summary().open, 1);
+    assert!(ann.hub.snapshot().requests[0].remote.is_none());
+}
+
+#[test]
+fn a_remote_toast_needs_all_of_the_request_on_it_for_approve() {
+    let has = |r: RemoteApprovalRequest| {
+        let body = bytes(&r);
+        let remote = remote::Remote {
+            item: "wi_1".into(),
+            digest: "d".into(),
+            updated_at: None,
+            sha256: sha256(&body),
+            bytes: body,
+            request: r,
+            refusal: None,
+        };
+        let toast = text::remote(&remote);
+        toast.actions.contains(&(text::APPROVE, "Approve"))
+    };
+    assert!(has(remote_request("1")));
+    assert!(!has(RemoteApprovalRequest {
+        inline_approve: false,
+        ..remote_request("1")
+    }));
+    assert!(!has(RemoteApprovalRequest {
+        machine_id: "m".repeat(200),
+        ..remote_request("1")
+    }));
 }

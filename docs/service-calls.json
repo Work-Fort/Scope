@@ -58,6 +58,7 @@
     {"file": "crates/sudo-approver/src/flow.rs", "call": "set_field: self.call(Method::PATCH, &path, json)", "types": ["UpdateWorkItemRequest"]},
     {"file": "crates/sudo-approver/src/flow.rs", "call": "transition: self.call(Method::POST, &path, json)", "types": ["TransitionWorkItemRequest"]},
     {"file": "crates/sudo-approver/src/flow.rs", "call": "last_answer: self.call(Method::GET, &path, None)", "types": ["WorkItemApproval"]},
+    {"file": "src-tauri/gen/android/app/src/main/java/com/workfort/app/FlowApprovals.kt", "call": "send: newCall(request)", "none": "Kotlin has no generated types. RemoteApprovalTest.kt tests SearchWorkItemsResponse, WorkItem, WorkItemAttachment, ApproveWorkItemRequest and RejectWorkItemRequest."},
     {"file": "src-tauri/gen/android/app/src/main/java/com/workfort/app/SharkfinNotificationService.kt", "call": "connectIfNeeded: newWebSocket(requestBuilder.build(), object : WebSocketListener() { override fun onOpen(webSocket: WebSocket, response: Respons…)", "none": "Kotlin has no generated types. NotificationProtocol.kt is tested against samples of Notification and NotificationDismissed."},
     {"file": "src-tauri/src/app_update.rs", "call": "fetch_latest: .send()", "none": "GitHub's release API."},
     {"file": "src-tauri/src/auth.rs", "call": "login: .send()", "none": "The sign-in service's own fixed protocol, like OpenID Connect (#workfort#3332)."},
@@ -93,6 +94,8 @@
     {"file": "src-tauri/src/provider_signin/openai.rs", "call": "exchange: .send()", "none": "The provider's own sign-in."},
     {"file": "src-tauri/src/provider_signin/openai.rs", "call": "check_id_token: .send()", "none": "The provider's own sign-in."},
     {"file": "src-tauri/src/proxy.rs", "call": "try_refresh: .send()", "none": "The sign-in service's own fixed protocol, like OpenID Connect (#workfort#3332)."},
+    {"file": "src-tauri/src/sudo_approval/remote.rs", "call": "call: proxy_with_refresh(state, method, &path)", "types": ["SearchWorkItemsResponse", "WorkItem", "WorkItemAttachment", "ApproveWorkItemRequest", "RejectWorkItemRequest"]},
+    {"file": "src-tauri/src/sudo_approval/remote.rs", "call": "connection: connect_async_tls_with_config(request, None, false)", "types": ["NotificationKeepalive"]},
     {"file": "src-tauri/src/sudo_approval/wake.rs", "call": "pass_on: send(state, &wake(frame, &host()))", "types": ["CreateWakeRequest"]},
     {"file": "src-tauri/src/sudo_approval/wake.rs", "call": "send: proxy_with_refresh(state, \"POST\", PATH)", "types": ["CreateWakeRequest"]},
     {"file": "web/shell/src/access/api.ts", "call": "request: fetch(url)", "none": "Helper: its callers are listed on their own."},
@@ -204,6 +207,7 @@
     {"file": "web/shell/src/stores/notifications.ts", "call": "markAllRead: postRead('/api/notifications/read')", "gap": "scope-bff"},
     {"file": "web/shell/src/stores/notifications.ts", "call": "markNotificationRead: postRead(`/api/notifications/${encodeURIComponent(String(id))}/read`)", "gap": "scope-bff"},
     {"file": "web/shell/src/stores/notifications.ts", "call": "load: fetch('/api/notifications?limit=20')", "gap": "scope-bff"},
+    {"file": "web/shell/src/sudo/api.ts", "call": "ANDROID_SUDO_CHANGED_EVENT: call(command: string, args: string)", "none": "The declaration of the bridge to SudoApprovalActivity.kt, inside the app."},
     {"file": "web/shell/src/stores/services.ts", "call": "connectShellWs: newWebSocket(wsUrl)", "gap": "scope-bff"}
   ]
 }

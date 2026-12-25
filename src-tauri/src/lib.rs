@@ -490,6 +490,12 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_open,
             #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_can_sign,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_open_device,
+            #[cfg(target_os = "linux")]
+            sudo_approval::window::sudo_approval_show_device,
+            #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_state,
             #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_request,
