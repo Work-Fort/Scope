@@ -84,7 +84,7 @@ impl Machine {
         ))
         .unwrap();
         let ann_is_admin = Arc::new(Mutex::new(true));
-        let accounts = Box::new(FakeAccounts(ann_is_admin.clone()));
+        let accounts = Arc::new(FakeAccounts(ann_is_admin.clone()));
         let service = Service::new(config, "pc".into(), accounts, me).unwrap();
         Self {
             dir,
