@@ -5,9 +5,13 @@
 //! from Work-Fort/Proto. The messages between the service and its own wrapper
 //! are defined here: both ship in one package and nothing else speaks them.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+use crate::job_file::Definition;
 
 pub use workfort_proto::pbjson_types::Timestamp;
 pub use workfort_proto::wire::{from_wire_value, to_wire_json};
@@ -46,6 +50,23 @@ pub enum WrapperRequest {
     Cancel {
         id: String,
     },
+    /// Starts an approved job. `Status` and `Output` take the run's ID too.
+    JobStart {
+        job: String,
+        #[serde(default)]
+        inputs: BTreeMap<String, String>,
+    },
+    JobList,
+    /// The latest runs, of one job or of all.
+    JobRuns {
+        #[serde(default)]
+        job: Option<String>,
+    },
+    /// Only for root.
+    JobSwitch {
+        job: String,
+        enabled: bool,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -66,6 +87,15 @@ pub enum Stream {
     Stderr,
 }
 
+impl Stream {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Stream::Stdout => "stdout",
+            Stream::Stderr => "stderr",
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WrapperReply {
@@ -79,6 +109,18 @@ pub enum WrapperReply {
         /// Base64: commands may print anything.
         data: String,
     },
+    JobStarted {
+        /// The ID of the run.
+        id: String,
+    },
+    JobList {
+        jobs: Vec<JobInfo>,
+    },
+    JobRuns {
+        /// Newest first.
+        runs: Vec<JobRun>,
+    },
+    JobSwitched,
     Error {
         #[serde(default)]
         id: String,
@@ -92,7 +134,7 @@ pub enum WrapperReply {
 pub struct Status {
     pub id: String,
     /// `open`, `running`, `completed`, `denied`, `expired`, `cancelled` or
-    /// `not_run`.
+    /// `not_run`; for a job's run `running` or a `RunResult`.
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
@@ -107,6 +149,64 @@ impl Status {
     pub fn ended(&self) -> bool {
         !matches!(self.state.as_str(), "open" | "running")
     }
+}
+
+/// Whether a job is on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobState {
+    pub enabled: bool,
+    /// Random, and new each time the job is switched, installed or changed.
+    pub nonce: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct JobInfo {
+    pub name: String,
+    /// The ID of the run in progress.
+    pub running: Option<String>,
+    pub state: Option<JobState>,
+    pub definition: Option<Definition>,
+    /// Why the job can't be started.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunResult {
+    /// It ended by itself; the exit code says how.
+    Completed,
+    TimedOut,
+    NotRun,
+    Unknown,
+}
+
+impl RunResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunResult::Completed => "completed",
+            RunResult::TimedOut => "timed_out",
+            RunResult::NotRun => "not_run",
+            RunResult::Unknown => "unknown",
+        }
+    }
+}
+
+/// One run of a job. Its inputs are never secrets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRun {
+    pub id: String,
+    pub job: String,
+    /// Who started it.
+    pub account: String,
+    pub inputs: BTreeMap<String, String>,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    /// Absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<RunResult>,
+    pub exit_code: Option<i32>,
+    pub reason: Option<String>,
 }
 
 /// Reads one line. `None` at the end; an error for a line that is too long.

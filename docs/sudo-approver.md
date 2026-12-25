@@ -77,6 +77,89 @@ and be at most 1 MiB. A larger one is refused: split the change into several scr
 folder they run in. If others can change that folder, as with your home or a checkout, the admin gets a warning and has to
 open the Review window.
 
+## Approved jobs
+
+A job is a command that was approved once and then starts without asking, such as the deploy of a service that happens many
+times a day. A file that only root can change says exactly what runs, who may start it and which values may differ. There
+are none until you install one.
+
+```toml
+#!/usr/bin/workfort-sudo-approver install-job
+name = "deploy"
+description = "Deploys one image of a service"
+executable = "/usr/local/sbin/deploy-service"
+args = ["--service", { input = "service" }, "--image", { input = "digest" }]
+accounts = ["deployer"]
+timeout_seconds = 600
+# Every other file that the program reads or runs.
+files = ["/etc/deploy/web.yaml", "/etc/deploy/chat.yaml"]
+
+[inputs.service]
+description = "The service to deploy"
+choices = ["web", "chat"]
+
+[inputs.digest]
+description = "The image's digest"
+pattern = "sha256:[0-9a-f]{64}"
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Lowercase letters, digits and `-`. The file is `/etc/workfort/sudo-jobs/<name>.toml`. |
+| `executable`, `args` | The program, as an absolute path, and its arguments. |
+| `accounts` | The Linux accounts that may start the job. Nobody else can, admins included. |
+| `timeout_seconds` | A run that takes longer is stopped, with everything it started. At most 86400. |
+| `files` | Every script and config that the program uses and that isn't in `args`. **The service can't find these by itself, so list all of them.** |
+| `cwd` | The folder it runs in. `/` if absent. |
+| `inputs` | Each has `choices`, or a `pattern` (a regular expression) that must match the whole value. |
+
+**An input is always one whole argument** and never goes through a shell. Every input must be given. Whatever the job
+file allows, a value can't be empty, start with `-`, be longer than 1024 bytes or have characters other than printable
+ASCII. Don't use secrets as inputs: they are logged and listed.
+
+**At every start the service checks** that only root can change the job file, the program, the interpreter in its `#!`
+line, the folder, everything in `files`, each path in the arguments, and the folders in which programs are looked up.
+Symlinks are resolved first, and every parent folder counts. If one fails, nothing runs.
+
+### Starting one
+
+```sh
+workfort-sudo-approve --jobs                                          # those you may start, with their inputs
+workfort-sudo-approve --start-job deploy service=web digest=sha256:…  # starts at once, prints the run's ID
+workfort-sudo-approve --wait ID                                       # as for a request; exits with 124 on a timeout
+workfort-sudo-approve --job-runs                                      # your latest runs
+```
+
+A job runs once at a time: a second start is refused, not queued. It runs like an approved command: as root through
+`sudo`, without a terminal or input, with a clean environment.
+
+### Adding, changing and switching off
+
+An admin uses `sudo`:
+
+```sh
+sudo workfort-sudo-approver install-job deploy.toml   # adds or replaces it; check-job only checks
+sudo workfort-sudo-approver remove-job deploy
+sudo workfort-sudo-approver jobs                      # all jobs, broken ones too
+sudo workfort-sudo-approver runs deploy               # who started it, with which inputs, and the result
+sudo workfort-sudo-approver job-off deploy            # no new runs; one in progress goes on
+sudo workfort-sudo-approver job-on deploy
+```
+
+**An agent asks for each of these like for any command**, and an admin approves it in the Review window. To add or change
+a job, it submits the job file itself, so that Review shows all of it:
+
+```sh
+workfort-sudo-approve --script deploy.toml    # needs the first line of the example above
+```
+
+- A job that is off stays off when its file is installed again.
+- Changes count at once. The service needs no restart.
+- The last 100 runs of each job are kept. The journal has all of them, with the account, the inputs and the result.
+- If the service restarts during a run, the run goes on, keeps its time limit and keeps the job busy. Its exit code is
+  then `unknown`. While the service is stopped, nothing enforces the time limit.
+- A timeout doesn't reach what the program started through another service, such as a container or a systemd unit.
+
 ## What the service guarantees
 
 - **Who is calling** comes from the kernel (`SO_PEERCRED`), and only the user ID. The groups are looked up again when a
@@ -95,7 +178,8 @@ create gets a warning. Use `--script` instead of `bash some-file`.
 
 ## Logging
 
-The service writes a line of JSON to the journal for each request, answer, start and end, and for everything it refuses:
+The service writes a line of JSON to the journal for each request, answer, start and end, for each job that is switched
+or changed, and for everything it refuses:
 
 ```sh
 journalctl -u workfort-sudo-approver
@@ -116,8 +200,10 @@ same version had none.
 `crates/sudo-approver/src/protocol.rs`.
 
 - `finished` goes to one admin, first the one who answered, and again every 30 seconds until `finished_ack`.
+- For jobs, admins can send the wrapper's messages too, on the same connection.
 - `error` codes: `invalid`, `unknown_type`, `invalid_decision`, `not_found`, `not_open` (answered, expired or withdrawn
-  already), `not_admin` (the connection closes too), `not_finished`, `internal`.
+  already), `not_admin` (the connection closes too), `not_finished`, `internal`; for jobs also `not_allowed`,
+  `invalid_input`, `broken_job`, `unsafe_files`, `job_off` and `already_running`.
 
 A password or fingerprint prompt after Approve could be added later as a setting: the service would ask for it itself
 before it runs the command, and the messages would stay the same.

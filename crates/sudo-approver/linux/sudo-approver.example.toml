@@ -33,3 +33,10 @@
 #state_dir = "/var/lib/workfort-sudo-approver"
 #wrapper_path = "/usr/bin/workfort-sudo-approve"
 #sudo_path = "/usr/bin/sudo"
+
+# The files of approved jobs, which the accounts they list start without asking.
+# Each is owned by root and writable by root only.
+#jobs_dir = "/etc/workfort/sudo-jobs"
+
+# How long a job that ran out of time has to end by itself before it is killed.
+#job_stop_seconds = 10

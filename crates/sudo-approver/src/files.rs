@@ -36,6 +36,25 @@ pub fn only_changeable_by(path: &Path, trusted_uid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Resolves the symlinks of `path` and fails when anyone but root could change
+/// the result, or make `path` lead elsewhere.
+pub fn trusted_path(path: &Path, trusted_uid: u32) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("{} is not an absolute path", path.display()));
+    }
+    let real = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    only_changeable_by(&real, trusted_uid)?;
+    if others_can(path, trusted_uid).is_some() {
+        return Err(format!(
+            "others can point a symlink on the way to {} elsewhere",
+            path.display()
+        ));
+    }
+    Ok(real)
+}
+
 /// How others could still change what `path`, an absolute path, refers to:
 /// "changed", or "created" when it doesn't exist yet. Every symlink on the way
 /// counts too, because others may be able to point it elsewhere.

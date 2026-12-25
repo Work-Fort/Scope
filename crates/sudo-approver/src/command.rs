@@ -36,7 +36,7 @@ pub struct Prepared {
 }
 
 impl Target {
-    fn new(run_path: &Path, cwd: &Path, trusted_uid: u32) -> Result<Self, String> {
+    pub fn new(run_path: &Path, cwd: &Path, trusted_uid: u32) -> Result<Self, String> {
         let (run_path, executable) = resolve(run_path, trusted_uid)?;
         let meta = cwd
             .metadata()
@@ -185,7 +185,7 @@ pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
 }
 
 /// The program and argument of a script's `#!` line, as the kernel reads it.
-fn interpreter(script: &str) -> Result<(PathBuf, Option<String>), String> {
+pub fn interpreter(script: &str) -> Result<(PathBuf, Option<String>), String> {
     if script.len() > MAX_SCRIPT {
         return Err(format!("the script is {SCRIPT_TOO_LONG}"));
     }
@@ -219,7 +219,7 @@ fn interpreter(script: &str) -> Result<(PathBuf, Option<String>), String> {
 }
 
 /// Characters that don't show, or change how the text around them shows.
-fn hidden(c: char) -> bool {
+pub fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
@@ -341,7 +341,11 @@ fn program_warning(target: &Target) -> Option<String> {
         // python3.13 -> python
         let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
         let is = |list: &[&str]| list.contains(&name) || list.contains(&base);
-        if is(SHELLS) {
+        if name == "workfort-sudo-approver" {
+            Some(format!(
+                "{name} can change which jobs run as root without asking"
+            ))
+        } else if is(SHELLS) {
             Some(format!(
                 "{name} is a shell or interpreter: it can run anything"
             ))
@@ -359,7 +363,7 @@ fn program_warning(target: &Target) -> Option<String> {
 
 /// Warns about an argument naming a file that others can still change or create
 /// after an admin has read the command.
-fn changeable_file(arg: &str, cwd: &Path, trusted_uid: u32) -> Option<String> {
+pub fn changeable_file(arg: &str, cwd: &Path, trusted_uid: u32) -> Option<String> {
     let mut seen = HashSet::new();
     paths_in(arg).into_iter().find_map(|name| {
         if name.is_empty() || !seen.insert(name) {
