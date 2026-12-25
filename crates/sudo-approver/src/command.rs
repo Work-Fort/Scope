@@ -4,9 +4,9 @@
 
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use crate::files::{find_program, hash_file, only_changeable_by, others_can};
+use crate::files::{find_program, follow, hash_file, only_changeable_by, others_can};
 use crate::job_file::Definition;
 use crate::protocol::{Submit, MAX_ARGV, MAX_SCRIPT, SCRIPT_TOO_LONG};
 
@@ -129,7 +129,8 @@ pub fn check_agent_id(id: &str) -> Result<(), String> {
 
 /// Checks a submission. Runs as root on what an agent sent, so it reads only
 /// programs (which must be root's own regular files) and file metadata.
-pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
+/// `own_paths` are the approver's own files and folders, which decide what may run.
+pub fn prepare(submit: &Submit, trusted_uid: u32, own_paths: &[&Path]) -> Result<Prepared, String> {
     if submit.argv.iter().map(|a| a.len() + 1).sum::<usize>() > MAX_ARGV {
         return Err(format!("the command is longer than {MAX_ARGV} bytes"));
     }
@@ -184,6 +185,15 @@ pub fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
     }
     for arg in &args {
         warnings.extend(changeable_file(arg, &cwd, trusted_uid));
+    }
+    let own = OwnPlaces::new(own_paths);
+    // Many harmless commands run in `/`, so a folder above them is fine here.
+    if own.reached_by(&cwd) == Leads::Own {
+        warnings.push(format!("The folder {:?} {OWN_FILES}", utf8(&cwd)?));
+    } else {
+        for arg in &args {
+            warnings.extend(own_file(arg, &cwd, &own));
+        }
     }
     let printable = |s: &str| s.chars().all(|c| c == ' ' || c.is_ascii_graphic());
     let plain = submit.script.is_none()
@@ -444,6 +454,80 @@ pub fn changeable_file(arg: &str, cwd: &Path, trusted_uid: u32) -> Option<String
     })
 }
 
+const OWN_FILES: &str =
+    "belongs to the sudo approver: a change there can switch jobs on or change what runs as root";
+
+/// The longest path that the kernel takes.
+const MAX_PATH: usize = 4096;
+
+/// Where the approver's own files and folders are.
+struct OwnPlaces {
+    /// With symlinks resolved. When one of them is a symlink itself, that link
+    /// counts too: without it, the files are gone.
+    places: Vec<PathBuf>,
+    /// Every place on the way to them, symlinks included.
+    way: Vec<PathBuf>,
+}
+
+/// Where a path leads.
+#[derive(PartialEq)]
+enum Leads {
+    /// Into or through the approver's own files.
+    Own,
+    /// To a folder that has them somewhere in it.
+    Above,
+    Elsewhere,
+    Unknown,
+}
+
+impl OwnPlaces {
+    fn new(paths: &[&Path]) -> Self {
+        let (mut places, mut way) = (Vec::new(), Vec::new());
+        for path in paths {
+            places.extend(follow(path, |place| way.push(place.to_owned())));
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                places.extend(follow(parent, |_| {}).map(|p| p.join(name)));
+            }
+        }
+        Self { places, way }
+    }
+
+    fn reached_by(&self, path: &Path) -> Leads {
+        let mut own = false;
+        let end = follow(path, |place| {
+            own |= self.places.iter().any(|p| place.starts_with(p));
+        });
+        match end {
+            _ if own => Leads::Own,
+            None => Leads::Unknown,
+            // Only the end counts: every path in /etc passes through /etc.
+            Some(end) if self.way.iter().any(|p| p.starts_with(&end)) => Leads::Above,
+            Some(_) => Leads::Elsewhere,
+        }
+    }
+}
+
+/// Warns about an argument naming one of the approver's own files, or a folder
+/// that contains them. Deleting the state of a job, for one, switches it back on.
+fn own_file(arg: &str, cwd: &Path, own: &OwnPlaces) -> Option<String> {
+    let mut seen = HashSet::new();
+    paths_in(arg).into_iter().find_map(|name| {
+        if name.is_empty() || name.len() >= MAX_PATH || !seen.insert(name) {
+            return None;
+        }
+        match own.reached_by(&cwd.join(name)) {
+            Leads::Own => Some(format!("{name:?} {OWN_FILES}")),
+            Leads::Above => Some(format!(
+                "{name:?} contains the sudo approver's files: a change to them can switch jobs on or change what runs as root"
+            )),
+            Leads::Elsewhere => None,
+            Leads::Unknown => Some(format!(
+                "{name:?} can lead elsewhere when the command runs, even to the sudo approver's own files"
+            )),
+        }
+    })
+}
+
 /// Everything in an argument that a program could take for a path, such as in
 /// `--file=x`, `-f/x`, `@/x`, `file:///x` and `/x:/y`.
 fn paths_in(arg: &str) -> Vec<&str> {
@@ -451,7 +535,17 @@ fn paths_in(arg: &str) -> Vec<&str> {
     let mut found = Vec::new();
     for part in std::iter::once(arg).chain(arg.split(separators)) {
         found.push(part);
-        found.extend(part.find('/').map(|at| &part[at..]));
+        let option = part.starts_with('-') && !part.starts_with("--");
+        let rest = part.find('/').map(|at| &part[at..]);
+        // The end of `web/` or `web/..` is not the root folder. That of `-xC/` is.
+        let only_end = |rest: &str| {
+            rest != part
+                && !option
+                && !Path::new(rest)
+                    .components()
+                    .any(|c| matches!(c, Component::Normal(_)))
+        };
+        found.extend(rest.filter(|rest| !only_end(rest)));
         // -fNAME
         let mut chars = part.chars();
         if chars.next() == Some('-') && chars.next().is_some_and(|c| c != '-') {
@@ -481,6 +575,10 @@ mod tests {
 
     fn me() -> u32 {
         nix::unistd::getuid().as_raw()
+    }
+
+    fn prepare(submit: &Submit, trusted_uid: u32) -> Result<Prepared, String> {
+        super::prepare(submit, trusted_uid, &[])
     }
 
     fn cmd(argv: &[&str]) -> Submit {
@@ -598,6 +696,185 @@ mod tests {
         let link = safe.path().canonicalize().unwrap().join("fine");
         std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
         assert_eq!(file_warning(link.to_str().unwrap()), "");
+    }
+
+    /// The approver's folders `state`, `jobs` and `plans`, in a safe folder.
+    fn own_folders() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for name in ["state/job-state", "jobs", "other", "conf"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("state/job-state/deploy.json"), "{}").unwrap();
+        std::fs::write(root.join("jobs/deploy.toml"), "").unwrap();
+        std::fs::write(root.join("conf/my.toml"), "").unwrap();
+        (dir, root)
+    }
+
+    /// Whether `arg` in the folder `cwd` is warned about as the approver's own.
+    fn own_warning(root: &Path, cwd: &Path, arg: &str) -> bool {
+        let submit = Submit {
+            cwd: cwd.to_str().unwrap().into(),
+            ..cmd(&["rm", arg])
+        };
+        let own = ["state", "jobs", "plans", "conf/my.toml"].map(|name| root.join(name));
+        let own: Vec<&Path> = own.iter().map(PathBuf::as_path).collect();
+        let p = super::prepare(&submit, me(), &own).unwrap();
+        assert_eq!(p.plain, p.warnings.is_empty(), "{arg}: {p:?}");
+        p.warnings.join("; ").contains("the sudo approver")
+    }
+
+    #[test]
+    fn a_path_in_the_approvers_folders_is_warned_about() {
+        let (_dir, root) = own_folders();
+        let top = Path::new("/");
+        let at = root.to_str().unwrap();
+        for file in [
+            "state",
+            "state/",
+            "state/job-state/deploy.json",
+            "state/job-state/missing.json",
+            "state/no/such/../file",
+            "state/job-state",
+            "jobs/deploy.toml",
+            "conf/my.toml",
+            // This folder doesn't exist yet.
+            "plans/x",
+            "other/../jobs/deploy.toml",
+            "missing/../jobs/deploy.toml",
+        ] {
+            let path = format!("{at}/{file}");
+            let relative = &path[1..];
+            for arg in [
+                path.clone(),
+                relative.to_owned(),
+                format!("-f{path}"),
+                format!("-f{relative}"),
+                format!("-rf{path}"),
+                format!("--file={path}"),
+                format!("--file={relative}"),
+                format!("of={path}"),
+                format!("@{path}"),
+                format!("file://{path}"),
+                format!("/etc/hosts:{path}"),
+            ] {
+                assert!(own_warning(&root, top, &arg), "{arg}");
+            }
+            assert!(own_warning(&root, &root, file), "{file}");
+        }
+        for fine in ["other/x", "state2/x", "jobs.toml", "state/../../x"] {
+            let through = fine.starts_with("state/");
+            let path = format!("{at}/{fine}");
+            assert_eq!(own_warning(&root, top, &path), through, "{fine}");
+        }
+        assert!(!own_warning(&root, &root, "restart"));
+    }
+
+    #[test]
+    fn a_symlink_to_the_approvers_folders_is_warned_about() {
+        use std::os::unix::fs::symlink;
+        let (_dir, root) = own_folders();
+        let top = Path::new("/");
+        let link = |target: &str, name: &str| symlink(target, root.join(name)).unwrap();
+        link("../state/job-state/deploy.json", "other/file");
+        link(root.join("jobs").to_str().unwrap(), "other/folder");
+        link("folder", "other/twice");
+        link("/etc/passwd", "state/out");
+        for name in [
+            "other/file",
+            "other/folder/deploy.toml",
+            "other/folder/missing.toml",
+            "other/twice/deploy.toml",
+            // `rm` removes the link, not what it leads to.
+            "state/out",
+        ] {
+            let path = root.join(name);
+            assert!(own_warning(&root, top, path.to_str().unwrap()), "{name}");
+        }
+        // The folder of the approver is a link: both it and its target count.
+        link("other", "plans");
+        for name in ["plans", "plans/x", "other/x"] {
+            let path = root.join(name);
+            assert!(own_warning(&root, top, path.to_str().unwrap()), "{name}");
+        }
+        // For the service this leads elsewhere than for the command.
+        for name in ["/proc/self/cwd/state/x", "/proc/thread-self/root/x"] {
+            assert!(own_warning(&root, &root, name), "{name}");
+        }
+        assert!(!own_warning(&root, top, "/proc/self/status"));
+    }
+
+    #[test]
+    fn a_folder_above_the_approvers_files_is_warned_about() {
+        use std::os::unix::fs::symlink;
+        let (_dir, root) = own_folders();
+        let top = Path::new("/");
+        let at = root.to_str().unwrap();
+        symlink(&root, root.join("other/up")).unwrap();
+        for arg in [
+            "/", "//", "/.", "-C/", "-xC/", "--root=/", "file:///", ".", "tmp/..",
+        ] {
+            assert!(own_warning(&root, top, arg), "{arg}");
+        }
+        for arg in [
+            at.to_owned(),
+            format!("{at}/"),
+            format!("{at}/conf"),
+            format!("{at}/state/.."),
+            format!("{at}/other/up"),
+            format!("-C{at}"),
+            format!("--root={at}"),
+        ] {
+            assert!(own_warning(&root, top, &arg), "{arg}");
+        }
+        for arg in [".", "./", "conf", "conf/", "other/.."] {
+            assert!(own_warning(&root, &root, arg), "{arg}");
+        }
+        assert!(own_warning(&root, &root.join("other"), ".."));
+        assert!(own_warning(&root, &root.join("conf"), "."));
+        for (cwd, arg) in [
+            (top, "/etc/hosts"),
+            (top, "nginx"),
+            (top, "web/"),
+            (top, "web/."),
+            (top, "https://example.com/"),
+            (&*root, "other"),
+            (&*root, "other/"),
+            (&*root, "conf/my.toml.bak"),
+        ] {
+            assert!(!own_warning(&root, cwd, arg), "{arg}");
+        }
+    }
+
+    #[test]
+    fn a_folder_above_a_link_to_the_approvers_files_is_warned_about() {
+        use std::os::unix::fs::symlink;
+        let (_dir, root) = own_folders();
+        for name in ["links", "links/deep"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        symlink(root.join("state"), root.join("links/deep/lib")).unwrap();
+        let own = root.join("links/deep/lib/approver");
+        let warned = |name: &str| {
+            let path = root.join(name);
+            let submit = cmd(&["rm", path.to_str().unwrap()]);
+            !super::prepare(&submit, me(), &[&own]).unwrap().plain
+        };
+        for name in ["links", "links/deep", "links/deep/lib", "state"] {
+            assert!(warned(name), "{name}");
+        }
+        for name in ["links/deep/x", "links/deep/lib/x", "other"] {
+            assert!(!warned(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn running_in_the_approvers_folders_is_warned_about() {
+        let (_dir, root) = own_folders();
+        for name in ["state", "state/job-state", "jobs"] {
+            assert!(own_warning(&root, &root.join(name), "deploy.json"));
+        }
+        assert!(!own_warning(&root, &root.join("other"), "deploy.json"));
     }
 
     #[test]

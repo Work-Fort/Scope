@@ -464,7 +464,9 @@ anyone is asked.
   account's right to ask again after the approval. If one changed, nothing runs and the agent is told why.
 - **Approve on the notification** is only offered for a short command of plain characters without a warning. Shells,
   interpreters, editors, programs that start others, arguments that name files others can change or create, a folder
-  that others can change, and every script need the Review window.
+  that others can change, and every script need the Review window. So does a command that runs in `state_dir`,
+  `jobs_dir` or `plans_dir`, or names a path in them, the config file, or a folder that contains any of these, such as
+  `/etc` or `/`, also through a symlink: deleting a job's state file, for one, would switch the job back on.
 
 **Not covered:** the contents of other files that a command reads. A file named as an argument that others can change or
 create gets a warning. Use `--script` instead of `bash some-file`.

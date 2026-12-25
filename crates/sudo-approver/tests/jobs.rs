@@ -485,6 +485,57 @@ fn a_job_file_is_shown_in_full_when_an_agent_asks_to_install_it() {
     assert!(request["warnings"][0].as_str().unwrap().contains("jobs"));
 }
 
+#[test]
+fn a_command_on_the_approvers_own_files_needs_the_review_window() {
+    let m = Machine::with(
+        "inline_approve_max_length = 200\nmax_requests_per_window = 100",
+        Duration::from_secs(60),
+    );
+    m.job("true");
+    let (mut admin, mut bot) = (m.connect(ANN), m.connect(BOT));
+    std::fs::create_dir(m.path("other")).unwrap();
+    std::os::unix::fs::symlink(m.path("state/job-state"), m.path("other/link")).unwrap();
+    let at = |name: &str| m.path(name).to_str().unwrap().to_owned();
+    let mut ask = |argv: &[&str], cwd: &str| {
+        let id = bot.submit_with(json!({ "argv": argv, "cwd": cwd }));
+        let request = admin.expect("request");
+        admin.answer(&id, "deny");
+        admin.expect("resolved");
+        let warnings = request["warnings"].to_string();
+        let warned = warnings.contains("the sudo approver");
+        // Only the warning may make the difference.
+        assert_eq!(request["inline_approve"] == true, !warned, "{request}");
+        warned
+    };
+    for path in [
+        at("state/job-state/deploy.json"),
+        at("jobs/deploy.toml"),
+        at("plans/x"),
+        at("other/link/deploy.json"),
+        format!("--file={}", at("state/job-state/deploy.json")),
+        format!("-f{}", at("jobs/deploy.toml")),
+        at("state/job-state"),
+        at("conf/my.toml"),
+        at("conf"),
+        at("other/.."),
+        "/".to_owned(),
+        "-C/".to_owned(),
+        "--root=/".to_owned(),
+    ] {
+        assert!(ask(&["rm", &path], "/"), "{path}");
+    }
+    assert!(ask(&["cp", "/etc/hosts", &at("jobs")], "/"));
+    assert!(ask(&["tar", "-C", "/"], "/"));
+    assert!(ask(&["rm", "."], &at("")));
+    assert!(ask(&["rm", ".."], &at("other")));
+    assert!(ask(&["rm", "deploy.json"], &at("state/job-state")));
+    for fine in ["/etc/hosts", "web/", "https://example.com/", "nginx"] {
+        assert!(!ask(&["rm", fine], "/"), "{fine}");
+    }
+    assert!(!ask(&["rm", &at("other/job-state/deploy.json")], "/"));
+    assert!(!ask(&["rm", &at("other")], "/"));
+}
+
 /// A job file that installs itself.
 fn job_script(installer: &str, executable: &str) -> String {
     format!(

@@ -55,19 +55,62 @@ pub fn trusted_path(path: &Path, trusted_uid: u32) -> Result<PathBuf, String> {
     Ok(real)
 }
 
+/// The names in `path`, the last one first.
+fn parts(path: &Path) -> Vec<OsString> {
+    let names = path.components().rev().filter_map(|c| match c {
+        Component::Normal(name) => Some(name.to_owned()),
+        Component::ParentDir => Some("..".into()),
+        _ => None,
+    });
+    names.collect()
+}
+
+/// Follows `path`, an absolute path, and shows `visit` every place on the way,
+/// symlinks included. What doesn't exist is taken as written. Returns where it
+/// ends, or `None` when that can't be known: a link such as `/proc/self/cwd`
+/// leads elsewhere for each process.
+pub fn follow(path: &Path, mut visit: impl FnMut(&Path)) -> Option<PathBuf> {
+    // Has no symlinks.
+    let mut here = PathBuf::from("/");
+    let mut rest = parts(path);
+    let mut links = 0;
+    while let Some(name) = rest.pop() {
+        if name == ".." {
+            here.pop();
+            continue;
+        }
+        let next = here.join(&name);
+        visit(&next);
+        if !next.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+            here = next;
+            continue;
+        }
+        links += 1;
+        if links > 40 || of_a_process(&here) {
+            return None;
+        }
+        let target = next.read_link().ok()?;
+        if target.is_absolute() {
+            here = PathBuf::from("/");
+        }
+        rest.extend(parts(&target));
+    }
+    Some(here)
+}
+
+/// Whether a folder is `/proc/<pid>` or in it.
+fn of_a_process(dir: &Path) -> bool {
+    dir.strip_prefix("/proc")
+        .ok()
+        .and_then(|p| p.iter().next()?.to_str())
+        .is_some_and(|pid| pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// How others could still change what `path`, an absolute path, refers to:
 /// "changed", or "created" when it doesn't exist yet. Every symlink on the way
 /// counts too, because others may be able to point it elsewhere.
 pub fn others_can(path: &Path, trusted_uid: u32) -> Option<&'static str> {
     let unsafe_dir = |dir: &Path| only_changeable_by(dir, trusted_uid).is_err();
-    let parts = |p: &Path| -> Vec<OsString> {
-        let names = p.components().rev().filter_map(|c| match c {
-            Component::Normal(name) => Some(name.to_owned()),
-            Component::ParentDir => Some("..".into()),
-            _ => None,
-        });
-        names.collect()
-    };
     // Has no symlinks and exists.
     let mut here = PathBuf::from("/");
     let mut rest = parts(path);
