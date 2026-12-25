@@ -4,6 +4,7 @@
 //! It needs no rights of its own: the service sees who runs it. Started through
 //! `sudo`, it first becomes the account that called `sudo` again.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -12,9 +13,12 @@ use std::path::PathBuf;
 use base64::Engine;
 use nix::unistd::{initgroups, setresgid, setresuid, Uid, User};
 
+use crate::command::hidden;
 use crate::config::{Config, DEFAULT_CONFIG};
+use crate::job_file::{Arg, Definition};
 use crate::protocol::{
-    read_line, Status, Stream, Submit, WrapperReply, WrapperRequest, MAX_SCRIPT, SCRIPT_TOO_LONG,
+    read_line, JobInfo, JobRun, Status, Stream, Submit, WrapperReply, WrapperRequest, MAX_SCRIPT,
+    SCRIPT_TOO_LONG,
 };
 
 pub const USAGE: &str = "\
@@ -33,16 +37,24 @@ Usage:
   workfort-sudo-approve --output ID   print the output so far
   workfort-sudo-approve --status ID   print where the request stands, as JSON
   workfort-sudo-approve --cancel ID   withdraw the request
+  workfort-sudo-approve --jobs        list the approved jobs you may start
+  workfort-sudo-approve --start-job NAME [INPUT=VALUE...]
+      Start an approved job at once, without asking, and print the ID of the
+      run. --wait, --output and --status take that ID too.
+  workfort-sudo-approve --job-runs    list your latest runs of jobs
 
 Options:
   --notify-agent ID   the Hive agent that WorkFort wakes at the end
   --socket PATH       the service's socket, instead of the configured one
 
 --wait and --output exit with the command's exit code; with 125 if the command
-didn't run or its exit code is unknown; --output with 75 if it hasn't ended.";
+didn't run or its exit code is unknown; with 124 if a job ran out of time;
+--output with 75 if it hasn't ended.";
 
 /// Exit code: the command didn't run, or how it ended is unknown.
 const NOT_RUN: i32 = 125;
+/// Exit code: a job was stopped because its time was up, as with `timeout`.
+const TIMED_OUT: i32 = 124;
 /// Exit code: not ended yet.
 const NOT_YET: i32 = 75;
 
@@ -58,6 +70,22 @@ enum Action {
     Output(String),
     Status(String),
     Cancel(String),
+    Jobs,
+    StartJob(String, BTreeMap<String, String>),
+    JobRuns,
+}
+
+fn parse_inputs(args: impl Iterator<Item = String>) -> Result<BTreeMap<String, String>, String> {
+    let mut inputs = BTreeMap::new();
+    for arg in args {
+        let (name, value) = arg
+            .split_once('=')
+            .ok_or_else(|| format!("{arg:?} is not INPUT=VALUE"))?;
+        if inputs.insert(name.to_owned(), value.to_owned()).is_some() {
+            return Err(format!("the input {name} is given twice"));
+        }
+    }
+    Ok(inputs)
 }
 
 fn parse(args: Vec<OsString>) -> Result<(Action, Option<PathBuf>), String> {
@@ -73,6 +101,7 @@ fn parse(args: Vec<OsString>) -> Result<(Action, Option<PathBuf>), String> {
         .peekable();
     let (mut socket, mut notify, mut script) = (None, None, None);
     let mut lookup = None;
+    let mut inputs = None;
     while let Some(option) = args.next_if(|a| a.starts_with('-')) {
         if option == "--" {
             break;
@@ -80,12 +109,22 @@ fn parse(args: Vec<OsString>) -> Result<(Action, Option<PathBuf>), String> {
         if option == "--help" || option == "-h" {
             return Ok((Action::Help, None));
         }
+        if let Some(list) = match option.as_str() {
+            "--jobs" => Some(Action::Jobs),
+            "--job-runs" => Some(Action::JobRuns),
+            _ => None,
+        } {
+            if lookup.replace(list).is_some() {
+                return Err(format!("{option} can't be combined"));
+            }
+            continue;
+        }
         let make: fn(String) -> Action = match option.as_str() {
             "--wait" => Action::Wait,
             "--output" => Action::Output,
             "--status" => Action::Status,
             "--cancel" => Action::Cancel,
-            "--script" | "--notify-agent" | "--socket" => |_| Action::Help,
+            "--script" | "--notify-agent" | "--socket" | "--start-job" => |_| Action::Help,
             _ => return Err(format!("unknown option {option}")),
         };
         let value = args.next().ok_or(format!("{option} needs a value"))?;
@@ -95,6 +134,10 @@ fn parse(args: Vec<OsString>) -> Result<(Action, Option<PathBuf>), String> {
                 // What follows belongs to the script.
                 break;
             }
+            "--start-job" => {
+                inputs = Some((value, parse_inputs(args.by_ref())?));
+                break;
+            }
             "--notify-agent" => notify = Some(value),
             "--socket" => socket = Some(PathBuf::from(value)),
             _ if lookup.is_some() => return Err(format!("{option} can't be combined")),
@@ -102,9 +145,15 @@ fn parse(args: Vec<OsString>) -> Result<(Action, Option<PathBuf>), String> {
         }
     }
     let argv: Vec<String> = args.collect();
+    if let Some((job, inputs)) = inputs {
+        if lookup.is_some() || notify.is_some() {
+            return Err("--start-job can't be combined with other options".into());
+        }
+        return Ok((Action::StartJob(job, inputs), socket));
+    }
     let action = match lookup {
         Some(action) if argv.is_empty() && script.is_none() && notify.is_none() => action,
-        Some(_) => return Err("an ID can't be combined with a command".into()),
+        Some(_) => return Err("this option can't be combined with a command".into()),
         None if argv.is_empty() && script.is_none() => return Err("no command given".into()),
         None => Action::Submit {
             script,
@@ -171,6 +220,20 @@ impl Connection {
         Err("the approval service closed the connection".into())
     }
 
+    fn jobs(&mut self) -> Result<Vec<JobInfo>, String> {
+        match self.ask(&WrapperRequest::JobList)? {
+            WrapperReply::JobList { jobs } => Ok(jobs),
+            other => Err(format!("unexpected reply: {other:?}")),
+        }
+    }
+
+    fn job_runs(&mut self, job: Option<String>) -> Result<Vec<JobRun>, String> {
+        match self.ask(&WrapperRequest::JobRuns { job })? {
+            WrapperReply::JobRuns { runs } => Ok(runs),
+            other => Err(format!("unexpected reply: {other:?}")),
+        }
+    }
+
     fn status(&mut self, request: &WrapperRequest) -> Result<Status, String> {
         match self.ask(request)? {
             WrapperReply::Status(status) => Ok(status),
@@ -230,7 +293,110 @@ fn report(connection: &mut Connection, status: &Status) -> Result<i32, String> {
         text += &format!(": {reason}");
     }
     eprintln!("{text}");
-    Ok(if status.ended() { NOT_RUN } else { NOT_YET })
+    Ok(match status.state.as_str() {
+        "timed_out" => TIMED_OUT,
+        _ if status.ended() => NOT_RUN,
+        _ => NOT_YET,
+    })
+}
+
+/// Text for a terminal: characters that don't show, or that change how the text
+/// around them shows, are written out.
+fn visible(text: &str) -> String {
+    let show = |c: char| match c {
+        c if hidden(c) => c.escape_unicode().to_string(),
+        c => c.to_string(),
+    };
+    text.chars().map(show).collect()
+}
+
+fn describe_job(info: &JobInfo) -> String {
+    let state = match (&info.error, &info.state, &info.running) {
+        (Some(_), _, _) => "broken",
+        (_, Some(state), None) if !state.enabled => "off",
+        (_, Some(state), Some(_)) if !state.enabled => "off, still running",
+        (_, _, Some(_)) => "running",
+        _ => "on",
+    };
+    let mut lines = vec![format!("{} ({state})", info.name)];
+    lines.extend(info.error.as_ref().map(|e| format!("  {e}")));
+    if let Some(job) = &info.definition {
+        lines.push(format!("  {}", job.description));
+        lines.push(format!("  runs: {}", template(job)));
+        lines.push(format!("  started by: {}", job.accounts.join(", ")));
+        for (name, input) in &job.inputs {
+            let allowed = match (&input.choices, &input.pattern) {
+                (Some(choices), _) => format!("one of {}", choices.join(", ")),
+                (_, Some(pattern)) => format!("matches {pattern}"),
+                _ => String::new(),
+            };
+            let text = input.description.as_deref().unwrap_or_default();
+            lines.push(format!("  {name}: {allowed}  {text}").trim_end().to_owned());
+        }
+    }
+    let lines: Vec<String> = lines.iter().map(|l| visible(l)).collect();
+    lines.join("\n")
+}
+
+fn template(job: &Definition) -> String {
+    let mut text = job.executable.display().to_string();
+    for arg in &job.args {
+        text += &match arg {
+            Arg::Fixed(fixed) => format!(" {fixed:?}"),
+            Arg::Input(arg) => format!(" <{}>", arg.input),
+        };
+    }
+    text
+}
+
+fn describe_run(run: &JobRun) -> String {
+    let result = match (run.result, run.exit_code) {
+        (None, _) => "running".to_owned(),
+        (Some(_), Some(code)) => format!("exit code {code}"),
+        (Some(result), None) => result.as_str().replace('_', " "),
+    };
+    let mut text = format!(
+        "{}  {}  {}  {}  {result}",
+        run.started_at.format("%Y-%m-%dT%H:%M:%SZ"),
+        run.id,
+        run.job,
+        run.account
+    );
+    for (name, value) in &run.inputs {
+        text += &format!("  {name}={value:?}");
+    }
+    visible(&text)
+}
+
+fn print_lines(lines: impl Iterator<Item = String>, none: &str) {
+    let mut any = false;
+    for line in lines {
+        println!("{line}");
+        any = true;
+    }
+    if !any {
+        eprintln!("{none}");
+    }
+}
+
+/// Lists all jobs, for the command of the service itself.
+pub fn print_jobs(socket: PathBuf) -> Result<(), String> {
+    let jobs = Connection::open(Some(socket))?.jobs()?;
+    print_lines(jobs.iter().map(describe_job), "There are no jobs");
+    Ok(())
+}
+
+pub fn print_runs(socket: PathBuf, job: Option<String>) -> Result<(), String> {
+    let runs = Connection::open(Some(socket))?.job_runs(job)?;
+    print_lines(runs.iter().map(describe_run), "There are no runs");
+    Ok(())
+}
+
+pub fn switch_job(socket: PathBuf, job: String, enabled: bool) -> Result<(), String> {
+    match Connection::open(Some(socket))?.ask(&WrapperRequest::JobSwitch { job, enabled })? {
+        WrapperReply::JobSwitched => Ok(()),
+        other => Err(format!("unexpected reply: {other:?}")),
+    }
 }
 
 /// Runs the wrapper and returns its exit code.
@@ -294,6 +460,28 @@ pub fn run(args: Vec<OsString>) -> Result<i32, String> {
             );
             Ok(0)
         }
+        Action::Jobs => {
+            let jobs = connection.jobs()?;
+            print_lines(jobs.iter().map(describe_job), "There is no job for you");
+            Ok(0)
+        }
+        Action::JobRuns => {
+            let runs = connection.job_runs(None)?;
+            print_lines(runs.iter().map(describe_run), "There are no runs");
+            Ok(0)
+        }
+        Action::StartJob(job, inputs) => {
+            match connection.ask(&WrapperRequest::JobStart { job, inputs })? {
+                WrapperReply::JobStarted { id } => {
+                    println!("{id}");
+                    eprintln!(
+                        "The job has started. Get its result with: workfort-sudo-approve --wait {id}"
+                    );
+                    Ok(0)
+                }
+                other => Err(format!("unexpected reply: {other:?}")),
+            }
+        }
         Action::Cancel(id) => {
             connection.status(&WrapperRequest::Cancel { id })?;
             Ok(0)
@@ -330,12 +518,24 @@ mod tests {
             Ok(submit(Some("f.sh"), &["--", "-x"], Some("a1")))
         );
         assert_eq!(p(&["--wait", "x"]), Ok(Action::Wait("x".into())));
+        let inputs = BTreeMap::from([("a".into(), "b=c".into()), ("d".into(), String::new())]);
+        assert_eq!(
+            p(&["--start-job", "x", "a=b=c", "d="]),
+            Ok(Action::StartJob("x".into(), inputs))
+        );
+        assert_eq!(p(&["--jobs"]), Ok(Action::Jobs));
         for bad in [
             &["--wait"][..],
             &["--wait", "x", "ls"],
             &["--nope", "ls"],
             &[],
             &["--wait", "x", "--cancel", "x"],
+            &["--jobs", "ls"],
+            &["--jobs", "--job-runs"],
+            &["--jobs", "--start-job", "x"],
+            &["--start-job"],
+            &["--start-job", "x", "y"],
+            &["--start-job", "x", "a=1", "a=2"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }

@@ -63,6 +63,13 @@ pub struct Config {
     pub forbidden_groups: Vec<String>,
     #[serde(default = "default_state")]
     pub state_dir: PathBuf,
+    /// The job files: commands that listed accounts may start without asking.
+    #[serde(default = "default_jobs")]
+    pub jobs_dir: PathBuf,
+    /// How long a job that ran out of time has to end by itself, before it is
+    /// killed.
+    #[serde(default = "default_job_stop")]
+    pub job_stop_seconds: u64,
     /// The only command an agent account may have a `sudo` rule for.
     #[serde(default = "default_wrapper")]
     pub wrapper_path: PathBuf,
@@ -90,6 +97,12 @@ fn default_inline() -> usize {
 }
 fn default_state() -> PathBuf {
     "/var/lib/workfort-sudo-approver".into()
+}
+fn default_jobs() -> PathBuf {
+    "/etc/workfort/sudo-jobs".into()
+}
+fn default_job_stop() -> u64 {
+    10
 }
 fn default_wrapper() -> PathBuf {
     "/usr/bin/workfort-sudo-approve".into()
@@ -137,6 +150,9 @@ impl Config {
         if self.inline_approve_max_length > 200 {
             return Err("inline_approve_max_length must be 200 or less".into());
         }
+        if self.job_stop_seconds > 300 {
+            return Err("job_stop_seconds must be 300 or less".into());
+        }
         // Also keeps the expiry time in range.
         if matches!(self.expires_after_seconds, Some(s) if s == 0 || s > 366 * 86_400) {
             return Err("expires_after_seconds must be between 1 and 31622400".into());
@@ -144,6 +160,7 @@ impl Config {
         for (name, path) in [
             ("socket_path", &self.socket_path),
             ("state_dir", &self.state_dir),
+            ("jobs_dir", &self.jobs_dir),
             ("wrapper_path", &self.wrapper_path),
             ("sudo_path", &self.sudo_path),
         ] {

@@ -16,6 +16,10 @@ jobs:
         with:
           fetch-depth: 0
       - uses: jdx/mise-action@v3
+      # Hosted runners let everyone change programs in here, and the sudo
+      # approval service rightly refuses to run a job on such a machine.
+      - name: Let only root change the folders in PATH
+        run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
       - run: mise run test-server
 
   aur-build:

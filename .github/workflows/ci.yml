@@ -72,6 +72,10 @@ jobs:
           restore-keys: sudo-approver-
       - name: clippy
         run: cargo clippy --locked -p sudo-approver --all-targets -- -D warnings
+      # Hosted runners let everyone change programs in here, and the service
+      # rightly refuses to run a job on such a machine.
+      - name: Let only root change the folders in PATH
+        run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
       - name: cargo test
         run: cargo test --locked -p sudo-approver
       - name: Test it as root with real accounts and sudo
