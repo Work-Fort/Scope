@@ -38,12 +38,6 @@ impl Phase {
     pub fn ended(self) -> bool {
         !matches!(self, Phase::Open | Phase::Approved | Phase::Started)
     }
-
-    /// Whether an admin approved it, also when it didn't run after all.
-    pub fn was_approved(self) -> bool {
-        use Phase::*;
-        matches!(self, Approved | Started | Completed | NotRun)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +93,12 @@ pub struct Remote {
 }
 
 impl Record {
+    /// Whether an admin approved it, also when it didn't run after all.
+    pub fn was_approved(&self) -> bool {
+        use Phase::*;
+        self.answered_uid.is_some() && matches!(self.phase, Approved | Started | Completed | NotRun)
+    }
+
     pub fn answered_remotely(&self) -> bool {
         (self.remote.as_ref()).is_some_and(|r| r.answered_with.is_some())
     }

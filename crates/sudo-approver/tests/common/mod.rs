@@ -365,6 +365,14 @@ impl Client {
         );
         reply["id"].as_str().unwrap().to_owned()
     }
+    /// Starts the job for an agent that is to be woken at its end.
+    pub fn asked_for(&mut self, agent: &str) -> String {
+        let reply = self.ask(json!({
+            "type": "job_start", "job": "up", "inputs": { "stack": "ca" }, "notify_agent_id": agent,
+        }));
+        assert_eq!(reply["type"], "job_started", "{reply}");
+        reply["id"].as_str().unwrap().to_owned()
+    }
     /// Starts the job, and expects that it ends before anyone is asked.
     pub fn unprepared(&mut self, why: &str) -> String {
         let id = self.asked();

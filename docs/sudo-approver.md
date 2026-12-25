@@ -92,7 +92,7 @@ of your fort's services.
 
 ### Waking the agent
 
-When a request made with `--notify-agent` has ended, WorkFort asks Flow to wake that agent, as the person who is signed
+When a request made with `--notify-agent`, or a job that asks every time and was started with it, has ended, WorkFort asks Flow to wake that agent, as the person who is signed
 in. The message holds only the request's ID, the machine and the result: which agent to wake is only a claim, so nothing
 that an agent wrote is passed on. The agent reads the output itself with `--output ID`. Without a connection to the fort,
 this waits. If Flow refuses, WorkFort says so in the list, and the result stays on the machine.
@@ -228,7 +228,8 @@ workfort-sudo-approve --cancel ID                     # withdraws it
 - Commands run without a terminal or input, with a clean environment, in the folder where the request was made.
 - Only the account that asked can read the output. The last 100 approved requests of each account are kept,
   and apart from them the last 100 others.
-- With `--notify-agent ID`, WorkFort wakes that Hive agent when the request has ended.
+- With `--notify-agent ID`, WorkFort wakes that Hive agent when the request has ended. This also works for
+  [jobs that ask every time](#jobs-that-ask-every-time).
 - `--wait` exits with 125 if the command didn't run or its exit code is unknown.
 - **Never put secrets in a command, a script or anything it prints as a preview**: admins see them, the command is
   logged, and with approval from elsewhere all of it is stored in Flow. Have the command read a secret from a file that
@@ -408,6 +409,11 @@ no longer start it. The agent then has to start the job again.
 - From its start to its end a job is busy, also while it waits for an admin, so that no other run of it makes the preview
   wrong. A second start is refused with the ID of the first. `--cancel ID` withdraws it, also during the preparation.
 - It counts as a request for `max_open_requests` and `max_requests_per_window`, and expires like one.
+- **An answer can take hours, so let WorkFort wake the agent**: `workfort-sudo-approve --notify-agent ID --start-job
+  pulumi-up stack=dns`. The option comes before `--start-job`. The agent is woken when the job has completed (also if it
+  ran out of time), was denied, expired or didn't run, and also when its preparation failed and nobody was asked. Such a
+  failed preparation counts for `max_requests_per_window` too. A job that starts without asking refuses the option: use
+  `--wait`.
 - An input that only the preparation gets doesn't show in the command, so the admin gets a warning with its value.
 - If the service restarts, a request that waits stays. A preparation is stopped, and the job has to be started again.
 

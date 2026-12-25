@@ -417,3 +417,198 @@ fn a_folder_that_changes_during_the_preparation_asks_nobody() {
     assert!(!m.path("began").exists());
     admin.silent();
 }
+
+#[test]
+fn the_agent_is_told_how_a_job_ended() {
+    let mut m = Machine::with(
+        "expires_after_seconds = 100\nmax_requests_per_window = 100",
+        Duration::from_secs(60),
+    );
+    m.ask_job(PREVIEW, &m.apply());
+    for how in ["completed", "denied", "expired", "not_run"] {
+        let (mut admin, mut bot) = (m.connect(ANN), m.connect(BOT));
+        let id = bot.asked_for("agt_1");
+        let request = admin.expect("request");
+        assert_eq!(request["notify_agent_id"], "agt_1");
+        match how {
+            "completed" => admin.answer(&id, "approve"),
+            "denied" => admin.answer(&id, "deny"),
+            "expired" => {
+                m.set(&id, "expires_at", json!("2026-01-01T00:00:00Z"));
+                m.restart();
+                admin = m.connect(ANN);
+            }
+            _ => {
+                std::fs::write(m.path("Pulumi.yaml"), "y").unwrap();
+                admin.answer(&id, "approve");
+            }
+        }
+        if how != "expired" {
+            admin.expect("resolved");
+        }
+        let finished = admin.expect("finished");
+        assert_eq!(
+            (&finished["id"], &finished["notify_agent_id"]),
+            (&json!(id), &json!("agt_1"))
+        );
+        assert_eq!(finished["result"], how);
+        assert_eq!(m.connect(BOT).wait(&id)["state"], how);
+        admin.send(json!({ "type": "finished_ack", "id": id }));
+        admin.silent();
+    }
+    // Withdrawn: the agent knows.
+    let (mut admin, mut bot) = (m.connect(ANN), m.connect(BOT));
+    let id = bot.asked_for("agt_1");
+    admin.expect("request");
+    bot.ask(json!({ "type": "cancel", "id": id }));
+    assert_eq!(admin.expect("resolved")["outcome"], "cancelled");
+    m.service.tick();
+    admin.silent();
+}
+
+#[test]
+fn the_agent_is_told_of_a_preparation_that_failed() {
+    let mut m = Machine::with("job_stop_seconds = 0", Duration::from_secs(60));
+    m.ask_job("echo secret; echo x > $2; exit 4", &m.apply());
+    let (mut admin, mut bot) = (m.connect(ANN), m.connect(BOT));
+    let id = bot.asked_for("agt_1");
+    let finished = admin.expect("finished");
+    assert_eq!(
+        finished,
+        json!({ "type": "finished", "id": id, "notify_agent_id": "agt_1", "result": "not_run" })
+    );
+    let end = bot.wait(&id);
+    assert!(end["reason"].as_str().unwrap().contains("exit code 4"));
+    assert_eq!(text(&bot.output(&id)), "secret\n");
+    m.nothing_left(&id);
+    // Nobody can answer it.
+    admin.answer(&id, "approve");
+    assert_eq!(admin.expect("error")["code"], "not_open");
+    // Told until WorkFort confirms it, also after a restart, and then never again.
+    m.restart();
+    let mut admin = m.connect(ANN);
+    assert_eq!(admin.expect("finished"), finished);
+    admin.send(json!({ "type": "finished_ack", "id": id }));
+    m.service.tick();
+    admin.silent();
+    m.restart();
+    m.service.tick();
+    let mut admin = m.connect(ANN);
+    admin.silent();
+
+    // Out of time.
+    m.ask_job("sleep 60", &m.apply());
+    m.edit_job(
+        "true }]\ntimeout_seconds = 30",
+        "true }]\ntimeout_seconds = 1",
+    );
+    let id = m.connect(BOT).asked_for("agt_1");
+    let finished = admin.expect("finished");
+    assert_eq!(
+        (&finished["id"], &finished["result"]),
+        (&json!(id), &json!("not_run"))
+    );
+    admin.send(json!({ "type": "finished_ack", "id": id }));
+
+    // Withdrawn, and without an agent: nobody.
+    m.ask_job("sleep 60", &m.apply());
+    let mut bot = m.connect(BOT);
+    let id = bot.asked_for("agt_1");
+    bot.ask(json!({ "type": "cancel", "id": id }));
+    assert_eq!(bot.wait(&id)["state"], "cancelled");
+    m.ask_job("exit 4", &m.apply());
+    bot.unprepared("exit code 4");
+    m.service.tick();
+    admin.silent();
+}
+
+#[test]
+fn the_agent_is_told_when_the_service_stopped_before_anyone_was_asked() {
+    let mut m = Machine::with("job_stop_seconds = 0", Duration::from_secs(60));
+    // During the preparation.
+    let began = m.path("began");
+    m.ask_job(
+        &format!("touch {}; exec sleep 60", began.display()),
+        &m.apply(),
+    );
+    let preparing = m.connect(BOT).asked_for("agt_1");
+    let since = Instant::now();
+    while !began.exists() {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    m.restart();
+    assert_eq!(m.connect(BOT).wait(&preparing)["state"], "not_run");
+    m.service.tick();
+    let mut admin = m.connect(ANN);
+    let finished = admin.expect("finished");
+    assert_eq!(
+        (&finished["id"], &finished["result"]),
+        (&json!(preparing), &json!("not_run"))
+    );
+    admin.send(json!({ "type": "finished_ack", "id": preparing }));
+    admin.silent();
+}
+
+#[test]
+fn only_a_job_that_asks_can_wake_an_agent() {
+    let m = Machine::new();
+    m.ask_job(PREVIEW, &m.apply());
+    let (mut admin, mut bot) = (m.connect(ANN), m.connect(BOT));
+    let start = |agent: &str| json!({ "type": "job_start", "job": "up", "inputs": { "stack": "ca" }, "notify_agent_id": agent });
+    for bad in ["", "a b", "a\nb"] {
+        assert_eq!(bot.ask(start(bad))["code"], "invalid", "{bad:?}");
+    }
+    let program = m.program("apply", "touch \"$0.ran\"");
+    m.install(&format!(
+        "name = \"up\"\ndescription = \"x\"\nexecutable = {program:?}\naccounts = [\"bot\"]\ntimeout_seconds = 9\n"
+    ));
+    let reply = bot.ask(json!({ "type": "job_start", "job": "up", "notify_agent_id": "agt_1" }));
+    assert_eq!(reply["code"], "invalid", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("--wait"));
+    let runs = bot.ask(json!({ "type": "job_runs" }));
+    assert_eq!(runs["runs"], json!([]));
+    assert!(!m.path("apply.ran").exists());
+    admin.silent();
+}
+
+#[test]
+fn the_wrapper_names_the_agent_to_wake() {
+    let m = Machine::new();
+    let program = m.program("apply", "echo hi");
+    m.install(&format!(
+        "name = \"up\"\ndescription = \"x\"\nexecutable = {program:?}\naccounts = [\"bot\"]\ntimeout_seconds = 9\nask_every_time = true\n"
+    ));
+    {
+        let mut accounts = m.accounts.lock().unwrap();
+        let bot = accounts.remove(&BOT).unwrap();
+        accounts.insert(me(), bot);
+    }
+    let socket = m.path("socket");
+    let listener = sudo_approver::server::bind(&socket).unwrap();
+    let service = std::sync::Arc::clone(&m.service);
+    std::thread::spawn(move || sudo_approver::server::serve(service, listener));
+    let mut admin = m.connect(ANN);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_workfort-sudo-approve"))
+        .arg("--socket")
+        .arg(&socket)
+        .args(["--notify-agent", "agt_1", "--start-job", "up"])
+        .env_remove("SUDO_UID")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{error}");
+    let id = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+    let request = admin.expect("request");
+    assert_eq!(
+        (&request["id"], &request["notify_agent_id"]),
+        (&json!(id), &json!("agt_1"))
+    );
+    admin.answer(&id, "approve");
+    admin.expect("resolved");
+    let finished = admin.expect("finished");
+    assert_eq!(
+        (&finished["result"], &finished["exit_code"]),
+        (&json!("completed"), &json!(0))
+    );
+}

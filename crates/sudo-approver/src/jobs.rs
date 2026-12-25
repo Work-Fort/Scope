@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::accounts::{Account, Accounts};
-use crate::command::{hidden, Target};
+use crate::command::{check_agent_id, hidden, Target};
 use crate::config::Config;
 use crate::files::{hash_file, only_changeable_by, random_id, sha256, write_atomic};
 use crate::folders;
@@ -68,6 +68,10 @@ struct Asked {
     folders: BTreeMap<PathBuf, String>,
     plan_sha256: Option<String>,
     answered_by: Option<String>,
+    /// The agent to wake at the end. Absent once the request that the service
+    /// keeps has it.
+    #[serde(default)]
+    notify_agent_id: Option<String>,
     /// The preparation is to stop.
     #[serde(skip)]
     cancel: bool,
@@ -90,6 +94,16 @@ pub struct Ready {
     /// What the job is, and what the preparation printed.
     pub details: String,
     pub warnings: Vec<String>,
+    pub notify_agent_id: Option<String>,
+}
+
+/// A run that ended before it became a request, though an agent waits for it.
+pub struct Untold {
+    pub id: String,
+    pub result: RunResult,
+    pub reason: Option<String>,
+    /// What the request would have been. There is no preview.
+    pub ready: Ready,
 }
 
 /// Why nobody is asked.
@@ -327,9 +341,10 @@ impl Jobs {
         uid: u32,
         name: &str,
         inputs: BTreeMap<String, String>,
+        notify_agent_id: Option<String>,
         may_ask: Result<(), Refusal>,
     ) -> Result<Started, Refusal> {
-        let result = self.try_start(uid, name, inputs, may_ask);
+        let result = self.try_start(uid, name, inputs, notify_agent_id, may_ask);
         if let Err(e) = &result {
             // The name comes from the caller and may be anything.
             let job = valid_name(name).then_some(name);
@@ -345,6 +360,7 @@ impl Jobs {
         uid: u32,
         name: &str,
         inputs: BTreeMap<String, String>,
+        notify_agent_id: Option<String>,
         may_ask: Result<(), Refusal>,
     ) -> Result<Started, Refusal> {
         let account = self.account(uid)?;
@@ -365,6 +381,15 @@ impl Jobs {
         }
         job.check_inputs(&inputs)
             .or_else(|e| refuse("invalid_input", e))?;
+        if let Some(agent) = &notify_agent_id {
+            check_agent_id(agent).or_else(|e| refuse("invalid", e))?;
+            if !job.ask_every_time {
+                return refuse(
+                    "invalid",
+                    format!("the job {name} starts without asking, so no agent can be woken at its end: use --wait"),
+                );
+            }
+        }
         let args = job.fill(&inputs, None);
         // Only root can change these files, so agents can't between now and the
         // moment the program reads them.
@@ -386,6 +411,7 @@ impl Jobs {
                 folders: BTreeMap::new(),
                 plan_sha256: None,
                 answered_by: None,
+                notify_agent_id,
                 cancel: false,
             })
         } else {
@@ -558,26 +584,56 @@ impl Jobs {
                 inputs[name]
             ));
         }
-        let asked = record.asked.as_ref();
+        let asked = record
+            .asked
+            .as_ref()
+            .ok_or("the job doesn't ask".to_owned())?;
         self.audit(
             "job_prepared",
             record,
             json!({
                 "warnings": warnings,
-                "plan_sha256": asked.and_then(|a| a.plan_sha256.as_ref()),
-                "folders": asked.map(|a| &a.folders),
+                "plan_sha256": asked.plan_sha256,
+                "folders": asked.folders,
             }),
         );
         Ok(Ready {
-            uid: record.uid,
-            account: record.run.account.clone(),
-            job: record.run.job.clone(),
-            inputs: inputs.clone(),
             target,
-            argv: record.argv.clone(),
             details: about(job, record) + &printed.unwrap_or_default(),
             warnings,
+            ..ready(record, asked)
         })
+    }
+
+    /// The runs that ended before they became a request, though an agent waits
+    /// for them. `told` has to follow for each.
+    pub fn untold(&self) -> Vec<Untold> {
+        let records = self.lock();
+        let untold = records.values().filter_map(|r| {
+            let asked = r.asked.as_ref().filter(|a| a.notify_agent_id.is_some())?;
+            Some(Untold {
+                id: r.run.id.clone(),
+                result: r.run.result?,
+                reason: r.run.reason.clone(),
+                ready: ready(r, asked),
+            })
+        });
+        untold.collect()
+    }
+
+    /// The request of this run tells the agent from now on, or nobody has to.
+    pub fn told(&self, id: &str) {
+        let mut records = self.lock();
+        let Some(record) = records.get_mut(id) else {
+            return;
+        };
+        let asked = record.asked.as_mut();
+        if asked.and_then(|a| a.notify_agent_id.take()).is_none() {
+            return;
+        }
+        if let Err(e) = self.save(record) {
+            eprintln!("can't store job run {id}: {e}");
+        }
     }
 
     /// Notes something about a run, here and in the caller's copy.
@@ -1132,6 +1188,21 @@ impl Jobs {
     ) -> Result<String, Refusal> {
         self.own(&self.lock(), uid, id)?;
         read_output(&self.output_path(id, stream), offset)
+    }
+}
+
+/// What is known of a run without its preview.
+fn ready(record: &Record, asked: &Asked) -> Ready {
+    Ready {
+        uid: record.uid,
+        account: record.run.account.clone(),
+        job: record.run.job.clone(),
+        inputs: record.run.inputs.clone(),
+        target: asked.target.clone(),
+        argv: record.argv.clone(),
+        details: String::new(),
+        warnings: Vec::new(),
+        notify_agent_id: asked.notify_agent_id.clone(),
     }
 }
 

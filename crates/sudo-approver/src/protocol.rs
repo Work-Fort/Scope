@@ -60,6 +60,9 @@ pub enum WrapperRequest {
         job: String,
         #[serde(default)]
         inputs: BTreeMap<String, String>,
+        /// Only for a job that asks every time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notify_agent_id: Option<String>,
     },
     JobList,
     /// The latest runs, of one job or of all.
