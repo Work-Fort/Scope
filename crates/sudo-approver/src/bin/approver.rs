@@ -55,6 +55,7 @@ Usage: workfort-sudo-approver [--config FILE] check|setup|serve
                 problems.join("\n  ")
             ));
         }
+        setup::root_can_run(&config.sudo_path)?;
         match action.as_str() {
             "serve" => serve(config),
             "setup" => {

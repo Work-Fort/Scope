@@ -31,6 +31,27 @@ pub fn sudo_rules(sudo: &Path, account: &str) -> Result<String, String> {
     Ok(text)
 }
 
+/// Fails when root itself can't use `sudo`, which runs every approved command.
+/// Otherwise that would look like a command that failed.
+pub fn root_can_run(sudo: &Path) -> Result<(), String> {
+    let output = Command::new(sudo)
+        .args(["-n", "-H", "-u", "root", "--", "/usr/bin/true"])
+        .env_clear()
+        .env("PATH", SECURE_PATH)
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", sudo.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&output.stderr);
+    Err(format!(
+        "root can't run commands through sudo: {}",
+        why.trim()
+    ))
+}
+
 /// Everything wrong, one text each. Empty: agents have no other way to root
 /// that this can see.
 pub fn problems(

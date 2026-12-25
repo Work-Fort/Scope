@@ -92,6 +92,10 @@ journalctl -u workfort-sudo-approver
 Commands run through `sudo` as root, so they are also in `sudo`'s own log. With `Defaults log_subcmds` in sudoers, so are
 the commands that they start.
 
+**Don't set `log_subcmds` on Fedora.** Its `sudo` is built with `--disable-intercept`: with the option set, 7 of 25
+commands were killed by `SIGHUP` at their start in a test of `sudo` 1.9.17p2 without this service. Arch's `sudo` of the
+same version had none.
+
 ## The socket
 
 `/run/workfort-sudo-approver/approver.sock` carries one JSON object per line. With admins it speaks the

@@ -47,8 +47,12 @@ install -m 755 "$bins/workfort-sudo-approver" /usr/bin/workfort-sudo-approver
 groupadd t-admins
 useradd -M -G t-admins t-ann
 for user in t-bot t-bot2 t-guest; do useradd -M "$user"; done
+# Fedora builds sudo without log_subcmds. Setting it there makes sudo kill some
+# commands with SIGHUP, with or without this service.
+subcmds='log_subcmds, '
+if sudo --version | grep -q -- --disable-intercept; then subcmds=''; fi
 cat > "$rules" <<EOF
-Defaults log_subcmds, logfile=$work/sudo.log
+Defaults ${subcmds}logfile=$work/sudo.log, loglinelen=0
 %t-admins ALL=(ALL:ALL) NOPASSWD: ALL
 t-bot ALL=(root) NOPASSWD: $wrapper
 EOF
@@ -101,6 +105,9 @@ gpasswd -d t-bot2 docker >/dev/null
 chmod 666 "$config"
 expect 'writable by others' workfort-sudo-approver check
 chmod 644 "$config"
+echo 'root ALL=(ALL) !ALL' >> "$rules"
+expect "root can't run commands through sudo" workfort-sudo-approver check
+sed -i '$d' "$rules"
 pass 'setup refuses other ways to root'
 
 # ---- A request, directly and through sudo
@@ -122,8 +129,14 @@ expect '"approved"' admin t-ann approve
 code=0; out="$(as t-bot "$wrapper" --wait "$id")" || code=$?
 [ "$code $out" = "4 hello root clean
 Linux" ] || fail "script: $code $out"
-grep -q 'COMMAND=.*uname' "$work/sudo.log" || fail "log_subcmds did not log the script's commands"
-pass 'script ran from its copy, and sudo logged its commands'
+grep -q 'COMMAND=.*/script hello' "$work/sudo.log" || fail 'sudo did not log the command'
+pass 'script ran from its copy, and sudo logged it'
+if [ -z "$subcmds" ]; then
+  echo 'skipped: this sudo has no log_subcmds'
+else
+  grep -q 'COMMAND=.*uname -s' "$work/sudo.log" || fail "log_subcmds did not log the script's commands"
+  pass "sudo logged the script's own commands"
+fi
 
 # ---- Who is refused
 expect 'requester_is_admin' as t-ann "$wrapper" true
