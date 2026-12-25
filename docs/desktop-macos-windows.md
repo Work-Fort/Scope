@@ -21,6 +21,7 @@ checked on real machines before GA.
 | Native toasts | `notify-rust`, click opens the route | plugin toast, click not routed (gap) | plugin toast, click not routed (gap) |
 | Critical notifications | pinned toast (critical urgency, no timeout) until clicked, closed or read elsewhere; window attention; repeats | plugin toast, not pinned (gap); Dock icon bounces until focused; repeats | plugin toast, not pinned (gap); taskbar button flashes until focused; repeats |
 | Download progress outside the window | launcher entry (`com.canonical.Unity.LauncherEntry` over D-Bus, `workfort.desktop`; KDE and GNOME docks) | Dock icon; unknown size shows an empty bar | taskbar button |
+| Binary replaced while running | device and inode of the running file; restart by `exec` in the same process, so `workfort.service` stays up | device and inode; starts the new app, then exits | creation time, change time and size; starts the new app, then exits |
 | Clock hour cycle | GNOME `clock-format`, else `LC_TIME` `t_fmt` | `AppleICUForce24HourTime` / `AppleICUForce12HourTime`, else the locale's short time pattern (CoreFoundation) | `LOCALE_STIMEFORMAT` of the user locale |
 | Time zone offsets | libc `localtime_r` (system tzdata) | libc `localtime_r` (system tzdata) | `SystemTimeToTzSpecificLocalTimeEx` on the active dynamic zone (Windows Update rules) |
 | Time zone name | `$TZ`, else `/etc/localtime` → `zoneinfo/...` | `$TZ`, else `/etc/localtime` → `/var/db/timezone/zoneinfo/...` | zone key name (e.g. `Mountain Standard Time`) → IANA via CLDR `windowsZones` (territory `001`) |
@@ -48,6 +49,7 @@ Code:
   folder, has neither notifications nor "Show in folder", and needs
   `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` in its
   `Info.plist`, once `src-tauri/gen/apple` exists, for the Files app to show it.
+- Replaced binary and restart: `src-tauri/src/binary_update.rs`.
 - Decorations: `create_main_window` in `src-tauri/src/lib.rs`.
 
 ### Native toasts
@@ -316,6 +318,9 @@ standard, non-admin user on Windows), with the release installers.
 - [ ] Downloads: a large attachment shows progress in the top bar and on the
       Dock icon / taskbar button, which clears at the end; Cancel, Retry and
       Show in folder work.
+- [ ] Upgrade while running: replace the app while WorkFort runs in the menu bar
+      / notification area; the restart card shows when the window opens, and
+      **Restart** opens the new version with no second icon left.
 - [ ] Corporate network: behind a system proxy with a custom root CA, sign-in
       and chat work without `HTTPS_PROXY` set.
 - [ ] Local mode: preflight finds Docker Desktop, OrbStack, Colima and Podman

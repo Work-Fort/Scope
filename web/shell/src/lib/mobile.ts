@@ -363,6 +363,22 @@ export async function dismissAppUpdate(version?: string): Promise<AppUpdateState
   return invokeTauri<AppUpdateState>('dismiss_app_update', { version: version ?? null });
 }
 
+// ── Updated on disk: desktop (`binary_update.rs`) ───────────────────────────
+
+/** Emitted with whether an updated WorkFort binary waits on disk. */
+export const BINARY_UPDATED_EVENT = 'workfort://binary-updated';
+
+export async function getBinaryUpdated(): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  return invokeTauri<boolean>('get_binary_updated');
+}
+
+/** Exits and starts the updated binary; rejects when there is none. */
+export async function restartWorkfort(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  await invokeTauri<void>('restart_workfort');
+}
+
 // ── Downloads: desktop and iOS (`media_download/in_app.rs`) ─────────────────
 
 export interface MediaDownload {
