@@ -228,8 +228,8 @@ test('scripts without a click launch nothing', async ({ page, context }) => {
   await h.install();
   h.serviceEntries = () => [CHAT, OPENABLE];
   const pylon = await stubLaunch(page);
-  // Playwright's own scripts count as a click for a few seconds: wait that out,
-  // and don't use `page.evaluate` for this.
+  // Playwright's own scripts, locators too, count as a click for a few seconds.
+  // So wait that out in the page, and only listen until it has answered.
   await page.addInitScript(() => {
     const press = () => {
       const button = document.querySelector('[data-hosted-notice] void-button');
@@ -238,8 +238,9 @@ test('scripts without a click launch nothing', async ({ page, context }) => {
     };
     press();
   });
+  const refused = page.waitForEvent('console', { predicate: (m) => m.text().includes('Could not open a hosted service'), timeout: 30_000 });
   await page.goto(`/forts/${FORT}/rt_1`);
-  await expect(page.locator('void-toast')).toContainText("Admin didn't open.", { timeout: 20_000 });
+  expect((await refused).text()).toContain('no_click');
   expect(pylon.launches).toEqual([]);
   expect(context.pages()).toHaveLength(1);
 });
