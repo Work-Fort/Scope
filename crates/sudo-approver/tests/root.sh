@@ -409,7 +409,10 @@ fi
 
 id="$(ask big)"
 expect 'split the change' as t-bot "$wrapper" --wait "$id"
-[ -z "$(admin t-ann listen 1)" ] || fail 'an admin was asked about a preview that is too long'
+# An admin always gets their key first, which also shows that they were connected.
+seen="$(admin t-ann listen 1)"
+grep -qF '"type":"device_key"' <<<"$seen" || fail "the admin was not connected: $seen"
+! grep -qF '"type":"request"' <<<"$seen" || fail 'an admin was asked about a preview that is too long'
 [ ! -e "$state/job-runs/$id/plan" ] || fail 'the plan of a failed preparation is still there'
 
 id="$(ask ca)"
