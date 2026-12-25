@@ -200,20 +200,23 @@ pub async fn proxy_handler(
         }
     }
 
+    // The session cookie can be exchanged for the user's token, so only the
+    // sign-in service gets it. Every other service gets no client credentials,
+    // just the token attached here.
+    let forward_credentials = service_name == "auth" && !signed_media;
     let method = req.method().to_string();
     let headers: Vec<(String, String)> = req
         .headers()
         .iter()
-        .filter(|(k, _)| {
-            !(signed_media
-                && (k.as_str().eq_ignore_ascii_case("cookie")
-                    || k.as_str().eq_ignore_ascii_case("authorization")))
-        })
+        .filter(|(k, _)| forward_credentials || !matches!(k.as_str(), "cookie" | "authorization"))
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
 
     let query = query.as_deref();
-    let token = token.as_deref();
+    let auth = scope_core::infra::proxy::ForwardAuth {
+        token: token.as_deref(),
+        forward_auth_cookie: forward_credentials,
+    };
     let streaming_upload = scope_core::infra::proxy::is_streaming_upload_request(
         &method,
         &service_path,
@@ -233,7 +236,7 @@ pub async fn proxy_handler(
                 query,
                 &headers,
                 body,
-                token,
+                auth,
             )
             .await
     } else {
@@ -250,7 +253,7 @@ pub async fn proxy_handler(
                 query,
                 &headers,
                 body,
-                token,
+                auth,
             )
             .await
     };

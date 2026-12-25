@@ -25,6 +25,27 @@ pub struct ProxyResponse {
     pub body: Vec<u8>,
 }
 
+/// The credentials a proxied request carries. A plain `Option<&str>` token
+/// converts into one that never forwards the session cookie.
+#[derive(Clone, Copy, Default)]
+pub struct ForwardAuth<'a> {
+    /// Sent as `Authorization: Bearer <token>`.
+    pub token: Option<&'a str>,
+    /// Forward the caller's `better-auth.session_token` cookie. Whoever holds
+    /// it can get a token for the user, so set this only for the sign-in
+    /// service. When false, the backend gets no `Cookie` header at all.
+    pub forward_auth_cookie: bool,
+}
+
+impl<'a> From<Option<&'a str>> for ForwardAuth<'a> {
+    fn from(token: Option<&'a str>) -> Self {
+        Self {
+            token,
+            forward_auth_cookie: false,
+        }
+    }
+}
+
 /// Hop-by-hop headers (RFC 9110 §7.6.1) that a proxy must not forward.
 pub fn is_hop_by_hop(name: &str) -> bool {
     const HOP: [&str; 9] = [
@@ -188,7 +209,7 @@ impl ProxyHandler {
     }
 
     /// Builds a proxied request: method, target URL, rewritten headers and
-    /// the optional bearer token.
+    /// the credentials in `auth`.
     #[allow(clippy::too_many_arguments)]
     fn build_request(
         client: &Client,
@@ -197,7 +218,7 @@ impl ProxyHandler {
         path: &str,
         query: Option<&str>,
         headers: &[(String, String)],
-        token: Option<&str>,
+        auth: ForwardAuth<'_>,
     ) -> Result<(reqwest::RequestBuilder, String), crate::Error> {
         let target = target_url(service_url, path, query);
 
@@ -230,9 +251,12 @@ impl ProxyHandler {
             {
                 continue;
             }
-            // Forward session token cookie but strip session_data (contains origin info
-            // that causes CSRF rejection). Other cookies are also stripped.
+            // Cookies reach only the sign-in service, and only the session token:
+            // session_data contains origin info that causes CSRF rejection.
             if name.eq_ignore_ascii_case("cookie") {
+                if !auth.forward_auth_cookie {
+                    continue;
+                }
                 let filtered: Vec<&str> = value
                     .split(';')
                     .map(|c| c.trim())
@@ -250,7 +274,7 @@ impl ProxyHandler {
         req = req.header("origin", &target_origin);
 
         // Attach auth token
-        if let Some(tok) = token {
+        if let Some(tok) = auth.token {
             req = req.header("Authorization", format!("Bearer {tok}"));
         }
 
@@ -271,7 +295,7 @@ impl ProxyHandler {
         query: Option<&str>,
         headers: &[(String, String)],
         body: Option<Vec<u8>>,
-        token: Option<&str>,
+        auth: impl Into<ForwardAuth<'_>>,
     ) -> Result<ProxyResponse, crate::Error> {
         self.forward_http_within(
             BUFFERED_TIMEOUT,
@@ -281,7 +305,7 @@ impl ProxyHandler {
             query,
             headers,
             body,
-            token,
+            auth,
         )
         .await
     }
@@ -298,7 +322,7 @@ impl ProxyHandler {
         query: Option<&str>,
         headers: &[(String, String)],
         body: Option<Vec<u8>>,
-        token: Option<&str>,
+        auth: impl Into<ForwardAuth<'_>>,
     ) -> Result<ProxyResponse, crate::Error> {
         let (mut req, target) = Self::build_request(
             &self.client,
@@ -307,7 +331,7 @@ impl ProxyHandler {
             path,
             query,
             headers,
-            token,
+            auth.into(),
         )?;
 
         req = req.timeout(timeout);
@@ -360,7 +384,7 @@ impl ProxyHandler {
         query: Option<&str>,
         headers: &[(String, String)],
         body: Option<bytes::Bytes>,
-        token: Option<&str>,
+        auth: impl Into<ForwardAuth<'_>>,
     ) -> Result<StreamedResponse, StreamError> {
         let (mut req, target) = Self::build_request(
             &self.stream_client,
@@ -369,7 +393,7 @@ impl ProxyHandler {
             path,
             query,
             headers,
-            token,
+            auth.into(),
         )
         .map_err(|e| StreamError::Failed(e.to_string()))?;
         if let Some(b) = body {
@@ -397,7 +421,7 @@ impl ProxyHandler {
         query: Option<&str>,
         headers: &[(String, String)],
         body: Upload,
-        token: Option<&str>,
+        auth: impl Into<ForwardAuth<'_>>,
     ) -> Result<StreamedResponse, StreamError> {
         let (req, target) = Self::build_request(
             &self.stream_client,
@@ -406,7 +430,7 @@ impl ProxyHandler {
             path,
             query,
             headers,
-            token,
+            auth.into(),
         )
         .map_err(|e| StreamError::Failed(e.to_string()))?;
         log::debug!("proxy: uploading {method} {}", loggable(&target));
@@ -840,6 +864,55 @@ mod tests {
             String::from_utf8(resp.body).unwrap(),
             "Bearer my-secret-token"
         );
+    }
+
+    #[tokio::test]
+    async fn session_cookie_is_forwarded_only_when_asked_for() {
+        let cookie = |req: Request| async move {
+            let h = req.headers();
+            h.get("cookie")
+                .map_or("none", |v| v.to_str().unwrap())
+                .to_string()
+        };
+        let app = Router::new().route("/cookie", get(cookie).post(cookie));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let proxy = ProxyHandler::new();
+        let headers = [(
+            "Cookie".to_string(),
+            "a=1; better-auth.session_token=s; better-auth.session_data=d".to_string(),
+        )];
+        let to_auth = ForwardAuth {
+            token: None,
+            forward_auth_cookie: true,
+        };
+        for (auth, want) in [
+            (ForwardAuth::default(), "none"),
+            (Some("jwt").into(), "none"),
+            (to_auth, "better-auth.session_token=s"),
+        ] {
+            let resp = proxy
+                .forward_http(&base, "GET", "/cookie", None, &headers, None, auth)
+                .await
+                .unwrap();
+            assert_eq!(resp.body, want.as_bytes(), "buffered");
+            let resp = proxy
+                .forward_stream(&base, "GET", "/cookie", None, &headers, None, auth)
+                .await
+                .unwrap();
+            assert_eq!(resp.bytes().await.unwrap(), want.as_bytes(), "streamed");
+            let body = Upload::new(futures_util::stream::iter([Ok::<_, std::io::Error>(
+                bytes::Bytes::from_static(b"x"),
+            )]));
+            let resp = proxy
+                .forward_upload(&base, "POST", "/cookie", None, &headers, body, auth)
+                .await
+                .unwrap();
+            assert_eq!(resp.bytes().await.unwrap(), want.as_bytes(), "upload");
+        }
     }
 
     #[tokio::test]

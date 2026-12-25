@@ -11,14 +11,21 @@ use tokio::sync::{broadcast, Mutex};
 
 use super::media_tests::serve;
 
-const ALICE: &str = "s=alice";
-const BOB: &str = "s=bob";
+const ALICE: &str = "better-auth.session_token=alice";
+const BOB: &str = "better-auth.session_token=bob";
 
 /// A Scope server whose Pylon lists Flow for everyone, and for each user the
 /// hosted service of their own project.
 async fn setup() -> String {
     let backend = serve(
         Router::new()
+            .route(
+                "/credentials",
+                get(|h: HeaderMap| async move {
+                    let seen = |name| h.get(name).map_or("none", |v| v.to_str().unwrap());
+                    format!("{}|{}", seen("authorization"), seen("cookie"))
+                }),
+            )
             .fallback(|req: Request| async move { format!("hosted {}", req.uri().path()) }),
     )
     .await;
@@ -135,5 +142,15 @@ async fn the_proxy_finds_a_hosted_service_only_for_its_caller() {
         let other = ask(url.clone(), cookie).await;
         assert_eq!(other.status().as_u16(), 502);
         assert_eq!(other.text().await.unwrap(), "service not found: rt_bob");
+    }
+}
+
+#[tokio::test]
+async fn a_hosted_service_never_gets_the_session_cookie() {
+    let scope = setup().await;
+    for service in ["rt_bob", "flow"] {
+        let url = format!("{scope}/forts/acme/api/{service}/credentials");
+        let seen = ask(url, Some(BOB)).await.text().await.unwrap();
+        assert_eq!(seen, "Bearer jwt-bob|none", "{service}");
     }
 }
