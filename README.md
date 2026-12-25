@@ -40,7 +40,8 @@ Windows clicking the icon shows or hides the window.
 
 An optional root service lets agent accounts ask for one command at a time,
 which an admin of the machine approves on a desktop notification or in a window
-of WorkFort. It is off until you set it up; see
+of WorkFort. A machine can also take answers signed on an admin's other desktop.
+It is off until you set it up; see
 [`docs/sudo-approver.md`](docs/sudo-approver.md).
 
 ## Updates

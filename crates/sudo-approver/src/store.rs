@@ -2,8 +2,8 @@
 //! Requests on disk, in root-owned files, so that they survive a restart.
 //!
 //! `<state_dir>/requests/<id>/` holds `request.json`, for a script the copy
-//! that is shown and run (`script`), and what the command printed (`stdout`
-//! and `stderr`).
+//! that is shown and run (`script`), the request as approvers elsewhere get it
+//! (`request-remote`), and what the command printed (`stdout` and `stderr`).
 
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
@@ -67,6 +67,40 @@ pub struct Record {
     pub reason: Option<String>,
     /// WorkFort hasn't confirmed yet that it passed the end on to the agent.
     pub finished_unacked: bool,
+    /// Where it stands in Flow. Absent when this machine doesn't use Flow, or
+    /// didn't when the request was made.
+    #[serde(default)]
+    pub remote: Option<Remote>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Remote {
+    /// Of the exact bytes that approvers see and sign for (`request-remote`).
+    pub request_sha256: String,
+    /// The Flow item.
+    pub item: Option<String>,
+    /// How many answers didn't count.
+    pub invalid_answers: u32,
+    /// The last one of these: its ID in Flow, and why.
+    pub last_invalid: Option<(String, String)>,
+    /// The device whose signed answer counted. Absent when nobody answered, or
+    /// an admin did at this machine.
+    pub answered_with: Option<String>,
+    /// The Flow item has ended too, or none is needed.
+    pub closed: bool,
+}
+
+impl Record {
+    pub fn answered_remotely(&self) -> bool {
+        (self.remote.as_ref()).is_some_and(|r| r.answered_with.is_some())
+    }
+
+    /// Whether `finished` tells the agent. Exactly one side wakes it: Flow does
+    /// for a request that is filed there, unless an admin answered it here.
+    pub fn woken_from_here(&self) -> bool {
+        let answered_here = self.answered_uid.is_some() && !self.answered_remotely();
+        self.notify_agent_id.is_some() && (self.remote.is_none() || answered_here)
+    }
 }
 
 pub struct Store {
@@ -129,13 +163,19 @@ impl Store {
 
     /// Stores a new request; `request.json` comes last, so half a request is
     /// none.
-    pub fn create(&self, record: &Record, script: Option<&str>) -> std::io::Result<()> {
+    pub fn create(
+        &self,
+        record: &Record,
+        script: Option<&str>,
+        remote: Option<&[u8]>,
+    ) -> std::io::Result<()> {
         let dir = self.dir(&record.id);
         DirBuilder::new().mode(0o700).create(&dir)?;
         let written = script
             .map_or(Ok(()), |s| {
                 write_atomic(&self.script_path(&record.id), s.as_bytes(), 0o400)
             })
+            .and_then(|()| remote.map_or(Ok(()), |bytes| self.save_remote(&record.id, bytes)))
             .and_then(|()| self.save(record))
             .and_then(|()| std::fs::File::open(&self.requests)?.sync_all());
         if written.is_err() {
@@ -151,6 +191,22 @@ impl Store {
 
     pub fn remove(&self, id: &str) -> std::io::Result<()> {
         std::fs::remove_dir_all(self.dir(id))
+    }
+
+    /// Stores the bytes that approvers elsewhere see and sign for.
+    pub fn save_remote(&self, id: &str, request: &[u8]) -> std::io::Result<()> {
+        write_atomic(&self.dir(id).join("request-remote"), request, 0o400)
+    }
+
+    /// Those bytes, if they are still what was stored.
+    pub fn remote(&self, record: &Record) -> Result<Vec<u8>, String> {
+        let bytes = std::fs::read(self.dir(&record.id).join("request-remote"))
+            .map_err(|e| format!("the request for Flow can't be read: {e}"))?;
+        let expected = record.remote.as_ref().map(|r| &r.request_sha256);
+        if Some(&sha256(&bytes)) != expected {
+            return Err("the request for Flow changed after it was made".into());
+        }
+        Ok(bytes)
     }
 
     /// The service's copy of the script, if it is still what was submitted.

@@ -10,15 +10,18 @@ use std::io::{BufRead, Read};
 use serde::{Deserialize, Serialize};
 
 pub use workfort_proto::pbjson_types::Timestamp;
-pub use workfort_proto::wire::{from_wire_value, to_wire_json};
+pub use workfort_proto::wire::{from_wire_json, from_wire_value, to_wire_json};
 pub use workfort_proto::workfort::scope::v1::{
-    SudoApprovalAnswerFrame, SudoApprovalErrorFrame, SudoApprovalFinishedAckFrame,
+    RemoteApprovalRequest, RemoteApprovalStatement, SudoApprovalAnswerFrame,
+    SudoApprovalDeviceKeyFrame, SudoApprovalErrorFrame, SudoApprovalFinishedAckFrame,
     SudoApprovalFinishedFrame, SudoApprovalRequestFrame, SudoApprovalResolvedFrame,
+    SudoApprovalSignFrame, SudoApprovalSignedFrame,
 };
 
 /// The longest line either side reads. Room for the largest script and command
-/// when JSON writes every byte as six, such as `\u0001`.
-pub const MAX_LINE: u64 = 8 * 1024 * 1024;
+/// when JSON writes every byte as six, such as `\u0001`, and for such a request
+/// in Base64 (`sign`).
+pub const MAX_LINE: u64 = 12 * 1024 * 1024;
 /// The largest script. A longer one is refused, never cut off.
 pub const MAX_SCRIPT: usize = 1024 * 1024;
 pub const SCRIPT_TOO_LONG: &str =
