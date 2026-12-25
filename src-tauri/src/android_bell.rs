@@ -26,6 +26,7 @@ pub struct Bell {
     sink: Mutex<Option<Sink>>,
 }
 
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub static BELL: Bell = Bell::new();
 
 impl Bell {
@@ -46,6 +47,7 @@ impl Bell {
     }
 
     /// Sends later changes to `app`'s webview.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn attach<R: Runtime>(&self, app: AppHandle<R>, state: AppState) {
         self.set_sink(Arc::new(move |event| {
             bell_events::emit(&app, &state, event);
