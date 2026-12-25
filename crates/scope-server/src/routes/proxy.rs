@@ -14,6 +14,19 @@ use crate::state::AppState;
 /// [`scope_core::infra::proxy::is_streaming_upload_request`]) have no cap here.
 const MAX_BODY_LEN: usize = scope_core::infra::proxy::MAX_BUFFERED_BODY_LEN;
 
+/// The fort's sign-in service, by the name Scope proxies it under.
+const AUTH_SERVICE: &str = "auth";
+
+/// A client for sending the session cookie to the sign-in service. It never
+/// follows a redirect, so the cookie can't end up anywhere else.
+pub(super) fn sign_in_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| log::error!("sign-in client: {e}"))
+        .ok()
+}
+
 /// Exchange the request's session cookie for a JWT via Passport's /v1/token
 /// endpoint (Better Auth JWT plugin), without checking the cache, and cache it
 /// for that cookie. Also used by fort_session to bootstrap Pylon auth.
@@ -24,13 +37,8 @@ pub async fn exchange_cookie_for_token(
 ) -> Option<String> {
     let cookie = headers.get("cookie")?.to_str().ok()?;
 
-    let services = state.discovery.services().await;
-    let auth_url = match services.iter().find(|s| s.name == "auth") {
-        Some(svc) => svc.base_url.clone(),
-        None => state.passport_urls.lock().await.get(fort).cloned()?,
-    };
-
-    let client = reqwest::Client::new();
+    let auth_url = state.passport_urls.lock().await.get(fort).cloned()?;
+    let client = sign_in_client()?;
     let resp = client
         .get(format!("{auth_url}/v1/token"))
         .header("cookie", cookie)
@@ -81,22 +89,50 @@ pub(crate) async fn hosted_services(
         .await
 }
 
-/// Base URL of the service called `name`: a fort-wide one, else one of the
-/// caller's hosted services.
-async fn service_base_url(
+/// Where a proxied request goes, and which credentials may go with it.
+struct Backend {
+    base_url: String,
+    /// The session cookie: only for the sign-in service.
+    cookie: bool,
+    /// The user's token: for the sign-in service and the fort-wide services
+    /// Pylon lists.
+    token: bool,
+}
+
+/// The backend called `name`. `auth` is always the fort's sign-in service, never
+/// a service that gives itself that name. Hosted services are not proxied: they
+/// answer like ones that don't exist.
+async fn resolve_backend(state: &AppState, fort: &str, name: &str) -> Option<Backend> {
+    if name == AUTH_SERVICE {
+        let base_url = state.passport_urls.lock().await.get(fort).cloned()?;
+        return Some(Backend {
+            base_url,
+            cookie: true,
+            token: true,
+        });
+    }
+    let services = state.discovery.services().await;
+    let service = services
+        .into_iter()
+        .find(|s| s.name == name && !s.is_hosted())?;
+    Some(Backend {
+        token: service.may_get_user_token(),
+        cookie: false,
+        base_url: service.base_url,
+    })
+}
+
+/// The token of the request's own session, if `backend` may get it.
+async fn token_for(
     state: &AppState,
     fort: &str,
-    name: &str,
+    backend: &Backend,
     headers: &HeaderMap,
 ) -> Option<String> {
-    let find = |list: Vec<TrackedService>| list.into_iter().find(|s| s.name == name);
-    let service = match find(state.discovery.services().await) {
-        Some(s) => Some(s),
-        // Passport is never hosted, and the token exchange itself needs it.
-        None if name == "auth" => None,
-        None => find(hosted_services(state, fort, headers).await),
-    };
-    service.map(|s| s.base_url)
+    if !backend.token {
+        return None;
+    }
+    get_or_refresh_token(state, fort, headers).await
 }
 
 fn build_ws_url(base_url: &str, service_path: &str, query: Option<&str>) -> String {
@@ -140,24 +176,15 @@ pub async fn proxy_handler(
         "/".into()
     };
 
-    // Find service URL from discovery, falling back to passport_url for auth
-    let base_url = match service_base_url(&state, &fort, service_name, req.headers()).await {
-        Some(url) => url,
-        None if service_name == "auth" => {
-            match state.passport_urls.lock().await.get(&fort).cloned() {
-                Some(url) => url,
-                None => {
-                    return proxy_failure(StatusCode::BAD_GATEWAY, "auth service not available")
-                }
-            }
-        }
-        None => {
-            return proxy_failure(
-                StatusCode::BAD_GATEWAY,
-                format!("service not found: {service_name}"),
-            )
-        }
+    let Some(backend) = resolve_backend(&state, &fort, service_name).await else {
+        let msg = if service_name == AUTH_SERVICE {
+            "auth service not available".to_string()
+        } else {
+            format!("service not found: {service_name}")
+        };
+        return proxy_failure(StatusCode::BAD_GATEWAY, msg);
     };
+    let base_url = backend.base_url.as_str();
 
     let query = req.uri().query().map(|q| q.to_string());
 
@@ -171,12 +198,12 @@ pub async fn proxy_handler(
     let token = if signed_media {
         None
     } else {
-        get_or_refresh_token(&state, &fort, req.headers()).await
+        token_for(&state, &fort, &backend, req.headers()).await
     };
 
     // If this is a WebSocket upgrade, handle it as WS proxy
     if is_ws_upgrade {
-        let ws_url = build_ws_url(&base_url, &service_path, query.as_deref());
+        let ws_url = build_ws_url(base_url, &service_path, query.as_deref());
         let svc_name = service_name.to_string();
 
         // The query string may carry credentials or signatures: log the path only.
@@ -201,21 +228,25 @@ pub async fn proxy_handler(
     }
 
     // The session cookie can be exchanged for the user's token, so only the
-    // sign-in service gets it. Every other service gets no client credentials,
+    // sign-in service gets it. No service gets the client's own `Authorization`,
     // just the token attached here.
-    let forward_credentials = service_name == "auth" && !signed_media;
+    let forward_cookie = backend.cookie && !signed_media;
     let method = req.method().to_string();
     let headers: Vec<(String, String)> = req
         .headers()
         .iter()
-        .filter(|(k, _)| forward_credentials || !matches!(k.as_str(), "cookie" | "authorization"))
+        .filter(|(k, _)| match k.as_str() {
+            "authorization" => false,
+            "cookie" => forward_cookie,
+            _ => true,
+        })
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
 
     let query = query.as_deref();
     let auth = scope_core::infra::proxy::ForwardAuth {
         token: token.as_deref(),
-        forward_auth_cookie: forward_credentials,
+        forward_auth_cookie: forward_cookie,
     };
     let streaming_upload = scope_core::infra::proxy::is_streaming_upload_request(
         &method,
@@ -230,7 +261,7 @@ pub async fn proxy_handler(
         state
             .proxy
             .forward_upload(
-                &base_url,
+                base_url,
                 &method,
                 &service_path,
                 query,
@@ -247,7 +278,7 @@ pub async fn proxy_handler(
         state
             .proxy
             .forward_stream(
-                &base_url,
+                base_url,
                 &method,
                 &service_path,
                 query,
@@ -507,24 +538,16 @@ async fn ws_proxy_handler_for(
     ws: WebSocketUpgrade,
     ws_path: &'static str,
 ) -> impl IntoResponse {
-    // Find service URL from discovery
-    let services = state.discovery.services().await;
-    let svc = services.iter().find(|s| s.name == service);
-    let base_url = match svc {
-        Some(s) => s.base_url.clone(),
-        None => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("service not found: {service}"),
-            )
-                .into_response()
-        }
+    let Some(backend) = resolve_backend(&state, &fort, &service).await else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            format!("service not found: {service}"),
+        )
+            .into_response();
     };
+    let token = token_for(&state, &fort, &backend, &headers).await;
 
-    // Get or exchange token
-    let token = get_or_refresh_token(&state, &fort, &headers).await;
-
-    let ws_url = build_ws_url(&base_url, ws_path, None);
+    let ws_url = build_ws_url(&backend.base_url, ws_path, None);
 
     log::info!("WS proxy: {service}{ws_path} → {ws_url}");
 
@@ -552,22 +575,16 @@ pub async fn ws_proxy_handler(
         "/".into()
     };
 
-    // Find service URL from discovery
-    let base_url = match service_base_url(&state, &fort, &service_name, &headers).await {
-        Some(url) => url,
-        None => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("service not found: {service_name}"),
-            )
-                .into_response()
-        }
+    let Some(backend) = resolve_backend(&state, &fort, &service_name).await else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            format!("service not found: {service_name}"),
+        )
+            .into_response();
     };
+    let token = token_for(&state, &fort, &backend, &headers).await;
 
-    // Get or exchange token for this fort
-    let token = get_or_refresh_token(&state, &fort, &headers).await;
-
-    let ws_url = build_ws_url(&base_url, &service_path, uri.query());
+    let ws_url = build_ws_url(&backend.base_url, &service_path, uri.query());
 
     ws.on_upgrade(move |socket| async move {
         if let Err(e) = handle_ws_pipe(socket, &ws_url, token.as_deref()).await {
@@ -681,6 +698,9 @@ mod hosted_tests;
 
 #[cfg(test)]
 mod session_token_tests;
+
+#[cfg(test)]
+mod credential_tests;
 
 #[cfg(test)]
 mod media_tests;

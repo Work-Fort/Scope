@@ -47,6 +47,7 @@ impl ServiceDiscovery {
             .unwrap_or_else(|e| {
                 log::warn!("falling back to default discovery client: {e}");
                 Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
                     .timeout(Duration::from_secs(5))
                     .build()
                     .expect("failed to build discovery client")
@@ -465,6 +466,7 @@ mod tests {
                 capabilities: vec![],
                 capability_base_paths: Default::default(),
                 project_id: None,
+                from_pylon: false,
             });
             svcs.push(TrackedService {
                 name: "wiki".into(),
@@ -485,6 +487,7 @@ mod tests {
                 capabilities: vec![],
                 capability_base_paths: Default::default(),
                 project_id: None,
+                from_pylon: false,
             });
         }
 
@@ -688,6 +691,7 @@ mod tests {
             capabilities: vec![],
             capability_base_paths: Default::default(),
             project_id: None,
+            from_pylon: false,
         };
 
         // Set initial state
@@ -747,6 +751,7 @@ mod tests {
                 capabilities: vec![],
                 capability_base_paths: Default::default(),
                 project_id: None,
+                from_pylon: false,
             });
         }
         assert!(discovery.has_changed_since(&snapshot).await);

@@ -777,7 +777,7 @@ pub async fn supervise(
         };
         let cached = crate::proxy::direct_bearer(&state, FORT, &target);
         let token = if crate::desktop_notify::needs_token_refresh(cached.as_deref(), last_failed) {
-            crate::auth::refresh_oidc_token(&state, FORT)
+            crate::proxy::refresh_direct_bearer(&state, FORT, &target)
                 .await
                 .or(cached)
         } else {

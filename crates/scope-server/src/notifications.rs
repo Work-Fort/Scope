@@ -55,7 +55,7 @@ pub fn subscribe_url(base_url: &str, notification_path: &str) -> Option<String> 
 pub fn wanted_streams(services: &[TrackedService]) -> HashMap<String, String> {
     services
         .iter()
-        .filter(|s| s.connected)
+        .filter(|s| s.connected && !s.is_hosted())
         .filter_map(|s| {
             let path = s.notification_path.as_deref()?;
             Some((s.name.clone(), subscribe_url(&s.base_url, path)?))
@@ -98,6 +98,20 @@ fn next_backoff(current: Duration) -> Duration {
 async fn fort_token(state: &AppState, fort: &str) -> Option<String> {
     let token = state.tokens.lock().await.fresh_background(fort);
     token.filter(|t| !t.is_empty())
+}
+
+/// The token for `service`'s stream: the fort's, if discovery still has the
+/// service at `url` and it may get the user's token.
+async fn stream_token(state: &AppState, fort: &str, service: &str, url: &str) -> Option<String> {
+    let services = state.discovery.services().await;
+    let allowed = services.into_iter().any(|s| {
+        s.may_get_user_token() && wanted_streams(&[s]).get(service).map(String::as_str) == Some(url)
+    });
+    if allowed {
+        fort_token(state, fort).await
+    } else {
+        None
+    }
 }
 
 /// Spawns the supervisor; it runs for the life of the process.
@@ -177,7 +191,7 @@ async fn run_stream(state: &AppState, fort: &str, service: &str, url: &str, curs
         *entry = (*entry).max(stored);
         (*entry > 0).then_some(*entry)
     };
-    let token = fort_token(state, fort).await;
+    let token = stream_token(state, fort, service, url).await;
     let opts = SubscribeOptions {
         since,
         ..SubscribeOptions::default()
@@ -229,6 +243,7 @@ mod tests {
             capabilities: vec![],
             capability_base_paths: Default::default(),
             project_id: None,
+            from_pylon: true,
         }
     }
 
@@ -371,6 +386,31 @@ mod tests {
             passport_urls: Mutex::new(HashMap::new()),
             metrics: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn only_fort_wide_services_from_pylon_stream_with_the_token() {
+        let state = state(scope_core::open_store(":memory:").await.unwrap());
+        let jwt = "background-token";
+        state.tokens.lock().await.insert("default", "c=1", jwt);
+        let flow = tracked("flow", "http://flow", Some("/n"));
+        let mut probed = tracked("probed", "http://probed", Some("/n"));
+        probed.from_pylon = false;
+        let mut hosted = tracked("rt_1", "http://rt", Some("/n"));
+        hosted.project_id = Some("prj_1".into());
+        let services = vec![flow, probed, hosted];
+        assert!(!wanted_streams(&services).contains_key("rt_1"));
+        state.discovery.set_services(services).await;
+
+        let token = |name: &'static str, url: &'static str| {
+            let state = &state;
+            async move { stream_token(state, "default", name, url).await }
+        };
+        assert_eq!(token("flow", "ws://flow/n").await.as_deref(), Some(jwt));
+        // The service moved: the old address gets nothing.
+        assert_eq!(token("flow", "ws://old/n").await, None);
+        assert_eq!(token("probed", "ws://probed/n").await, None);
+        assert_eq!(token("rt_1", "ws://rt/n").await, None);
     }
 
     #[tokio::test]

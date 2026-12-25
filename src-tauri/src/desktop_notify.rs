@@ -433,7 +433,7 @@ fn spawn_service_stream<R: tauri::Runtime>(
                 Some(target) => {
                     let cached = crate::proxy::direct_bearer(&state, FORT, &target);
                     if needs_token_refresh(cached.as_deref(), last_failed) {
-                        crate::auth::refresh_oidc_token(&state, FORT)
+                        crate::proxy::refresh_direct_bearer(&state, FORT, &target)
                             .await
                             .or(cached)
                     } else {
@@ -559,6 +559,7 @@ mod tests {
             capabilities: vec![],
             capability_base_paths: Default::default(),
             project_id: None,
+            from_pylon: true,
         }
     }
 

@@ -320,7 +320,7 @@ async fn world(setup: Setup) -> World {
             expires_at: None,
             identity_json: None,
             last_notification_id: 0,
-            pylon_url: None,
+            pylon_url: Some("http://127.0.0.1:9".into()),
             oidc_token: Some(HIVE_TOKEN.into()),
             oidc_refresh_token: None,
         })

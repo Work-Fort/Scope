@@ -85,6 +85,24 @@ pub struct TrackedService {
     /// a list with one belongs to that caller. The shell groups by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Whether Pylon's own listing named this service, rather than a probe of
+    /// a configured URL. Never read from JSON: only the code that decodes
+    /// Pylon's answer sets it.
+    #[serde(skip)]
+    pub from_pylon: bool,
+}
+
+impl TrackedService {
+    /// True for a service hosted by a project. Scope never proxies to one.
+    pub fn is_hosted(&self) -> bool {
+        self.project_id.is_some()
+    }
+
+    /// Whether the user's token may be sent to this service: only to the
+    /// fort-wide services Pylon lists.
+    pub fn may_get_user_token(&self) -> bool {
+        self.from_pylon && !self.is_hosted()
+    }
 }
 
 fn default_display() -> String {
@@ -134,7 +152,23 @@ mod tests {
             capabilities: vec![],
             capability_base_paths: Default::default(),
             project_id: None,
+            from_pylon: false,
         }
+    }
+
+    #[test]
+    fn only_fort_wide_services_from_pylon_get_the_user_token() {
+        let mut s = svc("flow", false);
+        assert!(!s.may_get_user_token());
+        s.from_pylon = true;
+        assert!(s.may_get_user_token());
+        s.project_id = Some("prj_1".into());
+        assert!(!s.may_get_user_token());
+        // A service can't claim it in JSON.
+        let mut v = serde_json::to_value(svc("flow", false)).unwrap();
+        v["from_pylon"] = true.into();
+        let s: TrackedService = serde_json::from_value(v).unwrap();
+        assert!(!s.from_pylon);
     }
 
     #[test]

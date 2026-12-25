@@ -168,6 +168,7 @@ impl AppState {
         let client = tls::build_reqwest_client(Duration::from_secs(15), &[]).unwrap_or_else(|e| {
             log::warn!("falling back to default Tauri reqwest client: {e}");
             reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(15))
                 .build()
                 .expect("Failed to build HTTP client")
@@ -282,9 +283,22 @@ impl AppState {
             .lock()
             .unwrap()
             .get(fort)
-            .and_then(|svcs| svcs.iter().find(|s| s.name == service))
+            .and_then(|svcs| svcs.iter().find(|s| s.name == service && !s.is_hosted()))
             .map(|s| s.base_url.trim_end_matches('/').to_string())
             .filter(|u| !u.is_empty())
+    }
+
+    /// Whether `service` is hosted by a project (and no fort-wide service has the
+    /// same name). Such a service is never proxied: it would get the user's token.
+    pub fn is_hosted_service(&self, fort: &str, service: &str) -> bool {
+        let services = self.discovered_services.lock().unwrap();
+        let mut named = services
+            .get(fort)
+            .into_iter()
+            .flatten()
+            .filter(|s| s.name == service)
+            .peekable();
+        named.peek().is_some() && named.all(|s| s.is_hosted())
     }
 
     /// Clears every badge of the (default) fort on sign-out and tells the
@@ -357,6 +371,23 @@ pub struct DirectTarget {
     pub oidc: Option<scope_core::domain::StoredOidcSession>,
 }
 
+impl DirectTarget {
+    /// Whether the fort's OIDC token may go to this service: only to the ones
+    /// Pylon lists, so never in a session without Pylon. Sharkfin has its own
+    /// session token instead.
+    fn takes_oidc_token(&self) -> bool {
+        !self.is_sharkfin
+            && self
+                .oidc
+                .as_ref()
+                .and_then(|o| o.pylon_url.as_deref())
+                .is_some_and(|u| !u.trim().is_empty())
+    }
+}
+
+/// The answer to a request for a hosted service.
+pub const HOSTED_REFUSED: &str = "hosted services are not available through the proxy";
+
 /// Fort services answered locally (see `lib.rs`) rather than proxied directly.
 pub fn is_local_fort_service(service: &str) -> bool {
     matches!(
@@ -365,13 +396,15 @@ pub fn is_local_fort_service(service: &str) -> bool {
     )
 }
 
-/// Resolves a fort service to its direct base URL, when one is known.
+/// Resolves a fort service to its direct base URL, when one is known. `None` for
+/// a hosted service; callers with a fallback must refuse it themselves (see
+/// [`AppState::is_hosted_service`]).
 pub async fn resolve_direct_target(
     state: &AppState,
     fort: &str,
     service: &str,
 ) -> Option<DirectTarget> {
-    if is_local_fort_service(service) {
+    if is_local_fort_service(service) || state.is_hosted_service(fort, service) {
         return None;
     }
     let oidc = state.store.get_oidc_session(fort).await.ok().flatten();
@@ -393,7 +426,7 @@ pub async fn resolve_direct_target(
 }
 
 /// Bearer for a direct target: the Sharkfin session token, or the fort's
-/// OIDC access token for other services.
+/// OIDC access token for the other services Pylon lists.
 pub fn direct_bearer(state: &AppState, fort: &str, target: &DirectTarget) -> Option<String> {
     if target.is_sharkfin {
         state
@@ -401,6 +434,8 @@ pub fn direct_bearer(state: &AppState, fort: &str, target: &DirectTarget) -> Opt
             .get(fort)
             .map(|t| t.jwt)
             .or_else(|| target.oidc.as_ref().and_then(|o| o.session_token.clone()))
+    } else if !target.takes_oidc_token() {
+        None
     } else {
         target
             .oidc
@@ -408,6 +443,18 @@ pub fn direct_bearer(state: &AppState, fort: &str, target: &DirectTarget) -> Opt
             .and_then(|o| o.oidc_token.clone())
             .filter(|t| !t.is_empty())
     }
+}
+
+/// A freshly refreshed OIDC token for a direct target, if it may get one.
+pub async fn refresh_direct_bearer(
+    state: &AppState,
+    fort: &str,
+    target: &DirectTarget,
+) -> Option<String> {
+    if !target.takes_oidc_token() {
+        return None;
+    }
+    crate::auth::refresh_oidc_token(state, fort).await
 }
 
 /// True when the request is a signed media GET/HEAD
@@ -580,6 +627,13 @@ pub async fn proxy_request(
         .map(|t| t.jwt);
 
     if let Some((fort, service, service_path)) = extract_fort_service_path(path) {
+        if state.is_hosted_service(fort, service) {
+            return Ok(ProxiedResponse {
+                status: 403,
+                headers: vec![("content-type".into(), "text/plain".into())],
+                body: HOSTED_REFUSED.into(),
+            });
+        }
         if let Some(target) = resolve_direct_target(state, fort, service).await {
             if signed_media {
                 return forward_signed_media(
@@ -609,8 +663,8 @@ pub async fn proxy_request(
                 .await
                 .map_err(|e| format!("Direct proxy error: {e}"))?;
 
-            if !target.is_sharkfin && resp.status == 401 {
-                if let Some(fresh_jwt) = crate::auth::refresh_oidc_token(state, fort).await {
+            if resp.status == 401 {
+                if let Some(fresh_jwt) = refresh_direct_bearer(state, fort, &target).await {
                     resp = state
                         .proxy
                         .forward_http_within(
@@ -796,6 +850,11 @@ async fn handle_ws_connection(
         None => (full_uri.as_str(), None),
     };
 
+    if let Some((fort, service, _)) = extract_fort_service_path(path) {
+        if state.is_hosted_service(fort, service) {
+            return Err(HOSTED_REFUSED.into());
+        }
+    }
     let direct = match extract_fort_service_path(path) {
         Some((fort, service, service_path)) => resolve_direct_target(&state, fort, service)
             .await
@@ -805,8 +864,7 @@ async fn handle_ws_connection(
     let (backend_base, target_path, bearer) = if let Some((fort, service_path, target)) = direct {
         let ws_bearer = match direct_bearer(&state, fort, &target) {
             Some(tok) => Some(tok),
-            None if !target.is_sharkfin => crate::auth::refresh_oidc_token(&state, fort).await,
-            None => None,
+            None => refresh_direct_bearer(&state, fort, &target).await,
         };
         (to_ws_base(&target.base_url), service_path, ws_bearer)
     } else {
@@ -837,6 +895,9 @@ mod timeout_tests;
 
 #[cfg(test)]
 mod preferences_tests;
+
+#[cfg(test)]
+mod credential_tests;
 
 #[cfg(test)]
 mod tests {

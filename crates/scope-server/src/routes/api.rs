@@ -16,16 +16,27 @@ pub async fn list_forts(State(state): State<Arc<AppState>>) -> impl IntoResponse
     }
 }
 
-/// Validate session by forwarding the cookie to the auth service's /v1/session endpoint.
-async fn check_auth_session(state: &AppState, headers: &HeaderMap) -> serde_json::Value {
-    // Find the auth service URL from discovery, falling back to passport_url
-    let services = state.discovery.services().await;
-    let auth_url = match services.iter().find(|s| s.name == "auth") {
-        Some(svc) => svc.base_url.clone(),
-        None => match state.passport_urls.lock().await.values().next().cloned() {
-            Some(url) => url,
-            None => return serde_json::json!({ "authenticated": false }),
-        },
+/// Validate session by forwarding the cookie to the sign-in service's
+/// /v1/get-session endpoint: the one of `fort`, or of the server's own fort (the
+/// first) for routes without one.
+async fn check_auth_session(
+    state: &AppState,
+    fort: Option<&str>,
+    headers: &HeaderMap,
+) -> serde_json::Value {
+    let fort = match fort {
+        Some(f) => Some(f.to_string()),
+        None => {
+            let forts = state.store.list_forts().await.unwrap_or_default();
+            forts.into_iter().next().map(|f| f.name)
+        }
+    };
+    let auth_url = match fort {
+        Some(f) => state.passport_urls.lock().await.get(&f).cloned(),
+        None => None,
+    };
+    let Some(auth_url) = auth_url else {
+        return serde_json::json!({ "authenticated": false });
     };
 
     // Extract cookie header from the incoming request
@@ -41,7 +52,9 @@ async fn check_auth_session(state: &AppState, headers: &HeaderMap) -> serde_json
     };
 
     // Forward to Passport's /v1/session
-    let client = reqwest::Client::new();
+    let Some(client) = super::proxy::sign_in_client() else {
+        return serde_json::json!({ "authenticated": false });
+    };
     let resp = client
         .get(format!("{auth_url}/v1/get-session"))
         .header("cookie", &cookie)
@@ -83,8 +96,12 @@ async fn check_auth_session(state: &AppState, headers: &HeaderMap) -> serde_json
 }
 
 /// Resolve the authenticated caller's role (if any) from Passport.
-pub(crate) async fn session_role(state: &AppState, headers: &HeaderMap) -> Option<String> {
-    let info = check_auth_session(state, headers).await;
+pub(crate) async fn session_role(
+    state: &AppState,
+    fort: Option<&str>,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let info = check_auth_session(state, fort, headers).await;
     if info.get("authenticated") == Some(&serde_json::Value::Bool(true)) {
         info.get("role")
             .and_then(|r| r.as_str())
@@ -96,7 +113,7 @@ pub(crate) async fn session_role(state: &AppState, headers: &HeaderMap) -> Optio
 
 /// GET /api/session
 pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
-    Json(check_auth_session(&state, &headers).await)
+    Json(check_auth_session(&state, None, &headers).await)
 }
 
 /// GET /api/services or GET /forts/{fort}/api/services
@@ -104,7 +121,7 @@ pub async fn list_services(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let role = session_role(&state, &headers).await;
+    let role = session_role(&state, None, &headers).await;
     let services = scope_core::domain::filter_services_for_role(
         state.discovery.services().await,
         role.as_deref(),
@@ -119,7 +136,7 @@ pub async fn fort_services(
     Path(fort): Path<String>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let role = session_role(&state, &headers).await;
+    let role = session_role(&state, Some(&fort), &headers).await;
     let mut services = state.discovery.services().await;
     for svc in super::proxy::hosted_services(&state, &fort, &headers).await {
         if !services.iter().any(|s| s.name == svc.name) {
@@ -147,7 +164,7 @@ pub async fn fort_session(
     Path(fort): Path<String>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let result = check_auth_session(&state, &headers).await;
+    let result = check_auth_session(&state, Some(&fort), &headers).await;
 
     // If authenticated and we don't have a Pylon token yet, exchange the cookie for a JWT
     if result.get("authenticated") == Some(&serde_json::Value::Bool(true)) {

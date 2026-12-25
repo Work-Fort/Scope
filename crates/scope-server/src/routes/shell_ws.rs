@@ -67,7 +67,7 @@ async fn handle_shell_ws(mut socket: WebSocket, state: Arc<AppState>, headers: H
     let mut read_rx = state.read_tx.subscribe();
     let mut services_rx = state.services_tx.subscribe();
     let mut badge_rx = state.badge_tx.subscribe();
-    let role = super::api::session_role(&state, &headers).await;
+    let role = super::api::session_role(&state, None, &headers).await;
 
     // Send initial service list. `fort_wide`: discovery holds no hosted services,
     // which are per caller, so the shell keeps those it got from the services API.

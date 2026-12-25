@@ -20,7 +20,9 @@ pub struct AppState {
     pub proxy: ProxyHandler,
     /// Passport JWTs, per session and per fort for background work.
     pub tokens: Mutex<crate::tokens::TokenCache>,
-    /// Passport URL per fort, set when Pylon returns a passport_url redirect.
+    /// The sign-in service (Passport) URL per fort: the configured one, else the
+    /// `passport_url` Pylon names. The only source for it: a service that calls
+    /// itself `auth` is not the sign-in service.
     pub passport_urls: Mutex<HashMap<String, String>>,
     /// Prometheus counters and gauges (`/metrics`).
     pub metrics: Arc<crate::metrics::Metrics>,

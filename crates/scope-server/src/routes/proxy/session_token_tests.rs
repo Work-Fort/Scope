@@ -116,12 +116,12 @@ async fn setup_state() -> (String, Arc<AtomicUsize>, Arc<AppState>) {
     .await;
 
     let discovery = Arc::new(scope_core::infra::discovery::ServiceDiscovery::new());
-    let services: Vec<scope_core::domain::TrackedService> =
+    let mut services: Vec<scope_core::domain::TrackedService> =
         serde_json::from_value(serde_json::json!([
-            { "name": "auth", "label": "Auth", "route": "/auth", "base_url": passport, "ui": false, "connected": true },
             { "name": "echo", "label": "Echo", "route": "/echo", "base_url": echo, "ui": true, "connected": true }
         ]))
         .unwrap();
+    services.iter_mut().for_each(|s| s.from_pylon = true);
     discovery.set_services(services).await;
     let state = Arc::new(AppState {
         store: scope_core::open_store(":memory:").await.unwrap(),
@@ -133,7 +133,7 @@ async fn setup_state() -> (String, Arc<AtomicUsize>, Arc<AppState>) {
         badge_tx: broadcast::channel(4).0,
         proxy: ProxyHandler::new(),
         tokens: Default::default(),
-        passport_urls: Mutex::new(HashMap::new()),
+        passport_urls: Mutex::new(HashMap::from([("default".to_string(), passport)])),
         metrics: Default::default(),
     });
     let app = Router::new()

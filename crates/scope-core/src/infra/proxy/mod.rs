@@ -180,6 +180,7 @@ impl ProxyHandler {
             crate::infra::tls::build_reqwest_client(BUFFERED_TIMEOUT, &[]).unwrap_or_else(|e| {
                 log::warn!("falling back to default reqwest client: {e}");
                 Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
                     .timeout(BUFFERED_TIMEOUT)
                     .build()
                     .expect("failed to build HTTP client")
@@ -188,6 +189,7 @@ impl ProxyHandler {
             .unwrap_or_else(|e| {
                 log::warn!("falling back to default streaming reqwest client: {e}");
                 Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
                     .connect_timeout(connect)
                     .no_gzip()
                     .no_brotli()
@@ -249,6 +251,10 @@ impl ProxyHandler {
                 || name.to_ascii_lowercase().starts_with("sec-")
                 || is_hop_by_hop(name)
             {
+                continue;
+            }
+            // Only the token in `auth` is ever sent, never the client's own.
+            if name.eq_ignore_ascii_case("authorization") {
                 continue;
             }
             // Cookies reach only the sign-in service, and only the session token:

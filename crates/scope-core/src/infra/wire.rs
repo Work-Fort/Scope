@@ -109,7 +109,8 @@ impl From<pylonv1::ServiceEntry> for TrackedService {
             notification_sounds: sanitize_notification_sounds(e.notification_sounds),
             capabilities: e.capabilities,
             capability_base_paths: e.capability_base_paths.into_iter().collect(),
-            project_id: e.project_id.filter(|p| !p.is_empty()),
+            project_id: e.project_id,
+            from_pylon: true,
         }
     }
 }
@@ -174,11 +175,14 @@ pub fn tracked_from_manifest(
         capabilities: m.capabilities,
         capability_base_paths: m.capability_base_paths.into_iter().collect(),
         project_id: None,
+        from_pylon: false,
     }
 }
 
 /// Decodes a Pylon `GET /api/services` body (`workfort.pylon.v1.ServiceList`).
-/// An omitted `services` (ProtoJSON for "none") is an empty catalog.
+/// An omitted `services` (ProtoJSON for "none") is an empty catalog. An entry
+/// with a blank `project_id` is dropped: it is broken, and must not pass for a
+/// fort-wide service, which gets the user's token.
 pub fn decode_service_list(value: Value) -> Result<Vec<TrackedService>, WireError> {
     if !value.is_object() {
         return Err(WireError("service list is not a JSON object".into()));
@@ -187,6 +191,13 @@ pub fn decode_service_list(value: Value) -> Result<Vec<TrackedService>, WireErro
     Ok(list
         .services
         .into_iter()
+        .filter(|e| {
+            let blank = e.project_id.as_deref().is_some_and(|p| p.trim().is_empty());
+            if blank {
+                log::warn!("ignoring service {:?}: blank project_id", e.name);
+            }
+            !blank
+        })
         .map(TrackedService::from)
         .collect())
 }
@@ -523,11 +534,21 @@ mod tests {
         let list = decode_service_list(json!({ "services": [
             { "name": "rt_1", "project_id": "prj_1" },
             { "name": "flow" },
-            { "name": "odd", "project_id": "" },
+            { "name": "empty", "project_id": "" },
+            { "name": "blank", "project_id": " \t" },
+            { "name": "unset", "project_id": null },
         ]}))
         .unwrap();
-        let projects: Vec<_> = list.iter().map(|s| s.project_id.as_deref()).collect();
-        assert_eq!(projects, [Some("prj_1"), None, None]);
+        // A blank project drops the entry instead of making it fort-wide.
+        let projects: Vec<_> = list
+            .iter()
+            .map(|s| (s.name.as_str(), s.project_id.as_deref()))
+            .collect();
+        assert_eq!(
+            projects,
+            [("rt_1", Some("prj_1")), ("flow", None), ("unset", None)]
+        );
+        assert!(list.iter().all(|s| s.from_pylon));
         // The shell gets the field as Pylon sent it, and none for fort-wide.
         let v = serde_json::to_value(&list).unwrap();
         assert_eq!(v[0]["project_id"], "prj_1");
