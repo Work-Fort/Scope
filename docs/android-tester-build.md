@@ -17,6 +17,8 @@ and shows every service.
 After signing out, the app waits for a tap on **Sign In** instead of opening the
 login, which could sign straight back in.
 
+For the Google Play build of the normal app, see [android-play-store.md](android-play-store.md).
+
 ## Build the signed APK
 
 ```sh

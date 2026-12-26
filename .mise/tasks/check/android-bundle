@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check that an Android App Bundle is ready for Google Play"
+"""Checks signature, permissions, version, R8 mapping and 16 KB pages of an .aab."""
+import argparse
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+PAGE = 0x4000
+FORBIDDEN = (
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+)
+MAPPING = "BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"
+PT_LOAD, PT_GNU_RELRO = 1, 0x6474E552
+PF_W = 2
+
+
+def elf_problems(data):
+    """Why this 64-bit library fails on 16 KB pages; empty when it's fine.
+
+    Rules: https://developer.android.com/guide/practices/page-sizes#elf-alignment
+    """
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return ["not a 64-bit little-endian ELF file"]
+    phoff = struct.unpack_from("<Q", data, 0x20)[0]
+    phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+    loads, relros = [], []
+    for i in range(phnum):
+        kind, flags, _offset, vaddr, _paddr, _filesz, memsz, align = struct.unpack_from(
+            "<IIQQQQQQ", data, phoff + i * phentsize
+        )
+        if kind == PT_LOAD:
+            loads.append((vaddr, vaddr + memsz, flags, align))
+        elif kind == PT_GNU_RELRO:
+            relros.append((vaddr, vaddr + memsz))
+    problems = [] if loads else ["no LOAD segment"]
+    for start, _end, _flags, align in loads:
+        if align < PAGE or align % PAGE:
+            problems.append(f"LOAD segment at {start:#x} is aligned to {align:#x}, not {PAGE:#x}")
+    for start, end in relros:
+        # Data after RELRO on the same 16 KB page would become read-only with it.
+        shares = any(s <= start < e and e > end and f & PF_W for s, e, f, _ in loads)
+        if end % PAGE and shares:
+            problems.append(f"RELRO ends at {end:#x}, inside a 16 KB page with writable data")
+    return problems
+
+
+def fields(data):
+    """(number, value) of each field of a protobuf message."""
+
+    def varint(at):
+        value = shift = 0
+        while True:
+            byte = data[at]
+            value |= (byte & 0x7F) << shift
+            at, shift = at + 1, shift + 7
+            if byte < 0x80:
+                return value, at
+
+    at = 0
+    while at < len(data):
+        key, at = varint(at)
+        if key & 7 == 0:
+            value, at = varint(at)
+        else:
+            size, at = varint(at) if key & 7 == 2 else ({1: 8, 5: 4}[key & 7], at)
+            value, at = data[at : at + size], at + size
+        yield key >> 3, value
+
+
+def zip_alignment(config):
+    """BundleConfig.optimizations.uncompress_native_libraries.alignment; 2 is 16 KB."""
+    for number in (2, 2):
+        config = dict(fields(config)).get(number, b"")
+    return dict(fields(config)).get(2, 0)
+
+
+def build_tool(name):
+    home = os.environ.get("ANDROID_HOME") or sys.exit("ANDROID_HOME is not set")
+    found = [p for p in Path(home, "build-tools").glob(f"*/{name}")]
+    if not found:
+        sys.exit(f"no {name} in {home}/build-tools")
+    return max(found, key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.name)])
+
+
+def manifest(bundle):
+    """The manifest as aapt2 prints it. aapt2 reads APKs, so give it one in protobuf form."""
+    with tempfile.TemporaryDirectory() as tmp:
+        apk = Path(tmp, "base.apk")
+        with zipfile.ZipFile(apk, "w") as out:
+            out.writestr("AndroidManifest.xml", bundle.read("base/manifest/AndroidManifest.xml"))
+            out.writestr("resources.pb", bundle.read("base/resources.pb"))
+        return subprocess.run(
+            [build_tool("aapt2"), "dump", "xmltree", "--file", "AndroidManifest.xml", apk],
+            check=True, capture_output=True, text=True,
+        ).stdout
+
+
+def signature_problem(path):
+    # jarsigner exits with 0 for an unsigned file too.
+    run = subprocess.run(["jarsigner", "-verify", path], capture_output=True, text=True)
+    if run.returncode or "jar verified" not in run.stdout:
+        return "not signed: " + (run.stdout + run.stderr).strip()
+    return None
+
+
+def attribute(tree, name):
+    match = re.search(rf':{name}\(0x[0-9a-f]+\)=(?:"([^"]*)"|(\S+))', tree)
+    return match and (match[1] if match[1] is not None else match[2])
+
+
+def check(path, version_code, version_name):
+    problems = []
+    if problem := signature_problem(path):
+        problems.append(problem)
+    with zipfile.ZipFile(path) as bundle:
+        tree = manifest(bundle)
+        # The names are read from the whole file, so a failure to parse can't pass as "none".
+        permissions = set(re.findall(r'"(android\.permission\.[A-Z_]+)"', tree))
+        if "android.permission.INTERNET" not in permissions:
+            problems.append("could not read the permissions")
+        problems += [f"declares {p}" for p in FORBIDDEN if p in permissions]
+
+        code, name = attribute(tree, "versionCode"), attribute(tree, "versionName")
+        print(f"versionCode {code}, versionName {name}")
+        if code is None or int(code) <= 1:
+            problems.append(f"versionCode is {code}")
+        elif version_code is not None and int(code) != version_code:
+            problems.append(f"versionCode is {code}, not {version_code}")
+        if version_name is not None and name != version_name:
+            problems.append(f"versionName is {name}, not {version_name}")
+        if attribute(tree, "debuggable") == "true":
+            problems.append("debuggable")
+
+        names = bundle.namelist()
+        if MAPPING not in names or not bundle.getinfo(MAPPING).file_size:
+            problems.append("no R8 mapping")
+        if zip_alignment(bundle.read("BundleConfig.pb")) != 2:
+            problems.append("BundleConfig.pb does not ask for 16 KB zip alignment")
+
+        libraries = [n for n in names if re.fullmatch(r"[^/]+/lib/[^/]+/.+\.so", n)]
+        if not any("/arm64-v8a/" in n for n in libraries):
+            problems.append("no arm64-v8a library")
+        for library in libraries:
+            # Only 64-bit devices have 16 KB pages.
+            if library.split("/")[2] not in ("arm64-v8a", "x86_64"):
+                print(f"{library}: 32-bit, no 16 KB pages")
+                continue
+            found = elf_problems(bundle.read(library))
+            print(f"{library}: {'; '.join(found) or '16 KB pages ok'}")
+            problems += [f"{library}: {p}" for p in found]
+    return problems
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle")
+    parser.add_argument("--version-code", type=int)
+    parser.add_argument("--version-name")
+    args = parser.parse_args()
+    problems = check(args.bundle, args.version_code, args.version_name)
+    for problem in problems:
+        print(f"error: {problem}", file=sys.stderr)
+    if problems:
+        sys.exit(1)
+    print(f"{args.bundle}: ready for Google Play")
+
+
+if __name__ == "__main__":
+    main()

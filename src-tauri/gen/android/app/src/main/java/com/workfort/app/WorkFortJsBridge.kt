@@ -9,6 +9,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.text.format.DateFormat
 import android.webkit.JavascriptInterface
+import android.widget.Toast
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -194,19 +195,39 @@ class WorkFortJsBridge(private val activity: MainActivity) {
         NotificationSoundStore(activity).retain(names)
     }
 
+    /**
+     * Asks to exempt the app from battery optimization. Without the permission for that
+     * question (Google Play builds) Android ignores it silently, so the app opens the
+     * system's list instead, where the user picks the app.
+     */
     @JavascriptInterface
     fun requestBatteryOptimizationExemption() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         activity.runOnUiThread {
-            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:${activity.packageName}")
+            val canAsk = DeclaredPermissions.has(activity, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            if (canAsk) {
+                val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    .setData(Uri.parse("package:${activity.packageName}"))
+                if (tryStart(ask)) return@runOnUiThread
             }
-            try {
-                activity.startActivity(intent)
-            } catch (_: Exception) {
-                activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            if (tryStart(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) {
+                val app = activity.applicationInfo.loadLabel(activity.packageManager)
+                Toast.makeText(activity, "Show all apps, then choose $app", Toast.LENGTH_LONG).show()
+            } else {
+                // Some devices have no such list; the app's own page leads to its battery settings.
+                tryStart(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.parse("package:${activity.packageName}")),
+                )
             }
         }
+    }
+
+    private fun tryStart(intent: Intent): Boolean = try {
+        activity.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
     }
 
     @JavascriptInterface

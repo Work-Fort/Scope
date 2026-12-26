@@ -79,6 +79,14 @@ object DownloadFormat {
         if (reason.isBlank()) "Download failed" else "Download failed: $reason"
 
     /**
+     * Whether tapping a finished download may open the file itself. Android's installer
+     * silently refuses a package from an app that doesn't declare the install permission
+     * (Google Play builds), so there the tap leads to the Downloads list instead.
+     */
+    fun opensDirectly(mimeType: String, declaresInstall: Boolean): Boolean =
+        mimeType != APK_MIME || declaresInstall
+
+    /**
      * MIME type of a saved file: the server's `Content-Type` when it is specific,
      * else the extension's ([extensionLookup], e.g. `MimeTypeMap`). `.apk` is
      * always the package archive type so the installer opens it.

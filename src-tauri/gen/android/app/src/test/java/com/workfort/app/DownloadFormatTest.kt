@@ -1,7 +1,9 @@
 package com.workfort.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadFormatTest {
@@ -90,6 +92,13 @@ class DownloadFormatTest {
         assertEquals(DownloadFormat.APK_MIME, mime("WorkFort.apk", "application/octet-stream"))
         assertEquals(DownloadFormat.APK_MIME, mime("WorkFort.APK", null))
         assertEquals(DownloadFormat.APK_MIME, mime("WorkFort.apk", "application/zip"))
+    }
+
+    @Test
+    fun packagesOpenOnlyWithTheInstallPermission() {
+        assertTrue(DownloadFormat.opensDirectly(DownloadFormat.APK_MIME, declaresInstall = true))
+        assertFalse(DownloadFormat.opensDirectly(DownloadFormat.APK_MIME, declaresInstall = false))
+        assertTrue(DownloadFormat.opensDirectly("application/pdf", declaresInstall = false))
     }
 
     @Test

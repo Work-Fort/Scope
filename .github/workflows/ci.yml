@@ -91,6 +91,14 @@ jobs:
       - name: Check that only jobs without a runner are re-run
         run: bash .mise/tasks/test-rerun-unassigned
 
+  android-bundle-check:
+    name: 16 KB page check for Android libraries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test the check
+        run: python3 .mise/tasks/test-android-bundle
+
   aur-build:
     name: Build & verify AUR package
     if: github.event_name == 'pull_request'

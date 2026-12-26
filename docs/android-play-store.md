@@ -1,0 +1,212 @@
+# The WorkFort application on Google Play
+
+How to build the Android App Bundle (AAB) for `com.workfort.app`, and what to
+enter in Play Console. The public name is always "the WorkFort application" (short: WorkFort).
+
+## Build the signed bundle
+
+```sh
+git checkout v1.2.3      # a release tag
+export WORKFORT_KEYSTORE=/path/to/upload.jks
+export WORKFORT_KEYSTORE_PASSWORD=... WORKFORT_KEY_ALIAS=... WORKFORT_KEY_PASSWORD=...
+mise run build:android-play
+```
+
+It writes:
+
+- `build/workfort-play.aab`: the bundle to upload.
+- `build/workfort-play-mapping.txt`: R8's mapping, to turn stack traces back into
+  readable ones. The bundle contains it too, so Play Console finds it by itself. Keep
+  a copy with each release.
+
+The tools are the same as for the [tester build](android-tester-build.md). Keep the
+keystore out of the repository.
+
+| Variable | Effect |
+|---|---|
+| `SCOPE_VERSION=1.2.3` | Builds that version when no release tag is checked out |
+| `ANDROID_TARGETS="aarch64"` | Only these targets, for a faster trial. The default is `aarch64 armv7 x86_64` |
+
+### Version code
+
+The version code is `major * 1000000 + minor * 1000 + patch`: `1.2.3` gives `1002003`.
+Release tags only go up, so it does too. Play takes each code once: to replace a
+bundle you already uploaded, make a new release. The task refuses to run without a
+release version, and Gradle refuses to make a bundle without a version code.
+
+### Checks
+
+The build ends with `mise run check:android-bundle <file.aab>`, which fails unless the bundle:
+
+- is signed, and not debuggable
+- has the expected version code and name
+- leaves out the two permissions below
+- contains the R8 mapping
+- supports 16 KB memory pages: `LOAD` and `RELRO` segments of every 64-bit library,
+  and the zip alignment Play uses for the APKs it makes (`src-tauri/build.rs` sets the
+  linker flags, which NDK 27 doesn't do by itself)
+
+### Signing key
+
+Play App Signing signs what users install with the *app signing key*; your keystore
+only holds the *upload key*. Android refuses an update signed with another key, so
+people who installed the APK themselves can only move to the Play version if you give
+Play the key of that APK when you enrol. Otherwise they must uninstall it first.
+Decide this before the first upload.
+
+## Permissions
+
+`WORKFORT_STORE=play`, set by the build task, merges
+[`src/play/AndroidManifest.xml`](../src-tauri/gen/android/app/src/play/AndroidManifest.xml)
+over the normal manifest. Other builds keep both permissions.
+
+| Permission | Why Play builds leave it out | What the app does instead |
+|---|---|---|
+| `REQUEST_INSTALL_PACKAGES` | Play allows it only when installing packages is a core function | Tapping a downloaded `.apk` opens the Downloads list; the user installs it from there |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Play accepts it for chat apps only if they can't use Firebase Cloud Messaging (FCM) | "Disable battery optimization" opens Android's list, where the user picks WorkFort |
+
+To ask for the battery permission after all, the case would be: forts are self-hosted,
+so there is no central server that could send through FCM. Play may not accept that, and a refusal
+holds up the release. Without it, Android may delay notifications in Doze until the
+user makes the exemption in the settings.
+
+## Foreground services
+
+Play Console > App content > Foreground service permissions. Each type needs a
+description, the effect of an interruption, and a link to a video.
+
+### `remoteMessaging`: `SharkfinNotificationService`
+
+- **Use case:** Other. Play's preset, "Relay text communication to another device",
+  doesn't describe this service.
+- **Description:** "While the user is signed in, the WorkFort application keeps a
+  connection to the user's own WorkFort server (their fort) to receive chat messages,
+  mentions and approval requests, and shows them as notifications. A permanent
+  notification shows the connection. Forts are self-hosted, so no central push service
+  can deliver these messages."
+- **If deferred or interrupted:** "Messages and urgent approval requests arrive late or
+  not at all until the user opens the app."
+- **Video:**
+  1. Open the app, sign in, and allow notifications.
+  2. Pull down the notification shade: the connection notification is there.
+  3. Go to the home screen and lock the phone.
+  4. From a second device, send the reviewer account a direct message.
+  5. Show the notification arriving, and tap it to open the conversation.
+  6. Sign out: the connection notification goes away.
+
+> **Risk:** Play describes this type as continuing text messaging between a user's
+> devices, which is narrower than what the service does. If the review refuses it, the
+> alternatives are the `specialUse` type with a written reason, or FCM through a relay.
+
+### `dataSync`: `MediaDownloadService`
+
+- **Use case:** Network transfer: Upload or download.
+- **Description:** "The user taps a file in a conversation to save it. The service keeps
+  the download running when the user leaves the app, and shows its progress with a
+  Cancel button. It stops when the last download ends."
+- **If deferred or interrupted:** "The file isn't saved, and the user must start the
+  download again."
+- **Video:**
+  1. Open a conversation with a large attachment (100 MB or more).
+  2. Tap to download it.
+  3. Go to the home screen and show the progress notification.
+  4. Wait for "Saved to Downloads", and tap the notification to open the file.
+
+Keep each clip under a minute, record the Play build, and upload it as an unlisted
+video that opens without signing in.
+
+## Data safety
+
+What the app handles, as of this writing. Check it again when a release adds a
+permission, a library or a new kind of data.
+
+| Data | Where it goes |
+|---|---|
+| Fort address and name, sign-in client settings | On the device |
+| Session token, OpenID Connect (OIDC) access and refresh tokens | On the device, and sent to the fort and its sign-in server. The app's database holds them unencrypted in private app storage; the notification service's copy is encrypted with an Android Keystore key |
+| Name, email address, user ID | Received from the fort's sign-in server; shown in the app and kept on the device |
+| Password | Typed into the fort's sign-in page in the browser. Only the first administrator of a new fort types one into the app, which sends it to that fort |
+| Messages, files and other content | Exchanged with the fort. Downloads are saved to the phone |
+| Notification settings, sounds and read positions | On the device |
+
+- **Who runs the server:** the user or their organization chooses the fort. The app has no built-in server
+  and sends nothing to the developer. For forts Kazatronics runs, such as the
+  reviewers' one, Kazatronics receives that data.
+- **No third-party SDKs** for ads, analytics or crash reports, and no advertising ID.
+- **Collected or shared:** data sent off the device counts as collected, even when it
+  goes to a server the user picked. Declare name, email address, user IDs, messages, and
+  files as collected for app functionality and account management, and not shared.
+
+Settle these two before submitting:
+
+- **"Is all data encrypted in transit?"** The app uses HTTPS, but for a fort without it
+  the user can choose **Continue over HTTP** after a warning. Answer "yes" only if Play
+  builds lose that option.
+- **Android backup.** The manifest doesn't turn off `allowBackup`, so Android can include
+  the app's database, with its tokens, in the user's Google backup. Turn it off or
+  exclude the database, or cover it in the privacy policy.
+
+## App access for reviewers
+
+Play Console > App content > App access: choose "All or some functionality is
+restricted" and add:
+
+- **Name:** WorkFort sign-in
+- **Username and password:** the reviewer test login. Enter them only in Play Console,
+  never in this repository.
+- **Instructions:**
+
+  > 1. Open the WorkFort application.
+  > 2. In "Fort Address", enter https://fort.kazatronics.com and tap "Sign In".
+  > 3. The browser opens. Sign in with the username and password above.
+  > 4. The browser returns you to the app. If it doesn't, copy the address from the
+  >    browser and paste it into the app.
+  > 5. Allow notifications when asked.
+
+The reviewer account must:
+
+- work from any country, without a second factor, a VPN or an expiry date
+- have no administrator rights, and see only sample data
+- have a conversation with a large attachment, for the download service
+
+Test the login on a phone that has never had the app before each submission.
+
+## Account deletion
+
+The app can create an account: on a fort nobody has set up yet, it shows
+**Create Admin Account**. Play therefore asks for account deletion, both in the app and at a web address.
+The app has no way to delete an account today; **Sign out** only revokes the session and removes the tokens from the phone.
+
+Before submitting, either add deletion to the app or remove account creation from Play
+builds. For the web address, publish a page that:
+
+- names the WorkFort application and its developer as in the store listing
+- says how to ask for deletion: for a self-hosted fort, its administrator; for a fort
+  Kazatronics runs, a contact address
+- says what is deleted, what is kept, and for how long
+
+## Store listing checklist
+
+- [ ] App name (30 characters), short description (80) and full description (4,000)
+- [ ] Icon: 512 x 512 PNG, 32-bit with alpha, up to 1 MB
+- [ ] Feature graphic: 1024 x 500 JPEG or PNG without alpha
+- [ ] Phone screenshots: 2 to 8, 9:16 or 16:9. Four or more at 1080 x 1920 to be eligible for promotion
+- [ ] 7-inch and 10-inch tablet screenshots: 4 to 8 each, 9:16 or 16:9, sides of at least 1080 px
+- [ ] Privacy policy at a public address, matching the data safety answers
+- [ ] Account deletion address
+- [ ] Support email address
+- [ ] Category, content rating questionnaire, target audience, and ads declaration ("no ads")
+- [ ] Foreground service declarations with both videos
+- [ ] Data safety form
+- [ ] Reviewer login
+
+Screenshots must show sample data only: no real names, messages or internal addresses.
+
+## References
+
+- [Foreground service declarations](https://support.google.com/googleplay/android-developer/answer/13392821)
+- [`REQUEST_INSTALL_PACKAGES`](https://support.google.com/googleplay/android-developer/answer/12085295)
+- [Battery optimization exemptions](https://developer.android.com/training/monitoring-device-state/doze-standby#exemption-cases)
+- [16 KB pages](https://developer.android.com/guide/practices/page-sizes)
+- [Account deletion](https://support.google.com/googleplay/android-developer/answer/13327111)
+- [Store listing assets](https://support.google.com/googleplay/android-developer/answer/9866151)

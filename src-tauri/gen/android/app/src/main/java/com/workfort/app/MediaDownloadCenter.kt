@@ -1,5 +1,6 @@
 package com.workfort.app
 
+import android.Manifest
 import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -276,8 +277,12 @@ object MediaDownloadCenter {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         val downloads = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opensDirectly = DownloadFormat.opensDirectly(
+            published.mimeType,
+            DeclaredPermissions.has(ctx, Manifest.permission.REQUEST_INSTALL_PACKAGES),
+        )
         val target = when {
-            view.resolveActivity(pm) != null -> view
+            opensDirectly && view.resolveActivity(pm) != null -> view
             downloads.resolveActivity(pm) != null -> downloads
             else -> return appIntent(ctx)
         }
