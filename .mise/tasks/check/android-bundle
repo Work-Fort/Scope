@@ -93,20 +93,38 @@ def build_tool(name):
     return max(found, key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.name)])
 
 
-def xml_tree(bundle, name="AndroidManifest.xml"):
-    """An XML file of the bundle as aapt2 prints it. aapt2 reads APKs, so give it one in protobuf form."""
+def aapt2_dump(bundle, *what, file=None):
+    """What `aapt2 dump` prints. aapt2 reads APKs, so give it one in protobuf form."""
     with tempfile.TemporaryDirectory() as tmp:
         apk = Path(tmp, "base.apk")
         with zipfile.ZipFile(apk, "w") as out:
             # aapt2 opens no APK without a manifest.
             out.writestr("AndroidManifest.xml", bundle.read("base/manifest/AndroidManifest.xml"))
             out.writestr("resources.pb", bundle.read("base/resources.pb"))
-            if name != "AndroidManifest.xml":
-                out.writestr(name, bundle.read(f"base/{name}"))
+            if file:
+                out.writestr(file, bundle.read(f"base/{file}"))
         return subprocess.run(
-            [build_tool("aapt2"), "dump", "xmltree", "--file", name, apk],
+            [build_tool("aapt2"), "dump", *what, apk],
             check=True, capture_output=True, text=True,
         ).stdout
+
+
+def xml_tree(bundle, name="AndroidManifest.xml"):
+    """An XML file of the bundle as aapt2 prints it."""
+    file = None if name == "AndroidManifest.xml" else name
+    return aapt2_dump(bundle, "xmltree", "--file", name, file=file)
+
+
+def resource_files(table, reference):
+    """The files of a resource, one per configuration, from `aapt2 dump resources`.
+
+    The reference is @type/name or @0x7f...; the build tools may also move or rename files.
+    """
+    for resource in re.split(r"^\s*resource (?=0x)", table, flags=re.M)[1:]:
+        number, name = resource.split(None, 2)[:2]
+        if reference in (f"@{number}", f"@{name}"):
+            return re.findall(r"^\s*\([^)]*\) \(file\) (\S+)", resource, flags=re.M)
+    return []
 
 
 def signature_problem(path):
@@ -125,27 +143,28 @@ def attribute(tree, name):
 def backup_problems(tree, read_rules):
     """How Android could copy the app's data, with its sign-in tokens, off the device.
 
-    read_rules(name) gives the tree of the resource @xml/name, or None when it's missing.
+    read_rules(reference) gives the trees of an XML resource, one per configuration.
     """
     problems = []
     if (allowed := attribute(tree, "allowBackup")) != "false":
         problems.append(f"allowBackup is {allowed or 'not set'}, not false")
     # From Android 12, allowBackup="false" doesn't stop device-to-device transfers on every phone.
-    reference = attribute(tree, "dataExtractionRules") or ""
-    rules = read_rules(reference[5:]) if reference.startswith("@xml/") else None
-    if rules is None:
-        return problems + ["no dataExtractionRules"]
-    excluded, section = {"cloud-backup": set(), "device-transfer": set()}, None
-    for element in re.split(r"^\s*E: ", rules, flags=re.M)[1:]:
-        tag = element.split()[0]
-        if tag not in ("include", "exclude"):
-            section = tag
-        values = dict(re.findall(r'A: (domain|path)="([^"]*)"', element))
-        if tag == "exclude" and section in excluded and values.get("path") == ".":
-            excluded[section].add(values.get("domain"))
-    for section, domains in excluded.items():
-        if missing := [d for d in DOMAINS if d not in domains]:
-            problems.append(f"dataExtractionRules: {section} does not exclude {', '.join(missing)}")
+    reference = attribute(tree, "dataExtractionRules")
+    trees = read_rules(reference) if reference else []
+    if not trees:
+        return problems + ["no dataExtractionRules" + (f": {reference} not found" if reference else "")]
+    for rules in trees:
+        excluded, section = {"cloud-backup": set(), "device-transfer": set()}, None
+        for element in re.split(r"^\s*E: ", rules, flags=re.M)[1:]:
+            tag = element.split()[0]
+            if tag not in ("include", "exclude"):
+                section = tag
+            values = dict(re.findall(r'A: (domain|path)="([^"]*)"', element))
+            if tag == "exclude" and section in excluded and values.get("path") == ".":
+                excluded[section].add(values.get("domain"))
+        for section, domains in excluded.items():
+            if missing := [d for d in DOMAINS if d not in domains]:
+                problems.append(f"dataExtractionRules: {section} does not exclude {', '.join(missing)}")
     return problems
 
 
@@ -173,9 +192,9 @@ def check(path, version_code, version_name):
         if attribute(tree, "debuggable") == "true":
             problems.append("debuggable")
 
-        def rules(name):
-            file = f"res/xml/{name}.xml"
-            return xml_tree(bundle, file) if f"base/{file}" in names else None
+        def rules(reference):
+            files = resource_files(aapt2_dump(bundle, "resources"), reference)
+            return [xml_tree(bundle, file) for file in files]
 
         problems += backup_problems(tree, rules)
 
