@@ -41,6 +41,7 @@ The build ends with `mise run check:android-bundle <file.aab>`, which fails unle
 - is signed, and not debuggable
 - has the expected version code and name
 - leaves out the two permissions below
+- keeps the app's data out of Android backups and device transfers
 - contains the R8 mapping
 - supports 16 KB memory pages: `LOAD` and `RELRO` segments of every 64-bit library,
   and the zip alignment Play uses for the APKs it makes (`src-tauri/build.rs` sets the
@@ -137,14 +138,16 @@ permission, a library or a new kind of data.
   goes to a server the user picked. Declare name, email address, user IDs, messages, and
   files as collected for app functionality and account management, and not shared.
 
-Settle these two before submitting:
+- **Android backup:** off. `allowBackup="false"` stops Google backups, and
+  [`data_extraction_rules.xml`](../src-tauri/gen/android/app/src/main/res/xml/data_extraction_rules.xml)
+  also stops transfers to a new phone on Android 12 and later, so the tokens stay on the
+  device. On a new phone, users sign in again.
+
+Settle this before submitting:
 
 - **"Is all data encrypted in transit?"** The app uses HTTPS, but for a fort without it
   the user can choose **Continue over HTTP** after a warning. Answer "yes" only if Play
   builds lose that option.
-- **Android backup.** The manifest doesn't turn off `allowBackup`, so Android can include
-  the app's database, with its tokens, in the user's Google backup. Turn it off or
-  exclude the database, or cover it in the privacy policy.
 
 ## App access for reviewers
 
@@ -207,6 +210,7 @@ Screenshots must show sample data only: no real names, messages or internal addr
 - [Foreground service declarations](https://support.google.com/googleplay/android-developer/answer/13392821)
 - [`REQUEST_INSTALL_PACKAGES`](https://support.google.com/googleplay/android-developer/answer/12085295)
 - [Battery optimization exemptions](https://developer.android.com/training/monitoring-device-state/doze-standby#exemption-cases)
+- [Backup and device transfers](https://developer.android.com/identity/data/autobackup)
 - [16 KB pages](https://developer.android.com/guide/practices/page-sizes)
 - [Account deletion](https://support.google.com/googleplay/android-developer/answer/13327111)
 - [Store listing assets](https://support.google.com/googleplay/android-developer/answer/9866151)
