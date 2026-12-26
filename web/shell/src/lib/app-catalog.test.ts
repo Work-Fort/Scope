@@ -141,6 +141,19 @@ describe('isPinnedImage', () => {
     expect(isPinnedImage('localhost:5000/b')).toBe(false);
     expect(isPinnedImage('b')).toBe(false);
   });
+
+  it('accepts a tag with a digest only when both are valid', () => {
+    const digest = `@sha256:${'a'.repeat(64)}`;
+    for (const name of ['ghcr.io/a/b:0.1.0', 'localhost:5000/b:1', 'localhost:5000/b', 'ghcr.io/a/b:latest']) {
+      expect(isPinnedImage(name + digest), name).toBe(true);
+    }
+    for (const name of ['', 'ghcr.io/a/', 'ghcr.io/a/b:', 'ghcr.io/a/b:-1', `b:1${digest}`]) {
+      expect(isPinnedImage(name + digest), name).toBe(false);
+    }
+    for (const end of ['@', '@sha256:abc', `${digest}a`, digest.toUpperCase(), `@sha512:${'a'.repeat(64)}`]) {
+      expect(isPinnedImage(`ghcr.io/a/b:0.1.0${end}`), end).toBe(false);
+    }
+  });
 });
 
 describe('versions', () => {

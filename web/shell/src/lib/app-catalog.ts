@@ -153,15 +153,22 @@ function optVersion(o: Obj, key: string, path: string): string | undefined {
   return v;
 }
 
-/** True for an OCI image pinned to a version tag or a digest, never `:latest`. */
+/**
+ * True for an OCI image pinned to a version tag, a digest, or both
+ * (`repo:tag@sha256:…`). `:latest` needs a digest. Same rules as
+ * `validate_image` in src-tauri/src/local/apps.rs.
+ */
 export function isPinnedImage(image: string): boolean {
   if (/\s/.test(image)) return false;
-  if (/@sha256:[0-9a-f]{64}$/.test(image)) return true;
-  const last = image.slice(image.lastIndexOf('/') + 1);
+  const at = image.indexOf('@');
+  const name = at < 0 ? image : image.slice(0, at);
+  const last = name.slice(name.lastIndexOf('/') + 1);
   const colon = last.lastIndexOf(':');
-  if (colon <= 0) return false;
-  const tag = last.slice(colon + 1);
-  return /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag) && tag !== 'latest';
+  const tag = colon < 0 ? undefined : last.slice(colon + 1);
+  if (last === '' || colon === 0) return false;
+  if (tag !== undefined && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag)) return false;
+  if (at >= 0) return /^@sha256:[0-9a-f]{64}$/.test(image.slice(at));
+  return tag !== undefined && tag !== 'latest';
 }
 
 /** Volume names become YAML keys (`<app>-<name>`) in the generated Compose file. */

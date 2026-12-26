@@ -185,39 +185,49 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// An image pinned to a version tag or a `@sha256:` digest, never `:latest`.
+fn is_tag(tag: &str) -> bool {
+    tag.len() <= 128
+        && tag.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// An image pinned to a version tag, a `@sha256:` digest, or both
+/// (`repo:tag@sha256:…`, where the engine goes by the digest). `:latest` needs
+/// a digest.
 pub fn validate_image(image: &str) -> Result<(), String> {
     let bad = || {
         Err(format!(
             "image {image} must be pinned to a version tag or digest (never :latest)"
         ))
     };
-    if image.is_empty() || image.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if image.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return bad();
     }
-    if let Some((_, digest)) = image.rsplit_once("@sha256:") {
-        let ok = digest.len() == 64
-            && digest
-                .chars()
-                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
-        return if ok { Ok(()) } else { bad() };
-    }
-    let last = image.rsplit('/').next().unwrap_or(image);
-    let Some(colon) = last.rfind(':').filter(|&i| i > 0) else {
-        return bad();
+    let (name, digest) = match image.split_once('@') {
+        Some((name, digest)) => (name, Some(digest)),
+        None => (image, None),
     };
-    let tag = &last[colon + 1..];
-    let first_ok = tag
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-    let rest_ok = tag
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
-    if !first_ok || !rest_ok || tag.len() > 128 || tag == "latest" {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    let (repo, tag) = match last.rsplit_once(':') {
+        Some((repo, tag)) => (repo, Some(tag)),
+        None => (last, None),
+    };
+    if repo.is_empty() || !tag.is_none_or(is_tag) {
         return bad();
     }
-    Ok(())
+    let pinned = match digest {
+        Some(d) => d.strip_prefix("sha256:").is_some_and(|hex| {
+            hex.len() == 64 && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+        }),
+        None => tag.is_some_and(|t| t != "latest"),
+    };
+    if pinned {
+        Ok(())
+    } else {
+        bad()
+    }
 }
 
 /// The engine runs `linux/<arch>` (the normalized `amd64` / `arm64`).
@@ -1137,6 +1147,9 @@ mod tests {
             "localhost:5000/notes:1.0",
             &format!("ghcr.io/acme/notes@sha256:{}", "a".repeat(64)),
             &format!("ghcr.io/acme/notes:1.0@sha256:{}", "0".repeat(64)),
+            &format!("localhost:5000/notes:1.0@sha256:{}", "0".repeat(64)),
+            &format!("localhost:5000/notes@sha256:{}", "0".repeat(64)),
+            &format!("ghcr.io/acme/notes:latest@sha256:{}", "0".repeat(64)),
         ] {
             assert!(validate_image(ok).is_ok(), "{ok}");
         }
@@ -1149,6 +1162,17 @@ mod tests {
             "notes:1 0",
             "ghcr.io/acme/notes@sha256:abc",
             &format!("ghcr.io/acme/notes@sha256:{}", "A".repeat(64)),
+            "ghcr.io/acme/notes:1.0@sha256:abc",
+            "ghcr.io/acme/notes:1.0@",
+            &format!("ghcr.io/acme/notes:1.0@sha256:{}", "a".repeat(63)),
+            &format!("ghcr.io/acme/notes:1.0@sha256:{}", "a".repeat(65)),
+            &format!("ghcr.io/acme/notes:1.0@sha256:{}", "A".repeat(64)),
+            &format!("ghcr.io/acme/notes:1.0@sha512:{}", "a".repeat(64)),
+            &format!("ghcr.io/acme/notes:@sha256:{}", "a".repeat(64)),
+            &format!("ghcr.io/acme/notes:-1@sha256:{}", "a".repeat(64)),
+            &format!("ghcr.io/acme/@sha256:{}", "a".repeat(64)),
+            &format!("@sha256:{}", "a".repeat(64)),
+            &format!("notes:1.0@sha256:{0}@sha256:{0}", "a".repeat(64)),
         ] {
             assert!(validate_image(bad).is_err(), "{bad}");
         }
@@ -1399,6 +1423,25 @@ mod tests {
             .unwrap();
         let again = h.engine.created("workfort-app-notes");
         assert_eq!(again.env_value("SESSION_KEY"), Some(key.as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_tag_with_a_digest_reaches_the_engine_whole_and_is_pulled_once() {
+        let h = harness();
+        let image = format!("ghcr.io/acme/notes:1.2.0@sha256:{}", "a".repeat(64));
+        let mut s = spec(false);
+        s.container.image = image.clone();
+        for _ in 0..2 {
+            h.mgr
+                .install(&s, &AppInstallInputs::default(), &ctx(), &probe(1))
+                .await
+                .unwrap();
+            assert_eq!(h.engine.created("workfort-app-notes").image, image);
+            h.mgr.uninstall("notes", false).await.unwrap();
+        }
+        let pull = format!("pull {image}");
+        let pulls = h.engine.calls().iter().filter(|c| **c == pull).count();
+        assert_eq!(pulls, 1);
     }
 
     #[tokio::test]
