@@ -26,11 +26,11 @@ importers:
         specifier: ^2.0.5
         version: 2.0.5(solid-js@2.0.5)
       '@voidable/theme':
-        specifier: 0.65.7
-        version: 0.65.7
+        specifier: 0.66.2
+        version: 0.66.2
       '@voidable/ui':
-        specifier: 0.65.7
-        version: 0.65.7(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
+        specifier: 0.66.2
+        version: 0.66.2(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       '@workfort/proto':
         specifier: ^0.95.0
         version: 0.95.0
@@ -953,11 +953,11 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@voidable/theme@0.65.7':
-    resolution: {integrity: sha512-ZohPuPV9W55yWxlZWqggcaiiRXrdSSMl4WUgwjCTMTdgmgb7m2MRazMnvonw06oh92amfigtmvH+fHTkomI4lw==}
+  '@voidable/theme@0.66.2':
+    resolution: {integrity: sha512-NHv3kOfj0emXbXLI0Nrq0OjrUnRqCAIoSem3UX1m+2+nJjngoqx9p2wpZfj5sq8XUMTtwCBtus7+gY0bTeMmOg==}
 
-  '@voidable/ui@0.65.7':
-    resolution: {integrity: sha512-rsrcOey84IppBGz6jUmNspOlW+fekQ2lEXcJXzRCDz2muiZN8gFvOMReohQGUqPkZIe1DqxrcGXUDDu1VUBG2Q==}
+  '@voidable/ui@0.66.2':
+    resolution: {integrity: sha512-EsNIH5+TijGyMTFpfmfUMFE9M03UIQ7QY+Em0T3AYh1tg2eBvQLX39e9N5D/YQxsbFcqgFwkjGava0qhE5nUnw==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/forms': '>=19'
@@ -2574,9 +2574,9 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@voidable/theme@0.65.7': {}
+  '@voidable/theme@0.66.2': {}
 
-  '@voidable/ui@0.65.7(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))':
+  '@voidable/ui@0.66.2(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))':
     dependencies:
       lit: 3.3.2
     optionalDependencies:
