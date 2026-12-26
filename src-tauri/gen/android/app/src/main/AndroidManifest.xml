@@ -31,7 +31,13 @@
         </intent>
     </queries>
 
+    <!-- The app's database and preferences hold sign-in tokens, so none of its data may leave
+         the device. allowBackup alone doesn't stop device-to-device transfers on every
+         Android 12+ phone; dataExtractionRules does. -->
     <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:label="${appLabel}"
         android:networkSecurityConfig="@xml/network_security_config"

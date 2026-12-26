@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Test the 16 KB page check for Android libraries"
-#MISE sources=[".mise/tasks/check/android-bundle"]
+#MISE description="Test the 16 KB page and backup checks for Android bundles"
+#MISE sources=[".mise/tasks/check/android-bundle", "src-tauri/gen/android/app/src/main/AndroidManifest.xml", "src-tauri/gen/android/app/src/main/res/xml/data_extraction_rules.xml"]
 import struct
 import sys
+import xml.etree.ElementTree as ET
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 
@@ -20,11 +21,14 @@ def elf(*segments):
     return head + b"".join(struct.pack("<IIQQQQQQ", k, f, 0, v, v, m, m, a) for k, f, v, m, a in segments)
 
 
-def expect(label, data, *wanted):
-    got = bundle.elf_problems(data)
+def compare(label, got, wanted):
     if len(got) != len(wanted) or not all(w in g for w, g in zip(wanted, got)):
         sys.exit(f"test-android-bundle: {label}: want {wanted}, got {got}")
     print(f"ok: {label}")
+
+
+def expect(label, data, *wanted):
+    compare(label, bundle.elf_problems(data), wanted)
 
 
 code = (LOAD, RX, 0, 0xCFAF0, 0x4000)
@@ -37,5 +41,62 @@ expect("no segments", elf(), "no LOAD")
 expect("RELRO before writable data", elf(code, (LOAD, RW, 0xDFAF0, 0x4510, 0x4000), (RELRO, 4, 0xDFAF0, 0x1510, 1)), "RELRO ends at 0xe1000")
 expect("RELRO up to a page end", elf(code, (LOAD, RW, 0xDFAF0, 0x3510, 0x4000), (RELRO, 4, 0xDFAF0, 0x510, 1)))
 expect("RELRO fills its segment", elf(code, (LOAD, RW, 0x4680, 0x980, 0x4000), (RELRO, 4, 0x4680, 0x980, 1)))
+
+
+def tree(element, depth=0):
+    """An XML element in the form of `aapt2 dump xmltree`."""
+    pad = "  " * depth
+    lines = [f"{pad}E: {element.tag} (line=1)"]
+    for name, value in element.attrib.items():
+        if name.startswith(ANDROID):
+            # Resource IDs are made up; booleans and references are printed without quotes.
+            shown = value if value in ("true", "false") or value[0] == "@" else f'"{value}"'
+            name, value = f"{ANDROID[1:-1]}:{name[len(ANDROID):]}(0x01010000)", f'{shown} (Raw: "{value}")'
+        else:
+            value = f'"{value}" (Raw: "{value}")'
+        lines.append(f"{pad}  A: {name}={value}")
+    return "\n".join(lines + [tree(child, depth + 1) for child in element])
+
+
+def expect_backup(label, change, *wanted):
+    """Checks the app's own manifest and rules after change(application, rules)."""
+    manifest, rules = (ET.parse(f"{MAIN}/{f}").getroot() for f in ("AndroidManifest.xml", RULES))
+    change(manifest.find("application"), rules)
+    files = {"res/xml/data_extraction_rules.xml": tree(rules), "res/a1.xml": "E: data-extraction-rules (line=1)"}
+    read = lambda reference: [files[f] for f in bundle.resource_files(TABLE, reference)]
+    compare(label, bundle.backup_problems(tree(manifest), read), wanted)
+
+
+ANDROID = "{http://schemas.android.com/apk/res/android}"
+MAIN, RULES = "src-tauri/gen/android/app/src/main", "res/xml/data_extraction_rules.xml"
+# From `aapt2 dump resources`; the last two resources are made up.
+TABLE = """Proto APK
+Package name=com.workfort.app id=7f
+  type string id=01 entryCount=1
+    resource 0x7f010000 string/app_name
+      () "WorkFort" src=strings.xml:1
+  type xml id=02 entryCount=3
+    resource 0x7f020000 xml/data_extraction_rules
+      () (file) res/xml/data_extraction_rules.xml type=protoXML src=data_extraction_rules.xml:0
+    resource 0x7f020001 xml/moved
+      () (file) res/a1.xml type=protoXML
+    resource 0x7f020002 xml/variants
+      () (file) res/xml/data_extraction_rules.xml type=protoXML
+      (v31) (file) res/a1.xml type=protoXML
+"""
+ALLOW, EXTRACTION = ANDROID + "allowBackup", ANDROID + "dataExtractionRules"
+expect_backup("no backup", lambda app, rules: None)
+expect_backup("allowBackup unset", lambda app, rules: app.attrib.pop(ALLOW), "allowBackup is not set")
+expect_backup("allowBackup true", lambda app, rules: app.set(ALLOW, "true"), "allowBackup is true")
+expect_backup("no extraction rules", lambda app, rules: app.attrib.pop(EXTRACTION), "no dataExtractionRules")
+expect_backup("rules file missing", lambda app, rules: app.set(EXTRACTION, "@xml/other"), "no dataExtractionRules")
+expect_backup("rules by resource ID", lambda app, rules: app.set(EXTRACTION, "@0x7f020000"))
+expect_backup("unknown resource ID", lambda app, rules: app.set(EXTRACTION, "@0x7f020009"), "@0x7f020009 not found")
+expect_backup("not a file", lambda app, rules: app.set(EXTRACTION, "@string/app_name"), "@string/app_name not found")
+expect_backup("empty rules in a moved file", lambda app, rules: app.set(EXTRACTION, "@0x7f020001"), "cloud-backup does not", "device-transfer does not")
+expect_backup("empty rules for one configuration", lambda app, rules: app.set(EXTRACTION, "@xml/variants"), "cloud-backup does not", "device-transfer does not")
+expect_backup("no transfer rules", lambda app, rules: rules.remove(rules.find("device-transfer")), "device-transfer does not exclude root, file")
+expect_backup("database in the cloud backup", lambda app, rules: rules.find("cloud-backup/exclude[@domain='database']").set("domain", "file"), "cloud-backup does not exclude database")
+expect_backup("one file excluded", lambda app, rules: rules.find("cloud-backup/exclude[@domain='database']").set("path", "a.db"), "cloud-backup does not exclude database")
 
 print("test-android-bundle: OK")
