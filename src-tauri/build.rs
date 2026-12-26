@@ -47,6 +47,12 @@ fn main() {
             assert!(status.success(), "building {source} failed");
         }
     }
+    if target_os == "android" {
+        // Memory pages of 16 KB, which Google Play requires; the default from NDK r28 on.
+        // The second flag also ends RELRO on such a page (docs/android-play-store.md).
+        println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
+        println!("cargo:rustc-link-arg=-Wl,-z,common-page-size=16384");
+    }
     if target_os == "windows" {
         windows_build();
     } else {

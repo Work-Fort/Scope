@@ -22,6 +22,11 @@ val appVariant: Map<*, *>? = variantName.takeIf { it.isNotEmpty() }?.let {
     JsonSlurper().parse(rootProject.file("../../variants/$it.json")) as Map<*, *>
 }
 
+// WORKFORT_STORE=play builds for Google Play: src/play/AndroidManifest.xml drops the
+// permissions Play restricts. Unset builds the app people install themselves.
+val store = providers.environmentVariable("WORKFORT_STORE").orNull?.trim().orEmpty()
+if (store !in listOf("", "play")) throw GradleException("WORKFORT_STORE must be empty or play, not $store")
+
 // Release signing key, from the environment only. Without it a release APK is unsigned.
 val releaseKeystore = providers.environmentVariable("WORKFORT_KEYSTORE").orNull?.takeIf { it.isNotBlank() }
 
@@ -77,6 +82,19 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+}
+
+if (store == "play") {
+    android.sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
+}
+
+// Play takes each versionCode once and only ever a higher one. The Tauri CLI writes it to
+// tauri.properties; without that file the 1 above would end up in a bundle.
+val versionCodeSet = tauriProperties.getProperty("tauri.android.versionCode") != null
+tasks.withType<com.android.build.gradle.internal.tasks.FinalizeBundleTask>().configureEach {
+    doFirst {
+        if (!versionCodeSet) throw GradleException("No versionCode in tauri.properties: build bundles with mise run build:android-play")
     }
 }
 

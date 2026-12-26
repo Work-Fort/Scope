@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build and check the signed Android App Bundle for Google Play (docs/android-play-store.md)"
+set -euo pipefail
+
+: "${WORKFORT_KEYSTORE:?set it to the upload keystore file (docs/android-play-store.md)}"
+: "${WORKFORT_KEYSTORE_PASSWORD:?}" "${WORKFORT_KEY_ALIAS:?}" "${WORKFORT_KEY_PASSWORD:?}"
+# Gradle resolves a relative path from its own project folder.
+WORKFORT_KEYSTORE=$(realpath -e "$WORKFORT_KEYSTORE")
+export WORKFORT_KEYSTORE
+export WORKFORT_STORE=play
+unset WORKFORT_VARIANT
+
+# The release tag gives the version, and the version gives the versionCode, so each
+# release has a higher one than the last. SCOPE_VERSION overrides the tag.
+version=${SCOPE_VERSION:-$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || true)}
+version=${version#v}
+if ! [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+  echo "Check out a release tag (vX.Y.Z) or set SCOPE_VERSION; got '${version}'." >&2
+  echo "Minor and patch must stay below 1000, or versionCodes would overlap." >&2
+  exit 1
+fi
+export SCOPE_VERSION="v$version"
+code=$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
+
+# 32-bit phones, 64-bit phones, and Chromebooks. Override for a faster trial build.
+read -ra targets <<< "${ANDROID_TARGETS:-aarch64 armv7 x86_64}"
+declare -A triples=([aarch64]=aarch64-linux-android [armv7]=armv7-linux-androideabi [x86_64]=x86_64-linux-android)
+for target in "${targets[@]}"; do
+  rustup target add "${triples[$target]:?unknown target $target}"
+done
+(cd web && pnpm install --frozen-lockfile)
+
+app=src-tauri/gen/android/app
+# Also the libraries of an earlier build for other targets, which Gradle would package again.
+rm -rf "$app/build/outputs/bundle/universalRelease" "$app/build/outputs/mapping/universalRelease" \
+  "$app/src/main/jniLibs"
+./web/shell/node_modules/.bin/tauri android build --aab --target "${targets[@]}" --ci \
+  --config "{\"version\":\"$version\",\"bundle\":{\"android\":{\"versionCode\":$code}}}"
+
+aab=$app/build/outputs/bundle/universalRelease/app-universal-release.aab
+python3 .mise/tasks/check/android-bundle "$aab" --version-code "$code" --version-name "$version"
+
+mkdir -p build
+cp "$aab" build/workfort-play.aab
+cp "$app/build/outputs/mapping/universalRelease/mapping.txt" build/workfort-play-mapping.txt
+echo "Built build/workfort-play.aab and build/workfort-play-mapping.txt ($version, versionCode $code)"
