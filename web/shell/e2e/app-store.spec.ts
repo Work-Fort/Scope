@@ -6,6 +6,7 @@
  * Set `APP_STORE_SCREENSHOTS=<dir>` to save review screenshots.
  */
 import { expect, test, type Page } from '@playwright/test';
+import { expectSecretNotInMarkup } from './secret-markup';
 
 const FORT = 'home';
 const CATALOG = 'https://docs.workfort.dev/catalog.json';
@@ -150,6 +151,20 @@ for (const theme of ['dark', 'light'] as const) {
       await page.locator('[data-oidc="jwksUrl"] input').fill('http://id.lan:8080/jwks');
       await page.locator('[data-bind="library"] input').fill('/srv/library');
       await expect(page.locator('[data-compose]')).toContainText('/srv/library:/library:ro');
+
+      // The generated key is in the password field from its first render, but
+      // never in a `value` attribute, also after Show and Hide.
+      const key = page.locator('void-input[data-env="MEDIA_SIGNING_KEY"]');
+      const secret = await key.locator('input').inputValue();
+      expect(secret.length).toBeGreaterThanOrEqual(32);
+      await expectSecretNotInMarkup(key, secret);
+      const row = page.locator('.app-detail__env', { has: key });
+      await row.getByRole('button', { name: 'Show', exact: true }).click();
+      await expect(key.locator('input')).toHaveAttribute('type', 'text');
+      await row.getByRole('button', { name: 'Hide', exact: true }).click();
+      await expect(key.locator('input')).toHaveAttribute('type', 'password');
+      await expect(key.locator('input')).toHaveValue(secret);
+      await expectSecretNotInMarkup(key, secret);
       await shot(page, `${theme}-app-detail`);
       await page.locator('[data-compose]').scrollIntoViewIfNeeded();
       await shot(page, `${theme}-app-deploy`);
