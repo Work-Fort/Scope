@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run the Android app's unit tests (after an Android build, which generates Gradle files they need)"
+set -euo pipefail
+
+cd src-tauri/gen/android
+if [ ! -f tauri.settings.gradle ] || [ ! -f app/tauri.build.gradle.kts ]; then
+  echo "Build the Android app first, for example with mise run build:android-play." >&2
+  exit 1
+fi
+./gradlew --console=plain testUniversalDebugUnitTest

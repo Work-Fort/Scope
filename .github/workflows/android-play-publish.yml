@@ -1,0 +1,246 @@
+# SPDX-License-Identifier: Apache-2.0
+# Builds the signed Android App Bundle of a release tag and uploads it to Google
+# Play's internal track. Setup and first upload: docs/android-play-store.md.
+name: Android Play publish
+
+on:
+  # Tags pushed by hand. Tags made by "Release CLI" with GITHUB_TOKEN start no
+  # workflow, so that workflow dispatches this one.
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z); empty when run on a tag
+        type: string
+        default: ''
+      release_status:
+        description: Play release status; draft until the Play app itself is published
+        type: choice
+        options: [completed, draft]
+        default: completed
+      release_name:
+        description: Release name in Play Console; empty for "<version> (<versionCode>)"
+        type: string
+        default: ''
+      dry_run:
+        description: Build, check and sign in to Google, but publish nothing
+        type: boolean
+        default: true
+
+permissions: {}
+
+# Named, so that a failure inside a pipe counts too.
+defaults:
+  run:
+    shell: bash
+
+# Never interrupt an upload to Play.
+concurrency:
+  group: android-play-publish
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: Decide what to publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.commit.outputs.commit }}
+      dry_run: ${{ steps.release.outputs.dry_run }}
+      release_status: ${{ steps.release.outputs.release_status }}
+      release_name: ${{ steps.release.outputs.release_name }}
+      version_name: ${{ steps.release.outputs.version_name }}
+      version_code: ${{ steps.release.outputs.version_code }}
+    steps:
+      - name: Read the tag and options
+        id: release
+        env:
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          RELEASE_STATUS: ${{ inputs.release_status || 'completed' }}
+          RELEASE_NAME: ${{ inputs.release_name }}
+        run: |
+          # Same version rule and versionCode as .mise/tasks/build/android-play.
+          if ! [[ $TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+            echo "::error::Run this on a release tag or set the tag input (vX.Y.Z, minor and patch below 1000)."
+            exit 1
+          fi
+          version=${TAG#v}
+          code=$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
+          name=${RELEASE_NAME:-"$version ($code)"}
+          if [[ $name == *[[:cntrl:]]* ]] || ((${#name} > 50)); then
+            echo "::error::The release name must be one line of at most 50 characters."
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "dry_run=$DRY_RUN"
+            echo "release_status=$RELEASE_STATUS"
+            echo "release_name=$name"
+            echo "version_name=$version"
+            echo "version_code=$code"
+          } | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the tag is on master
+        id: commit
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          DRY_RUN: ${{ steps.release.outputs.dry_run }}
+        run: |
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$commit" origin/master; then
+            echo "$TAG ($commit) is on master."
+          elif [ "$DRY_RUN" = true ]; then
+            echo "::warning::$TAG ($commit) is not on master; publishing it would be refused."
+          else
+            echo "::error::$TAG ($commit) is not on master."
+            exit 1
+          fi
+
+  publish:
+    name: Build and publish
+    needs: decide
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: play-publish
+    permissions:
+      contents: write # attach the bundle to the GitHub Release
+      id-token: write # sign in to Google without a stored key
+    steps:
+      - name: Check the secrets and variables
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+          UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+          UPLOAD_KEY_ALIAS: ${{ vars.UPLOAD_KEY_ALIAS }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          PLAY_PUBLISH_SERVICE_ACCOUNT: ${{ vars.PLAY_PUBLISH_SERVICE_ACCOUNT }}
+        run: |
+          missing=()
+          for name in UPLOAD_KEYSTORE_BASE64 UPLOAD_KEYSTORE_PASSWORD UPLOAD_KEY_PASSWORD; do
+            [ -n "${!name}" ] || missing+=("secret $name")
+          done
+          for name in UPLOAD_KEY_ALIAS GCP_WORKLOAD_IDENTITY_PROVIDER PLAY_PUBLISH_SERVICE_ACCOUNT; do
+            [ -n "${!name}" ] || missing+=("variable $name")
+          done
+          if ((${#missing[@]})); then
+            printf '::error::Missing in the play-publish environment: %s\n' "${missing[@]}"
+            echo "See docs/android-play-store.md."
+            exit 1
+          fi
+
+      # The commit checked above, even if the tag has moved since.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.decide.outputs.commit }}
+          persist-credentials: false
+
+      # Also exports ANDROID_HOME, ANDROID_SDK_ROOT and NDK_HOME from mise.toml, in
+      # place of the runner's own SDK. No cache: other workflows could write to it.
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        with:
+          cache: false
+
+      - name: Install the Android SDK packages
+        run: |
+          printf 'y\n%.0s' {1..50} | mise exec -- sdkmanager --sdk_root="$ANDROID_HOME" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" > /dev/null
+          test -d "$NDK_HOME"
+          # The runner points these at its own, newer NDK.
+          for name in ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT; do
+            echo "$name=$NDK_HOME" >> "$GITHUB_ENV"
+          done
+
+      - name: Test the bundle check
+        run: mise run test-android-bundle
+
+      - name: Write the upload keystore
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+
+      - name: Build and check the bundle
+        env:
+          SCOPE_VERSION: ${{ needs.decide.outputs.tag }}
+          WORKFORT_KEYSTORE: ${{ runner.temp }}/upload.jks
+          WORKFORT_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+          WORKFORT_KEY_ALIAS: ${{ vars.UPLOAD_KEY_ALIAS }}
+          WORKFORT_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+        run: mise run build:android-play
+
+      - name: Delete the upload keystore
+        if: always()
+        run: |
+          keystore="$RUNNER_TEMP/upload.jks"
+          [ ! -e "$keystore" ] || shred -u "$keystore" || rm -f "$keystore"
+
+      # After the build, which generates the Gradle files these need.
+      - name: Android unit tests
+        run: mise run test-android-unit
+
+      - name: Create the checksums file
+        working-directory: build
+        run: sha256sum workfort-play.aab workfort-play-mapping.txt | tee workfort-play-SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-play-${{ needs.decide.outputs.tag }}
+          path: |
+            build/workfort-play.aab
+            build/workfort-play-mapping.txt
+            build/workfort-play-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      # On a dry run too, to prove that the sign-in works.
+      - name: Sign in to Google
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PLAY_PUBLISH_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+
+      - name: Upload to Google Play (internal track)
+        if: needs.decide.outputs.dry_run != 'true'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
+          packageName: com.workfort.app
+          releaseFile: build/workfort-play.aab
+          track: internal
+          status: ${{ needs.decide.outputs.release_status }}
+          releaseName: ${{ needs.decide.outputs.release_name }}
+          changesNotSentForReview: false
+
+      - name: Attach the bundle to the GitHub Release
+        if: needs.decide.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.decide.outputs.tag }}
+        run: |
+          if ! found=$(gh release view "$TAG" --json tagName 2>&1); then
+            if [ "$found" = "release not found" ]; then
+              echo "::warning::$TAG has no GitHub Release; the files are only in this run's artifacts."
+              exit 0
+            fi
+            echo "$found" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" --clobber build/workfort-play.aab \
+            build/workfort-play-mapping.txt build/workfort-play-SHA256SUMS.txt
