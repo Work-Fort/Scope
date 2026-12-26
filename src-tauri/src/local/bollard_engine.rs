@@ -627,6 +627,85 @@ mod tests {
         assert!(!line.contains("digests=true"), "{line}");
     }
 
+    /// A small public image by tag and multi-arch index digest.
+    const TAG_AND_DIGEST: &str = "docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028";
+
+    /// Docker and Podman both take the digest from such a reference and ignore
+    /// its tag, so the reference needs no splitting.
+    #[tokio::test]
+    async fn pulls_a_tag_with_a_digest_as_one_reference() {
+        let (engine, server) = one_request_engine("{}").await;
+        engine.pull_image(TAG_AND_DIGEST).await.unwrap();
+        drop(engine);
+        let line = server.await.unwrap();
+        let target = line.split(' ').nth(1).unwrap();
+        let url = reqwest::Url::parse(&format!("http://engine{target}")).unwrap();
+        assert!(url.path().ends_with("/images/create"), "{line}");
+        let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(query["fromImage"], TAG_AND_DIGEST);
+        assert!(query.get("tag").is_none_or(|t| t.is_empty()), "{line}");
+    }
+
+    #[tokio::test]
+    async fn inspects_a_tag_with_a_digest_as_one_reference() {
+        let (engine, server) = one_request_engine(r#"{"Id":"sha256:abc"}"#).await;
+        let id = engine.image_id(TAG_AND_DIGEST).await.unwrap();
+        assert_eq!(id.as_deref(), Some("sha256:abc"));
+        drop(engine);
+        let line = server.await.unwrap();
+        let path = format!("/images/{TAG_AND_DIGEST}/json");
+        assert!(line.contains(&path), "{line}");
+    }
+
+    /// What an app install and uninstall do with such an image, on a real
+    /// engine. The image is removed again unless it was there before.
+    #[tokio::test]
+    #[ignore = "needs an engine: set WORKFORT_TEST_ENGINE to its endpoint"]
+    async fn real_engine_runs_an_image_by_tag_and_digest() {
+        let endpoint = std::env::var("WORKFORT_TEST_ENGINE").expect("WORKFORT_TEST_ENGINE");
+        let engine = BollardEngine::connect(&endpoint).unwrap();
+        let info = engine.info().await.unwrap();
+        println!("engine: {} {}", info.flavor, info.version);
+
+        let was_there = engine.image_exists(TAG_AND_DIGEST).await.unwrap();
+        println!("present before the pull: {was_there}");
+        engine.pull_image(TAG_AND_DIGEST).await.unwrap();
+        assert!(engine.image_exists(TAG_AND_DIGEST).await.unwrap());
+        let id = engine.image_id(TAG_AND_DIGEST).await.unwrap();
+        println!("image ID: {id:?}");
+        assert!(id.is_some());
+        let (repo, digest) = TAG_AND_DIGEST.split_once(":1.37.0").unwrap();
+        let by_digest = format!("{repo}{digest}");
+        assert_eq!(engine.image_id(&by_digest).await.unwrap(), id);
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let name = format!("workfort-test-{}", now.as_nanos());
+        let mut spec = ContainerSpec::new(&name, TAG_AND_DIGEST);
+        spec.cmd = vec!["sleep".into(), "300".into()];
+        spec.labels.insert("workfort.test".into(), name.clone());
+        engine.create_container(&spec).await.unwrap();
+        let started = engine.start_container(&name).await;
+        let listed = engine.list_containers("workfort.test", &name).await;
+        let removed = engine.remove_container(&name).await;
+        started.unwrap();
+        let listed = listed.unwrap();
+        println!("container: {listed:?}");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state, "running");
+        assert_eq!(listed[0].image_id, id);
+        removed.unwrap();
+        let left = engine.list_containers("workfort.test", &name).await;
+        assert!(left.unwrap().is_empty());
+
+        if !was_there {
+            engine.remove_image(TAG_AND_DIGEST).await.unwrap();
+            assert!(!engine.image_exists(TAG_AND_DIGEST).await.unwrap());
+            assert_eq!(engine.image_id(TAG_AND_DIGEST).await.unwrap(), None);
+        }
+    }
+
     #[tokio::test]
     async fn uploading_does_not_ask_for_a_passwd_lookup() {
         let (engine, server) = one_request_engine("").await;

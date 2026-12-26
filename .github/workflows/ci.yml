@@ -166,6 +166,45 @@ jobs:
         shell: bash
         run: cargo check --locked --tests -p workfort --target "${{ matrix.check_target }}"
 
+  container-engines:
+    name: Container engine tests (Docker and Podman)
+    runs-on: ubuntu-latest
+    env:
+      ENGINE_TESTS: cargo test --locked -p workfort --lib -- --ignored --nocapture --test-threads=1 local::bollard_engine::tests::real_engine_
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: container-engines-${{ hashFiles('Cargo.lock') }}
+          restore-keys: container-engines-
+      - name: Install the desktop app's build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+          # `tauri::generate_context!` embeds web/shell/dist, which these tests don't use.
+          mkdir -p web/shell/dist
+          echo '<!doctype html>' > web/shell/dist/index.html
+      - name: Docker
+        run: |
+          docker version
+          WORKFORT_TEST_ENGINE=unix:///var/run/docker.sock $ENGINE_TESTS
+      - name: Rootless Podman
+        run: |
+          podman version
+          socket="$RUNNER_TEMP/podman.sock"
+          podman system service --time=0 "unix://$socket" &
+          trap 'kill %1' EXIT
+          for _ in $(seq 50); do [ -S "$socket" ] && break; sleep 0.2; done
+          WORKFORT_TEST_ENGINE="unix://$socket" $ENGINE_TESTS
+
   web-shell:
     name: Shell typecheck, unit & real-browser tests
     runs-on: ubuntu-latest
