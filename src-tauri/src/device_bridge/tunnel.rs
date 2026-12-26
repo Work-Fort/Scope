@@ -45,6 +45,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const HEALTHY_CONNECTION: Duration = Duration::from_secs(30);
 const NOT_READY_RECHECK: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Failed connects in a row before the fort's service list is fetched again.
+const REFRESH_SERVICES_AFTER: u32 = 2;
 
 // ── Wire frames ─────────────────────────────────────────────────────
 
@@ -708,6 +710,32 @@ async fn show_local_devices(transport: &Arc<dyn DeviceTransport>, shared: &Bridg
     check_held(transport, shared, &devices).await;
 }
 
+/// `url` as shown in errors and logs: scheme, host, port and path only, so
+/// credentials or a query in a service URL never show.
+fn display_url(url: &str) -> String {
+    let Ok(uri) = url.parse::<tungstenite::http::Uri>() else {
+        return "invalid Nexus URL".into();
+    };
+    let port = uri.port().map(|p| format!(":{p}")).unwrap_or_default();
+    format!(
+        "{}://{}{port}{}",
+        uri.scheme_str().unwrap_or("wss"),
+        uri.host().unwrap_or_default(),
+        uri.path()
+    )
+}
+
+/// [`connect`], with the URL named in the error.
+async fn connect_named(
+    url: &str,
+    token: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>, String>
+{
+    connect(url, token)
+        .await
+        .map_err(|e| format!("{}: {e}", display_url(url)))
+}
+
 /// Connects to the tunnel URL with the bearer.
 async fn connect(
     url: &str,
@@ -737,14 +765,25 @@ pub async fn supervise(
     transport: Arc<dyn DeviceTransport>,
     shared: Arc<BridgeShared>,
 ) {
+    supervise_with(state, transport, shared, MIN_BACKOFF).await
+}
+
+/// [`supervise`] with the first retry delay (shortened in tests).
+async fn supervise_with(
+    state: crate::proxy::AppState,
+    transport: Arc<dyn DeviceTransport>,
+    shared: Arc<BridgeShared>,
+    min_backoff: Duration,
+) {
     let mut enabled = shared.subscribe_enabled();
-    let mut backoff = MIN_BACKOFF;
+    let mut backoff = min_backoff;
     let mut last_failed = false;
+    let mut failed_connects = 0u32;
     loop {
         if !*enabled.borrow_and_update() {
             shared.update(|s| s.connection = ConnectionState::Disabled);
             let _ = enabled.changed().await;
-            backoff = MIN_BACKOFF;
+            backoff = min_backoff;
             continue;
         }
         show_local_devices(&transport, &shared).await;
@@ -791,8 +830,9 @@ pub async fn supervise(
 
         shared.update(|s| s.connection = ConnectionState::Connecting);
         let started = Instant::now();
-        let end = match connect(&url, &token).await {
+        let end = match connect_named(&url, &token).await {
             Ok(ws) => {
+                failed_connects = 0;
                 run_session(
                     ws,
                     transport.clone(),
@@ -802,7 +842,10 @@ pub async fn supervise(
                 )
                 .await
             }
-            Err(e) => SessionEnd::Error(e),
+            Err(e) => {
+                failed_connects = failed_connects.saturating_add(1);
+                SessionEnd::Error(e)
+            }
         };
         last_failed = matches!(end, SessionEnd::Error(_));
         match end {
@@ -819,10 +862,14 @@ pub async fn supervise(
             }
         }
         if started.elapsed() >= HEALTHY_CONNECTION {
-            backoff = MIN_BACKOFF;
+            backoff = min_backoff;
         }
         sleep_or_toggle(backoff, &mut enabled).await;
         backoff = next_backoff(backoff);
+        // Nexus may have moved: ask Pylon again before the next try.
+        if failed_connects >= REFRESH_SERVICES_AFTER && *enabled.borrow() {
+            crate::auth::refresh_fort_services(&state, FORT).await;
+        }
     }
 }
 
@@ -1200,6 +1247,108 @@ mod tests {
             connect_url("http://127.0.0.1:9600").as_deref(),
             Some("ws://127.0.0.1:9600/v1/remote-devices/connect")
         );
+    }
+
+    #[test]
+    fn display_url_leaves_out_credentials_and_query() {
+        assert_eq!(
+            display_url("wss://nexus.example.test:9600/v1/remote-devices/connect"),
+            "wss://nexus.example.test:9600/v1/remote-devices/connect"
+        );
+        assert_eq!(
+            display_url("wss://user:hunter2@nexus.example.test/connect?token=hunter2"),
+            "wss://nexus.example.test/connect"
+        );
+        assert_eq!(display_url("wss://bad host/hunter2"), "invalid Nexus URL");
+    }
+
+    /// A URL on which nothing listens.
+    async fn dead_url() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_failed_connect_names_the_url_but_not_the_token() {
+        let url = connect_url(&dead_url().await).unwrap();
+        let err = connect_named(&url, "hunter2").await.unwrap_err();
+        assert!(err.starts_with(&format!("{url}: ")), "{err}");
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn repeated_failures_pick_up_a_moved_nexus() {
+        use axum::{routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let service = |base_url: &str| {
+            serde_json::json!({
+                "name": "nexus", "label": "Nexus", "route": "/nexus",
+                "base_url": base_url, "ui": true, "connected": true
+            })
+        };
+        let old = dead_url().await;
+        let nexus = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new = format!("http://{}", nexus.local_addr().unwrap());
+
+        let pylon = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pylon_url = format!("http://{}", pylon.local_addr().unwrap());
+        let list = serde_json::json!({ "services": [service(&new)] });
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let counter = fetches.clone();
+        let app = Router::new().route(
+            "/api/services",
+            get(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let list = list.clone();
+                async move { Json(list) }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(pylon, app).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = scope_core::open_store(":memory:").await.unwrap();
+        let state =
+            crate::proxy::AppState::new("http://127.0.0.1:9", store, dir.path().to_path_buf());
+        let session = serde_json::from_value(serde_json::json!({
+            "fort_name": FORT, "server_url": pylon_url, "issuer_url": pylon_url,
+            "client_id": "c", "redirect_uri": "workfort://auth/callback",
+            "pylon_url": pylon_url, "oidc_token": "oidc"
+        }))
+        .unwrap();
+        state.store.upsert_oidc_session(&session).await.unwrap();
+        state.set_discovered_services(FORT, vec![serde_json::from_value(service(&old)).unwrap()]);
+
+        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = errors.clone();
+        let shared = Arc::new(BridgeShared::new(true, move |s| {
+            if let Some(e) = &s.error {
+                seen.lock().unwrap().push(e.clone());
+            }
+        }));
+        let transport: Arc<dyn DeviceTransport> = Arc::new(FakeTransport::with(vec![pixel("A")]));
+        let bridge = tokio::spawn(supervise_with(
+            state,
+            transport,
+            shared,
+            Duration::from_millis(10),
+        ));
+
+        let (tcp, _) = tokio::time::timeout(Duration::from_secs(10), nexus.accept())
+            .await
+            .expect("the bridge moves to the new URL")
+            .unwrap();
+        let mut ws = accept_async(tcp).await.unwrap();
+        assert!(matches!(
+            next_control(&mut ws).await,
+            ClientFrame::Register { .. }
+        ));
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+        let old_url = connect_url(&old).unwrap();
+        let errors = errors.lock().unwrap().clone();
+        assert!(!errors.is_empty());
+        assert!(errors.iter().all(|e| e.starts_with(&old_url)), "{errors:?}");
+        bridge.abort();
     }
 
     #[tokio::test]
