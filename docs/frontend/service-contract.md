@@ -317,7 +317,7 @@ resolves it with this fallback chain:
 On Android, each app gets a notification channel per urgency (critical,
 active and passive) that plays the sound of that chain; a critical
 notification without an app sound uses the shared "Critical alerts"
-channel (`workfort_critical`), which has a sound of its own. The
+channel (`workfort_critical_v2`), which has a sound of its own. The
 channel ids are versioned by the sound's content hash, so changing a sound
 replaces the channel instead of leaving stale entries in the system
 settings. A notification with an explicit `sound` that differs from its
