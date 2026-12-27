@@ -2,9 +2,10 @@
 /** Shared pieces of the Access screens. Lists show one page at a time, whatever their size. */
 import { createMemo, createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import type { ValidationIssue, ValidationReport } from '@workfort/proto';
+import type { AssertionResult, ValidationIssue, ValidationReport } from '@workfort/proto';
 import { voidOn } from '../lib/void-events';
-import { aboutHolder, matcher, number, plainMessage, type DiffGroup, type DiffLine, type Holder, type Scope, type Service, type World } from './model';
+import { aboutHolder, matcher, number, plainMessage, plural, type DiffGroup, type DiffLine, type Holder, type Scope, type Service, type World } from './model';
+import { countLines } from './source-text';
 
 const initials = (name: string) =>
   name.split(/[\s_:.-]+/).filter(Boolean).map((w) => w[0]!.toUpperCase()).slice(0, 2).join('') || '*';
@@ -67,7 +68,7 @@ export const Dialog: Component<{ title: string; class?: string; onClose: () => v
   </void-dialog>
 );
 
-export const Banner: Component<{ color?: 'info' | 'warning' | 'error'; children: JSX.Element }> = (props) => (
+export const Banner: Component<{ color?: 'info' | 'success' | 'warning' | 'error'; children: JSX.Element }> = (props) => (
   <void-banner color={props.color ?? 'info'}>
     <void-banner-description>{props.children}</void-banner-description>
   </void-banner>
@@ -298,39 +299,103 @@ export const Lines: Component<{ title: string; groups: DiffGroup[]; empty: strin
   );
 };
 
-const Messages: Component<{ color: 'warning' | 'error'; title: string; list: string[]; label: string }> = (props) => {
+/** The same for the policy's text. */
+export const SourceLines: Component<{ groups: DiffGroup[] }> = (props) => (
+  <div class="source-lines">
+    <Lines title={`Policy source: ${plural(countLines(props.groups), 'changed line')}`} groups={props.groups} empty="" />
+  </div>
+);
+
+interface Message { text: string; line?: number }
+const Messages: Component<{
+  color: 'warning' | 'error'; title: string; list: Message[]; label: string; onLine?: (line: number) => void;
+}> = (props) => {
   const pages = paged(() => props.list, 5);
   return (
     <Show when={props.list.length}>
       <Banner color={props.color}>
         <span class="strong">{props.title}</span>
-        <ul class="problems"><For each={pages.items()}>{(text) => <li>{text}</li>}</For></ul>
+        <ul class="problems"><For each={pages.items()}>{(m) => (
+          <li>
+            {m.text}
+            <Show when={props.onLine && m.line}>
+              {' '}<Button size="sm" variant="ghost" onPress={() => props.onLine!(m.line!)}>Go to line {m.line}</Button>
+            </Show>
+          </li>
+        )}</For></ul>
       </Banner>
       <Pager of={pages} label={props.label} />
     </Show>
   );
 };
-/** The caller may save, but not this change. Combine and Flow use these codes. */
-const NOT_ALLOWED = ['policy_admin_required', 'super_admin_required'];
+/** The caller may save, but not this change. Combine and Flow use the first two codes, Nexus the last. */
+const NOT_ALLOWED = ['policy_admin_required', 'super_admin_required', 'forbidden_change'];
+
+/** Where a problem is in the policy's text: its line, or else the path. A path to the draft as a whole says nothing. */
+const inSource = (i: ValidationIssue) => {
+  if (i.line) return `Line ${i.line}${i.column ? `, column ${i.column}` : ''}`;
+  return /^draft\b/.test(i.path) ? undefined : i.path || undefined;
+};
+const access = (allowed: boolean) => (allowed ? 'allowed' : 'denied');
+
+/** Every test of the policy, with failed ones first. */
+const Tests: Component<{ tests: AssertionResult[] }> = (props) => {
+  const sorted = createMemo(() => [...props.tests].sort((a, z) => Number(a.passed) - Number(z.passed)));
+  const pages = paged(sorted, 5);
+  const passed = () => props.tests.filter((t) => t.passed).length;
+  return (
+    <Show when={props.tests.length}>
+      <section>
+        <h3>{passed() === props.tests.length ? `${plural(passed(), 'test')} passed` : `${number(passed())} of ${plural(props.tests.length, 'test')} passed`}</h3>
+        <void-rows aria-label="Test results">
+          <For each={pages.items()}>
+            {(t) => (
+              <void-row>
+                <void-row-text>
+                  <span>{t.testName || `Test ${t.testIndex + 1}`}</span>
+                  <span data-void-type="caption">
+                    {t.principal}, {t.permission}{Object.entries(t.resource).map(([k, v]) => `, ${k} ${v}`).join('')}:{' '}
+                    {t.passed ? access(t.allowed) : `should be ${access(t.wantAllowed)}, but is ${access(t.allowed)}`}
+                  </span>
+                </void-row-text>
+                <void-badge color={t.passed ? 'success' : 'error'}>{t.passed ? 'Passed' : 'Failed'}</void-badge>
+              </void-row>
+            )}
+          </For>
+        </void-rows>
+        <Pager of={pages} label="Pages of tests" />
+      </section>
+    </Show>
+  );
+};
 
 /** What the service says about a draft: refusals, problems, failed tests, warnings, and comments that saving would drop. */
-export const Report: Component<{ report?: ValidationReport; place?: (path: string) => string | undefined }> = (props) => {
+export const Report: Component<{
+  report?: ValidationReport; place?: (path: string) => string | undefined;
+  /** The draft is the policy's text: says where in it, and lists every test. */
+  source?: boolean;
+  /** Goes to a line of the text. */
+  onLine?: (line: number) => void;
+}> = (props) => {
   const issues = (fits: (i: ValidationIssue) => boolean) => (props.report?.issues ?? []).filter(fits)
-    .map((i) => plainMessage(i.message || i.code, props.place?.(i.path)));
+    .map((i): Message => ({
+      text: plainMessage(i.message || i.code, props.source ? inSource(i) : props.place?.(i.path)), line: props.source ? i.line : undefined,
+    }));
   const denied = () => issues((i) => i.severity === 'error' && NOT_ALLOWED.includes(i.code));
   const problems = () => [
     ...issues((i) => i.severity === 'error' && !NOT_ALLOWED.includes(i.code)),
-    ...(props.report?.tests ?? []).filter((t) => !t.passed).map((t) => (
-      `Test ${t.testName ? `“${t.testName}”` : t.testIndex + 1} fails: ${t.principal} ${t.allowed ? 'gets' : 'loses'} ${t.permission}.`)),
+    ...(props.report?.tests ?? []).filter((t) => !t.passed).map((t): Message => (
+      { text: `Test ${t.testName ? `“${t.testName}”` : t.testIndex + 1} fails: ${t.principal} ${t.allowed ? 'gets' : 'loses'} ${t.permission}.` })),
   ];
   /** Only what can be saved: next to a refusal they would be noise. */
   const warnings = () => (denied().length || problems().length ? [] : issues((i) => i.severity === 'warning'));
   const dropped = () => props.report?.commentsDropped ?? 0;
   return (
     <>
-      <Messages color="error" title="You don’t have permission to save this." list={denied()} label="Pages of refusals" />
-      <Messages color="error" title="This can’t be saved." list={problems()} label="Pages of problems" />
-      <Messages color="warning" title="Good to know before you save:" list={warnings()} label="Pages of warnings" />
+      <Messages color="error" title="You don’t have permission to save this." list={denied()} label="Pages of refusals" onLine={props.onLine} />
+      <Messages color="error" title="This can’t be saved." list={problems()} label="Pages of problems" onLine={props.onLine} />
+      <Messages color="warning" title="Good to know before you save:" list={warnings()} label="Pages of warnings" onLine={props.onLine} />
+      <Show when={props.source}><Tests tests={props.report?.tests ?? []} /></Show>
       <Show when={dropped()}>
         <Banner color="warning">
           {dropped() === 1 ? 'One comment' : `${number(dropped())} comments`} in the policy file will be lost when you save.
@@ -341,14 +406,14 @@ export const Report: Component<{ report?: ValidationReport; place?: (path: strin
 };
 
 /** Stays at the bottom of the page while there is something to save. */
-export const ChangeBar: Component<{ count: number; onDiscard: () => void; onReview: () => void }> = (props) => (
+export const ChangeBar: Component<{ count: number; unit?: string; blocked?: boolean; onDiscard: () => void; onReview: () => void }> = (props) => (
   <Show when={props.count > 0}>
     {/* The marker keeps updates from reloading the page over the draft. */}
     <div class="change-bar" role="region" aria-label="Unsaved changes" data-wf-busy="true">
-      <span class="strong">{props.count === 1 ? '1 unsaved change' : `${number(props.count)} unsaved changes`}</span>
+      <span class="strong">{plural(props.count, props.unit ?? 'unsaved change')}</span>
       <void-actions>
         <Button variant="ghost" onPress={props.onDiscard}>Discard</Button>
-        <Button variant="filled" onPress={props.onReview}>Review and save</Button>
+        <Button variant="filled" disabled={props.blocked} onPress={props.onReview}>Review and save</Button>
       </void-actions>
     </div>
   </Show>

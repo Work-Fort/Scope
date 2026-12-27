@@ -183,6 +183,100 @@ function answerFlowRead(path: string): unknown {
   return undefined;
 }
 
+// --- Nexus, which takes its policy only as text: its rules have limits and a VM scope that the structured form can't hold.
+export const NEXUS_BASE = `/forts/${FORT}/api/nexus/v1/policy/shared`;
+export const nexusEntry = {
+  ...serviceEntry, name: 'nexus', label: 'Nexus', route: '/nexus', capability_base_paths: { 'workfort.policy.v1': '/v1/policy/shared' },
+};
+const nexusCapability = (name: string, label: string, description: string, privileged = false) => (
+  { name: `nexus:${name}`, category: 'Machines', label, description, aliases: [name], ...(privileged ? { privileged } : {}) });
+export const nexusCapabilitiesBody = {
+  service: 'nexus',
+  bundles_supported: false,
+  capabilities: [
+    nexusCapability('vm:read', 'View VMs', 'See virtual machines and their state.'),
+    nexusCapability('vm:launch', 'Launch VMs', 'Start new virtual machines.'),
+    nexusCapability('vm:delete', 'Delete VMs', 'Delete virtual machines and their disks.'),
+    nexusCapability('policy:admin', 'Administer permissions', 'Make any change to the permission policy.', true),
+  ],
+};
+/** With what an edit has to leave alone: comments, limits, a VM scope, a scoped deny, tests and a trailing comma. */
+export const nexusSource = (cpus = 8) => `// Who may use the machines. Ask Ada before changing limits.
+{
+  "groups": {
+    "group:builders": ["jonas-reed", "kaia-ito"],
+  },
+  "nexus": [
+    {
+      "principals": ["ada-chen"],
+      "capabilities": ["*"],
+    },
+    {
+      // Builders get small machines, and only their own.
+      "principals": ["group:builders"],
+      "capabilities": ["vm:read", "vm:launch", "vm:delete"],
+      "limits": {"max_vcpus": ${cpus}, "max_memory": "16GiB"},
+      "vm_scope": {"owner": "self", "tags": ["build"]},
+    },
+  ],
+  // Nobody deletes production machines.
+  "deny": [
+    {"principals": ["*"], "capabilities": ["vm:delete"], "vm_scope": {"tags": ["production"]}},
+  ],
+  "tests": [
+    {"name": "Kaia can launch", "principal": "kaia-ito", "allow": ["vm:launch"]},
+    {"name": "Kaia is no admin", "principal": "kaia-ito", "deny": ["policy:admin"]},
+  ],
+}
+`;
+const nexusPolicyBody = {
+  groups: [{ name: 'builders', members: ['jonas-reed', 'kaia-ito'] }],
+  rules: [
+    { principals: ['ada-chen'], grants: [{ permission: '*' }] },
+    { principals: ['group:builders'], grants: ['read', 'launch', 'delete'].map((a) => ({ permission: `nexus:vm:${a}` })) },
+  ],
+  service_settings: { deny: [{ principals: ['*'], capabilities: ['vm:delete'] }] },
+};
+/** Versions 1 and 2 differ only in a limit, which the structured form doesn't have. */
+const nexusVersions = [
+  { revision: '2', created_by: 'ada-chen', note: 'Bigger build machines', created_at: '2026-12-22T09:30:00Z' },
+  { revision: '1', created_by: 'ada-chen', note: 'First version', created_at: '2026-12-20T09:30:00Z' },
+];
+const nexusSnapshot = (n: number) => ({ revision: nexusVersions[2 - n], policy: nexusPolicyBody, hujson: nexusSource(n === 2 ? 8 : 4) });
+export const nexusPolicy = (canReplace = true) => ({ snapshot: nexusSnapshot(2), ...(canReplace ? { can_replace: true } : {}) });
+export const NEXUS_REFUSAL = {
+  issues: [{
+    severity: 'error', code: 'structured_draft_unsupported', path: 'draft.policy',
+    message: 'send the policy as draft.hujson: Nexus rules carry limits and scopes the structured form cannot express',
+  }],
+};
+const nexusTest = (test_index: number, test_name: string, permission: string, want: boolean, allowed: boolean) => ({
+  test_index, test_name, principal: 'kaia-ito', permission, ...(want ? { want_allowed: true } : {}),
+  ...(allowed ? { allowed: true } : {}), ...(want === allowed ? { passed: true } : {}),
+});
+/** The answer to a draft: refuses the structured form, an unknown "limit" key, and a policy that takes launching from Kaia. */
+export function nexusReport(draft: { policy?: unknown; hujson?: string }) {
+  if (draft.hujson === undefined) return NEXUS_REFUSAL;
+  const lines = draft.hujson.split('\n');
+  const bad = lines.findIndex((l) => l.includes('"limit"'));
+  if (bad >= 0) {
+    return { issues: [{ severity: 'error', code: 'invalid_policy', path: 'draft', message: 'unknown key "limit", did you mean "limits"?', line: bad + 1, column: lines[bad]!.indexOf('"limit"') + 1 }] };
+  }
+  const launches = /"capabilities": \[[^\]]*"vm:launch"/.test(draft.hujson);
+  return {
+    ...(launches ? { valid: true } : {}),
+    tests: [nexusTest(0, 'Kaia can launch', 'nexus:vm:launch', true, launches), nexusTest(1, 'Kaia is no admin', 'nexus:policy:admin', false, false)],
+  };
+}
+function answerNexusRead(path: string, canReplace: boolean): unknown {
+  if (path === '') return nexusPolicy(canReplace);
+  if (path === '/capabilities') return nexusCapabilitiesBody;
+  if (path === '/revisions') return { revisions: nexusVersions };
+  if (path === '/revisions/2') return { snapshot: nexusSnapshot(2) };
+  if (path === '/revisions/1') return { snapshot: nexusSnapshot(1) };
+  return undefined;
+}
+
 /** The answer to a read, or undefined for a path that isn't one. `url` has no origin. */
 export function answerRead(url: string, canReplace = true): unknown {
   const { pathname, searchParams } = new URL(url, 'http://fort.invalid');
@@ -192,6 +286,7 @@ export function answerRead(url: string, canReplace = true): unknown {
     return revisionsBody(Number(searchParams.get('before') ?? Infinity), Number(searchParams.get('limit') ?? 50));
   }
   if (pathname.startsWith(`${BASE}/revisions/`)) return revisionSnapshotBody(Number(pathname.split('/').at(-1)));
+  if (pathname.startsWith(NEXUS_BASE)) return answerNexusRead(pathname.slice(NEXUS_BASE.length), canReplace);
   if (pathname.startsWith(FLOW_BASE)) return answerFlowRead(pathname.slice(FLOW_BASE.length));
   if (pathname === `${HIVE}/policy/shared/bundles`) return bundlesBody;
   if (pathname === `${HIVE}/policy/bundles`) return { bundles: bundlesBody.bundles };

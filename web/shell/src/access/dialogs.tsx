@@ -8,7 +8,7 @@ import {
   addAccess, alwaysEverywhere, bundleCapabilities, byCategory, capabilityText, changeEntry, cleanScope, countChanges, entryLabel,
   findCapability, fits, isUnscoped, matcher, plainMessage, plural, scopeText, sourceName, type DiffGroup, type Entry, type Scope, type World,
 } from './model';
-import { Banner, Button, BY_NAME_ONLY, Described, Dialog, HolderPicker, Identity, Lines, Report, Search, Segments, WhereFields } from './parts';
+import { Banner, Button, BY_NAME_ONLY, Described, Dialog, HolderPicker, Identity, Lines, Report, Search, Segments, SourceLines, WhereFields } from './parts';
 import { errorText } from './state';
 
 interface EditProps { world: World; onChange: (policy: World['policy']) => void; onClose: () => void }
@@ -175,7 +175,12 @@ export class PartlySaved extends AccessError {
 
 /** Reviews changes before `onSave`, which answers with a report when the service refuses them. */
 export const ReviewDialog: Component<{
-  title: string; groups: DiffGroup[]; note?: string; hasNote?: boolean; intro?: string; action: string; back: string;
+  title: string; groups: DiffGroup[];
+  /** Changed lines of the policy's text, which can have more than `groups` shows. */
+  source?: DiffGroup[];
+  /** The draft is that text, so the report is about its lines. */
+  isSource?: boolean;
+  note?: string; hasNote?: boolean; intro?: string; action: string; back: string;
   /** Asks the service about the draft before it is saved. */
   check?: () => Promise<ValidationReport | undefined>;
   /** Who a path in the report is about. */
@@ -215,7 +220,7 @@ export const ReviewDialog: Component<{
       title={props.title} onClose={props.onClose}
       actions={<>
         <Button variant="ghost" onPress={props.onClose}>{props.back}</Button>
-        <Button variant="filled" disabled={!props.groups.length || busy() || checking() || refused() || conflict()} onPress={save}>{props.action}</Button>
+        <Button variant="filled" disabled={(!props.groups.length && !props.source?.length) || busy() || checking() || refused() || conflict()} onPress={save}>{props.action}</Button>
       </>}
     >
       <Show when={props.intro}><p class="quiet">{props.intro}</p></Show>
@@ -230,11 +235,12 @@ export const ReviewDialog: Component<{
           <div><Button onPress={() => { props.onClose(); props.onReload(); }}>Load the new version</Button></div>
         </Show>
       </Show>
-      <Report report={report()} place={props.place} />
-      <Lines
+      <Report report={report()} place={props.place} source={props.isSource} />
+      <Show when={props.groups.length || !props.source?.length}><Lines
         title={`${plural(countChanges(props.groups), 'change')} in ${plural(props.groups.length, 'place')}`}
         groups={props.groups} empty="Nothing would change."
-      />
+      /></Show>
+      <Show when={props.source?.length}><SourceLines groups={props.source!} /></Show>
       <Show when={props.hasNote}>
         <void-field label="Note" helper="Shown in the history. Optional.">
           <void-input prop:value={note()} ref={voidOn('void-input', 'void-input', (e) => setNote(e.detail.value))} />

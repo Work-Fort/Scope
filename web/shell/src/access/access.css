@@ -72,6 +72,18 @@
   border-block-start: 1px solid var(--void-color-border);
 }
 
+/* The policy's text: lines don't wrap, so that they match the numbers in the service's answers. */
+.access .source-editor textarea { font-family: var(--void-font-mono); font-size: var(--void-text-sm); line-height: 1.6; white-space: pre; overflow: auto; tab-size: 2; }
+:is(.access, .access-dialog) .source-lines :is(ins, del) {
+  padding: 0;
+  font-family: var(--void-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* Whole lines: their sign and colour say it. */
+  text-decoration: none;
+  background: none;
+}
+
 @media (max-width: 48rem) {
   :is(.access, .access-dialog) .people, :is(.access, .access-dialog) .history, :is(.access, .access-dialog) .question, :is(.access, .access-dialog) .pair { grid-template-columns: minmax(0, 1fr); }
   :is(.access, .access-dialog) .people:not([data-inside], .results) .people-detail, :is(.access, .access-dialog) .people[data-inside] .people-list { display: none; }

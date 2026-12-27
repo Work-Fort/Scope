@@ -5,7 +5,7 @@
  * screenshots.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { answerRead, bundleBody, bundlesBody, FLOW_REFUSAL, flowEntry, flowReport, FORT, HIVE, LONG_VERSION, serviceEntry } from '../src/access/fixture';
+import { answerRead, bundleBody, bundlesBody, FLOW_REFUSAL, flowEntry, flowReport, FORT, HIVE, LONG_VERSION, NEXUS_BASE, nexusEntry, nexusPolicy, nexusReport, nexusSource, serviceEntry } from '../src/access/fixture';
 
 const SHOTS = process.env.ACCESS_SHOTS;
 const EDITOR = `/forts/${FORT}/access/service/combine`;
@@ -417,6 +417,108 @@ for (const theme of ['dark', 'light'] as const) {
       expect(writes.filter((w) => w.path.endsWith('/rollback')).at(-1)!.body).toEqual({ revision: '1', base_revision: '2', note: 'Roll back to version 1' });
     });
   }
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  for (const [device, viewport] of [['desktop', { width: 1280, height: 860 }], ['phone', { width: 390, height: 844 }]] as const) {
+    test(`Nexus’s policy is edited as text, with limits and scopes kept (${device}, ${theme})`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await stub(page, theme, nexusEntry);
+      let theirs: string | undefined;
+      await page.route((u) => u.pathname === NEXUS_BASE, (r) => {
+        if (r.request().method() !== 'GET' || !theirs) return r.fallback();
+        const { snapshot } = nexusPolicy();
+        return r.fulfill({ json: { can_replace: true, snapshot: { ...snapshot, hujson: theirs, revision: { revision: '3', created_by: 'mira-okafor' } } } });
+      });
+      const writes = await writable(page, (w) => {
+        if (w.path.endsWith('/validate')) return { json: { report: nexusReport(w.body.draft) } };
+        if (w.path.endsWith('/rollback')) return { json: { saved: true, report: { valid: true } } };
+        if (w.body.base_revision === '2') return { status: 409, json: { title: 'Conflict', status: 409, detail: 'stale revision' } };
+        return { json: { saved: true, revision: { revision: '4' }, report: { valid: true } } };
+      });
+      const picture = async (name: string) => {
+        expect(await noSideways(page), name).toBe(true);
+        await shot(page, `nexus-${name}-${device}-${theme}`);
+      };
+      await page.goto(`/forts/${FORT}/access/service/nexus`);
+      await expect(page.getByText('You can’t change access on this tab')).toBeVisible();
+      await expect(page.getByRole('button', { name: /Add access|Remove|Change where/ })).toHaveCount(0);
+      for (const name of ['Access', 'Who can do this?', 'History', 'Advanced (HuJSON)']) await expect(page.getByRole('tab', { name })).toBeVisible();
+      await picture('access');
+      await page.getByRole('tab', { name: 'Who can do this?' }).click();
+      await expect(page.getByText('This leaves out settings that only the full policy text has')).toBeVisible();
+      await picture('checker');
+      await page.getByRole('tab', { name: 'Access', exact: true }).click();
+      await page.getByRole('button', { name: 'Open Advanced (HuJSON)' }).click();
+      const box = page.getByRole('textbox', { name: 'Policy source' });
+      await expect(box).toHaveValue(nexusSource());
+      await picture('source');
+
+      await box.fill(nexusSource().replace('"limits"', '"limit"'));
+      await page.getByRole('button', { name: 'Check for problems' }).click();
+      await expect(page.getByText('Line 15, column 7: unknown key "limit"')).toBeVisible();
+      await page.getByRole('button', { name: 'Go to line 15' }).click();
+      await expect(box).toBeFocused();
+      expect(await box.evaluate((e: HTMLTextAreaElement) => e.value.slice(e.selectionStart, e.selectionEnd))).toContain('"limit": {');
+      await picture('problem');
+
+      await box.fill(nexusSource().replace('"vm:launch", ', ''));
+      await page.getByRole('button', { name: 'Check for problems' }).click();
+      const failed = page.getByText('should be allowed, but is denied');
+      await expect(failed).toBeVisible();
+      await failed.scrollIntoViewIfNeeded();
+      await picture('test-failed');
+
+      const mine = nexusSource().replace('"max_vcpus": 8', '"max_vcpus": 32');
+      await box.fill(mine);
+      await page.getByRole('button', { name: 'Review and save' }).click();
+      const review = dialogOf(page, 'Review changes to Nexus');
+      const save = review.getByRole('button', { name: 'Save changes' });
+      await expect(review).toContainText('2 tests passed');
+      await review.getByRole('textbox', { name: 'Note' }).fill('More cores');
+      await picture('review');
+      theirs = nexusSource().replace('16GiB', '64GiB');
+      await save.click();
+      await expect(review).toContainText('Someone else changed this in the meantime');
+      await expect(save).toBeDisabled();
+      await picture('conflict');
+      await review.getByRole('button', { name: 'Load the new version' }).click();
+      await expect(page.getByText('mira-okafor saved version 3 while you were editing.')).toBeVisible();
+      await expect(box).toHaveValue(mine);
+      await expect(page.getByRole('button', { name: 'Review and save' })).toBeDisabled();
+      await picture('newer-version');
+      await page.getByRole('button', { name: 'Keep my draft and compare' }).click();
+      await page.getByRole('button', { name: 'Review and save' }).click();
+      await expect(review).toContainText('64GiB');
+      await save.click();
+      await expect(page.getByRole('region', { name: 'Unsaved changes' })).toBeHidden();
+      await expect(review).toBeHidden();
+      expect(writes.filter((w) => w.method === 'PUT').map((w) => w.body)).toEqual([
+        { draft: { hujson: mine }, base_revision: '2', note: 'More cores' },
+        { draft: { hujson: mine }, base_revision: '3' },
+      ]);
+
+      await page.getByRole('tab', { name: 'History' }).click();
+      await page.getByRole('listitem').filter({ hasText: 'Version 1' }).click();
+      await page.getByRole('button', { name: 'Roll back to this version' }).click();
+      const back = dialogOf(page, 'Roll back Nexus to version 1');
+      await expect(back).toContainText('"max_vcpus": 4');
+      await picture('rollback');
+      await back.getByRole('button', { name: 'Roll back' }).click();
+      await expect(back).toBeHidden();
+      expect(writes.find((w) => w.path.endsWith('/rollback'))!.body).toEqual({ revision: '1', base_revision: '3', note: 'Roll back to version 1' });
+    });
+  }
+  test(`the policy’s text is read-only without permission (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await stub(page, theme, nexusEntry);
+    await page.route((u) => u.pathname === NEXUS_BASE, (r) => r.fulfill({ json: nexusPolicy(false) }));
+    await page.goto(`/forts/${FORT}/access/service/nexus`);
+    await page.getByRole('tab', { name: 'Advanced (HuJSON)' }).click();
+    await expect(page.getByRole('textbox', { name: 'Policy source' })).toHaveAttribute('readonly');
+    await expect(page.getByRole('button', { name: /Check for problems|Review and save/ })).toHaveCount(0);
+    await shot(page, `nexus-read-only-${theme}`);
+  });
 }
 
 test('saving waits until the service has checked the changes', async ({ page }) => {
