@@ -6,7 +6,7 @@ import {
   ProvisioningStepState, PublicationApprovalMode, RepoVisibility,
 } from '@workfort/proto';
 import {
-  applyEvent, audienceText, choicesFor, emptyDraft, grantFor, newerRun, planGaps, resourceRoute, slugify, sourceProblems, targetFor, urlProblem, wideningOf,
+  applyEvent, audienceText, choicesFor, emptyDraft, grantFor, newerRun, planGaps, resourceRoute, slugify, sourceProblems, targetFor, urlProblem, wideningOf, withoutLead,
   type Draft,
 } from './model';
 
@@ -52,17 +52,39 @@ describe('publication and merge policy', () => {
   it('are independent: neither changes the other', () => {
     for (const publication of ['off', 'ask', 'lead'] as const) {
       for (const [merge, policy] of [['lead', MergePolicy.LEAD_APPROVES], ['human', MergePolicy.HUMAN_ONLY]] as const) {
-        const { repository } = choicesFor(draft({ ...IMPORT, publication, merge }), {});
+        const { repository } = choicesFor(draft({ ...IMPORT, leadsProject: true, publication, merge }), {});
         expect(repository?.mergePolicy).toBe(policy);
         expect(repository?.publicationApprovalMode).toBe(publication === 'lead' ? PublicationApprovalMode.LEAD_REVIEWED : PublicationApprovalMode.HUMAN_EACH_CHANGE);
       }
     }
   });
+  it('an ordinary project has no Lead of the project, and a person merges', () => {
+    const choices = choicesFor(draft(), {});
+    expect(choices.agents?.map((a) => a.isProjectLead)).toEqual([false, false]);
+    expect(choices.repository?.mergePolicy).toBe(MergePolicy.HUMAN_ONLY);
+  });
+  it('a Lead merges only as the Lead of the project', () => {
+    for (const part of [{ leadsProject: false }, { lead: false, leadsProject: true }]) {
+      const d = draft({ ...IMPORT, publication: 'ask', merge: 'lead', ...part });
+      expect(choicesFor(d, {}).repository?.mergePolicy).toBe(MergePolicy.HUMAN_ONLY);
+      expect(grantFor(d)?.userEligibility).toBe(ForgeGrantEligibility.OWNER_ONLY);
+    }
+    expect(withoutLead(draft({ publication: 'lead', merge: 'lead' }))).toEqual({ publication: 'off', merge: 'human' });
+    expect(withoutLead(draft({ publication: 'ask', merge: 'lead' }))).toEqual({ merge: 'human' });
+  });
+  it('a fork’s content comes from the original, whoever can see the fork', () => {
+    for (const visibility of [RepoVisibility.PUBLIC, RepoVisibility.PRIVATE]) {
+      const { repository } = choicesFor(draft(FORK), { grant: forkGrant(RepoVisibility.PUBLIC, visibility) });
+      expect(repository?.source).toEqual({ case: 'publicUrl', value: FORK.upstreamUrl });
+    }
+    const source = create(CreateImportSourceResponseSchema, { importRef: 'imp_1' });
+    expect(choicesFor(draft(FORK), { grant: forkGrant(RepoVisibility.PRIVATE), source }).repository?.source).toEqual({ case: 'importRef', value: 'imp_1' });
+  });
   it('a fork never gets the right to merge, and always says that upstream decides', () => {
     const d = draft({ ...FORK, merge: 'lead' });
     expect(grantFor(d)?.allowedActions).not.toContain(ForgeGrantAction.MERGE);
     expect(grantFor(d)?.userEligibility).toBe(ForgeGrantEligibility.OWNER_ONLY);
-    expect(grantFor({ ...d, publication: 'lead' })?.userEligibility).toBe(ForgeGrantEligibility.PROJECT_LEADS);
+    expect(grantFor({ ...d, publication: 'lead', leadsProject: true })?.userEligibility).toBe(ForgeGrantEligibility.PROJECT_LEADS);
     expect(choicesFor(d, { grant: forkGrant() }).repository?.mergePolicy).toBe(MergePolicy.UPSTREAM_ONLY);
   });
   it('pins a fork by what Combine verified, with the base branch of the person first', () => {
@@ -70,8 +92,8 @@ describe('publication and merge policy', () => {
     expect(targetFor(draft({ ...FORK, baseRef: 'next' }), forkGrant())?.upstreamBaseRef).toBe('next');
   });
   it('gives no standing consent without a Lead of the project or without a board', () => {
-    for (const part of [{ lead: false }, { leadsProject: false }, { board: false }]) {
-      expect(choicesFor(draft({ ...FORK, publication: 'lead', ...part }), { grant: forkGrant() }).repository?.publicationApprovalMode).toBe(PublicationApprovalMode.HUMAN_EACH_CHANGE);
+    for (const part of [{ lead: false }, { leadsProject: false }, { board: false }] as Array<Partial<Draft>>) {
+      expect(choicesFor(draft({ ...FORK, publication: 'lead', leadsProject: true, ...part }), { grant: forkGrant() }).repository?.publicationApprovalMode).toBe(PublicationApprovalMode.HUMAN_EACH_CHANGE);
     }
   });
   it('a new GitHub repository that isn’t published to can only be created and read', () => {
@@ -81,11 +103,13 @@ describe('publication and merge policy', () => {
 
 describe('the preview', () => {
   it('stops when Flow left out that an agent leads the project', () => {
-    const plan = planned(draft());
-    expect(planGaps(draft(), plan)).toEqual([]);
+    const led = draft({ leadsProject: true });
+    const plan = planned(led);
+    expect(planGaps(led, plan)).toEqual([]);
     plan.choices!.agents[0]!.isProjectLead = false;
-    expect(planGaps(draft(), plan)).toHaveLength(1);
-    expect(planGaps(draft({ leadsProject: false }), plan)).toEqual([]);
+    expect(planGaps(led, plan)).toHaveLength(1);
+    // Flow with Proto 0.103 can set up what doesn't need such a Lead.
+    expect(planGaps(draft(), plan)).toEqual([]);
   });
   it('stops when the account can’t publish to a repository that exists', () => {
     const plan = planned(draft(FORK), { grant: forkGrant() });

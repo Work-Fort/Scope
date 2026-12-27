@@ -14,9 +14,9 @@ import { services } from '../stores/services';
 import { createTeam, listRoles, listRuns, listTemplates, newKey, planProject, ProvisioningFailure, startRun } from './api';
 import { ForgeAccess } from './forge-access';
 import {
-  audienceText, availabilityText, canPublishFrom, choicesFor, componentProblems, emptyDraft, grantFor, hasRepository, kindName, MERGE_TEXT,
+  audienceText, availabilityText, canPublishFrom, choicesFor, componentProblems, emptyDraft, grantFor, hasProjectLead, hasRepository, kindName, MERGE_TEXT,
   planGaps, plural, projectProblems, publishes, repoName, runState, slugify, sourceProblems, standingConsent, visibilityName, wantsRemote,
-  wideningOf, type Access, type Draft, type Mode, type Problems,
+  wideningOf, withoutLead, type Access, type Draft, type Mode, type Problems,
 } from './model';
 import { Button, errorText, Facts, failureText, Notice, Options, Part, Text } from './parts';
 import { RunView } from './run';
@@ -379,10 +379,10 @@ const SourcePage: Component<PageProps & TokenProps & { combine: boolean; onMode:
       </Show>
     </Show>
     <Show when={props.draft.mode === 'fork'}>
-      <Text label="Original repository" name="upstreamUrl" type="url" value={props.draft.upstreamUrl} error={props.problems.upstreamUrl} placeholder="https://github.com/project/repo" helper="Pull requests are opened here." onInput={(upstreamUrl) => props.onChange({ upstreamUrl })} />
+      <Text label="Original repository" name="upstreamUrl" type="url" value={props.draft.upstreamUrl} error={props.problems.upstreamUrl} placeholder="https://github.com/project/repo" helper="The code comes from here, and pull requests are opened here." onInput={(upstreamUrl) => props.onChange({ upstreamUrl })} />
       <Text label="Your fork" name="forkUrl" type="url" value={props.draft.forkUrl} error={props.problems.forkUrl} placeholder="https://github.com/you/repo" helper="Branches are pushed here. Combine checks with GitHub that it is a fork of the original." onInput={(forkUrl) => props.onChange({ forkUrl })} />
       <Text label="Base branch" name="baseRef" value={props.draft.baseRef} placeholder="The original’s default branch" helper="Leave it empty for the default branch, such as main or master." onInput={(baseRef) => props.onChange({ baseRef })} />
-      <TokenField token={props.token} onToken={props.onToken} problems={props.problems} about="Needs write access to your fork, and the right to open pull requests." />
+      <TokenField token={props.token} onToken={props.onToken} problems={props.problems} about="Needs write access to your fork, and the right to read the original and open pull requests there." />
     </Show>
   </section>
 );
@@ -460,6 +460,8 @@ const TeamPage: Component<PageProps & { fort: string; directory?: TeamDirectory;
 
 // --- 3. Components and policies ---------------------------------------------------
 
+const NEEDS_LEAD = 'Needs a Lead agent with “Lead of this project” turned on.';
+
 const ComponentsPage: Component<PageProps & TokenProps & { combine: boolean; chat: boolean; roles: RoleRecord[]; templates: WorkflowTemplate[] }> = (props) => {
   const d = () => props.draft;
   const role = (label: string, name: 'leadRole' | 'devRole') => (
@@ -511,12 +513,12 @@ const ComponentsPage: Component<PageProps & TokenProps & { combine: boolean; cha
       </Part>
       <Part
         name="lead" title="Lead agent" about="Plans and reviews. Sleeps until it is needed." on={d().lead}
-        onChange={(lead) => props.onChange({ lead, ...(!lead && d().publication === 'lead' ? { publication: 'off' as const } : {}) })}
+        onChange={(lead) => props.onChange({ lead, ...(lead ? {} : withoutLead(d())) })}
       >
         {role('Lead’s role', 'leadRole')}
         <Part
-          name="leadsProject" title="Lead of this project" about="Lets it use the rights that a project’s Lead has. The policies below still decide what it may do." on={d().leadsProject}
-          onChange={(leadsProject) => props.onChange({ leadsProject, ...(!leadsProject && d().publication === 'lead' ? { publication: 'off' as const } : {}) })}
+          name="leadsProject" title="Lead of this project" about="Needed if it may publish or merge. The policies below still decide what it may do." on={d().leadsProject}
+          onChange={(leadsProject) => props.onChange({ leadsProject, ...(leadsProject ? {} : withoutLead(d())) })}
         />
       </Part>
       <Part name="dev" title="Dev agent" about="Writes code, always on its own branches. Sleeps until it is needed." on={d().dev} onChange={(dev) => props.onChange({ dev })}>
@@ -536,8 +538,8 @@ const ComponentsPage: Component<PageProps & TokenProps & { combine: boolean; cha
               { value: 'ask', title: 'Ask me about each change', about: 'A person approves every branch and pull request before it is published.', disabled: !canPublishFrom(d()) },
               {
                 value: 'lead', title: 'A Lead may publish after review',
-                about: d().lead && d().leadsProject ? 'Standing consent to push branches and to open pull requests, without asking each time.' : 'Needs a Lead agent that is the Lead of this project.',
-                disabled: !canPublishFrom(d()) || !d().lead || !d().leadsProject,
+                about: hasProjectLead(d()) ? 'Standing consent to push branches and to open pull requests, without asking each time.' : NEEDS_LEAD,
+                disabled: !canPublishFrom(d()) || !hasProjectLead(d()),
               },
             ]}
           />
@@ -557,7 +559,10 @@ const ComponentsPage: Component<PageProps & TokenProps & { combine: boolean; cha
           }>
             <Options
               label="Merging into the main branch" name="merge" value={d().merge} onChange={(v) => props.onChange({ merge: v as Draft['merge'] })}
-              options={([['lead', MergePolicy.LEAD_APPROVES], ['human', MergePolicy.HUMAN_ONLY]] as const).map(([value, policy]) => ({ value, ...MERGE_TEXT[policy]! }))}
+              options={[
+                { value: 'lead', ...MERGE_TEXT[MergePolicy.LEAD_APPROVES]!, ...(hasProjectLead(d()) ? {} : { about: NEEDS_LEAD, disabled: true }) },
+                { value: 'human', ...MERGE_TEXT[MergePolicy.HUMAN_ONLY]! },
+              ]}
             />
           </Show>
         </section>

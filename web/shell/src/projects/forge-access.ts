@@ -37,7 +37,8 @@ export class ForgeAccess {
   async ensure(d: Draft): Promise<Access> {
     const grant = await this.ensureGrant(d);
     const url = d.mode === 'import' && d.sourcePrivate ? d.sourceUrl
-      : d.mode === 'fork' && grant?.target?.visibility !== RepoVisibility.PUBLIC ? d.forkUrl
+      // The content comes from the original. The fork is only where branches are pushed.
+      : d.mode === 'fork' && grant?.target?.upstreamVisibility !== RepoVisibility.PUBLIC ? d.upstreamUrl
       : '';
     return { grant, source: await this.ensureSource(url.trim(), d.teamId) };
   }

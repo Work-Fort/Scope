@@ -22,7 +22,7 @@ import {
 export interface Answer { status: number; body: unknown }
 export interface Call { method: string; path: string; body: any }
 
-const { SUCCEEDED, RUNNING, PENDING, FAILED_RETRYABLE, WAITING_FOR_USER } = ProvisioningStepState;
+const { SUCCEEDED, RUNNING, PENDING, FAILED_RETRYABLE, WAITING_FOR_USER, CANCELLED } = ProvisioningStepState;
 const answer = <S extends DescMessage>(schema: S, init: MessageInitShape<S>, status = 200): Answer =>
   ({ status, body: toWireJson(schema, create(schema, init)) });
 export const refuse = (status: number, code: ProvisioningErrorCode, message: string): Answer =>
@@ -129,7 +129,7 @@ export class FakeFort {
       case 'POST /flow/v1/project-provisionings/:run/cancel':
         read(CancelProjectProvisioningRequestSchema);
         run!.retained = [create(ProjectProvisioningRunSchema, { retained: [{ service: 'combine', kind: 'repository', id: 'r1', name: 'tide-map', reason: RetentionReason.NEVER_REMOVED }] }).retained[0]!];
-        this.set(run!, {}, ProvisioningRunState.CANCELLED);
+        this.set(run!, Object.fromEntries(run!.steps.filter((s) => s.state !== SUCCEEDED).map((s) => [s.stepId, CANCELLED])), ProvisioningRunState.CANCELLED);
         return answer(CancelProjectProvisioningResponseSchema, { run });
       case 'GET /flow/v1/instances/ins_1/publication-policy': return answer(PublicationPolicySchema, this.policy);
       case 'GET /flow/v1/instances/ins_1/merge-policy': return answer(InstanceMergePolicySchema, { mergePolicy: this.merge, revision: 1n });

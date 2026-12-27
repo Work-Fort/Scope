@@ -44,7 +44,7 @@ export interface Draft {
   templateId: string;
   lead: boolean;
   leadRole: string;
-  /** Hive's explicit assignment. A role or a name never stands for it. */
+  /** Hive's explicit assignment. A role or a name never stands for it. Off at first: Flow needs Proto 0.104 for it. */
   leadsProject: boolean;
   dev: boolean;
   devRole: string;
@@ -56,7 +56,7 @@ export const emptyDraft = (): Draft => ({
   mode: 'new', remote: false, remoteOwner: '', remoteVisibility: 'private', sourceUrl: '', sourcePrivate: false,
   upstreamUrl: '', forkUrl: '', baseRef: '', name: '', slug: '', slugEdited: false, teamId: '',
   repository: true, repoAudience: 'team', channel: true, channelAudience: 'team', board: true, templateId: '',
-  lead: true, leadRole: '', leadsProject: true, dev: true, devRole: '', publication: 'off', merge: 'human',
+  lead: true, leadRole: '', leadsProject: false, dev: true, devRole: '', publication: 'off', merge: 'human',
 });
 
 /** The part of the draft that decides which access Combine needs. */
@@ -65,8 +65,13 @@ export const wantsRemote = (d: Draft) => d.mode === 'new' && d.repository && d.r
 /** A fork always has a place to publish to. A managed repository only once the person opted in. */
 export const publishes = (d: Draft) => d.mode === 'fork' || (canPublishFrom(d) && d.publication !== 'off');
 export const canPublishFrom = (d: Draft) => d.board && (d.mode !== 'new' || wantsRemote(d));
+export const hasProjectLead = (d: Draft) => d.lead && d.leadsProject;
 /** Standing consent is for a Lead of the project, on a board. */
-export const standingConsent = (d: Draft) => canPublishFrom(d) && d.publication === 'lead' && d.lead && d.leadsProject;
+export const standingConsent = (d: Draft) => canPublishFrom(d) && d.publication === 'lead' && hasProjectLead(d);
+/** Without a Lead of the project, only a person merges. */
+export const leadMerges = (d: Draft) => d.mode !== 'fork' && d.merge === 'lead' && hasProjectLead(d);
+/** What is no longer possible once the project has no Lead. */
+export const withoutLead = (d: Draft): Partial<Draft> => ({ merge: 'human', ...(d.publication === 'lead' ? { publication: 'off' } : {}) });
 
 const SLUG = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/;
 export const slugify = (name: string) =>
@@ -147,7 +152,7 @@ export function grantFor(d: Draft): GrantInit | undefined {
   }
   const write = publishes(d) ? [PUSH_BRANCH, OPEN_PULL_REQUEST, MERGE] : [];
   // A Lead that merges, merges on the forge too.
-  const leads = standingConsent(d) || (publishes(d) && d.merge === 'lead');
+  const leads = standingConsent(d) || (publishes(d) && leadMerges(d));
   const userEligibility = leads ? ForgeGrantEligibility.PROJECT_LEADS : ForgeGrantEligibility.OWNER_ONLY;
   if (wantsRemote(d)) {
     return {
@@ -216,7 +221,7 @@ export function choicesFor(d: Draft, access: Access): ChoicesInit {
   const source = (): NonNullable<ChoicesInit['repository']>['source'] => {
     if (access.source) return { case: 'importRef', value: access.source.importRef };
     if (d.mode === 'new') return { case: 'empty', value: { upstream: wantsRemote(d) ? `${d.remoteOwner.trim()}/${d.slug}` : '' } };
-    return { case: 'publicUrl', value: (d.mode === 'fork' ? d.forkUrl : d.sourceUrl).trim() };
+    return { case: 'publicUrl', value: (d.mode === 'fork' ? d.upstreamUrl : d.sourceUrl).trim() };
   };
   return {
     teamId: d.teamId,
@@ -227,7 +232,7 @@ export function choicesFor(d: Draft, access: Access): ChoicesInit {
         name: d.slug,
         source: source(),
         audience: REPO_SCOPE[d.repoAudience],
-        mergePolicy: d.mode === 'fork' ? MergePolicy.UPSTREAM_ONLY : d.merge === 'lead' ? MergePolicy.LEAD_APPROVES : MergePolicy.HUMAN_ONLY,
+        mergePolicy: d.mode === 'fork' ? MergePolicy.UPSTREAM_ONLY : leadMerges(d) ? MergePolicy.LEAD_APPROVES : MergePolicy.HUMAN_ONLY,
         publicationTarget: targetFor(d, access.grant),
         publicationApprovalMode: standingConsent(d) ? PublicationApprovalMode.LEAD_REVIEWED : PublicationApprovalMode.HUMAN_EACH_CHANGE,
         forgeGrantId: access.grant?.grantId ?? '',

@@ -2,10 +2,10 @@
 /**
  * Creating and importing a project in a real browser, with Flow, Hive and
  * Combine replaced by `FakeFort`. Set `PROJECT_SCREENSHOTS=<dir>` to also save a
- * screenshot of every page at desktop and phone width.
+ * screenshot of every page at desktop and phone width, dark and light.
  */
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { MergePolicy, ProvisioningErrorCode, ProvisioningRunState, ProvisioningStepState, PublicationApprovalMode, PublicationPolicySchema } from '@workfort/proto';
+import { MergePolicy, ProvisioningErrorCode, ProvisioningRunState, ProvisioningStepState, PublicationApprovalMode, PublicationPolicySchema, RepoVisibility } from '@workfort/proto';
 import { create } from '@bufbuild/protobuf';
 import { FakeFort, refuse, TOKEN } from '../src/projects/fake-fort.fixture';
 import { FORT, ShellHarness } from './harness';
@@ -53,7 +53,10 @@ async function shot(page: Page, name: string): Promise<void> {
     // The page scrolls inside the shell: make the window as tall as its content.
     const tall = await page.locator('.project-wizard').evaluate((el) => el.scrollHeight);
     await page.setViewportSize({ width, height: Math.max(height, tall + 80) });
-    await page.screenshot({ path: `${SHOTS}/${name}-${label}.png` });
+    for (const theme of ['dark', 'light'] as const) {
+      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
+      await page.screenshot({ path: `${SHOTS}/${name}-${label}-${theme}.png`, animations: 'disabled' });
+    }
   }
   await page.setViewportSize(size);
 }
@@ -82,8 +85,12 @@ test('a new project: every choice in sight, then live progress to the links', as
   await next(page);
 
   await expect(page.locator('[data-policy="publication"]')).toHaveCount(0);
-  await option(page, 'merge', 'lead').click();
+  // A Lead merges only once it is made the Lead of the project.
+  await expect(page.locator('[data-options="merge"] .project-option--on')).toHaveAttribute('value', 'human');
+  await expect(option(page, 'merge', 'lead')).toHaveAttribute('disabled', '');
   await shot(page, '3-components');
+  await part(page, 'leadsProject').click();
+  await option(page, 'merge', 'lead').click();
   await next(page, 'Preview');
 
   await expect(facts(page, 'project')).toContainText('Everyone in the team: 4 people, 2 agents');
@@ -143,6 +150,8 @@ test('import: the token goes to Combine only, and publishing starts off', async 
 
   // Opting in asks Combine for the right to write, and only then.
   await next(page, 'Back');
+  await expect(option(page, 'publication', 'lead')).toHaveAttribute('disabled', '');
+  await part(page, 'leadsProject').click();
   await option(page, 'publication', 'lead').click();
   await shot(page, 'import-3-components');
   await next(page, 'Preview');
@@ -186,9 +195,50 @@ test('fork: verified repositories, upstream decides, and a public audience has t
   await start(page).click();
   await expect(page).toHaveURL(/\?run=/);
   expect(fort.fake.sent('POST', '/flow/v1/project-plans')[0].choices.repository).toMatchObject({
-    public_url: 'https://github.com/ada/tide-map', merge_policy: 'MERGE_POLICY_UPSTREAM_ONLY', publication_approval_mode: 'PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE',
+    public_url: 'https://github.com/sea/tide-map', merge_policy: 'MERGE_POLICY_UPSTREAM_ONLY', publication_approval_mode: 'PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE',
     publication_target: { upstream_repo_id: '101', fork_repo_id: '202', fork_verified: true, upstream_base_ref: 'main' },
   });
+});
+
+test('fork of a private original: Combine reads the original, not the fork', async ({ page }) => {
+  const fort = new Fort(page, 'web');
+  fort.fake.visibility = { ...fort.fake.visibility, upstream: RepoVisibility.PRIVATE, fork: RepoVisibility.PRIVATE };
+  await fort.open();
+  await option(page, 'mode', 'fork').click();
+  await field(page, 'upstreamUrl').fill('https://github.com/sea/tide-map');
+  await field(page, 'forkUrl').fill('https://github.com/ada/tide-map');
+  await field(page, 'token').fill(TOKEN);
+  await next(page);
+  await team(page);
+  await next(page);
+  await next(page, 'Preview');
+  await expect(facts(page, 'project')).toContainText('sea/tide-map, private, read as ada-gh');
+  await shot(page, 'fork-private-4-preview');
+  expect(fort.fake.sent('POST', '/combine/api/v1/import-sources').map((b) => b.source_url)).toEqual(['https://github.com/sea/tide-map']);
+  expect(fort.fake.sent('POST', '/flow/v1/project-plans')[0].choices.repository).toMatchObject({ import_ref: expect.stringMatching(/^imp_/) });
+});
+
+test('a Flow that drops the Lead of the project sets up an ordinary project, and blocks one that needs it', async ({ page }) => {
+  const fort = new Fort(page, 'web');
+  fort.fake.onPlan = (plan) => { for (const a of plan.choices!.agents) a.isProjectLead = false; };
+  await fort.open();
+  await next(page);
+  await team(page, 'Tide Map');
+  await next(page);
+  await next(page, 'Preview');
+  await expect(page.locator('[data-notice="blocked"]')).toHaveCount(0);
+  await expect(start(page)).not.toHaveAttribute('disabled', '');
+  await next(page, 'Back');
+  await part(page, 'leadsProject').click();
+  await option(page, 'merge', 'lead').click();
+  await next(page, 'Preview');
+  await expect(page.locator('[data-notice="blocked"]')).toContainText('Lead of a project');
+  await expect(start(page)).toHaveAttribute('disabled', '');
+  await next(page, 'Back');
+  await part(page, 'leadsProject').click();
+  await expect(page.locator('[data-options="merge"] .project-option--on')).toHaveAttribute('value', 'human');
+  await next(page, 'Preview');
+  await expect(start(page)).not.toHaveAttribute('disabled', '');
 });
 
 test('a blocked audience can’t be started and says why', async ({ page }) => {
@@ -250,6 +300,7 @@ test('another device finds the unfinished setup, retries a step and confirms ano
   await other.getByRole('button', { name: 'Cancel the setup' }).click();
   await other.locator('[data-cancel]').getByRole('button', { name: 'Cancel the setup' }).click();
   await expect(other.locator('[data-run-state]')).toHaveText('Cancelled');
+  await expect(other.locator('[data-step="repository"] void-state')).toHaveText('Cancelled');
   await expect(other.locator('[data-retained]')).toContainText('A setup never removes this.');
   await shot(other, 'resume-cancelled');
 });

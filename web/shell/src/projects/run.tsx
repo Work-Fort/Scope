@@ -251,7 +251,7 @@ const Confirmation: Component<{
         )}
       </Show>
       <Show when={renewing()}>
-        <Text label="Repository address" name="renewUrl" type="url" value={url()} onInput={setUrl} placeholder="https://github.com/owner/repo" />
+        <Text label="Repository address" name="renewUrl" type="url" value={url()} onInput={setUrl} placeholder="https://github.com/owner/repo" helper="The repository that is imported. When you contribute through a fork, that is the original." />
         <Text label="GitHub token" name="renewToken" type="password" value={token()} onInput={setToken} helper="Goes to Combine only, and is deleted after the import." />
         <div class="project-actions"><Button size="sm" variant="filled" disabled={asking()} onPress={renew}>Use this access</Button></div>
       </Show>

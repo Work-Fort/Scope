@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RepoVisibility } from '@workfort/proto';
 import { FakeFort, TOKEN } from './fake-fort.fixture';
 import { ForgeAccess } from './forge-access';
 import { emptyDraft, type Draft } from './model';
@@ -29,16 +30,26 @@ describe('ForgeAccess', () => {
     expect((await access.ensure(fork())).grant).toBe(first.grant);
     expect(fort.sent('POST', GRANTS)).toHaveLength(1);
     expect(fort.sent('POST', GRANTS)[0].user_eligibility).toBe('FORGE_GRANT_ELIGIBILITY_OWNER_ONLY');
-    await access.ensure(fork({ publication: 'lead' }));
+    await access.ensure(fork({ publication: 'lead', leadsProject: true }));
     expect(fort.sent('POST', GRANTS)[1].user_eligibility).toBe('FORGE_GRANT_ELIGIBILITY_PROJECT_LEADS');
     expect(revoked(fort)).toEqual([first.grant!.grantId]);
   });
-  it('reads a private fork with the person’s access', async () => {
-    expect((await access.ensure(fork())).source).toBeUndefined();
-    fort.visibility.fork = 1;
-    access.setToken(`${TOKEN}2`);
-    expect((await access.ensure(fork())).source?.importRef).toBeTruthy();
-    expect(fort.sent('POST', SOURCES)[0]).toMatchObject({ source_url: 'https://github.com/ada/map', team_id: 't1' });
+  it('needs no access to read a public original, also when the fork is private', async () => {
+    for (const visibility of [RepoVisibility.PUBLIC, RepoVisibility.PRIVATE]) {
+      fort.visibility.fork = visibility;
+      access.setToken(`${TOKEN}${visibility}`);
+      expect((await access.ensure(fork())).source).toBeUndefined();
+    }
+    expect(fort.sent('POST', GRANTS)).toHaveLength(2);
+    expect(fort.sent('POST', SOURCES)).toHaveLength(0);
+  });
+  it('reads an original that isn’t known to be public with the person’s access, and never the fork', async () => {
+    for (const upstream of [RepoVisibility.PRIVATE, RepoVisibility.INTERNAL, RepoVisibility.UNSPECIFIED]) {
+      fort.visibility.upstream = upstream;
+      access.setToken(`${TOKEN}${upstream}`);
+      expect((await access.ensure(fork())).source?.importRef).toBeTruthy();
+      expect(fort.sent('POST', SOURCES).at(-1)).toMatchObject({ source_url: 'https://github.com/sea/map', team_id: 't1' });
+    }
   });
   it('sends the same key again after a lost answer', async () => {
     fort.override[`POST ${GRANTS}`] = () => { delete fort.override[`POST ${GRANTS}`]; return { status: 502, body: {} }; };
