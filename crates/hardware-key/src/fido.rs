@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::piv::{command, Pin};
-use crate::transport::{ApduTransport, Cancel, CtapTransport};
+use crate::transport::{ApduTransport, Cancel, CtapTransport, SystemFido};
 use crate::{Error, Result};
 
 /// Not a domain name, so no web page can use or imitate this credential.
@@ -61,12 +61,13 @@ pub struct Assertion {
 /// What the key signs: this request, in this revision, with this challenge and
 /// exactly this content.
 pub fn client_data_hash(binding_digest: &[u8; 32], approval: &Approval) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update((DOMAIN.len() as u32).to_be_bytes());
-    hash.update(DOMAIN);
-    hash.update(approval.challenge);
-    hash.update(binding_digest);
-    hash.finalize().into()
+    Sha256::digest(client_data(binding_digest, approval)).into()
+}
+
+/// What [`client_data_hash`] hashes, for a system that wants to hash it itself.
+fn client_data(binding_digest: &[u8; 32], approval: &Approval) -> Vec<u8> {
+    let len = (DOMAIN.len() as u32).to_be_bytes();
+    [&len, DOMAIN, &approval.challenge, binding_digest].concat()
 }
 
 /// The verifier's check. The app runs it too, before it reports a success.
@@ -174,6 +175,24 @@ pub(crate) fn assert(
         signature: bytes(3).ok_or(Error::Device(0))?,
     };
     verify(key, client_data_hash, &assertion)?;
+    Ok(assertion)
+}
+
+/// The same approval through the system's own FIDO2 service, which asks for the
+/// PIN and the touch. Its answer has to pass the same check.
+pub(crate) fn assert_by_system(
+    system: &mut dyn SystemFido,
+    key: &FidoKey,
+    binding_digest: &[u8; 32],
+    approval: &Approval,
+    cancel: &Cancel,
+    dispatch: impl FnOnce() -> Result<()>,
+) -> Result<Assertion> {
+    cancel.check()?;
+    let client_data = client_data(binding_digest, approval);
+    dispatch()?;
+    let assertion = system.assert(&key.credential_id, &client_data, cancel)?;
+    verify(key, &Sha256::digest(&client_data).into(), &assertion)?;
     Ok(assertion)
 }
 

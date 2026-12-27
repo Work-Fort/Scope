@@ -20,7 +20,7 @@ use hardware_key::{
 use support::pki::{self, Pki, DAY};
 use support::secrets::{Secrets, Sops, OTHER_SECRET, SECRET};
 use support::service::{Service, TestClock};
-use support::virtual_fido::{Hid, Nfc, VirtualFido};
+use support::virtual_fido::{Hid, Nfc, System, VirtualFido};
 use support::virtual_piv::{Usb, VirtualPiv};
 use support::{pin, Touch, NOW, PIN};
 
@@ -603,6 +603,68 @@ fn fido_works_with_the_older_pin_protocol() {
         );
         b.run(0, 0, PIN).unwrap();
     }
+}
+
+/// Approves through a system that asks for the PIN itself, as Windows does.
+fn run_by_system(b: &mut Bench, enrolled: usize, connected: usize) -> Result<()> {
+    let prepared = b.ceremony.prepare(&id(), enrolled)?;
+    let consent = prepared.consent();
+    let cancel = Cancel::default();
+    b.fido[connected].cancel = cancel.clone();
+    let mut system = System(&mut b.fido[connected]);
+    let device = Device::SystemFido(&mut system);
+    b.ceremony
+        .execute(prepared, consent, device, pin(""), &cancel)
+}
+
+#[test]
+fn the_system_may_ask_for_the_pin_of_an_approval() {
+    let mut b = Bench::new(What::Approve, Via::Usb);
+    assert_eq!(run_by_system(&mut b, 0, 1), Err(Error::WrongKey));
+    b.touch(Touch::Cancelled);
+    assert_eq!(run_by_system(&mut b, 0, 0), Err(Error::Cancelled));
+    b.touch(Touch::TimesOut);
+    assert_eq!(run_by_system(&mut b, 0, 0), Err(Error::TouchTimeout));
+    assert!(b.delivered().is_empty());
+    b.touch(Touch::Given);
+    run_by_system(&mut b, 0, 0).unwrap();
+    assert!(matches!(b.delivered()[..], [Outcome::Approved { .. }]));
+    assert_eq!(run_by_system(&mut b, 0, 0), Err(Error::AlreadyDone));
+    assert_eq!(b.key_uses(), 1);
+
+    // The answer has to pass the same check as over CTAP2.
+    let mut b = Bench::new(What::Approve, Via::Usb);
+    b.fido[0].skips_verification = true;
+    assert!(matches!(
+        run_by_system(&mut b, 0, 0),
+        Err(Error::Rejected(_))
+    ));
+
+    // A lost answer is never asked for again.
+    let mut b = Bench::new(What::Approve, Via::Usb);
+    b.touch(Touch::Removed);
+    assert_eq!(run_by_system(&mut b, 0, 0), Err(Error::OutcomeUnknown));
+    b.touch(Touch::Given);
+    assert_eq!(run_by_system(&mut b, 0, 0), Err(Error::OutcomeUnknown));
+    assert_eq!(b.key_uses(), 1);
+
+    // It only stands for FIDO2.
+    for what in [What::Sign, What::Unlock] {
+        let mut b = Bench::new(what, Via::Usb);
+        assert!(matches!(
+            run_by_system(&mut b, 0, 0),
+            Err(Error::Unsupported(_))
+        ));
+        assert_eq!(b.key_uses(), 0);
+    }
+}
+
+#[test]
+fn a_key_never_gets_an_empty_pin() {
+    each(|b| {
+        assert!(matches!(b.run(0, 0, ""), Err(Error::Rejected(_))));
+        assert_eq!((b.pins_seen(), b.key_uses()), (0, 0));
+    });
 }
 
 #[test]

@@ -283,7 +283,8 @@ impl Ceremony {
         self.set(&prepared.id, Status::Failed(Error::Cancelled.code()));
     }
 
-    /// Asks the key, once, and hands over the result.
+    /// Asks the key, once, and hands over the result. The PIN is empty only for
+    /// [`Device::SystemFido`].
     pub fn execute(
         &self,
         prepared: Prepared,
@@ -315,6 +316,9 @@ impl Ceremony {
         let id = &prepared.id;
         if consent.digest != prepared.digest || consent.key != prepared.key {
             return Err(Error::Stale("the approval was for something else"));
+        }
+        if pin.bytes().is_empty() && !matches!(device, Device::SystemFido(_)) {
+            return Err(Error::Rejected("no PIN was typed"));
         }
         cancel.check()?;
         self.settle(id)?;
@@ -370,6 +374,18 @@ impl Ceremony {
                 Ok(Outcome::Approved {
                     credential_id: key.credential_id.clone(),
                     client_data_hash: hash,
+                    authenticator_data: assertion.authenticator_data,
+                    signature: assertion.signature,
+                })
+            }
+            (Operation::Approve { approval, keys }, Device::SystemFido(system)) => {
+                let key = &keys[prepared.key];
+                let digest = &prepared.digest;
+                let assertion =
+                    fido::assert_by_system(system, key, digest, approval, cancel, dispatch)?;
+                Ok(Outcome::Approved {
+                    credential_id: key.credential_id.clone(),
+                    client_data_hash: fido::client_data_hash(digest, approval),
                     authenticator_data: assertion.authenticator_data,
                     signature: assertion.signature,
                 })
