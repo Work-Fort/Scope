@@ -156,7 +156,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
     const dialog = lendDialog(page, 'Lend Pixel 8');
     await expect(dialog.locator('[data-lend-count]')).toHaveText('Showing 5 of 1,200 agents. Search to find the others.');
-    await expect(dialog.getByRole('radio', { name: '1 hour' })).toBeChecked();
+    await expect(dialog.getByRole('radio', { name: '1 day' })).toBeChecked();
     await dialog.getByRole('searchbox').fill('scope lead 7');
     await expect(dialog.locator('void-radio').first()).toContainText('Scope Lead 7Scope team. Asleep; lending wakes it.');
     await dialog.locator('void-radio').first().click();
@@ -177,8 +177,8 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(loan(page, 'B')).toHaveText('Not lent to anyone');
     expect(await leaseCalls(page)).toEqual([
       { cmd: 'wake', path: '/forts/default/api/hive/v1/agents/agent-360/wake' },
-      { cmd: 'lend_device', deviceId: 'rdev_B', vmId: 'vm-new', jobId: null, seconds: 3600 },
-      { cmd: 'extend_device_loan', deviceId: 'rdev_B', leaseId: 'l2', seconds: 3600 },
+      { cmd: 'lend_device', deviceId: 'rdev_B', vmId: 'vm-new', jobId: null, seconds: 86400 },
+      { cmd: 'extend_device_loan', deviceId: 'rdev_B', leaseId: 'l2', seconds: 86400 },
       { cmd: 'take_back_device', deviceId: 'rdev_B' },
     ]);
   });
@@ -196,7 +196,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await dialog.getByRole('button', { name: 'Lend to flow-wi_7ca92196-1' }).click();
     await expect(loan(page, 'C')).toHaveText(/^Lent to /);
     expect(await leaseCalls(page)).toEqual([
-      { cmd: 'lend_device', deviceId: 'rdev_C', vmId: null, jobId: 'flow-wi_7ca92196-1', seconds: 3600 },
+      { cmd: 'lend_device', deviceId: 'rdev_C', vmId: null, jobId: 'flow-wi_7ca92196-1', seconds: 86400 },
     ]);
   });
 }
@@ -212,6 +212,32 @@ test('a sleeping agent that the user may not wake can’t be picked', async ({ p
   await expect(dialog.locator('void-radio').first()).toHaveAttribute('value', 'agent-3');
   await shot(page, 'lend-5-asleep-dark');
 });
+
+// The app's default and smallest window heights (`tauri.conf.json`).
+for (const height of [768, 600]) {
+  test.describe(`window ${height}px high`, () => {
+    test.use({ viewport: { width: 1024, height } });
+    test('every duration shows in Settings and, without scrolling, in the Lend dialog', async ({ page }) => {
+      await openSettings(page, 'dark');
+      const setting = page.locator('[data-device-bridge-duration]');
+      await setting.scrollIntoViewIfNeeded();
+      await expect(setting.getByRole('radio')).toHaveText(['30 min', '1 hour', '4 hours', '1 day', '7 days']);
+      await expect(setting.getByRole('radio', { name: '1 day' })).toBeChecked();
+      await setting.getByRole('radio', { name: '4 hours' }).click();
+      await expect(setting.getByRole('radio', { name: '4 hours' })).toBeChecked();
+      await shot(page, `lend-8-settings-${height}-dark`);
+
+      await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
+      const dialog = lendDialog(page, 'Lend Pixel 8');
+      await expect(dialog.locator('void-radio')).toHaveCount(5);
+      const duration = dialog.locator('void-segmented-control', { hasText: '7 days' });
+      await shot(page, `lend-9-dialog-${height}-dark`);
+      await expect(duration).toBeInViewport({ ratio: 1 });
+      await expect(dialog.getByText(/^Until /)).toBeInViewport({ ratio: 1 });
+      await expect(duration.getByRole('radio', { name: '4 hours' })).toBeChecked();
+    });
+  });
+}
 
 test.describe('narrow window', () => {
   test.use({ viewport: { width: 390, height: 844 } });

@@ -10,6 +10,7 @@ const desktop = vi.hoisted(() => ({
   setDeviceBridgeEnabled: vi.fn(),
   takeBackDevice: vi.fn(),
   extendDeviceLoan: vi.fn(),
+  setTrayLoanMinutes: vi.fn(),
   requests: [] as Array<(r: DeviceBridgeRequest) => void>,
   listeners: [] as Array<(s: DeviceBridgeStatus) => void>,
 }));
@@ -21,6 +22,7 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   setDeviceBridgeEnabled: desktop.setDeviceBridgeEnabled,
   takeBackDevice: desktop.takeBackDevice,
   extendDeviceLoan: desktop.extendDeviceLoan,
+  setTrayLoanMinutes: desktop.setTrayLoanMinutes,
   listenTauri: async (event: string, handler: never) => {
     if (event === 'workfort://device-bridge-request') desktop.requests.push(handler);
     else desktop.listeners.push(handler);
@@ -32,6 +34,7 @@ const lending = vi.hoisted(() => ({ loadAgents: vi.fn(), loadJobs: vi.fn(), mayW
 vi.mock('../lib/lending', async (importOriginal) => ({ ...(await importOriginal<typeof import('../lib/lending')>()), ...lending }));
 
 const { default: DeviceBridgeSettings, deviceBridgeCaption } = await import('./device-bridge-settings');
+const { getPreference, installPreferencesBridge, patchPreference, resetPreferencesForTests } = await import('../lib/preferences');
 const { onOpenSettingsRequest } = await import('../stores/settings-request');
 const { toasts } = await import('../stores/toasts');
 
@@ -112,6 +115,10 @@ describe('DeviceBridgeSettings', () => {
   };
 
   beforeEach(() => {
+    localStorage.clear();
+    resetPreferencesForTests();
+    installPreferencesBridge();
+    desktop.setTrayLoanMinutes.mockReset().mockResolvedValue(undefined);
     desktop.isDesktop = true;
     desktop.listeners = [];
     desktop.requests = [];
@@ -185,7 +192,7 @@ describe('DeviceBridgeSettings', () => {
     expect(toasts().some((t) => t.message === 'Could not change the device bridge')).toBe(true);
   });
 
-  it('lends a phone to an agent found by search, for an hour unless told otherwise', async () => {
+  it('lends a phone to an agent found by search, for a day unless told otherwise', async () => {
     lending.loadAgents.mockResolvedValue(agents(1200));
     await mount();
     await show(pixel());
@@ -199,7 +206,7 @@ describe('DeviceBridgeSettings', () => {
     expect([...dialog()!.querySelectorAll('void-radio')].map((r) => r.getAttribute('value'))).toEqual(['a1199']);
     await pick('a1199');
     await press('Lend to Agent 1199');
-    expect(lending.lend).toHaveBeenCalledWith('rdev_1', expect.objectContaining({ id: 'a1199' }), 60, expect.any(AbortSignal));
+    expect(lending.lend).toHaveBeenCalledWith('rdev_1', expect.objectContaining({ id: 'a1199' }), 1440, expect.any(AbortSignal));
     expect(dialog()).toBeNull();
   });
 
@@ -259,8 +266,55 @@ describe('DeviceBridgeSettings', () => {
     await press('Extend the loan of Pixel 5');
     expect(dialog()!.textContent).toMatch(/scope-dev has it until/);
     await press('Extend');
-    expect(desktop.extendDeviceLoan).toHaveBeenCalledWith('rdev_1', 'l1', 3600);
+    expect(desktop.extendDeviceLoan).toHaveBeenCalledWith('rdev_1', 'l1', 86_400);
     expect(dialog()).toBeNull();
+  });
+
+  const durations = (within: Element) => within.querySelector('void-segmented-control:has([value="1440"])') as HTMLElement & { value: string };
+  const setting = () => document.querySelector('[data-device-bridge-duration]');
+
+  it('shows every loan duration, a day when unset, and tells the tray', async () => {
+    await mount();
+    expect([...durations(setting()!).children].map((o) => o.textContent)).toEqual(['30 min', '1 hour', '4 hours', '1 day', '7 days']);
+    expect(durations(setting()!).value).toBe('1440');
+    expect(desktop.setTrayLoanMinutes.mock.calls).toEqual([[1440]]);
+    await flip(false);
+    expect(setting()).toBeNull();
+  });
+
+  it('keeps the chosen loan duration and starts both dialogs with it', async () => {
+    lending.loadAgents.mockResolvedValue(agents(1));
+    await mount();
+    await show(pixel());
+    durations(setting()!).dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value: '240' } }));
+    await settle();
+    expect(getPreference('scope')).toEqual({ defaultLoanMinutes: 240 });
+    expect(durations(setting()!).value).toBe('240');
+    expect(desktop.setTrayLoanMinutes).toHaveBeenLastCalledWith(240);
+
+    await press('Lend Pixel 5 to…');
+    expect(durations(dialog()!).value).toBe('240');
+    await pick('a0');
+    await press('Lend to Agent 0');
+    expect(lending.lend).toHaveBeenCalledWith('rdev_1', expect.anything(), 240, expect.any(AbortSignal));
+
+    await show(lent());
+    await press('Extend the loan of Pixel 5');
+    expect(durations(dialog()!).value).toBe('240');
+    expect(durations(dialog()!).children).toHaveLength(5);
+    await press('Extend');
+    expect(desktop.extendDeviceLoan).toHaveBeenCalledWith('rdev_1', 'l1', 14_400);
+  });
+
+  it('follows a loan duration set on another device', async () => {
+    await mount();
+    await patchPreference('scope', { defaultLoanMinutes: 30 });
+    await settle();
+    expect(durations(setting()!).value).toBe('30');
+    expect(desktop.setTrayLoanMinutes).toHaveBeenLastCalledWith(30);
+    // Another preference of the shell isn't the tray's business.
+    await patchPreference('scope', { sidebarWidths: { chat: 300 } });
+    expect(desktop.setTrayLoanMinutes).toHaveBeenCalledTimes(2);
   });
 
   it('does what the tray menu asks for', async () => {

@@ -22,7 +22,8 @@ export const DURATIONS = [
   { value: '30', label: '30 min' }, { value: '60', label: '1 hour' }, { value: '240', label: '4 hours' },
   { value: '1440', label: '1 day' }, { value: '10080', label: '7 days' },
 ];
-export const DEFAULT_MINUTES = '60';
+/** Until the user picks another in Settings (`loan-duration.ts`). */
+export const DEFAULT_MINUTES = '1440';
 /** Nexus's limit for a loan, from now. */
 export const MAX_LOAN_MS = 7 * 24 * 60 * 60_000;
 

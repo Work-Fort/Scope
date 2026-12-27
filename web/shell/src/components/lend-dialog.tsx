@@ -4,8 +4,9 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Comp
 import { Portal, type JSX } from '@solidjs/web';
 import { Banner, Button, Search, Segments } from '../access/parts';
 import {
-  DEFAULT_MINUTES, DURATIONS, endText, extendedEnd, findTargets, holderName, lend, loadAgents, loadJobs, loanEnd, mayWake, type Target,
+  DURATIONS, endText, extendedEnd, findTargets, holderName, lend, loadAgents, loadJobs, loanEnd, mayWake, type Target,
 } from '../lib/lending';
+import { readLoanMinutes } from '../lib/loan-duration';
 import { extendDeviceLoan, type DeviceBridgeDevice } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
 
@@ -40,7 +41,7 @@ export const LendDialog: Component<{ device: DeviceBridgeDevice; onClose: () => 
   const [kind, setKind] = createSignal<Kind>('agent');
   const [text, setText] = createSignal('');
   const [pickedId, setPickedId] = createSignal('');
-  const [minutes, setMinutes] = createSignal(DEFAULT_MINUTES);
+  const [minutes, setMinutes] = createSignal(readLoanMinutes());
   const [lists, setLists] = createSignal<Partial<Record<Kind, List>>>({});
   /** By team: whether the user may wake its agents. Missing while Hive is asked. */
   const [wakes, setWakes] = createSignal<Record<string, boolean>>({});
@@ -180,7 +181,7 @@ export const LendDialog: Component<{ device: DeviceBridgeDevice; onClose: () => 
 };
 
 export const ExtendDialog: Component<{ device: DeviceBridgeDevice; onClose: () => void }> = (props) => {
-  const [minutes, setMinutes] = createSignal(DEFAULT_MINUTES);
+  const [minutes, setMinutes] = createSignal(readLoanMinutes());
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const lease = () => props.device.lease;
@@ -219,7 +220,7 @@ export const ExtendDialog: Component<{ device: DeviceBridgeDevice; onClose: () =
         {(l) => (
           <div class="lend-dialog__group">
             <span class="lend-dialog__label">Add</span>
-            <Segments label="Add" size="md" value={minutes()} options={DURATIONS.slice(0, 4)} onChange={setMinutes} />
+            <Segments label="Add" size="md" value={minutes()} options={DURATIONS} onChange={setMinutes} />
             <p class="lend-dialog__quiet">
               New end: {endText(extendedEnd(l(), Number(minutes())))}. A loan can run at most 7 days from now.
             </p>

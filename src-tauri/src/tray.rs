@@ -48,8 +48,18 @@ pub const OPEN_SETTINGS_EVENT: &str = "workfort://open-settings";
 /// ([`PhoneRequest`]).
 pub const PHONE_REQUEST_EVENT: &str = "workfort://device-bridge-request";
 
-/// What "Extend by 1 Hour" adds.
-const EXTEND_BY: Duration = Duration::from_secs(60 * 60);
+/// The loan durations of Settings > General in minutes, each with the tray
+/// item that adds it (`DURATIONS` in `web/shell/src/lib/lending.ts`).
+const LOAN_DURATIONS: [(u32, &str); 5] = [
+    (30, "Extend by 30 Minutes"),
+    (60, "Extend by 1 Hour"),
+    (240, "Extend by 4 Hours"),
+    (1440, "Extend by 1 Day"),
+    (10080, "Extend by 7 Days"),
+];
+
+/// The default loan duration until the user picks another: 1 day.
+const DEFAULT_LOAN_MINUTES: u32 = 1440;
 
 /// How often the tray menu's status line and Show / Hide label are refreshed.
 const STATUS_INTERVAL: Duration = Duration::from_secs(10);
@@ -84,12 +94,32 @@ where
 // ── Preferences ─────────────────────────────────────────────────────
 
 /// Desktop-only shell preferences, stored in the app config directory.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DesktopPrefs {
     /// Closing the window hides it to the tray (notifications keep arriving)
     /// instead of quitting. Off by default: closing quits.
-    #[serde(default)]
     pub close_to_tray: bool,
+    /// What the tray's quick extend adds to a phone's loan. A copy of the
+    /// synced shell preference, which the window keeps up to date.
+    pub loan_minutes: u32,
+}
+
+impl Default for DesktopPrefs {
+    fn default() -> Self {
+        Self {
+            close_to_tray: false,
+            loan_minutes: DEFAULT_LOAN_MINUTES,
+        }
+    }
+}
+
+/// The tray item that adds `minutes`; `None` when it isn't one of the choices.
+fn extend_label(minutes: u32) -> Option<&'static str> {
+    LOAN_DURATIONS
+        .iter()
+        .find(|(m, _)| *m == minutes)
+        .map(|(_, label)| *label)
 }
 
 fn prefs_path(dir: &Path) -> PathBuf {
@@ -99,10 +129,16 @@ fn prefs_path(dir: &Path) -> PathBuf {
 /// Reads the preferences; a missing or unreadable file gives the defaults.
 pub fn read_prefs(dir: &Path) -> DesktopPrefs {
     match std::fs::read(prefs_path(dir)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-            log::warn!("ignoring invalid {PREFS_FILE}: {e}");
-            DesktopPrefs::default()
-        }),
+        Ok(bytes) => {
+            let mut prefs: DesktopPrefs = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                log::warn!("ignoring invalid {PREFS_FILE}: {e}");
+                DesktopPrefs::default()
+            });
+            if extend_label(prefs.loan_minutes).is_none() {
+                prefs.loan_minutes = DEFAULT_LOAN_MINUTES;
+            }
+            prefs
+        }
         Err(_) => DesktopPrefs::default(),
     }
 }
@@ -186,27 +222,33 @@ pub fn status_summary(mut forts: Vec<String>) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneAction {
     TakeBack,
-    ExtendHour,
+    ExtendDefault,
     Extend,
     Lend,
 }
 
 impl PhoneAction {
-    const ALL: [Self; 4] = [Self::TakeBack, Self::ExtendHour, Self::Extend, Self::Lend];
+    const ALL: [Self; 4] = [
+        Self::TakeBack,
+        Self::ExtendDefault,
+        Self::Extend,
+        Self::Lend,
+    ];
 
     fn key(self) -> &'static str {
         match self {
             Self::TakeBack => "take-back",
-            Self::ExtendHour => "extend-hour",
+            Self::ExtendDefault => "extend-default",
             Self::Extend => "extend",
             Self::Lend => "lend",
         }
     }
 
-    fn label(self) -> &'static str {
+    /// `extend_by`: the label of the quick extend.
+    fn label(self, extend_by: &'static str) -> &'static str {
         match self {
             Self::TakeBack => "Take Back",
-            Self::ExtendHour => "Extend by 1 Hour",
+            Self::ExtendDefault => extend_by,
             Self::Extend => "Extend…",
             Self::Lend => "Lend to…",
         }
@@ -233,16 +275,21 @@ struct PhoneMenu {
     /// Shown above the actions, e.g. that another program holds the phone.
     note: Option<String>,
     actions: Vec<PhoneAction>,
+    /// The label of the quick extend.
+    extend_by: &'static str,
 }
 
-/// The phones' submenus for a bridge status; `end` writes the end of a loan.
+/// The phones' submenus for a bridge status; the quick extend adds
+/// `loan_minutes`, and `end` writes the end of a loan.
 fn phone_menus(
     status: &crate::device_bridge::DeviceBridgeStatus,
+    loan_minutes: u32,
     end: impl Fn(chrono::DateTime<chrono::Utc>) -> String,
 ) -> Vec<PhoneMenu> {
     if !status.enabled {
         return Vec::new();
     }
+    let extend_by = extend_label(loan_minutes).unwrap_or("Extend");
     status
         .devices
         .iter()
@@ -255,13 +302,14 @@ fn phone_menus(
                 actions: match (&d.device_id, &d.lease) {
                     (Some(_), Some(_)) => vec![
                         PhoneAction::TakeBack,
-                        PhoneAction::ExtendHour,
+                        PhoneAction::ExtendDefault,
                         PhoneAction::Extend,
                     ],
                     (Some(_), None) => vec![PhoneAction::Lend],
                     // Nexus doesn't have the phone (yet).
                     (None, _) => Vec::new(),
                 },
+                extend_by,
             }
         })
         .collect()
@@ -288,7 +336,7 @@ pub struct TrayState {
     background: bool,
     /// Show the window of a background start (`binary_update::SHOW_FLAG`).
     show: bool,
-    close_to_tray: AtomicBool,
+    prefs: Mutex<DesktopPrefs>,
     tray_ready: AtomicBool,
     items: Mutex<Option<MenuItems>>,
     /// The phones' submenus in the menu, and what they show.
@@ -326,7 +374,7 @@ impl TrayState {
             config_dir,
             background,
             show: false,
-            close_to_tray: AtomicBool::new(prefs.close_to_tray),
+            prefs: Mutex::new(prefs),
             tray_ready: AtomicBool::new(false),
             items: Mutex::new(None),
             phones: Mutex::default(),
@@ -345,9 +393,25 @@ impl TrayState {
         self.background && !self.show && self.tray_ready.load(Ordering::Relaxed)
     }
 
+    fn prefs(&self) -> DesktopPrefs {
+        *self.prefs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Changes the preferences and saves them; a failed save changes nothing.
+    fn change_prefs(&self, change: impl FnOnce(&mut DesktopPrefs)) -> Result<(), String> {
+        let mut prefs = self.prefs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = *prefs;
+        change(&mut next);
+        if next != *prefs {
+            write_prefs(&self.config_dir, &next)?;
+            *prefs = next;
+        }
+        Ok(())
+    }
+
     pub fn close_action(&self) -> CloseAction {
         close_action(
-            self.close_to_tray.load(Ordering::Relaxed),
+            self.prefs().close_to_tray,
             self.background,
             self.tray_ready.load(Ordering::Relaxed),
         )
@@ -547,7 +611,7 @@ fn sync_phones<R: Runtime>(app: &AppHandle<R>) {
     };
     let twelve_hour = state.twelve_hour.load(Ordering::Relaxed);
     let now = chrono::Local::now();
-    let wanted = phone_menus(&bridge.status(), |end| {
+    let wanted = phone_menus(&bridge.status(), state.prefs().loan_minutes, |end| {
         crate::device_bridge::end_text(&end.with_timezone(&chrono::Local), &now, twelve_hour)
     });
     let mut phones = state.phones.lock().unwrap_or_else(|e| e.into_inner());
@@ -588,7 +652,7 @@ fn rebuild_phones(
             submenu.append(&MenuItem::with_id(
                 app,
                 phone_item_id(*action, &phone.local_id),
-                action.label(),
+                action.label(phone.extend_by),
                 true,
                 None::<&str>,
             )?)?;
@@ -619,7 +683,7 @@ fn on_phone_action<R: Runtime>(app: &AppHandle<R>, action: PhoneAction, local_id
         PhoneAction::Extend => Some(PhoneRequest::Extend {
             local_id: local_id.clone(),
         }),
-        PhoneAction::TakeBack | PhoneAction::ExtendHour => None,
+        PhoneAction::TakeBack | PhoneAction::ExtendDefault => None,
     };
     if let Some(request) = request {
         ask_window(app, request);
@@ -641,13 +705,17 @@ fn on_phone_action<R: Runtime>(app: &AppHandle<R>, action: PhoneAction, local_id
         return;
     };
     let state = state.inner().clone();
+    let loan_minutes = app
+        .try_state::<TrayState>()
+        .map_or(DEFAULT_LOAN_MINUTES, |t| t.prefs().loan_minutes);
+    let extend_by = Duration::from_secs(u64::from(loan_minutes) * 60);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let (what, result) = match action {
             PhoneAction::TakeBack => ("take back", lending::take_back(&state, &device_id).await),
             _ => (
                 "extend the loan of",
-                lending::extend(&state, &device_id, &lease, EXTEND_BY).await,
+                lending::extend(&state, &device_id, &lease, extend_by).await,
             ),
         };
         if let Err(e) = result {
@@ -897,7 +965,7 @@ pub struct DesktopPrefsView {
 #[tauri::command]
 pub fn desktop_prefs_get(state: State<'_, TrayState>) -> DesktopPrefsView {
     DesktopPrefsView {
-        close_to_tray: state.close_to_tray.load(Ordering::Relaxed),
+        close_to_tray: state.prefs().close_to_tray,
         background: state.background,
         tray: state.tray_ready.load(Ordering::Relaxed),
     }
@@ -905,8 +973,21 @@ pub fn desktop_prefs_get(state: State<'_, TrayState>) -> DesktopPrefsView {
 
 #[tauri::command]
 pub fn desktop_prefs_set(close_to_tray: bool, state: State<'_, TrayState>) -> Result<(), String> {
-    write_prefs(&state.config_dir, &DesktopPrefs { close_to_tray })?;
-    state.close_to_tray.store(close_to_tray, Ordering::Relaxed);
+    state.change_prefs(|p| p.close_to_tray = close_to_tray)
+}
+
+/// Hands the tray's quick extend the default loan duration of Settings > General.
+#[tauri::command]
+pub fn set_default_loan_minutes(
+    minutes: u32,
+    app: AppHandle,
+    state: State<'_, TrayState>,
+) -> Result<(), String> {
+    if extend_label(minutes).is_none() {
+        return Err(format!("{minutes} minutes is not a loan duration"));
+    }
+    state.change_prefs(|p| p.loan_minutes = minutes)?;
+    refresh_menu(&app);
     Ok(())
 }
 
@@ -992,16 +1073,24 @@ mod tests {
         };
         status.devices[1].last_error = Some("busy".into());
         let end = |t: chrono::DateTime<chrono::Utc>| t.format("%H:%M").to_string();
-        let menus = phone_menus(&status, end);
+        let menus = phone_menus(&status, 1440, end);
         assert_eq!(menus[0].label, "Pixel 5: lent to scope-lead until 14:30");
-        assert_eq!(menus[0].actions, [TakeBack, ExtendHour, Extend]);
+        assert_eq!(menus[0].actions, [TakeBack, ExtendDefault, Extend]);
+        assert_eq!(ExtendDefault.label(menus[0].extend_by), "Extend by 1 Day");
+        // Another default changes the menu, so that it is drawn again.
+        let shorter = phone_menus(&status, 30, end);
+        assert_eq!(
+            ExtendDefault.label(shorter[0].extend_by),
+            "Extend by 30 Minutes"
+        );
+        assert_ne!(shorter, menus);
         assert_eq!(menus[1].label, "Pixel 5: not lent");
         assert_eq!(menus[1].note.as_deref(), Some("busy"));
         assert_eq!(menus[1].actions, [Lend]);
         assert_eq!(menus[2].label, "Pixel 5: not shared");
         assert!(menus[2].actions.is_empty());
         status.enabled = false;
-        assert!(phone_menus(&status, end).is_empty());
+        assert!(phone_menus(&status, 1440, end).is_empty());
     }
 
     #[test]
@@ -1058,6 +1147,7 @@ mod tests {
             &nested,
             &DesktopPrefs {
                 close_to_tray: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1068,6 +1158,33 @@ mod tests {
         assert_eq!(read_prefs(&nested), DesktopPrefs::default());
         std::fs::write(nested.join(PREFS_FILE), b"{}").unwrap();
         assert_eq!(read_prefs(&nested), DesktopPrefs::default());
+    }
+
+    #[test]
+    fn the_loan_duration_is_a_day_until_set_and_kept_with_the_other_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file from before the setting existed.
+        std::fs::write(dir.path().join(PREFS_FILE), br#"{"close_to_tray":true}"#).unwrap();
+        let state = TrayState::new(dir.path().to_path_buf(), false);
+        assert_eq!(state.prefs().loan_minutes, 1440);
+        state.change_prefs(|p| p.loan_minutes = 240).unwrap();
+        state.change_prefs(|p| p.close_to_tray = false).unwrap();
+        let saved = DesktopPrefs {
+            close_to_tray: false,
+            loan_minutes: 240,
+        };
+        assert_eq!(state.prefs(), saved);
+        assert_eq!(read_prefs(dir.path()), saved);
+
+        // Not one of the choices.
+        std::fs::write(
+            dir.path().join(PREFS_FILE),
+            br#"{"close_to_tray":true,"loan_minutes":7}"#,
+        )
+        .unwrap();
+        let prefs = read_prefs(dir.path());
+        assert!(prefs.close_to_tray);
+        assert_eq!(prefs.loan_minutes, 1440);
     }
 
     #[test]
@@ -1108,6 +1225,7 @@ mod tests {
             dir.path(),
             &DesktopPrefs {
                 close_to_tray: true,
+                ..Default::default()
             },
         )
         .unwrap();
