@@ -16,8 +16,9 @@ install instructions in each release's notes. On Arch Linux, install the
 The desktop app has a top-bar / system tray icon (Omarchy and other Waybar
 setups show it through the StatusNotifierItem tray module; macOS in the menu
 bar; Windows in the notification area). Its menu shows or hides the window,
-summarises the signed-in forts, opens Settings and quits WorkFort. On macOS and
-Windows clicking the icon shows or hides the window.
+summarises the signed-in forts, opens Settings, reloads the window and quits
+WorkFort. **Reload window** also works when the window is blank or no longer
+takes clicks. On macOS and Windows clicking the icon shows or hides the window.
 
 - **Settings > General > Keep running in the tray:** closing the window hides
   it to the tray, and notifications and Local WorkFort keep running. Off by
