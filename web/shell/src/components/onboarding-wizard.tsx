@@ -980,6 +980,9 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                 </button>
               </Show>
               <Show when={st().open !== 'failed'}>
+                <button type="button" class="wizard__quiet" data-wizard-project onClick={() => void ctl.newProject()}>
+                  Create or import a project
+                </button>
                 <button type="button" class="wizard__quiet" data-wizard-add onClick={() => ctl.addAnother()}>
                   Add another provider
                 </button>
