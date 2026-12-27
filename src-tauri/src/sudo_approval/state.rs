@@ -47,6 +47,8 @@ pub enum View {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    /// The next toast is about something new: it comes with a sound.
+    Chime,
     ShowRequest(Box<SudoApprovalRequestFrame>),
     /// A request of another machine.
     ShowRemote(Arc<Remote>),
@@ -169,6 +171,9 @@ pub struct Approvals {
     broken: Vec<Broken>,
     /// This machine's own requests, the latest last.
     seen: VecDeque<String>,
+    /// The requests that had their sound, the latest last. Kept without a
+    /// connection: the next one brings the same requests again.
+    heard: VecDeque<String>,
     device: Option<Device>,
     jobs: Jobs,
     failed: HashMap<String, String>,
@@ -283,17 +288,39 @@ impl Approvals {
         if std::mem::replace(&mut self.settled, true) {
             return Vec::new();
         }
-        let mut effects = match self.open.as_slice() {
-            [] => Vec::new(),
-            [one] => vec![self.toast(one)],
+        let mut effects = Vec::from_iter(self.chime());
+        match self.open.as_slice() {
+            [] => {}
+            [one] => effects.push(self.toast(one)),
             many => {
                 self.summary = true;
-                vec![Effect::ShowSummary(many.len())]
+                effects.push(Effect::ShowSummary(many.len()));
             }
-        };
+        }
         // Answered while there was no connection.
         effects.extend(self.leave_review());
         effects
+    }
+
+    /// A sound, if there is a request that hasn't had one. One that is back
+    /// because its answer didn't count gets another.
+    fn chime(&mut self) -> Option<Effect> {
+        let mut new = false;
+        for r in &self.open {
+            let remote = self.remotes.get(&r.id);
+            let refusal = remote.and_then(|r| r.refusal.as_deref());
+            let mark = format!("{}{}", r.id, refusal.unwrap_or_default());
+            if self.heard.contains(&mark) {
+                continue;
+            }
+            new = true;
+            self.heard.push_back(mark);
+            // It may turn out to be one of this machine.
+            self.heard.extend(remote.map(|r| r.request.id.clone()));
+        }
+        let excess = self.heard.len().saturating_sub(MAX_SEEN);
+        self.heard.drain(..excess);
+        new.then_some(Effect::Chime)
     }
 
     fn toast(&self, r: &SudoApprovalRequestFrame) -> Effect {
@@ -319,10 +346,11 @@ impl Approvals {
             Some(key) => self.resolved(&key),
             None => Vec::new(),
         };
+        self.open.push(frame.clone());
         if self.settled {
-            effects.push(Effect::ShowRequest(Box::new(frame.clone())));
+            effects.extend(self.chime());
+            effects.push(Effect::ShowRequest(Box::new(frame)));
         }
-        self.open.push(frame);
         effects.push(self.changed());
         effects
     }
@@ -415,6 +443,7 @@ impl Approvals {
             added.push(remote);
         }
         if self.settled {
+            effects.extend(self.chime());
             match added.as_slice() {
                 [] => {}
                 [one] => effects.push(Effect::ShowRemote(one.clone())),

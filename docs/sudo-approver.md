@@ -59,6 +59,9 @@ restart WorkFort.
 - **Each new request is a notification** that stays until it is answered. **Deny** is always there. **Approve** is there
   only for a short command that the notification shows in full (see below); otherwise it says **Review**. A click on the
   notification itself opens Review and never approves.
+- **A new request comes with a sound**, once: Flow's notification sound if it has one, otherwise WorkFort's own. There is
+  none while WorkFort is muted, in quiet hours, or while Flow is muted in WorkFort's settings. If you chose the system
+  sound for Flow there, or WorkFort can't play one, the notification server is asked for its sound instead.
 - **Review** is a window of its own with the full command, the program, the folder, the warnings and the script. Approve
   works a second after the request appears, so that a click or key meant for something else can't approve.
 - **Closing a notification or the window only puts the request off.** It stays in the list: "Sudo Requests" in the tray

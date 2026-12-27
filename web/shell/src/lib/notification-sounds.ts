@@ -18,6 +18,8 @@
  *
  * Fallback chain: explicit `sound` -> urgency (`critical` -> `"critical"` ->
  * `"urgent"`, `active` -> `"urgent"`) -> `"default"` -> system default.
+ * A notification of Scope itself has a sound of Scope's before the last step
+ * (`SoundRequest.builtin`).
  */
 import { untrack } from 'solid-js';
 import { createSyncSignal } from './sync-signal';
@@ -376,10 +378,13 @@ async function readLimited(res: Response): Promise<ArrayBuffer | null> {
   return bytes.byteLength > MAX_WAV_BYTES ? null : bytes;
 }
 
-async function fetchSound(fort: string, service: string, path: string): Promise<LoadedSound | null> {
+function fetchSound(fort: string, service: string, path: string): Promise<LoadedSound | null> {
   const enc = encodeURIComponent;
   const url = joinUnder(`/forts/${enc(fort)}/api/${enc(service)}`, path);
-  if (!url) return null;
+  return url ? fetchWav(url) : Promise.resolve(null);
+}
+
+async function fetchWav(url: string): Promise<LoadedSound | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
@@ -405,10 +410,13 @@ export function loadSound(service: string, key: string): Promise<LoadedSound | n
   const svc = findService(service);
   const path = soundsFor(service)[key];
   if (!fort || !svc || !path) return Promise.resolve(null);
-  const k = cacheKey(fort, svc, path);
+  return cached(cacheKey(fort, svc, path), () => fetchSound(fort, svc.name, path));
+}
+
+function cached(k: string, load: () => Promise<LoadedSound | null>): Promise<LoadedSound | null> {
   let hit = cache.get(k);
   if (!hit) {
-    hit = fetchSound(fort, svc.name, path).then((sound) => {
+    hit = load().then((sound) => {
       // Do not pin failures: a later notification retries.
       if (!sound) cache.delete(k);
       return sound;
@@ -516,6 +524,8 @@ export interface SoundRequest {
   /** Explicit sound key from the notification, if any. */
   sound?: string | null;
   urgency?: Urgency | string;
+  /** A sound of Scope's own (`public/sounds`), for when the app has none or it can't be loaded. */
+  builtin?: string;
   /** Skip the mute / quiet hours / cooldown checks (Settings preview). */
   preview?: boolean;
 }
@@ -526,7 +536,7 @@ export function expectsScopeSound(req: SoundRequest): boolean {
   const mode = appSoundMode(req.service);
   if (mode === 'muted') return true;
   if (mode === 'system') return false;
-  return resolveSoundKey(req.sound, req.urgency, soundsFor(req.service)) !== null;
+  return Boolean(req.builtin) || resolveSoundKey(req.sound, req.urgency, soundsFor(req.service)) !== null;
 }
 
 /** Plays the sound a notification asks for, following the fallback chain and every user preference. */
@@ -537,7 +547,7 @@ export async function playNotificationSound(req: SoundRequest, now: () => number
   if (mode === 'muted' && !req.preview) return 'muted';
   if (mode === 'system' && !req.preview) return 'system';
   const key = resolveSoundKey(req.sound, req.urgency, soundsFor(req.service));
-  if (!key) return 'system';
+  if (!key && !req.builtin) return 'system';
   // A chat message moments ago must not swallow a critical alert.
   const cooldownKey = canonicalService(req.service) + (req.urgency === 'critical' ? '\u0000critical' : '');
   if (!req.preview) {
@@ -545,7 +555,10 @@ export async function playNotificationSound(req: SoundRequest, now: () => number
     if (last !== undefined && now() - last < SOUND_COOLDOWN_MS) return 'muted';
     lastPlayed.set(cooldownKey, now());
   }
-  const sound = await loadSound(req.service, key);
+  const { builtin } = req;
+  const sound =
+    (key ? await loadSound(req.service, key) : null) ??
+    (builtin ? await cached(builtin, () => fetchWav(builtin)) : null);
   if (!sound) {
     if (!req.preview) lastPlayed.delete(cooldownKey);
     return 'system';
@@ -555,6 +568,29 @@ export async function playNotificationSound(req: SoundRequest, now: () => number
   if (await playBuffer(sound)) return 'played';
   if (!req.preview) lastPlayed.delete(cooldownKey);
   return 'system';
+}
+
+/** Longest a toast waits for the app's sound to start (first fetch of a sound). */
+const TOAST_SOUND_WAIT_MS = 1500;
+
+/**
+ * Whether the toast of a notification should stay silent, given its sound that
+ * is about to play. A slow first fetch must not hold the toast back: after the
+ * wait, assume Scope plays the sound if one applies.
+ */
+export async function toastSilent(req: SoundRequest, handled: Promise<boolean>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(expectsScopeSound(req)), TOAST_SOUND_WAIT_MS);
+  });
+  const silent = await Promise.race([handled, waited]);
+  clearTimeout(timer);
+  return silent;
+}
+
+/** Plays the sound of a notification. Resolves to whether Scope took care of it. */
+export function soundHandled(req: SoundRequest): Promise<boolean> {
+  return playNotificationSound(req).then(handledByScope, () => false);
 }
 
 // --- Host bridge ------------------------------------------------------------------
