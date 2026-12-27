@@ -8951,6 +8951,7 @@ dependencies = [
  "fs4",
  "futures-util",
  "gtk",
+ "hardware-key",
  "jiff",
  "jni 0.21.1",
  "jsonwebtoken",

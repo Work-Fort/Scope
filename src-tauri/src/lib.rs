@@ -26,6 +26,7 @@ mod external_links;
 mod fort_admin;
 mod fort_apps;
 mod fort_theme;
+mod hardware_key;
 mod hour_cycle;
 mod last_location;
 #[cfg(target_os = "linux")]
@@ -509,6 +510,10 @@ pub fn run() {
             media_download::in_app::dismiss_media_download,
             #[cfg(desktop)]
             media_download::in_app::reveal_media_download,
+            #[cfg(desktop)]
+            hardware_key::commands::hardware_key_open,
+            #[cfg(desktop)]
+            hardware_key::commands::hardware_key_status,
             #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_summary,
             #[cfg(target_os = "linux")]

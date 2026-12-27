@@ -104,6 +104,18 @@ class WorkFortJsBridge(private val activity: MainActivity) {
         }
     }
 
+    /**
+     * Shows a hardware-key request in [HardwareKeyActivity]. The services' interfaces run in
+     * this WebView too, so all they can pass is an ID, and all they can read is one word.
+     */
+    @JavascriptInterface
+    fun openHardwareKeyRequest(requestId: String) {
+        activity.runOnUiThread { activity.startActivity(HardwareKeyActivity.intent(activity, requestId)) }
+    }
+
+    @JavascriptInterface
+    fun getHardwareKeyStatus(requestId: String): String = HardwareKeyNative.statusOf(activity, requestId)
+
     @JavascriptInterface
     fun getServiceStatus(): String {
         val store = SecureSessionStore(activity)

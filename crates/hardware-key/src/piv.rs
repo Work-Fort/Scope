@@ -269,14 +269,14 @@ pub(crate) fn command(
         if last && ins != INS_VERIFY {
             apdu.push(0);
         }
-        status = send(transport, &apdu, &mut answer)?;
+        status = send_part(transport, &apdu, &mut answer)?;
         if !last && status != 0x9000 {
             return Err(Error::Device(status));
         }
     }
     while status >> 8 == 0x61 {
         let more = [class, INS_GET_RESPONSE, 0, 0, status as u8];
-        status = send(transport, &more, &mut answer)?;
+        status = send_part(transport, &more, &mut answer)?;
     }
     if status != 0x9000 {
         return Err(Error::Device(status));
@@ -284,7 +284,7 @@ pub(crate) fn command(
     Ok(answer)
 }
 
-fn send(
+fn send_part(
     transport: &mut dyn ApduTransport,
     apdu: &[u8],
     answer: &mut Zeroizing<Vec<u8>>,
