@@ -1446,6 +1446,11 @@ mod tests {
                         // A badge frame never counts as a notification, even
                         // with notification-looking fields.
                         serde_json::json!({"type": "badge", "count": 3, "id": 500, "title": "x"}),
+                        // Meant for the user's own stream in the shell.
+                        serde_json::json!({
+                            "type": "ceremony_status", "request_id": "cer_1",
+                            "state": "CEREMONY_STATE_READY"
+                        }),
                     ];
                     for f in frames {
                         let _ = socket.send(AxumMessage::Text(f.to_string().into())).await;

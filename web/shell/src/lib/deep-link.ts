@@ -1,5 +1,6 @@
 import { createSyncSignal } from './sync-signal';
 import { consumePendingRoute } from './mobile';
+import { ceremonyInRoute, OPEN_CEREMONY_EVENT } from './ceremony-route';
 
 export interface DeepLinkTarget {
   rawRoute: string;
@@ -217,6 +218,12 @@ export function navigateDeepLink(
   navigate: DeepLinkNavigate,
   currentSearch = '',
 ): void {
+  const ceremonyId = ceremonyInRoute(rawRoute);
+  if (ceremonyId && (explicitFort(rawRoute) ?? fort) === fort) {
+    // Shown over the open page, which keeps its state.
+    window.dispatchEvent(new CustomEvent(OPEN_CEREMONY_EVENT, { detail: { fort, id: ceremonyId } }));
+    return;
+  }
   const target = parseDeepLink(rawRoute);
   if (!target) {
     navigate(`/forts/${fort}${rawRoute.startsWith('/') ? rawRoute : `/${rawRoute}`}`);

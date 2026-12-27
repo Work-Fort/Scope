@@ -1,11 +1,11 @@
 //! `POST /forts/{fort}/api/apps/launch` against a stub Pylon.
 
-use super::launch_app;
+use super::{ceremony_origins, launch_app};
 use crate::state::AppState;
 use axum::{
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
 use scope_core::domain::Fort;
@@ -17,9 +17,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, Mutex};
 
 /// The session the cached `fort-jwt` belongs to; sent with every request.
-const SESSION_COOKIE: &str = "better-auth.session_token=fort";
+pub(super) const SESSION_COOKIE: &str = "better-auth.session_token=fort";
 
-async fn serve(app: Router) -> String {
+pub(super) async fn serve(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -29,8 +29,8 @@ async fn serve(app: Router) -> String {
 }
 
 /// A Scope server with one fort, `default`, using `pylon` (if any), and the
-/// same launch route as `main.rs`.
-async fn scope(pylon: Option<String>) -> String {
+/// same Pylon routes as `main.rs`.
+pub(super) async fn scope(pylon: Option<String>) -> String {
     let store = scope_core::open_store(":memory:").await.unwrap();
     store
         .upsert_fort(&Fort {
@@ -58,6 +58,7 @@ async fn scope(pylon: Option<String>) -> String {
     });
     let app = Router::new()
         .route("/forts/{fort}/api/apps/launch", post(launch_app))
+        .route("/forts/{fort}/api/ceremony-origins", get(ceremony_origins))
         .with_state(state);
     serve(app).await
 }

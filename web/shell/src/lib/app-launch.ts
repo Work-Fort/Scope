@@ -105,7 +105,7 @@ async function requestLaunch(fort: string, target: AppBuild | ServiceRoute): Pro
  * Opens an empty tab. Browsers only allow that during the click, so it has to
  * happen before Pylon is asked. The tab is cut off from Scope at once.
  */
-function openTab(title: string): Window {
+export function openTab(title: string): Window {
   const tab = window.open('about:blank', '_blank');
   if (!tab) throw new AppLaunchError('tab_blocked');
   tab.opener = null;
@@ -115,7 +115,7 @@ function openTab(title: string): Window {
 }
 
 /** Sends the tab to `url` without a referrer, which `location` would send. */
-function follow(tab: Window, url: string): void {
+export function follow(tab: Window, url: string): void {
   const link = tab.document.createElement('a');
   link.href = url;
   link.rel = 'noreferrer';

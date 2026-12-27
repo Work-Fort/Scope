@@ -341,7 +341,7 @@ class NotificationProtocolTest {
 
     @Test
     fun otherFrameTypesAreIgnoredNotMalformed() {
-        for (raw in listOf("""{"type":"badge","count":3}""", """{"type":"typing","channel":"general","from":"kaz"}""")) {
+        for (raw in listOf("""{"type":"badge","count":3}""", """{"type":"ceremony_status","request_id":"cer_1","state":"CEREMONY_STATE_READY"}""", """{"type":"typing","channel":"general","from":"kaz"}""")) {
             assertEquals(IncomingFrame.Ignored, NotificationProtocol.parseIncomingFrame(raw))
         }
     }
