@@ -238,6 +238,10 @@ fn build_app(state: Arc<AppState>, spa_dir: &str) -> Router {
             get(routes::proxy::fort_theme).layer(track()),
         )
         .route(
+            "/forts/{fort}/api/ceremony-origins",
+            get(routes::proxy::ceremony_origins).layer(track()),
+        )
+        .route(
             "/forts/{fort}/api/apps/launch",
             post(routes::proxy::launch_app).layer(track()),
         )

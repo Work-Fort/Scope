@@ -32,6 +32,25 @@ pub async fn launch(
     call_pylon(state, fort, stored, "POST", "/api/apps/launch", body).await
 }
 
+/// `GET /forts/{fort}/api/ceremony-origins`: the origins registered for
+/// hardware-key ceremonies, read from Pylon's `GET /api/services` at every call,
+/// like `scope-server` does (`routes::proxy::ceremony_origins`).
+pub async fn ceremony_origins(
+    state: &AppState,
+    fort: &str,
+    stored: &StoredOidcSession,
+) -> (u16, String, String) {
+    let (status, content_type, body) =
+        call_pylon(state, fort, stored, "GET", "/api/services", None).await;
+    if !(200..300).contains(&status) {
+        return (status, content_type, body);
+    }
+    match scope_core::infra::wire::ceremony_origins_json(&body) {
+        Ok(json) => (200, "application/json".to_string(), json),
+        Err(_) => text(502, "unreadable service list"),
+    }
+}
+
 /// `GET` and `POST /forts/local/api/routes`, `PATCH /forts/local/api/routes/{id}`:
 /// lists, creates and changes routes on Local WorkFort's Pylon
 /// (`workfort.pylon.v1` `route.proto`). Deleting them isn't offered.
@@ -158,6 +177,22 @@ mod tests {
                         return (StatusCode::CONFLICT, refusal).into_response();
                     }
                     Json(json!({ "launch_url": URL, "app_domain": "apps.example" })).into_response()
+                }),
+            )
+            .route(
+                "/api/services",
+                get(|headers: HeaderMap| async move {
+                    if headers.get("authorization").unwrap() != "Bearer good" {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    Json(json!({
+                        "services": [{ "name": "flow", "base_url": "http://flow.internal" }],
+                        "ceremony_origins": [{
+                            "id": "keys", "origin": "https://keys.fort.example",
+                            "rp_id": "keys.fort.example", "revision": "7"
+                        }]
+                    }))
+                    .into_response()
                 }),
             )
             .route(
@@ -291,6 +326,21 @@ mod tests {
                 "{fort} {method} {path}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn reads_the_ceremony_origins_from_pylon() {
+        let pylon = stub().await;
+        for token in ["good", "stale"] {
+            let (status, body) = ask(Some(&pylon), token, "GET", "ceremony-origins", None)
+                .await
+                .unwrap();
+            assert_eq!(status, 200, "{token}");
+            assert_eq!(body["ceremony_origins"][0]["revision"], "7");
+            assert_eq!(body["services"], Value::Null);
+        }
+        let answer = ask(None, "good", "GET", "ceremony-origins", None).await;
+        assert_eq!(answer.unwrap().0, 404);
     }
 
     #[tokio::test]

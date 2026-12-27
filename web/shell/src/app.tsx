@@ -7,6 +7,7 @@ import {
   createSignal,
   onCleanup,
   onSettled,
+  untrack,
   useContext,
 } from 'solid-js';
 import type { JSX } from '@solidjs/web';
@@ -18,6 +19,8 @@ import { savedSubRoute, setLocationPersistenceEnabled } from './lib/last-locatio
 import { listenOpenRoute, navigateDeepLink } from './lib/deep-link';
 import './stores/theme';
 import ShellLayout from './components/shell-layout';
+import CeremonyDialog from './components/ceremony-dialog';
+import { openCeremony, restoreCeremony, suspendCeremony } from './stores/ceremony';
 import ServiceMount from './components/service-mount';
 import Unavailable from './components/unavailable';
 import HostedNotice from './components/hosted-notice';
@@ -58,6 +61,7 @@ const App: Component = () => {
           { path: '/access/service/:service', component: ServiceAccessPage },
           { path: '/access/bundles', component: BundlesPage },
           { path: '/projects/new', component: ProjectWizard },
+          { path: '/ceremonies/:id', component: CeremonyLink },
           { path: '/:service/*rest', component: ServicePage },
           { path: '/', component: FortIndex },
         ],
@@ -104,6 +108,8 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
     if (pending && pending.startsWith('/')) {
       openDeepLinkRoute(pending);
     }
+    // Unless the link was to a ceremony itself.
+    restoreCeremony(params.fort);
   });
 
   onSettled(() =>
@@ -115,6 +121,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
 
   onCleanup(() => {
     setLocationPersistenceEnabled(false);
+    suspendCeremony();
     stopPolling();
   });
 
@@ -130,6 +137,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
             <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); pollFort(params.fort); }} />
           }>
             <ShellLayout sidebar={sidebarMount()}>{props.children}</ShellLayout>
+            <CeremonyDialog fort={params.fort} />
           </Show>
         </Show>
       </Show>
@@ -188,6 +196,13 @@ const ServicePage: Component = () => {
       )}
     </Show>
   );
+};
+
+/** The address of a hardware-key ceremony: shows it over the fort's usual page. */
+const CeremonyLink: Component = () => {
+  const params = useParams<{ fort: string; id: string }>();
+  openCeremony(untrack(() => params.fort), untrack(() => params.id));
+  return <Redirect href={`/forts/${params.fort}`} />;
 };
 
 /** Arcade, or like a service that is gone, the fort's first app when the fort serves no games. */

@@ -207,6 +207,21 @@ pub fn decode_service_list(value: Value) -> Result<Vec<TrackedService>, WireErro
         .collect())
 }
 
+/// The registered ceremony origins in Pylon's `GET /api/services` answer, as the
+/// JSON of a `workfort.pylon.v1.ListCeremonyOriginsResponse`. The shell needs
+/// nothing else of that answer to open a ceremony. An error for an answer that
+/// isn't a signed-in caller's service list.
+pub fn ceremony_origins_json(body: &str) -> Result<String, WireError> {
+    let value: Value = serde_json::from_str(body)?;
+    if !value.is_object() || value.get("passport_url").is_some() {
+        return Err(WireError("not a service list".into()));
+    }
+    let list: pylonv1::ServiceList = decode(value)?;
+    Ok(to_wire_json(&pylonv1::ListCeremonyOriginsResponse {
+        ceremony_origins: list.ceremony_origins,
+    })?)
+}
+
 impl TryFrom<pylonv1::DiscoveryResponse> for FortDiscovery {
     type Error = WireError;
 
@@ -391,6 +406,7 @@ mod tests {
         assert_eq!(to_wire_value(&entry).unwrap(), input);
         let list = pylonv1::ServiceList {
             services: vec![entry],
+            ceremony_origins: vec![],
         };
         let mut expected = json!({ "services": [input] });
         expected.sort_all_objects();
@@ -756,6 +772,32 @@ mod tests {
         let wake: hivev1::WakeAgentResponse =
             decode(json!({"status": "held", "hold_check": "active", "hold_id": "hold_1"})).unwrap();
         assert_eq!(wake.status, "held");
+    }
+
+    #[test]
+    fn ceremony_origins_are_all_that_is_passed_on() {
+        let origin = json!({
+            "id": "keys", "origin": "https://keys.fort.example",
+            "rp_id": "keys.fort.example", "revision": "7"
+        });
+        let body = json!({
+            "services": [{"name": "flow", "base_url": "http://flow.internal"}],
+            "ceremony_origins": [origin.clone()]
+        });
+        let out = ceremony_origins_json(&body.to_string()).unwrap();
+        let out: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(out, json!({ "ceremony_origins": [origin] }));
+
+        // An older Pylon registers none.
+        assert_eq!(ceremony_origins_json(r#"{"services":[]}"#).unwrap(), "{}");
+        for bad in [
+            "[]",
+            "not json",
+            r#"{"passport_url":"https://id.example"}"#,
+            r#"{"ceremony_origins":[{"id":5}]}"#,
+        ] {
+            assert!(ceremony_origins_json(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

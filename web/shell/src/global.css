@@ -1817,3 +1817,40 @@ void-nav-bar {
     flex: 1 1 100%;
   }
 }
+
+/* A hardware-key ceremony (`ceremony-dialog.tsx`). */
+.ceremony-dialog__stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4);
+}
+
+.ceremony-dialog__stack p {
+  margin: 0;
+}
+
+.ceremony-dialog__facts {
+  display: grid;
+  gap: var(--void-space-2);
+  margin: 0;
+}
+
+.ceremony-dialog__facts > div {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  gap: var(--void-space-3);
+}
+
+.ceremony-dialog__facts dt {
+  color: var(--void-color-text-secondary);
+}
+
+.ceremony-dialog__facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ceremony-dialog__mono {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-sm);
+}

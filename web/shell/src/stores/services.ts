@@ -68,6 +68,9 @@ const setCurrentFort = notifying(setCurrentFortRaw);
 const [setupMode, setSetupMode] = createSyncSignal(false);
 const [fortInfo, setFortInfo] = createSyncSignal<FortInfo | null>(null);
 const [passportUrl, setPassportUrl] = createSyncSignal<string | null>(null);
+/** Addresses that the fort's own pages and services use, as far as the shell knows them. */
+export const fortAddresses = (): Array<string | null | undefined> =>
+  [fortInfo()?.pylon, passportUrl(), ...serviceList().map((s) => s.base_url)];
 export const isPylonFort = () => !!fortInfo()?.pylon;
 /** Whether the fort is a local one; false while its info isn't known. */
 export const isLocalFort = () => fortInfo()?.local === true;

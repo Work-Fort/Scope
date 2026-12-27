@@ -331,6 +331,66 @@ pub async fn fort_theme(
     }
 }
 
+/// GET /forts/{fort}/api/ceremony-origins
+///
+/// The origins registered for hardware-key ceremonies, read from Pylon's
+/// `GET /api/services` with the user's bearer at every call. Never from the
+/// service list Scope keeps: a ceremony must not open on a registration that has
+/// changed since. 404 for a fort without Pylon, 502 for an unreadable answer.
+pub async fn ceremony_origins(
+    State(state): State<Arc<AppState>>,
+    Path(fort): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let pylon = match state.store.get_fort(&fort).await {
+        Ok(f) => f.pylon.filter(|u| !u.trim().is_empty()),
+        Err(_) => None,
+    };
+    let Some(pylon) = pylon else {
+        return (StatusCode::NOT_FOUND, "fort has no pylon").into_response();
+    };
+    let base = pylon.trim().trim_end_matches('/').to_string();
+    let token = get_or_refresh_token(&state, &fort, &headers).await;
+    let forward = [("accept".to_string(), "application/json".to_string())];
+    let answer = match state
+        .proxy
+        .forward_stream(
+            &base,
+            "GET",
+            "/api/services",
+            None,
+            &forward,
+            None,
+            token.as_deref(),
+        )
+        .await
+    {
+        Ok(resp) => streamed_response(resp),
+        Err(e) => return proxy_failure(e.status(), e.to_string()),
+    };
+    if !answer.status().is_success() {
+        return answer;
+    }
+    let body = axum::body::to_bytes(answer.into_body(), MAX_SERVICE_LIST).await;
+    let origins = body.ok().and_then(|b| {
+        scope_core::infra::wire::ceremony_origins_json(std::str::from_utf8(&b).ok()?).ok()
+    });
+    match origins {
+        Some(json) => (
+            [
+                ("content-type", "application/json"),
+                ("cache-control", "no-store"),
+            ],
+            json,
+        )
+            .into_response(),
+        None => proxy_failure(StatusCode::BAD_GATEWAY, "unreadable service list"),
+    }
+}
+
+/// The most that is read of Pylon's service list.
+const MAX_SERVICE_LIST: usize = 16 * 1024 * 1024;
+
 /// Whether a launch request can only come from Scope's own page, or from the
 /// desktop and Android apps, which drop the `Sec-` headers. A cookie alone
 /// doesn't say so: a project-hosted service may be on the same site as Scope,
@@ -731,6 +791,8 @@ mod theme_tests;
 #[cfg(test)]
 mod admin_services_tests;
 
+#[cfg(test)]
+mod ceremony_origins_tests;
 #[cfg(test)]
 mod launch_app_tests;
 

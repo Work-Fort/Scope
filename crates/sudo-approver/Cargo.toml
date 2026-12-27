@@ -16,7 +16,7 @@ ring = "0.17"
 sha2 = "0.10"
 toml = "0.8"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
-workfort-proto = { git = "https://github.com/Work-Fort/Proto", tag = "v0.95.0" }
+workfort-proto = { git = "https://github.com/Work-Fort/Proto", tag = "v0.108.0" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.30", features = ["fs", "hostname", "poll", "process", "signal", "socket", "user"] }
