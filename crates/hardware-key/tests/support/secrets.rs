@@ -134,6 +134,7 @@ pub struct Secrets {
     /// The general identity. It must never show up in a result.
     pub identity: String,
     pub recipient: age::pq::Identity,
+    pub other_recipient: age::pq::Identity,
     pub sops: SecretUnlock,
     pub age_json: SecretUnlock,
 }
@@ -174,6 +175,7 @@ impl Secrets {
             ),
             identity: text,
             recipient,
+            other_recipient: age::pq::Identity::generate(),
         }
     }
 }

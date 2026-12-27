@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::certificate::fingerprint;
-use crate::piv::{PivKey, Unlocked};
+use crate::piv::{PivKey, TouchRule, Unlocked};
 use crate::{Error, Result};
 
 const STANZA: &str = "piv-p256";
@@ -40,6 +40,27 @@ pub struct SecretUnlock {
     pub selector: Vec<String>,
     /// An `age1…` or `age1pq1…` recipient. Has to be a pinned one.
     pub recipient: String,
+}
+
+/// What this app allows for one enrolled unlock key. Pinned in the app or its
+/// managed settings: a request can't bring its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnlockProfile {
+    pub serial: u32,
+    pub slot: u8,
+    /// Uncompressed SEC1 point.
+    pub public_key: Vec<u8>,
+    #[serde(default)]
+    pub touch: TouchRule,
+}
+
+/// The rule for exactly this key. One without a profile has to ask each time.
+pub(crate) fn touch_rule(profiles: &[UnlockProfile], key: &PivKey) -> TouchRule {
+    profiles
+        .iter()
+        .find(|p| p.serial == key.serial && p.slot == key.slot && p.public_key == key.public_key)
+        .map_or(TouchRule::Always, |p| p.touch)
 }
 
 /// Decrypts an `age` file with the unlocked identity.

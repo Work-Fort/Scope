@@ -21,6 +21,10 @@ pub struct VirtualPiv {
     pub retries: u8,
     pub touch: Touch,
     pub touch_policy: u8,
+    /// Touched a moment ago. With policy 3, the key then doesn't ask again.
+    pub touch_cached: bool,
+    /// How often it asked for a touch.
+    pub touches: usize,
     pub cancel: Cancel,
     pub has_piv: bool,
     /// Counts of what reached the key.
@@ -54,6 +58,8 @@ impl VirtualPiv {
             retries: 3,
             touch: Touch::Given,
             touch_policy: 2,
+            touch_cached: false,
+            touches: 0,
             cancel: Cancel::default(),
             has_piv: true,
             pins_seen: 0,
@@ -143,8 +149,11 @@ impl VirtualPiv {
         if !self.verified {
             return Ok((vec![], 0x6982));
         }
+        let cached = self.touch_policy == 3 && self.touch_cached;
+        self.touches += usize::from(!cached);
         match self.touch {
-            Touch::Given => {}
+            _ if cached => {}
+            Touch::Given => self.touch_cached = true,
             Touch::TimesOut => return Ok((vec![], 0x6982)),
             Touch::Removed => {
                 self.key_uses += 1;

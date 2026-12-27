@@ -185,14 +185,14 @@ async fn wait_for_key(
     pin: Pin,
 ) -> Option<Result<()>> {
     let dialog = gtk::Dialog::with_buttons(
-        Some("Touch your key - WorkFort"),
+        Some("Using your key - WorkFort"),
         None::<&gtk::Window>,
         DialogFlags::empty(),
         &[("Cancel", ResponseType::Cancel)],
     );
     let content = gtk::Box::new(Orientation::Vertical, 8);
     content.set_margin(16);
-    content.add(&label("Touch your hardware key when it blinks."));
+    content.add(&label("If your hardware key blinks, touch it."));
     content.add(&label(
         "Keep it plugged in until this closes. To stop a key that is already blinking, wait or unplug it.",
     ));

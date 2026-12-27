@@ -44,18 +44,32 @@ The key opens an `age` identity (`age-plugin-yubikey` format), that opens the do
 sealed to a pinned recipient. The identity never leaves the native code. `age` files with JSON are built in. SOPS is only
 in the tests: its integration belongs to Infrastructure and plugs in as a `DocumentFormat`.
 
+Every unlock needs its own confirmation of the request and its recipient on the native screen, and the PIN again.
+
 ### Requirements for the key
 
-YubiKey firmware 5.3 or later for PIV (serial number and slot metadata), a PIN policy other than "never", and the touch
-policy **"always"**. A slot with "cached" is refused, because one touch could then cover a second operation. Only one
+YubiKey firmware 5.3 or later for PIV (serial number and slot metadata), and a PIN policy other than "never". Only one
 key may be connected at a time.
+
+| Touch policy of the slot | Signing (P-384) | Unlocking (P-256) |
+|---|---|---|
+| "always" | Yes | Yes |
+| "cached" | Refused | Only if the app's own profile for this key allows it (`UnlockProfile`, `touch: always_or_cached`) |
+| "never" | Refused | Refused |
+
+A profile names one key by serial number, slot and public key. It is pinned in the app: a request can't contain one, and
+without one only "always" is accepted. No profile is pinned yet.
+
+**A cached touch doesn't prove that someone is at the key.** For 15 seconds after a touch the key answers without
+another one. An action that needs that proof must get it from a separate, fresh FIDO2 approval that was verified, or be
+refused.
 
 ## What has been checked
 
 **No physical key has been used yet.** The automated tests run every case below with keys in software, over the same
 framing that the transports use (`crates/hardware-key/tests/ceremony.rs`): the normal case, wrong key, second key,
 cancelling, wrong and blocked PIN, no touch, removal before and after the key is asked, lost answer, stale or changed
-request, restart, unsuitable key.
+request, restart, unsuitable key, and two unlocks within the time of one cached touch.
 
 | Platform | Built here | Screen | Transports in code | Physical key |
 |---|---|---|---|---|
@@ -83,6 +97,8 @@ fido2-cred -V -i credential    # prints the credential ID, then the public key: 
 
 cargo run -p hardware-key --example device_check -- sign sign.pem SERIAL 83
 cargo run -p hardware-key --example device_check -- unlock unlock.pem SERIAL 82
+# On a test key whose slot 82 was made with --touch-policy CACHED. Without the last word it has to be refused.
+cargo run -p hardware-key --example device_check -- unlock unlock.pem SERIAL 82 cached
 cargo run -p hardware-key --example device_check -- approve approve.pem CREDENTIAL_ID
 ```
 

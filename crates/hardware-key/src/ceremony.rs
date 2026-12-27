@@ -3,6 +3,8 @@
 //!
 //! - What is shown comes from the checked request, and consent is bound to the
 //!   digest of exactly that. It is fetched again before the key is asked.
+//!   Each request needs a consent and a PIN of its own, also while a key with a
+//!   cached touch would answer without being touched.
 //! - The journal is written before the key is asked. If the result is then
 //!   lost, the request is never repeated: only its authenticated status counts.
 //! - Nothing is retried, and no capability falls back to another one.
@@ -14,9 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::certificate::{self, Checked, Profile};
 use crate::fido;
 use crate::journal::{Entry, Journal};
-use crate::piv::{self, Algorithm, Pin};
+use crate::piv::{self, Algorithm, Pin, TouchRule};
 use crate::transport::{Cancel, Device};
-use crate::unlock::{self, DocumentFormat};
+use crate::unlock::{self, DocumentFormat, UnlockProfile};
 use crate::{Binding, BindingSource, Error, Operation, Outcome, RemoteOutcome, RequestId, Result};
 
 const MAX_STATUSES: usize = 256;
@@ -41,6 +43,7 @@ impl Clock for SystemClock {
 #[derive(Default)]
 pub struct Pinned {
     pub profiles: Vec<Profile>,
+    pub unlock_profiles: Vec<UnlockProfile>,
     pub recipients: Vec<String>,
     pub formats: Vec<Box<dyn DocumentFormat>>,
 }
@@ -217,7 +220,11 @@ impl Ceremony {
                 self.format(&unlock.format)?;
                 piv::check_key(&keys[key], Algorithm::EccP256)?;
                 unlock::check_wrapped(unlock, &keys[key])?;
-                ("Unlock a secret", unlock::lines(unlock))
+                let mut lines = unlock::lines(unlock);
+                if self.touch_rule(&keys[key]) == TouchRule::AlwaysOrCached {
+                    lines.push(("Touch", "The key may answer without a touch".to_owned()));
+                }
+                ("Unlock a secret", lines)
             }
         };
         let mut lines = vec![
@@ -249,6 +256,10 @@ impl Ceremony {
             .find(|f| f.name() == name)
             .map(|f| f.as_ref())
             .ok_or(Error::Unsupported("the document's format"))
+    }
+
+    fn touch_rule(&self, key: &piv::PivKey) -> TouchRule {
+        unlock::touch_rule(&self.pinned.unlock_profiles, key)
     }
 
     /// Settles what an earlier attempt left open, by the service's word only.
@@ -369,7 +380,14 @@ impl Ceremony {
                     .as_ref()
                     .ok_or(Error::Rejected("the certificate wasn't checked"))?;
                 let key = &choices[prepared.key].key;
-                let mut card = piv::unlock(transport, key, Algorithm::EccP384, pin, cancel)?;
+                let mut card = piv::unlock(
+                    transport,
+                    key,
+                    Algorithm::EccP384,
+                    TouchRule::Always,
+                    pin,
+                    cancel,
+                )?;
                 dispatch()?;
                 let signature = card.sign_p384(&checked.digest())?;
                 Ok(Outcome::Certificate {
@@ -379,7 +397,14 @@ impl Ceremony {
             (Operation::Unlock { unlock, keys }, Device::Piv(transport)) => {
                 let key = &keys[prepared.key];
                 let format = self.format(&unlock.format)?;
-                let card = piv::unlock(transport, key, Algorithm::EccP256, pin, cancel)?;
+                let card = piv::unlock(
+                    transport,
+                    key,
+                    Algorithm::EccP256,
+                    self.touch_rule(key),
+                    pin,
+                    cancel,
+                )?;
                 Ok(Outcome::Sealed {
                     recipient: unlock.recipient.clone(),
                     sealed: unlock::run(unlock, format, card, key, dispatch)?,

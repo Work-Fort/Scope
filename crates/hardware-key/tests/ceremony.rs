@@ -12,7 +12,8 @@ use hardware_key::ceremony::Pinned;
 use hardware_key::ctap_hid::CtapHid;
 use hardware_key::fido::{Approval, NfcCtap};
 use hardware_key::journal::FileJournal;
-use hardware_key::unlock::AgeJson;
+use hardware_key::piv::TouchRule;
+use hardware_key::unlock::{AgeJson, UnlockProfile};
 use hardware_key::{
     Cancel, Ceremony, Device, Error, Operation, Outcome, RemoteOutcome, RequestId, Result, Status,
 };
@@ -53,6 +54,7 @@ struct Bench {
     fido: [VirtualFido; 2],
     pki: Pki,
     secrets: Secrets,
+    unlock_profiles: Vec<UnlockProfile>,
     service: Service,
     clock: TestClock,
     folder: tempfile::TempDir,
@@ -69,10 +71,15 @@ fn ceremony(
     clock: &TestClock,
     pki: &Pki,
     secrets: &Secrets,
+    unlock_profiles: &[UnlockProfile],
 ) -> Ceremony {
     let pinned = Pinned {
         profiles: vec![pki.profile.clone()],
-        recipients: vec![secrets.sops.recipient.clone()],
+        unlock_profiles: unlock_profiles.to_vec(),
+        recipients: vec![
+            secrets.sops.recipient.clone(),
+            secrets.other_recipient.to_public().to_string(),
+        ],
         formats: vec![Box::new(AgeJson), Box::new(Sops)],
     };
     let journal = FileJournal::open(folder.path()).unwrap();
@@ -107,7 +114,7 @@ impl Bench {
         let service = Service::new(operation);
         let clock = TestClock(Arc::new(Mutex::new(NOW)));
         let folder = tempfile::tempdir().unwrap();
-        let ceremony = ceremony(&folder, &service, &clock, &pki, &secrets);
+        let ceremony = ceremony(&folder, &service, &clock, &pki, &secrets, &[]);
         Self {
             what,
             via,
@@ -115,6 +122,7 @@ impl Bench {
             fido,
             pki,
             secrets,
+            unlock_profiles: vec![],
             service,
             clock,
             folder,
@@ -130,7 +138,19 @@ impl Bench {
             &self.clock,
             &self.pki,
             &self.secrets,
+            &self.unlock_profiles,
         );
+    }
+
+    /// Enrolls a slot of the first key in the app itself, with this rule.
+    fn enroll(&mut self, key: hardware_key::piv::PivKey, touch: TouchRule) {
+        self.unlock_profiles = vec![UnlockProfile {
+            serial: key.serial,
+            slot: key.slot,
+            public_key: key.public_key,
+            touch,
+        }];
+        self.restart();
     }
 
     fn run(&mut self, enrolled: usize, connected: usize, code: &str) -> Result<()> {
@@ -431,12 +451,137 @@ fn unsuitable_keys_are_refused_before_the_pin() {
         b.fido[0].has_pin = false;
         assert!(matches!(b.run(0, 0, PIN), Err(Error::Unsupported(_))));
         b.piv[0].has_piv = true;
-        for policy in [1, 3] {
+        for policy in [0, 1, 3, 4] {
             b.piv[0].touch_policy = policy;
             assert!(matches!(b.run(0, 0, PIN), Err(Error::Unsupported(_))));
         }
         assert_eq!((b.pins_seen(), b.key_uses()), (0, 0));
     }
+}
+
+#[test]
+fn a_cached_touch_needs_an_enrolled_unlock_profile() {
+    for via in [Via::Card, Via::Usb] {
+        let mut b = Bench::new(What::Unlock, via);
+        b.piv[0].touch_policy = 3;
+        let key = b.piv[0].unlock_key("Key one");
+        // Not without a profile, not with one that doesn't say so, and not with
+        // one for another key, slot or public key.
+        assert!(matches!(b.run(0, 0, PIN), Err(Error::Unsupported(_))));
+        b.enroll(key.clone(), TouchRule::Always);
+        assert!(matches!(b.run(0, 0, PIN), Err(Error::Unsupported(_))));
+        let mut others = [key.clone(), key.clone(), key.clone()];
+        others[0].serial += 1;
+        others[1].slot += 1;
+        others[2].public_key = b.piv[1].unlock_point();
+        for other in others {
+            b.enroll(other, TouchRule::AlwaysOrCached);
+            assert!(matches!(b.run(0, 0, PIN), Err(Error::Unsupported(_))));
+        }
+        b.enroll(key, TouchRule::AlwaysOrCached);
+        // "Never" stays refused, and so do policies that don't exist.
+        for policy in [0, 1, 4] {
+            b.piv[0].touch_policy = policy;
+            assert!(matches!(b.run(0, 0, PIN), Err(Error::Unsupported(_))));
+        }
+        assert_eq!((b.pins_seen(), b.key_uses()), (0, 0));
+        b.piv[0].touch_policy = 3;
+        b.run(0, 0, PIN).unwrap();
+        assert_eq!(b.delivered().len(), 1);
+    }
+    // A profile that is left out of the settings' touch rule means "always".
+    let profile: UnlockProfile =
+        serde_json::from_str(r#"{"serial":1,"slot":130,"public_key":[4]}"#).unwrap();
+    assert_eq!(profile.touch, TouchRule::Always);
+}
+
+#[test]
+fn signing_never_takes_a_cached_touch() {
+    for via in [Via::Card, Via::Usb] {
+        let mut b = Bench::new(What::Sign, via);
+        b.piv[0].touch_policy = 3;
+        // Not even with an unlock profile for the signing slot.
+        b.enroll(b.piv[0].sign_key("Key one"), TouchRule::AlwaysOrCached);
+        assert!(matches!(b.run(0, 0, PIN), Err(Error::Unsupported(_))));
+        assert_eq!((b.pins_seen(), b.key_uses()), (0, 0));
+    }
+}
+
+/// While the key answers without a touch, the native screen is what is left.
+#[test]
+fn each_unlock_in_the_cache_window_needs_its_own_confirmation() {
+    let second = RequestId::parse("req_2").unwrap();
+    let bench = || {
+        let mut b = Bench::new(What::Unlock, Via::Card);
+        b.piv[0].touch_policy = 3;
+        b.enroll(b.piv[0].unlock_key("Key one"), TouchRule::AlwaysOrCached);
+        let first = b.ceremony.prepare(&id(), 0).unwrap();
+        let old_consent = first.consent();
+        b.ceremony.dismiss(first);
+        b.run(0, 0, PIN).unwrap();
+        assert_eq!((b.piv[0].touches, b.key_uses()), (1, 1));
+        // Another request, for another recipient.
+        let recipient = b.secrets.other_recipient.to_public().to_string();
+        b.service.with(|s| {
+            s.binding.request_id = "req_2".into();
+            s.remote = RemoteOutcome::Pending;
+            s.delivered.clear();
+            match &mut s.binding.operation {
+                Operation::Unlock { unlock, .. } => unlock.recipient = recipient.clone(),
+                _ => unreachable!(),
+            }
+        });
+        b.piv[0].commands = 0;
+        (b, old_consent, recipient)
+    };
+    let review_names = |b: &Bench, recipient: &str| {
+        let prepared = b.ceremony.prepare(&second, 0).unwrap();
+        let lines = &prepared.review().lines;
+        assert!(lines.contains(&("Sealed for".into(), recipient.into())));
+        assert!(lines.iter().any(|(name, _)| name == "Touch"));
+        prepared
+    };
+
+    // The first confirmation doesn't count for the second request.
+    let (mut b, old_consent, recipient) = bench();
+    let prepared = review_names(&b, &recipient);
+    let cancel = Cancel::default();
+    let key = Device::Piv(&mut b.piv[0]);
+    let result = b
+        .ceremony
+        .execute(prepared, old_consent, key, pin(PIN), &cancel);
+    assert!(matches!(result, Err(Error::Stale(_))));
+    assert_eq!((b.piv[0].commands, b.delivered().len()), (0, 0));
+
+    // Closing the second screen, or cancelling right after agreeing, doesn't
+    // reach the key.
+    let prepared = review_names(&b, &recipient);
+    b.ceremony.dismiss(prepared);
+    assert_eq!(b.ceremony.status(&second), Status::Failed("cancelled"));
+    let prepared = review_names(&b, &recipient);
+    let consent = prepared.consent();
+    cancel.cancel();
+    let key = Device::Piv(&mut b.piv[0]);
+    let result = b
+        .ceremony
+        .execute(prepared, consent, key, pin(PIN), &cancel);
+    assert_eq!(result, Err(Error::Cancelled));
+    assert_eq!((b.piv[0].commands, b.key_uses()), (0, 1));
+    assert!(b.delivered().is_empty());
+
+    // With its own confirmation and PIN it runs, and the key asks for no touch.
+    let prepared = review_names(&b, &recipient);
+    let consent = prepared.consent();
+    let key = Device::Piv(&mut b.piv[0]);
+    b.ceremony
+        .execute(prepared, consent, key, pin(PIN), &Cancel::default())
+        .unwrap();
+    assert_eq!((b.piv[0].touches, b.key_uses(), b.pins_seen()), (1, 2, 2));
+    let [Outcome::Sealed { sealed, .. }] = &b.delivered()[..] else {
+        panic!()
+    };
+    let secret = age::decrypt(&b.secrets.other_recipient, sealed).unwrap();
+    assert_eq!(secret, SECRET.as_bytes());
 }
 
 #[test]

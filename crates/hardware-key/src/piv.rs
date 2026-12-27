@@ -54,6 +54,29 @@ pub struct PivKey {
     pub public_key: Vec<u8>,
 }
 
+/// Which touch policies a slot may have. "Never" is always refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchRule {
+    /// The key asks for a touch each time.
+    #[default]
+    Always,
+    /// Also "cached": for 15 seconds after a touch, the key doesn't ask again.
+    /// Such an answer doesn't show that anyone is at the key.
+    AlwaysOrCached,
+}
+
+impl TouchRule {
+    fn allows(self, algorithm: Algorithm, policy: u8) -> bool {
+        match policy {
+            2 => true,
+            // Never for signing, whoever asks.
+            3 => self == Self::AlwaysOrCached && algorithm == Algorithm::EccP256,
+            _ => false,
+        }
+    }
+}
+
 /// The PIN as typed. Wiped when dropped, and used for one attempt only.
 pub struct Pin(Zeroizing<Vec<u8>>);
 
@@ -86,6 +109,7 @@ pub(crate) fn unlock<'a>(
     transport: &'a mut dyn ApduTransport,
     key: &PivKey,
     algorithm: Algorithm,
+    touch: TouchRule,
     pin: Pin,
     cancel: &Cancel,
 ) -> Result<Unlocked<'a>> {
@@ -100,11 +124,8 @@ pub(crate) fn unlock<'a>(
     if slot.algorithm != algorithm.id() || slot.public_key != key.public_key {
         return Err(Error::WrongKey);
     }
-    // 2 is "always". A cached touch (3) could let a second operation through.
-    if slot.pin_policy <= 1 || slot.touch_policy != 2 {
-        return Err(Error::Unsupported(
-            "a slot that doesn't ask for the PIN and for a touch each time",
-        ));
+    if slot.pin_policy <= 1 || !touch.allows(algorithm, slot.touch_policy) {
+        return Err(Error::Unsupported("the slot's PIN or touch policy"));
     }
     cancel.check()?;
     card.verify(pin)?;
@@ -138,7 +159,8 @@ impl Unlocked<'_> {
         Ok(self.authenticate(0x81, digest)?.to_vec())
     }
 
-    /// Asks for a touch and returns the shared x-coordinate.
+    /// Returns the shared x-coordinate. Asks for a touch, unless the slot caches
+    /// an earlier one.
     pub(crate) fn agree_p256(&mut self, point: &[u8; 65]) -> Result<Zeroizing<Vec<u8>>> {
         assert_eq!(self.algorithm, Algorithm::EccP256);
         let shared = self.authenticate(0x85, point)?;

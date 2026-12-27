@@ -4,7 +4,7 @@
 //! holds real credentials.
 //!
 //!   device_check sign    <public key PEM> <serial> <slot in hex>
-//!   device_check unlock  <public key PEM> <serial> <slot in hex>
+//!   device_check unlock  <public key PEM> <serial> <slot in hex> [cached]
 //!   device_check approve <public key PEM> <credential ID in base64>
 
 #[cfg(target_os = "linux")]
@@ -33,7 +33,8 @@ mod linux {
     use hardware_key::ctap_hid::CtapHid;
     use hardware_key::fido::{Approval, FidoKey};
     use hardware_key::journal::FileJournal;
-    use hardware_key::piv::{Pin, PivKey};
+    use hardware_key::piv::{Pin, PivKey, TouchRule};
+    use hardware_key::unlock::UnlockProfile;
     use hardware_key::{
         hidraw_linux, pcsc, Cancel, Ceremony, Device, Operation, Outcome, RequestId,
     };
@@ -99,8 +100,20 @@ mod linux {
         let service = Service::new(operation);
         let folder = tempfile::tempdir()?;
         let recipients = secrets.iter().map(|s| s.sops.recipient.clone()).collect();
+        // Stands for a key enrolled with a cached touch.
+        let unlock_profiles = match args.get(4).map(String::as_str) {
+            None => vec![],
+            Some("cached") if arg(0)? == "unlock" => vec![UnlockProfile {
+                serial: piv()?.serial,
+                slot: piv()?.slot,
+                public_key: public_key.clone(),
+                touch: TouchRule::AlwaysOrCached,
+            }],
+            Some(_) => return Err("only unlock takes one more argument: cached".into()),
+        };
         let pinned = Pinned {
             profiles: vec![pki.profile.clone()],
+            unlock_profiles,
             recipients,
             formats: vec![Box::new(Sops)],
         };
@@ -118,7 +131,7 @@ mod linux {
             println!("  {name}: {value}");
         }
         let pin = Pin::new(read_pin()?);
-        println!("Touch the key when it blinks.");
+        println!("If the key blinks, touch it.");
         let consent = prepared.consent();
         let cancel = Cancel::default();
         let run = |device: Device<'_>| ceremony.execute(prepared, consent, device, pin, &cancel);
