@@ -39,7 +39,8 @@ rm -rf "$app/build/outputs/bundle/universalRelease" "$app/build/outputs/mapping/
   --config "{\"version\":\"$version\",\"bundle\":{\"android\":{\"versionCode\":$code}}}"
 
 aab=$app/build/outputs/bundle/universalRelease/app-universal-release.aab
-python3 .mise/tasks/check/android-bundle "$aab" --version-code "$code" --version-name "$version"
+python3 .mise/tasks/check/android-bundle "$aab" --package-name app.workfort.android \
+  --version-code "$code" --version-name "$version"
 
 mkdir -p build
 cp "$aab" build/workfort-play.aab

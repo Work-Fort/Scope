@@ -7,7 +7,7 @@ preview fort. It comes from the same code as the normal app, built with
 
 | Setting | Effect | Read by |
 |---|---|---|
-| `app_name`, `application_id_suffix` | Its own name and app ID (`com.workfort.app.tester`), so it installs next to the normal app | `gen/android/app/build.gradle.kts` |
+| `app_name`, `application_id_suffix` | Its own name and app ID (`app.workfort.android.tester`), so it installs next to the normal app | `gen/android/app/build.gradle.kts` |
 | `fort_url` | The login opens at once, with no address field and no other sign-in methods; Rust ignores any other address | `web/shell/build-info.ts`, `src-tauri/build.rs` |
 | `apps` | Only these services are kept from the fort's `/api/services` | `src-tauri/build.rs` |
 

@@ -220,7 +220,7 @@ jobs:
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
-          packageName: com.workfort.app
+          packageName: app.workfort.android
           releaseFile: build/workfort-play.aab
           track: internal
           status: ${{ needs.decide.outputs.release_status }}
