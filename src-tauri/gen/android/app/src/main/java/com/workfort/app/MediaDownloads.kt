@@ -77,14 +77,16 @@ object MediaDownloads {
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             resolver.delete(uri, null, null)
             throw IOException("could not write the file", e)
         }
         // MediaStore may have renamed it ("a (1).apk") to avoid a clash.
-        val shown = resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
-            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-            ?: file.name
+        // The file is already there, so a failed look-up only costs the exact name.
+        val shown = runCatching {
+            resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: file.name
         return Published(shown, uri, mime)
     }
 
@@ -115,7 +117,7 @@ object MediaDownloads {
         return candidate
     }
 
-    fun logFailure(e: Exception) {
+    fun logFailure(e: Throwable) {
         // The message names no address; the path stays out of the log.
         Log.w(TAG, "download failed: ${e.javaClass.simpleName}")
     }

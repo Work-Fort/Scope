@@ -19,8 +19,9 @@ import java.util.concurrent.Executors
 
 /**
  * Notifications of the downloads Rust runs (`media_download.rs`): a silent
- * progress notification with Cancel while the file streams, then a completion
- * notification that opens (or installs) the file, or a failure with Retry.
+ * progress notification with Cancel while the file streams, then a separate
+ * completion notification that opens (or installs) the file, or a failure with
+ * Retry ([DownloadNotificationIds] keeps the two apart).
  *
  * Rust reports through `MainActivity.download*`; the buttons go back through
  * [DownloadActionReceiver] and [MediaDownloadNative]. While any download runs,
@@ -37,8 +38,8 @@ object MediaDownloadCenter {
     /** Completion and failure. */
     const val CHANNEL_STATUS = "downloads_status"
 
-    /** Notification ids 2,000,000+ (Sharkfin uses 1001, 1002 and 10,000+). */
-    private const val NOTIF_BASE = 2_000_000
+    /** A copy to Downloads that takes longer than this shows "Saving to Downloads". */
+    private const val SAVING_NOTICE_DELAY_MS = 250L
 
     private val tracker = DownloadTracker()
     private val main = Handler(Looper.getMainLooper())
@@ -49,13 +50,12 @@ object MediaDownloadCenter {
     /** Main thread only. */
     private var service: MediaDownloadService? = null
 
-    fun notificationId(id: String): Int =
-        NOTIF_BASE + ((id.toLongOrNull() ?: 0L) % 1_000_000L).toInt()
-
     // --- Reports from Rust (any thread) ---
 
     fun started(context: Context, id: String) = onMain(context) { ctx ->
         tracker.start(id)
+        // Rust counts from 1 in each process: an outcome of an earlier one may still show.
+        NotificationManagerCompat.from(ctx).cancel(DownloadNotificationIds.status(id))
         ensureChannels(ctx)
         if (!canNotify(ctx)) toast(ctx, "Downloading…")
         startService(ctx)
@@ -75,15 +75,19 @@ object MediaDownloadCenter {
 
     fun finished(context: Context, id: String, path: String, contentType: String) = onMain(context) { ctx ->
         tracker.publishing(id) ?: return@onMain
-        postRunning(ctx, id)
+        // Most copies take a fraction of a second: only a slow one gets its own update.
+        val savingNotice = Runnable { postRunning(ctx, id) }
+        main.postDelayed(savingNotice, SAVING_NOTICE_DELAY_MS)
         publisher.execute {
             val result = try {
                 Result.success(MediaDownloads.publish(ctx, path, contentType.ifBlank { null }))
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Errors too: the entry must not stay in PUBLISHING, nor the worker die.
                 MediaDownloads.logFailure(e)
                 Result.failure(e)
             }
             onMain(ctx) published@{ c ->
+                main.removeCallbacks(savingNotice)
                 result.fold(
                     onSuccess = { published ->
                         tracker.done(id, published.name) ?: return@published
@@ -108,12 +112,15 @@ object MediaDownloadCenter {
 
     fun cancelled(context: Context, id: String) = onMain(context) { ctx ->
         tracker.cancelled(id)
-        end(ctx, id) { NotificationManagerCompat.from(ctx).cancel(notificationId(id)) }
+        end(ctx, id) {}
     }
 
     // --- Buttons (DownloadActionReceiver) ---
 
     fun cancelRequested(context: Context, id: String) {
+        // Too late: the file is complete and on its way to Downloads. The button
+        // stays visible until the copy ends or SAVING_NOTICE_DELAY_MS passes.
+        if (tracker.get(id)?.status == DownloadTracker.Status.PUBLISHING) return
         if (!MediaDownloadNative.requestCancel(id)) {
             // Rust no longer runs it (process restarted): drop the stale notification.
             cancelled(context, id)
@@ -122,7 +129,7 @@ object MediaDownloadCenter {
 
     fun retryRequested(context: Context, id: String) {
         val ctx = context.applicationContext
-        NotificationManagerCompat.from(ctx).cancel(notificationId(id))
+        NotificationManagerCompat.from(ctx).cancel(DownloadNotificationIds.status(id))
         if (!MediaDownloadNative.requestRetry(id)) {
             toast(ctx, "This download can no longer be retried; open the link again")
         }
@@ -137,11 +144,14 @@ object MediaDownloadCenter {
         ensureChannels(svc)
         val lead = tracker.lead()
         if (lead == null) {
-            svc.startInForeground(NOTIF_BASE, buildRunning(svc, DownloadTracker.Entry(id = "0")))
+            svc.startInForeground(
+                DownloadNotificationIds.SERVICE_PLACEHOLDER,
+                buildRunning(svc, DownloadTracker.Entry(id = "0")),
+            )
             svc.finish(removeNotification = true)
             service = null
         } else {
-            svc.startInForeground(notificationId(lead.id), buildRunning(svc, lead))
+            svc.startInForeground(DownloadNotificationIds.progress(lead.id), buildRunning(svc, lead))
         }
     }
 
@@ -165,19 +175,23 @@ object MediaDownloadCenter {
         if (Looper.myLooper() == Looper.getMainLooper()) block(ctx) else main.post { block(ctx) }
     }
 
-    /** A download ended: re-point or stop the service, then post its last notification. */
+    /**
+     * A download ended: re-point or stop the service, take its progress notification
+     * away, then post its outcome (nothing for a cancelled one).
+     */
     private fun end(ctx: Context, id: String, post: () -> Unit) {
         val svc = service
         val lead = tracker.lead()
         when {
             svc == null -> {}
             lead == null -> {
-                // Detach so the notification can be replaced in place below.
-                svc.finish(removeNotification = false)
+                svc.finish(removeNotification = true)
                 service = null
             }
-            else -> svc.startInForeground(notificationId(lead.id), buildRunning(ctx, lead))
+            else -> svc.startInForeground(DownloadNotificationIds.progress(lead.id), buildRunning(ctx, lead))
         }
+        // Also when the service showed another download's progress, or never started.
+        NotificationManagerCompat.from(ctx).cancel(DownloadNotificationIds.progress(id))
         post()
         tracker.remove(id)
     }
@@ -196,10 +210,10 @@ object MediaDownloadCenter {
     private fun canNotify(ctx: Context): Boolean =
         NotificationManagerCompat.from(ctx).areNotificationsEnabled()
 
-    private fun notify(ctx: Context, id: String, n: android.app.Notification) {
+    private fun notify(ctx: Context, notificationId: Int, n: android.app.Notification) {
         if (!canNotify(ctx)) return
         try {
-            NotificationManagerCompat.from(ctx).notify(notificationId(id), n)
+            NotificationManagerCompat.from(ctx).notify(notificationId, n)
         } catch (e: SecurityException) {
             Log.w(TAG, "notification refused")
         }
@@ -207,7 +221,7 @@ object MediaDownloadCenter {
 
     private fun postRunning(ctx: Context, id: String) {
         val e = tracker.get(id) ?: return
-        if (e.isRunning) notify(ctx, id, buildRunning(ctx, e))
+        if (e.isRunning) notify(ctx, DownloadNotificationIds.progress(id), buildRunning(ctx, e))
     }
 
     private fun postDone(ctx: Context, id: String, published: MediaDownloads.Published) {
@@ -224,7 +238,7 @@ object MediaDownloadCenter {
             .setAutoCancel(true)
             .setContentIntent(openIntent(ctx, id, published))
             .build()
-        notify(ctx, id, n)
+        notify(ctx, DownloadNotificationIds.status(id), n)
     }
 
     private fun postFailed(ctx: Context, id: String) {
@@ -244,7 +258,7 @@ object MediaDownloadCenter {
         if (e.retryable) {
             b.addAction(0, "Retry", actionIntent(ctx, DownloadActionReceiver.ACTION_RETRY, id))
         }
-        notify(ctx, id, b.build())
+        notify(ctx, DownloadNotificationIds.status(id), b.build())
     }
 
     private fun buildRunning(ctx: Context, e: DownloadTracker.Entry): android.app.Notification {
@@ -288,7 +302,7 @@ object MediaDownloadCenter {
         }
         return PendingIntent.getActivity(
             ctx,
-            notificationId(id),
+            DownloadNotificationIds.openRequest(id),
             target,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -300,7 +314,7 @@ object MediaDownloadCenter {
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(
             ctx,
-            NOTIF_BASE,
+            DownloadNotificationIds.OPEN_APP_REQUEST,
             launch,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -311,7 +325,11 @@ object MediaDownloadCenter {
             .setAction(action)
             .putExtra(DownloadActionReceiver.EXTRA_ID, id)
         // Distinct request codes per download and action, so extras never mix.
-        val code = notificationId(id) * 2 + if (action == DownloadActionReceiver.ACTION_RETRY) 1 else 0
+        val code = if (action == DownloadActionReceiver.ACTION_RETRY) {
+            DownloadNotificationIds.retryRequest(id)
+        } else {
+            DownloadNotificationIds.cancelRequest(id)
+        }
         return PendingIntent.getBroadcast(
             ctx,
             code,
