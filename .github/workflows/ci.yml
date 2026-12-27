@@ -166,9 +166,9 @@ jobs:
         run: |
           pnpm --dir web install --frozen-lockfile
           pnpm --dir web/shell build
-      - name: cargo test (src-tauri, ${{ matrix.test_target }})
+      - name: cargo test (src-tauri and hardware-key, ${{ matrix.test_target }})
         shell: bash
-        run: cargo test --locked -p workfort --target "${{ matrix.test_target }}"
+        run: cargo test --locked -p workfort -p hardware-key --target "${{ matrix.test_target }}"
       - name: cargo check --tests (src-tauri, ${{ matrix.check_target }})
         if: matrix.check_target != ''
         shell: bash

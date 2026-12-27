@@ -87,12 +87,14 @@ the Windows ones, but under Wine, without Windows' own look, title bar and scali
 `flow.rs`). **Nobody has looked at the macOS and Android screens yet.** The same test shows the macOS ones on a Mac;
 Android needs a source of test requests. That `webauthn.dll` takes the RP ID and the signed data was not tried either.
 
+The same tests also passed as Windows programs under Wine.
+
 | Platform | Built here | Screen | Transports in code | Physical key |
 |---|---|---|---|---|
 | Linux | Yes | Native (GTK) | USB: PC/SC, FIDO over `hidraw` | **GAP** |
 | Android | Yes | Native (Activity) | NFC; USB: CCID, FIDO over HID | **GAP**; also needs a source of test requests |
-| macOS | Type-checked with clippy; CI runs the app's tests | Native (AppKit). **GAP:** nobody has looked at it | USB: PC/SC, FIDO over IOKit | **GAP** |
-| Windows | Type-checked with clippy; CI runs the app's tests | Native (Win32), looked at under Wine only | USB: PC/SC, FIDO through `webauthn.dll` | **GAP** |
+| macOS | Type-checked with clippy; CI runs the tests | Native (AppKit). **GAP:** nobody has looked at it | USB: PC/SC, FIDO over IOKit | **GAP** |
+| Windows | Type-checked with clippy; CI runs the tests | Native (Win32), looked at under Wine only | USB: PC/SC, FIDO through `webauthn.dll` | **GAP** |
 | iOS | **GAP**: there is no iOS app | **GAP** | **GAP** | **GAP** |
 
 Of the systems' own WebAuthn services only `webauthn.dll` is used, not `androidx.credentials` or `ASAuthorization`.
@@ -118,9 +120,9 @@ cargo run -p hardware-key --example device_check -- unlock unlock.pem SERIAL 82 
 cargo run -p hardware-key --example device_check -- approve approve.pem CREDENTIAL_ID
 ```
 
-`device_check` also runs on macOS and Windows, with the same arguments. Make the credential on Linux or macOS: libfido2's
-tools need administrator rights on Windows. On Windows, `approve` has to work from an account without them, and `sign`
-and `unlock` show the PIN while it is typed.
+`device_check` also runs on macOS and Windows, with the same arguments. Make the credential on Linux, or on macOS with the
+path that `fido2-token -L` prints. On Windows, use an account without administrator rights, because `approve` has to work
+there; `sign` and `unlock` show the PIN while it is typed.
 
 Record each operation with: the right key; the other test key; a wrong PIN (once); no touch; unplugging before the touch
 and while it blinks; `pcscd` stopped. This checks the core and the system's transports, not the app's screen. Checking the
