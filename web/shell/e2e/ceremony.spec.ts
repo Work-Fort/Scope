@@ -116,7 +116,7 @@ test('web: opens the registered page in its own tab and ends on Flow’s word, o
   await expect(fort.at('READY')).toBeVisible();
   await shot(page, '2-ready');
   expect(await page.evaluate(() => (window as any).__result)).toEqual({ request_id: 'cer_1', state: 'CEREMONY_STATE_READY' });
-  await page.getByRole('button', { name: 'Close' }).click();
+  await page.locator('.ceremony-dialog void-dialog-actions void-button', { hasText: 'Close' }).click();
   await expect(page.locator('[data-ceremony]')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__chat === document.querySelector('.mock-chat'))).toBe(true);
 });
@@ -173,7 +173,7 @@ test('finds the same request again after the app was ended', async ({ page }) =>
   await page.reload();
   await fort.waitForShell();
   await expect(fort.at('READY')).toBeVisible();
-  await page.getByRole('button', { name: 'Close' }).click();
+  await page.locator('.ceremony-dialog void-dialog-actions void-button', { hasText: 'Close' }).click();
   await page.reload();
   await fort.waitForShell();
   await expect(page.locator('.mock-chat')).toBeVisible();

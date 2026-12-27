@@ -7,7 +7,6 @@ import {
   createSignal,
   onCleanup,
   onSettled,
-  untrack,
   useContext,
 } from 'solid-js';
 import type { JSX } from '@solidjs/web';
@@ -201,8 +200,12 @@ const ServicePage: Component = () => {
 /** The address of a hardware-key ceremony: shows it over the fort's usual page. */
 const CeremonyLink: Component = () => {
   const params = useParams<{ fort: string; id: string }>();
-  openCeremony(untrack(() => params.fort), untrack(() => params.id));
-  return <Redirect href={`/forts/${params.fort}`} />;
+  const [shown, setShown] = createSignal(false);
+  onSettled(() => {
+    openCeremony(params.fort, params.id);
+    setShown(true);
+  });
+  return <Show when={shown()}><Redirect href={`/forts/${params.fort}`} /></Show>;
 };
 
 /** Arcade, or like a service that is gone, the fort's first app when the fort serves no games. */

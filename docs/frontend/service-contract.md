@@ -195,7 +195,9 @@ Do not call `navigator.credentials` inside a remote. Remotes run on Scope's orig
 | Desktop (Linux, macOS) | `tauri://localhost` |
 | Desktop (Windows), Android | `http(s)://tauri.localhost` |
 
-Run the ceremony out-of-band in the system browser instead. This works on every platform:
+For an action that Flow tracks as a ceremony, use [`window.__WORKFORT_CEREMONY__`](./ceremony.md).
+
+For a service's own step-up, run the ceremony out-of-band in the system browser. This works on every platform:
 
 1. The remote opens the service's own HTTPS unlock page from a user gesture (a click handler, so browsers don't block the pop-up):
 

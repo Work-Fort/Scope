@@ -174,15 +174,14 @@ export function closeCeremony(): void {
   setCeremony(null);
 }
 
-/** Stops following when the fort's page goes away, and keeps the ID for the next time. */
+/** Stops following when the fort's page goes away. {@link restoreCeremony} takes it up again. */
 export function suspendCeremony(): void {
   end();
-  setCeremony(null);
 }
 
 /** Shows the ceremony that was open when the app ended, if any. */
 export function restoreCeremony(fort: string): void {
-  if (ceremony()) return;
+  if (session) return;
   let id: string | null = null;
   try {
     id = localStorage.getItem(KEY + fort);
