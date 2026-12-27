@@ -229,6 +229,12 @@ export async function setCloseToTray(closeToTray: boolean): Promise<void> {
   await invokeTauri<void>('desktop_prefs_set', { closeToTray });
 }
 
+/** Tells the tray menu what its quick extend adds to a phone's loan. */
+export async function setTrayLoanMinutes(minutes: number): Promise<void> {
+  if (!isTauriDesktop()) return;
+  await invokeTauri<void>('set_default_loan_minutes', { minutes });
+}
+
 /** Path of the desktop app's log file; null elsewhere or when there is none. */
 export async function getLogFile(): Promise<string | null> {
   if (!isTauriDesktop()) return null;

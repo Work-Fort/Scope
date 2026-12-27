@@ -6,6 +6,7 @@ const lendDevice = vi.hoisted(() => vi.fn());
 vi.mock('./mobile', async (importOriginal) => ({ ...(await importOriginal<typeof import('./mobile')>()), lendDevice }));
 
 const { endText, extendedEnd, findTargets, lend, loadAgents, loadJobs, mayWake, minutesAgo, phoneCaption } = await import('./lending');
+const { loanMinutesFrom } = await import('./loan-duration');
 type Target = import('./lending').Target;
 
 const HIVE = '/forts/default/api/hive/v1';
@@ -39,6 +40,16 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe('loanMinutesFrom', () => {
+  it('takes one of the durations, else a day', () => {
+    expect(loanMinutesFrom({ defaultLoanMinutes: 30 })).toBe('30');
+    expect(loanMinutesFrom({ defaultLoanMinutes: 10080 })).toBe('10080');
+    for (const prefs of [undefined, null, {}, { defaultLoanMinutes: 45 }, { defaultLoanMinutes: null }, { defaultLoanMinutes: '30' }]) {
+      expect(loanMinutesFrom(prefs)).toBe('1440');
+    }
+  });
 });
 
 describe('loadAgents', () => {

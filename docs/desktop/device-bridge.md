@@ -37,11 +37,17 @@ The person who shares a phone decides who may use it, without any Nexus
 capability. Each phone has a row in Settings > General and a submenu in the tray
 menu, with who has it and until when:
 
-- **Lend to…** opens a dialog: an agent or a running job, and a time (1 hour
-  unless changed, 7 days at most). From the tray it opens in the window.
+- **Lend to…** opens a dialog: an agent or a running job, and a time (the
+  default loan duration unless changed, 7 days at most). From the tray it opens in the window.
 - **Extend…** adds time to the current end, up to 7 days from now. The tray also
-  has "Extend by 1 Hour".
+  has "Extend by 1 Day", or whatever the default loan duration is.
 - **Take back** ends the loan at once.
+
+Settings > General > "Default loan duration" is what both dialogs start with and
+what the tray's quick extend adds: 30 minutes, 1 hour, 4 hours, 1 day (when
+unset) or 7 days. It is a synced preference (`defaultLoanMinutes` in the `scope`
+namespace, `web/shell/src/lib/loan-duration.ts`). The window hands it to the tray
+(`set_default_loan_minutes`), which keeps a copy in `desktop-prefs.json`.
 
 The lease calls are in `src-tauri/src/device_bridge/lending.rs` (commands
 `lend_device`, `extend_device_loan`, `take_back_device`), for Settings and the

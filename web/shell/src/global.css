@@ -266,6 +266,7 @@ void-nav-bar {
 }
 
 @media (max-width: 40rem) {
+  .device-bridge__duration,
   .device-bridge__phone {
     flex-wrap: wrap;
   }
@@ -307,16 +308,25 @@ void-nav-bar {
   gap: var(--void-space-2);
 }
 
-/* Room for the five results, so that the dialog keeps its size while searching. */
+/* Room for the five results, so that the dialog keeps its size while searching.
+   In a low window the results scroll, so that the duration below stays in view:
+   the dialog is at most 85vh high, and the rest of it takes up to 27rem. */
 .lend-dialog__results {
-  min-block-size: 17rem;
+  min-block-size: min(17rem, max(8rem, 85vh - 25rem));
 }
 
 .lend-dialog void-radio-group {
+  flex-wrap: nowrap;
   gap: var(--void-space-3);
+  max-block-size: max(6rem, 85vh - 27rem);
+  overflow-y: auto;
+  /* Room for the focus ring, which scrolling would cut off. */
+  margin: -4px;
+  padding: 4px;
 }
 
 .lend-dialog void-radio {
+  flex-shrink: 0;
   align-items: flex-start;
 }
 

@@ -476,6 +476,8 @@ pub fn run() {
             #[cfg(desktop)]
             tray::desktop_prefs_set,
             #[cfg(desktop)]
+            tray::set_default_loan_minutes,
+            #[cfg(desktop)]
             device_bridge::get_device_bridge_status,
             #[cfg(desktop)]
             device_bridge::set_device_bridge_enabled,

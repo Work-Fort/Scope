@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, onSettled, type Component } from 'solid-js';
-import { Button } from '../access/parts';
-import { knowsHolder, loadAgents, phoneCaption } from '../lib/lending';
+import { Button, Segments } from '../access/parts';
+import { DURATIONS, knowsHolder, loadAgents, phoneCaption } from '../lib/lending';
+import { readLoanMinutes, saveLoanMinutes, subscribeLoanMinutes } from '../lib/loan-duration';
 import {
   DEVICE_BRIDGE_REQUEST_EVENT,
   DEVICE_BRIDGE_STATUS_EVENT,
@@ -8,6 +9,7 @@ import {
   isTauriDesktop,
   listenTauri,
   setDeviceBridgeEnabled,
+  setTrayLoanMinutes,
   takeBackDevice,
   type DeviceBridgeDevice,
   type DeviceBridgeRequest,
@@ -39,13 +41,14 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
 }
 
 /**
- * Settings > General (desktop only): the device bridge kill-switch and the
- * attached USB phones, each with who has it and until when, Lend to…, Extend…
- * and Take back. Hidden in the browser and Android. `open`: Settings is showing.
+ * Settings > General (desktop only): the device bridge kill-switch, the default
+ * loan duration and the attached USB phones, each with who has it and until
+ * when, Lend to…, Extend… and Take back. Hidden in the browser and Android. `open`: Settings is showing.
  */
 const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   const [status, setStatus] = createSignal<DeviceBridgeStatus | null>(null);
   const [dialog, setDialog] = createSignal<{ kind: 'lend' | 'extend'; localId: string } | null>(null);
+  const [loanMinutes, setLoanMinutes] = createSignal(readLoanMinutes());
   /** Phones being taken back. */
   const [ending, setEnding] = createSignal<string[]>([]);
   /** Counts up when agents' names arrive, so that the captions use them. */
@@ -87,7 +90,18 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   onSettled(() => {
     if (!isTauriDesktop()) return;
     let disposed = false;
-    const unlisten: Array<() => void> = [];
+    let inTray = '';
+    const followLoanMinutes = (minutes: string) => {
+      setLoanMinutes(minutes);
+      if (minutes === inTray) return;
+      inTray = minutes;
+      setTrayLoanMinutes(Number(minutes)).catch((e) => {
+        inTray = '';
+        console.warn('[device-bridge] the tray did not take the loan duration:', e);
+      });
+    };
+    followLoanMinutes(readLoanMinutes());
+    const unlisten: Array<() => void> = [subscribeLoanMinutes(followLoanMinutes)];
     const keep = (fn: () => void) => void (disposed ? fn() : unlisten.push(fn));
     void listenTauri<DeviceBridgeStatus>(DEVICE_BRIDGE_STATUS_EVENT, (s) => setStatus(s)).then(keep);
     void listenTauri<DeviceBridgeRequest>(DEVICE_BRIDGE_REQUEST_EVENT, onRequest).then(keep);
@@ -101,6 +115,16 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
       unlisten.forEach((fn) => fn());
     };
   });
+
+  async function changeLoanMinutes(minutes: string) {
+    setLoanMinutes(minutes);
+    try {
+      await saveLoanMinutes(minutes);
+    } catch {
+      setLoanMinutes(readLoanMinutes());
+      addToast('error', 'Could not save the default loan duration');
+    }
+  }
 
   async function change(enabled: boolean) {
     const before = status();
@@ -132,6 +156,18 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             />
           </void-row>
           <Show when={s().enabled}>
+            <void-row class="device-bridge__duration" data-device-bridge-duration>
+              <void-row-text>
+                <span>Default loan duration</span>
+                <span data-void-type="caption">For lending and extending. You can change it each time.</span>
+              </void-row-text>
+              <Segments
+                label="Default loan duration"
+                value={loanMinutes()}
+                options={DURATIONS}
+                onChange={(minutes) => void changeLoanMinutes(minutes)}
+              />
+            </void-row>
             <For each={s().devices} keyed={(d: DeviceBridgeDevice) => d.local_id}>
               {(d) => (
                 <void-row class="device-bridge__phone" data-device-bridge-device={d().local_id}>
