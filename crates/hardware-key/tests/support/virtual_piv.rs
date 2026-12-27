@@ -260,7 +260,7 @@ impl<K: ApduTransport> BulkPipe for Usb<'_, K> {
         answer.extend([0, sequence, 0, 0, 0]);
         answer.extend(body);
         self.out.extend(answer.chunks(64).map(<[u8]>::to_vec));
-        if answer.len() % 64 == 0 {
+        if answer.len().is_multiple_of(64) {
             self.empty_packets += 1;
             self.out.push(vec![]);
         }

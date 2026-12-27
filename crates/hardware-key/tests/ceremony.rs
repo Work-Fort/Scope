@@ -889,6 +889,5 @@ fn usb_answers_may_fill_their_last_packet() {
         let data = vec![len as u8; len];
         assert_eq!(*card.transmit(&data).unwrap(), data);
     }
-    drop(card);
     assert_eq!(usb.empty_packets, 2);
 }

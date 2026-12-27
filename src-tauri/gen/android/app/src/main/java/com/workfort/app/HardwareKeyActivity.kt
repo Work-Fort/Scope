@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
@@ -73,6 +74,10 @@ class HardwareKeyActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             orientation = LinearLayout.VERTICAL
             val space = dp(20)
             setPadding(space, space, space, space)
+            // Before Android 9 the PIN's field would take the focus by itself, and scroll
+            // away what has to be read first.
+            isFocusableInTouchMode = true
+            descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
         }
         val scroll = ScrollView(this).apply {
             setBackgroundColor(if (light) Color.WHITE else Color.BLACK)
@@ -179,6 +184,7 @@ class HardwareKeyActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             waitForKey()
         }
         addButton(getString(android.R.string.cancel)) { finish() }
+        (content.parent as ScrollView).scrollTo(0, 0)
     }
 
     private fun waitForKey() {

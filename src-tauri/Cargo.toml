@@ -99,8 +99,9 @@ sudo-approver = { path = "../crates/sudo-approver" }
 # Critical toasts (critical_notify.rs): closing them and why they closed.
 zbus = "5"
 # The native screen for hardware-key requests (hardware_key/dialog_linux.rs);
-# the version Tauri uses.
+# the versions Tauri uses. Pango 1.44 can leave out hyphens.
 gtk = "0.18"
+pango = { version = "0.18", features = ["v1_44"] }
 # Turns off element fullscreen on the main webview (webkit_fullscreen.rs) and
 # recovers from web process crashes (webkit_crash.rs); the version wry uses.
 webkit2gtk = { version = "2", features = ["v2_34"] }

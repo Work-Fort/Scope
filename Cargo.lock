@@ -8960,6 +8960,7 @@ dependencies = [
  "log",
  "notify-rust",
  "nusb",
+ "pango",
  "percent-encoding",
  "pkg-config",
  "rand 0.8.5",
