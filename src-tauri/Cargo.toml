@@ -26,6 +26,10 @@ reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots", "st
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
 scope-core = { path = "../crates/scope-core" }
+# Wipes tokens and PINs from memory.
+zeroize = { version = "1", features = ["derive"] }
+# Hardware-key requests (hardware_key/).
+hardware-key = { path = "../crates/hardware-key" }
 url = "2"
 tokio = { version = "1", features = ["time", "rt", "net", "sync", "io-util", "fs", "macros", "signal"] }
 log = "0.4"
@@ -56,7 +60,6 @@ tauri-plugin-single-instance = "2"
 # `legacy` is age's name for plain X25519 keys, which the receiver uses.
 age = { version = "0.13", default-features = false, features = ["legacy"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
-zeroize = { version = "1", features = ["derive"] }
 base64 = "0.22"
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 # Local WorkFort orchestrator (local/): Docker Engine API (also Podman's
@@ -95,6 +98,10 @@ notify-rust = "4.11"
 sudo-approver = { path = "../crates/sudo-approver" }
 # Critical toasts (critical_notify.rs): closing them and why they closed.
 zbus = "5"
+# The native screen for hardware-key requests (hardware_key/dialog_linux.rs);
+# the versions Tauri uses. Pango 1.44 can leave out hyphens.
+gtk = "0.18"
+pango = { version = "0.18", features = ["v1_44"] }
 # Turns off element fullscreen on the main webview (webkit_fullscreen.rs) and
 # recovers from web process crashes (webkit_crash.rs); the version wry uses.
 webkit2gtk = { version = "2", features = ["v2_34"] }
@@ -124,7 +131,3 @@ axum = { version = "0.8", default-features = false, features = ["form", "json", 
 sha2 = "0.10"
 # Signs ID tokens for the stand-in OpenAI server.
 rsa = "0.9"
-
-# webkit_fullscreen.rs tests drive a real WebKitGTK webview; the version wry uses.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-gtk = "0.18"

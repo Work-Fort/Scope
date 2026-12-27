@@ -37,3 +37,14 @@
 -keepclasseswithmembernames class com.workfort.app.BellNative {
     native <methods>;
 }
+
+# Hardware keys, implemented in Rust (hardware_key/android.rs), which calls the link.
+-keepclasseswithmembernames class com.workfort.app.HardwareKeyNative {
+    native <methods>;
+}
+-keep interface com.workfort.app.HardwareKeyLink { *; }
+-keepclassmembers class * implements com.workfort.app.HardwareKeyLink {
+    public byte[] transceive(byte[]);
+    public byte[] write(byte[]);
+    public byte[] read(byte[]);
+}
