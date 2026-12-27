@@ -15,7 +15,7 @@ import { decodeEach, decodeWire, listEntries } from './wire';
 
 /** The device bridge connects to this fort's Nexus (`FORT` in `device_bridge/tunnel.rs`). */
 export const BRIDGE_FORT = 'default';
-const HIVE = `/forts/${BRIDGE_FORT}/api/hive/v1`;
+export const HIVE = `/forts/${BRIDGE_FORT}/api/hive/v1`;
 const NEXUS = `/forts/${BRIDGE_FORT}/api/nexus/v1`;
 
 export const DURATIONS = [
@@ -49,7 +49,7 @@ export class LendingError extends Error {
   get denied(): boolean { return this.status === 401 || this.status === 403; }
 }
 
-async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+export async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   try {
     return await fetch(url, {
       method,
@@ -63,7 +63,7 @@ async function request(method: string, url: string, body?: unknown, signal?: Abo
   }
 }
 
-async function jsonOf(res: Response, service: string): Promise<unknown> {
+export async function jsonOf(res: Response, service: string): Promise<unknown> {
   if (!res.ok) throw new LendingError(res.status, `${service} answered with an error (${res.status}).`);
   try {
     return await res.json();
@@ -72,7 +72,7 @@ async function jsonOf(res: Response, service: string): Promise<unknown> {
   }
 }
 
-function decoded<S extends DescMessage>(schema: S, raw: unknown, service: string): MessageShape<S> {
+export function decoded<S extends DescMessage>(schema: S, raw: unknown, service: string): MessageShape<S> {
   try {
     return decodeWire(schema, raw);
   } catch {
@@ -85,7 +85,7 @@ function decoded<S extends DescMessage>(schema: S, raw: unknown, service: string
 const readAgents = async (query: string, signal?: AbortSignal): Promise<AgentRecord[]> =>
   decodeEach(AgentRecordSchema, listEntries(await jsonOf(await request('GET', `${HIVE}/agents${query}`, undefined, signal), 'Hive'), 'agents'));
 
-const readTeams = async (signal?: AbortSignal): Promise<TeamDirectory> =>
+export const readTeams = async (signal?: AbortSignal): Promise<TeamDirectory> =>
   decoded(TeamDirectorySchema, await jsonOf(await request('GET', `${HIVE}/directory/teams`, undefined, signal), 'Hive'), 'Hive');
 
 const readVms = async (signal?: AbortSignal): Promise<Vm[]> =>
@@ -207,15 +207,24 @@ export async function loadJobs(signal?: AbortSignal): Promise<Target[]> {
 
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
+/** What a search looks at. */
+export interface Findable {
+  id: string;
+  kind: string;
+  name: string;
+  about: string;
+  asleep?: boolean;
+}
+
 /**
  * The targets with every word of `query` in the name, ID or description. A
  * search puts the best name matches first, awake or not; without one, the
  * agents that can use the phone right away come first.
  */
-export function findTargets(all: Target[], query: string): Target[] {
+export function findTargets<T extends Findable>(all: T[], query: string): T[] {
   const text = query.toLowerCase().trim().replace(/\s+/g, ' ');
   const words = text.split(' ').filter(Boolean);
-  const rank = (t: Target) => {
+  const rank = (t: T) => {
     if (!words.length) return Number(t.asleep);
     const name = t.name.toLowerCase();
     if (name === text || t.id.toLowerCase() === text) return 0;
@@ -229,7 +238,7 @@ export function findTargets(all: Target[], query: string): Target[] {
     })
     .map((t) => ({ t, rank: rank(t) }))
     // Jobs keep Nexus's order.
-    .sort((a, b) => a.rank - b.rank || (a.t.kind === 'agent' ? byName.compare(a.t.name, b.t.name) : 0))
+    .sort((a, b) => a.rank - b.rank || (a.t.kind === 'job' ? 0 : byName.compare(a.t.name, b.t.name)))
     .map(({ t }) => t);
 }
 

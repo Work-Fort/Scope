@@ -18,7 +18,7 @@ const NOUN: Record<Kind, string> = { agent: 'agents', job: 'running jobs' };
 /** Commands reject with a string, everything else with an Error. */
 export const reason = (e: unknown): string => (typeof e === 'string' ? e : e instanceof Error ? e.message : 'Something went wrong.');
 
-const Frame: Component<{ title: string; size?: 'lg'; onClose: () => void; children: JSX.Element; actions: JSX.Element }> = (props) => (
+export const Frame: Component<{ title: string; size?: 'lg'; onClose: () => void; children: JSX.Element; actions: JSX.Element }> = (props) => (
   // In a portal, so that its events don't reach the Settings dialog.
   <Portal>
     <void-dialog
