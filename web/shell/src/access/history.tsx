@@ -2,13 +2,14 @@
 /** Saved versions, what each one changed, and going back to one. */
 import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { timestampDate } from '@bufbuild/protobuf/wkt';
-import type { Policy, PolicyRevision } from '@workfort/proto';
+import type { Policy, PolicyRevision, PolicySnapshot } from '@workfort/proto';
 import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import { AccessError, getRevision, listRevisions, rollbackPolicy } from './api';
 import { ReviewDialog } from './dialogs';
-import { countChanges, diffPolicies, matcher, number, placeOf, plural, type World } from './model';
-import { Banner, Button, Lines, paged, Pager, Search } from './parts';
+import { countChanges, diffPolicies, matcher, number, placeOf, plural, type DiffGroup, type World } from './model';
+import { Banner, Button, Lines, paged, Pager, Search, SourceLines } from './parts';
+import { diffLines } from './source-text';
 import { errorText } from './state';
 
 const when = (r: PolicyRevision) =>
@@ -16,7 +17,12 @@ const when = (r: PolicyRevision) =>
 const noteOf = (r: PolicyRevision) => r.note || (r.rolledBackFrom ? `Rolled back to version ${r.rolledBackFrom}` : 'No note');
 
 export const History: Component<{
-  base: string; world: World; saved: Policy; revision?: bigint; editable: boolean; unsaved: number; onSaved: () => void; onReload: () => void;
+  base: string; world: World; saved: Policy;
+  /** The saved policy as text. */
+  savedSource: string;
+  /** The structured form leaves things out, so always show what changed in the text too. */
+  sourceOnly: boolean;
+  revision?: bigint; editable: boolean; unsaved: number; onSaved: () => void; onReload: () => void;
 }> = (props) => {
   const [revisions, setRevisions] = createSignal<PolicyRevision[]>([]);
   const [next, setNext] = createSignal<bigint | undefined>();
@@ -26,7 +32,12 @@ export const History: Component<{
   const [unserved, setUnserved] = createSignal(false);
   const [query, setQuery] = createSignal('');
   const [picked, setPicked] = createSignal<bigint | undefined>();
-  const [policies, setPolicies] = createSignal<ReadonlyMap<bigint, Policy | null>>(new Map());
+  const [snapshots, setSnapshots] = createSignal<ReadonlyMap<bigint, PolicySnapshot | null>>(new Map());
+  /** Null when the service can't show it, undefined while it isn't loaded. */
+  const policyOf = (n: bigint): Policy | null | undefined => { const s = snapshots().get(n); return s === undefined ? undefined : s?.policy ?? null; };
+  /** What changed in the text, where the structured form may not say it all. */
+  const sourceDiff = (before: string | undefined, after: string | undefined, access: DiffGroup[]) => (
+    before && after && (props.sourceOnly || !access.length) ? diffLines(before, after) : []);
   const [restoring, setRestoring] = createSignal<bigint | null>(null);
   let alive = true;
 
@@ -71,11 +82,11 @@ export const History: Component<{
   /** The oldest loaded version has one before it that isn't loaded. */
   const cut = () => !previous() && next() !== undefined;
   createEffect(
-    () => [current()?.revision, previous()?.revision].filter((n): n is bigint => n !== undefined && !policies().has(n)),
+    () => [current()?.revision, previous()?.revision].filter((n): n is bigint => n !== undefined && !snapshots().has(n)),
     (wanted) => {
       for (const n of wanted) {
         getRevision(props.base, n).then(
-          (s) => { if (alive) setPolicies((m) => new Map(m).set(n, s?.policy ?? null)); },
+          (s) => { if (alive) setSnapshots((m) => new Map(m).set(n, s ?? null)); },
           (e) => { if (alive) setError(errorText(e)); },
         );
       }
@@ -83,14 +94,19 @@ export const History: Component<{
   );
   const groups = createMemo(() => {
     const [now, before] = [current(), previous()];
-    const after = now && policies().get(now.revision);
-    const old = before ? policies().get(before.revision) : undefined;
+    const after = now && policyOf(now.revision);
+    const old = before ? policyOf(before.revision) : undefined;
     if (!after || (before && !old)) return undefined;
     return diffPolicies(props.world, old ?? { ...after, groups: [], rules: [], bundleAssignments: [], tests: [], serviceSettings: undefined }, after);
   });
-  const unreadable = () => [current(), previous()].some((r) => r && policies().get(r.revision) === null);
-  const target = createMemo(() => { const n = restoring(); return n === null ? undefined : policies().get(n) ?? undefined; });
+  const sourceGroups = createMemo(() => {
+    const [now, before, access] = [current(), previous(), groups()];
+    return now && before && access ? sourceDiff(snapshots().get(before.revision)?.hujson, snapshots().get(now.revision)?.hujson, access) : [];
+  });
+  const unreadable = () => [current(), previous()].some((r) => r && policyOf(r.revision) === null);
+  const target = createMemo(() => { const n = restoring(); return n === null ? undefined : policyOf(n) ?? undefined; });
   const back = createMemo(() => { const t = target(); return t ? diffPolicies(props.world, props.saved, t) : []; });
+  const backSource = createMemo(() => { const n = restoring(); return n === null ? [] : sourceDiff(props.savedSource, snapshots().get(n)?.hujson, back()); });
 
   return (
     <>
@@ -142,7 +158,7 @@ export const History: Component<{
                     when={version().revision !== props.revision}
                     fallback={<void-badge color="success">In use</void-badge>}
                   >
-                    <Show when={props.editable && policies().get(version().revision)}>
+                    <Show when={props.editable && policyOf(version().revision)}>
                       <Button onPress={() => setRestoring(version().revision)}>Roll back to this version</Button>
                     </Show>
                   </Show>
@@ -153,10 +169,13 @@ export const History: Component<{
                     fallback={<p class="quiet">{unreadable() ? 'This version, or the one before it, can’t be shown in a readable form.' : 'Loading…'}</p>}
                   >
                     {(g) => (
-                      <Lines
-                        title={previous() ? `Changed since version ${previous()!.revision}` : 'Set in the first version'}
-                        groups={g()} empty="No access changed in this version."
-                      />
+                      <>
+                        <Lines
+                          title={previous() ? `Changed since version ${previous()!.revision}` : 'Set in the first version'}
+                          groups={g()} empty="No access changed in this version."
+                        />
+                        <Show when={sourceGroups().length}><SourceLines groups={sourceGroups()} /></Show>
+                      </>
                     )}
                   </Show>
                 </Show>
@@ -171,8 +190,8 @@ export const History: Component<{
           title={`Roll back ${props.world.service.label} to version ${restoring()}`} action="Roll back" back="Cancel"
           intro={`This takes effect straight away and is saved as a new version, so it can be undone.${
             props.unsaved ? ` Your ${plural(props.unsaved, 'unsaved change')} will be lost.` : ''}${
-            countChanges(back()) ? '' : ' It gives the same access as now.'}`}
-          groups={back()} hasNote note={`Roll back to version ${restoring()}`}
+            countChanges(back()) || backSource().length ? '' : ' It gives the same access as now.'}`}
+          groups={back()} source={backSource()} hasNote note={`Roll back to version ${restoring()}`}
           place={(path) => placeOf(props.world, target()!, path)}
           onClose={() => setRestoring(null)} onReload={props.onReload}
           onSave={async (note) => {

@@ -8,7 +8,7 @@ import {
   BundleAssignmentSchema, BundleSchema, fromWireJson, GetBundleResponseSchema, GetPolicyResponseSchema, GetPolicyRevisionResponseSchema,
   ListBundlesResponseSchema, ListCapabilitiesResponseSchema, ListPolicyRevisionsResponseSchema, PolicyDraftSchema,
   PolicySchema, ReplacePolicyRequestSchema, ReplacePolicyResponseSchema, RollbackPolicyRequestSchema,
-  RollbackPolicyResponseSchema, TeamDirectorySchema, toWireJson, ValidatePolicyRequestSchema, ValidatePolicyResponseSchema,
+  RollbackPolicyResponseSchema, TeamDirectorySchema, toWireJson, ValidatePolicyRequestSchema, ValidatePolicyResponseSchema, ValidationReportSchema,
   type Bundle, type BundleAssignment, type GetBundleResponse, type GetPolicyResponse, type ListBundlesResponse, type ListCapabilitiesResponse,
   type ListPolicyRevisionsResponse, type Policy, type PolicySnapshot, type ReplacePolicyResponse,
   type RollbackPolicyResponse, type TeamDirectory, type ValidationReport,
@@ -30,7 +30,8 @@ const HIVE = 'hive';
 const hiveRoot = (fort: string) => `/forts/${encodeURIComponent(fort)}/api/${HIVE}/v1`;
 
 export class AccessError extends Error {
-  constructor(readonly status: number, message: string) {
+  /** `body` is the service's whole answer, if it was JSON. */
+  constructor(readonly status: number, message: string, readonly body?: unknown) {
     super(message);
     this.name = 'AccessError';
   }
@@ -60,25 +61,32 @@ async function request(method: string, url: string, body?: unknown, signal?: Abo
 }
 /** Each service has its own error format; most have one of these fields. */
 async function failure(res: Response): Promise<AccessError> {
-  let message = '';
+  let body: any;
   try {
-    const body = await res.json();
-    message = [body?.detail, body?.message, body?.error].find((m) => typeof m === 'string' && m) ?? '';
+    body = await res.json();
   } catch {
     // Not JSON, for example a proxy's own answer.
   }
-  return new AccessError(res.status, message || `The fort answered with an error (${res.status}).`);
+  return failed(res.status, body);
+}
+function failed(status: number, body: any): AccessError {
+  const message = [body?.detail, body?.message, body?.error].find((m) => typeof m === 'string' && m);
+  return new AccessError(status, message || `The fort answered with an error (${status}).`, body);
 }
 async function call<S extends DescMessage>(
   schema: S, method: string, url: string, body?: unknown, options: { signal?: AbortSignal; also?: number } = {},
 ): Promise<MessageShape<S>> {
   const res = await request(method, url, body, options.signal);
   if (!res.ok && res.status !== options.also) throw await failure(res);
+  let answer: any;
   try {
-    return fromWireJson(schema, stripNulls(await res.json()));
+    answer = await res.json();
+    // An error in another format has no report, so it must not pass for an answer without problems.
+    if (res.ok || answer?.report) return fromWireJson(schema, stripNulls(answer));
   } catch {
     throw new AccessError(res.status, 'The fort sent an answer that Scope can’t read.');
   }
+  throw failed(res.status, answer);
 }
 
 export const getCapabilities = (base: string, signal?: AbortSignal): Promise<ListCapabilitiesResponse> =>
@@ -95,24 +103,43 @@ export const listRevisions = (base: string, before?: bigint): Promise<ListPolicy
 export const getRevision = async (base: string, revision: bigint): Promise<PolicySnapshot | undefined> =>
   (await call(GetPolicyRevisionResponseSchema, 'GET', `${base}/revisions/${revision}`)).snapshot;
 
-/** Other settings are read-only here; the service keeps its own, whatever a draft says. */
-const draftOf = (policy: Policy) => {
-  const value = clone(PolicySchema, policy);
+/** What to save: the structured policy, or the service's own HuJSON text, which goes out exactly as it is. */
+export type Draft = Policy | string;
+/** Other settings are read-only in the structured form; the service keeps its own, whatever a draft says. */
+const draftOf = (draft: Draft) => {
+  if (typeof draft === 'string') return create(PolicyDraftSchema, { source: { case: 'hujson', value: draft } });
+  const value = clone(PolicySchema, draft);
   value.serviceSettings = undefined;
   return create(PolicyDraftSchema, { source: { case: 'policy', value } });
 };
 /** Revision 0 is a policy that was never saved, so there is nothing to base on. */
 const baseRevision = (revision: bigint | undefined) => revision || undefined;
 
-export async function validatePolicy(base: string, policy: Policy): Promise<ValidationReport | undefined> {
-  const body = create(ValidatePolicyRequestSchema, { draft: draftOf(policy) });
-  return (await call(
-    ValidatePolicyResponseSchema, 'POST', `${base}/validate`, toWireJson(ValidatePolicyRequestSchema, body),
-  )).report;
+/** Some services answer 422 to a draft that doesn't pass, with a report or only a message. Either way it can't be saved. */
+export async function validatePolicy(base: string, draft: Draft): Promise<ValidationReport | undefined> {
+  const body = create(ValidatePolicyRequestSchema, { draft: draftOf(draft) });
+  try {
+    return (await call(
+      ValidatePolicyResponseSchema, 'POST', `${base}/validate`, toWireJson(ValidatePolicyRequestSchema, body), { also: 422 },
+    )).report;
+  } catch (e) {
+    if (!(e instanceof AccessError) || e.status !== 422) throw e;
+    const code = refusesStructured(e.body) ? STRUCTURED_UNSUPPORTED : UNREADABLE_REFUSAL;
+    return create(ValidationReportSchema, { issues: [{ severity: 'error', code, message: e.message }] });
+  }
 }
+/** The service takes only its own HuJSON text: its rules hold more than the structured form does. */
+const STRUCTURED_UNSUPPORTED = 'structured_draft_unsupported';
+/** Ours, for a 422 without a report. */
+const UNREADABLE_REFUSAL = 'scope_refused_without_report';
+/** An error can have the code in any of its fields, for example `error`, `code` or a problem's `type`. */
+const refusesStructured = (body: any) => Object.values(body ?? {}).some((v) => typeof v === 'string' && v.includes(STRUCTURED_UNSUPPORTED));
+
 export interface Writing {
   /** Some services serve only the reading part, and still say that the caller may replace the policy. */
   saves: boolean;
+  /** False when it takes changes only as HuJSON text. */
+  structured: boolean;
   /** Whether it takes Hive's bundles, as far as validating tells. Undefined when that wasn't asked or isn't known. */
   takesBundles?: boolean;
 }
@@ -129,17 +156,20 @@ export async function askWriting(base: string, policy: Policy, probe: Bundle[] =
   draft.bundleAssignments.push(...probe.map((b) => create(BundleAssignmentSchema, { bundle: b.name, principals: ['scope-check'] })));
   try {
     const issues = (await validatePolicy(base, draft))?.issues ?? [];
+    if (issues.some((i) => i.code === STRUCTURED_UNSUPPORTED)) return { saves: true, structured: false };
+    const unreadable = issues.find((i) => i.code === UNREADABLE_REFUSAL);
+    if (unreadable) throw new AccessError(422, unreadable.message);
     const refused = (at: number) => issues.some((i) => (
       i.severity === 'error' && i.code === 'unknown_bundle' && i.path.startsWith(`bundle_assignments[${at}]`)));
-    return { saves: true, takesBundles: probe.length ? probe.some((_, i) => !refused(first + i)) : undefined };
+    return { saves: true, structured: true, takesBundles: probe.length ? probe.some((_, i) => !refused(first + i)) : undefined };
   } catch (e) {
-    if (e instanceof AccessError && e.notServed) return { saves: false };
+    if (e instanceof AccessError && e.notServed) return { saves: false, structured: false };
     throw e;
   }
 }
 /** A draft that doesn't pass (422) is an answer too: `saved` is false and `report` says why. */
-export function replacePolicy(base: string, policy: Policy, revision: bigint | undefined, note: string): Promise<ReplacePolicyResponse> {
-  const body = create(ReplacePolicyRequestSchema, { draft: draftOf(policy), baseRevision: baseRevision(revision), note });
+export function replacePolicy(base: string, draft: Draft, revision: bigint | undefined, note: string): Promise<ReplacePolicyResponse> {
+  const body = create(ReplacePolicyRequestSchema, { draft: draftOf(draft), baseRevision: baseRevision(revision), note });
   return call(ReplacePolicyResponseSchema, 'PUT', base, toWireJson(ReplacePolicyRequestSchema, body), { also: 422 });
 }
 export function rollbackPolicy(base: string, to: bigint, revision: bigint | undefined, note: string): Promise<RollbackPolicyResponse> {

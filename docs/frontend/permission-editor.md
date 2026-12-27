@@ -24,9 +24,21 @@ Both of these have to hold for a service. Otherwise its editor is read-only and 
 - The service answers `can_replace: true`.
 - `POST <base>/validate` exists. A service that only serves reading can still answer `can_replace: true`, as Combine does until its wi_8d24b9f3. Editing turns on by itself once the service serves it.
 
+## Advanced (HuJSON): the policy as text
+
+The tab is there whenever `GET <base>` answers `snapshot.hujson`. It edits that text, with its comments and the service's own settings, and sends it as `draft.hujson` to `validate` and `PUT`, with `base_revision` and the note. The text is never made from `snapshot.policy`, which can leave things out.
+
+- **Services that take only text.** Nexus refuses `draft.policy` with `structured_draft_unsupported`, because its rules have `limits` and a `vm_scope`. The editor sees this in the `validate` request that it sends when it opens, in an error (`422`) as well as in the `issues` of a `200`. The Access tab is then a read-only summary that says why; Advanced and rolling back still work. History and the rollback dialog also show the changed lines of the text. For other services they do so when no access changed.
+- **One kind of change at a time.** While the Access tab has unsaved changes the text is read-only, and the other way around, so that saving one never undoes the other.
+- **Someone else saved (`409`).** The edited text is kept. After loading the new version, the user discards it, or keeps it and reviews it against that version. It can't be saved before that.
+- **Before the first save** (revision `0`, no `hujson`), a service that takes only text starts with an empty one. A saved version without `hujson` is never offered as empty: the editor is read-only.
+- `line` and `column` of an issue are shown, with a button that goes to the line. Every test in the report is listed, passed or failed.
+
+## What validating says
+
 The editor always validates a draft before it can be saved, and shows what the service answers:
 
-- **Refused for this caller** (`policy_admin_required` or `super_admin_required`, or `403` when saving or rolling back): says that they don't have permission, with the service's reason. Flow lets a delegated admin (`policy:operate`) save only groups and rules that don't change who holds a privileged permission.
+- **Refused for this caller** (`policy_admin_required`, `super_admin_required` or `forbidden_change`, or `403` when saving or rolling back): says that they don't have permission, with the service's reason. Flow lets a delegated admin (`policy:operate`) save only groups and rules that don't change who holds a privileged permission.
 - **Errors and failed tests:** why it can't be saved.
 - **Warnings:** shown before saving. For example, Flow saves a rule with several scopes as several rules (`rule_split`).
 
