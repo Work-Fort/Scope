@@ -90,6 +90,46 @@ class DownloadTrackerTest {
     }
 
     @Test
+    fun aFailedCopyEndsThePublishingDownload() {
+        val t = DownloadTracker()
+        t.start("1")
+        t.named("1", "a.apk")
+        t.publishing("1")
+        val e = t.failed("1", null, "Could not save to Downloads", false)!!
+        assertEquals(Status.FAILED, e.status)
+        assertEquals("a.apk", e.name)
+        assertFalse(e.retryable)
+        assertFalse("the service can stop", t.hasRunning())
+        assertNull("the outcome is final", t.done("1", "a.apk"))
+    }
+
+    @Test
+    fun publishingIgnoresLateProgressAndNeverReturnsToATransfer() {
+        val t = DownloadTracker()
+        t.start("1")
+        t.progress("1", 100, 100)
+        t.publishing("1")
+        assertEquals(Status.PUBLISHING, t.progress("1", 50, 100, 5)!!.status)
+        assertEquals(100L, t.get("1")!!.downloaded)
+        t.done("1", "a.apk")
+        // A repeated report neither revives it nor makes it run again.
+        assertEquals(Status.DONE, t.publishing("1")!!.status)
+        assertFalse(t.get("1")!!.isRunning)
+    }
+
+    @Test
+    fun aPublishingDownloadLeadsUntilItEndsThenTheNextOneDoes() {
+        val t = DownloadTracker()
+        t.start("1")
+        t.start("2")
+        t.publishing("1")
+        assertEquals("1", t.lead()!!.id)
+        t.done("1", "a.apk")
+        t.remove("1")
+        assertEquals("2", t.lead()!!.id)
+    }
+
+    @Test
     fun unknownIdsAreIgnored() {
         val t = DownloadTracker()
         assertNull(t.named("9", "a"))
