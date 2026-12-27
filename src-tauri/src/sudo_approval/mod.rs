@@ -6,6 +6,7 @@
 //!   offline, and in the background (`--background`) too.
 //! - [`state`] knows the open requests and what follows from each message.
 //! - [`toasts`] puts them on the desktop, [`text`] says how they read.
+//! - [`chime`] has the main window play the sound of a new one.
 //! - [`window`] is the list of open requests and the Review window.
 //! - [`remote`] brings the requests of other machines from Flow, and answers
 //!   them with a signature by the root service of this one.
@@ -22,6 +23,7 @@
 //! - Of another machine's request, only what is in the bytes that get signed is
 //!   shown, never the title or description of its item in Flow.
 
+pub mod chime;
 mod client;
 mod jobs;
 mod remote;
@@ -55,6 +57,7 @@ pub struct SudoApprovals(Arc<Hub>);
 pub fn start(app: &AppHandle) {
     let (hub, effects) = Hub::new();
     app.manage(SudoApprovals(hub.clone()));
+    app.manage(chime::Chimes::default());
     let (toasts, commands) = unbounded_channel();
     let (reports, events) = unbounded_channel();
     tauri::async_runtime::spawn(toasts::run(commands, reports));
@@ -117,11 +120,18 @@ async fn apply(
     toasts: tokio::sync::mpsc::UnboundedSender<Command>,
 ) {
     let show = |toast| drop(toasts.send(Command::Show(toast)));
+    // Only something new makes a sound, not a toast that is shown again.
+    let show_request = |toast, silent: &mut bool| {
+        let silent = std::mem::replace(silent, true);
+        show(toasts::Toast { silent, ..toast });
+    };
+    let mut silent = true;
     let mut messages = 0;
     while let Some(effect) = effects.recv().await {
         match effect {
-            Effect::ShowRequest(request) => show(text::request(&request)),
-            Effect::ShowRemote(remote) => show(text::remote(&remote)),
+            Effect::Chime => silent = chime::play(&app).await,
+            Effect::ShowRequest(request) => show_request(text::request(&request), &mut silent),
+            Effect::ShowRemote(remote) => show_request(text::remote(&remote), &mut silent),
             Effect::AnswerRemote { remote, approve } => {
                 let Some(state) = app.try_state::<AppState>() else {
                     continue;
@@ -131,7 +141,7 @@ async fn apply(
                     remote::answer(&hub, &state, &remote, approve).await;
                 });
             }
-            Effect::ShowSummary(count) => show(text::summary(count)),
+            Effect::ShowSummary(count) => show_request(text::summary(count), &mut silent),
             Effect::CloseRequest(id) => drop(toasts.send(Command::Close(Key::Request(id)))),
             Effect::CloseSummary => drop(toasts.send(Command::Close(Key::Summary))),
             Effect::Tell { title, body } => {

@@ -7,6 +7,8 @@
 import { invoke as invokeTauri } from '@tauri-apps/api/core';
 import { listenTauri } from '../lib/mobile';
 
+/** A new request is here, and its toast waits for the sound. Only on the desktop: Android's has its own. */
+export const SUDO_CHIME_EVENT = 'workfort://sudo-chime';
 export const SUDO_CHANGED_EVENT = 'workfort://sudo-approvals';
 /** The same on Android, as an event of the page. */
 export const ANDROID_SUDO_CHANGED_EVENT = 'workfort:sudo-approvals';
@@ -138,6 +140,9 @@ export const openSudoRequests = () => invoke<void>('sudo_approval_open');
 export const canSignSudo = () => invoke<boolean>('sudo_approval_can_sign');
 export const openSudoDevice = () => invoke<void>('sudo_approval_open_device');
 export const openSudoJobs = () => invoke<void>('sudo_approval_open_jobs');
+
+/** Answers {@link SUDO_CHIME_EVENT}. `handled`: the toast stays silent. */
+export const sudoChimed = (id: number, handled: boolean) => invoke<void>('sudo_approval_chimed', { id, handled });
 
 // Only for the approval window: Rust refuses these from any other.
 export const sudoState = () => invoke<SudoState>('sudo_approval_state');

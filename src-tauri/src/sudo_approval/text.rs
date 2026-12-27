@@ -139,6 +139,7 @@ fn toast(r: &SudoApprovalRequestFrame, machine: Option<&str>) -> Toast {
         body,
         actions,
         critical: true,
+        silent: false,
     }
 }
 
@@ -159,6 +160,7 @@ pub fn summary(count: usize) -> Toast {
         body: body.into(),
         actions: vec![(DEFAULT_ACTION, "Show"), (REVIEW, "Show Requests")],
         critical: true,
+        silent: false,
     }
 }
 
@@ -169,5 +171,6 @@ pub fn message(number: u64, title: String, body: String) -> Toast {
         body: reveal(&body),
         actions: vec![(DEFAULT_ACTION, "Show")],
         critical: false,
+        silent: false,
     }
 }

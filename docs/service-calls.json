@@ -184,7 +184,7 @@
     {"file": "web/shell/src/lib/local-games.ts", "call": "ensureRoute: askPylon(fort, path, sendJson('PATCH', toWireJson(UpdateRouteRequestSchema, request)))", "types": ["UpdateRouteRequest"]},
     {"file": "web/shell/src/lib/local-games.ts", "call": "check: askPylon(fort, '/browser-checks', sendJson('POST', request))", "types": ["CreateBrowserCheckRequest", "CreateBrowserCheckResponse"]},
     {"file": "web/shell/src/lib/local-games.ts", "call": "check: askPylon(fort, `/browser-checks/${encodeURIComponent(now.id)}`)", "types": ["GetBrowserCheckResponse"]},
-    {"file": "web/shell/src/lib/notification-sounds.ts", "call": "fetchSound: window.fetch(url)", "none": "A sound file."},
+    {"file": "web/shell/src/lib/notification-sounds.ts", "call": "fetchWav: window.fetch(url)", "none": "A sound file."},
     {"file": "web/shell/src/lib/onboarding/flow-providers.ts", "call": "listProviders: fetch(BASE)", "types": ["AgentProvider"]},
     {"file": "web/shell/src/lib/onboarding/flow-providers.ts", "call": "createProvider: fetch(BASE)", "types": ["AgentProviderRequest", "AgentProvider"]},
     {"file": "web/shell/src/lib/onboarding/flow-providers.ts", "call": "updateProvider: fetch(`${BASE}/${encodeURIComponent(id)}`)", "types": ["AgentProviderRequest", "AgentProvider"]},

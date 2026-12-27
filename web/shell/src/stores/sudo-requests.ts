@@ -6,10 +6,13 @@ import {
   openSudoDevice,
   openSudoJobs,
   openSudoRequests,
+  sudoChimed,
   sudoSummary,
   SUDO_CHANGED_EVENT,
+  SUDO_CHIME_EVENT,
   type SudoSummary,
 } from '../sudo/api';
+import { soundHandled, toastSilent } from '../lib/notification-sounds';
 import { addBanner, isBannerDismissed, removeBanner } from './banners';
 
 /**
@@ -58,6 +61,17 @@ export function applySudoSummary(next: SudoSummary): void {
   }
 }
 
+/**
+ * The sound of a new request on the desktop: Flow's, as its own notification
+ * about it stays quiet, else one of WorkFort's, which needs no fort. `active`:
+ * quiet hours apply, as on Android.
+ */
+const CHIME = { service: 'flow', urgency: 'active', builtin: '/sounds/tone.wav' } as const;
+
+async function chime(id: number): Promise<void> {
+  await sudoChimed(id, await toastSilent(CHIME, soundHandled(CHIME)));
+}
+
 /** Follows the requests. On other desktops there is no such command, and nothing shows. */
 export function startSudoRequests(): void {
   if (isAndroid()) {
@@ -69,6 +83,7 @@ export function startSudoRequests(): void {
     return read();
   }
   if (!isTauriDesktop()) return;
+  void listenTauri<number>(SUDO_CHIME_EVENT, (id) => void chime(id).catch(() => {})).catch(() => {});
   void listenTauri<SudoSummary>(SUDO_CHANGED_EVENT, applySudoSummary)
     .then(() => sudoSummary())
     .then((s) => s && applySudoSummary(s))

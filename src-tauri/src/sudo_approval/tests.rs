@@ -21,8 +21,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::client::{serve, Hub};
 use super::state::{Approvals, Effect, NextWake, Summary, View};
-use super::toasts::{escape, Event, Key, What};
-use super::{jobs, on_toast_event, remote, text, wake, window};
+use super::toasts::{escape, hints, Event, Key, What};
+use super::{chime, jobs, on_toast_event, remote, text, wake, window};
 
 const ANN: u32 = 1001;
 const BOT: u32 = 2001;
@@ -121,7 +121,11 @@ impl Machine {
 
     fn connect(&self, uid: u32) -> Desktop {
         let (hub, effects) = Hub::new();
-        let desktop = Desktop { hub, effects };
+        let desktop = Desktop {
+            hub,
+            effects,
+            chimes: 0,
+        };
         self.reconnect(&desktop, uid);
         desktop
     }
@@ -142,15 +146,18 @@ impl Machine {
 struct Desktop {
     hub: Arc<Hub>,
     effects: UnboundedReceiver<Effect>,
+    chimes: usize,
 }
 
 impl Desktop {
     /// The next effect, without those that only announce a change.
+    /// Counts the sounds.
     async fn next(&mut self) -> Effect {
         loop {
             let effect = tokio::time::timeout(WAIT, self.effects.recv()).await;
             match effect.expect("an effect in time").unwrap() {
                 Effect::Changed(_) => {}
+                Effect::Chime => self.chimes += 1,
                 effect => return effect,
             }
         }
@@ -233,6 +240,8 @@ async fn several_waiting_requests_get_one_toast_and_answered_ones_none() {
             assert_eq!(next, Effect::CloseSummary);
         }
     }
+    // One for the three, one for the late one, none for a smaller number.
+    assert_eq!(ann.chimes, 2);
     assert!(!m.ran());
 }
 
@@ -264,6 +273,8 @@ async fn a_new_connection_brings_only_what_is_still_open() {
     *m.ann_is_admin.lock().unwrap() = true;
     m.reconnect(&ann, ANN);
     assert_eq!(ann.shown().await.id, ids[1]);
+    // It had its sound before.
+    assert_eq!(ann.chimes, 2);
     assert!(!m.ran());
 }
 
@@ -410,6 +421,104 @@ async fn a_toast_without_buttons_opens_the_window_without_the_focus() {
         effects.recv().await,
         Some(Effect::OpenWindow { focus: false })
     );
+}
+
+/// How many sounds these effects make. Each comes right before its toast.
+fn chimes(effects: &[Effect]) -> usize {
+    let at = |i: usize| effects.get(i + 1);
+    effects
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| **e == Effect::Chime)
+        .inspect(|(i, _)| {
+            assert!(matches!(
+                at(*i),
+                Some(Effect::ShowRequest(_) | Effect::ShowRemote(_) | Effect::ShowSummary(_))
+            ))
+        })
+        .count()
+}
+
+#[test]
+fn each_request_has_one_sound() {
+    let mut a = Approvals::default();
+    a.connected();
+    // What was waiting comes with one sound, once all of it is there.
+    assert_eq!(chimes(&a.request(frame("1"))), 0);
+    assert_eq!(chimes(&a.request(frame("2"))), 0);
+    assert_eq!(chimes(&a.settle()), 1);
+    assert_eq!(chimes(&a.request(frame("3"))), 1);
+    // The same again, looked at, or fewer of them.
+    assert_eq!(a.request(frame("3")), []);
+    assert_eq!(chimes(&a.open(review("3", false), true)), 0);
+    assert_eq!(chimes(&a.show(None)), 0);
+    assert_eq!(chimes(&a.resolved("1")), 0);
+
+    // A new connection brings them again.
+    a.disconnected();
+    a.connected();
+    a.request(frame("2"));
+    a.request(frame("3"));
+    assert_eq!(chimes(&a.settle()), 0);
+    a.disconnected();
+    a.connected();
+    a.request(frame("3"));
+    a.request(frame("4"));
+    assert_eq!(chimes(&a.settle()), 1);
+}
+
+#[test]
+fn a_remote_request_has_a_sound_again_only_after_a_refused_answer() {
+    let mut a = approvals(&[]);
+    a.device_key(Default::default());
+    let body = bytes(&remote_request("r1"));
+    let waiting = |seconds, refusal: Option<&str>| {
+        vec![Arc::new(remote::Remote {
+            item: "wi_1".into(),
+            digest: "d".into(),
+            updated_at: Some(scope_core::infra::wire::pbjson_types::Timestamp {
+                seconds,
+                nanos: 0,
+            }),
+            sha256: sha256(&body),
+            bytes: body.clone(),
+            request: remote_request("r1"),
+            refusal: refusal.map(Into::into),
+        })]
+    };
+    let mut sync = |list| chimes(&a.sync_remote(list, Vec::new()));
+    assert_eq!(sync(waiting(1, None)), 1);
+    assert_eq!(sync(waiting(1, None)), 0);
+    // Somebody changed the item in Flow.
+    assert_eq!(sync(waiting(2, None)), 0);
+    assert_eq!(sync(waiting(3, Some("unknown key"))), 1);
+    assert_eq!(sync(waiting(3, Some("unknown key"))), 0);
+    // It is one of this machine, which only now says so.
+    assert_eq!(chimes(&a.request(frame("r1"))), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_toast_is_silent_only_if_the_window_took_care_of_the_sound() {
+    let chimes = chime::Chimes::default();
+    for handled in [true, false] {
+        let answer = |id| {
+            chimes.answer(id, handled);
+            true
+        };
+        assert_eq!(chimes.handled(answer).await, handled);
+    }
+    // No window, one that doesn't answer, and an answer to an earlier one.
+    assert!(!chimes.handled(|_| false).await);
+    assert!(!chimes.handled(|_| true).await);
+    let late = |id| {
+        chimes.answer(id - 1, true);
+        true
+    };
+    assert!(!chimes.handled(late).await);
+
+    let (quiet, loud) = (hints(true, true), hints(true, false));
+    assert!(quiet.contains_key("suppress-sound") && !quiet.contains_key("sound-name"));
+    assert!(loud.contains_key("sound-name") && !loud.contains_key("suppress-sound"));
 }
 
 #[test]

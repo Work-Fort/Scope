@@ -34,6 +34,8 @@ pub struct Toast {
     pub actions: Vec<(&'static str, &'static str)>,
     /// Stays until it is answered.
     pub critical: bool,
+    /// The notification server makes no sound for it.
+    pub silent: bool,
 }
 
 #[derive(Debug)]
@@ -161,13 +163,6 @@ impl Server {
         } else {
             Vec::new()
         };
-        let mut hints = HashMap::from([
-            ("urgency", Value::U8(if toast.critical { 2 } else { 1 })),
-            ("desktop-entry", Value::from("workfort")),
-        ]);
-        if toast.critical {
-            hints.insert("sound-name", Value::from("dialog-warning"));
-        }
         let replaces = self.shown.get(&toast.key).map_or(0, |(_, id)| *id);
         let timeout: i32 = if toast.critical { 0 } else { -1 };
         let args = (
@@ -177,7 +172,7 @@ impl Server {
             toast.title.as_str(),
             body.as_str(),
             &actions,
-            hints,
+            hints(toast.critical, toast.silent),
             timeout,
         );
         let reply = self.proxy.call_method("Notify", &args).await?;
@@ -216,6 +211,19 @@ impl Server {
         self.close(id).await;
         Some(Event { key, what })
     }
+}
+
+pub fn hints(critical: bool, silent: bool) -> HashMap<&'static str, Value<'static>> {
+    let mut hints = HashMap::from([
+        ("urgency", Value::U8(if critical { 2 } else { 1 })),
+        ("desktop-entry", Value::from("workfort")),
+    ]);
+    if silent {
+        hints.insert("suppress-sound", Value::Bool(true));
+    } else if critical {
+        hints.insert("sound-name", Value::from("dialog-warning"));
+    }
+    hints
 }
 
 fn sender(message: &zbus::Message) -> String {

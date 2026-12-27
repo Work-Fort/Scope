@@ -539,6 +539,8 @@ pub fn run() {
             sudo_approval::window::sudo_approval_dismiss_notice,
             #[cfg(target_os = "linux")]
             sudo_approval::window::sudo_approval_close,
+            #[cfg(target_os = "linux")]
+            sudo_approval::chime::sudo_approval_chimed,
         ])
         .register_asynchronous_uri_scheme_protocol("tauri", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();

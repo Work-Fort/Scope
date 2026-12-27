@@ -19,10 +19,7 @@ import { toUrgency } from './urgency';
 import { notificationRoute, OPEN_ROUTE_EVENT } from './deep-link';
 import type { NotificationsReadUpdate } from '../stores/notification-read';
 import { replaceServiceBadges, setServiceBadge } from '../stores/service-badges';
-import { expectsScopeSound, handledByScope, isValidSoundKey, playNotificationSound } from './notification-sounds';
-
-/** Longest a toast waits for the app's sound to start (first fetch of a sound). */
-const TOAST_SOUND_WAIT_MS = 1500;
+import { isValidSoundKey, playNotificationSound, soundHandled, toastSilent } from './notification-sounds';
 import {
   addNotification,
   applyNotificationsRead,
@@ -117,9 +114,7 @@ function alertDesktop(n: ShellNotification, route: string | null): void {
     hidden: document.hidden,
   });
   const req = { service: n.service, sound: n.sound, urgency: n.urgency };
-  const played = playNotificationSound(req)
-    .catch(() => 'system' as const)
-    .then((outcome) => handledByScope(outcome));
+  const played = soundHandled(req);
   if (!show) {
     // In the focused window the in-app alert replaces the toast, but only the
     // toast can play the system sound.
@@ -130,16 +125,7 @@ function alertDesktop(n: ShellNotification, route: string | null): void {
     }
     return;
   }
-  // A slow first fetch must not hold the toast back: after the wait, assume
-  // Scope plays the sound if one applies.
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const waited = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(expectsScopeSound(req)), TOAST_SOUND_WAIT_MS);
-  });
-  void Promise.race([played, waited]).then((silent) => {
-    clearTimeout(timer);
-    showNative(n, route, silent);
-  });
+  void toastSilent(req, played).then((silent) => showNative(n, route, silent));
 }
 
 /**
