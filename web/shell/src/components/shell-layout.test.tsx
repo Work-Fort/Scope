@@ -12,7 +12,8 @@ import { renderAtRoute } from '../test-router';
 import ShellLayout, { type SidebarMount } from './shell-layout';
 import { ANDROID_BACK_EVENT } from '../lib/mobile-back';
 import { applyHandedness, closeSidebar, sidebarOpen, toggleSidebar } from '../stores/theme';
-import { addBanner, removeBanner } from '../stores/banners';
+import { addBanner, isBannerDismissed, removeBanner } from '../stores/banners';
+import { addNotification, criticalNotifications, notifications } from '../stores/notifications';
 
 const sidebar: SidebarMount = { mount: () => {}, unmount: () => {} };
 
@@ -174,5 +175,65 @@ describe('ShellLayout floating banners', () => {
     expect(cards[1].querySelector('void-banner-description')?.textContent).toBe('Version 1.2.3 is available.');
     expect(cards[1].querySelector('void-button')?.textContent).toBe('Reload');
     expect(cards[1].querySelector('button[aria-label="Dismiss"]')).not.toBeNull();
+  });
+
+  /** Right-clicks `el`; whether the browser's menu was suppressed. */
+  const rightClick = (el: Element): boolean => {
+    el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 }));
+    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, composed: true, button: 2 });
+    el.dispatchEvent(menu);
+    flush();
+    return menu.defaultPrevented;
+  };
+
+  it('a right-click dismisses only the banner under it', () => {
+    render();
+    const onDismiss = vi.fn();
+    addBanner('update:chat', 'info', 'Update ready for Chat', 'Version 1.2.3 is available.', 'app', undefined, onDismiss);
+    addBanner('disconnected:nexus', 'warning', 'Nexus is disconnected', undefined, 'system');
+    flush();
+
+    expect(rightClick(document.querySelectorAll('.shell-banners void-banner-description')[1])).toBe(true);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(isBannerDismissed('update:chat')).toBe(true);
+    expect(isBannerDismissed('disconnected:nexus')).toBe(false);
+    expect(document.querySelectorAll('.shell-banners > void-banner')).toHaveLength(1);
+  });
+
+  it('a right-click on selected banner text keeps the banner and the browser menu', () => {
+    render();
+    addBanner('disconnected:nexus', 'warning', 'Nexus is disconnected', undefined, 'system');
+    flush();
+    const text = document.querySelector('.shell-banners void-banner-description')!;
+    getSelection()!.selectAllChildren(text);
+    expect(rightClick(text)).toBe(false);
+    getSelection()!.removeAllRanges();
+    expect(isBannerDismissed('disconnected:nexus')).toBe(false);
+    expect(document.querySelectorAll('.shell-banners > void-banner')).toHaveLength(1);
+  });
+
+  it.each(['a right-click', 'the Dismiss button'])('%s marks a critical alert read, once', (how) => {
+    render();
+    const id = how === 'a right-click' ? 9001 : 9002;
+    addNotification({
+      id,
+      service: 'sharkfin',
+      title: 'Approval needed',
+      body: 'Expires soon',
+      urgency: 'critical',
+      read: false,
+      created_at: '2026-12-27T10:00:00Z',
+    });
+    flush();
+    const alert = document.querySelector(`[data-critical-alert="${id}"]`)!;
+    if (how === 'a right-click') expect(rightClick(alert.querySelector('void-banner-description')!)).toBe(true);
+    else alert.querySelector<HTMLElement>('void-banner-close void-button')!.click();
+    flush();
+
+    expect(document.querySelector('.critical-alert')).toBeNull();
+    expect(criticalNotifications()).toEqual([]);
+    expect(notifications().find((n) => n.id === id)?.read).toBe(true);
+    const reads = vi.mocked(fetch).mock.calls.filter(([url]) => url === `/api/notifications/${id}/read`);
+    expect(reads).toHaveLength(1);
   });
 });

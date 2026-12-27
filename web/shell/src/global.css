@@ -134,6 +134,25 @@
   margin: 0;
 }
 
+/* A critical alert's close part is its Dismiss button, in the last row, left of Open. */
+.shell-banners > void-banner.critical-alert {
+  grid-template-areas:
+    "title title"
+    "desc  desc"
+    "close actions";
+  column-gap: var(--void-space-2, 0.5rem);
+}
+
+.shell-banners > void-banner.critical-alert > void-banner-close {
+  justify-self: end;
+  margin-top: var(--void-space-2, 0.5rem);
+}
+
+/* Without Open, Dismiss takes the whole row. */
+.shell-banners > void-banner.critical-alert > void-banner-description + void-banner-close {
+  grid-column: 1 / -1;
+}
+
 .critical-alert__more {
   display: block;
   margin-top: var(--void-space-1, 0.25rem);

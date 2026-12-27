@@ -24,6 +24,8 @@ const CriticalAlerts: Component = () => {
             color="error"
             role="alert"
             data-critical-alert={n.id}
+            close-on-right-click
+            ref={voidOn('void-banner', 'void-close', () => markNotificationRead(n.id))}
           >
             <void-banner-title>
               <void-badge color="error">Critical</void-badge> {n.title}
@@ -36,20 +38,18 @@ const CriticalAlerts: Component = () => {
                 </span>
               </Show>
             </void-banner-description>
-            <void-banner-actions>
-              <void-button
-                size="sm"
-                variant="outline"
-                ref={voidOn('void-button', 'void-click', () => markNotificationRead(n.id))}
-              >
-                Dismiss
-              </void-button>
-              <Show when={notificationRoute(n)}>
+            <Show when={notificationRoute(n)}>
+              <void-banner-actions>
                 <void-button size="sm" variant="filled" ref={voidOn('void-button', 'void-click', () => open(n))}>
                   Open
                 </void-button>
-              </Show>
-            </void-banner-actions>
+              </void-banner-actions>
+            </Show>
+            <void-banner-close>
+              <void-button size="sm" variant="outline">
+                Dismiss
+              </void-button>
+            </void-banner-close>
           </void-banner>
         )}
       </For>
