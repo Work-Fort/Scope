@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 #MISE description="Check that an Android App Bundle is ready for Google Play"
-"""Checks signature, permissions, backup, version, R8 mapping and 16 KB pages of an .aab."""
+"""Checks signature, package name, permissions, backup, version, R8 mapping and 16 KB pages of an .aab."""
 import argparse
 import os
 import re
@@ -140,6 +140,17 @@ def attribute(tree, name):
     return match and (match[1] if match[1] is not None else match[2])
 
 
+def package_problems(tree, wanted):
+    """Whether the bundle is for another app: Play ties an app to its package name for good."""
+    # An attribute of <manifest> itself, without a namespace, unlike those attribute() reads.
+    match = re.search(r'^\s*A: package="([^"]*)"', tree, flags=re.M)
+    name = match and match[1]
+    print(f"package {name}")
+    if not name:
+        return ["no package name"]
+    return [f"package is {name}, not {wanted}"] if wanted is not None and name != wanted else []
+
+
 def backup_problems(tree, read_rules):
     """How Android could copy the app's data, with its sign-in tokens, off the device.
 
@@ -168,13 +179,14 @@ def backup_problems(tree, read_rules):
     return problems
 
 
-def check(path, version_code, version_name):
+def check(path, package_name, version_code, version_name):
     problems = []
     if problem := signature_problem(path):
         problems.append(problem)
     with zipfile.ZipFile(path) as bundle:
         tree = xml_tree(bundle)
         names = bundle.namelist()
+        problems += package_problems(tree, package_name)
         # The names are read from the whole file, so a failure to parse can't pass as "none".
         permissions = set(re.findall(r'"(android\.permission\.[A-Z_]+)"', tree))
         if "android.permission.INTERNET" not in permissions:
@@ -220,10 +232,11 @@ def check(path, version_code, version_name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle")
+    parser.add_argument("--package-name")
     parser.add_argument("--version-code", type=int)
     parser.add_argument("--version-name")
     args = parser.parse_args()
-    problems = check(args.bundle, args.version_code, args.version_name)
+    problems = check(args.bundle, args.package_name, args.version_code, args.version_name)
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     if problems:

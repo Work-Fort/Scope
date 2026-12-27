@@ -32,10 +32,11 @@ val releaseKeystore = providers.environmentVariable("WORKFORT_KEYSTORE").orNull?
 
 android {
     compileSdk = 36
+    // The package of the Kotlin code, and of the JNI names in Rust. Not the app ID below.
     namespace = "com.workfort.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "com.workfort.app"
+        applicationId = "app.workfort.android"
         (appVariant?.get("application_id_suffix") as String?)?.let { applicationIdSuffix = it }
         manifestPlaceholders["appLabel"] = appVariant?.get("app_name") ?: "@string/app_name"
         minSdk = 24

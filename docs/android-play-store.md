@@ -1,6 +1,6 @@
 # The WorkFort application on Google Play
 
-How to build the Android App Bundle (AAB) for `com.workfort.app`, and what to
+How to build the Android App Bundle (AAB) for `app.workfort.android`, and what to
 enter in Play Console. The public name is always "the WorkFort application" (short: WorkFort).
 
 ## Build the signed bundle
@@ -39,6 +39,7 @@ release version, and Gradle refuses to make a bundle without a version code.
 The build ends with `mise run check:android-bundle <file.aab>`, which fails unless the bundle:
 
 - is signed, and not debuggable
+- has the package name `app.workfort.android`
 - has the expected version code and name
 - leaves out the two permissions below
 - keeps the app's data out of Android backups and device transfers
@@ -51,9 +52,79 @@ The build ends with `mise run check:android-bundle <file.aab>`, which fails unle
 
 Play App Signing signs what users install with the *app signing key*; your keystore
 only holds the *upload key*. Android refuses an update signed with another key, so
-people who installed the APK themselves can only move to the Play version if you give
-Play the key of that APK when you enrol. Otherwise they must uninstall it first.
-Decide this before the first upload.
+people who installed an `app.workfort.android` APK themselves can only move to the Play
+version if you give Play the key of that APK when you enrol. Otherwise they must
+uninstall it first. Decide this before the first upload.
+
+### Moving from `com.workfort.app`
+
+Android builds used the package name `com.workfort.app` before. Android treats
+`app.workfort.android` as a different app: it installs next to the old one and takes
+over none of its data. Users sign in again, set their notification settings again, and
+should uninstall the old app, or both show notifications and answer `workfort://` links.
+
+## Publish from GitHub
+
+[`android-play-publish.yml`](../.github/workflows/android-play-publish.yml) builds the
+bundle of a release tag with the task above and uploads it to Play's **internal** track.
+It also attaches the bundle, the R8 mapping and their checksums to the GitHub Release.
+"Release CLI" starts it for each release, once the setup below is complete. It refuses to
+publish a tag that isn't on `master`.
+
+### Setup
+
+1. Create the `play-publish` environment, for `v*` tags only. Add required reviewers in
+   the repository settings if each upload needs an approval.
+
+   ```sh
+   export GH_REPO=Work-Fort/Scope
+   gh api -X PUT "repos/$GH_REPO/environments/play-publish" \
+     -F 'deployment_branch_policy[protected_branches]=false' \
+     -F 'deployment_branch_policy[custom_branch_policies]=true'
+   gh api -X POST "repos/$GH_REPO/environments/play-publish/deployment-branch-policies" \
+     -f name='v*' -f type=tag
+   ```
+
+2. Set its secrets and variables. The key alias is a variable, not a secret. No Google
+   key is stored: the workflow signs in through Workload Identity Federation, so the
+   provider must accept this repository, and the service account needs permission in Play
+   Console to release to testing tracks.
+
+   ```sh
+   base64 -w0 upload.jks | gh secret set UPLOAD_KEYSTORE_BASE64 --env play-publish
+   gh secret set UPLOAD_KEYSTORE_PASSWORD --env play-publish   # asks for the value
+   gh secret set UPLOAD_KEY_PASSWORD --env play-publish
+   gh variable set UPLOAD_KEY_ALIAS --env play-publish --body "<alias>"
+   gh variable set PLAY_PUBLISH_SERVICE_ACCOUNT --env play-publish --body "<service account email>"
+   gh variable set GCP_WORKLOAD_IDENTITY_PROVIDER --env play-publish \
+     --body "projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>"
+   ```
+
+3. Do a dry run (the default) on a release tag that contains the workflow. It builds,
+   checks and signs in to Google, but publishes nothing. The bundle is in the run's artifacts.
+
+   ```sh
+   gh workflow run android-play-publish.yml --ref v1.2.3
+   ```
+
+4. Make the first upload. Play accepts only `draft` releases until the app itself has
+   been published. If it answers "Package not found", upload the dry run's bundle once by
+   hand in Play Console instead.
+
+   ```sh
+   gh workflow run android-play-publish.yml --ref v1.2.3 -f dry_run=false -f release_status=draft
+   ```
+
+5. When Play accepts `completed` releases, turn on publishing for every release by
+   setting the provider on the repository too. "Release CLI" can't see the environment's
+   variables, and skips Google Play until this one is set.
+
+   ```sh
+   gh variable set GCP_WORKLOAD_IDENTITY_PROVIDER --body "<same value as above>"
+   ```
+
+Always run it on a tag (`--ref v1.2.3`): the environment refuses branches, so the `tag`
+input only helps where its rules allow the branch.
 
 ## Permissions
 

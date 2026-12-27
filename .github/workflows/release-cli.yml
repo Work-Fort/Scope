@@ -685,3 +685,28 @@ jobs:
           git -C aur-repo config user.email "me@kazatron.com"
           # Skips the push when AUR already has a newer version.
           aur/publish.sh "${TAG#v}" aur-repo
+
+  android-play:
+    name: Start the Google Play publish
+    runs-on: ubuntu-latest
+    needs: [tag, release]
+    # Off until the repository variable is set; one set only on the play-publish
+    # environment doesn't count here (docs/android-play-store.md).
+    # always(): `release` may run after a failed desktop build (see above).
+    if: >-
+      always() &&
+      needs.tag.outputs.should_release == 'true' &&
+      needs.release.result == 'success' &&
+      vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+    permissions:
+      actions: write
+    steps:
+      # A tag created with GITHUB_TOKEN starts no workflow by itself.
+      - name: Dispatch android-play-publish.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.tag.outputs.new_tag }}
+        run: |
+          gh workflow run android-play-publish.yml --ref "$TAG" \
+            -f release_status=completed -f dry_run=false

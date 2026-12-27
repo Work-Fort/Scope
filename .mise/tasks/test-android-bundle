@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Test the 16 KB page and backup checks for Android bundles"
+#MISE description="Test the 16 KB page, package name and backup checks for Android bundles"
 #MISE sources=[".mise/tasks/check/android-bundle", "src-tauri/gen/android/app/src/main/AndroidManifest.xml", "src-tauri/gen/android/app/src/main/res/xml/data_extraction_rules.xml"]
 import struct
 import sys
@@ -71,7 +71,7 @@ ANDROID = "{http://schemas.android.com/apk/res/android}"
 MAIN, RULES = "src-tauri/gen/android/app/src/main", "res/xml/data_extraction_rules.xml"
 # From `aapt2 dump resources`; the last two resources are made up.
 TABLE = """Proto APK
-Package name=com.workfort.app id=7f
+Package name=app.workfort.android id=7f
   type string id=01 entryCount=1
     resource 0x7f010000 string/app_name
       () "WorkFort" src=strings.xml:1
@@ -98,5 +98,21 @@ expect_backup("empty rules for one configuration", lambda app, rules: app.set(EX
 expect_backup("no transfer rules", lambda app, rules: rules.remove(rules.find("device-transfer")), "device-transfer does not exclude root, file")
 expect_backup("database in the cloud backup", lambda app, rules: rules.find("cloud-backup/exclude[@domain='database']").set("domain", "file"), "cloud-backup does not exclude database")
 expect_backup("one file excluded", lambda app, rules: rules.find("cloud-backup/exclude[@domain='database']").set("path", "a.db"), "cloud-backup does not exclude database")
+
+
+def expect_package(label, name, wanted_name, *wanted):
+    """Checks the app's own manifest with this package, which Gradle adds from applicationId."""
+    manifest = ET.parse(f"{MAIN}/AndroidManifest.xml").getroot()
+    if name:
+        manifest.set("package", name)
+    compare(label, bundle.package_problems(tree(manifest), wanted_name), wanted)
+
+
+APP = "app.workfort.android"
+expect_package("right package", APP, APP)
+expect_package("any package", APP, None)
+expect_package("other package", "com.workfort.app", APP, f"package is com.workfort.app, not {APP}")
+expect_package("tester package", f"{APP}.tester", APP, f"package is {APP}.tester, not {APP}")
+expect_package("no package", None, APP, "no package name")
 
 print("test-android-bundle: OK")
