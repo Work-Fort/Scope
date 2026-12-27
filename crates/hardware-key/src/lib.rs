@@ -20,6 +20,8 @@ pub mod certificate;
 pub mod ctap_hid;
 mod error;
 pub mod fido;
+#[cfg(target_os = "macos")]
+pub mod hid_macos;
 #[cfg(target_os = "linux")]
 pub mod hidraw_linux;
 pub mod journal;
@@ -32,8 +34,10 @@ pub mod pcsc;
 pub mod piv;
 pub mod transport;
 pub mod unlock;
+#[cfg(windows)]
+pub mod webauthn_windows;
 
 pub use binding::{Binding, BindingSource, Operation, Outcome, RemoteOutcome, RequestId};
 pub use ceremony::{Ceremony, Clock, Consent, Prepared, Review, Status, SystemClock};
 pub use error::{Error, Result};
-pub use transport::{ApduTransport, Cancel, CtapTransport, Device};
+pub use transport::{ApduTransport, Cancel, CtapTransport, Device, SystemFido};

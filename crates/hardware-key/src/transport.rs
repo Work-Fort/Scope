@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
+use crate::fido::Assertion;
 use crate::{Error, Result};
 
 /// Set from the native screen, read between and during steps with the key.
@@ -42,8 +43,23 @@ pub trait CtapTransport {
     fn exchange(&mut self, request: &[u8], cancel: &Cancel) -> Result<Zeroizing<Vec<u8>>>;
 }
 
+/// A system that keeps FIDO keys to itself and asks for PIN and touch in a window
+/// of its own: Windows ([`crate::webauthn_windows`]).
+pub trait SystemFido {
+    /// One assertion for [`crate::fido::RP_ID`] by exactly this credential, with
+    /// PIN and touch, over the SHA-256 hash of `client_data`.
+    fn assert(
+        &mut self,
+        credential_id: &[u8],
+        client_data: &[u8],
+        cancel: &Cancel,
+    ) -> Result<Assertion>;
+}
+
 /// The connected key, by the interface that the operation needs.
 pub enum Device<'a> {
     Piv(&'a mut dyn ApduTransport),
     Fido(&'a mut dyn CtapTransport),
+    /// Takes no PIN from the app.
+    SystemFido(&'a mut dyn SystemFido),
 }

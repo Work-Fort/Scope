@@ -7,7 +7,7 @@ yet:** no service hands out such requests, so the app refuses every one (`NotCon
 | Part | What it does |
 |---|---|
 | `crates/hardware-key` | All rules and protocols. Knows no app shell, web view or phone API. |
-| `src-tauri/src/hardware_key/` | The Linux screen (GTK), the Android bridge (JNI), and the two commands for web content. |
+| `src-tauri/src/hardware_key/` | The screens for Linux (GTK), macOS (AppKit) and Windows (Win32), the Android bridge (JNI), and the two commands for web content. |
 | `HardwareKeyActivity.kt`, `HardwareKeyLinks.kt` | The Android screen, and moving bytes over NFC and USB. |
 
 ## Rules
@@ -16,13 +16,14 @@ yet:** no service hands out such requests, so the app refuses every one (`NotCon
   The app fetches the request itself, checks it, and shows it on a native screen, where the PIN is typed too.
 - **Consent is for exactly what was shown.** The request is fetched again before the key is used; any change or expiry
   stops it.
-- **Nothing is retried.** A PIN is sent once, and only to the enrolled key: any other key is recognized first.
+- **Nothing is retried.** A PIN is sent once, and only to the enrolled key: any other key is recognized first. For FIDO2
+  on Windows, Windows asks for the PIN, and decides itself about another try.
 - **The key is never asked twice for one request.** A note is on disk before it is asked. If the answer gets lost, the
   request stays "outcome unknown" until its service says what became of it. After that, only a new request helps.
 - **The three operations don't replace each other**, and none falls back to a browser.
 - **No PIN, key, or decrypted data** in logs, on disk, in errors or in web content. Rust and Kotlin buffers are
-  overwritten after use. Copies that the systems make (GTK's and Android's text fields, Android's NFC and USB stack) are
-  beyond the app's control.
+  overwritten after use. Copies that the systems make (the text fields of GTK, AppKit, Windows and Android, Android's NFC
+  and USB stack) are beyond the app's control.
 
 ### Approving (FIDO2)
 
@@ -30,6 +31,15 @@ The proof is a signature over a fresh challenge and the digest of the request, w
 credential of its own**, enrolled for the RP ID `workfort-native-approval:v1`. That isn't a domain name and the signed
 data isn't WebAuthn's, so it can't pass as a website's login, and passkeys such as Pocket ID's can't be used here. PRF
 (`hmac-secret`) output is no proof and isn't requested.
+
+The credential, the signed data and the verifier's check are the same on every system. Only the way to the key differs:
+
+- **Linux, macOS, Android:** the app speaks CTAP2 with the key and takes the PIN on its own screen.
+- **Windows** gives only administrators access to FIDO keys, so the app asks `webauthn.dll`. The app's screen shows the
+  request first; then Windows asks for PIN and touch in its own window. Only the enrolled credential on a USB key is
+  allowed: no Windows Hello and no phone. Windows signs the hash of whatever bytes it gets, so it takes the same
+  statement as CTAP2. Its answer passes the same check (signature, PIN and touch flags, counter) before it counts.
+- **macOS' `ASAuthorization`** isn't used: it takes only RP IDs that are domain names tied to the app.
 
 ### Signing a CA certificate (PIV, P-384)
 
@@ -72,18 +82,20 @@ framing that the transports use (`crates/hardware-key/tests/ceremony.rs`): the n
 cancelling, wrong and blocked PIN, no touch, removal before and after the key is asked, lost answer, stale or changed
 request, restart, unsuitable key, and two unlocks within the time of one cached touch.
 
-The Linux screens were looked at with synthetic content (`shows_a_synthetic_request` in `dialog_linux.rs`). **Nobody has
-looked at the Android screen yet**: it needs a source of test requests.
+The Linux screens were looked at with synthetic content (`shows_a_synthetic_request` in `dialog_linux.rs`), and so were
+the Windows ones, but under Wine, without Windows' own look, title bar and scaling (`shows_synthetic_requests` in
+`flow.rs`). **Nobody has looked at the macOS and Android screens yet.** The same test shows the macOS ones on a Mac;
+Android needs a source of test requests. That `webauthn.dll` takes the RP ID and the signed data was not tried either.
 
 | Platform | Built here | Screen | Transports in code | Physical key |
 |---|---|---|---|---|
 | Linux | Yes | Native (GTK) | USB: PC/SC, FIDO over `hidraw` | **GAP** |
 | Android | Yes | Native (Activity) | NFC; USB: CCID, FIDO over HID | **GAP**; also needs a source of test requests |
-| macOS | Only the core crate, type-checked | **GAP**: none, requests are refused | USB: PC/SC. **GAP:** FIDO | **GAP** |
-| Windows | Only the core crate, type-checked | **GAP**: none, requests are refused | USB: PC/SC. **GAP:** FIDO (needs `webauthn.dll` or admin rights) | **GAP** |
+| macOS | Type-checked with clippy; CI runs the app's tests | Native (AppKit). **GAP:** nobody has looked at it | USB: PC/SC, FIDO over IOKit | **GAP** |
+| Windows | Type-checked with clippy; CI runs the app's tests | Native (Win32), looked at under Wine only | USB: PC/SC, FIDO through `webauthn.dll` | **GAP** |
 | iOS | **GAP**: there is no iOS app | **GAP** | **GAP** | **GAP** |
 
-System WebAuthn (`androidx.credentials`, `ASAuthorization`, `webauthn.dll`) isn't used anywhere.
+Of the systems' own WebAuthn services only `webauthn.dll` is used, not `androidx.credentials` or `ASAuthorization`.
 
 ## Checking real devices
 
@@ -106,12 +118,17 @@ cargo run -p hardware-key --example device_check -- unlock unlock.pem SERIAL 82 
 cargo run -p hardware-key --example device_check -- approve approve.pem CREDENTIAL_ID
 ```
 
+`device_check` also runs on macOS and Windows, with the same arguments. Make the credential on Linux or macOS: libfido2's
+tools need administrator rights on Windows. On Windows, `approve` has to work from an account without them, and `sign`
+and `unlock` show the PIN while it is typed.
+
 Record each operation with: the right key; the other test key; a wrong PIN (once); no touch; unplugging before the touch
-and while it blinks; `pcscd` stopped. This checks the core and the Linux transports, not the app's screen. Checking the
+and while it blinks; `pcscd` stopped. This checks the core and the system's transports, not the app's screen. Checking the
 screens and Android needs requests from a test service, which the reviewed contract has to bring.
 
 ## Dependencies
 
 New ones, all under Apache-2.0, MIT or BSD terms: `aes`, `cbc`, `ciborium`, `hkdf`, `hmac`, `p256`, `p384`, `x509-cert`,
-`age-core`, and `pcsc` (macOS and Windows only). On Linux the app loads `libpcsclite` (BSD) at run time if it is there;
+`age-core`, `pcsc` (macOS and Windows), `core-foundation` and the
+`objc2` crates (macOS), and `windows-sys` (Windows). The last three were in the app already, through Tauri. On Linux the app loads `libpcsclite` (BSD) at run time if it is there;
 without it, only PIV requests are refused.

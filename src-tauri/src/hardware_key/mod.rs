@@ -4,13 +4,20 @@
 //!
 //! The main window also runs the web interfaces of the fort's services. All it
 //! can do is name a request and read one word about its state. The request is
-//! fetched, shown and carried out natively: on a GTK dialog here
-//! ([`dialog_linux`]), in `HardwareKeyActivity` on Android ([`android`]).
+//! fetched, shown and carried out natively: in GTK on Linux ([`dialog_linux`]), in
+//! AppKit on macOS and Win32 on Windows (`dialog_macos`, `dialog_windows`, with
+//! the steps in `flow`), in `HardwareKeyActivity` on Android (`android`).
 
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "linux")]
 mod dialog_linux;
+#[cfg(target_os = "macos")]
+mod dialog_macos;
+#[cfg(windows)]
+mod dialog_windows;
+#[cfg(any(target_os = "macos", windows, all(test, desktop)))]
+mod flow;
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -97,9 +104,18 @@ pub mod commands {
             .map_err(|_| Error::Unsupported("the native screen"))
     }
 
-    /// There is no native screen for macOS and Windows yet, and the PIN must
-    /// not be typed into a web view.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    fn show(_: &AppHandle, ceremony: Arc<Ceremony>, id: RequestId) -> Result<()> {
+        flow::show(dialog_macos::AppKit, ceremony, id)
+    }
+
+    #[cfg(windows)]
+    fn show(_: &AppHandle, ceremony: Arc<Ceremony>, id: RequestId) -> Result<()> {
+        flow::show(dialog_windows::Win32, ceremony, id)
+    }
+
+    /// The PIN must not be typed into a web view.
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn show(_: &AppHandle, _: Arc<Ceremony>, _: RequestId) -> Result<()> {
         Err(Error::Unsupported("hardware keys on this system"))
     }

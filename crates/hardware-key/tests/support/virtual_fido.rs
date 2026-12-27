@@ -7,8 +7,8 @@ use std::collections::VecDeque;
 use aes::cipher::{block_padding::NoPadding, BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use ciborium::{cbor, Value};
 use hardware_key::ctap_hid::{HidReports, REPORT};
-use hardware_key::fido::{FidoKey, RP_ID};
-use hardware_key::{ApduTransport, Cancel, Error, Result};
+use hardware_key::fido::{Assertion, FidoKey, RP_ID};
+use hardware_key::{ApduTransport, Cancel, Error, Result, SystemFido};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use p256::ecdsa::signature::hazmat::PrehashSigner;
@@ -308,6 +308,41 @@ impl HidReports for Hid<'_> {
             None if self.removed => Err(Error::Removed),
             report => Ok(report),
         }
+    }
+}
+
+/// The key behind a system that asks for the PIN itself, as Windows does.
+pub struct System<'a>(pub &'a mut VirtualFido);
+
+impl SystemFido for System<'_> {
+    fn assert(
+        &mut self,
+        credential_id: &[u8],
+        client_data: &[u8],
+        _: &Cancel,
+    ) -> Result<Assertion> {
+        let hash = Sha256::digest(client_data).to_vec();
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0.token).unwrap();
+        mac.update(&hash);
+        let proof = mac.finalize().into_bytes().to_vec();
+        let id = Value::Map(vec![("id".into(), Value::Bytes(credential_id.to_vec()))]);
+        let request = Value::Map(vec![
+            (1.into(), RP_ID.into()),
+            (2.into(), Value::Bytes(hash)),
+            (3.into(), Value::Array(vec![id])),
+            (5.into(), Value::Map(vec![("up".into(), true.into())])),
+            (6.into(), Value::Bytes(proof)),
+        ]);
+        let answer = self.0.get_assertion(&request)?.map_err(|code| match code {
+            0x2e => Error::WrongKey,
+            0x2d => Error::Cancelled,
+            0x2f => Error::TouchTimeout,
+            other => Error::Device(other.into()),
+        })?;
+        Ok(Assertion {
+            authenticator_data: bytes(get(&answer, 2)),
+            signature: bytes(get(&answer, 3)),
+        })
     }
 }
 

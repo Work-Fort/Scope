@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Runs one synthetic request with a real, dedicated test key on Linux. See
+//! Runs one synthetic request with a real, dedicated test key. See
 //! "Checking real devices" in docs/hardware-key.md. Never use a key that also
 //! holds real credentials.
 //!
@@ -7,22 +7,22 @@
 //!   device_check unlock  <public key PEM> <serial> <slot in hex> [cached]
 //!   device_check approve <public key PEM> <credential ID in base64>
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn main() {
-    eprintln!("Only for Linux so far.");
+    eprintln!("Only for computers.");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    linux::main()
+    computer::main()
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod computer {
     use std::error::Error;
     use std::io::Write;
     use std::process::Command;
@@ -30,14 +30,17 @@ mod linux {
 
     use base64::prelude::{Engine, BASE64_STANDARD};
     use hardware_key::ceremony::Pinned;
+    #[cfg(not(windows))]
     use hardware_key::ctap_hid::CtapHid;
     use hardware_key::fido::{Approval, FidoKey};
+    #[cfg(target_os = "macos")]
+    use hardware_key::hid_macos as hid;
+    #[cfg(target_os = "linux")]
+    use hardware_key::hidraw_linux as hid;
     use hardware_key::journal::FileJournal;
     use hardware_key::piv::{Pin, PivKey, TouchRule};
     use hardware_key::unlock::UnlockProfile;
-    use hardware_key::{
-        hidraw_linux, pcsc, Cancel, Ceremony, Device, Operation, Outcome, RequestId,
-    };
+    use hardware_key::{pcsc, Cancel, Ceremony, Device, Operation, Outcome, RequestId};
     use zeroize::Zeroizing;
 
     use super::support::pki::Pki;
@@ -130,13 +133,27 @@ mod linux {
         for (name, value) in &prepared.review().lines {
             println!("  {name}: {value}");
         }
-        let pin = Pin::new(read_pin()?);
+        // Windows asks for it itself.
+        let pin = Pin::new(if approve && cfg!(windows) {
+            Zeroizing::default()
+        } else {
+            read_pin()?
+        });
         println!("If the key blinks, touch it.");
         let consent = prepared.consent();
         let cancel = Cancel::default();
         let run = |device: Device<'_>| ceremony.execute(prepared, consent, device, pin, &cancel);
         let result = if approve {
-            hidraw_linux::open()
+            #[cfg(windows)]
+            {
+                // SAFETY: no arguments. Windows puts its own window on top.
+                let window =
+                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+                hardware_key::webauthn_windows::open(window as isize)
+                    .and_then(|mut system| run(Device::SystemFido(&mut system)))
+            }
+            #[cfg(not(windows))]
+            hid::open()
                 .and_then(CtapHid::open)
                 .and_then(|mut key| run(Device::Fido(&mut key)))
         } else {
@@ -157,6 +174,7 @@ mod linux {
     fn read_pin() -> Result<Zeroizing<Vec<u8>>, Box<dyn Error>> {
         print!("PIN of the test key: ");
         std::io::stdout().flush()?;
+        // Windows has no `stty`: there the PIN stays visible.
         let _ = Command::new("stty").arg("-echo").status();
         let mut line = Zeroizing::new(String::new());
         let read = std::io::stdin().read_line(&mut line);
