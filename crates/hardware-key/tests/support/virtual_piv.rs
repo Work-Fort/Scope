@@ -207,21 +207,34 @@ impl ApduTransport for VirtualPiv {
 
 /// The same key behind Android's USB endpoints, in packets of 64 bytes, and
 /// asking for more time before each answer.
-pub struct Usb<'a> {
-    pub key: &'a mut VirtualPiv,
+pub struct Usb<'a, K> {
+    pub key: &'a mut K,
     out: Vec<Vec<u8>>,
+    /// How often an answer filled its last packet, and an empty one followed.
+    pub empty_packets: usize,
 }
 
-impl<'a> Usb<'a> {
-    pub fn new(key: &'a mut VirtualPiv) -> Self {
+impl<'a, K> Usb<'a, K> {
+    pub fn new(key: &'a mut K) -> Self {
         Self {
             key,
             out: Vec::new(),
+            empty_packets: 0,
         }
     }
 }
 
-impl BulkPipe for Usb<'_> {
+impl<K: ApduTransport> BulkPipe for &mut Usb<'_, K> {
+    fn write(&mut self, message: &[u8]) -> Result<()> {
+        (**self).write(message)
+    }
+
+    fn read(&mut self) -> Result<Zeroizing<Vec<u8>>> {
+        (**self).read()
+    }
+}
+
+impl<K: ApduTransport> BulkPipe for Usb<'_, K> {
     fn write(&mut self, message: &[u8]) -> Result<()> {
         let len = u32::from_le_bytes(message[1..5].try_into().unwrap()) as usize;
         assert_eq!(message.len(), 10 + len);
@@ -238,6 +251,10 @@ impl BulkPipe for Usb<'_> {
         answer.extend([0, sequence, 0, 0, 0]);
         answer.extend(body);
         self.out.extend(answer.chunks(64).map(<[u8]>::to_vec));
+        if answer.len() % 64 == 0 {
+            self.empty_packets += 1;
+            self.out.push(vec![]);
+        }
         Ok(())
     }
 

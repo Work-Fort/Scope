@@ -204,7 +204,10 @@ async fn wait_for_key(
         dialog.set_response_sensitive(ResponseType::Cancel, false);
     });
     // Closing the window cancels too, but it stays until the key has answered.
-    dialog.connect_delete_event(|_, _| glib::Propagation::Stop);
+    dialog.connect_delete_event(|dialog, _| {
+        dialog.response(ResponseType::Cancel);
+        glib::Propagation::Stop
+    });
     dialog.show_all();
     let result = blocking(move || {
         with_device(prepared.uses_fido(), |device| {
@@ -242,4 +245,48 @@ async fn report(result: &Result<()>) {
     dialog.run_future().await;
     // SAFETY: nothing uses the dialog after this.
     unsafe { dialog.destroy() };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shows the screen with synthetic content, to look at it and to try it.
+    /// Agree with the PIN 271828:
+    ///
+    /// ```sh
+    /// broadwayd :5 &    # then open http://127.0.0.1:8085
+    /// GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 cargo test -p workfort \
+    ///   shows_a_synthetic_request -- --ignored
+    /// ```
+    #[test]
+    #[ignore = "needs a display and a person"]
+    fn shows_a_synthetic_request() {
+        gtk::init().unwrap();
+        let line = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let review = Review {
+            title: "Sign a CA certificate",
+            lines: vec![
+                line("For", "synthetic-host"),
+                line("Requested by", "tester@test.invalid"),
+                line(
+                    "Certificate for",
+                    "CN=Synthetic Online CA,O=<b>WorkFort</b> Tests",
+                ),
+                line("Signed by", "CN=Synthetic Offline CA 0,O=WorkFort Tests"),
+                line("Valid until", "2027-01-29T08:00:00Z"),
+                line("May issue", "end certificates only, no further CAs"),
+                line("Public key", &format!("SHA-256 {}", "5e".repeat(32))),
+            ],
+            keys: vec!["Key one".into(), "Key two".into()],
+            key: 0,
+            expires_at: 0,
+        };
+        let context = MainContext::default();
+        let answer = context.block_on(ask(&review));
+        let Answer::Agreed(_) = answer else {
+            panic!("not agreed");
+        };
+        context.block_on(report(&Err(Error::OutcomeUnknown)));
+    }
 }

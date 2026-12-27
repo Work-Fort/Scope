@@ -714,3 +714,24 @@ fn nothing_secret_is_written_or_printed() {
         }
     });
 }
+
+/// A USB answer that fills its last packet is followed by an empty one.
+#[test]
+fn usb_answers_may_fill_their_last_packet() {
+    struct Echo;
+    impl hardware_key::ApduTransport for Echo {
+        fn transmit(&mut self, apdu: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+            Ok(zeroize::Zeroizing::new(apdu.to_vec()))
+        }
+    }
+    use hardware_key::ApduTransport;
+    let mut key = Echo;
+    let mut usb = Usb::new(&mut key);
+    let mut card = Ccid::open(&mut usb).unwrap();
+    for len in [53, 54, 55, 118, 119, 200] {
+        let data = vec![len as u8; len];
+        assert_eq!(*card.transmit(&data).unwrap(), data);
+    }
+    drop(card);
+    assert_eq!(usb.empty_packets, 2);
+}

@@ -58,7 +58,7 @@ sealed class HardwareKeyReview {
 
         const val UNAVAILABLE = "WorkFort can't use hardware keys right now."
 
-        private fun <T> JSONArray.map(get: JSONArray.(Int) -> T): List<T> = (0 until length()).map { get(it) }
+        private fun <T> JSONArray.map(item: JSONArray.(Int) -> T): List<T> = (0 until length()).map { item(it) }
     }
 }
 

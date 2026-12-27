@@ -57,7 +57,11 @@ impl<P: BulkPipe> Ccid<P> {
     }
 
     fn answer(&mut self, sequence: u8) -> Result<(u8, u8, Zeroizing<Vec<u8>>)> {
-        let first = self.pipe.read()?;
+        let mut first = self.pipe.read()?;
+        if first.is_empty() {
+            // Ends an earlier answer that filled its last packet.
+            first = self.pipe.read()?;
+        }
         if first.len() < HEADER || first[0] != ANSWER || first[6] != sequence {
             return Err(Error::Device(0));
         }
