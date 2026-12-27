@@ -66,8 +66,9 @@ async-trait = "0.1"
 tar = { version = "0.4", default-features = false }
 fs4 = { version = "0.13", features = ["sync"] }
 # Device bridge (device_bridge/): pure-Rust userspace USB for ADB phones, so no
-# libusb and no host `adb` install are needed.
-nusb = "0.2"
+# libusb and no host `adb` install are needed. Without `tokio` (or `smol`),
+# awaiting a blocking USB call, such as opening a device, panics.
+nusb = { version = "0.2", features = ["tokio"] }
 # Rotating log file (app_log.rs).
 tauri-plugin-log = "2"
 
