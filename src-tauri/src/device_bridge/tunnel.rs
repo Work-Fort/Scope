@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::{
@@ -45,6 +46,9 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const HEALTHY_CONNECTION: Duration = Duration::from_secs(30);
 const NOT_READY_RECHECK: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Longest wait for a device to open: shorter than the 5 s Nexus waits for
+/// `stream_ready`, so that Scope reports the failure first.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
 /// Failed connects in a row before the fort's service list is fetched again.
 const REFRESH_SERVICES_AFTER: u32 = 2;
 
@@ -161,6 +165,8 @@ pub struct Timing {
     pub ping: Duration,
     pub read_deadline: Duration,
     pub device_poll: Duration,
+    /// Longest wait for a device to open.
+    pub open: Duration,
 }
 
 impl Default for Timing {
@@ -169,6 +175,7 @@ impl Default for Timing {
             ping: Duration::from_secs(15),
             read_deadline: Duration::from_secs(45),
             device_poll: Duration::from_secs(1),
+            open: OPEN_TIMEOUT,
         }
     }
 }
@@ -208,10 +215,38 @@ struct ActiveStream {
     local_id: String,
     /// `None` while the device is being claimed.
     writer: Option<LinkWriter>,
+    /// The task claiming the device.
+    open_task: Option<AbortHandle>,
+}
+
+impl Drop for ActiveStream {
+    fn drop(&mut self) {
+        // Does nothing once the device is open.
+        if let Some(task) = self.open_task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// [`DeviceTransport::open`], given up after `timeout`.
+async fn open_device(
+    transport: &Arc<dyn DeviceTransport>,
+    local_id: &str,
+    timeout: Duration,
+) -> std::io::Result<super::DeviceLink> {
+    tokio::time::timeout(timeout, transport.open(local_id))
+        .await
+        .unwrap_or_else(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "opening the USB device timed out",
+            ))
+        })
 }
 
 struct Session {
     transport: Arc<dyn DeviceTransport>,
+    open_timeout: Duration,
     shared: Arc<BridgeShared>,
     devices: Vec<LocalDevice>,
     /// The list in the last `register` frame.
@@ -221,6 +256,8 @@ struct Session {
     /// Nexus device id -> lease.
     leases: HashMap<String, Lease>,
     streams: HashMap<u32, ActiveStream>,
+    /// Local id -> the last task that opened the device.
+    opens: HashMap<String, JoinHandle<()>>,
     internal: mpsc::UnboundedSender<Internal>,
 }
 
@@ -372,23 +409,32 @@ impl Session {
                         reason: CloseReason::Error,
                     }];
                 }
-                self.streams.insert(
-                    stream_id,
-                    ActiveStream {
-                        local_id: local.clone(),
-                        writer: None,
-                    },
-                );
+                let previous = self.opens.remove(&local);
+                let open_timeout = self.open_timeout;
+                let local_id = local.clone();
                 let transport = self.transport.clone();
                 let internal = self.internal.clone();
-                tokio::spawn(async move {
-                    let result = transport.open(&local).await;
+                let task = tokio::spawn(async move {
+                    // An aborted open frees the device only once its task ends.
+                    if let Some(previous) = previous {
+                        let _ = previous.await;
+                    }
+                    let result = open_device(&transport, &local, open_timeout).await;
                     let _ = internal.send(Internal::Opened {
                         stream_id,
                         local_id: local,
                         result,
                     });
                 });
+                self.streams.insert(
+                    stream_id,
+                    ActiveStream {
+                        local_id: local_id.clone(),
+                        writer: None,
+                        open_task: Some(task.abort_handle()),
+                    },
+                );
+                self.opens.insert(local_id, task);
                 Vec::new()
             }
             ServerFrame::StreamClose { stream_id, reason } => {
@@ -524,12 +570,14 @@ where
     let (internal, mut internal_rx) = mpsc::unbounded_channel();
     let mut session = Session {
         transport: transport.clone(),
+        open_timeout: timing.open,
         shared,
         devices: Vec::new(),
         registered: None,
         ids: HashMap::new(),
         leases: HashMap::new(),
         streams: HashMap::new(),
+        opens: HashMap::new(),
         internal,
     };
 
@@ -894,7 +942,7 @@ async fn relay_tcp(
     let devices = transport.list().await.unwrap_or_default();
     let mut opened = None;
     for d in devices.iter().filter(|d| d.kind == super::ADB_KIND) {
-        match transport.open(&d.local_id).await {
+        match open_device(&transport, &d.local_id, OPEN_TIMEOUT).await {
             Ok(link) => {
                 opened = Some((d.local_id.clone(), link));
                 break;
@@ -1041,6 +1089,7 @@ mod tests {
             ping: Duration::from_millis(100),
             read_deadline: Duration::from_millis(600),
             device_poll: Duration::from_millis(20),
+            open: Duration::from_secs(60),
         }
     }
 
@@ -1055,7 +1104,15 @@ mod tests {
     async fn start(
         transport: Arc<dyn DeviceTransport>,
         shared: Arc<BridgeShared>,
-    ) -> (ServerWs, tokio::task::JoinHandle<SessionEnd>) {
+    ) -> (ServerWs, JoinHandle<SessionEnd>) {
+        start_with(transport, shared, timing()).await
+    }
+
+    async fn start_with(
+        transport: Arc<dyn DeviceTransport>,
+        shared: Arc<BridgeShared>,
+        timing: Timing,
+    ) -> (ServerWs, JoinHandle<SessionEnd>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let enabled = shared.subscribe_enabled();
@@ -1063,7 +1120,7 @@ mod tests {
             let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{CONNECT_PATH}"))
                 .await
                 .unwrap();
-            run_session(ws, transport, shared, enabled, timing()).await
+            run_session(ws, transport, shared, enabled, timing).await
         });
         let (tcp, _) = listener.accept().await.unwrap();
         (accept_async(tcp).await.unwrap(), client)
@@ -1658,6 +1715,85 @@ mod tests {
             .unwrap();
         next_binary(&mut ws).await;
         assert_eq!(error(), None);
+    }
+
+    /// A session with one registered phone whose opens hang.
+    async fn start_stalled(
+        timing: Timing,
+    ) -> (
+        Arc<FakeTransport>,
+        Arc<BridgeShared>,
+        ServerWs,
+        JoinHandle<SessionEnd>,
+    ) {
+        let fake = Arc::new(FakeTransport::with(vec![pixel("A")]));
+        *fake.stall.lock().unwrap() = true;
+        let transport = Arc::new(super::super::ExclusiveTransport::new(FakeTransportRef(
+            fake.clone(),
+        )));
+        let shared = shared();
+        let (mut ws, session) = start_with(transport, shared.clone(), timing).await;
+        next_control(&mut ws).await;
+        send(
+            &mut ws,
+            serde_json::json!({"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}),
+        )
+        .await;
+        (fake, shared, ws, session)
+    }
+
+    fn stream_open(stream_id: u32) -> serde_json::Value {
+        serde_json::json!({"type":"stream_open","stream_id":stream_id,"device_id":"rdev_a"})
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_a_stream_cancels_its_open() {
+        let (fake, _shared, mut ws, _session) = start_stalled(timing()).await;
+        // Several rounds, as the next open races with the cancelled one.
+        for round in 1..=20 {
+            send(&mut ws, stream_open(round)).await;
+            wait_for(|| *fake.stalled.lock().unwrap() == round).await;
+            if round == 20 {
+                *fake.stall.lock().unwrap() = false;
+            }
+            send(
+                &mut ws,
+                serde_json::json!({"type":"stream_close","stream_id":round,"reason":"error"}),
+            )
+            .await;
+        }
+        send(&mut ws, stream_open(21)).await;
+        assert_eq!(
+            next_control(&mut ws).await,
+            ClientFrame::StreamReady { stream_id: 21 }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_open_times_out_and_frees_the_device() {
+        let (fake, shared, mut ws, _session) = start_stalled(Timing {
+            open: Duration::from_millis(100),
+            ..timing()
+        })
+        .await;
+        send(&mut ws, stream_open(1)).await;
+        assert_eq!(
+            next_control(&mut ws).await,
+            ClientFrame::StreamClose {
+                stream_id: 1,
+                reason: CloseReason::Error
+            }
+        );
+        assert_eq!(
+            shared.status().devices[0].last_error.as_deref(),
+            Some("Can't open the phone: opening the USB device timed out")
+        );
+        *fake.stall.lock().unwrap() = false;
+        send(&mut ws, stream_open(2)).await;
+        assert_eq!(
+            next_control(&mut ws).await,
+            ClientFrame::StreamReady { stream_id: 2 }
+        );
     }
 
     #[tokio::test]

@@ -168,7 +168,7 @@ impl Drop for LinkWriter {
 pub trait DeviceTransport: Send + Sync {
     /// The attached devices, sorted by `local_id`.
     async fn list(&self) -> io::Result<Vec<LocalDevice>>;
-    /// Claims the device and resets its endpoints for a fresh session.
+    /// Claims the device for a fresh session. Dropping the future gives up.
     async fn open(&self, local_id: &str) -> io::Result<DeviceLink>;
     /// Whether another program holds the device, checked without claiming it;
     /// `None` when this platform can't tell.
@@ -178,6 +178,64 @@ pub trait DeviceTransport: Send + Sync {
 /// How long after one of our links ended the device may still look claimed
 /// (its pending USB reads are cancelled first, for up to 2 s).
 const RELEASE_GRACE: Duration = Duration::from_secs(3);
+
+/// Marks a device busy while it is being opened. Dropping it, also when the open
+/// is cancelled, frees the device, unless [`BusyGuard::keep`] took over.
+struct BusyGuard {
+    busy: Arc<Mutex<HashSet<String>>>,
+    released: Arc<Mutex<HashMap<String, Instant>>>,
+    local_id: String,
+    /// The open has not returned: dropped now, it was cancelled.
+    opening: bool,
+    armed: bool,
+}
+
+impl BusyGuard {
+    /// `None` when the device is busy already.
+    fn claim<T>(transport: &ExclusiveTransport<T>, local_id: &str) -> Option<Self> {
+        transport
+            .busy
+            .lock()
+            .unwrap()
+            .insert(local_id.to_string())
+            .then(|| Self {
+                busy: transport.busy.clone(),
+                released: transport.released.clone(),
+                local_id: local_id.to_string(),
+                opening: true,
+                armed: true,
+            })
+    }
+
+    /// Leaves the device busy; the returned closure frees it.
+    fn keep(mut self) -> impl FnOnce() + Send + Sync {
+        self.armed = false;
+        let busy = self.busy.clone();
+        let released = self.released.clone();
+        let id = self.local_id.clone();
+        move || {
+            // Before `busy`, so that `ours` never misses both.
+            released.lock().unwrap().insert(id.clone(), Instant::now());
+            busy.lock().unwrap().remove(&id);
+        }
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if self.opening {
+            // The USB side may still hold the claim for a moment.
+            self.released
+                .lock()
+                .unwrap()
+                .insert(self.local_id.clone(), Instant::now());
+        }
+        self.busy.lock().unwrap().remove(&self.local_id);
+    }
+}
 
 /// Allows one open link per device across the tunnel and the local TCP
 /// bridge (`kind: "adb"`: one active stream per device).
@@ -216,29 +274,17 @@ impl<T: DeviceTransport> DeviceTransport for ExclusiveTransport<T> {
     }
 
     async fn open(&self, local_id: &str) -> io::Result<DeviceLink> {
-        if !self.busy.lock().unwrap().insert(local_id.to_string()) {
+        let Some(mut guard) = BusyGuard::claim(self, local_id) else {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
                 "device already has an active stream",
             ));
-        }
-        match self.inner.open(local_id).await {
-            Ok(mut link) => {
-                let busy = self.busy.clone();
-                let released = self.released.clone();
-                let id = local_id.to_string();
-                link.writer.on_drop = Some(Box::new(move || {
-                    // Before `busy`, so that `ours` never misses both.
-                    released.lock().unwrap().insert(id.clone(), Instant::now());
-                    busy.lock().unwrap().remove(&id);
-                }));
-                Ok(link)
-            }
-            Err(e) => {
-                self.busy.lock().unwrap().remove(local_id);
-                Err(e)
-            }
-        }
+        };
+        let result = self.inner.open(local_id).await;
+        guard.opening = false;
+        let mut link = result?;
+        link.writer.on_drop = Some(Box::new(guard.keep()));
+        Ok(link)
     }
 
     async fn held_by_other(&self, local_id: &str) -> Option<bool> {
@@ -682,6 +728,9 @@ pub(crate) mod fake {
         /// `can_tell`, `held_by_other` says so.
         pub held: Mutex<bool>,
         pub can_tell: bool,
+        /// Makes `open` hang, and counts the opens that do.
+        pub stall: Mutex<bool>,
+        pub stalled: Mutex<u32>,
     }
 
     impl FakeTransport {
@@ -731,6 +780,11 @@ pub(crate) mod fake {
                     io::ErrorKind::ResourceBusy,
                     HeldByOtherProgram("claim ADB interface: interface is busy".into()),
                 ));
+            }
+            let stall = *self.stall.lock().unwrap();
+            if stall {
+                *self.stalled.lock().unwrap() += 1;
+                std::future::pending::<()>().await;
             }
             *self.opens.lock().unwrap() += 1;
             let (to_host, events) = mpsc::channel(64);
@@ -1007,6 +1061,26 @@ mod tests {
         assert_eq!(on.devices, off.devices);
         publish();
         assert_eq!(shared.status().connection, ConnectionState::Connected);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_open_frees_the_device() {
+        let t = ExclusiveTransport::new(FakeTransport {
+            can_tell: true,
+            ..FakeTransport::with(vec![pixel("A")])
+        });
+        *t.inner.stall.lock().unwrap() = true;
+        {
+            let mut open = t.open("usb:A");
+            assert!(futures_util::poll!(&mut open).is_pending());
+            assert_eq!(*t.inner.stalled.lock().unwrap(), 1);
+            let err = t.open("usb:A").await.err().unwrap();
+            assert_eq!(err.kind(), io::ErrorKind::ResourceBusy);
+        }
+        // The claim may linger: not reported as another program's.
+        assert_eq!(t.held_by_other("usb:A").await, None);
+        *t.inner.stall.lock().unwrap() = false;
+        assert!(t.open("usb:A").await.is_ok());
     }
 
     #[tokio::test]

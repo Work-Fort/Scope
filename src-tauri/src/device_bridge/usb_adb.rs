@@ -12,10 +12,9 @@
 //!   it ends.
 //! - Bytes read from bulk IN are passed through unchanged (ZLPs dropped): the
 //!   remote `adb` parses the packets itself.
-//! - Opening a link claims the interface (detaching a kernel driver on Linux)
-//!   and clears the halt on both endpoints, which resets their data toggles, so
-//!   `adbd` accepts a fresh `CNXN` without a physical replug. Closing it cancels
-//!   the pending reads and releases the interface.
+//! - Opening a link claims the interface (detaching a kernel driver on Linux);
+//!   the client's `CNXN` then resets the ADB session, without a physical
+//!   replug. Closing it cancels the pending reads and releases the interface.
 
 use std::io;
 use std::time::Duration;
@@ -303,22 +302,15 @@ impl DeviceTransport for UsbAdbTransport {
         let (Some(in_addr), Some(out_addr)) = (ep_in, ep_out) else {
             return Err(io::Error::other("ADB interface lacks bulk endpoints"));
         };
-        let mut reader = interface
+        let reader = interface
             .endpoint::<nusb::transfer::Bulk, nusb::transfer::In>(in_addr)
             .map_err(|e| usb_error("open bulk IN endpoint", e))?;
-        let mut writer = interface
+        let writer = interface
             .endpoint::<nusb::transfer::Bulk, nusb::transfer::Out>(out_addr)
             .map_err(|e| usb_error("open bulk OUT endpoint", e))?;
-        // Reset both endpoints' halt / data toggle so a new adb session starts
-        // clean (no replug after the previous lessee's session).
-        reader
-            .clear_halt()
-            .await
-            .map_err(|e| usb_error("reset bulk IN endpoint", e))?;
-        writer
-            .clear_halt()
-            .await
-            .map_err(|e| usb_error("reset bulk OUT endpoint", e))?;
+        // No `clear_halt()` here on purpose: the endpoints are not halted, some
+        // phones (Samsung) are reported to hang on it then, and `CNXN` already
+        // resets the previous lessee's ADB session.
         drop(interface);
 
         let (event_tx, event_rx) = mpsc::channel(64);
@@ -454,6 +446,14 @@ mod tests {
         let mut v = adb_header(cmd, 1, 2, payload).to_vec();
         v.extend_from_slice(payload);
         v
+    }
+
+    /// Without a runtime feature of nusb, opening a device panics instead.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn usb_calls_can_be_awaited() {
+        let not_usb = std::fs::File::open("/dev/null").unwrap();
+        assert!(nusb::Device::from_fd(not_usb.into()).await.is_err());
     }
 
     #[test]

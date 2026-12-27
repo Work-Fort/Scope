@@ -12,8 +12,9 @@ libusb: the USB side is pure Rust (`nusb`, `src-tauri/src/device_bridge/usb_adb.
   authenticated with the Fort OIDC bearer). It registers the attached phones
   (full list on connect and on every plug / unplug). Nexus leases a phone to a
   VM or job and opens a byte stream over the socket; Scope claims the phone's
-  ADB interface, resets its endpoints (so `adbd` accepts a fresh `CNXN`
-  without replugging) and relays the raw ADB bytes. Wire contract:
+  ADB interface and relays the raw ADB bytes; the client's `CNXN` starts a
+  fresh session without replugging. An open that takes over 4 seconds fails,
+  and one whose stream Nexus closes is cancelled. Wire contract:
   `src-tauri/src/device_bridge/tunnel.rs`.
 - **Single host (Docker / Podman):** set `WORKFORT_DEVICE_BRIDGE_LISTEN` to an
   address before starting Scope, e.g. the host gateway the containers see:
