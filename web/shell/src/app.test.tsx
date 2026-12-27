@@ -119,6 +119,8 @@ describe('startup restore helpers', () => {
     expect(isRestorableSubRoute('/access/service/combine', routes)).toBe(true);
     expect(isRestorableSubRoute('/access/bundles?name=reader', routes)).toBe(true);
     expect(isRestorableSubRoute('/access/other', routes)).toBe(false);
+    expect(isRestorableSubRoute('/projects/new', routes)).toBe(true);
+    expect(isRestorableSubRoute('/projects/other', routes)).toBe(false);
     expect(isRestorableSubRoute('/nexus#/vms', routes)).toBe(false);
     expect(isRestorableSubRoute('/', routes)).toBe(false);
     expect(isRestorableSubRoute('/arcade?q=dash', routes, true)).toBe(true);

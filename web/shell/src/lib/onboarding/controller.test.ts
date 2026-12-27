@@ -96,6 +96,7 @@ function fakes(over: Partial<WizardDeps> = {}) {
     completeOnboarding: async () => void calls.push('completeOnboarding'),
     openFort: () => void calls.push('openFort'),
     openGeneral: () => void calls.push('openGeneral'),
+    openNewProject: () => void calls.push('openNewProject'),
     openTeamFort: () => void calls.push('openTeamFort'),
     localStatus: async () => ({ initialized: true, port_base: 16180, pylon_url: null, services: [], keepers: [] }),
     downloadTools: async () => ({ exit_code: 0, outcome: null }),
@@ -542,6 +543,17 @@ describe('Open WorkFort', () => {
     await c.openWorkFort();
     await c.openGeneralAnyway();
     expect(calls.at(-1)).toBe('openGeneral');
+  });
+
+  it('goes on to a new project once the first agent started, and not before', async () => {
+    let fail = true;
+    const { c, calls } = await ready({ completeOnboarding: async () => { if (fail) throw new Error('hive is not answering'); } });
+    await c.newProject();
+    expect(c.state.open).toBe('failed');
+    expect(calls).not.toContain('openNewProject');
+    fail = false;
+    await c.newProject();
+    expect(calls.at(-1)).toBe('openNewProject');
   });
 
   it('"Add another provider" returns to the list and Back returns to ready', async () => {
