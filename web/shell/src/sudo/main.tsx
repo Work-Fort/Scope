@@ -19,12 +19,14 @@ import '@voidable/theme/skins/loft.css';
 import '@voidable/theme/skins/slab.css';
 import '../global.css';
 import './sudo.css';
+import { installTimeZone } from '../lib/time-zone';
 import { render } from '@solidjs/web';
 import { applyTheme } from '../stores/theme';
 import { installTheme } from '../stores/theme-knobs';
 import SudoWindow from './sudo-window';
 
 installTheme(null);
+installTimeZone();
 // Android's window doesn't share the main one's storage.
 const scheme = new URLSearchParams(location.search).get('theme');
 if (scheme === 'light' || scheme === 'dark') applyTheme(scheme);

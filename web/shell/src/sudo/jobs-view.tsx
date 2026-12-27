@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { For, Show, createEffect, createMemo, createSignal, onSettled, type Component } from 'solid-js';
+import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import { loadSudoJobs, showSudoRequest, switchSudoJobOff, type SudoJobs } from './api';
 import { findJobs, readJobs, type Job, type JobRun } from './jobs';
@@ -25,7 +26,7 @@ const Run: Component<{ run: JobRun; now: number }> = (props) => (
     <span class="sudo-run-head">
       <void-badge size="sm" color={props.run.tone}>{props.run.outcome}</void-badge>
       <Show when={props.run.startedAt !== null}>
-        <span title={new Date(props.run.startedAt!).toLocaleString()}>Started {age(props.now - props.run.startedAt!)}</span>
+        <span title={formatHostDate(new Date(props.run.startedAt!))}>Started {age(props.now - props.run.startedAt!)}</span>
       </Show>
       <span>by <Plain text={props.run.requester} /></span>
     </span>

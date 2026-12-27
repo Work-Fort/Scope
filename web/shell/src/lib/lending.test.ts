@@ -210,6 +210,48 @@ describe('texts', () => {
     delete window.__WORKFORT_HOUR_CYCLE__;
   });
 
+  describe('in the host time zone', () => {
+    const at = (iso: string) => new Date(iso);
+    const offset = (iso: string, offsetMinutes: number) => ({ fromUtcMs: Date.parse(iso), offsetMinutes });
+    beforeEach(() => { window.__WORKFORT_HOUR_CYCLE__ = 'h23'; });
+    afterEach(() => {
+      delete window.__WORKFORT_HOUR_CYCLE__;
+      delete window.__WORKFORT_TIME_ZONE__;
+      delete window.__WORKFORT_TIME_ZONE_OFFSETS__;
+    });
+
+    it.each([
+      ['UTC-6', 'Etc/GMT+6', -360, '19:12'],
+      ['UTC-7', 'Etc/GMT+7', -420, '18:12'],
+    ])('shows %s, from the offsets or the zone alone', (_name, zone, minutes, want) => {
+      const [now, end] = [at('2026-12-27T00:12:26Z'), at('2026-12-27T01:12:26Z')];
+      window.__WORKFORT_TIME_ZONE__ = zone;
+      expect(endText(end, now)).toBe(want);
+      window.__WORKFORT_TIME_ZONE_OFFSETS__ = [offset('2020-01-01T00:00:00Z', minutes)];
+      expect(endText(end, now)).toBe(want);
+    });
+
+    it('changes day at the host’s midnight', () => {
+      window.__WORKFORT_TIME_ZONE__ = 'Etc/GMT+6';
+      window.__WORKFORT_TIME_ZONE_OFFSETS__ = [offset('2020-01-01T00:00:00Z', -360)];
+      // 05:59Z is 23:59 on the 26th, 06:00Z is midnight.
+      expect(endText(at('2026-12-27T05:59:00Z'), at('2026-12-26T23:30:00Z'))).toBe('23:59');
+      const next = endText(at('2026-12-27T06:00:00Z'), at('2026-12-27T05:30:00Z'));
+      expect(next).toMatch(/Sun.*27.*, 00:00$/);
+      expect(endText(at('2026-12-28T05:00:00Z'), at('2026-12-27T06:00:00Z'))).toBe('23:00');
+    });
+
+    it('uses the offset at the end of the loan, after a clock change', () => {
+      window.__WORKFORT_TIME_ZONE__ = 'Etc/GMT+7';
+      window.__WORKFORT_TIME_ZONE_OFFSETS__ = [
+        offset('2026-11-01T08:00:00Z', -420), offset('2027-03-14T09:00:00Z', -360),
+      ];
+      const now = at('2027-03-13T20:00:00Z');
+      expect(endText(at('2027-03-13T21:00:00Z'), now)).toBe('14:00');
+      expect(endText(at('2027-03-14T21:00:00Z'), now)).toMatch(/Sun.*14.*, 15:00$/);
+    });
+  });
+
   it('says how long ago', () => {
     const now = Date.parse('2026-12-24T08:00:00Z');
     expect(minutesAgo('2026-12-24T07:59:50Z', now)).toBe('just now');

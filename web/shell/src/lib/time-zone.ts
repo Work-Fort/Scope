@@ -76,6 +76,51 @@ function webviewAgrees({ offsets, untilUtcMs }: HostTimeZone): boolean {
   });
 }
 
+/**
+ * How to format `date` in the host's time zone: format the returned `date` in
+ * the returned `timeZone` (undefined: the WebView's own).
+ *
+ * With the list of offsets, the date is moved by the offset that applies at that
+ * moment and formatted as UTC. That works in every WebView, also for offsets
+ * `Intl` has no zone name for. The moved date is for display only.
+ */
+function inHostZone(date: Date): { date: Date; timeZone?: string } {
+  if (typeof window === 'undefined') return { date };
+  const offsets = window.__WORKFORT_TIME_ZONE_OFFSETS__;
+  if (offsets?.length) {
+    const ms = date.getTime();
+    const { offsetMinutes } = offsets.filter((o) => o.fromUtcMs <= ms).at(-1) ?? offsets[0];
+    return { date: new Date(ms + offsetMinutes * 60_000), timeZone: 'UTC' };
+  }
+  return { date, timeZone: window.__WORKFORT_TIME_ZONE__ };
+}
+
+/** `Intl` options but the zone, which is always the host's, and its name, which isn't known. */
+export type HostDateOptions = Omit<Intl.DateTimeFormatOptions, 'timeZone' | 'timeZoneName'>;
+
+/**
+ * `date.toLocaleString(undefined, options)` in the host's time zone. Use this for
+ * every time the user reads: the WebView's own zone can be wrong (see above).
+ */
+export function formatHostDate(date: Date, options?: HostDateOptions): string {
+  const host = inHostZone(date);
+  return host.date.toLocaleString(undefined, { ...options, timeZone: host.timeZone });
+}
+
+/** Whether both are on the same calendar day in the host's time zone. */
+export function isSameHostDay(a: Date, b: Date): boolean {
+  const day = (d: Date) => formatHostDate(d, { year: 'numeric', month: 'numeric', day: 'numeric' });
+  return day(a) === day(b);
+}
+
+/** Minutes since midnight in the host's time zone. */
+export function hostMinutesOfDay(at: Date): number {
+  const { date, timeZone } = inHostZone(at);
+  const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
+  const [hours, minutes] = time.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
 /** Rejects zones this WebView's `Intl` cannot use (e.g. no offset-string support). */
 function usableZone(zone: string): boolean {
   try {
