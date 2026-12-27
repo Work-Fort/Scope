@@ -201,6 +201,13 @@ impl Bench {
     }
 }
 
+fn fingerprint(text: &str) -> String {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(text);
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    format!("SHA-256 {hex}")
+}
+
 /// Runs a check for every capability over every transport.
 fn each(check: impl Fn(&mut Bench)) {
     for (what, via) in ALL {
@@ -537,7 +544,8 @@ fn each_unlock_in_the_cache_window_needs_its_own_confirmation() {
     let review_names = |b: &Bench, recipient: &str| {
         let prepared = b.ceremony.prepare(&second, 0).unwrap();
         let lines = &prepared.review().lines;
-        assert!(lines.contains(&("Sealed for".into(), recipient.into())));
+        let fingerprint = fingerprint(recipient);
+        assert!(lines.contains(&("Recipient fingerprint".into(), fingerprint)));
         assert!(lines.iter().any(|(name, _)| name == "Touch"));
         prepared
     };
@@ -640,6 +648,10 @@ fn the_review_shows_the_checked_content() {
     let text = shown(&b);
     assert!(text.contains("db → password") && text.contains("age1pq1"));
     assert!(!text.contains(SECRET) && !text.contains(OTHER_SECRET));
+    // Short enough to read, and the fingerprint tells recipients apart.
+    let recipient = &b.secrets.sops.recipient;
+    assert!(text.contains(&fingerprint(recipient)) && !text.contains(recipient));
+    assert!(text.lines().all(|l| l.chars().count() < 120), "{text}");
     let b = Bench::new(What::Approve, Via::Card);
     b.service
         .with(|s| s.binding.target = "safe\u{202e}tsoh\n".into());

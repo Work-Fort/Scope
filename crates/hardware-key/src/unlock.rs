@@ -128,11 +128,27 @@ pub(crate) fn check(unlock: &SecretUnlock, keys: &[PivKey], pinned: &[String]) -
     Ok(())
 }
 
+/// An `age1pq1…` recipient has about 2000 characters: nobody can compare that,
+/// and it would push the rest off the screen. Its fingerprint covers all of it.
+fn shortened(recipient: &str) -> String {
+    match (
+        recipient.get(..24),
+        recipient.get(recipient.len().saturating_sub(12)..),
+    ) {
+        (Some(start), Some(end)) if recipient.len() > 100 => format!("{start}…{end}"),
+        _ => recipient.to_owned(),
+    }
+}
+
 pub(crate) fn lines(unlock: &SecretUnlock) -> Vec<(&'static str, String)> {
     vec![
         ("Document", unlock.document_name.clone()),
         ("Secret", unlock.selector.join(" → ")),
-        ("Sealed for", unlock.recipient.clone()),
+        ("Sealed for", shortened(&unlock.recipient)),
+        (
+            "Recipient fingerprint",
+            fingerprint(unlock.recipient.as_bytes()),
+        ),
         ("Document fingerprint", fingerprint(&unlock.document)),
     ]
 }

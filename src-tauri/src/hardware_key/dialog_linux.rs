@@ -178,12 +178,7 @@ async fn ask(review: &Review) -> Answer {
     }
 }
 
-async fn wait_for_key(
-    ceremony: Arc<Ceremony>,
-    prepared: Prepared,
-    consent: Consent,
-    pin: Pin,
-) -> Option<Result<()>> {
+fn waiting() -> gtk::Dialog {
     let dialog = gtk::Dialog::with_buttons(
         Some("Using your key - WorkFort"),
         None::<&gtk::Window>,
@@ -197,6 +192,16 @@ async fn wait_for_key(
         "Keep it plugged in until this closes. To stop a key that is already blinking, wait or unplug it.",
     ));
     dialog.content_area().add(&content);
+    dialog
+}
+
+async fn wait_for_key(
+    ceremony: Arc<Ceremony>,
+    prepared: Prepared,
+    consent: Consent,
+    pin: Pin,
+) -> Option<Result<()>> {
+    let dialog = waiting();
     let cancel = Cancel::default();
     let pressed = cancel.clone();
     dialog.connect_response(move |dialog, _| {
@@ -251,8 +256,8 @@ async fn report(result: &Result<()>) {
 mod tests {
     use super::*;
 
-    /// Shows the screen with synthetic content, to look at it and to try it.
-    /// Agree with the PIN 271828:
+    /// Shows the screens with synthetic content, to look at them and to try
+    /// them. Agree to both requests with any PIN, then close the other two:
     ///
     /// ```sh
     /// broadwayd :5 &    # then open http://127.0.0.1:8085
@@ -264,7 +269,7 @@ mod tests {
     fn shows_a_synthetic_request() {
         gtk::init().unwrap();
         let line = |name: &str, value: &str| (name.to_owned(), value.to_owned());
-        let review = Review {
+        let sign = Review {
             title: "Sign a CA certificate",
             lines: vec![
                 line("For", "synthetic-host"),
@@ -282,11 +287,37 @@ mod tests {
             key: 0,
             expires_at: 0,
         };
-        let context = MainContext::default();
-        let answer = context.block_on(ask(&review));
-        let Answer::Agreed(_) = answer else {
-            panic!("not agreed");
+        let unlock = Review {
+            title: "Unlock a secret",
+            lines: vec![
+                line("For", "synthetic-host"),
+                line("Requested by", "tester@test.invalid"),
+                line("Document", "synthetic.json"),
+                line("Secret", "db → password"),
+                line("Sealed for", "age1pq1synthetic0recipie…nt0synthetic"),
+                line(
+                    "Recipient fingerprint",
+                    &format!("SHA-256 {}", "c4".repeat(32)),
+                ),
+                line(
+                    "Document fingerprint",
+                    &format!("SHA-256 {}", "a7".repeat(32)),
+                ),
+                line("Touch", "The key may answer without a touch"),
+            ],
+            ..sign.clone()
         };
+        let context = MainContext::default();
+        for review in [sign, unlock] {
+            let Answer::Agreed(_) = context.block_on(ask(&review)) else {
+                panic!("not agreed");
+            };
+        }
+        let dialog = waiting();
+        dialog.show_all();
+        context.block_on(dialog.run_future());
+        // SAFETY: nothing uses the dialog after this.
+        unsafe { dialog.destroy() };
         context.block_on(report(&Err(Error::OutcomeUnknown)));
     }
 }

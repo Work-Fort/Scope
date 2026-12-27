@@ -45,6 +45,7 @@ sealed to a pinned recipient. The identity never leaves the native code. `age` f
 in the tests: its integration belongs to Infrastructure and plugs in as a `DocumentFormat`.
 
 Every unlock needs its own confirmation of the request and its recipient on the native screen, and the PIN again.
+The screen shows a long recipient shortened, with the SHA-256 fingerprint of all of it.
 
 ### Requirements for the key
 
