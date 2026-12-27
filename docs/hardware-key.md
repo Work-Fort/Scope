@@ -72,6 +72,9 @@ framing that the transports use (`crates/hardware-key/tests/ceremony.rs`): the n
 cancelling, wrong and blocked PIN, no touch, removal before and after the key is asked, lost answer, stale or changed
 request, restart, unsuitable key, and two unlocks within the time of one cached touch.
 
+The Linux screens were looked at with synthetic content (`shows_a_synthetic_request` in `dialog_linux.rs`). **Nobody has
+looked at the Android screen yet**: it needs a source of test requests.
+
 | Platform | Built here | Screen | Transports in code | Physical key |
 |---|---|---|---|---|
 | Linux | Yes | Native (GTK) | USB: PC/SC, FIDO over `hidraw` | **GAP** |
