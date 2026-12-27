@@ -4,7 +4,8 @@ import { create } from '@bufbuild/protobuf';
 import {
   CeremonyErrorCode, CeremonyHandoffSchema, CeremonyOriginSchema, CeremonyRequestSchema, CeremonyState, toWireJson,
 } from '@workfort/proto';
-import { CeremonyRefusal, ceremonyInRoute, ceremonyUrl, decodeHandoff, errorText, getCeremony, hostsOf, launchCeremony } from './ceremony';
+import { ceremonyInRoute } from './ceremony-route';
+import { CeremonyRefusal, ceremonyUrl, decodeHandoff, errorText, getCeremony, hostsOf, launchCeremony } from './ceremony';
 
 const pin = { ceremonyOriginId: 'keys', ceremonyRegistrationRevision: 7n };
 const request = (over: object = {}) => create(CeremonyRequestSchema, {

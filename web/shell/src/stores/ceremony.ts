@@ -10,8 +10,9 @@ import {
 } from '@workfort/proto';
 import { timestampMs } from '@bufbuild/protobuf/wkt';
 import {
-  CeremonyRefusal, decodeHandoff, getCeremony, hostsOf, isCeremonyId, isFinal, launchCeremony, refusalText,
+  CeremonyRefusal, decodeHandoff, getCeremony, hostsOf, isFinal, launchCeremony, refusalText,
 } from '../lib/ceremony';
+import { isCeremonyId, OPEN_CEREMONY_EVENT } from '../lib/ceremony-route';
 import { openFlowStream } from '../lib/flow-stream';
 import { createSyncSignal } from '../lib/sync-signal';
 import { decodeWire } from '../lib/wire';
@@ -211,8 +212,12 @@ export async function startCeremony(): Promise<void> {
   }
 }
 
-/** Publishes `window.__WORKFORT_CEREMONY__`. Call once at startup, before remotes mount. */
+/** Publishes `window.__WORKFORT_CEREMONY__` and follows links to ceremonies. Call once at startup, before remotes mount. */
 export function installCeremonyBridge(currentFort: () => string): void {
+  window.addEventListener(OPEN_CEREMONY_EVENT, (e) => {
+    const { fort, id } = (e as CustomEvent<{ fort: string; id: string }>).detail;
+    openCeremony(fort, id);
+  });
   window.__WORKFORT_CEREMONY__ = {
     open: async (raw) => {
       const expected = decodeHandoff(raw);

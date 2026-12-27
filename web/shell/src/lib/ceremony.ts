@@ -13,6 +13,7 @@ import {
   type CeremonyHandoff, type CeremonyOrigin, type CeremonyRequest,
 } from '@workfort/proto';
 import { follow, openTab } from './app-launch';
+import { isCeremonyId } from './ceremony-route';
 import { isTauri, openInSystemBrowser } from './mobile';
 import { decodeWire } from './wire';
 
@@ -32,16 +33,8 @@ export class CeremonyRefusal extends Error {
   }
 }
 
-export const isCeremonyId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(id);
-
 export const isFinal = (state: CeremonyState): boolean =>
   state !== CeremonyState.UNSPECIFIED && state !== CeremonyState.PENDING && state !== CeremonyState.IN_PROGRESS;
-
-/** The ceremony in a route such as `/ceremonies/cer_1`, with or without its fort. */
-export function ceremonyInRoute(route: string): string | null {
-  const id = /^(?:\/forts\/[^/?#]+)?\/ceremonies\/([^/?#]+)\/?$/.exec(route.trim())?.[1];
-  return isCeremonyId(id) ? id : null;
-}
 
 /** Decodes a `CeremonyHandoff` that a service's interface passed on; throws on any other value. */
 export function decodeHandoff(raw: unknown): CeremonyHandoff {
