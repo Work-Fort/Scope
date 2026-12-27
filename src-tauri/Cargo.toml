@@ -94,9 +94,9 @@ notify-rust = "4.11"
 sudo-approver = { path = "../crates/sudo-approver" }
 # Critical toasts (critical_notify.rs): closing them and why they closed.
 zbus = "5"
-# Turns off element fullscreen on the main webview (webkit_fullscreen.rs); the
-# version wry uses.
-webkit2gtk = "2"
+# Turns off element fullscreen on the main webview (webkit_fullscreen.rs) and
+# recovers from web process crashes (webkit_crash.rs); the version wry uses.
+webkit2gtk = { version = "2", features = ["v2_34"] }
 
 # System clock format (hour_cycle.rs): the current locale's short time pattern.
 [target.'cfg(target_os = "macos")'.dependencies]

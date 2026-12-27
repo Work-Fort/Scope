@@ -68,7 +68,7 @@ on its own. Two parts report it now:
 | Part | Journal identifier | Reports |
 | --- | --- | --- |
 | `src-tauri/csrc/webkit_crash_report_extension.c`, in the web process | `workfort-web` | everything the web process writes to stderr, and a stack (module + offset) on SIGABRT. The core dump is still made. |
-| `src-tauri/src/webkit_crash.rs`, in the UI process | `workfort` | that the web process ended, why (crash, memory limit) and the WebKitGTK version |
+| `src-tauri/src/webkit_crash.rs`, in the UI process | `workfort` | that the web process ended, why (crash, memory limit) and the WebKitGTK version; that it hangs or responds again; that automatic reloading stopped |
 
 ```sh
 journalctl --user -t workfort-web -t workfort
@@ -77,6 +77,13 @@ journalctl --user -t workfort-web -t workfort
 Neither logs page content or addresses. Stderr is left alone when it is a
 terminal or already the journal; `WORKFORT_WEB_STDERR=inherit` always leaves it
 alone.
+
+## Recovery
+
+After a crash or an exceeded memory limit `webkit_crash.rs` reloads the window,
+at most 3 times within 60 seconds. After that the window stays blank until
+**Reload window** in the tray menu, which always starts a new web process and so
+also helps when the page no longer takes clicks.
 
 ## Reproduction
 

@@ -3,7 +3,8 @@
 //! - The tray icon (StatusNotifierItem through libayatana-appindicator on
 //!   Linux, e.g. Omarchy's Waybar; the menu bar on macOS; the notification area
 //!   on Windows) carries a menu: Show / Hide WorkFort, a fort status summary,
-//!   Open Settings… and Quit WorkFort. When a newer Scope release is out
+//!   Open Settings…, Reload window (works while the page takes no clicks) and
+//!   Quit WorkFort. When a newer Scope release is out
 //!   (`app_update.rs`), an "Update available (vX.Y.Z)…" item opens
 //!   Settings > About; it is left out while WorkFort is up to date. "Restart
 //!   WorkFort (updated)" is there while a replaced binary waits on disk
@@ -59,6 +60,7 @@ const PREFS_FILE: &str = "desktop-prefs.json";
 const MENU_TOGGLE: &str = "tray-toggle";
 const MENU_STATUS: &str = "tray-status";
 const MENU_SETTINGS: &str = "tray-settings";
+const MENU_RELOAD: &str = "tray-reload";
 const MENU_DEVICE_STATUS: &str = "tray-device-status";
 const MENU_DEVICE_TOGGLE: &str = "tray-device-toggle";
 const MENU_UPDATE: &str = "tray-update";
@@ -414,6 +416,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         None::<&str>,
     )?;
     let settings = MenuItem::with_id(app, MENU_SETTINGS, "Open Settings…", true, None::<&str>)?;
+    let reload = MenuItem::with_id(app, MENU_RELOAD, "Reload window", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit WorkFort", true, None::<&str>)?;
     // Inserted by `set_update_entry` while an update is available.
     let update = MenuItem::with_id(app, MENU_UPDATE, update_label(""), true, None::<&str>)?;
@@ -438,6 +441,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             &device_toggle,
             &PredefinedMenuItem::separator(app)?,
             &settings,
+            &reload,
             &quit_item,
         ],
     )?;
@@ -464,6 +468,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_TOGGLE => toggle_main(app),
             MENU_SETTINGS => open_settings(app),
+            MENU_RELOAD => reload_main(app),
             MENU_DEVICE_TOGGLE => toggle_device_bridge(app),
             MENU_UPDATE => open_about(app),
             MENU_RESTART => restart_updated(app),
@@ -719,6 +724,22 @@ fn toggle_main<R: Runtime>(app: &AppHandle<R>) {
     match action {
         ToggleAction::Show => show_main(app),
         ToggleAction::Hide => hide_main(app),
+    }
+}
+
+/// Reloads the main window's page, without the page's help. On Linux in a new
+/// web process, because the old one may hang.
+fn reload_main<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    log::info!("reloading the WorkFort window from the tray");
+    #[cfg(target_os = "linux")]
+    let result = window.with_webview(|wv| crate::webkit_crash::reload(&wv.inner()));
+    #[cfg(not(target_os = "linux"))]
+    let result = window.reload();
+    if let Err(e) = result {
+        log::warn!("cannot reload the WorkFort window: {e}");
     }
 }
 
