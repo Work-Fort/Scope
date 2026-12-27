@@ -35,17 +35,39 @@ fn lease_path(device_id: &str) -> Result<String, String> {
     ))
 }
 
+/// The reason Nexus gave in its JSON error, if the answer has one.
+fn error_detail(body: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let detail = body.get("detail")?.as_str()?.trim();
+    (!detail.is_empty()).then(|| detail.to_string())
+}
+
+/// What a failed answer said, for the log: the reason Nexus gave, or the start
+/// of any other body. Quoted, so that it stays on one line.
+fn log_excerpt(body: &[u8]) -> String {
+    const MAX_CHARS: usize = 200;
+    if let Some(detail) = error_detail(body) {
+        return format!("detail {detail:?}");
+    }
+    let text = String::from_utf8_lossy(body);
+    let text = text.trim();
+    if text.is_empty() {
+        return "empty body".into();
+    }
+    let start: String = text.chars().take(MAX_CHARS).collect();
+    let more = if start.len() < text.len() { "…" } else { "" };
+    format!("no detail, body {start:?}{more}")
+}
+
 /// What went wrong, for the person who pressed the button.
 fn refusal(status: u16, body: &[u8]) -> String {
-    let detail = serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v.get("detail")?.as_str().map(str::to_string))
-        .filter(|d| !d.is_empty());
+    let detail = error_detail(body);
     match status {
         401 => "Your WorkFort sign-in has ended. Sign in again, then retry.".into(),
         409 => "This phone's loan has changed in the meantime. Check who has it, then try again."
             .into(),
-        502..=504 => UNREACHABLE.into(),
+        // Without a reason from Nexus, a gateway on the way there answered.
+        502..=504 if detail.is_none() => UNREACHABLE.into(),
         _ => match detail {
             Some(detail) => format!("Nexus refused: {detail}"),
             None => format!("Nexus could not do this (error {status})."),
@@ -57,9 +79,12 @@ fn answer(result: Result<crate::proxy::ProxiedResponse, String>) -> Result<(), S
     match result {
         Ok(r) if (200..300).contains(&r.status) => Ok(()),
         Ok(r) => {
-            let text = refusal(r.status, &r.body);
-            log::warn!("device bridge: lease call failed ({}): {text}", r.status);
-            Err(text)
+            log::warn!(
+                "device bridge: lease call failed ({}): {}",
+                r.status,
+                log_excerpt(&r.body)
+            );
+            Err(refusal(r.status, &r.body))
         }
         Err(e) => {
             log::warn!("device bridge: Nexus is unreachable: {e}");
@@ -260,10 +285,40 @@ mod tests {
             "Nexus refused: no such VM"
         );
         assert!(refusal(409, b"{}").contains("changed in the meantime"));
-        assert_eq!(refusal(503, b"<html>"), UNREACHABLE);
         assert_eq!(
             refusal(500, b"oops"),
             "Nexus could not do this (error 500)."
+        );
+    }
+
+    #[test]
+    fn gateway_errors_keep_the_reason_nexus_gave() {
+        for status in 502..=504 {
+            assert_eq!(
+                refusal(status, br#"{"status":503,"detail":"peer lookup failed"}"#),
+                "Nexus refused: peer lookup failed"
+            );
+            for no_detail in [&b"<html>"[..], b"", b"{}", br#"{"detail":" "}"#] {
+                assert_eq!(refusal(status, no_detail), UNREACHABLE);
+            }
+        }
+    }
+
+    #[test]
+    fn the_log_shows_what_the_answer_said() {
+        assert_eq!(
+            log_excerpt(br#"{"status":503,"detail":"peer lookup failed"}"#),
+            r#"detail "peer lookup failed""#
+        );
+        assert_eq!(
+            log_excerpt(b"<html>\n<p>Bad gateway"),
+            r#"no detail, body "<html>\n<p>Bad gateway""#
+        );
+        assert_eq!(log_excerpt(b" "), "empty body");
+        // Cut by characters, never inside one.
+        assert_eq!(
+            log_excerpt("é".repeat(201).as_bytes()),
+            format!("no detail, body \"{}\"…", "é".repeat(200))
         );
     }
 }
