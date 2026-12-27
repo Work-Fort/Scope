@@ -123,6 +123,7 @@ export interface WizardDeps {
   openFort(): void;
   /** Opens #general of Local WorkFort. */
   openGeneral(): void;
+  openNewProject(): void;
   /** Today's way of adding a fort. */
   openTeamFort(): void;
   /** `local_status`: which keepers this install has. */
@@ -1194,6 +1195,13 @@ export class WizardController {
     }
     await this.finish();
     this.set({ open: 'idle' });
+  }
+
+  /** "Create or import a project" on the finish screen: finishes the setup as "Open WorkFort" does, then goes there. */
+  async newProject(): Promise<void> {
+    if (this.s.open === 'opening') return;
+    await this.openWorkFort();
+    if (this.s.open !== 'failed') this.deps.openNewProject();
   }
 
   /** "Open #general anyway" after the agent failed to start. */

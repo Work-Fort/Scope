@@ -64,6 +64,7 @@ export function createWizardDeps(nav: WizardNavigation): WizardDeps {
     completeOnboarding: () =>
       completeLocalOnboarding({ navigate: nav.navigate, location: nav.location() }),
     openFort: () => nav.navigate(`/forts/${LOCAL_FORT}`),
+    openNewProject: () => nav.navigate(`/forts/${LOCAL_FORT}/projects/new`),
     openGeneral: () => {
       const loc = nav.location();
       navigateDeepLink(LOCAL_GENERAL_ROUTE, '', loc.pathname, nav.navigate, loc.search);

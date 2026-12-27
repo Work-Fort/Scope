@@ -259,6 +259,19 @@ Rules:
   first enabled service.
 - Signing out of a fort forgets its saved location.
 
+## Open the project wizard
+
+The shell has one page that creates or imports a project, `/projects/new` in the
+fort. Don't build your own: open it from an empty state, for example in a
+repository list or a board list.
+
+```js
+window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: '/projects/new' }));
+```
+
+It also shows a setup that is still running or waiting for the user, whichever
+device it was started on.
+
 ## Notification sounds
 
 A service can ship its own notification sounds. Scope plays them for the
