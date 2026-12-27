@@ -18,6 +18,7 @@ import {
 import { requestOpenSettings } from '../stores/settings-request';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
+import { DeviceAccessRow } from './device-access';
 import { ExtendDialog, LendDialog, reason } from './lend-dialog';
 
 /** Caption under the switch: what the bridge is doing right now. */
@@ -43,7 +44,8 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
 /**
  * Settings > General (desktop only): the device bridge kill-switch, the default
  * loan duration and the attached USB phones, each with who has it and until
- * when, Lend to…, Extend… and Take back. Hidden in the browser and Android. `open`: Settings is showing.
+ * when, Lend to…, Extend… and Take back, and under it the agents and teams that
+ * may always use it. Hidden in the browser and Android. `open`: Settings is showing.
  */
 const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   const [status, setStatus] = createSignal<DeviceBridgeStatus | null>(null);
@@ -170,56 +172,59 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             </void-row>
             <For each={s().devices} keyed={(d: DeviceBridgeDevice) => d.local_id}>
               {(d) => (
-                <void-row class="device-bridge__phone" data-device-bridge-device={d().local_id}>
-                  <void-row-text>
-                    <span>{d().label}</span>
-                    <span data-void-type="caption" data-device-bridge-loan>{(named(), phoneCaption(d()))}</span>
-                    <Show when={d().last_error}>
-                      {(error) => (
-                        <span
-                          data-void-type="caption"
-                          class="device-bridge__error"
-                          data-device-bridge-error={d().local_id}
+                <>
+                  <void-row class="device-bridge__phone" data-device-bridge-device={d().local_id}>
+                    <void-row-text>
+                      <span>{d().label}</span>
+                      <span data-void-type="caption" data-device-bridge-loan>{(named(), phoneCaption(d()))}</span>
+                      <Show when={d().last_error}>
+                        {(error) => (
+                          <span
+                            data-void-type="caption"
+                            class="device-bridge__error"
+                            data-device-bridge-error={d().local_id}
+                          >
+                            {error()}
+                          </span>
+                        )}
+                      </Show>
+                    </void-row-text>
+                    <Show when={d().device_id}>
+                      <void-actions>
+                        <Show
+                          when={d().lease}
+                          fallback={
+                            <Button
+                              size="sm"
+                              label={`Lend ${d().label} to…`}
+                              onPress={() => setDialog({ kind: 'lend', localId: d().local_id })}
+                            >
+                              Lend to…
+                            </Button>
+                          }
                         >
-                          {error()}
-                        </span>
-                      )}
-                    </Show>
-                  </void-row-text>
-                  <Show when={d().device_id}>
-                    <void-actions>
-                      <Show
-                        when={d().lease}
-                        fallback={
                           <Button
                             size="sm"
-                            label={`Lend ${d().label} to…`}
-                            onPress={() => setDialog({ kind: 'lend', localId: d().local_id })}
+                            variant="ghost"
+                            label={`Extend the loan of ${d().label}`}
+                            onPress={() => setDialog({ kind: 'extend', localId: d().local_id })}
                           >
-                            Lend to…
+                            Extend…
                           </Button>
-                        }
-                      >
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          label={`Extend the loan of ${d().label}`}
-                          onPress={() => setDialog({ kind: 'extend', localId: d().local_id })}
-                        >
-                          Extend…
-                        </Button>
-                        <Button
-                          size="sm"
-                          label={`Take back ${d().label}`}
-                          disabled={ending().includes(d().local_id)}
-                          onPress={() => void takeBack(d())}
-                        >
-                          Take back
-                        </Button>
-                      </Show>
-                    </void-actions>
-                  </Show>
-                </void-row>
+                          <Button
+                            size="sm"
+                            label={`Take back ${d().label}`}
+                            disabled={ending().includes(d().local_id)}
+                            onPress={() => void takeBack(d())}
+                          >
+                            Take back
+                          </Button>
+                        </Show>
+                      </void-actions>
+                    </Show>
+                  </void-row>
+                  <DeviceAccessRow device={d()} active={!!props.open} signedIn={s().connection !== 'no_session'} />
+                </>
               )}
             </For>
           </Show>

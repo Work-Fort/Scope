@@ -338,6 +338,43 @@ void-nav-bar {
   overflow-wrap: anywhere;
 }
 
+/* --- Who may use a shared phone --- */
+.device-access__row {
+  padding-inline-start: var(--void-space-4);
+}
+
+.device-access__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--void-space-2);
+}
+
+.device-access__item void-row-text {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.device-access__item > void-button {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
+/* Up to 256 entries: they scroll on their own, so that the search stays near. */
+.device-access__allowed {
+  max-block-size: 11rem;
+  overflow-y: auto;
+}
+
+/* Room for the five results, so that the dialog keeps its size while searching. */
+.device-access__results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  min-block-size: 19rem;
+}
+
 .about-settings__empty {
   margin: 0;
   color: var(--void-color-text-muted);

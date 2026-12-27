@@ -74,6 +74,22 @@ its authorizer allows it. Hive's authorizer asks for the owner's allow-list;
 without an authorizer Nexus allows every such request. Such a lease reads
 "Leased by", not "Lent to", and the owner can take it back too.
 
+## Allowing agents and teams
+
+A loan is for one agent or job and ends. The allow-list is for those that may use
+a phone on their own whenever it is shared. Under each phone in Settings >
+General, "Allowed agents & teams" names them, and **Allow access…** or **Edit
+access…** changes the list: search the agents and teams, add or remove them, and
+save. Removing everyone leaves the phone to its owner. It is the same list as
+`hive devices grants` in a terminal.
+
+Hive keeps the list under the phone's kind and hardware serial
+(`/v1/me/devices/{kind}/{serial}/grants`), not Nexus's device ID, so it stays
+when the phone is unplugged and can be changed while it isn't shared. Saving
+replaces the whole list (`PUT`, at most 256 entries), or removes it when it is
+empty (`DELETE`). The code is in `web/shell/src/lib/device-grants.ts` and
+`web/shell/src/components/device-access.tsx`.
+
 ## Kill-switch
 
 Settings > General > "Share USB phones with the fort", and the tray menu's

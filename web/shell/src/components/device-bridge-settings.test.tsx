@@ -332,10 +332,10 @@ describe('DeviceBridgeSettings', () => {
     off();
   });
 
-  it('has no buttons for a phone that is not shared', async () => {
+  it('can’t lend a phone that is not shared, but can still say who may use it', async () => {
     await mount();
     await show(pixel({ device_id: null }));
     expect(loan()).toBe('Not shared');
-    expect(document.querySelectorAll('void-button')).toHaveLength(0);
+    expect([...document.querySelectorAll('void-button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Edit access to Pixel 5']);
   });
 });

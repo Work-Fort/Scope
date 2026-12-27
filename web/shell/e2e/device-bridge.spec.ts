@@ -2,7 +2,8 @@
 /**
  * Settings > General in the desktop shell, with the Tauri IPC and the fort's
  * Hive and Nexus mocked: each shared phone has its own row, says who has it,
- * and can be lent, extended and taken back.
+ * and can be lent, extended and taken back. Under it are the agents and teams
+ * that may always use it.
  *
  * Set `SCREENSHOT_DIR` to also save the screens in both colour schemes.
  */
@@ -63,6 +64,7 @@ function mockDeviceBridge({ status, mayWake }: { status: typeof STATUS; mayWake:
   const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
   (status.devices[0] as any).lease.expires_at = inHours(1);
   w.__leaseCalls = [];
+  w.__grantCalls = [];
   const change = (deviceId: string, lease: (old: any) => unknown) => {
     const devices = status.devices.map((d: any) => (d.device_id === deviceId ? { ...d, lease: lease(d.lease) } : d));
     status = { ...status, devices };
@@ -78,6 +80,13 @@ function mockDeviceBridge({ status, mayWake }: { status: typeof STATUS; mayWake:
       case 'proxy_http':
         if (args.path.endsWith('/hive/v1/authz/check')) {
           return { status: 200, content_type: 'application/json', body: JSON.stringify({ allowed: mayWake, reason: 'policy' }) };
+        }
+        if (/\/hive\/v1\/me\/devices\/adb\/[^/]+\/grants$/.test(args.path)) {
+          const grants = args.method === 'DELETE' ? [] : JSON.parse(args.body).grants;
+          w.__grantCalls.push({ method: args.method, path: args.path, grants });
+          return args.method === 'DELETE'
+            ? { status: 204, content_type: '', body: '' }
+            : { status: 200, content_type: 'application/json', body: JSON.stringify({ kind: 'adb', serial: 'A', grants }) };
         }
         if (args.path.endsWith('/hive/v1/agents/agent-360/wake')) {
           w.__leaseCalls.push({ cmd: 'wake', path: args.path });
@@ -106,6 +115,14 @@ async function openSettings(page: Page, scheme: 'light' | 'dark', mayWake = true
   const json: Record<string, (now: number) => unknown> = {
     '/hive/v1/agents': () => AGENTS,
     '/hive/v1/directory/teams': () => DIRECTORY,
+    '/hive/v1/me/devices/adb/A/grants': () => ({
+      owner: 'kazw', kind: 'adb', serial: 'A',
+      grants: [
+        ...['agent-0', 'agent-61', 'agent-gone'].map((id) => ({ kind: 'agent', id, created_by: 'kazw' })),
+        ...['team-2', 'team-3'].map((id) => ({ kind: 'team', id, created_by: 'kazw' })),
+      ],
+    }),
+    '/hive/v1/me/devices/adb/B/grants': () => ({ owner: 'kazw', kind: 'adb', serial: 'B' }),
     '/nexus/v1/vms': () => VMS,
     '/nexus/v1/vms/vm-new': () => ({ id: 'vm-new', state: 'running', ip: '10.0.0.3' }),
     '/nexus/v1/jobs': (now) => ({
@@ -249,6 +266,77 @@ test.describe('narrow window', () => {
     const dialog = lendDialog(page, 'Lend Pixel 8');
     await expect(dialog.locator('void-radio')).toHaveCount(5);
     await shot(page, 'lend-7-dialog-narrow-dark');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+});
+
+const access = (page: Page, id: string) => page.locator(`[data-device-access="usb:${id}"]`);
+const grantCalls = (page: Page) => page.evaluate(() => (window as any).__grantCalls);
+async function openAccess(page: Page, id: string, label: string) {
+  await access(page, id).getByRole('button', { name: new RegExp(`access to ${label}`) }).click();
+  return lendDialog(page, `Who can use ${label}`);
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`says who may always use a phone, and changes it (${scheme})`, async ({ page }) => {
+    await openSettings(page, scheme);
+    // Not mocked for the third phone: its failure leaves the others and its own Lend button alone.
+    await expect(access(page, 'C')).toContainText('Could not load them.');
+    await expect(row(page, 'C').getByRole('button', { name: 'Lend Galaxy S24 to…' })).toBeVisible();
+    await expect(access(page, 'A')).toContainText('Scope Lead, Nexus Lead 2, agent-gone and 2 more');
+    await expect(access(page, 'B')).toContainText('None. Only you can use this phone, or lend it.');
+    await access(page, 'C').scrollIntoViewIfNeeded();
+    await shot(page, `access-1-settings-${scheme}`);
+
+    const dialog = await openAccess(page, 'B', 'Pixel 8');
+    await expect(dialog.locator('[data-access-count]')).toHaveText('Showing 5 of 1,200 agents. Search to find the others.');
+    await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await shot(page, `access-2-none-${scheme}`);
+    await dialog.getByRole('searchbox').fill('scope lead 7');
+    await dialog.getByRole('button', { name: 'Add Scope Lead 7' }).click();
+    await dialog.getByRole('searchbox').fill('');
+    await dialog.getByRole('radio', { name: 'Teams' }).click();
+    await expect(dialog.locator('[data-access-count]')).toHaveText('Showing 5 of 10 teams. Search to find the others.');
+    await dialog.getByRole('button', { name: 'Add Flow team' }).click();
+    await expect(dialog.locator('[data-access-summary]')).toHaveText('2 to add. Nothing changes until you save.');
+    // The buttons line up at the end of the rows.
+    const ends = await dialog.locator('[data-access-results] [data-grantee]').evaluateAll((rows) =>
+      rows.map((r) => Math.round(r.getBoundingClientRect().right - r.querySelector('void-button')!.getBoundingClientRect().right)));
+    expect(Math.max(...ends)).toBeLessThan(24);
+    await shot(page, `access-3-adding-${scheme}`);
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(access(page, 'B')).toContainText('Scope Lead 7, Flow team (team)');
+
+    const edit = await openAccess(page, 'A', 'Pixel 5');
+    await edit.locator('[data-access-allowed]').getByRole('button', { name: 'Remove Scope Lead' }).click();
+    await expect(edit.locator('[data-access-summary]')).toHaveText('1 to remove. Nothing changes until you save.');
+    await shot(page, `access-4-edit-${scheme}`);
+    await edit.getByRole('button', { name: 'Remove all', exact: true }).click();
+    await shot(page, `access-5-clear-${scheme}`);
+    await edit.getByRole('button', { name: 'Remove all access' }).click();
+    await expect(access(page, 'A')).toContainText('None. Only you can use this phone, or lend it.');
+    expect(await grantCalls(page)).toEqual([
+      {
+        method: 'PUT', path: '/forts/default/api/hive/v1/me/devices/adb/B/grants',
+        grants: [{ kind: 'agent', id: 'agent-360' }, { kind: 'team', id: 'team-2' }],
+      },
+      { method: 'DELETE', path: '/forts/default/api/hive/v1/me/devices/adb/A/grants', grants: [] },
+    ]);
+  });
+}
+
+test.describe('narrow window, allow-list', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test('the rows and the dialog fit', async ({ page }) => {
+    await openSettings(page, 'dark');
+    await expect(access(page, 'A')).toContainText('Scope Lead, Nexus Lead 2');
+    await access(page, 'C').scrollIntoViewIfNeeded();
+    await shot(page, 'access-6-settings-narrow-dark');
+    const dialog = await openAccess(page, 'A', 'Pixel 5');
+    await expect(dialog.locator('[data-access-count]')).toContainText('Showing 5 of 1,200 agents.');
+    await expect(dialog.getByRole('button', { name: 'Save' })).toBeInViewport({ ratio: 1 });
+    await shot(page, 'access-7-dialog-narrow-dark');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 });
