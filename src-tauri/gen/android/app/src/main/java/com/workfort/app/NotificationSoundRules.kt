@@ -16,6 +16,16 @@ object NotificationSoundRules {
     const val MAX_WAV_BYTES = 256 * 1024
     const val MAX_DURATION_MS = 3000L
     const val CHANNEL_PREFIX = "wf_snd."
+
+    /**
+     * Shared "Critical alerts" channel, for apps without a critical sound. Android keeps the sound a
+     * channel was created with, so give it a new id whenever `res/raw/critical_alert.wav` changes.
+     */
+    const val FALLBACK_CRITICAL_CHANNEL = "workfort_critical_v2"
+
+    /** The earlier id, which still plays the old sound; deleted when the channels are set up. */
+    const val OBSOLETE_CRITICAL_CHANNEL = "workfort_critical"
+
     const val MODE_APP = "app"
     const val MODE_SYSTEM = "system"
     const val MODE_MUTED = "muted"

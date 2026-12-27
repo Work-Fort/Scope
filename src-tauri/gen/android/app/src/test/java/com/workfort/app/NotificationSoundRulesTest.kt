@@ -109,6 +109,12 @@ class NotificationSoundRulesTest {
     }
 
     @Test
+    fun fallbackCriticalChannelReplacesTheObsoleteOne() {
+        assertEquals("workfort_critical_v2", NotificationSoundRules.FALLBACK_CRITICAL_CHANNEL)
+        assertEquals("workfort_critical", NotificationSoundRules.OBSOLETE_CRITICAL_CHANNEL)
+    }
+
+    @Test
     fun explicitSoundWinsThenFallsBackToTier() {
         val keys = setOf("urgent", "default", "deploy")
         assertEquals("deploy", NotificationSoundRules.soundKey("deploy", ACTIVE, keys))
@@ -129,7 +135,7 @@ class NotificationSoundRulesTest {
         val critical = NotificationSoundRules.channelId("sharkfin", CRITICAL, "0123456789abcdef0123")
         assertEquals("wf_snd.sharkfin.critical.0123456789abcdef", critical)
         assertEquals(CRITICAL, NotificationSoundRules.channelTier(critical))
-        assertNull(NotificationSoundRules.channelTier("workfort_critical"))
+        assertNull(NotificationSoundRules.channelTier(NotificationSoundRules.FALLBACK_CRITICAL_CHANNEL))
         // One app's prefix never matches another app's channels.
         val other = NotificationSoundRules.channelId("sharkfin.x", PASSIVE, "muted")
         assertEquals("wf_snd.sharkfin-x.passive.muted", other)

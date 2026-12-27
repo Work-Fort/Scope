@@ -741,6 +741,7 @@ class SharkfinNotificationService : Service() {
             },
         )
 
+        nm.deleteNotificationChannel(NotificationSoundRules.OBSOLETE_CRITICAL_CHANNEL)
         nm.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_CRITICAL,
@@ -980,7 +981,7 @@ class SharkfinNotificationService : Service() {
     companion object {
         private const val TAG = "SharkfinNotifService"
         private const val CHANNEL_SERVICE = "workfort_service"
-        private const val CHANNEL_CRITICAL = "workfort_critical"
+        private const val CHANNEL_CRITICAL = NotificationSoundRules.FALLBACK_CRITICAL_CHANNEL
         private const val CHANNEL_URGENT = "workfort_urgent"
         private const val CHANNEL_PASSIVE = "workfort_passive"
         private const val NOTIF_ID_SERVICE = 1001
