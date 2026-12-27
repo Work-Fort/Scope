@@ -1,0 +1,35 @@
+[package]
+name = "hardware-key"
+version = "0.1.0"
+edition = "2021"
+description = "Approving, certificate signing and secret unlock with a hardware key, independent of the app shell"
+
+# Only Apache-2.0, MIT or BSD here: no GPL or LGPL (see docs/hardware-key.md).
+[dependencies]
+aes = "0.9"
+age = { version = "0.13", default-features = false, features = ["legacy"] }
+age-core = "0.13"
+base64 = "0.22"
+cbc = { version = "0.2", features = ["alloc"] }
+ciborium = "0.2"
+hkdf = "0.13"
+hmac = "0.13"
+p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
+p384 = { version = "0.14", features = ["ecdsa"] }
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.11"
+x509-cert = { version = "0.3", features = ["std"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+# The system's own PC/SC. Linux loads pcsc-lite at run time instead (pcsc_linux.rs).
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+pcsc = "2"
+
+[dev-dependencies]
+aes-gcm = "0.11"
+tempfile = "3"
