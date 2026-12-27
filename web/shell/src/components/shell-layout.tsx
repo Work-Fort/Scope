@@ -103,6 +103,7 @@ const ShellLayout: Component<{
             <void-banner
               class={{ 'shell-banner--no-title': !banner.details }}
               color={banner.variant}
+              close-on-right-click
               ref={voidOn('void-banner', 'void-close', () => dismissBanner(banner.key))}
             >
               <Show when={banner.details}>
