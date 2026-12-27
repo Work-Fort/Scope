@@ -1,14 +1,15 @@
 import { Show, createSignal, onCleanup, type Component } from 'solid-js';
 import { isTauriDesktop, openExternalUrl, type AppUpdateState } from '../lib/mobile';
 import { PARU_COMMAND, appUpdate, checkNow } from '../stores/app-update';
+import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 
 const FEEDBACK_MS = 2000;
 
-/** `Dec 19, 2026, 14:30` in the user's clock format. */
+/** `Dec 19, 2026, 14:30` in the user's clock format and time zone. */
 export function formatCheckedAt(ms: number): string {
   const hourCycle = typeof window !== 'undefined' ? window.__WORKFORT_HOUR_CYCLE__ : undefined;
-  return new Date(ms).toLocaleString(undefined, {
+  return formatHostDate(new Date(ms), {
     dateStyle: 'medium',
     timeStyle: 'short',
     ...(hourCycle ? { hourCycle } : {}),

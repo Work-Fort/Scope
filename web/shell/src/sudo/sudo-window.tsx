@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, type Component } from 'solid-js';
+import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import {
   answerSudoRequest,
@@ -56,7 +57,7 @@ const Block: Component<{ text: string; mode: RevealMode; label: string }> = (pro
 const Times: Component<{ item: SudoItem; now: number }> = (props) => (
   <>
     <Show when={props.item.created_at !== null}>
-      <span title={new Date(props.item.created_at!).toLocaleString()}>Asked {age(props.now - props.item.created_at!)}</span>
+      <span title={formatHostDate(new Date(props.item.created_at!))}>Asked {age(props.now - props.item.created_at!)}</span>
     </Show>
     <Show when={props.item.expires_at !== null}>
       <span class="sudo-countdown" data-countdown>

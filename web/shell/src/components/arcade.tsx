@@ -8,6 +8,7 @@ import { BrowserUnfitError, canPlay, gamesError, opensLocally, refreshLocalGames
 import type { LocalBrowser } from '../lib/mobile';
 import { localStack } from '../stores/local-stack';
 import { requestOpenSettings } from '../stores/settings-request';
+import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import { GamepadIcon } from './app-icon';
 
@@ -321,7 +322,7 @@ const GameCard: Component<{ game: PromotedWebBundle; base: string; fort: string;
           <Show when={promoted()}>
             {(at) => (
               <p class="arcade__date">
-                Released <time datetime={at().toISOString()}>{at().toLocaleDateString(undefined, { dateStyle: 'medium' })}</time>
+                Released <time datetime={at().toISOString()}>{formatHostDate(at(), { dateStyle: 'medium' })}</time>
               </p>
             )}
           </Show>

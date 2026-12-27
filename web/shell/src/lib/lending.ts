@@ -10,6 +10,7 @@ import {
   WakeAgentRequestSchema, WakeAgentResponseSchema, type AgentRecord, type Job, type TeamDirectory, type Vm, type WakeAgentResponse,
 } from '@workfort/proto';
 import { lendDevice, type DeviceBridgeDevice, type DeviceBridgeLease } from './mobile';
+import { formatHostDate, isSameHostDay } from './time-zone';
 import { decodeEach, decodeWire, listEntries } from './wire';
 
 /** The device bridge connects to this fort's Nexus (`FORT` in `device_bridge/tunnel.rs`). */
@@ -284,12 +285,12 @@ export async function lend(deviceId: string, to: Target, minutes: number, signal
 
 // --- Text --------------------------------------------------------------------
 
-/** `14:30` today, else `Fri 1 Jan, 14:30`, in the user's clock format. */
+/** `14:30` today, else `Fri 1 Jan, 14:30`, in the user's clock format and time zone. */
 export function endText(end: Date, now = new Date()): string {
   const hourCycle = typeof window !== 'undefined' ? window.__WORKFORT_HOUR_CYCLE__ : undefined;
-  const time = end.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', ...(hourCycle ? { hourCycle } : {}) });
-  if (end.toDateString() === now.toDateString()) return time;
-  return `${end.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${time}`;
+  const time = formatHostDate(end, { hour: 'numeric', minute: '2-digit', ...(hourCycle ? { hourCycle } : {}) });
+  if (isSameHostDay(end, now)) return time;
+  return `${formatHostDate(end, { weekday: 'short', day: 'numeric', month: 'short' })}, ${time}`;
 }
 
 export function loanEnd(lease: DeviceBridgeLease): Date | undefined {

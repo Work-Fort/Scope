@@ -1,4 +1,5 @@
 import { createSyncSignal } from '../lib/sync-signal';
+import { hostMinutesOfDay } from '../lib/time-zone';
 import type { Urgency } from '../lib/urgency';
 import {
   getAndroidNotificationPreferences,
@@ -79,8 +80,7 @@ export function isWithinQuietHours(nowMinutes: number, startRaw: string, endRaw:
 }
 
 function currentMinutesOfDay(): number {
-  const now = new Date();
-  return now.getHours() * 60 + now.getMinutes();
+  return hostMinutesOfDay(new Date());
 }
 
 function normalizePrefs(raw?: Partial<NotificationPreferences> | null): NotificationPreferences {

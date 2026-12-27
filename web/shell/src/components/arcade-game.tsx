@@ -22,6 +22,7 @@ import {
   type Visibility,
 } from '../lib/arcade';
 import { approveRelease, FlowError, flowService, listReleases, readRelease, type Release } from '../lib/app-release';
+import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import { GamepadIcon } from './app-icon';
 import { createPlayer, GameCover, gameTitle, launchProblem, LocalGamesNote, PlayGame, PlayMessages } from './arcade';
@@ -34,7 +35,7 @@ const When: Component<{ at?: Timestamp }> = (props) => (
       const date = () => timestampDate(at());
       return (
         <time datetime={date().toISOString()}>
-          {date().toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+          {formatHostDate(date(), { dateStyle: 'medium', timeStyle: 'short' })}
         </time>
       );
     }}

@@ -215,3 +215,35 @@ describe('installTimeZone', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 });
+
+describe('host dates', () => {
+  const HM = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const;
+
+  it('use the offset at each moment, the first one before the list', async () => {
+    const tz = await load();
+    tz.publishTimeZone({ timeZone: 'Etc/GMT+6', offsets: list(SYSTEM) });
+    const at = (iso: string) => tz.formatHostDate(new Date(iso), HM);
+    expect(at('2019-07-01T12:00:00Z')).toBe('05:00');
+    expect(at('2026-03-08T08:59:00Z')).toBe('01:59');
+    expect(at('2026-03-08T09:00:00Z')).toBe('03:00');
+    expect(at('2026-12-27T01:12:26Z')).toBe('19:12');
+  });
+
+  it('know offsets that are not whole hours, the day and the minutes', async () => {
+    const tz = await load();
+    tz.publishTimeZone({ timeZone: '+05:30', offsets: list([[START, 330]]) });
+    const [before, midnight] = [new Date('2026-12-26T18:29:00Z'), new Date('2026-12-26T18:30:00Z')];
+    expect(tz.formatHostDate(before, HM)).toBe('23:59');
+    expect(tz.isSameHostDay(before, midnight)).toBe(false);
+    expect([before, midnight].map(tz.hostMinutesOfDay)).toEqual([23 * 60 + 59, 0]);
+  });
+
+  it('are the WebView’s own when nothing is published', async () => {
+    const tz = await load();
+    const date = new Date(2026, 11, 26, 23, 59);
+    expect(tz.formatHostDate(date)).toBe(date.toLocaleString());
+    expect(tz.hostMinutesOfDay(date)).toBe(23 * 60 + 59);
+    expect(tz.isSameHostDay(date, new Date(2026, 11, 26))).toBe(true);
+    expect(tz.isSameHostDay(date, new Date(2026, 11, 27))).toBe(false);
+  });
+});

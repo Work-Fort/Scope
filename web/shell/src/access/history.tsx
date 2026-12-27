@@ -3,6 +3,7 @@
 import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { timestampDate } from '@bufbuild/protobuf/wkt';
 import type { Policy, PolicyRevision } from '@workfort/proto';
+import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import { AccessError, getRevision, listRevisions, rollbackPolicy } from './api';
 import { ReviewDialog } from './dialogs';
@@ -11,7 +12,7 @@ import { Banner, Button, Lines, paged, Pager, Search } from './parts';
 import { errorText } from './state';
 
 const when = (r: PolicyRevision) =>
-  (r.createdAt ? timestampDate(r.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
+  (r.createdAt ? formatHostDate(timestampDate(r.createdAt), { dateStyle: 'medium', timeStyle: 'short' }) : '');
 const noteOf = (r: PolicyRevision) => r.note || (r.rolledBackFrom ? `Rolled back to version ${r.rolledBackFrom}` : 'No note');
 
 export const History: Component<{

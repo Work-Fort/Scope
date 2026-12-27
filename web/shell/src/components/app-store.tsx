@@ -25,6 +25,7 @@ import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
 import { refreshServices, services } from '../stores/services';
 import { hostedServices } from '../lib/hosted-services';
 import { addToast } from '../stores/toasts';
+import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import AppIcon, { GenericAppIcon } from './app-icon';
 import AppDetailDialog from './app-detail-dialog';
@@ -535,7 +536,7 @@ const AppStore: Component = () => {
               </Show>
             </Show>
             <p class="app-store__source-note">
-              Catalog: {catalogUrl()} · updated {new Date(catalog()!.catalog.updated_at).toLocaleDateString()}
+              Catalog: {catalogUrl()} · updated {formatHostDate(new Date(catalog()!.catalog.updated_at), { year: 'numeric', month: 'numeric', day: 'numeric' })}
             </p>
           </Show>
         </void-tabs-content>
