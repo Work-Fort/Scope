@@ -4,8 +4,14 @@ package notify
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/store"
@@ -96,7 +102,7 @@ func TestFrames(t *testing.T) {
 	}
 	defer db.Close()
 	s := &Subscriber{Store: db}
-	apply := func(f string) *Event { return s.ApplyFrame(ctx, "sharkfin", []byte(f)) }
+	apply := func(f string) *domain.NotificationEvent { return s.ApplyFrame(ctx, "sharkfin", []byte(f)) }
 
 	e := apply(`{"title":"A","channel":"general","channel_uuid":"u","id":"7","urgency":"later-tier","unknown":{"x":1}}`)
 	if e == nil || e.Notification == nil || e.Notification.Urgency != domain.Active || *e.Notification.Route != "/chat?channel=u&message_id=7" {
@@ -122,5 +128,40 @@ func TestFrames(t *testing.T) {
 	}
 	if n, _ := db.UnreadCount(ctx); n != 1 {
 		t.Errorf("%d unread: a muted one still goes to the bell", n)
+	}
+}
+
+// TestSubscribe: what a service gets of us, and that its 401 is told apart.
+func TestSubscribe(t *testing.T) {
+	asked := make(chan *http.Request, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer good" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		asked <- r
+		if c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil); err == nil {
+			c.Close()
+		}
+	}))
+	defer srv.Close()
+	subscribe := func(token string) (int64, error) {
+		o := domain.Subscription{Token: token, Since: 7, Delay: 5 * time.Second}
+		return (&Subscriber{}).Subscribe(context.Background(), "sharkfin", "ws"+strings.TrimPrefix(srv.URL, "http")+"/n?a=1", o, func(domain.NotificationEvent) {})
+	}
+	if last, err := subscribe("good"); err != nil || last != 7 {
+		t.Fatalf("%d, %v", last, err)
+	}
+	r := <-asked
+	if got := r.Header.Get("Last-Event-ID"); got != "7" {
+		t.Errorf("Last-Event-ID: %q", got)
+	}
+	for k, want := range map[string]string{"a": "1", "since": "7", "ping_interval": "60s", "pong_timeout": "150s", "delay": "5s", "dismiss": "true"} {
+		if got := r.URL.Query().Get(k); got != want {
+			t.Errorf("%s: %q, want %q", k, got, want)
+		}
+	}
+	if _, err := subscribe("bad"); !errors.Is(err, domain.ErrTokenRefused) {
+		t.Errorf("a refused token: %v", err)
 	}
 }

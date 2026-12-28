@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
-	"github.com/Work-Fort/Scope/go/scope/internal/notify"
 )
 
 // user is someone with the shell open: their events, badge counts and
@@ -129,7 +128,7 @@ func (us *users) stop(o *domain.Owner, cookie string) (used []string) {
 }
 
 // event tells the user's shells, if any is open.
-func (us *users) event(o domain.Owner, e notify.Event) {
+func (us *users) event(o domain.Owner, e domain.NotificationEvent) {
 	us.mu.Lock()
 	u := us.connected[o]
 	us.mu.Unlock()

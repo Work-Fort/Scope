@@ -13,8 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
-	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
-	"github.com/Work-Fort/Scope/go/scope/internal/wire"
+	"github.com/Work-Fort/Scope/go/scope/internal/httpx"
 )
 
 // authService is the name the fort's sign-in service is proxied under. A service
@@ -38,27 +37,27 @@ func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest stri
 		}
 	case rest == "theme":
 		if allow(w, r, "GET") {
-			s.tracked(w, func(w http.ResponseWriter) *proxy.Error { return s.pylon(w, r, fort, "/api/theme", "", nil, nil) })
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.pylon(w, r, fort, "/api/theme", "", nil, nil) })
 		}
 	case rest == "ceremony-origins":
 		if allow(w, r, "GET") {
-			s.tracked(w, func(w http.ResponseWriter) *proxy.Error { return s.ceremonyOrigins(w, r, fort) })
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.ceremonyOrigins(w, r, fort) })
 		}
 	case rest == "apps/launch":
 		if allow(w, r, "POST") {
-			s.tracked(w, func(w http.ResponseWriter) *proxy.Error { return s.launchApp(w, r, fort) })
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.launchApp(w, r, fort) })
 		}
 	case rest == "admin/services" || strings.HasPrefix(rest, "admin/services/"):
-		s.tracked(w, func(w http.ResponseWriter) *proxy.Error {
+		s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError {
 			return s.adminServices(w, r, fort, strings.TrimPrefix(rest, "admin"))
 		})
 	default:
-		s.tracked(w, func(w http.ResponseWriter) *proxy.Error { return s.service(w, r, fort, rest) })
+		s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.service(w, r, fort, rest) })
 	}
 }
 
 // tracked counts a proxied request by its outcome.
-func (s *Server) tracked(w http.ResponseWriter, f func(http.ResponseWriter) *proxy.Error) {
+func (s *Server) tracked(w http.ResponseWriter, f func(http.ResponseWriter) *domain.ProxyError) {
 	rec := &recorder{ResponseWriter: w, status: http.StatusOK}
 	failed := false
 	defer func() { s.metrics.record(rec.status, failed) }() // also when the answer breaks off
@@ -103,7 +102,7 @@ func (s *Server) fortSession(w http.ResponseWriter, r *http.Request, fort string
 
 // target resolves a service of the fort. Hosted services are not proxied: they
 // answer like ones that don't exist.
-func (s *Server) target(r *http.Request, fort, rest string) (t proxy.Target, name string, ok bool) {
+func (s *Server) target(r *http.Request, fort, rest string) (t domain.ProxyTarget, name string, ok bool) {
 	name, path, _ := strings.Cut(rest, "/")
 	t.Path, t.Query = "/"+path, r.URL.RawQuery
 	if n, err := url.PathUnescape(name); err == nil {
@@ -112,7 +111,7 @@ func (s *Server) target(r *http.Request, fort, rest string) (t proxy.Target, nam
 	ctx := r.Context()
 	// The signature of signed media is its authorization.
 	signed := (r.Method == http.MethodGet || r.Method == http.MethodHead) && !websocket.IsWebSocketUpgrade(r) &&
-		proxy.IsSignedMedia(t.Path, t.Query)
+		isSignedMedia(t.Path, t.Query)
 	if name == authService {
 		if t.Base = s.Auth.SignIn(fort); t.Base == "" {
 			return t, name, false
@@ -137,8 +136,8 @@ func (s *Server) target(r *http.Request, fort, rest string) (t proxy.Target, nam
 // service proxies one request to a service, WebSockets included. One from another
 // origin is refused before anything is done with its cookie: browsers send that
 // along, and CORS doesn't cover WebSockets.
-func (s *Server) service(w http.ResponseWriter, r *http.Request, fort, rest string) *proxy.Error {
-	if proxy.HasDotSegment(rest) {
+func (s *Server) service(w http.ResponseWriter, r *http.Request, fort, rest string) *domain.ProxyError {
+	if hasDotSegment(rest) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return nil
 	}
@@ -151,21 +150,21 @@ func (s *Server) service(w http.ResponseWriter, r *http.Request, fort, rest stri
 		return s.unknown(w, r, fort, name)
 	}
 	if websocket.IsWebSocketUpgrade(r) {
-		s.proxy.WebSocket(w, r, t, name)
+		s.Proxy.WebSocket(w, r, t, name)
 		return nil
 	}
 	if name == authService {
 		defer s.authRequest(r, fort, t.Path)()
 	}
-	err := s.proxy.Forward(w, r, t)
+	err := s.Proxy.Forward(w, r, t)
 	if rec, ok := w.(*recorder); ok && rec.status == http.StatusUnauthorized {
 		s.Auth.Refused(fort, t.Bearer, r.Header)
 	}
 	return err
 }
 
-func (s *Server) unknown(w http.ResponseWriter, r *http.Request, fort, name string) *proxy.Error {
-	err := &proxy.Error{Status: http.StatusBadGateway, Text: "service not found: " + name}
+func (s *Server) unknown(w http.ResponseWriter, r *http.Request, fort, name string) *domain.ProxyError {
+	err := &domain.ProxyError{Status: http.StatusBadGateway, Text: "service not found: " + name}
 	if name == authService {
 		err.Text = "auth service not available"
 	}
@@ -176,14 +175,14 @@ func (s *Server) unknown(w http.ResponseWriter, r *http.Request, fort, name stri
 			return nil
 		}
 	}
-	proxy.Refuse(w, err.Status, err.Text)
+	httpx.Refuse(w, err.Status, err.Text)
 	return err
 }
 
 // fortWS serves /forts/{fort}/ws/{service}/{path}: WebSockets only, and as in
 // service only from Scope's own origin.
 func (s *Server) fortWS(w http.ResponseWriter, r *http.Request, fort, rest string) {
-	if !websocket.IsWebSocketUpgrade(r) || proxy.HasDotSegment(rest) {
+	if !websocket.IsWebSocketUpgrade(r) || hasDotSegment(rest) {
 		http.Error(w, "WebSocket requests only", http.StatusBadRequest)
 		return
 	}
@@ -196,12 +195,12 @@ func (s *Server) fortWS(w http.ResponseWriter, r *http.Request, fort, rest strin
 		s.unknown(w, r, fort, name)
 		return
 	}
-	s.proxy.WebSocket(w, r, t, name)
+	s.Proxy.WebSocket(w, r, t, name)
 }
 
 // ask sends a request to the fort's Pylon with the caller's token. It has
 // answered itself when resp is nil.
-func (s *Server) ask(w http.ResponseWriter, r *http.Request, fort, path, query string, h http.Header, body []byte) (*http.Response, *proxy.Error) {
+func (s *Server) ask(w http.ResponseWriter, r *http.Request, fort, path, query string, h http.Header, body []byte) (*http.Response, *domain.ProxyError) {
 	ctx := r.Context()
 	f, err := s.Lookup(ctx, fort)
 	if err != nil || f.PylonURL() == "" {
@@ -217,9 +216,9 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request, fort, path, query s
 	if method == http.MethodHead {
 		method = http.MethodGet
 	}
-	resp, perr := s.proxy.Do(ctx, method, proxy.Target{Base: f.PylonURL(), Path: path, Query: query, Bearer: token}, h, body)
+	resp, perr := s.Proxy.Do(ctx, method, domain.ProxyTarget{Base: f.PylonURL(), Path: path, Query: query, Bearer: token}, h, body)
 	if perr != nil {
-		proxy.Refuse(w, perr.Status, perr.Text)
+		httpx.Refuse(w, perr.Status, perr.Text)
 		return nil, perr
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
@@ -229,10 +228,10 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request, fort, path, query s
 }
 
 // pylon passes Pylon's answer on as it is.
-func (s *Server) pylon(w http.ResponseWriter, r *http.Request, fort, path, query string, h http.Header, body []byte) *proxy.Error {
+func (s *Server) pylon(w http.ResponseWriter, r *http.Request, fort, path, query string, h http.Header, body []byte) *domain.ProxyError {
 	resp, err := s.ask(w, r, fort, path, query, h, body)
 	if resp != nil {
-		proxy.Answer(w, resp)
+		httpx.Answer(w, resp)
 	}
 	return err
 }
@@ -240,24 +239,24 @@ func (s *Server) pylon(w http.ResponseWriter, r *http.Request, fort, path, query
 // ceremonyOrigins reads the origins registered for hardware-key ceremonies from
 // Pylon at every call, never from the services Scope keeps: a ceremony must not
 // open on a registration that has changed since.
-func (s *Server) ceremonyOrigins(w http.ResponseWriter, r *http.Request, fort string) *proxy.Error {
+func (s *Server) ceremonyOrigins(w http.ResponseWriter, r *http.Request, fort string) *domain.ProxyError {
 	resp, perr := s.ask(w, r, fort, "/api/services", "", nil, nil)
 	if resp == nil {
 		return perr
 	}
 	if resp.StatusCode/100 != 2 {
-		proxy.Answer(w, resp)
+		httpx.Answer(w, resp)
 		return nil
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxServiceList+1))
 	var origins []byte
 	if err == nil && len(body) <= maxServiceList {
-		origins, err = wire.CeremonyOrigins(body)
+		origins, err = s.CeremonyOrigins(body)
 	}
 	if err != nil || origins == nil {
-		perr := &proxy.Error{Status: http.StatusBadGateway, Text: "unreadable service list", Cause: err}
-		proxy.Refuse(w, perr.Status, perr.Text)
+		perr := &domain.ProxyError{Status: http.StatusBadGateway, Text: "unreadable service list", Cause: err}
+		httpx.Refuse(w, perr.Status, perr.Text)
 		return perr
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -278,12 +277,12 @@ func fromOwnPage(h http.Header) bool {
 
 // launchApp asks Pylon to open an app for the caller. The answer carries a
 // single-use ticket: never log it.
-func (s *Server) launchApp(w http.ResponseWriter, r *http.Request, fort string) *proxy.Error {
+func (s *Server) launchApp(w http.ResponseWriter, r *http.Request, fort string) *domain.ProxyError {
 	if !fromOwnPage(r.Header) {
 		http.Error(w, "not a request of the app's own page", http.StatusForbidden)
 		return nil
 	}
-	body, ok := proxy.ReadBody(w, r)
+	body, ok := httpx.ReadBody(w, r)
 	if !ok {
 		return nil
 	}
@@ -292,11 +291,11 @@ func (s *Server) launchApp(w http.ResponseWriter, r *http.Request, fort string) 
 
 // adminServices passes Pylon's service-admin API on, for the routes it has. A
 // change shows in the shells at once.
-func (s *Server) adminServices(w http.ResponseWriter, r *http.Request, fort, rest string) *proxy.Error {
-	path := proxy.AdminServicesPath(r.Method, rest)
+func (s *Server) adminServices(w http.ResponseWriter, r *http.Request, fort, rest string) *domain.ProxyError {
+	path := adminServicesPath(r.Method, rest)
 	if path == "" {
 		name := strings.TrimPrefix(strings.TrimRight(rest, "/"), "/services/")
-		if name != "/services" && name != "probe" && !proxy.IsServiceRef(name) {
+		if name != "/services" && name != "probe" && !isServiceRef(name) {
 			http.Error(w, "invalid service id", http.StatusBadRequest)
 			return nil
 		}
@@ -307,7 +306,7 @@ func (s *Server) adminServices(w http.ResponseWriter, r *http.Request, fort, res
 	if t := r.Header.Get("Content-Type"); t != "" {
 		h.Set("Content-Type", t)
 	}
-	body, ok := proxy.ReadBody(w, r)
+	body, ok := httpx.ReadBody(w, r)
 	if !ok {
 		return nil
 	}
@@ -318,6 +317,6 @@ func (s *Server) adminServices(w http.ResponseWriter, r *http.Request, fort, res
 	if r.Method != http.MethodGet && !strings.HasSuffix(path, "/probe") && resp.StatusCode/100 == 2 {
 		s.refresh(r.Context(), fort, s.Auth.Token(r.Context(), fort, r.Header))
 	}
-	proxy.Answer(w, resp)
+	httpx.Answer(w, resp)
 	return nil
 }

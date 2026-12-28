@@ -6,10 +6,15 @@ module does not change them, and both open the same databases.
 | Package | What it does |
 |---|---|
 | `cmd/scope-server` | the web server; same `config.yaml`, flags and environment as the Rust one |
+| `internal/native` | where the desktop and mobile apps come in; like `cmd/`, it chooses the providers behind the ports |
+| `internal/domain` | Scope's own types and the storage port; standard library only |
 | `internal/server` | the shell's files, `/api`, `/forts/{fort}/api`, `/ws/shell`, notification streams, metrics |
 | `internal/proxy` | HTTP, upload, event-stream and WebSocket proxying to a fort's services |
 | `internal/oidc`, `internal/account` | sign-in (OIDC with PKCE), and the apps' stored sign-in per fort |
+| `internal/passport` | the web server's check of session cookies at the fort's sign-in service |
 | `internal/discovery`, `internal/notify` | Pylon's service list; notification streams and the bell |
+| `internal/wire` | the shared Proto messages, mapped onto `internal/domain`; nothing else imports Proto |
+| `internal/netx`, `internal/httpx` | clients for the adapters; answering callers, for the server and the proxy |
 | `internal/store`, `internal/config` | SQLite or Postgres storage; `config.yaml` |
 | `internal/host`, `internal/loopback` | the apps' private backend, reachable by their own WebView only |
 | `internal/blackbox`, `internal/testfort` | the contract, checked against the Go and the Rust server; a fort for tests |
@@ -21,9 +26,14 @@ when it can't tell. Changes, `/ws/shell` and WebSockets to services must come fr
 shell open, with the token of their own session only, and end with it. The apps' private host has one user, whom the
 loopback listener let in.
 
+`server`, `account` and `host` reach the outside through ports only: `domain.Store`, `internal/server/ports.go` and
+`account.IdentityProvider`. `cmd/scope-server` and `internal/native` put the adapters (`store`, `oidc`, `passport`,
+`discovery`, `proxy`, `notify`) behind them. `TestNothingGoesAroundThePorts` in `internal/boundaries` fails on an
+import that goes around a port; a new adapter or entry point has to be named there.
+
 The contract between the shell and an app is `docs/frontend/host-bridge.md`.
 
-An app calls `host.Start`, then `Bootstrap` for every page it opens. It sends the `Boot` value once, as the
+An app calls `native.Start`, then `Bootstrap` for every page it opens. It sends the `Boot` value once, as the
 `X-Workfort-Boot` header of the first request to `Origin`, and gives `Token` to the main page only, for the
 `X-Workfort-Loopback` header and the `workfort-token.<token>` WebSocket subprotocol. Never put either in a URL,
 a log or a file.

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
 
 func TestPKCE(t *testing.T) {
@@ -64,7 +66,7 @@ func TestExpiry(t *testing.T) {
 		"past": {token(`{"exp":1}`), true}, "far": {token(`{"exp":4102444800}`), false}, "none": {token(`{}`), false},
 		"opaque": {"abc", false}, "garbage": {"a.!.c", false},
 	} {
-		if got := ExpiresWithin(x.token, time.Minute); got != x.want {
+		if got := New().ExpiresWithin(x.token, time.Minute); got != x.want {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
@@ -74,7 +76,7 @@ func TestTry(t *testing.T) {
 	var asked []string
 	ask := func(status int) error {
 		asked = nil
-		return Tokens{IDToken: "id", AccessToken: "access"}.Try(func(b string) (int, error) {
+		return try(domain.Tokens{IDToken: "id", AccessToken: "access"}, func(b string) (int, error) {
 			asked = append(asked, b)
 			return status, errors.New("no")
 		})
@@ -85,7 +87,7 @@ func TestTry(t *testing.T) {
 	if ask(500); len(asked) != 1 {
 		t.Errorf("after a 500: %v", asked)
 	}
-	if (Tokens{}).Try(func(string) (int, error) { return 200, nil }) == nil {
+	if try(domain.Tokens{}, func(string) (int, error) { return 200, nil }) == nil {
 		t.Error("no tokens, no error")
 	}
 }

@@ -19,8 +19,14 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/config"
+	"github.com/Work-Fort/Scope/go/scope/internal/discovery"
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/notify"
+	"github.com/Work-Fort/Scope/go/scope/internal/passport"
+	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
 	"github.com/Work-Fort/Scope/go/scope/internal/server"
 	"github.com/Work-Fort/Scope/go/scope/internal/store"
+	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
 // webDir is relative to the working directory, as in the container image.
@@ -75,8 +81,16 @@ func run(ctx context.Context) error {
 	if len(forts) > 1 {
 		slog.Warn("scope-server supports one fort: using the first", "configured", len(forts), "fort", fort)
 	}
-	srv := server.New(server.Options{Store: db, Auth: server.NewCookieAuth(fort, cfg.PassportURLs()[fort]), Fort: fort, Web: os.DirFS(webDir),
-		PublicOrigin: cfg.PublicOrigin})
+	srv := server.New(server.Options{
+		Ports: server.Ports{
+			Proxy:           proxy.New(proxy.DefaultLimits),
+			NewDiscovery:    func() server.Discovery { return discovery.New() },
+			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
+			CeremonyOrigins: wire.CeremonyOrigins,
+		},
+		Store: db, Auth: server.NewCookieAuth(fort, cfg.PassportURLs()[fort], passport.New()), Fort: fort, Web: os.DirFS(webDir),
+		PublicOrigin: cfg.PublicOrigin,
+	})
 
 	failed := make(chan error, 2)
 	listen := func(what, addr string, h http.Handler) (*http.Server, error) {

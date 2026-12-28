@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+)
+
+// Ports are what the server needs of the world outside. Only cmd/ and the native
+// entry point choose what is behind them. All are required.
+type Ports struct {
+	Proxy Proxy
+	// NewDiscovery makes one fort's Discovery.
+	NewDiscovery func() Discovery
+	// Notifications reads streams into a store, which is one user's.
+	Notifications func(domain.Store) Subscriber
+	// CeremonyOrigins turns Pylon's service list into the answer to the shell's
+	// question for the origins of hardware-key ceremonies.
+	CeremonyOrigins func(serviceList []byte) ([]byte, error)
+}
+
+// Proxy passes requests on to a fort's services and its Pylon.
+type Proxy interface {
+	// Do sends a request with a buffered body. Close the answer's body.
+	Do(ctx context.Context, method string, t domain.ProxyTarget, h http.Header, body []byte) (*http.Response, *domain.ProxyError)
+	// Forward passes r on. It returns an error when the backend gave no answer; the
+	// caller has one either way.
+	Forward(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget) *domain.ProxyError
+	// WebSocket connects the caller to t until one side ends.
+	WebSocket(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget, service string)
+}
+
+// Discovery finds and holds one fort's services. The fort-wide ones are the same
+// for every caller; hosted ones are only ever those of the token's user.
+type Discovery interface {
+	Services() []domain.TrackedService
+	Hosted(ctx context.Context, f domain.Fort, token string) []domain.TrackedService
+	// Refresh reads the services now. signIn comes with DiscoveryAuthRequired.
+	Refresh(ctx context.Context, f domain.Fort, token string) (changed bool, outcome domain.DiscoveryOutcome, signIn string)
+	// Clear forgets everything, on sign-out.
+	Clear()
+	// Errors counts failed refreshes.
+	Errors() uint64
+}
+
+// Subscriber reads one connection of a service's notification stream until it or
+// ctx ends, and returns the replay cursor to go on from.
+type Subscriber interface {
+	Subscribe(ctx context.Context, service, url string, o domain.Subscription, on func(domain.NotificationEvent)) (int64, error)
+}
+
+// SessionVerifier asks a fort's sign-in service, at signIn, about a session
+// cookie. Errors are domain.ErrSignedOut, or domain.ErrUnavailable when it can't
+// tell.
+type SessionVerifier interface {
+	Session(ctx context.Context, signIn, cookie string) (userID, role string, err error)
+	// Token exchanges the cookie for the user's token.
+	Token(ctx context.Context, signIn, cookie string) (string, error)
+}

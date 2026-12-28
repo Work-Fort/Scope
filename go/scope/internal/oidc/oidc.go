@@ -20,12 +20,18 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/netx"
 	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
 var defaultScopes = []string{"openid", "profile", "email", "groups", "offline_access"}
 
 const maxAnswer = 16 << 20
+
+// Client talks to forts, their providers and their Sharkfin.
+type Client struct{ http *http.Client }
+
+func New() *Client { return &Client{netx.Client(15 * time.Second)} }
 
 // Config is a fort's public client.
 type Config struct {
@@ -42,23 +48,8 @@ type Provider struct {
 	TokenEndpoint         string `json:"token_endpoint"`
 }
 
-// Tokens is a token endpoint's answer.
-type Tokens struct {
-	AccessToken  string `json:"access_token"`
-	IDToken      string `json:"id_token"`
-	RefreshToken string `json:"refresh_token"`
-}
-
-// Preferred is the JWT for the fort's services: the ID token, else the access token.
-func (t Tokens) Preferred() string {
-	if id := strings.TrimSpace(t.IDToken); id != "" {
-		return id
-	}
-	return strings.TrimSpace(t.AccessToken)
-}
-
-// Try calls f with the ID token and, after a 401, with the access token.
-func (t Tokens) Try(f func(bearer string) (status int, err error)) error {
+// try calls f with the ID token and, after a 401, with the access token.
+func try(t domain.Tokens, f func(bearer string) (status int, err error)) error {
 	err := errors.New("OIDC response contained neither id_token nor access_token")
 	for i, bearer := range []string{t.IDToken, t.AccessToken} {
 		if bearer == "" || i == 1 && bearer == t.IDToken {
@@ -137,7 +128,7 @@ func ParseCallback(callback, wantState string) (string, error) {
 // call sends one request. A status other than 2xx is an error, returned with it.
 // Errors name the endpoint's path only, and never the answer to a request that
 // carried a secret.
-func call(ctx context.Context, c *http.Client, method, target, bearer string, form url.Values) (int, []byte, error) {
+func (c *Client) call(ctx context.Context, method, target, bearer string, form url.Values) (int, []byte, error) {
 	var body io.Reader
 	if form != nil {
 		body = strings.NewReader(form.Encode())
@@ -152,7 +143,7 @@ func call(ctx context.Context, c *http.Client, method, target, bearer string, fo
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	resp, err := c.Do(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -186,11 +177,11 @@ func CheckEndpoint(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-// DiscoverFort reads a fort's sign-in configuration from Pylon's
+// discoverFort reads a fort's sign-in configuration from Pylon's
 // GET /api/discovery, and the provider's endpoints.
-func DiscoverFort(ctx context.Context, c *http.Client, fortURL, redirect string) (Config, Provider, error) {
+func (c *Client) discoverFort(ctx context.Context, fortURL, redirect string) (Config, Provider, error) {
 	fail := func(err error) (Config, Provider, error) { return Config{}, Provider{}, err }
-	_, body, err := call(ctx, c, http.MethodGet, fortURL+"/api/discovery", "", nil)
+	_, body, err := c.call(ctx, http.MethodGet, fortURL+"/api/discovery", "", nil)
 	if err != nil {
 		return fail(fmt.Errorf("fort discovery failed: %w", err))
 	}
@@ -211,14 +202,14 @@ func DiscoverFort(ctx context.Context, c *http.Client, fortURL, redirect string)
 	if !slices.Contains(cfg.Scopes, "offline_access") {
 		cfg.Scopes = append(slices.Clone(cfg.Scopes), "offline_access")
 	}
-	p, err := DiscoverProvider(ctx, c, cfg.IssuerURL)
+	p, err := c.discoverProvider(ctx, cfg.IssuerURL)
 	return cfg, p, err
 }
 
-// DiscoverProvider reads the issuer's OpenID configuration.
-func DiscoverProvider(ctx context.Context, c *http.Client, issuer string) (Provider, error) {
+// discoverProvider reads the issuer's OpenID configuration.
+func (c *Client) discoverProvider(ctx context.Context, issuer string) (Provider, error) {
 	var p Provider
-	_, body, err := call(ctx, c, http.MethodGet, strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration", "", nil)
+	_, body, err := c.call(ctx, http.MethodGet, strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration", "", nil)
 	if err != nil {
 		return p, fmt.Errorf("OIDC discovery failed: %w", err)
 	}
@@ -234,30 +225,60 @@ func DiscoverProvider(ctx context.Context, c *http.Client, issuer string) (Provi
 	return p, nil
 }
 
-func tokens(ctx context.Context, c *http.Client, p Provider, secret string, form url.Values) (Tokens, int, error) {
+func (c *Client) tokens(ctx context.Context, endpoint, secret string, form url.Values) (domain.Tokens, int, error) {
 	if secret = strings.TrimSpace(secret); secret != "" {
 		form.Set("client_secret", secret) // client_secret_post
 	}
-	var t Tokens
-	status, body, err := call(ctx, c, http.MethodPost, p.TokenEndpoint, "", form)
+	var t domain.Tokens
+	status, body, err := c.call(ctx, http.MethodPost, endpoint, "", form)
 	if err != nil {
 		return t, status, err
 	}
-	if json.Unmarshal(body, &t) != nil {
+	var answer struct {
+		AccessToken  string `json:"access_token"`
+		IDToken      string `json:"id_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
 		return t, status, errors.New("invalid OIDC token JSON")
 	}
+	t = domain.Tokens(answer)
 	if t.Preferred() == "" {
 		return t, status, errors.New("OIDC response contained neither id_token nor access_token")
 	}
 	return t, status, nil
 }
 
+// Begin looks a fort up and prepares a sign-in to it.
+func (c *Client) Begin(ctx context.Context, fortURL, redirect string) (domain.Login, error) {
+	base, err := CheckEndpoint(fortURL)
+	if err != nil {
+		return domain.Login{}, fmt.Errorf("fort address: %w", err)
+	}
+	cfg, p, err := c.discoverFort(ctx, base, redirect)
+	if err != nil {
+		return domain.Login{}, err
+	}
+	pkce := NewPKCE()
+	authURL, err := AuthorizationURL(p, cfg, pkce)
+	if err != nil {
+		return domain.Login{}, err
+	}
+	return domain.Login{ServerURL: cfg.ServerURL, IssuerURL: cfg.IssuerURL, ClientID: cfg.ClientID, RedirectURI: cfg.RedirectURI,
+		AuthURL: authURL, TokenEndpoint: p.TokenEndpoint, State: pkce.State, Verifier: pkce.Verifier}, nil
+}
+
+// Code returns the code of l's callback.
+func (c *Client) Code(l domain.Login, callback string) (string, error) {
+	return ParseCallback(callback, l.State)
+}
+
 // Exchange turns a code into tokens. secret is for confidential clients (the
 // single host version); public ones pass "".
-func Exchange(ctx context.Context, c *http.Client, p Provider, cfg Config, verifier, code, secret string) (Tokens, error) {
-	t, _, err := tokens(ctx, c, p, secret, url.Values{
-		"grant_type": {"authorization_code"}, "client_id": {cfg.ClientID}, "redirect_uri": {cfg.RedirectURI},
-		"code": {code}, "code_verifier": {verifier},
+func (c *Client) Exchange(ctx context.Context, l domain.Login, code, secret string) (domain.Tokens, error) {
+	t, _, err := c.tokens(ctx, l.TokenEndpoint, secret, url.Values{
+		"grant_type": {"authorization_code"}, "client_id": {l.ClientID}, "redirect_uri": {l.RedirectURI},
+		"code": {code}, "code_verifier": {l.Verifier},
 	})
 	if err != nil {
 		return t, fmt.Errorf("OIDC token exchange failed: %w", err)
@@ -265,10 +286,14 @@ func Exchange(ctx context.Context, c *http.Client, p Provider, cfg Config, verif
 	return t, nil
 }
 
-// Refresh gets new tokens. refused is true when the provider turned the refresh
-// token down for good, rather than being unreachable.
-func Refresh(ctx context.Context, c *http.Client, p Provider, clientID, refreshToken, secret string) (t Tokens, refused bool, err error) {
-	t, status, err := tokens(ctx, c, p, secret, url.Values{
+// Refresh gets new tokens from the issuer. refused is true when it turned the
+// refresh token down for good, rather than being unreachable.
+func (c *Client) Refresh(ctx context.Context, issuer, clientID, refreshToken, secret string) (t domain.Tokens, refused bool, err error) {
+	p, err := c.discoverProvider(ctx, issuer)
+	if err != nil {
+		return t, false, err
+	}
+	t, status, err := c.tokens(ctx, p.TokenEndpoint, secret, url.Values{
 		"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {refreshToken},
 	})
 	if err != nil {
@@ -277,30 +302,30 @@ func Refresh(ctx context.Context, c *http.Client, p Provider, clientID, refreshT
 	return t, false, nil
 }
 
-// Services lists a fort's services with one bearer.
-func Services(ctx context.Context, c *http.Client, fortURL, bearer string) ([]domain.TrackedService, int, error) {
-	status, body, err := call(ctx, c, http.MethodGet, fortURL+"/api/services", bearer, nil)
-	if err != nil {
-		return nil, status, fmt.Errorf("Pylon services request failed: %w", err)
-	}
-	o, err := wire.ParseObject(body)
-	if err != nil {
-		return nil, status, errors.New("invalid Pylon services JSON")
-	}
-	s, err := wire.Services(o)
-	return s, status, err
+// Services lists a fort's services for the tokens' user.
+func (c *Client) Services(ctx context.Context, fortURL string, t domain.Tokens) (s []domain.TrackedService, err error) {
+	err = try(t, func(bearer string) (int, error) {
+		status, body, err := c.call(ctx, http.MethodGet, fortURL+"/api/services", bearer, nil)
+		if err != nil {
+			return status, fmt.Errorf("Pylon services request failed: %w", err)
+		}
+		o, err := wire.ParseObject(body)
+		if err != nil {
+			return status, errors.New("invalid Pylon services JSON")
+		}
+		s, err = wire.Services(o)
+		return status, err
+	})
+	return s, err
 }
-
-// Session is a Sharkfin session. Identity is its stored JSON form.
-type Session struct{ Token, ExpiresAt, Identity string }
 
 const sessionPath = "/api/v1/auth/session"
 
 // NewSession exchanges the OIDC tokens for a revocable Sharkfin session.
-func NewSession(ctx context.Context, c *http.Client, serverURL string, t Tokens) (Session, error) {
-	var s Session
-	err := t.Try(func(bearer string) (int, error) {
-		status, body, err := call(ctx, c, http.MethodPost, serverURL+sessionPath, bearer, nil)
+func (c *Client) NewSession(ctx context.Context, serverURL string, t domain.Tokens) (domain.SharkfinSession, error) {
+	var s domain.SharkfinSession
+	err := try(t, func(bearer string) (int, error) {
+		status, body, err := c.call(ctx, http.MethodPost, serverURL+sessionPath, bearer, nil)
 		if err != nil {
 			return status, fmt.Errorf("Sharkfin session exchange failed: %w", err)
 		}
@@ -308,7 +333,7 @@ func NewSession(ctx context.Context, c *http.Client, serverURL string, t Tokens)
 		if err != nil {
 			return status, fmt.Errorf("invalid Sharkfin session JSON: %w", err)
 		}
-		s = Session{r.Token, r.ExpiresAt, wire.Identity(r.Identity)}
+		s = domain.SharkfinSession{Token: r.Token, ExpiresAt: r.ExpiresAt, Identity: wire.Identity(r.Identity)}
 		return status, nil
 	})
 	return s, err
@@ -316,8 +341,8 @@ func NewSession(ctx context.Context, c *http.Client, serverURL string, t Tokens)
 
 // CheckSession asks Sharkfin whether token still counts. valid is false only
 // when it said 401; anything else that isn't an answer is an error.
-func CheckSession(ctx context.Context, c *http.Client, serverURL, token string) (s Session, valid bool, err error) {
-	status, body, err := call(ctx, c, http.MethodGet, serverURL+sessionPath, token, nil)
+func (c *Client) CheckSession(ctx context.Context, serverURL, token string) (s domain.SharkfinSession, valid bool, err error) {
+	status, body, err := c.call(ctx, http.MethodGet, serverURL+sessionPath, token, nil)
 	if status == http.StatusUnauthorized {
 		return s, false, nil
 	}
@@ -333,8 +358,8 @@ func CheckSession(ctx context.Context, c *http.Client, serverURL, token string) 
 }
 
 // RevokeSession ends a Sharkfin session; one that is already gone is fine.
-func RevokeSession(ctx context.Context, c *http.Client, serverURL, token string) error {
-	status, _, err := call(ctx, c, http.MethodDelete, serverURL+sessionPath, token, nil)
+func (c *Client) RevokeSession(ctx context.Context, serverURL, token string) error {
+	status, _, err := c.call(ctx, http.MethodDelete, serverURL+sessionPath, token, nil)
 	if err != nil && status != http.StatusUnauthorized {
 		return fmt.Errorf("session revoke failed: %w", err)
 	}
@@ -343,7 +368,7 @@ func RevokeSession(ctx context.Context, c *http.Client, serverURL, token string)
 
 // ExpiresWithin reads a JWT's exp without verifying it: the token is ours, this
 // only decides whether to refresh it first. Opaque tokens never expire here.
-func ExpiresWithin(token string, d time.Duration) bool {
+func (c *Client) ExpiresWithin(token string, d time.Duration) bool {
 	parts := strings.Split(token, ".")
 	if len(parts) < 2 {
 		return false

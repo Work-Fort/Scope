@@ -18,8 +18,6 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
-	"github.com/Work-Fort/Scope/go/scope/internal/netx"
-	"github.com/Work-Fort/Scope/go/scope/internal/oidc"
 )
 
 const (
@@ -28,16 +26,10 @@ const (
 	refreshMargin = 2 * time.Minute
 )
 
-type login struct {
-	config   oidc.Config
-	provider oidc.Provider
-	pkce     oidc.PKCE
-}
-
 // Account signs the user in to forts.
 type Account struct {
-	store  domain.Store
-	client *http.Client
+	store    domain.Store
+	identity IdentityProvider
 	// Changed is called after a fort's sign-in changed, never with refreshing
 	// held: the server asks for tokens under locks of its own.
 	Changed func(fort string)
@@ -48,15 +40,15 @@ type Account struct {
 	refreshing sync.Mutex // writes of the stored sign-ins
 
 	mu       sync.Mutex
-	pending  map[string]login
+	pending  map[string]domain.Login
 	stale    map[string]string // fort -> OIDC token a backend refused
 	spent    map[string]string // fort -> refresh token the provider refused
 	callback *http.Server
 }
 
-func New(store domain.Store) *Account {
-	return &Account{store: store, client: netx.Client(15 * time.Second), Changed: func(string) {}, Secret: func(string) string { return "" },
-		pending: map[string]login{}, stale: map[string]string{}, spent: map[string]string{}}
+func New(store domain.Store, identity IdentityProvider) *Account {
+	return &Account{store: store, identity: identity, Changed: func(string) {}, Secret: func(string) string { return "" },
+		pending: map[string]domain.Login{}, stale: map[string]string{}, spent: map[string]string{}}
 }
 
 // StartLogin looks the fort up and returns the page to open in the system's
@@ -68,25 +60,17 @@ func (a *Account) StartLogin(ctx context.Context, fort, fortURL, redirect string
 	if fort == "" {
 		return "", "", errors.New("missing fort")
 	}
-	base, err := oidc.CheckEndpoint(fortURL)
-	if err != nil {
-		return "", "", fmt.Errorf("fort address: %w", err)
-	}
-	cfg, provider, err := oidc.DiscoverFort(ctx, a.client, base, strings.TrimSpace(redirect))
+	l, err := a.identity.Begin(ctx, fortURL, strings.TrimSpace(redirect))
 	if err != nil {
 		return "", "", err
 	}
-	pkce := oidc.NewPKCE()
-	if authURL, err = oidc.AuthorizationURL(provider, cfg, pkce); err != nil {
-		return "", "", err
-	}
-	if err := a.listen(cfg.RedirectURI, pkce.State, onCallback); err != nil {
+	if err := a.listen(l.RedirectURI, l.State, onCallback); err != nil {
 		return "", "", err
 	}
 	a.mu.Lock()
-	a.pending[fort] = login{cfg, provider, pkce}
+	a.pending[fort] = l
 	a.mu.Unlock()
-	return authURL, pkce.State, nil
+	return l.AuthURL, l.State, nil
 }
 
 // CancelLogin stops waiting for the browser.
@@ -165,24 +149,21 @@ func (a *Account) CompleteLogin(ctx context.Context, fort, callback string) (*do
 	if !ok {
 		return nil, errors.New("No pending OIDC login for this fort. Please start sign-in again.")
 	}
-	code, err := oidc.ParseCallback(callback, l.pkce.State)
+	code, err := a.identity.Code(l, callback)
 	if err != nil {
 		return nil, err
 	}
-	tokens, err := oidc.Exchange(ctx, a.client, l.provider, l.config, l.pkce.Verifier, code, a.Secret(l.config.IssuerURL))
+	tokens, err := a.identity.Exchange(ctx, l, code, a.Secret(l.IssuerURL))
 	if err != nil {
 		return nil, err
 	}
-	pylon := l.config.ServerURL
-	var services []domain.TrackedService
-	if err := tokens.Try(func(bearer string) (status int, err error) {
-		services, status, err = oidc.Services(ctx, a.client, pylon, bearer)
-		return status, err
-	}); err != nil {
+	pylon := l.ServerURL
+	services, err := a.identity.Services(ctx, pylon, tokens)
+	if err != nil {
 		return nil, err
 	}
 	s := domain.OIDCSession{
-		FortName: fort, ServerURL: pylon, IssuerURL: l.config.IssuerURL, ClientID: l.config.ClientID, RedirectURI: l.config.RedirectURI,
+		FortName: fort, ServerURL: pylon, IssuerURL: l.IssuerURL, ClientID: l.ClientID, RedirectURI: l.RedirectURI,
 		PylonURL: pylon, OIDCToken: tokens.Preferred(), OIDCRefreshToken: tokens.RefreshToken, SessionToken: tokens.Preferred(),
 	}
 	for _, svc := range services {
@@ -191,7 +172,7 @@ func (a *Account) CompleteLogin(ctx context.Context, fort, callback string) (*do
 			continue
 		}
 		base := strings.TrimRight(svc.BaseURL, "/")
-		sf, err := oidc.NewSession(ctx, a.client, base, tokens)
+		sf, err := a.identity.NewSession(ctx, base, tokens)
 		if err != nil {
 			return nil, err
 		}
@@ -235,7 +216,7 @@ func (a *Account) CheckSession(ctx context.Context, fort string) (*domain.OIDCSe
 	if err != nil || s == nil || s.SessionToken == "" {
 		return s, false, err
 	}
-	now, valid, err := oidc.CheckSession(ctx, a.client, s.ServerURL, s.SessionToken)
+	now, valid, err := a.identity.CheckSession(ctx, s.ServerURL, s.SessionToken)
 	if err != nil {
 		return s, false, err
 	}
@@ -248,7 +229,7 @@ func (a *Account) CheckSession(ctx context.Context, fort string) (*domain.OIDCSe
 
 // checked stores what a check of old found out. It reads the session again: a
 // refresh may have stored newer tokens meanwhile.
-func (a *Account) checked(ctx context.Context, old domain.OIDCSession, now oidc.Session, valid bool) (*domain.OIDCSession, error) {
+func (a *Account) checked(ctx context.Context, old domain.OIDCSession, now domain.SharkfinSession, valid bool) (*domain.OIDCSession, error) {
 	a.refreshing.Lock()
 	defer a.refreshing.Unlock()
 	cur, err := a.store.OIDCSession(ctx, old.FortName)
@@ -279,7 +260,7 @@ func (a *Account) Logout(ctx context.Context, fort string) error {
 		return err
 	}
 	if s.SessionToken != "" {
-		if err := oidc.RevokeSession(ctx, a.client, s.ServerURL, s.SessionToken); err != nil {
+		if err := a.identity.RevokeSession(ctx, s.ServerURL, s.SessionToken); err != nil {
 			slog.Warn("session not revoked at the server", "error", err)
 		}
 	}
@@ -345,12 +326,7 @@ func (a *Account) Token(ctx context.Context, fort string, _ http.Header) string 
 	if !a.needsRefresh(fort, s) {
 		return s.OIDCToken // another request did it
 	}
-	provider, err := oidc.DiscoverProvider(ctx, a.client, s.IssuerURL)
-	if err != nil {
-		slog.Warn("token not refreshed", "fort", fort, "error", err)
-		return s.OIDCToken
-	}
-	t, refused, err := oidc.Refresh(ctx, a.client, provider, s.ClientID, s.OIDCRefreshToken, a.Secret(s.IssuerURL))
+	t, refused, err := a.identity.Refresh(ctx, s.IssuerURL, s.ClientID, s.OIDCRefreshToken, a.Secret(s.IssuerURL))
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil {
@@ -378,7 +354,7 @@ func (a *Account) needsRefresh(fort string, s *domain.OIDCSession) bool {
 	if s.OIDCRefreshToken == "" || a.spent[fort] == s.OIDCRefreshToken {
 		return false
 	}
-	return a.stale[fort] == s.OIDCToken || oidc.ExpiresWithin(s.OIDCToken, refreshMargin)
+	return a.stale[fort] == s.OIDCToken || a.identity.ExpiresWithin(s.OIDCToken, refreshMargin)
 }
 
 // ServiceToken: Sharkfin has a session token of its own; the OIDC token goes to

@@ -29,19 +29,6 @@ const (
 	maxCatalog   = 16 << 20
 )
 
-// Outcome is what Pylon said to a request for its catalog.
-type Outcome int
-
-const (
-	OK Outcome = iota
-	// AuthRequired: sign in at the returned address first.
-	AuthRequired
-	// Expired: Pylon refused the token (401).
-	Expired
-	// Failed: no usable answer.
-	Failed
-)
-
 type hosted struct {
 	at       time.Time
 	services []domain.TrackedService
@@ -92,16 +79,16 @@ func (d *Discovery) Clear() {
 // Refresh reads the fort's services: from Pylon when it has one, and for a local
 // fort also by probing its configured addresses, which win over Pylon's entries.
 // A failed Pylon request leaves a remote fort's known services alone.
-func (d *Discovery) Refresh(ctx context.Context, f domain.Fort, token string) (changed bool, outcome Outcome, signIn string) {
+func (d *Discovery) Refresh(ctx context.Context, f domain.Fort, token string) (changed bool, outcome domain.DiscoveryOutcome, signIn string) {
 	var found []domain.TrackedService
 	if f.Local {
 		found = d.probeAll(ctx, f.Services)
 		if f.PylonURL() == "" {
-			return d.Set(found), OK, ""
+			return d.Set(found), domain.DiscoveryOK, ""
 		}
 	}
 	services, outcome, signIn := d.catalog(ctx, f, token)
-	if outcome != OK && !f.Local {
+	if outcome != domain.DiscoveryOK && !f.Local {
 		return false, outcome, signIn
 	}
 	for _, s := range services {
@@ -129,7 +116,7 @@ func (d *Discovery) Hosted(ctx context.Context, f domain.Fort, token string) []d
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch outcome {
-	case OK:
+	case domain.DiscoveryOK:
 		services = slices.DeleteFunc(services, func(s domain.TrackedService) bool { return !s.Hosted() })
 		for k, h := range d.hosted {
 			if time.Since(h.at) >= hostedMaxAge {
@@ -138,7 +125,7 @@ func (d *Discovery) Hosted(ctx context.Context, f domain.Fort, token string) []d
 		}
 		d.hosted[token] = hosted{time.Now(), services}
 		return services
-	case Failed:
+	case domain.DiscoveryFailed:
 		if ok && time.Since(known.at) < hostedMaxAge {
 			return known.services
 		}
@@ -148,15 +135,15 @@ func (d *Discovery) Hosted(ctx context.Context, f domain.Fort, token string) []d
 	return nil
 }
 
-func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([]domain.TrackedService, Outcome, string) {
-	fail := func(why string, err error) ([]domain.TrackedService, Outcome, string) {
+func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([]domain.TrackedService, domain.DiscoveryOutcome, string) {
+	fail := func(why string, err error) ([]domain.TrackedService, domain.DiscoveryOutcome, string) {
 		d.errors.Add(1)
 		slog.Warn("pylon services: "+why, "fort", f.Name, "error", err)
-		return nil, Failed, ""
+		return nil, domain.DiscoveryFailed, ""
 	}
 	base := f.PylonURL()
 	if base == "" {
-		return nil, Failed, ""
+		return nil, domain.DiscoveryFailed, ""
 	}
 	status, body, err := d.get(ctx, base+"/api/services", token)
 	if err != nil {
@@ -164,14 +151,14 @@ func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([
 	}
 	if status == http.StatusUnauthorized {
 		slog.Info("pylon refused the token", "fort", f.Name)
-		return nil, Expired, ""
+		return nil, domain.DiscoveryExpired, ""
 	}
 	o, err := wire.ParseObject(body)
 	if err != nil {
 		return fail("unreadable answer", err)
 	}
 	if u := o.String("passport_url"); u != "" {
-		return nil, AuthRequired, strings.TrimRight(u, "/")
+		return nil, domain.DiscoveryAuthRequired, strings.TrimRight(u, "/")
 	}
 	if status/100 != 2 {
 		return fail("refused", errStatus(status))
@@ -180,7 +167,7 @@ func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([
 	if err != nil {
 		return fail("unreadable answer", err)
 	}
-	return services, OK, ""
+	return services, domain.DiscoveryOK, ""
 }
 
 type errStatus int

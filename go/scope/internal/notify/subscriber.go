@@ -22,40 +22,10 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
-// ErrRefused: the service answered 401, so it doesn't take the token.
-var ErrRefused = errors.New("token refused")
-
-// Event is one change to show. Exactly one field is set.
-type Event struct {
-	Notification *domain.Notification
-	Read         *domain.NotificationsRead
-	Badge        *Badge
-}
-
-// Badge is a service's current open-action count. It is never stored.
-type Badge struct {
-	Service string `json:"service"`
-	Count   uint64 `json:"count"`
-}
-
-// Options of a subscription; zero values are the defaults.
-type Options struct {
-	Token string
-	Since int64 // replay what came after this upstream ID; 0: nothing
-	// Ping is the keepalive interval (60 s), Pong the longest silence (150 s).
-	Ping, Pong time.Duration
-	// Delay asks the service to hold notifications back, in case they are read
-	// elsewhere. Critical ones skip it.
-	Delay time.Duration
-	// Moved is told of a new replay cursor, after what it covers was stored and
-	// before the event of it goes out.
-	Moved func(cursor int64)
-}
-
 // Subscriber applies notification frames to the store.
 type Subscriber struct{ Store domain.Store }
 
-func subscribeURL(raw string, o Options) (string, error) {
+func subscribeURL(raw string, o domain.Subscription) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", errors.New("invalid ws url")
@@ -77,7 +47,7 @@ func subscribeURL(raw string, o Options) (string, error) {
 
 // Subscribe reads one connection until it ends or ctx does, and returns the
 // replay cursor to go on from (0: none).
-func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o Options, on func(Event)) (int64, error) {
+func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o domain.Subscription, on func(domain.NotificationEvent)) (int64, error) {
 	if o.Ping == 0 {
 		o.Ping = 60 * time.Second
 	}
@@ -98,7 +68,7 @@ func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o Opt
 	ws, resp, err := netx.Dialer().DialContext(ctx, target, h)
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-			return o.Since, fmt.Errorf("ws connect error: %w", ErrRefused)
+			return o.Since, fmt.Errorf("ws connect error: %w", domain.ErrTokenRefused)
 		}
 		if resp != nil {
 			return o.Since, fmt.Errorf("ws connect error: status %d", resp.StatusCode)
@@ -192,7 +162,7 @@ func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o Opt
 
 // ApplyFrame applies one frame received elsewhere (Android's service owns its
 // sockets). nil: nothing to show.
-func (s *Subscriber) ApplyFrame(ctx context.Context, service string, text []byte) *Event {
+func (s *Subscriber) ApplyFrame(ctx context.Context, service string, text []byte) *domain.NotificationEvent {
 	f, err := parse(text)
 	if err != nil {
 		slog.Warn("bad notification frame", "service", service, "error", err)
@@ -271,7 +241,7 @@ func parse(data []byte) (*frame, error) {
 	return f, nil
 }
 
-func (s *Subscriber) apply(ctx context.Context, service string, f *frame) *Event {
+func (s *Subscriber) apply(ctx context.Context, service string, f *frame) *domain.NotificationEvent {
 	switch f.kind {
 	case "ping", "pong":
 		return nil
@@ -279,7 +249,7 @@ func (s *Subscriber) apply(ctx context.Context, service string, f *frame) *Event
 		if f.badge == nil {
 			return nil
 		}
-		return &Event{Badge: &Badge{service, *f.badge}}
+		return &domain.NotificationEvent{Badge: &domain.Badge{Service: service, Count: *f.badge}}
 	case "dismiss":
 		if f.upTo <= 0 || f.channel == (domain.SourceChannel{}) {
 			return nil
@@ -291,7 +261,7 @@ func (s *Subscriber) apply(ctx context.Context, service string, f *frame) *Event
 		if err != nil || len(ids) == 0 {
 			return nil
 		}
-		return &Event{Read: &domain.NotificationsRead{ReadIDs: ids}}
+		return &domain.NotificationEvent{Read: &domain.NotificationsRead{ReadIDs: ids}}
 	}
 	n := f.notification
 	if n == nil {
@@ -319,5 +289,5 @@ func (s *Subscriber) apply(ctx context.Context, service string, f *frame) *Event
 	if level == domain.Mute {
 		return nil
 	}
-	return &Event{Notification: n}
+	return &domain.NotificationEvent{Notification: n}
 }

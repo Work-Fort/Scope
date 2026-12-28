@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package passport asks a fort's sign-in service (Passport) about session cookies.
+package passport
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/netx"
+)
+
+// Client verifies sessions. It keeps nothing.
+type Client struct{ http *http.Client }
+
+func New() *Client { return &Client{netx.Client(15 * time.Second)} }
+
+// ask sends the caller's cookie along. status 0: no usable answer.
+func (c *Client) ask(ctx context.Context, url, cookie string, out any) (status int) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Cookie", cookie)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		slog.Warn("sign-in service unreachable", "error", err)
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 == 2 && json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out) != nil {
+		return 0
+	}
+	return resp.StatusCode
+}
+
+// Session is whose session cookie holds: else domain.ErrSignedOut, or
+// domain.ErrUnavailable for anything that doesn't tell.
+func (c *Client) Session(ctx context.Context, signIn, cookie string) (userID, role string, err error) {
+	var who struct {
+		Session json.RawMessage `json:"session"`
+		User    struct {
+			ID   string `json:"id"`
+			Role string `json:"role"`
+		} `json:"user"`
+	}
+	// A revoked session must not live on in its signed cache cookie.
+	status := c.ask(ctx, signIn+"/v1/get-session?disableCookieCache=true", cookie, &who)
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return "", "", domain.ErrSignedOut
+	case status/100 != 2:
+		return "", "", domain.ErrUnavailable
+	case !bytes.HasPrefix(who.Session, []byte("{")):
+		return "", "", domain.ErrSignedOut
+	}
+	return who.User.ID, who.User.Role, nil
+}
+
+// Token exchanges the cookie for the user's token. The errors are Session's.
+func (c *Client) Token(ctx context.Context, signIn, cookie string) (string, error) {
+	var answer struct {
+		Token string `json:"token"`
+	}
+	status := c.ask(ctx, signIn+"/v1/token", cookie, &answer)
+	if status/100 == 2 && answer.Token != "" {
+		return answer.Token, nil
+	}
+	if status != 0 {
+		slog.Warn("token exchange failed", "status", status)
+	}
+	if status == 0 || status >= 500 {
+		return "", domain.ErrUnavailable
+	}
+	return "", domain.ErrSignedOut
+}

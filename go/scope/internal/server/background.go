@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
-	"github.com/Work-Fort/Scope/go/scope/internal/notify"
 )
 
 const (
@@ -98,7 +97,7 @@ func (s *Server) streams(ctx context.Context, u *user) {
 		}
 		for name := range u.hub.badgeCounts() {
 			if wanted[name] == "" { // gone: it has no open actions to show
-				u.hub.event(notify.Event{Badge: &notify.Badge{Service: name}})
+				u.hub.event(domain.NotificationEvent{Badge: &domain.Badge{Service: name}})
 			}
 		}
 		for name, url := range wanted {
@@ -179,13 +178,12 @@ func (s *Server) stream(ctx context.Context, u *user, service, url string) {
 	}
 	store := s.store.ForOwner(u.owner)
 	since, _ := store.NotificationCursor(ctx, s.Fort, service)
-	sub := notify.Subscriber{Store: store}
-	_, err := sub.Subscribe(ctx, service, url, notify.Options{Token: token, Since: since, Moved: func(cursor int64) {
+	_, err := s.Notifications(store).Subscribe(ctx, service, url, domain.Subscription{Token: token, Since: since, Moved: func(cursor int64) {
 		// Also when ctx has ended: this is how coming back avoids a replay.
 		if err := store.UpdateNotificationCursor(context.WithoutCancel(ctx), s.Fort, service, cursor); err != nil {
 			slog.Warn("notification cursor not saved", "service", service, "error", err)
 		}
-	}}, func(e notify.Event) {
+	}}, func(e domain.NotificationEvent) {
 		if ctx.Err() == nil {
 			u.hub.event(e)
 		}
@@ -194,7 +192,7 @@ func (s *Server) stream(ctx context.Context, u *user, service, url string) {
 		return
 	}
 	slog.Warn("notification stream failed", "service", service, "error", err)
-	if errors.Is(err, notify.ErrRefused) && !s.App {
+	if errors.Is(err, domain.ErrTokenRefused) && !s.App {
 		s.Auth.Refused(s.Fort, token, session)
 		s.users.check(u)
 	}

@@ -22,9 +22,16 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/discovery"
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
+	"github.com/Work-Fort/Scope/go/scope/internal/notify"
+	"github.com/Work-Fort/Scope/go/scope/internal/oidc"
+	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
+	"github.com/Work-Fort/Scope/go/scope/internal/server"
+	"github.com/Work-Fort/Scope/go/scope/internal/store"
 	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
+	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
 // app is a launch of an app: its host and what its WebView would send.
@@ -38,7 +45,17 @@ type app struct {
 
 func launch(t *testing.T, db string) *app {
 	a := &app{t: t, signed: make(chan error, 1)}
-	h, err := Start(context.Background(), Options{Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}, Database: db,
+	st, err := store.Open(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := Start(context.Background(), Options{Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}, Store: st, Identity: oidc.New(),
+		Ports: server.Ports{
+			Proxy:           proxy.New(proxy.DefaultLimits),
+			NewDiscovery:    func() server.Discovery { return discovery.New() },
+			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
+			CeremonyOrigins: wire.CeremonyOrigins,
+		},
 		SignedIn: func(_ string, err error) { a.signed <- err }, OpenURL: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)

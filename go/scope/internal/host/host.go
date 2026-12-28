@@ -2,8 +2,8 @@
 
 // Package host is the private backend of the desktop and mobile apps: the store,
 // the user's sign-in and the server, behind the loopback listener that only the
-// app's own WebView can use. Native code calls Start, then Bootstrap for every
-// page it opens.
+// app's own WebView can use. Native code starts it with native.Start, which
+// chooses the providers, then calls Bootstrap for every page it opens.
 package host
 
 import (
@@ -18,13 +18,15 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
 	"github.com/Work-Fort/Scope/go/scope/internal/server"
-	"github.com/Work-Fort/Scope/go/scope/internal/store"
 )
 
-// Options of a Host. Web and Database are required.
+// Options of a Host. Web, Store, Identity and Ports are required.
 type Options struct {
-	Web      fs.FS  // the shell's build
-	Database string // as in config.yaml; shared with the Rust apps
+	Web fs.FS // the shell's build
+	// Store becomes the Host's: Close closes it, and so does a failed Start.
+	Store    domain.Store
+	Identity account.IdentityProvider
+	Ports    server.Ports
 	// Fort is the one the shell shows; "": the active one, or "default".
 	Fort string
 	// OpenURL opens an http(s) address in the system's browser.
@@ -38,7 +40,7 @@ type Options struct {
 // Host runs until Close.
 type Host struct {
 	Options
-	db      *store.DB
+	db      domain.Store
 	account *account.Account
 	server  *server.Server
 	page    *loopback.Server
@@ -59,10 +61,8 @@ const (
 )
 
 func Start(ctx context.Context, o Options) (*Host, error) {
-	db, err := store.Open(ctx, o.Database)
-	if err != nil {
-		return nil, err
-	}
+	db := o.Store
+	var err error
 	if o.Fort == "" {
 		if o.Fort, err = db.ActiveFort(ctx); err != nil {
 			db.Close()
@@ -72,11 +72,11 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 	if o.Fort == "" {
 		o.Fort = "default"
 	}
-	h := &Host{Options: o, db: db, account: account.New(db), done: make(chan struct{})}
+	h := &Host{Options: o, db: db, account: account.New(db, o.Identity), done: make(chan struct{})}
 	if o.Secret != nil {
 		h.account.Secret = o.Secret
 	}
-	h.server = server.New(server.Options{Store: db, Auth: h.account, Fort: o.Fort, Web: o.Web, App: true, Lookup: h.fort})
+	h.server = server.New(server.Options{Ports: o.Ports, Store: db, Auth: h.account, Fort: o.Fort, Web: o.Web, App: true, Lookup: h.fort})
 	h.account.Changed = h.server.Forget
 	if h.page, err = loopback.Start(h.server, h.invoke, commands...); err != nil {
 		db.Close()

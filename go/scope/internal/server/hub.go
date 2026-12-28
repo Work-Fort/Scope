@@ -7,12 +7,11 @@ import (
 	"sync"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
-	"github.com/Work-Fort/Scope/go/scope/internal/notify"
 )
 
 // hub passes live changes on: the server's has the fort's services
-// ([]domain.TrackedService), each user's has their notify.Events and keeps their
-// badge counts.
+// ([]domain.TrackedService), each user's has their domain.NotificationEvents and
+// keeps their badge counts.
 type hub struct {
 	mu     sync.Mutex
 	subs   map[chan any]bool
@@ -58,7 +57,7 @@ func (h *hub) sendLocked(v any) {
 func (h *hub) services(s []domain.TrackedService) { h.send(s) }
 
 // event passes a notification event on; a badge only when it changed.
-func (h *hub) event(e notify.Event) {
+func (h *hub) event(e domain.NotificationEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if b := e.Badge; b != nil {

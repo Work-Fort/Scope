@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/discovery"
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
 )
@@ -247,7 +248,7 @@ func TestServicesThatGetNoToken(t *testing.T) {
 	svc := domain.TrackedService{Name: "x", BaseURL: "http://x", Connected: true, NotificationPath: &path}
 	want := func(want map[string]string) {
 		t.Helper()
-		s.state("one").Discovery.Set([]domain.TrackedService{svc})
+		s.state("one").Discovery.(*discovery.Discovery).Set([]domain.TrackedService{svc})
 		if got := s.wanted(); !reflect.DeepEqual(got, want) {
 			t.Errorf("%+v: %v", svc, got)
 		}
