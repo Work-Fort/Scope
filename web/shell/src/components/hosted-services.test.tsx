@@ -239,7 +239,7 @@ describe('Hosted services elsewhere', () => {
     const before = toasts().length;
     push([...fortWide, ...hosted.map((s) => ({ ...s, connected: false }))]);
     expect(toasts()).toHaveLength(before);
-    expect(banners().filter((b) => b.key.startsWith('disconnected:rt_'))).toEqual([]);
+    expect(banners().filter((b) => b.key.startsWith('disconnected:home:rt_'))).toEqual([]);
     push([{ ...fortWide[0], connected: false }, fortWide[1]]);
     expect(toasts()).toHaveLength(before + 1);
   });

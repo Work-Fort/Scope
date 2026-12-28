@@ -1,6 +1,35 @@
-import { describe, expect, it, vi } from 'vitest';
-import { handleShellWsMessage, services, subscribeServices } from './services';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const api = vi.hoisted(() => ({
+  fetchServices: vi.fn<(fort: string) => Promise<unknown>>(() => new Promise(() => {})),
+}));
+
+vi.mock('../lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/api')>()),
+  fetchServices: api.fetchServices,
+  fetchFortTheme: vi.fn(() => Promise.resolve(null)),
+}));
+vi.mock('./notifications', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./notifications')>()),
+  fetchNotifications: vi.fn(() => Promise.resolve()),
+}));
+// No shell WebSocket in tests.
+vi.mock('../lib/mobile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/mobile')>()),
+  isAndroid: () => true,
+}));
+
+import { banners, dismissBanner, isBannerDismissed } from './banners';
+import {
+  handleShellWsMessage,
+  refreshServices,
+  services,
+  startPolling,
+  stopPolling,
+  subscribeServices,
+} from './services';
 import { addNotification, notifications, unreadCount } from './notifications';
+import { dismissToast, toasts } from './toasts';
 
 const notif = (id: number) => ({
   id,
@@ -102,5 +131,125 @@ describe('subscribeServices', () => {
     expect(good).toHaveBeenCalled();
     offs.forEach((off) => off());
     spy.mockRestore();
+  });
+});
+
+describe('disconnect notices', () => {
+  const svc = (name: string, connected: boolean) => ({
+    name,
+    label: name[0].toUpperCase() + name.slice(1),
+    base_url: `http://${name}`,
+    connected,
+  });
+  const push = (fort: string, ...data: unknown[]) =>
+    handleShellWsMessage(fort, { type: 'services_changed', data });
+  const messages = (variant: string) =>
+    toasts().filter((t) => t.variant === variant).map((t) => t.message);
+  const bannerKeys = () => banners().map((b) => b.key).filter((k) => k.startsWith('disconnected:'));
+  const expectNoNotice = () => {
+    expect(messages('error')).toEqual([]);
+    expect(bannerKeys()).toEqual([]);
+  };
+
+  const reset = () => {
+    stopPolling();
+    for (const t of toasts()) dismissToast(t.id);
+  };
+  beforeEach(reset);
+  afterEach(reset);
+
+  it('shows one notice through repeated flaps and polls, and none after recovery', () => {
+    push('fort-a', svc('allot', true));
+    for (let i = 1; i <= 2; i++) {
+      for (let poll = 0; poll < 3; poll++) {
+        push('fort-a', svc('allot', false));
+        expect(messages('error')).toEqual(['Allot disconnected']);
+        expect(bannerKeys()).toEqual(['disconnected:fort-a:allot']);
+      }
+      push('fort-a', svc('allot', true));
+      expectNoNotice();
+      expect(messages('success')).toEqual(Array(i).fill('Allot reconnected'));
+    }
+  });
+
+  it('shows the notice again on a new outage after the user dismissed the last one', () => {
+    push('fort-a', svc('allot', true));
+    push('fort-a', svc('allot', false));
+    dismissToast(toasts()[0].id);
+    dismissBanner('disconnected:fort-a:allot');
+    push('fort-a', svc('allot', false));
+    expectNoNotice();
+
+    push('fort-a', svc('allot', true));
+    expect(isBannerDismissed('disconnected:fort-a:allot')).toBe(false);
+    push('fort-a', svc('allot', false));
+    expect(messages('error')).toEqual(['Allot disconnected']);
+    expect(bannerKeys()).toEqual(['disconnected:fort-a:allot']);
+  });
+
+  it('clears the notice of a service that left the catalog, and only that one', () => {
+    push('fort-a', svc('allot', true), svc('hive', true));
+    push('fort-a', svc('allot', false), svc('hive', false));
+    expect(bannerKeys()).toHaveLength(2);
+    push('fort-a', svc('hive', false));
+    expect(messages('error')).toEqual(['Hive disconnected']);
+    expect(bannerKeys()).toEqual(['disconnected:fort-a:hive']);
+
+    // Back in the catalog, it starts from an unknown state.
+    push('fort-a', svc('allot', true), svc('hive', false));
+    expect(messages('success')).toEqual([]);
+  });
+
+  it('clears the notices on a fort switch and when polling stops', () => {
+    startPolling('fort-a');
+    push('fort-a', svc('allot', true));
+    push('fort-a', svc('allot', false));
+    // The same fort again (e.g. after sign-in) keeps them.
+    startPolling('fort-a');
+    expect(bannerKeys()).toEqual(['disconnected:fort-a:allot']);
+
+    startPolling('fort-b');
+    expectNoNotice();
+
+    push('fort-b', svc('allot', true));
+    push('fort-b', svc('allot', false));
+    expect(bannerKeys()).toEqual(['disconnected:fort-b:allot']);
+    stopPolling();
+    expectNoNotice();
+
+    // Nothing is remembered: no transition from before the stop.
+    push('fort-b', svc('allot', true));
+    expect(messages('success')).toEqual([]);
+  });
+
+  it('keeps two forts with the same service name apart', () => {
+    push('fort-a', svc('allot', true));
+    // A first sighting in another fort is no transition of the first.
+    push('fort-b', svc('allot', false));
+    expectNoNotice();
+    push('fort-b', svc('allot', true));
+    push('fort-a', svc('allot', false));
+    push('fort-b', svc('allot', false));
+    expect(messages('error')).toHaveLength(2);
+    expect(bannerKeys()).toEqual(['disconnected:fort-a:allot', 'disconnected:fort-b:allot']);
+
+    push('fort-b', svc('allot', true));
+    expect(messages('error')).toHaveLength(1);
+    expect(bannerKeys()).toEqual(['disconnected:fort-a:allot']);
+    push('fort-b');
+    expect(bannerKeys()).toEqual(['disconnected:fort-a:allot']);
+    push('fort-a', svc('allot', true));
+    expectNoNotice();
+  });
+
+  it('shares its state between polls and pushes of one fort', async () => {
+    push('fort-a', svc('allot', true));
+    api.fetchServices.mockResolvedValueOnce({ fort: 'fort-a', services: [svc('allot', false)], conflicts: [] });
+    await refreshServices('fort-a');
+    expect(messages('error')).toEqual(['Allot disconnected']);
+    expect(bannerKeys()).toEqual(['disconnected:fort-a:allot']);
+    expect(services()[0].connected).toBe(false);
+    push('fort-a', svc('allot', true));
+    expectNoNotice();
   });
 });
