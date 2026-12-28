@@ -64,6 +64,10 @@ restart WorkFort.
   sound for Flow there, or WorkFort can't play one, the notification server is asked for its sound instead.
 - **Review** is a window of its own with the full command, the program, the folder, the warnings and the script. Approve
   works a second after the request appears, so that a click or key meant for something else can't approve.
+- **A script has colours** if its `#!` line, or else the program that runs it, says that it is sh, bash, zsh, fish, Python
+  or another language that WorkFort knows. They only help reading, and can be wrong: the text is the same with and
+  without them. A script in another language, or of more than 100,000 characters, stays plain. Nothing is loaded from the
+  network for this.
 - **Closing a notification or the window only puts the request off.** It stays in the list: "Sudo Requests" in the tray
   menu, or "Show" on the note in the main window.
 - After signing in, several waiting requests get one notification, which opens the list.

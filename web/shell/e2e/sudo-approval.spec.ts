@@ -153,17 +153,128 @@ test('what an agent wrote is plain text with its hidden characters shown', async
   expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
 });
 
+const SCRIPTS: Record<string, { script: string; executable: string }> = {
+  bash: { executable: '/usr/bin/bash', script: '#!/bin/bash\nset -euo pipefail\n# Move the logs\nif [ -d /srv/logs ]; then\n  rsync -a "/var/log/nginx/" /srv/logs/\nfi\n' },
+  fish: { executable: '/usr/bin/fish', script: '#!/usr/bin/fish\n# Move the logs\nif test -d /srv/logs\n  rsync -a "/var/log/nginx/" /srv/logs/\nend\n' },
+  python: { executable: '/usr/bin/env', script: '#!/usr/bin/env python3\n# Move the logs\nimport shutil\nif True:\n    shutil.move("/var/log/nginx", "/srv/logs")\n' },
+};
+const token = (page: Page, kind: string) => page.locator(`[data-script] .void-tok-${kind}`);
+
+for (const [language, { script, executable }] of Object.entries(SCRIPTS)) {
+  for (const scheme of ['dark', 'light']) {
+    test(`a ${language} script has colours that can be read, from our own files (${scheme})`, async ({ page, baseURL }) => {
+      const elsewhere: string[] = [];
+      page.on('request', (r) => {
+        if (!r.url().startsWith(baseURL!) && !/^(data|blob):/.test(r.url())) elsewhere.push(r.url());
+      });
+      await open(page, [request('a', { script, executable })], review('a'), scheme);
+      await expect(token(page, 'comment').filter({ hasText: 'Move the logs' })).toHaveCount(1);
+      await expect(token(page, 'keyword').filter({ hasText: 'if' }).first()).toBeVisible();
+      await expect(token(page, 'string').filter({ hasText: '/var/log/nginx' }).first()).toBeVisible();
+      const region = page.getByRole('region', { name: 'Script' });
+      expect(await region.evaluate((el) => el.textContent)).toBe(script);
+      const contrasts = await region.evaluate((el) => {
+        const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+        const rgb = (color: string, under?: string) => {
+          canvas.clearRect(0, 0, 1, 1);
+          for (const c of under ? [under, color] : [color]) {
+            canvas.fillStyle = c;
+            canvas.fillRect(0, 0, 1, 1);
+          }
+          return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+        };
+        const light = (c: number[]) => {
+          const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const back = light(rgb(getComputedStyle(el).backgroundColor, getComputedStyle(document.body).backgroundColor));
+        return [...el.querySelectorAll('[class^=void-tok-]')].map((t) => {
+          const front = light(rgb(getComputedStyle(t).color));
+          return { kind: t.className, ratio: (Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05) };
+        });
+      });
+      expect(contrasts.length).toBeGreaterThan(3);
+      expect(contrasts.filter((c) => c.ratio < 4.5)).toEqual([]);
+      expect(elsewhere).toEqual([]);
+    });
+  }
+}
+
+test('colours change nothing about what a hostile script shows', async ({ page }) => {
+  const script = '#!/bin/bash\necho "<img src=x onerror=window.__pwned=1> \u202egnp\u200b\u200b שלום" # <b>שלום</b>\r\n';
+  await open(page, [request('a', { script, executable: '/usr/bin/bash' })], review('a'));
+  const region = page.getByRole('region', { name: 'Script' });
+  await expect(token(page, 'string').first()).toBeVisible();
+  expect(await region.evaluate((el) => el.textContent)).toBe(
+    '#!/bin/bash\necho "<img src=x onerror=window.__pwned=1> ⟨U+202E⟩gnp⟨U+200B⟩⟨U+200B⟩ שלום" # <b>שלום</b>⟨U+000D⟩\n',
+  );
+  await expect(page.locator('.sudo-window img, .sudo-window b')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
+});
+
+test('right-to-left letters stay in the order in which they were written', async ({ page }) => {
+  const line = 'echo "שלום" # שלום\n';
+  const scripts = [request('a', { script: `#!/bin/bash\n${line}`, executable: '/usr/bin/bash' }), request('b', { script: `#!/usr/bin/awk\n${line}`, executable: '/usr/bin/awk' })];
+  for (const [r, pieces] of [[scripts[0], 2], [scripts[1], 0]] as const) {
+    await open(page, [r], review(r.id));
+    await expect(page.locator('[data-script] [class^=void-tok-]').filter({ hasText: 'שלום' })).toHaveCount(pieces);
+    const lefts = await page.getByRole('region', { name: 'Script' }).evaluate((el) => {
+      const out: number[] = [];
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const text = walk.currentNode as Text;
+        for (const { index } of text.data.matchAll(/[א-ת]/g)) {
+          const range = document.createRange();
+          range.setStart(text, index);
+          range.setEnd(text, index + 1);
+          out.push(range.getBoundingClientRect().left);
+        }
+      }
+      return out;
+    });
+    expect(lefts).toHaveLength(8);
+    expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+  }
+});
+
+test('a script stays plain and can be answered when its language is unknown or the highlighter fails', async ({ page }) => {
+  let refused = 0;
+  await page.route(/highlight-worker/, (r) => {
+    refused += 1;
+    return refused === 1 ? r.abort() : r.continue();
+  });
+  const unknown = '#!/usr/bin/awk -f\nBEGIN { print "x" } # note\n';
+  await open(page, [request('a', { script: SCRIPTS.bash.script }), request('b', { script: unknown, executable: '/usr/bin/awk' })], review('a'));
+  const region = page.getByRole('region', { name: 'Script' });
+  for (const [id, script] of [['a', SCRIPTS.bash.script], ['b', unknown]]) {
+    await page.evaluate((id) => {
+      const w = window as any;
+      w.__sudo.view = { kind: 'review', id, from_list: false };
+      w.__sudoChanged();
+    }, id);
+    await expect.poll(() => region.evaluate((el) => el.textContent)).toBe(script);
+    await page.clock.runFor(1_100);
+    await expect(page.locator('[data-script] [class^=void-tok-]')).toHaveCount(0);
+    await approve(page).click();
+  }
+  expect(await answers(page)).toEqual([['a', true], ['b', true]]);
+  expect(refused).toBeGreaterThan(1);
+});
+
 const MIB = 1024 * 1024;
 const LARGEST: Record<string, string> = {
   'many lines': '#!/bin/sh\n' + 'echo "a line of a script"\n'.repeat(40_000),
   'one line': '#!/bin/sh\n' + 'x '.repeat(MIB / 2 - 10),
   'only hidden characters': '#!/bin/sh\n' + '\u0001'.repeat(MIB - 20),
   'hidden characters between others': '#!/bin/sh\n' + 'a\u0001'.repeat(MIB / 2 - 10),
+  // About the most that gets colours.
+  'coloured code': '#!/bin/bash\n' + 'echo "a line" # of a script\n'.repeat(3_500),
 };
 for (const [name, script] of Object.entries(LARGEST)) {
-  test(`Review stays usable with 1 MiB of ${name}`, async ({ page }) => {
+  test(`Review stays usable with a large script: ${name}`, async ({ page }) => {
     await open(page, [request('a', { script, details: script })], review('a'));
-    await expect(page.getByRole('region', { name: 'Script' })).toContainText('#!/bin/sh', { timeout: 20_000 });
+    await expect(page.getByRole('region', { name: 'Script' })).toContainText(script.split('\n')[0], { timeout: 20_000 });
+    if (name === 'coloured code') await expect(token(page, 'comment')).toHaveCount(3_501, { timeout: 20_000 });
     const started = Date.now();
     await page.getByRole('region', { name: 'Script' }).evaluate((el) => {
       el.scrollTop = el.scrollHeight;
@@ -326,6 +437,10 @@ if (dir) {
         'The script contains control or invisible characters',
       ],
     })], review('a')],
+    ...Object.fromEntries(Object.entries(SCRIPTS).map(([language, { script, executable }]) => [
+      `script-${language}`,
+      [[request('a', { argv: [executable, '/var/lib/workfort-sudo-approver/requests/5c1d/script'], executable, script, is_script: true })], review('a')],
+    ])),
     list: [[
       request('a', { created_at: NOW - 7_400_000 }),
       request('b', { command: '/usr/bin/bash /var/lib/workfort-sudo-approver/requests/5c1d/script --verbose', is_script: true, warnings: 2, expires_at: NOW + 245_000 }),
@@ -339,6 +454,7 @@ if (dir) {
         await open(page, requests, view, scheme);
         await expect(page.locator('h1')).toBeVisible();
         await page.clock.runFor(1_100);
+        if (name.startsWith('script')) await expect(token(page, 'comment').first()).toBeVisible();
         if ((view as any).kind === 'review') await expect(approve(page)).toHaveJSProperty('disabled', false);
         await page.screenshot({ path: `${dir}/sudo-${name}-${scheme}.png` });
       });

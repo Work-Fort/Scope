@@ -17,6 +17,7 @@ import '@voidable/theme/themes/paper.css';
 import '@voidable/theme/themes/void.css';
 import '@voidable/theme/skins/loft.css';
 import '@voidable/theme/skins/slab.css';
+import '@voidable/highlight/styles.css';
 import '../global.css';
 import './sudo.css';
 import { startHost } from '../lib/host';

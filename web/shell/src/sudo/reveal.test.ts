@@ -13,7 +13,7 @@ describe('reveal', () => {
       for (const mode of ['text', 'line'] as const) {
         expect(reveal(`a${c}b`, mode)).toEqual([
           { text: 'a', hidden: false },
-          { text: `⟨U+${name}⟩`, hidden: true },
+          { text: `⟨U+${name}⟩`, hidden: true, raw: c.length },
           { text: 'b', hidden: false },
         ]);
       }
