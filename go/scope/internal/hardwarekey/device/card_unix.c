@@ -3,6 +3,8 @@
 
 #include "card_unix.h"
 
+#include <stddef.h>
+
 #ifdef __APPLE__
 
 #include <PCSC/winscard.h>
@@ -25,7 +27,6 @@ int hk_pcsc_load(void) { return 1; }
 
 #include <dlfcn.h>
 #include <pthread.h>
-#include <stddef.h>
 
 // The types of pcsc-lite's winscard.h, whose ABI is stable within libpcsclite.so.1.
 typedef long code;

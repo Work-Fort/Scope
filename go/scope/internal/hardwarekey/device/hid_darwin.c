@@ -116,7 +116,7 @@ static int next(hk_hid *hid, uint8_t *report) {
 int hk_hid_read(hk_hid *hid, uint8_t *report) {
 	if (next(hid, report))
 		return 1;
-	CFRunLoopRunResult ran = CFRunLoopRunInMode(MODE, 0.1, true);
+	SInt32 ran = CFRunLoopRunInMode(MODE, 0.1, true);
 	if (next(hid, report))
 		return 1;
 	// Without a device to serve, the run loop returns at once.
