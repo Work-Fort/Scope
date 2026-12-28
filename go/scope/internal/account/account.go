@@ -103,11 +103,11 @@ func (a *Account) listen(redirect, state string, onCallback func(string)) error 
 	if err != nil || u.Scheme == "" {
 		return errors.New("invalid redirect_uri")
 	}
-	if u.Scheme != "http" {
-		return nil // workfort://auth/callback comes from the system
+	if redirect == "workfort://auth/callback" {
+		return nil // comes from the system
 	}
-	if u.Hostname() != "127.0.0.1" || u.Port() == "" {
-		return errors.New("redirect_uri must be http://127.0.0.1:<port>")
+	if u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" {
+		return errors.New("redirect_uri must be http://127.0.0.1:<port> or workfort://auth/callback")
 	}
 	a.CancelLogin()
 	ln, err := net.Listen("tcp", u.Host)
@@ -288,6 +288,8 @@ func (a *Account) Fort(ctx context.Context, name string) (domain.Fort, error) {
 	f := domain.Fort{Name: name, Services: []domain.ServiceConfig{}}
 	if s.PylonURL != "" {
 		f.Pylon = &s.PylonURL
+	} else if s.ServerURL != "" { // stored before forts had a Pylon
+		f.Services = append(f.Services, domain.ServiceConfig{URL: s.ServerURL})
 	}
 	return f, nil
 }
@@ -369,18 +371,22 @@ func (a *Account) needsRefresh(fort string, s *domain.OIDCSession) bool {
 // ServiceToken: Sharkfin has a session token of its own; the OIDC token goes to
 // the fort-wide services Pylon lists.
 func (a *Account) ServiceToken(ctx context.Context, fort string, svc domain.TrackedService, h http.Header) string {
-	if !svc.MayGetUserToken() {
+	if svc.Hosted() {
 		return ""
 	}
 	s := a.Stored(ctx, fort)
 	if s == nil {
 		return ""
 	}
+	// The address that gave us the session gets it back, however it was found.
 	if svc.Name == domain.SharkfinService || strings.TrimRight(svc.BaseURL, "/") == strings.TrimRight(s.ServerURL, "/") {
 		if strings.TrimRight(svc.BaseURL, "/") != strings.TrimRight(s.ServerURL, "/") {
 			return "" // it moved: its new address has not given us this session
 		}
 		return sessionToken(s)
+	}
+	if !svc.MayGetUserToken() {
+		return ""
 	}
 	return a.Token(ctx, fort, h)
 }

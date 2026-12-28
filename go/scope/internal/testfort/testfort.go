@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package testfort is a whole fort on one address for tests: Pylon, the OIDC
+// provider, the sign-in service (Passport), Sharkfin and one more service.
+package testfort
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// Seen is one request that reached a service.
+type Seen struct {
+	Method, Path, Bearer, Cookie, Probe, Body string
+	// Leaked: a secret of the loopback listener came along.
+	Leaked bool
+}
+
+const Cookie = "better-auth.session_token="
+
+type Fort struct {
+	*httptest.Server
+	mu        sync.Mutex
+	codes     map[string]url.Values
+	sessions  map[string]bool // tokens that the services take
+	cookies   map[string]bool
+	refresh   map[string]bool
+	requests  []Seen
+	streams   []chan string
+	origins   []string
+	next      int
+	Exchanges int
+	// TokenLife is the lifetime of the OIDC tokens it gives out.
+	TokenLife time.Duration
+}
+
+func jwt(name string, life time.Duration) string {
+	part := func(v any) string { b, _ := json.Marshal(v); return base64.RawURLEncoding.EncodeToString(b) }
+	return part(map[string]string{"alg": "none"}) + "." + part(map[string]any{"sub": name, "exp": time.Now().Add(life).Unix()}) + ".x"
+}
+
+func send(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func New(t *testing.T) *Fort {
+	f := &Fort{codes: map[string]url.Values{}, sessions: map[string]bool{}, cookies: map[string]bool{}, refresh: map[string]bool{},
+		TokenLife: time.Hour, origins: []string{"https://one.example"}}
+	mux := http.NewServeMux()
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	mux.HandleFunc("GET /api/discovery", func(w http.ResponseWriter, r *http.Request) {
+		send(w, map[string]any{"fort": "test", "oidc": map[string]any{
+			"issuer_url": f.URL, "client_id": "scope-app", "scopes": []string{"openid", "profile"}}})
+	})
+	mux.HandleFunc("GET /api/services", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		origins := f.origins
+		f.mu.Unlock()
+		send(w, map[string]any{"services": []any{
+			map[string]any{"name": "sharkfin", "label": "Sharkfin", "route": "/chat", "base_url": f.URL + "/sf", "ui": true, "connected": true,
+				"notification_path": "/api/v1/notifications/subscribe", "ceremony_origins": origins},
+			map[string]any{"name": "admin-only", "label": "Admin", "route": "/a", "base_url": f.URL + "/sf", "connected": true, "admin_only": true},
+			map[string]any{"name": "hosted", "label": "Hosted", "route": "/h", "base_url": f.URL + "/sf", "connected": true, "project_id": "prj_1"},
+		}})
+	})
+	mux.HandleFunc("GET /api/theme", func(w http.ResponseWriter, r *http.Request) {
+		send(w, map[string]any{"theme": "reef"})
+	})
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		send(w, map[string]any{"issuer": f.URL, "authorization_endpoint": f.URL + "/authorize", "token_endpoint": f.URL + "/token"})
+	})
+	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		f.mu.Lock()
+		f.next++
+		code := fmt.Sprintf("code-%d", f.next)
+		f.codes[code] = q
+		f.mu.Unlock()
+		http.Redirect(w, r, q.Get("redirect_uri")+"?"+url.Values{"code": {code}, "state": {q.Get("state")}}.Encode(), http.StatusFound)
+	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.Exchanges++
+		f.next++
+		ok := false
+		if r.Form.Get("grant_type") == "refresh_token" {
+			ok = f.refresh[r.Form.Get("refresh_token")]
+			delete(f.refresh, r.Form.Get("refresh_token"))
+		} else {
+			asked, known := f.codes[r.Form.Get("code")]
+			delete(f.codes, r.Form.Get("code"))
+			sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+			ok = known && asked.Get("code_challenge_method") == "S256" &&
+				asked.Get("code_challenge") == base64.RawURLEncoding.EncodeToString(sum[:]) &&
+				asked.Get("redirect_uri") == r.Form.Get("redirect_uri") && asked.Get("client_id") == r.Form.Get("client_id")
+		}
+		if !ok {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		id, refresh := jwt(fmt.Sprint("id-", f.next), f.TokenLife), fmt.Sprint("refresh-", f.next)
+		f.sessions[id], f.refresh[refresh] = true, true
+		send(w, map[string]any{"id_token": id, "access_token": "access-jwt", "refresh_token": refresh, "token_type": "Bearer"})
+	})
+	valid := func(r *http.Request) string {
+		c, err := r.Cookie("better-auth.session_token")
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if err != nil || !f.cookies[c.Value] {
+			return ""
+		}
+		return c.Value
+	}
+	mux.HandleFunc("GET /passport/v1/token", func(w http.ResponseWriter, r *http.Request) {
+		if name := valid(r); name != "" {
+			send(w, map[string]any{"token": "sf-" + name})
+			return
+		}
+		http.Error(w, "no session", http.StatusUnauthorized)
+	})
+	mux.HandleFunc("GET /passport/v1/get-session", func(w http.ResponseWriter, r *http.Request) {
+		name := valid(r)
+		if name == "" {
+			send(w, nil)
+			return
+		}
+		role := "user"
+		if strings.HasPrefix(name, "admin") {
+			role = "admin"
+		}
+		send(w, map[string]any{"session": map[string]any{"id": "s"}, "user": map[string]any{"id": "u", "role": role}})
+	})
+	mux.HandleFunc("/sf/api/v1/auth/session", func(w http.ResponseWriter, r *http.Request) {
+		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		who := map[string]any{"id": "u", "username": "tester", "role": "admin"}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch {
+		case !f.sessions[bearer]:
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case r.Method == "POST":
+			f.next++
+			token := fmt.Sprintf("sf-session-%d", f.next)
+			f.sessions[token] = true
+			send(w, map[string]any{"token": token, "expires_at": "2099-01-01T00:00:00Z", "identity": who})
+		case r.Method == "DELETE":
+			delete(f.sessions, bearer)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			send(w, map[string]any{"auth_method": "session", "expires_at": "2099-01-01T00:00:00Z", "identity": who})
+		}
+	})
+	mux.HandleFunc("GET /sf/api/v1/notifications/subscribe", func(w http.ResponseWriter, r *http.Request) {
+		if !f.authed(w, r, "") {
+			return
+		}
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		frames := make(chan string, 16)
+		f.mu.Lock()
+		f.streams = append(f.streams, frames)
+		f.mu.Unlock()
+		gone := make(chan struct{})
+		go func() {
+			defer close(gone)
+			for {
+				if _, _, err := c.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+		for {
+			select {
+			case m := <-frames:
+				c.WriteMessage(websocket.TextMessage, []byte(m))
+			case <-gone:
+				return
+			}
+		}
+	})
+	mux.HandleFunc("GET /sf/api/v1/ws", func(w http.ResponseWriter, r *http.Request) {
+		if !f.authed(w, r, "") {
+			return
+		}
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			kind, data, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			if string(data) == "bye" {
+				c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4321, "done"), time.Now().Add(time.Second))
+				return
+			}
+			c.WriteMessage(kind, data)
+		}
+	})
+	mux.HandleFunc("GET /sf/api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		if !f.authed(w, r, "") {
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: first\n\n")
+		http.NewResponseController(w).Flush()
+		<-r.Context().Done() // the first event must not wait for the end
+	})
+	mux.HandleFunc("GET /sf/api/v1/moved", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://storage.example/f?sig=1", http.StatusFound)
+	})
+	mux.HandleFunc("/sf/", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen := string(body)
+		if len(seen) > 1<<10 {
+			seen = fmt.Sprintf("%d %x", len(body), sha256.Sum256(body))
+		}
+		if !f.authed(w, r, seen) {
+			return
+		}
+		w.Header().Set("X-Upload", "kept")
+		w.Header().Set("Content-Type", "text/plain")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+		}
+		if r.Method != http.MethodHead {
+			fmt.Fprintf(w, "%s %s %s", r.Method, r.URL.RequestURI(), seen)
+		}
+	})
+	f.Server = httptest.NewServer(mux)
+	t.Cleanup(func() { f.CloseClientConnections(); f.Close() })
+	return f
+}
+
+func (f *Fort) authed(w http.ResponseWriter, r *http.Request, body string) bool {
+	s := Seen{Method: r.Method, Path: r.URL.RequestURI(), Bearer: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "),
+		Cookie: r.Header.Get("Cookie"), Probe: r.Header.Get("X-Probe"), Body: body}
+	for name, values := range r.Header {
+		all := strings.ToLower(name + strings.Join(values, " "))
+		s.Leaked = s.Leaked || strings.Contains(all, "x-workfort-") || strings.Contains(all, "workfort-token.") || strings.Contains(all, "workfort_loopback")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, s)
+	if !f.sessions[s.Bearer] {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	return true
+}
+
+// SignIn makes a Passport session and returns its Cookie header. Names that
+// start with admin are administrators.
+func (f *Fort) SignIn(name string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cookies[name], f.sessions["sf-"+name] = true, true
+	return Cookie + name
+}
+
+// Take returns the requests since the last call, without the background's.
+func (f *Fort) Take() (out []Seen) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.requests {
+		if !strings.Contains(r.Path, "/notifications/subscribe") {
+			out = append(out, r)
+		}
+	}
+	f.requests = nil
+	return out
+}
+
+// Revoke ends every session and token.
+func (f *Fort) Revoke() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	clear(f.sessions)
+	clear(f.cookies)
+	clear(f.refresh)
+}
+
+// SetOrigins changes what is registered for hardware-key ceremonies.
+func (f *Fort) SetOrigins(o ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.origins = o
+}
+
+// Notify sends a frame on every open notification stream and says how many.
+func (f *Fort) Notify(frame string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.streams {
+		c <- frame
+	}
+	return len(f.streams)
+}
+
+func (f *Fort) Exchanged() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Exchanges
+}

@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package host is the private backend of the desktop and mobile apps: the store,
+// the user's sign-in and the server, behind the loopback listener that only the
+// app's own WebView can use. Native code calls Start, then Bootstrap for every
+// page it opens.
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/url"
+	"strings"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/account"
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
+	"github.com/Work-Fort/Scope/go/scope/internal/server"
+	"github.com/Work-Fort/Scope/go/scope/internal/store"
+)
+
+// Options of a Host. Web and Database are required.
+type Options struct {
+	Web      fs.FS  // the shell's build
+	Database string // as in config.yaml; shared with the Rust apps
+	// Fort is the one the shell shows; "": the active one, or "default".
+	Fort string
+	// OpenURL opens an http(s) address in the system's browser.
+	OpenURL func(url string) error
+	// SignedIn tells native code that a sign-in from the browser ended; nil is fine.
+	SignedIn func(fort string, err error)
+	// Secret: see account.Account.
+	Secret func(issuer string) string
+}
+
+// Host runs until Close.
+type Host struct {
+	Options
+	db      *store.DB
+	account *account.Account
+	server  *server.Server
+	page    *loopback.Server
+	ctx     context.Context
+	stop    context.CancelFunc
+	done    chan struct{}
+}
+
+// commands are all that the page can ask of native code.
+var commands = []string{"get_oidc_session", "start_fort_login", "complete_oidc_callback", "check_oidc_session",
+	"oidc_logout", "cancel_oidc_loopback", "open_external_url"}
+
+func Start(ctx context.Context, o Options) (*Host, error) {
+	db, err := store.Open(ctx, o.Database)
+	if err != nil {
+		return nil, err
+	}
+	if o.Fort == "" {
+		if o.Fort, err = db.ActiveFort(ctx); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	if o.Fort == "" {
+		o.Fort = "default"
+	}
+	h := &Host{Options: o, db: db, account: account.New(db), done: make(chan struct{})}
+	if o.Secret != nil {
+		h.account.Secret = o.Secret
+	}
+	h.server = server.New(server.Options{Store: db, Auth: h.account, Fort: o.Fort, Web: o.Web, App: true, Lookup: h.fort})
+	h.account.Changed = h.server.Forget
+	if h.page, err = loopback.Start(h.server, h.invoke, commands...); err != nil {
+		db.Close()
+		return nil, err
+	}
+	h.ctx, h.stop = context.WithCancel(context.WithoutCancel(ctx))
+	go func() { h.server.Run(h.ctx); close(h.done) }()
+	return h, nil
+}
+
+// Bootstrap is what native code needs to open the page, once.
+func (h *Host) Bootstrap() loopback.Bootstrap { return h.page.Bootstrap() }
+
+func (h *Host) Close() error {
+	h.account.CancelLogin()
+	err := h.page.Close()
+	h.stop()
+	<-h.done
+	return errors.Join(err, h.db.Close())
+}
+
+// fort: tokens go to the addresses the user signed in at, not to ones that were
+// configured since.
+func (h *Host) fort(ctx context.Context, name string) (domain.Fort, error) {
+	f, err := h.account.Fort(ctx, name)
+	if errors.Is(err, domain.ErrNotFound) {
+		return h.db.GetFort(ctx, name)
+	}
+	return f, err
+}
+
+// Complete takes a workfort:// callback that the system gave native code.
+func (h *Host) Complete(ctx context.Context, fort, callback string) error {
+	_, err := h.account.CompleteLogin(ctx, fort, callback)
+	return err
+}
+
+// view is what the page sees of a sign-in: never a token.
+type view struct {
+	Fort               string          `json:"fort_name"`
+	Server             string          `json:"server_url"`
+	Pylon              *string         `json:"pylon_url"`
+	Issuer             string          `json:"issuer_url"`
+	Client             string          `json:"client_id"`
+	Redirect           string          `json:"redirect_uri"`
+	HasSession         bool            `json:"has_session"`
+	ExpiresAt          *string         `json:"expires_at"`
+	Identity           json.RawMessage `json:"identity"`
+	LastNotificationID int64           `json:"last_notification_id"`
+}
+
+func viewOf(s *domain.OIDCSession) *view {
+	if s == nil {
+		return nil
+	}
+	v := &view{Fort: s.FortName, Server: s.ServerURL, Issuer: s.IssuerURL, Client: s.ClientID, Redirect: s.RedirectURI,
+		HasSession: s.SessionToken != "", LastNotificationID: s.LastNotificationID}
+	if s.PylonURL != "" {
+		v.Pylon = &s.PylonURL
+	}
+	if s.ExpiresAt != "" {
+		v.ExpiresAt = &s.ExpiresAt
+	}
+	if json.Valid([]byte(s.IdentityJSON)) {
+		v.Identity = json.RawMessage(s.IdentityJSON)
+	}
+	return v
+}
+
+func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) (any, error) {
+	var a struct {
+		Fort     string `json:"fort"`
+		FortURL  string `json:"fortUrl"`
+		Redirect string `json:"redirectUri"`
+		Callback string `json:"callbackUrl"`
+		URL      string `json:"url"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &a) != nil {
+		return nil, errors.New("invalid arguments")
+	}
+	if a.Fort == "" {
+		a.Fort = h.Fort
+	}
+	switch command {
+	case "get_oidc_session":
+		s, err := h.db.OIDCSession(ctx, a.Fort)
+		return viewOf(s), err
+	case "check_oidc_session":
+		s, valid, err := h.account.CheckSession(ctx, a.Fort)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"authenticated": valid, "expires_at": nil, "identity": nil}
+		if valid {
+			v := viewOf(s)
+			out["expires_at"], out["identity"] = v.ExpiresAt, v.Identity
+		}
+		return out, nil
+	case "start_fort_login":
+		authURL, state, err := h.account.StartLogin(ctx, a.Fort, a.FortURL, a.Redirect, func(callback string) {
+			err := h.Complete(h.ctx, a.Fort, callback)
+			if h.SignedIn != nil {
+				h.SignedIn(a.Fort, err)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"status": "ready", "auth_url": authURL, "state": state}, nil
+	case "complete_oidc_callback":
+		s, err := h.account.CompleteLogin(ctx, a.Fort, a.Callback)
+		return viewOf(s), err
+	case "oidc_logout":
+		return nil, h.account.Logout(ctx, a.Fort)
+	case "cancel_oidc_loopback":
+		h.account.CancelLogin()
+		return nil, nil
+	case "open_external_url":
+		u, err := url.Parse(strings.TrimSpace(a.URL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, errors.New("only http(s) URLs can be opened")
+		}
+		if h.OpenURL == nil {
+			return nil, errors.New("no browser")
+		}
+		return nil, h.OpenURL(u.String())
+	}
+	return nil, errors.New("unknown command")
+}
