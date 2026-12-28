@@ -564,7 +564,12 @@ impl NotificationSubscriber {
         let (ws_stream, _resp) =
             tokio_tungstenite::connect_async_tls_with_config(req, None, false, Some(connector))
                 .await
-                .map_err(|e| crate::Error::Other(format!("ws connect error: {e}")))?;
+                .map_err(|e| match &e {
+                    tungstenite::Error::Http(resp) if resp.status().as_u16() == 401 => {
+                        crate::Error::Unauthorized(format!("ws connect error: {e}"))
+                    }
+                    _ => crate::Error::Other(format!("ws connect error: {e}")),
+                })?;
 
         let (mut write, mut read) = ws_stream.split();
 

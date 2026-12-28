@@ -10,6 +10,10 @@ pub struct Config {
     pub listen: String,
     #[serde(default = "default_database")]
     pub database: String,
+    /// The origin browsers open Scope at (`https://scope.example.com`), for a
+    /// reverse proxy that changes `Host`. Requests from other origins can't use
+    /// the signed-in user's session. Without it, the request's own host counts.
+    pub public_origin: Option<String>,
     #[serde(default)]
     pub forts: HashMap<String, FortYaml>,
 }
@@ -72,6 +76,7 @@ impl Config {
             return Ok(Self {
                 listen: default_listen(),
                 database: default_database(),
+                public_origin: None,
                 forts: HashMap::new(),
             });
         }
@@ -128,6 +133,7 @@ mod tests {
         let yaml = r#"
 listen: "0.0.0.0:8080"
 database: "/tmp/test.db"
+public_origin: "https://scope.acme.workfort.dev"
 forts:
   local:
     local: true
@@ -145,6 +151,10 @@ forts:
         let config = Config::load_from(tmp.path().to_str().unwrap()).unwrap();
         assert_eq!(config.listen, "0.0.0.0:8080");
         assert_eq!(config.database, "/tmp/test.db");
+        assert_eq!(
+            config.public_origin.as_deref(),
+            Some("https://scope.acme.workfort.dev")
+        );
 
         let passports = config.passport_urls();
         assert_eq!(passports.len(), 1);

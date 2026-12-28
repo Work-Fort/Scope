@@ -44,14 +44,13 @@ async fn scope(pylon: Option<String>) -> String {
     let state = Arc::new(AppState {
         store,
         discovery: Arc::new(scope_core::infra::discovery::ServiceDiscovery::new()),
-        notify_tx: broadcast::channel(4).0,
-        read_tx: broadcast::channel(4).0,
         services_tx: broadcast::channel(4).0,
-        badges: Default::default(),
-        badge_tx: broadcast::channel(4).0,
+        users: Default::default(),
         proxy: ProxyHandler::new(),
         tokens: Mutex::new(tokens),
         passport_urls: Mutex::new(HashMap::new()),
+        sign_in: crate::routes::proxy::sign_in_client(),
+        public_origin: None,
         metrics: Default::default(),
     });
     let app = Router::new()

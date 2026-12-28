@@ -126,14 +126,13 @@ async fn setup_state() -> (String, Arc<AtomicUsize>, Arc<AppState>) {
     let state = Arc::new(AppState {
         store: scope_core::open_store(":memory:").await.unwrap(),
         discovery,
-        notify_tx: broadcast::channel(4).0,
-        read_tx: broadcast::channel(4).0,
         services_tx: broadcast::channel(4).0,
-        badges: Default::default(),
-        badge_tx: broadcast::channel(4).0,
+        users: Default::default(),
         proxy: ProxyHandler::new(),
         tokens: Default::default(),
         passport_urls: Mutex::new(HashMap::from([("default".to_string(), passport)])),
+        sign_in: crate::routes::proxy::sign_in_client(),
+        public_origin: None,
         metrics: Default::default(),
     });
     let app = Router::new()

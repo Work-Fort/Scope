@@ -3,16 +3,14 @@
 use super::{build_app, metrics};
 use crate::state::AppState;
 use axum::{http::StatusCode, routing::get, Router};
-use futures_util::StreamExt;
 use scope_core::domain::{Fort, Store};
 use scope_core::infra::proxy::ProxyHandler;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, Mutex};
 
-async fn serve(app: Router) -> String {
+pub(crate) async fn serve(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -25,20 +23,19 @@ fn state(store: Arc<dyn Store>) -> Arc<AppState> {
     Arc::new(AppState {
         store,
         discovery: Arc::new(scope_core::infra::discovery::ServiceDiscovery::new()),
-        notify_tx: broadcast::channel(4).0,
-        read_tx: broadcast::channel(4).0,
         services_tx: broadcast::channel(4).0,
-        badges: Default::default(),
-        badge_tx: broadcast::channel(4).0,
+        users: Default::default(),
         proxy: ProxyHandler::new(),
         tokens: Default::default(),
         passport_urls: Mutex::new(HashMap::new()),
+        sign_in: crate::routes::proxy::sign_in_client(),
+        public_origin: None,
         metrics: Default::default(),
     })
 }
 
 /// A SPA dir whose `index.html` answers every unknown path.
-fn spa_dir() -> String {
+pub(crate) fn spa_dir() -> String {
     let dir = std::env::temp_dir().join(format!(
         "scope-server-spa-{}-{:?}",
         std::process::id(),
@@ -53,14 +50,14 @@ async fn healthy_state() -> Arc<AppState> {
     state(scope_core::open_store(":memory:").await.unwrap())
 }
 
-async fn scrape(base: &str) -> (String, String) {
+pub(crate) async fn scrape(base: &str) -> (String, String) {
     let resp = reqwest::get(format!("{base}/metrics")).await.unwrap();
     assert_eq!(resp.status().as_u16(), 200);
     let ct = resp.headers()["content-type"].to_str().unwrap().to_string();
     (ct, resp.text().await.unwrap())
 }
 
-fn sample(text: &str, name: &str) -> String {
+pub(crate) fn sample(text: &str, name: &str) -> String {
     text.lines()
         .find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(' ')))
         .unwrap_or_else(|| panic!("no sample {name} in\n{text}"))
@@ -214,36 +211,4 @@ async fn proxy_requests_are_counted_by_status_class() {
             "{class}"
         );
     }
-}
-
-#[tokio::test]
-async fn shell_ws_connections_are_tracked() {
-    let state = healthy_state().await;
-    let base = serve(build_app(Arc::clone(&state), &spa_dir())).await;
-    let metrics_base = serve(metrics::metrics_router(Arc::clone(&state))).await;
-    let ws_url = format!("{}/ws/shell", base.replacen("http://", "ws://", 1));
-
-    let (mut a, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
-    let (mut b, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
-    // The first frame (services_changed) means the handler is running.
-    a.next().await.unwrap().unwrap();
-    b.next().await.unwrap().unwrap();
-    let (_, text) = scrape(&metrics_base).await;
-    assert_eq!(sample(&text, "scope_server_shell_ws_connections"), "2");
-
-    a.close(None).await.unwrap();
-    drop(a);
-    let mut gauge = String::new();
-    for _ in 0..50 {
-        gauge = sample(
-            &scrape(&metrics_base).await.1,
-            "scope_server_shell_ws_connections",
-        );
-        if gauge == "1" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(gauge, "1");
-    drop(b);
 }

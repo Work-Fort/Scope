@@ -469,7 +469,11 @@ fall back to your own `localStorage` key.
 A service that advertises `notification_path` in its `/ui/health` manifest
 gets one WebSocket from Scope (the desktop app and `scope-server`) to
 `<base_url><notification_path>`. Scope connects with
-`Authorization: Bearer <token>`, and adds:
+`Authorization: Bearer <token>`. `scope-server` opens one per signed-in user
+with the shell open, always with that user's own token, and closes it when the
+user leaves or their session ends. Only services that Pylon lists get one. Send
+only what is meant for the user of the token; answer `401` when you refuse it.
+Scope adds:
 
 - `?since=<id>` and `Last-Event-ID: <id>`: the highest notification `id` it
   has seen from this service (the replay cursor, per service). Replay what

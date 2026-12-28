@@ -2,9 +2,9 @@
 //!
 //! A request only ever gets the token exchanged from its own cookie: entries
 //! are keyed by fort plus a hash of the `Cookie` header sent to Passport.
-//! Discovery polling and notification streams have no request behind them;
-//! they use a separate background token per fort, which is never handed to a
-//! request.
+//! Notification streams use the token of their user's own session. Discovery
+//! polling has no user behind it: it uses a separate background token per fort,
+//! which is never handed to a request or a notification stream.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -98,12 +98,28 @@ impl TokenCache {
         self.background.get(fort).map(|t| t.jwt.clone())
     }
 
-    /// Like [`Self::background`], but only while it is unexpired.
-    pub fn fresh_background(&self, fort: &str) -> Option<String> {
-        self.background
-            .get(fort)
-            .filter(|t| t.is_fresh(Instant::now()))
-            .map(|t| t.jwt.clone())
+    /// Drops the tokens exchanged from this cookie, on any fort: its session ended
+    /// or a service refused them. If a fort's background token came from it, one
+    /// of another session takes over, so discovery goes on for everybody else.
+    pub fn forget(&mut self, cookie: &str) {
+        let hash = session_key("", cookie).1;
+        let now = Instant::now();
+        let forgotten = self.sessions.extract_if(|(_, h), _| *h == hash);
+        for ((fort, _), token) in forgotten.collect::<Vec<_>>() {
+            if self
+                .background
+                .get(&fort)
+                .is_none_or(|b| b.jwt != token.jwt)
+            {
+                continue;
+            }
+            let others = self.sessions.iter().filter(|((f, _), _)| *f == fort);
+            let next = others.map(|(_, t)| t).filter(|t| t.is_fresh(now));
+            match next.max_by_key(|t| t.expiry).cloned() {
+                Some(next) => self.background.insert(fort, next),
+                None => self.background.remove(&fort),
+            };
+        }
     }
 
     /// Drops the fort's background token after Pylon refused it, and the
@@ -163,11 +179,25 @@ mod tests {
         let mut c = TokenCache::default();
         c.insert("f", "s=a", "jwt-a");
         c.insert("f", "s=b", "jwt-b");
-        assert_eq!(c.fresh_background("f").as_deref(), Some("jwt-a"));
+        assert_eq!(c.background("f").as_deref(), Some("jwt-a"));
         c.reject_background("f");
         assert_eq!(c.background("f"), None);
         assert_eq!(c.session("f", "s=a"), None);
         assert_eq!(c.session("f", "s=b").as_deref(), Some("jwt-b"));
         assert_eq!(c.background("f").as_deref(), Some("jwt-b"));
+    }
+
+    #[test]
+    fn forgets_every_token_of_one_cookie() {
+        let mut c = TokenCache::default();
+        c.insert("f", "s=a", "jwt-a");
+        c.insert("g", "s=a", "jwt-a2");
+        c.insert("f", "s=b", "jwt-b");
+        c.forget("s=a");
+        assert_eq!(c.session("f", "s=a"), None);
+        assert_eq!(c.session("g", "s=a"), None);
+        assert_eq!(c.background("f").as_deref(), Some("jwt-b"));
+        assert_eq!(c.background("g"), None);
+        assert_eq!(c.session("f", "s=b").as_deref(), Some("jwt-b"));
     }
 }

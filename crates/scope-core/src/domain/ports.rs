@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 
 use super::{Fort, Notification, NotificationLevel, StoredOidcSession};
@@ -11,6 +13,42 @@ pub struct SourceChannel<'a> {
     pub uuid: Option<&'a str>,
 }
 
+/// Whose notifications, preferences and replay cursors a [`Store`] works on.
+///
+/// The default owner is the machine's own single user (the desktop and Android
+/// apps). Rows from before owners existed belong to it, so scope-server, which
+/// serves many users, never shows them to anyone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Owner {
+    user_id: String,
+    fort: String,
+}
+
+impl Owner {
+    /// The signed-in user `user_id` of `fort`. `None` without a user ID or fort:
+    /// that would name the default owner, or nobody.
+    pub fn user(user_id: &str, fort: &str) -> Option<Self> {
+        (!user_id.trim().is_empty() && !fort.is_empty()).then(|| Self {
+            user_id: user_id.to_string(),
+            fort: fort.to_string(),
+        })
+    }
+
+    /// Empty for the default owner.
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    /// Empty for the default owner.
+    pub fn fort(&self) -> &str {
+        &self.fort
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.user_id.is_empty()
+    }
+}
+
 pub type Result<T> = std::result::Result<T, crate::Error>;
 
 #[async_trait]
@@ -20,6 +58,10 @@ pub trait Store: Send + Sync {
     async fn ping(&self) -> Result<()> {
         self.get_active_fort().await.map(|_| ())
     }
+
+    /// The same store, working on the notifications, preferences and replay
+    /// cursors of `owner` only. An opened store works on the default owner's.
+    fn for_owner(&self, owner: Owner) -> Arc<dyn Store>;
 
     // Fort config
     async fn list_forts(&self) -> Result<Vec<Fort>>;
@@ -79,10 +121,10 @@ pub trait Store: Send + Sync {
     /// The replay cursor (highest upstream notification ID seen) of
     /// `service` on `fort_name`, or 0 when none is stored.
     ///
-    /// Sharkfin ([`SHARKFIN_SERVICE`]) keeps its cursor in the OIDC session's
+    /// The default owner's Sharkfin ([`SHARKFIN_SERVICE`]) keeps its cursor in the OIDC session's
     /// `last_notification_id`, so it survives upgrades and is reset with the
-    /// session when the Sharkfin server changes. Every other service has its
-    /// own row: cursors are never shared across services.
+    /// session when the Sharkfin server changes. Every other one has its
+    /// own row: cursors are never shared across services or owners.
     async fn get_notification_cursor(&self, fort_name: &str, service: &str) -> Result<i64>;
     /// Raises the replay cursor of `service` on `fort_name` to `last_id`
     /// (never lowers it). See [`Self::get_notification_cursor`].

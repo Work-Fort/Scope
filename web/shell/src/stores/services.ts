@@ -24,6 +24,8 @@ import {
 const LOCAL_POLL_INTERVAL = 30_000;
 const PYLON_POLL_INTERVAL = 120_000;
 const WS_RECONNECT_DELAY = 5_000;
+/** Between looks for a new session once `/ws/shell` closed because the old one ended. */
+const WS_SIGNED_OUT_DELAY = 30_000;
 
 const serviceListeners = new Set<() => void>();
 
@@ -296,13 +298,46 @@ function connectShellWs(fort: string): void {
   shellWs.onclose = () => {
     shellWs = null;
     if (wsActiveFort === fort) {
-      wsReconnectTimer = setTimeout(() => connectShellWs(fort), WS_RECONNECT_DELAY);
+      wsReconnectTimer = setTimeout(() => void reconnectShellWs(fort), WS_RECONNECT_DELAY);
     }
   };
 
   shellWs.onerror = () => {
     // onclose fires after onerror, reconnect handled there.
   };
+}
+
+/**
+ * Connects again after the socket closed. scope-server closes it when the session
+ * ends and refuses a new one without a session, which browsers log as an error
+ * each time: so ask first, and wait quietly while there is none.
+ */
+async function reconnectShellWs(fort: string): Promise<void> {
+  if (!isTauri()) {
+    const session = await checkSession(fort);
+    if (wsActiveFort !== fort) return;
+    if (!session.authenticated) {
+      wsReconnectTimer = setTimeout(() => void reconnectShellWs(fort), WS_SIGNED_OUT_DELAY);
+      return;
+    }
+    // What arrived in between, or the bell of the user who signed in since.
+    fetchNotifications().catch(() => {});
+  }
+  connectShellWs(fort);
+}
+
+/** Loads the notifications and connects the shell WebSocket for live updates. */
+function startLiveUpdates(fort: string): void {
+  if (activeFort !== fort) return;
+  fetchNotifications().catch(() => {});
+  // Android gets them from its own service.
+  if (isAndroid()) return;
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  wsActiveFort = fort;
+  connectShellWs(fort);
 }
 
 function disconnectShellWs(): void {
@@ -398,6 +433,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
           if (isAdminRole(role)) {
             fetchServices(fort).then(handlePollResult).catch(() => {});
           }
+          startLiveUpdates(fort);
         } else {
           setSessionRole(null);
         }
@@ -414,14 +450,9 @@ export function startPolling(fort: string, info?: FortInfo): void {
     setSessionChecked(true);
   });
 
-  // Fetch initial notifications
-  fetchNotifications().catch(() => {});
-
-  // Connect the shell WebSocket for live updates (desktop / browser scope-server only)
-  if (!isAndroid()) {
-    wsActiveFort = fort;
-    connectShellWs(fort);
-  }
+  // The apps keep these themselves. scope-server gives them to a signed-in user
+  // only, so in the browser they start with the session (above, also after sign-in).
+  if (isTauri() || isAndroid()) startLiveUpdates(fort);
 
   // Keep HTTP polling at a slower interval as fallback for conflict detection
   intervalId = setInterval(() => {
