@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the Go scope-server with the shell inside, as static Linux programs; arguments are processors (default: amd64 arm64)"
+set -euo pipefail
+
+source packaging/version.sh
+bash .mise/tasks/build/go-web
+[ $# -gt 0 ] || set -- amd64 arm64
+for arch in "$@"; do
+  name=workfort-server-linux-$arch
+  (cd go/scope && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -tags embed_web \
+    -ldflags "-s -w -X main.version=v$version" -o "$out/$name" ./cmd/scope-server)
+  if [ "$arch" = "$(go env GOHOSTARCH)" ] && [ "$(go env GOHOSTOS)" = linux ]; then
+    test "$("$out/$name" --version)" = "workfort-server v$version"
+  fi
+  echo "Built $out/$name"
+done

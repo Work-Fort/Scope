@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check that the Go programs for Android and servers don't contain the desktop's updater"
+set -euo pipefail
+
+cd go/scope
+updater=github.com/Work-Fort/Scope/go/scope/internal/desktop/update
+android=$(GOOS=android GOARCH=arm64 CGO_ENABLED=1 go list -deps ./cmd/scope-android)
+server=$(CGO_ENABLED=0 GOOS=linux go list -deps -tags embed_web ./cmd/scope-server)
+desktop=$(go list -deps -tags desktop ./cmd/scope-desktop)
+for list in android server; do
+  if grep -qx "$updater" <<< "${!list}"; then echo "the $list program contains $updater" >&2; exit 1; fi
+done
+grep -qx "$updater" <<< "$desktop" || { echo "this check looks for a package that is gone: $updater" >&2; exit 1; }
+echo "ok: no updater for Android and servers"

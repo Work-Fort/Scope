@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Ubuntu 23.10 and later let only programs with an AppArmor profile create user
+# namespaces. WebKitGTK's sandbox (bubblewrap) needs them, and WorkFort doesn't run
+# without it. Like Ubuntu's own profiles for WebKitGTK browsers, this one allows just
+# that and confines nothing else. The system's restriction stays on for other programs.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile workfort /{usr/bin,usr/local/bin,opt/workfort/bin}/workfort flags=(unconfined) {
+  userns,
+
+  include if exists <local/workfort>
+}
