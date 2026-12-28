@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"maps"
+	"sync"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/notify"
+)
+
+// hub passes live changes to the open shells: []domain.TrackedService,
+// notify.Event. It also keeps the services' badge counts.
+type hub struct {
+	mu     sync.Mutex
+	subs   map[chan any]bool
+	badges map[string]uint64
+}
+
+func newHub() *hub { return &hub{subs: map[chan any]bool{}, badges: map[string]uint64{}} }
+
+// subscribe returns a channel that is closed when its reader falls too far
+// behind: the shell then reconnects and starts from a full state.
+func (h *hub) subscribe() (<-chan any, func()) {
+	c := make(chan any, 256)
+	h.mu.Lock()
+	h.subs[c] = true
+	h.mu.Unlock()
+	return c, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.subs[c] {
+			delete(h.subs, c)
+			close(c)
+		}
+	}
+}
+
+func (h *hub) send(v any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sendLocked(v)
+}
+
+func (h *hub) sendLocked(v any) {
+	for c := range h.subs {
+		select {
+		case c <- v:
+		default:
+			delete(h.subs, c)
+			close(c)
+		}
+	}
+}
+
+func (h *hub) services(s []domain.TrackedService) { h.send(s) }
+
+// event passes a notification event on; a badge only when it changed.
+func (h *hub) event(e notify.Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if b := e.Badge; b != nil {
+		if h.badges[b.Service] == b.Count {
+			return
+		}
+		if h.badges[b.Service] = b.Count; b.Count == 0 {
+			delete(h.badges, b.Service)
+		}
+	}
+	h.sendLocked(e)
+}
+
+// badgeCounts are the services' counts, none of them 0.
+func (h *hub) badgeCounts() map[string]uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return maps.Clone(h.badges)
+}

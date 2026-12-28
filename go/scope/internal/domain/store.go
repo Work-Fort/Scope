@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package domain
+
+import (
+	"context"
+	"errors"
+)
+
+// ErrNotFound is wrapped by lookups of something that isn't stored.
+var ErrNotFound = errors.New("not found")
+
+// OIDCSession is a fort's stored sign-in: the desktop and mobile apps restore
+// it after a restart. Empty strings are stored as NULL.
+type OIDCSession struct {
+	FortName, ServerURL, IssuerURL, ClientID, RedirectURI string
+
+	SessionToken, ExpiresAt, IdentityJSON string
+	LastNotificationID                    int64
+	PylonURL, OIDCToken, OIDCRefreshToken string
+}
+
+// SourceChannel is the upstream channel a dismiss frame names. Rows without a
+// stored UUID, and frames without one, are matched by name.
+type SourceChannel struct{ Name, UUID string }
+
+// Store is Scope's database, shared with the Rust implementation.
+type Store interface {
+	Ping(ctx context.Context) error
+	Close() error
+
+	ListForts(ctx context.Context) ([]Fort, error)
+	GetFort(ctx context.Context, name string) (Fort, error)
+	UpsertFort(ctx context.Context, f Fort) error
+	DeleteFort(ctx context.Context, name string) error
+	// ActiveFort is "" when none is.
+	ActiveFort(ctx context.Context) (string, error)
+	SetActiveFort(ctx context.Context, name string) error
+
+	InsertNotification(ctx context.Context, n Notification) (int64, error)
+	// InsertNotificationIfNew stores nothing and reports false when the same
+	// upstream message is already there: services replay messages.
+	InsertNotificationIfNew(ctx context.Context, n Notification) (id int64, isNew bool, err error)
+	// ListNotifications returns the newest first; beforeID 0 starts at the top.
+	ListNotifications(ctx context.Context, limit int64, beforeID *int64) ([]Notification, error)
+	ListUnreadCritical(ctx context.Context, limit int64) ([]Notification, error)
+	UnreadCount(ctx context.Context) (int64, error)
+	// MarkRead marks everything up to an ID read, except critical ones.
+	MarkRead(ctx context.Context, upToID int64) error
+	MarkOneRead(ctx context.Context, id int64) (changed bool, err error)
+	MarkSourceRead(ctx context.Context, service string, sourceID int64) ([]int64, error)
+	MarkReadBySource(ctx context.Context, service string, ch SourceChannel, upToSourceID int64) ([]int64, error)
+
+	Preference(ctx context.Context, service string) (Level, error)
+	SetPreference(ctx context.Context, service string, l Level) error
+
+	// OIDCSession returns nil when the fort has none.
+	OIDCSession(ctx context.Context, fort string) (*OIDCSession, error)
+	UpsertOIDCSession(ctx context.Context, s OIDCSession) error
+	DeleteOIDCSession(ctx context.Context, fort string) error
+
+	// Replay cursors, one per service; they never go down.
+	NotificationCursor(ctx context.Context, fort, service string) (int64, error)
+	UpdateNotificationCursor(ctx context.Context, fort, service string, lastID int64) error
+}
