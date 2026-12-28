@@ -567,6 +567,14 @@ func TestLocalBridge(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	eventually(t, "streaming", func() bool { return f.row().Streaming })
+	// The tunnel publishes its own view of the phone; the local stream stays in it.
+	f.connect(registerDevice{LocalDevice: pixel("A")})
+	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}`)
+	var published DeviceStatus
+	eventually(t, "registered", func() bool { published = f.row(); return published.DeviceID != nil })
+	if !published.Streaming {
+		t.Fatal("the tunnel hid the local stream")
+	}
 	p.toHost <- LinkEvent{Data: []byte("reply")}
 	buf := make([]byte, 5)
 	if _, err := c.Read(buf); err != nil || string(buf) != "reply" {
