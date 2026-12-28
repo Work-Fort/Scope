@@ -74,6 +74,15 @@ describe('SignInForm', () => {
     expect(login.mock.calls[1][0]).toMatchObject({ fortUrl: http, allowInsecureHttp: true });
   });
 
+  it('offers no way to create an account in the Google Play build', async () => {
+    vi.spyOn(variant, 'isPlayBuild').mockReturnValue(true);
+    start();
+    await settle();
+    expect(document.querySelector('void-input[name="fort_url"]')).not.toBeNull();
+    expect(document.body.textContent).not.toMatch(/create|sign.?up|register|new account/i);
+    expect(document.querySelector('a')).toBeNull();
+  });
+
   it('follows a sign-in that the host completed by itself', async () => {
     const done = vi.fn();
     const root = document.createElement('div');

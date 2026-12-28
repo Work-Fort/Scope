@@ -215,11 +215,20 @@ permission, a library or a new kind of data.
   also stops transfers to a new phone on Android 12 and later, so the tokens stay on the
   device. On a new phone, users sign in again.
 
-- **"Is all data encrypted in transit?"** Answer "no". The app uses HTTPS, but for a fort
-  without it the user can choose **Continue over HTTP** after a warning. Play builds keep
-  that option on purpose, for forts in a homelab or behind a VPN such as Tailscale or
-  WireGuard. So not every connection that a user sets up is forced over HTTPS, and the
-  form must say so.
+Settle this before submitting:
+
+- **Encryption in transit.** The app tries HTTPS first, but for a fort without it the user
+  can choose **Continue over HTTP** after a warning, in Play builds too. It is there for
+  forts in a homelab or behind a VPN such as Tailscale or WireGuard. The warning protects
+  nothing: over plain HTTP the app itself doesn't encrypt sign-in data, tokens or messages,
+  and it can't tell whether a VPN does.
+  - In the form, "Is all data encrypted in transit?" is "no" as long as Play builds have
+    that option. This only discloses it; it doesn't make the app comply.
+  - Play's [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
+    separately requires modern cryptography for personal and sensitive data in transit,
+    which includes sign-in data. **Open:** decide how Play builds protect every connection,
+    for example HTTPS only, or a transport that the app can verify is encrypted. Don't
+    submit before that is decided and built. Other builds keep the option.
 
 ## App access for reviewers
 
@@ -248,10 +257,25 @@ Test the login on a phone that has never had the app before each submission.
 
 ## Account deletion
 
-Play builds can't create accounts, so Play's requirement to offer account deletion in the
-app doesn't apply. On a fort nobody has set up yet, other builds show **Create Admin
-Account** (`SetupForm`). Play builds never show that form. They tell the user to finish the
-setup in a desktop browser or to ask the server's administrator.
+Play builds only sign in to existing accounts. On a fort nobody has set up yet, other
+builds show **Create Admin Account** (`SetupForm`). Play builds say that the fort is not
+ready and to ask its administrator, with no form and no link.
+
+Play asks for account deletion, in the app and at a web address, if an app lets users
+create an account. It counts
+[sending them to a sign-up outside the app](https://support.google.com/googleplay/android-developer/answer/13327111)
+as well. So nothing in a Play build may say where or how to create an account, a browser
+on another device included.
+
+Settle this before submitting:
+
+- **The fort's sign-in page.** **Sign In** opens the page of the fort's own sign-in server
+  in the browser. The app doesn't ask for a sign-up there, but doesn't control the page
+  either. Check that the reviewers' fort offers no registration on it. If it does, or if
+  Play objects to forts that do, the app needs account deletion.
+- **What Play decides.** Removing the form takes away the app's own account creation. It is
+  no promise that Play sees the requirement as met: answer the account questions in Play
+  Console for the build you submit.
 
 The app has no way to delete an account; **Sign out** only revokes the session and removes
 the tokens from the phone. For the account deletion address in the store listing, publish
@@ -274,6 +298,8 @@ a page that:
 - [ ] Support email address
 - [ ] Category, content rating questionnaire, target audience, and ads declaration ("no ads")
 - [ ] Foreground service declarations with both videos
+- [ ] Protected transport for Play builds decided and built ([Data safety](#data-safety))
+- [ ] No registration on the reviewers' sign-in page ([Account deletion](#account-deletion))
 - [ ] Data safety form
 - [ ] Reviewer login
 
@@ -286,5 +312,6 @@ Screenshots must show sample data only: no real names, messages or internal addr
 - [Battery optimization exemptions](https://developer.android.com/training/monitoring-device-state/doze-standby#exemption-cases)
 - [Backup and device transfers](https://developer.android.com/identity/data/autobackup)
 - [16 KB pages](https://developer.android.com/guide/practices/page-sizes)
+- [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
 - [Account deletion](https://support.google.com/googleplay/android-developer/answer/13327111)
 - [Store listing assets](https://support.google.com/googleplay/android-developer/answer/9866151)

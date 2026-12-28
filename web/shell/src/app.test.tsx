@@ -91,13 +91,17 @@ describe('App routing', () => {
         expect(fetched.mock.calls.map(([url]) => String(url))).toContain('/forts/fresh/api/auth/v1/sign-up/email'));
     });
 
-    it('only says where to set it up in the Google Play app, then asks to sign in', async () => {
+    it('only says that it is not ready in the Google Play app, then asks to sign in', async () => {
       vi.spyOn(variant, 'isPlayBuild').mockReturnValue(true);
       const fetched = open();
       await vi.waitFor(() => expect(document.querySelector('[data-setup-notice]')).not.toBeNull());
-      expect(document.body.textContent).toContain('in a web browser on a computer');
-      expect(document.body.textContent).not.toContain('Create Admin Account');
-      expect(document.querySelector('form, void-input, void-button')).toBeNull();
+      const notice = document.querySelector('[data-setup-notice]')!;
+      expect([...notice.querySelectorAll('h3, p')].map((e) => e.textContent)).toEqual([
+        'This fort is not ready yet', 'Ask your fort administrator, then sign in here.',
+      ]);
+      // Play counts a pointer to a sign-up elsewhere as account creation too.
+      expect(document.body.textContent).not.toMatch(/create|sign.?up|browser|computer|https?:/i);
+      expect(document.querySelector('form, void-input, void-button, a')).toBeNull();
 
       // The stores outlive a test: only this one's own answer counts.
       const asked = () => fetched.mock.calls.some(([url]) => String(url) === '/forts/fresh/api/services');

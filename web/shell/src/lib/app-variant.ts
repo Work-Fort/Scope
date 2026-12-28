@@ -16,8 +16,8 @@ export function builtInFortUrl(): string | null {
 }
 
 /**
- * True in the Google Play app, which must not create accounts: Play would then
- * ask for account deletion in the app (docs/android-play-store.md). Either the
+ * True in the Google Play app, which only signs in: it must neither create
+ * accounts nor point to where to create one (docs/android-play-store.md). Either the
  * shell was built for Play, or the app that hosts it says that it was.
  */
 export function isPlayBuild(): boolean {
