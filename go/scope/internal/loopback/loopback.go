@@ -7,7 +7,8 @@
 //
 // A request needs all of:
 //   - the exact Host, a random name under .localhost for this launch. Cookies
-//     ignore ports, so on 127.0.0.1 another local server could be sent ours;
+//     ignore ports, so on 127.0.0.1 another local server could be sent ours
+//     (macOS has to use 127.0.0.1: see hostName);
 //   - no Origin, or exactly ours, and a Sec-Fetch-Site the browser sets itself;
 //   - the session cookie (HttpOnly, SameSite=Strict), given out only for a
 //     single-use bootstrap value that native code sends as a header;
@@ -27,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -48,13 +50,27 @@ const (
 	maxInvoke = 4 << 20
 )
 
-// csp runs only this server's scripts and lets nobody frame the page. Files and
-// media load straight from the storage that a signed link names, never through
-// Scope, so https is open to those, as in the Tauri app.
+// csp lets nobody frame the page and keeps it from other http servers, such as
+// those of this machine. It is no border between scripts: it allows inline ones,
+// eval and requests to any https address, which service UIs need, so all that runs
+// in the page has all of the page's commands. An approval needs a page and a server
+// of its own, with a narrow policy. Files and media load straight from the storage
+// that a signed link names, never through Scope, as in the Tauri app.
 const csp = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; " +
 	"font-src 'self' data:; connect-src 'self' https:; frame-src 'none'; frame-ancestors 'none'; " +
 	"object-src 'none'; base-uri 'none'; form-action 'self'"
+
+// policy is csp, and on Windows no new windows: WebView2 asks its host about one only
+// after the engine has made it, when the request may be on its way. Links don't need
+// them: the shell sends those to open_external_url. Not elsewhere, as an engine may
+// refuse a page with both a sandbox and a Cross-Origin-Opener-Policy; Chromium doesn't.
+func policy(system string) string {
+	if system == "windows" {
+		return csp + "; sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-pointer-lock"
+	}
+	return csp
+}
 
 // Invoke answers one command of the page.
 type Invoke func(ctx context.Context, command string, args json.RawMessage) (any, error)
@@ -92,6 +108,20 @@ func random() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// hostName is a random name for this launch. WebKit on macOS 15 can't look up names
+// under .localhost (docs/research/arcade-localhost), so there it is the address.
+// The cookie then fits every port of 127.0.0.1, but this WebView goes to no other
+// one: the policy above and internal/webview refuse all http but our own origin,
+// and its cookies are in memory only, apart from any browser's.
+func hostName(system string) string {
+	if system == "darwin" {
+		return "127.0.0.1"
+	}
+	name := make([]byte, 16)
+	rand.Read(name)
+	return "wf-" + hex.EncodeToString(name) + ".localhost"
+}
+
 // Start listens on a port the system picks. The page may use only the commands
 // in allow.
 func Start(next http.Handler, invoke Invoke, allow ...string) (*Server, error) {
@@ -99,10 +129,8 @@ func Start(next http.Handler, invoke Invoke, allow ...string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := make([]byte, 16)
-	rand.Read(name)
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	host := "wf-" + hex.EncodeToString(name) + ".localhost:" + port
+	host := hostName(runtime.GOOS) + ":" + port
 	s := &Server{
 		host: host, origin: "http://" + host, cookie: random(), token: random(),
 		next: next, invoke: invoke, allow: allow, live: map[net.Conn]bool{},
@@ -235,7 +263,7 @@ func (s *Server) takeProtocol(h http.Header) (ok bool) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out := w.Header()
-	out.Set("Content-Security-Policy", csp)
+	out.Set("Content-Security-Policy", policy(runtime.GOOS))
 	out.Set("X-Frame-Options", "DENY")
 	out.Set("X-Content-Type-Options", "nosniff")
 	out.Set("Referrer-Policy", "same-origin")

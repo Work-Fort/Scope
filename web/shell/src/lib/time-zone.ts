@@ -1,4 +1,5 @@
-import { isAndroid, isTauri, type TimeZoneOffset } from './mobile';
+import { hostHas, invokeHost } from './host';
+import { isAndroid, type TimeZoneOffset } from './mobile';
 
 /**
  * Host display time zone exposed to service remotes (contracts: #scope#4546
@@ -132,8 +133,7 @@ function usableZone(zone: string): boolean {
 }
 
 async function check(): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  const host = await invoke<HostTimeZone | null>('get_host_time_zone');
+  const host = await invokeHost<HostTimeZone | null>('get_host_time_zone');
   // `null`: the system offsets are unknown; leave the WebView default.
   publishTimeZone(
     host && !webviewAgrees(host) && usableZone(host.fixedZone)
@@ -147,7 +147,7 @@ let installed = false;
 
 /** Starts host time-zone detection (desktop only). Call once at startup. */
 export function installTimeZone(): void {
-  if (installed || typeof window === 'undefined' || !isTauri() || isAndroid()) return;
+  if (installed || typeof window === 'undefined' || !hostHas('get_host_time_zone') || isAndroid()) return;
   installed = true;
   const run = () => check().catch(() => {});
   ready = Promise.race([run(), new Promise<void>((r) => setTimeout(r, DETECT_TIMEOUT_MS))]);

@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build desktop
+
+package webview
+
+/*
+#cgo CFLAGS: -fobjc-arc
+#cgo LDFLAGS: -framework Cocoa -framework WebKit
+#include <stdlib.h>
+#include "host_darwin.h"
+*/
+import "C"
+
+import (
+	"unsafe"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
+)
+
+type system struct{ window unsafe.Pointer }
+
+// Run shows windows until Quit. Call it on the main thread, which the caller has
+// locked in an init function. start runs there first.
+func Run(start func()) error {
+	Do(start)
+	C.wf_run()
+	return nil
+}
+
+func Quit() { Do(func() { C.wf_quit() }) }
+
+func post(id uintptr) { C.wf_post(C.uintptr_t(id)) }
+
+func (w *Window) open() error {
+	width, height := w.size()
+	args := [...]*C.char{C.CString(w.Title), C.CString(w.Page.Origin + "/"), C.CString(loopback.BootHeader), C.CString(w.Page.Boot), C.CString(w.startScript())}
+	defer func() {
+		for _, c := range args {
+			C.free(unsafe.Pointer(c))
+		}
+	}()
+	w.native.window = C.wf_open(C.uintptr_t(w.id), args[0], C.int(width), C.int(height), args[1], args[2], args[3], args[4])
+	return nil
+}
+
+func (w *Window) run(script string) {
+	c := C.CString(script)
+	defer C.free(unsafe.Pointer(c))
+	C.wf_eval(w.native.window, c)
+}
+
+func (w *Window) close() { C.wf_close(w.native.window) }
+
+//export wfRun
+func wfRun(id C.uintptr_t) { runPosted(uintptr(id)) }
+
+//export wfClosed
+func wfClosed(id C.uintptr_t) { gone(uintptr(id)) }
+
+//export wfNavigate
+func wfNavigate(id C.uintptr_t, address *C.char) C.int {
+	if navigate(uintptr(id), C.GoString(address)) {
+		return 1
+	}
+	return 0
+}

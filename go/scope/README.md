@@ -7,6 +7,8 @@ module does not change them, and both open the same databases.
 |---|---|
 | `cmd/scope-server` | the web server; same `config.yaml`, flags and environment as the Rust one |
 | `cmd/scope-android` | the library of the Android app in [`android/`](../../android/README.md): `internal/native` over JNI |
+| `cmd/scope-desktop` | the desktop window, not shipping yet; needs `-tags desktop` |
+| `internal/webview`, `internal/clock` | windows of the system's WebView, locked to one loopback server each; the system's clock format and time zone |
 | `internal/native` | where the desktop and mobile apps come in; like `cmd/`, it chooses the providers behind the ports |
 | `internal/domain` | Scope's own types and the storage port; standard library only |
 | `internal/server` | the shell's files, `/api`, `/forts/{fort}/api`, `/ws/shell`, notification streams, metrics |
@@ -41,3 +43,7 @@ a log or a file.
 
 Run the tests with `mise run test-go-scope`. They compare with the Rust server when `cargo build -p scope-server`
 has built it, or `SCOPE_RUST_SERVER` names it.
+
+`mise run test-go-desktop` checks the isolation of the desktop windows, in real ones. On Linux it needs WebKitGTK 4.1,
+`bwrap`, `xdg-dbus-proxy`, GStreamer's "good" plugins and Xvfb, and a system that lets a user make namespaces: WebKit's
+sandbox is always on. See `docs/plans/go-desktop-host-lockdown.md`.
