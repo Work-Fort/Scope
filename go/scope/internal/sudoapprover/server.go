@@ -160,6 +160,9 @@ func writeLine(c net.Conn, line []byte) error {
 	return nil
 }
 
+// ServeConn serves one connection of the user uid, whom the caller has made sure of.
+func (s *Service) ServeConn(uid uint32, c net.Conn) { s.connection(uid, c) }
+
 // connection serves one connection of the user uid.
 func (s *Service) connection(uid uint32, c net.Conn) {
 	id, lines, isAdmin := s.connect(uid)

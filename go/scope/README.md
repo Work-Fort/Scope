@@ -67,3 +67,17 @@ has built it, or `SCOPE_RUST_SERVER` names it.
 `mise run test-go-desktop` checks the isolation of the desktop windows, in real ones, and the desktop's parts. On Linux it needs WebKitGTK 4.1,
 `bwrap`, `xdg-dbus-proxy`, GStreamer's "good" plugins and Xvfb, and a system that lets a user make namespaces: WebKit's
 sandbox is always on. See `docs/plans/go-desktop-host-lockdown.md`.
+
+## Sudo approver (Linux)
+
+`cmd/workfort-sudo-approver` (the root service) and `cmd/workfort-sudo-approve` (its wrapper)
+are the Go port of `crates/sudo-approver`, in `internal/sudoapprover`. The Rust programs are
+still the ones that ship. Both speak the same socket protocol and read the same config, job
+files and state folder, so either can take the other's place. Build them with cgo: without it
+they can't see accounts from LDAP or SSSD, and refuse to look any up.
+
+- `mise run test-go-sudo-approver-interop` tests each service, wrapper and desktop client
+  with those of the other language.
+- `mise run test-go-sudo-approver-root` runs `crates/sudo-approver/tests/root.sh` on the Go
+  programs, alone and mixed with the Rust ones. It adds accounts and sudo rules: only for
+  throwaway machines, as in CI.

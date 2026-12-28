@@ -29,6 +29,15 @@ import (
 func TestMain(m *testing.M) {
 	RunLauncher() // Commands start through this program, as in the service.
 	unix.Umask(0o022)
+	if os.Getenv("SUDO_APPROVER_TEST_CLIENT") == "1" {
+		// This program as the wrapper: see interop_test.go.
+		code, err := RunClient(os.Args[1:])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "workfort-sudo-approve: %v\n", err)
+			code = 2
+		}
+		os.Exit(code)
+	}
 	os.Exit(m.Run())
 }
 

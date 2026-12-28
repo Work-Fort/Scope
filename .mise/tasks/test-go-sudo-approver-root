@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Test the Go sudo approval service as root with real accounts, also mixed with the Rust programs (throwaway machines only)"
+set -euo pipefail
+
+cargo build --locked -p sudo-approver
+bins="$(mktemp -d)"
+trap 'rm -rf "$bins"' EXIT
+mkdir "$bins/go" "$bins/go-service" "$bins/rust-service"
+# With cgo, so that accounts come from the system's own lookup (LDAP, SSSD), as in Rust.
+(cd go/scope && CGO_ENABLED=1 go build -trimpath -o "$bins/go/" ./cmd/workfort-sudo-approver ./cmd/workfort-sudo-approve)
+cp "$bins/go/workfort-sudo-approver" target/debug/workfort-sudo-approve "$bins/go-service/"
+cp target/debug/workfort-sudo-approver "$bins/go/workfort-sudo-approve" "$bins/rust-service/"
+as_root=()
+[ "$(id -u)" = 0 ] || as_root=(sudo)
+for programs in go go-service rust-service; do
+  echo "== $programs"
+  "${as_root[@]}" env SUDO_APPROVER_THROWAWAY="${SUDO_APPROVER_THROWAWAY:-}" \
+    crates/sudo-approver/tests/root.sh "$bins/$programs"
+done
