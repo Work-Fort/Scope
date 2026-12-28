@@ -17,6 +17,7 @@ import {
   type SudoItem,
   type SudoState,
 } from './api';
+import { highlight, paint, type PaintedPiece, type Span } from './highlight';
 import JobsView from './jobs-view';
 import { Plain } from './plain';
 import { age, blocks, commandLine, countdown, revealed, size, type RevealMode } from './reveal';
@@ -37,22 +38,35 @@ const RESULTS: Record<string, string> = {
   not_run: 'was approved but not run',
 };
 
-/** `Plain` for long texts, in blocks that are only laid out when in view. */
-const Block: Component<{ text: string; mode: RevealMode; label: string }> = (props) => (
-  <div class="sudo-block" role="region" aria-label={props.label} tabindex="0">
-    <Show when={props.text} fallback={<span class="sudo-muted">(empty)</span>}>
-      <For each={blocks(props.text, props.mode)}>
-        {(block) => (
-          <div class="sudo-chunk">
-            <For each={block}>
-              {(p) => (p.hidden ? <mark class="sudo-hidden">{p.text}</mark> : <>{p.text}</>)}
-            </For>
-          </div>
-        )}
-      </For>
-    </Show>
-  </div>
-);
+/** `Plain` for long texts, in blocks that are only laid out when in view. `spans` add colours, never text. */
+const Block: Component<{ text: string; mode: RevealMode; label: string; spans?: Span[] | null }> = (props) => {
+  const plain = createMemo(() => blocks(props.text, props.mode));
+  const painted = createMemo(() => (props.spans ? paint(plain(), props.spans) : null));
+  return (
+    <div class="sudo-block" role="region" aria-label={props.label} tabindex="0">
+      <Show when={props.text} fallback={<span class="sudo-muted">(empty)</span>}>
+        <For each={plain()}>
+          {(block, i) => (
+            // The chunks stay when the colours come, so nothing scrolls.
+            <div class="sudo-chunk">
+              <For each={(painted()?.[i()] ?? block) as PaintedPiece[]}>
+                {(p) =>
+                  p.hidden ? (
+                    <mark class="sudo-hidden">{p.text}</mark>
+                  ) : p.kind ? (
+                    <span class={`void-tok-${p.kind}`}>{p.text}</span>
+                  ) : (
+                    <>{p.text}</>
+                  )
+                }
+              </For>
+            </div>
+          )}
+        </For>
+      </Show>
+    </div>
+  );
+};
 
 const Times: Component<{ item: SudoItem; now: number }> = (props) => (
   <>
@@ -69,6 +83,17 @@ const Times: Component<{ item: SudoItem; now: number }> = (props) => (
 
 const Review: Component<{ detail: SudoDetail; item: SudoItem; fromList: boolean; now: number; armed: boolean }> = (props) => {
   const [error, setError] = createSignal('');
+  const [colours, setColours] = createSignal<{ script: string; spans: Span[] } | null>(null);
+  // The script can be read, and answered, before it has them.
+  createEffect(
+    () => ({ script: props.detail.script, executable: props.detail.executable }),
+    ({ script, executable }) =>
+      script === null ? undefined : highlight(script, executable, (spans) => setColours({ script, spans })),
+  );
+  const spans = () => {
+    const c = colours();
+    return c && c.script === props.detail.script ? c.spans : null;
+  };
   const place = () => (props.detail.remote ? props.detail.host : 'this computer');
   const expired = () => props.item.expires_at !== null && props.item.expires_at <= props.now;
   const answer = (approve: boolean) => {
@@ -129,7 +154,7 @@ const Review: Component<{ detail: SudoDetail; item: SudoItem; fromList: boolean;
             <h2>
               Script <small>{size(props.detail.script!)}. This stored copy is what runs.</small>
             </h2>
-            <Block text={props.detail.script!} mode="text" label="Script" />
+            <Block text={props.detail.script!} mode="text" label="Script" spans={spans()} />
           </section>
         </Show>
         <Show when={props.detail.details !== null}>

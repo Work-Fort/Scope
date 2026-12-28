@@ -78,8 +78,10 @@
 }
 
 /* Every character in the order it was written, also right-to-left letters, and
-   every space takes its room: nothing can be pushed out of view sideways. */
+   every space takes its room: nothing can be pushed out of view sideways. Each
+   block needs this itself: the override doesn't reach into blocks inside. */
 .sudo-block,
+.sudo-chunk,
 .sudo-plain,
 .sudo-list code {
   direction: ltr;

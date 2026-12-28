@@ -21,6 +21,8 @@ export interface Piece {
   text: string;
   /** `text` stands for characters that would not show. */
   hidden: boolean;
+  /** Only when `hidden`: how many UTF-16 units of the original it stands for. */
+  raw?: number;
 }
 
 /** More of the same hidden character in a row than this are written as a number. */
@@ -36,11 +38,12 @@ function name(c: string, mode: RevealMode): string {
 /** Splits a text into what shows by itself and what is made visible. */
 export function reveal(text: string, mode: RevealMode): Piece[] {
   const out: Piece[] = [];
-  const add = (piece: string, hidden: boolean) => {
+  const add = (piece: string, hidden: boolean, raw = 0) => {
     if (!piece) return;
     const last = out[out.length - 1];
     if (last && last.hidden === hidden) last.text += piece;
-    else out.push({ text: piece, hidden });
+    else out.push(hidden ? { text: piece, hidden, raw: 0 } : { text: piece, hidden });
+    if (hidden) out[out.length - 1].raw! += raw;
   };
   let from = 0;
   for (const match of text.matchAll(HIDDEN_RUNS)) {
@@ -50,11 +53,12 @@ export function reveal(text: string, mode: RevealMode): Piece[] {
       end = i;
       while (end < run.length && run[end] === run[i]) end += 1;
       const shown = name(run[i], mode);
+      const raw = run[i].length * (end - i);
       // Many of the same are counted, not repeated.
       if (shown !== run[i] && run[i] !== '\n' && end - i > MAX_REPEAT) {
-        add(`${shown.slice(0, -1)} × ${end - i}⟩`, true);
+        add(`${shown.slice(0, -1)} × ${end - i}⟩`, true, raw);
       } else {
-        add(shown.repeat(end - i), shown !== run[i]);
+        add(shown.repeat(end - i), shown !== run[i], raw);
       }
     }
     from = match.index + match[0].length;
