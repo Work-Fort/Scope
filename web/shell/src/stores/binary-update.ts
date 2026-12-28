@@ -1,7 +1,7 @@
 import {
   BINARY_UPDATED_EVENT,
   getBinaryUpdated,
-  isTauriDesktop,
+  isDesktopApp,
   listenTauri,
   restartWorkfort,
 } from '../lib/mobile';
@@ -39,7 +39,7 @@ function apply(updated: boolean): void {
  * (`binary_update.rs`). Returns a function that stops listening.
  */
 export function startBinaryUpdates(): () => void {
-  if (!isTauriDesktop()) return () => {};
+  if (!isDesktopApp()) return () => {};
   let disposed = false;
   let heard = false;
   let unlisten: (() => void) | undefined;

@@ -5,6 +5,8 @@ package host
 import (
 	"context"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/Work-Fort/Scope/go/scope/internal/server"
 )
 
@@ -60,4 +62,14 @@ func (h *Host) MarkSourceRead(ctx context.Context, service string, id int64) err
 // DownloadLink: see server.Server.
 func (h *Host) DownloadLink(ctx context.Context, path string) (string, error) {
 	return h.server.DownloadLink(ctx, path)
+}
+
+// Call asks a service of the main fort as the user: see server.Server.
+func (h *Host) Call(ctx context.Context, service, method, path string, body []byte) (status int, answer []byte, err error) {
+	return h.server.Call(ctx, service, method, path, body)
+}
+
+// Dial opens a WebSocket to a service of the main fort as the user.
+func (h *Host) Dial(ctx context.Context, service, path string) (*websocket.Conn, error) {
+	return h.server.Dial(ctx, service, path)
 }

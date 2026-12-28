@@ -1,5 +1,5 @@
 import { Show, createSignal, onCleanup, type Component } from 'solid-js';
-import { isTauriDesktop, openExternalUrl, type AppUpdateState } from '../lib/mobile';
+import { isDesktopApp, openExternalUrl, type AppUpdateState } from '../lib/mobile';
 import { PARU_COMMAND, appUpdate, checkNow } from '../stores/app-update';
 import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
@@ -49,7 +49,7 @@ const AppUpdateSettings: Component = () => {
   }
 
   return (
-    <Show when={isTauriDesktop() && appUpdate()}>
+    <Show when={isDesktopApp() && appUpdate()}>
       {(state) => {
         const available = () => (state().update_available ? state().latest : null);
         return (

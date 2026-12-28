@@ -19,12 +19,14 @@ import '@voidable/theme/skins/loft.css';
 import '@voidable/theme/skins/slab.css';
 import '../global.css';
 import './sudo.css';
+import { startHost } from '../lib/host';
 import { installTimeZone } from '../lib/time-zone';
 import { render } from '@solidjs/web';
 import { applyTheme } from '../stores/theme';
 import { installTheme } from '../stores/theme-knobs';
 import SudoWindow from './sudo-window';
 
+startHost(); // the Go desktop host: this window has a server and a token of its own
 installTheme(null);
 installTimeZone();
 // Android's window doesn't share the main one's storage.

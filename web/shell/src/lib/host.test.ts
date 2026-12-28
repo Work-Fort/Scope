@@ -129,6 +129,36 @@ describe('loopback host', () => {
     expect(go.calls('get_mobile_service_credentials')).toEqual([]);
   });
 
+  it('gives the desktop shell its commands and events', async () => {
+    await start({ capabilities: ['desktop_prefs_get', 'start_media_download', 'open_external_url'] });
+    const mobile = await import('./mobile');
+    expect([mobile.isDesktopApp(), mobile.isTauriDesktop(), mobile.showsMediaDownloads()]).toEqual([true, false, true]);
+    await mobile.getDesktopPrefs();
+    expect(go.calls('desktop_prefs_get')).toEqual([{}]);
+
+    const seen: unknown[] = [];
+    const stop = await mobile.listenTauri('workfort://open-settings', (tab) => seen.push(tab));
+    window.dispatchEvent(new CustomEvent('workfort://open-settings', { detail: 'about' }));
+    stop();
+    window.dispatchEvent(new CustomEvent('workfort://open-settings', { detail: 'late' }));
+    expect(seen).toEqual(['about']);
+
+    mobile.installTauriShims();
+    const link = document.body.appendChild(document.createElement('a'));
+    link.href = '/forts/home/api/sharkfin/media/a?sig=1';
+    link.download = '';
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    link.dispatchEvent(click);
+    link.remove();
+    expect(click.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(go.calls('start_media_download')).toEqual([{ url: '/forts/home/api/sharkfin/media/a?sig=1' }]));
+  });
+
+  it('is no desktop app on Android', async () => {
+    await start({ platform: 'android' });
+    expect((await import('./mobile')).isDesktopApp()).toBe(false);
+  });
+
   it.each([
     ['a newer version', { version: 2 }], ['another transport', { transport: 'pipe' }],
     ['no token', { token: '' }], ['no capabilities', { capabilities: undefined }], ['an unknown platform', { platform: 'x' }],

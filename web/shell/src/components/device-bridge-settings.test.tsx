@@ -18,6 +18,7 @@ const desktop = vi.hoisted(() => ({
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isTauriDesktop: () => desktop.isDesktop,
+  isDesktopApp: () => desktop.isDesktop,
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
   setDeviceBridgeEnabled: desktop.setDeviceBridgeEnabled,
   takeBackDevice: desktop.takeBackDevice,

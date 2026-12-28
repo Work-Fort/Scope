@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { isAndroid, isTauriDesktop, listenTauri } from '../lib/mobile';
+import { isAndroid, isDesktopApp, listenTauri } from '../lib/mobile';
 import {
   ANDROID_SUDO_CHANGED_EVENT,
   canSignSudo,
@@ -33,7 +33,7 @@ export function showSudoWindow(view: 'list' | 'device' | 'jobs'): void {
 export async function canSignSudoRequests(): Promise<boolean> {
   if (isAndroid()) return Boolean(window.WorkFortAndroid?.openSudoApprovals);
   // Off Linux there is no such command.
-  return isTauriDesktop() && canSignSudo().catch(() => false);
+  return isDesktopApp() && canSignSudo().catch(() => false);
 }
 
 export function applySudoSummary(next: SudoSummary): void {
@@ -82,7 +82,7 @@ export function startSudoRequests(): void {
     window.addEventListener(ANDROID_SUDO_CHANGED_EVENT, read);
     return read();
   }
-  if (!isTauriDesktop()) return;
+  if (!isDesktopApp()) return;
   void listenTauri<number>(SUDO_CHIME_EVENT, (id) => void chime(id).catch(() => {})).catch(() => {});
   void listenTauri<SudoSummary>(SUDO_CHANGED_EVENT, applySudoSummary)
     .then(() => sudoSummary())

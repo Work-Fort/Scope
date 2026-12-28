@@ -1,5 +1,5 @@
 import { Show, createSignal, onSettled, type Component } from 'solid-js';
-import { getDesktopPrefs, isTauriDesktop, setCloseToTray, type DesktopPrefs } from '../lib/mobile';
+import { getDesktopPrefs, isDesktopApp, setCloseToTray, type DesktopPrefs } from '../lib/mobile';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
 
@@ -22,7 +22,7 @@ const TraySettings: Component = () => {
   const [prefs, setPrefs] = createSignal<DesktopPrefs | null>(null);
 
   onSettled(() => {
-    if (!isTauriDesktop()) return;
+    if (!isDesktopApp()) return;
     getDesktopPrefs()
       .then((p) => setPrefs(p))
       .catch(() => setPrefs(null));

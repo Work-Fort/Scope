@@ -22,6 +22,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }));
 vi.mock('../lib/mobile', async (original) => ({
   ...(await original<object>()),
   isTauriDesktop: () => true,
+  isDesktopApp: () => true,
   listenTauri: async (event: string, handler: (payload: unknown) => void) => {
     tauri.listeners.set(event, handler);
     return () => {};

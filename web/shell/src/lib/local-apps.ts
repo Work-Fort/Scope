@@ -10,14 +10,12 @@ import {
   type FortOidcContext,
   type LocalAppStatus,
 } from './app-deploy';
-import { isTauriDesktop } from './mobile';
+import { invokeHost } from './host';
+import { isDesktopApp } from './mobile';
 
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
-const tauriInvoke: Invoke = async (cmd, args) => {
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke(cmd, args);
-};
+const tauriInvoke: Invoke = invokeHost;
 
 /** Tauri rejects with the command's error string: make it an `Error`. */
 function wrap(invoke: Invoke): Invoke {
@@ -67,5 +65,5 @@ export function createLocalAppBackend(invoke: Invoke = tauriInvoke): AppLauncher
 
 /** Registers the backend in the desktop app (Linux, macOS, Windows) only. */
 export function installLocalAppBackend(): void {
-  if (isTauriDesktop()) setAppLauncherBackend(createLocalAppBackend());
+  if (isDesktopApp()) setAppLauncherBackend(createLocalAppBackend());
 }

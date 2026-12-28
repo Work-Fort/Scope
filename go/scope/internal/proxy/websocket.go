@@ -3,6 +3,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -33,17 +34,12 @@ func (p *Proxy) WebSocket(w http.ResponseWriter, r *http.Request, t domain.Proxy
 		return // answered by the upgrader
 	}
 	defer client.Close()
-	h := http.Header{}
-	if t.Bearer != "" {
-		h.Set("Authorization", "Bearer "+t.Bearer)
-	}
-	u, err := targetURL(t)
+	h, u, err := wsTarget(t)
 	if err != nil {
 		closeWith(client, 4502, "upstream websocket unavailable")
 		return
 	}
-	u.Scheme = map[string]string{"http": "ws", "https": "wss"}[u.Scheme]
-	backend, resp, err := netx.Dialer().DialContext(r.Context(), u.String(), h)
+	backend, resp, err := netx.Dialer().DialContext(r.Context(), u, h)
 	if err != nil {
 		code, reason := closeFor(resp, err)
 		slog.Error("WS proxy: backend refused", "service", service, "code", code)
@@ -58,6 +54,37 @@ func (p *Proxy) WebSocket(w http.ResponseWriter, r *http.Request, t domain.Proxy
 	go pipe(backend, client, done)
 	<-done
 	<-done
+}
+
+// Dial connects native code itself to t. Its errors name no address.
+func (p *Proxy) Dial(ctx context.Context, t domain.ProxyTarget) (*websocket.Conn, error) {
+	h, u, err := wsTarget(t)
+	if err != nil {
+		return nil, errors.New("upstream websocket unavailable")
+	}
+	c, resp, err := netx.Dialer().DialContext(ctx, u, h)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		code, reason := closeFor(resp, err)
+		return nil, &websocket.CloseError{Code: code, Text: reason}
+	}
+	c.SetReadLimit(httpx.MaxMessage)
+	return c, nil
+}
+
+func wsTarget(t domain.ProxyTarget) (http.Header, string, error) {
+	h := http.Header{}
+	if t.Bearer != "" {
+		h.Set("Authorization", "Bearer "+t.Bearer)
+	}
+	u, err := targetURL(t)
+	if err != nil {
+		return nil, "", err
+	}
+	u.Scheme = map[string]string{"http": "ws", "https": "wss"}[u.Scheme]
+	return h, u.String(), nil
 }
 
 // pipe copies messages, pings, pongs and the close from src to dst.

@@ -6,6 +6,8 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
 
@@ -31,6 +33,8 @@ type Proxy interface {
 	Forward(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget) *domain.ProxyError
 	// WebSocket connects the caller to t until one side ends.
 	WebSocket(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget, service string)
+	// Dial connects native code itself to t.
+	Dial(ctx context.Context, t domain.ProxyTarget) (*websocket.Conn, error)
 }
 
 // Discovery finds and holds one fort's services. The fort-wide ones are the same

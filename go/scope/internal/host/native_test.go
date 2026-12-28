@@ -171,3 +171,45 @@ func TestDownloadLink(t *testing.T) {
 		t.Errorf("without the cookie: %d", status)
 	}
 }
+
+func TestCallAndDial(t *testing.T) {
+	ctx, f := context.Background(), testfort.New(t)
+	a, _ := phone(t)
+	if _, _, err := a.Call(ctx, "sharkfin", "GET", "/api/v1/messages", nil); err == nil {
+		t.Error("answered without a sign-in")
+	}
+	a.signIn(f, "default")
+	f.Take()
+	status, _, err := a.Call(ctx, "sharkfin", "POST", "/api/v1/messages?x=1", []byte(`{"a":1}`))
+	if err != nil || status/100 != 2 {
+		t.Fatalf("call: %d %v", status, err)
+	}
+	var paths []string
+	for _, r := range f.Take() {
+		paths = append(paths, r.Path)
+	}
+	if !strings.Contains(strings.Join(paths, " "), "/sf/api/v1/messages") {
+		t.Errorf("the service saw %q", paths)
+	}
+	for _, x := range [][2]string{
+		{"unknown", "/x"}, {"auth", "/x"}, {"sharkfin", "https://elsewhere.example/x"}, {"sharkfin", "//elsewhere.example/x"},
+		{"sharkfin", "/a/../b"}, {"sharkfin", "/%2e%2e/b"}, {"sharkfin", "x"}, {"sharkfin", ""},
+	} {
+		if status, _, err := a.Call(ctx, x[0], "GET", x[1], nil); err == nil {
+			t.Errorf("%q gave %d", x, status)
+		}
+		if c, err := a.Dial(ctx, x[0], x[1]); err == nil {
+			c.Close()
+			t.Errorf("%q connected", x)
+		}
+	}
+	c, err := a.Dial(ctx, "sharkfin", "/api/v1/ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	var refused *websocket.CloseError
+	if _, err := a.Dial(ctx, "sharkfin", "/ui/health"); !errors.As(err, &refused) || strings.Contains(err.Error(), f.URL) {
+		t.Errorf("no WebSocket there: %v", err)
+	}
+}
