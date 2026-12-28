@@ -33,6 +33,7 @@ var migrations embed.FS
 type DB struct {
 	db       *sql.DB
 	postgres bool
+	owner    domain.Owner
 }
 
 var _ domain.Store = (*DB)(nil)
@@ -59,6 +60,11 @@ func Open(ctx context.Context, address string) (*DB, error) {
 		return nil, dbErr(err)
 	}
 	return s, nil
+}
+
+// ForOwner shares the connection: closing one closes both.
+func (s *DB) ForOwner(o domain.Owner) domain.Store {
+	return &DB{db: s.db, postgres: s.postgres, owner: o}
 }
 
 func openSQLite(path string) (*sql.DB, error) {
@@ -163,6 +169,16 @@ func (s *DB) migrateSQLite(ctx context.Context) error {
 		"CREATE INDEX IF NOT EXISTS idx_notifications_source_uuid ON notifications (service, source_channel_uuid, source_id)",
 	} {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	// Rows from before owners existed are one user's: the zero Owner's.
+	var owned int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('notifications') WHERE name = 'user_id'").Scan(&owned); err != nil {
+		return err
+	}
+	if owned == 0 {
+		if err := s.inTx(ctx, func(tx *sql.Tx) error { return run(ctx, tx, "sqlite/005_owners.sql") }); err != nil {
 			return err
 		}
 	}
@@ -342,14 +358,15 @@ func (s *DB) time(t domain.Time) any {
 }
 
 func (s *DB) notificationArgs(n domain.Notification) []any {
-	return []any{n.Service, n.Title, n.Body, string(n.Urgency), n.Route, s.time(n.CreatedAt), n.SourceID, n.SourceChannel, n.SourceChannelUUID}
+	return []any{n.Service, n.Title, n.Body, string(n.Urgency), n.Route, s.time(n.CreatedAt), n.SourceID, n.SourceChannel, n.SourceChannelUUID,
+		s.owner.UserID, s.owner.Fort}
 }
 
 func (s *DB) InsertNotification(ctx context.Context, n domain.Notification) (int64, error) {
 	var id int64
 	err := s.db.QueryRowContext(ctx, s.sql(`INSERT INTO notifications
-		(service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id`), s.notificationArgs(n)...).Scan(&id)
+		(service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid, user_id, fort)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING id`), s.notificationArgs(n)...).Scan(&id)
 	return id, dbErr(err)
 }
 
@@ -360,11 +377,11 @@ func (s *DB) InsertNotificationIfNew(ctx context.Context, n domain.Notification)
 	}
 	var id int64
 	err := s.db.QueryRowContext(ctx, s.sql(`INSERT INTO notifications
-		(service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid)
+		(service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid, user_id, fort)
 		SELECT CAST(?1 AS TEXT), CAST(?2 AS TEXT), CAST(?3 AS TEXT), CAST(?4 AS TEXT), CAST(?5 AS TEXT), CAST(?6 AS `+at+`),
-		       CAST(?7 AS BIGINT), CAST(?8 AS TEXT), CAST(?9 AS TEXT)
+		       CAST(?7 AS BIGINT), CAST(?8 AS TEXT), CAST(?9 AS TEXT), CAST(?10 AS TEXT), CAST(?11 AS TEXT)
 		WHERE NOT EXISTS (
-			SELECT 1 FROM notifications WHERE service = ?1 AND source_id = ?7
+			SELECT 1 FROM notifications WHERE user_id = ?10 AND fort = ?11 AND service = ?1 AND source_id = ?7
 			AND (source_channel_uuid = ?9
 			     OR ((source_channel_uuid IS NULL OR ?9 IS NULL)
 			         AND source_channel IS NOT DISTINCT FROM ?8 AND created_at = ?6)))
@@ -412,47 +429,51 @@ func readTime(v any) domain.Time {
 
 func (s *DB) ListNotifications(ctx context.Context, limit int64, beforeID *int64) ([]domain.Notification, error) {
 	if beforeID != nil {
-		return s.notifications(ctx, "WHERE id < ?1 ORDER BY id DESC LIMIT ?2", *beforeID, limit)
+		return s.notifications(ctx, "WHERE user_id = ?1 AND fort = ?2 AND id < ?3 ORDER BY id DESC LIMIT ?4", s.owner.UserID, s.owner.Fort, *beforeID, limit)
 	}
-	return s.notifications(ctx, "ORDER BY id DESC LIMIT ?1", limit)
+	return s.notifications(ctx, "WHERE user_id = ?1 AND fort = ?2 ORDER BY id DESC LIMIT ?3", s.owner.UserID, s.owner.Fort, limit)
 }
 
 func (s *DB) ListUnreadCritical(ctx context.Context, limit int64) ([]domain.Notification, error) {
-	return s.notifications(ctx, "WHERE read = ?1 AND urgency = 'critical' ORDER BY id DESC LIMIT ?2", false, limit)
+	return s.notifications(ctx, `WHERE user_id = ?1 AND fort = ?2 AND read = ?3 AND urgency = 'critical'
+		ORDER BY id DESC LIMIT ?4`, s.owner.UserID, s.owner.Fort, false, limit)
 }
 
 func (s *DB) UnreadCount(ctx context.Context) (int64, error) {
 	var n int64
-	err := s.db.QueryRowContext(ctx, s.sql("SELECT COUNT(*) FROM notifications WHERE read = ?1"), false).Scan(&n)
+	err := s.db.QueryRowContext(ctx, s.sql("SELECT COUNT(*) FROM notifications WHERE user_id = ?1 AND fort = ?2 AND read = ?3"), s.owner.UserID, s.owner.Fort, false).Scan(&n)
 	return n, dbErr(err)
 }
 
 func (s *DB) MarkRead(ctx context.Context, upToID int64) error {
-	_, err := s.exec(ctx, "UPDATE notifications SET read = ?1 WHERE id <= ?2 AND read = ?3 AND urgency <> 'critical'", true, upToID, false)
+	_, err := s.exec(ctx, `UPDATE notifications SET read = ?1
+		WHERE user_id = ?2 AND fort = ?3 AND id <= ?4 AND read = ?5 AND urgency <> 'critical'`, true, s.owner.UserID, s.owner.Fort, upToID, false)
 	return err
 }
 
 func (s *DB) MarkOneRead(ctx context.Context, id int64) (bool, error) {
-	n, err := s.exec(ctx, "UPDATE notifications SET read = ?1 WHERE id = ?2 AND read = ?3", true, id, false)
+	n, err := s.exec(ctx, "UPDATE notifications SET read = ?1 WHERE user_id = ?2 AND fort = ?3 AND id = ?4 AND read = ?5",
+		true, s.owner.UserID, s.owner.Fort, id, false)
 	return n > 0, err
 }
 
 func (s *DB) MarkSourceRead(ctx context.Context, service string, sourceID int64) ([]int64, error) {
-	return s.ids(ctx, "UPDATE notifications SET read = ?1 WHERE read = ?2 AND service = ?3 AND source_id = ?4 RETURNING id",
-		true, false, service, sourceID)
+	return s.ids(ctx, "UPDATE notifications SET read = ?1 WHERE user_id = ?2 AND fort = ?3 AND read = ?4 AND service = ?5 AND source_id = ?6 RETURNING id",
+		true, s.owner.UserID, s.owner.Fort, false, service, sourceID)
 }
 
 func (s *DB) MarkReadBySource(ctx context.Context, service string, ch domain.SourceChannel, upTo int64) ([]int64, error) {
 	return s.ids(ctx, `UPDATE notifications SET read = ?1
-		WHERE read = ?2 AND service = ?3 AND source_id IS NOT NULL AND source_id <= ?4
+		WHERE user_id = ?7 AND fort = ?8 AND read = ?2 AND service = ?3 AND source_id IS NOT NULL AND source_id <= ?4
 		  AND ((CAST(?5 AS TEXT) IS NOT NULL AND source_channel_uuid = CAST(?5 AS TEXT))
 		       OR ((CAST(?5 AS TEXT) IS NULL OR source_channel_uuid IS NULL) AND source_channel = ?6))
-		RETURNING id`, true, false, service, upTo, null(ch.UUID), ch.Name)
+		RETURNING id`, true, false, service, upTo, null(ch.UUID), ch.Name, s.owner.UserID, s.owner.Fort)
 }
 
 func (s *DB) Preference(ctx context.Context, service string) (domain.Level, error) {
 	var l string
-	err := s.db.QueryRowContext(ctx, s.sql("SELECT level FROM preferences WHERE service = ?1"), service).Scan(&l)
+	err := s.db.QueryRowContext(ctx, s.sql("SELECT level FROM preferences WHERE user_id = ?1 AND fort = ?2 AND service = ?3"),
+		s.owner.UserID, s.owner.Fort, service).Scan(&l)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -460,8 +481,8 @@ func (s *DB) Preference(ctx context.Context, service string) (domain.Level, erro
 }
 
 func (s *DB) SetPreference(ctx context.Context, service string, l domain.Level) error {
-	_, err := s.exec(ctx, `INSERT INTO preferences (service, level) VALUES (?1, ?2)
-		ON CONFLICT (service) DO UPDATE SET level = excluded.level`, service, string(l))
+	_, err := s.exec(ctx, `INSERT INTO preferences (user_id, fort, service, level) VALUES (?1, ?2, ?3, ?4)
+		ON CONFLICT (user_id, fort, service) DO UPDATE SET level = excluded.level`, s.owner.UserID, s.owner.Fort, service, string(l))
 	return err
 }
 
@@ -503,16 +524,16 @@ func (s *DB) DeleteOIDCSession(ctx context.Context, fort string) error {
 		if _, err := tx.ExecContext(ctx, s.sql("DELETE FROM oidc_sessions WHERE fort_name = ?1"), fort); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, s.sql("DELETE FROM notification_cursors WHERE fort_name = ?1"), fort)
+		_, err := tx.ExecContext(ctx, s.sql("DELETE FROM notification_cursors WHERE fort_name = ?1 AND user_id = ?2"), fort, s.owner.UserID)
 		return err
 	}))
 }
 
-// NotificationCursor: Sharkfin's lives in the OIDC session, so it is reset with
-// it when the Sharkfin server changes. Every other service has its own row.
+// NotificationCursor: the zero Owner's for Sharkfin lives in the OIDC session, so it is reset with
+// it when the Sharkfin server changes. Every other one has its own row.
 func (s *DB) NotificationCursor(ctx context.Context, fort, service string) (int64, error) {
-	q, args := "SELECT last_notification_id FROM notification_cursors WHERE fort_name = ?1 AND service = ?2", []any{fort, service}
-	if service == domain.SharkfinService {
+	q, args := "SELECT last_notification_id FROM notification_cursors WHERE fort_name = ?1 AND service = ?2 AND user_id = ?3", []any{fort, service, s.owner.UserID}
+	if service == domain.SharkfinService && s.owner.Local() {
 		q, args = "SELECT last_notification_id FROM oidc_sessions WHERE fort_name = ?1", args[:1]
 	}
 	var id int64
@@ -524,12 +545,12 @@ func (s *DB) NotificationCursor(ctx context.Context, fort, service string) (int6
 }
 
 func (s *DB) UpdateNotificationCursor(ctx context.Context, fort, service string, lastID int64) error {
-	if service == domain.SharkfinService {
+	if service == domain.SharkfinService && s.owner.Local() {
 		_, err := s.exec(ctx, "UPDATE oidc_sessions SET last_notification_id = ?1 WHERE fort_name = ?2 AND last_notification_id < ?1", lastID, fort)
 		return err
 	}
-	_, err := s.exec(ctx, `INSERT INTO notification_cursors (fort_name, service, last_notification_id) VALUES (?1, ?2, ?3)
-		ON CONFLICT (fort_name, service) DO UPDATE SET last_notification_id = excluded.last_notification_id
-		WHERE notification_cursors.last_notification_id < excluded.last_notification_id`, fort, service, lastID)
+	_, err := s.exec(ctx, `INSERT INTO notification_cursors (fort_name, service, last_notification_id, user_id) VALUES (?1, ?2, ?3, ?4)
+		ON CONFLICT (user_id, fort_name, service) DO UPDATE SET last_notification_id = excluded.last_notification_id
+		WHERE notification_cursors.last_notification_id < excluded.last_notification_id`, fort, service, lastID, s.owner.UserID)
 	return err
 }

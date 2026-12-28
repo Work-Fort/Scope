@@ -188,6 +188,12 @@ func (i *instance) do(method, path, body string, h ...string) reply {
 	return reply{resp.StatusCode, resp.Header, string(b)}
 }
 
+// page is do as the shell's own page does it, signed in with cookie.
+func (i *instance) page(method, path, body, cookie string) reply {
+	i.t.Helper()
+	return i.do(method, path, body, "Cookie", cookie, "Origin", "http://"+i.addr, "Content-Type", "application/json")
+}
+
 func (i *instance) want(status int, method, path, body string, h ...string) reply {
 	i.t.Helper()
 	r := i.do(method, path, body, h...)
@@ -330,7 +336,7 @@ func TestSameAnswers(t *testing.T) {
 	for n, tg := range targets {
 		i, f, good := web(t, tg)
 		for _, c := range calls {
-			r := i.do(c.method, c.path, c.body, "Cookie", good, "Content-Type", "application/json")
+			r := i.page(c.method, c.path, c.body, good)
 			line := fmt.Sprintf("%s %s: %d", c.method, c.path, r.status)
 			if c.kind != "status" {
 				body := strings.ReplaceAll(r.body, f.URL, "FORT")
@@ -382,7 +388,7 @@ func TestUploadsAndStreams(t *testing.T) {
 
 func (i *instance) dial(path, cookie string) *websocket.Conn {
 	i.t.Helper()
-	h := http.Header{}
+	h := http.Header{"Origin": {"http://" + i.addr}}
 	if cookie != "" {
 		h.Set("Cookie", cookie)
 	}
@@ -453,14 +459,14 @@ func TestShellPush(t *testing.T) {
 		f.Notify(`{"type":"badge","count":3}`)
 		same(t, next("service_badge"), any(map[string]any{"service": "sharkfin", "count": 3.0}), "badge")
 
-		list := object(t, i.want(200, "GET", "/api/notifications", "").body)
+		list := object(t, i.want(200, "GET", "/api/notifications", "", "Cookie", good).body)
 		if list["unread"] != 1.0 || len(list["notifications"].([]any)) != 1 || len(list["critical"].([]any)) != 1 {
 			t.Errorf("the bell: %v", list)
 		}
 		// "Mark all read" leaves critical ones; opening one reads it everywhere.
-		i.want(200, "POST", "/api/notifications/read", `{"up_to_id":99}`, "Content-Type", "application/json")
-		same(t, object(t, i.do("GET", "/api/notifications", "").body)["unread"], any(1.0), "unread after mark all")
-		i.want(200, "POST", fmt.Sprintf("/api/notifications/%v/read", n["id"]), "")
+		same(t, i.page("POST", "/api/notifications/read", `{"up_to_id":99}`, good).status, 200, "mark all")
+		same(t, object(t, i.page("GET", "/api/notifications", "", good).body)["unread"], any(1.0), "unread after mark all")
+		same(t, i.page("POST", fmt.Sprintf("/api/notifications/%v/read", n["id"]), "", good).status, 200, "mark one")
 		same(t, next("notifications_read"), any(map[string]any{"read_ids": []any{n["id"]}}), "read")
 
 		// Dismissed at the service: read here.
@@ -468,7 +474,153 @@ func TestShellPush(t *testing.T) {
 		n = next("notification").(map[string]any)
 		f.Notify(`{"type":"dismiss","channel":"general","up_to_id":"42"}`)
 		same(t, next("notifications_read"), any(map[string]any{"read_ids": []any{n["id"]}}), "dismissed")
-		same(t, object(t, i.do("GET", "/api/notifications", "").body)["unread"], any(0.0), "unread at the end")
+		same(t, object(t, i.page("GET", "/api/notifications", "", good).body)["unread"], any(0.0), "unread at the end")
+	})
+}
+
+// upgrade tries to open /ws/shell and returns the status.
+func (i *instance) upgrade(cookie, origin string) int {
+	i.t.Helper()
+	h := http.Header{}
+	for k, v := range map[string]string{"Cookie": cookie, "Origin": origin} {
+		if v != "" {
+			h.Set(k, v)
+		}
+	}
+	c, resp, err := websocket.DefaultDialer.Dial("ws://"+i.addr+"/ws/shell", h)
+	if err == nil {
+		c.Close()
+	}
+	if resp == nil {
+		i.t.Fatal(err)
+	}
+	return resp.StatusCode
+}
+
+var userRoutes = [][2]string{{"GET", "/api/notifications"}, {"POST", "/api/notifications/read"}, {"POST", "/api/notifications/1/read"},
+	{"GET", "/api/preferences/sharkfin"}, {"PUT", "/api/preferences/sharkfin"}}
+
+func TestStrangersAndOtherOrigins(t *testing.T) {
+	each(t, func(t *testing.T, tg target) {
+		i, f, good := web(t, tg)
+		own := "http://" + i.addr
+		for _, c := range []string{"", testfort.Cookie + "forged"} {
+			for _, x := range userRoutes {
+				i.want(401, x[0], x[1], "", "Cookie", c) // before anything else is looked at
+				i.want(401, x[0], x[1], "{}", "Cookie", c, "Origin", own, "Content-Type", "application/json", "X-User-Id", "user-admin")
+			}
+			same(t, i.upgrade(c, own), 401, "/ws/shell of a stranger")
+			same(t, i.upgrade(c, ""), 401, "/ws/shell of a stranger without an origin")
+		}
+		const evil = "https://evil.example"
+		for _, o := range []string{"", evil, "null", "http://127.0.0.1:1"} {
+			same(t, i.upgrade(good, o), 403, "/ws/shell from "+o)
+		}
+		for _, x := range []struct {
+			status int
+			h      []string
+		}{
+			{403, nil}, {403, []string{"Origin", evil}}, {403, []string{"Origin", evil, "Sec-Fetch-Site", "same-origin"}},
+			{403, []string{"Origin", own, "Sec-Fetch-Site", "same-site"}}, {403, []string{"Sec-Fetch-Site", "cross-site"}}, {403, []string{"Sec-Fetch-Site", "none"}},
+			{200, []string{"Origin", own}}, {200, []string{"Sec-Fetch-Site", "same-origin"}},
+		} {
+			for _, y := range userRoutes {
+				if y[0] != "GET" {
+					i.want(x.status, y[0], y[1], `{"level":"mute"}`, append(x.h, "Cookie", good, "Content-Type", "application/json")...)
+				}
+			}
+			level := map[int]string{403: "allow_urgent", 200: "mute"}[x.status]
+			same(t, object(t, i.page("GET", "/api/preferences/sharkfin", "", good).body)["level"], any(level), fmt.Sprint("the level after ", x.h))
+		}
+		same(t, len(f.Subscribers()), 0, "notification streams")
+	})
+}
+
+func TestTwoUsers(t *testing.T) {
+	each(t, func(t *testing.T, tg target) {
+		i, f, _ := web(t, tg)
+		alice, bob := f.SignIn("alice"), f.SignIn("bob")
+		read := func(c *websocket.Conn, kind string) any {
+			t.Helper()
+			_, b, err := c.ReadMessage()
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", kind, err)
+			}
+			m := object(t, string(b))
+			if m["type"] != kind {
+				t.Fatalf("got %s, want %s", b, kind)
+			}
+			return m["data"]
+		}
+		open := func(cookie string) *websocket.Conn {
+			t.Helper()
+			c := i.dial("/ws/shell", cookie)
+			read(c, "services_changed")
+			same(t, read(c, "service_badges"), any(map[string]any{}), "badges at first")
+			return c
+		}
+		a, a2, b := open(alice), open(alice), open(bob)
+		streams := func(name string, n int) {
+			t.Helper()
+			i.eventually("streams of "+name, func() bool { return len(f.Streams(name)) == n })
+		}
+		streams("alice", 1)
+		streams("bob", 1)
+
+		f.NotifyUser("alice", `{"title":"for alice","urgency":"critical","channel":"ops","id":"7"}`)
+		f.NotifyUser("alice", `{"type":"badge","count":3}`)
+		var id any
+		for _, c := range []*websocket.Conn{a, a2} {
+			n := read(c, "notification").(map[string]any)
+			same(t, n["title"], any("for alice"), "alice's")
+			id = n["id"]
+			same(t, read(c, "service_badge"), any(map[string]any{"service": "sharkfin", "count": 3.0}), "alice's badge")
+		}
+		// Nothing of it reached Bob, whose first event is his own. The same upstream
+		// message is new to him.
+		f.NotifyUser("bob", `{"title":"for bob","urgency":"critical","channel":"ops","id":"7"}`)
+		bobs := read(b, "notification").(map[string]any)
+		same(t, bobs["title"], any("for bob"), "bob's")
+		open(bob) // no badge of Alice's
+
+		bell := func(cookie string) (unread any, titles []string) {
+			t.Helper()
+			l := object(t, i.want(200, "GET", "/api/notifications", "", "Cookie", cookie).body)
+			for _, n := range l["notifications"].([]any) {
+				titles = append(titles, n.(map[string]any)["title"].(string))
+			}
+			return l["unread"], titles
+		}
+		one := func(id any) string { return fmt.Sprintf("/api/notifications/%v/read", id) }
+		same(t, object(t, i.page("POST", one(id), "", bob).body), map[string]any{"read_ids": []any{}}, "bob reads alice's")
+		same(t, i.page("PUT", "/api/preferences/flow", `{"level":"mute"}`, alice).status, 200, "alice mutes")
+		same(t, object(t, i.page("GET", "/api/preferences/flow", "", bob).body)["level"], any("allow_urgent"), "bob's level")
+		same(t, object(t, i.page("POST", one(id), "", alice).body), map[string]any{"read_ids": []any{id}}, "alice reads hers")
+		same(t, read(a, "notifications_read"), any(map[string]any{"read_ids": []any{id}}), "alice's read mark")
+		read(a2, "notifications_read")
+		unread, titles := bell(alice)
+		same(t, []any{unread, titles}, []any{0.0, []string{"for alice"}}, "alice's bell")
+		unread, titles = bell(bob)
+		same(t, []any{unread, titles}, []any{1.0, []string{"for bob"}}, "bob's bell")
+
+		same(t, i.page("POST", "/forts/default/api/auth/v1/sign-out", "{}", alice).status, 200, "sign-out")
+		for _, c := range []*websocket.Conn{a, a2} {
+			if _, m, err := c.ReadMessage(); err == nil {
+				t.Errorf("after the sign-out: %s", m)
+			}
+		}
+		streams("alice", 0)
+		for _, x := range userRoutes {
+			same(t, i.page(x[0], x[1], "{}", alice).status, 401, x[1]+" after the sign-out")
+		}
+		same(t, i.upgrade(alice, "http://"+i.addr), 401, "/ws/shell after the sign-out")
+		f.NotifyUser("bob", `{"title":"still here","id":"8"}`)
+		same(t, read(b, "notification").(map[string]any)["title"], any("still here"), "bob's next")
+		for _, bearer := range f.Subscribers() {
+			if bearer != "sf-alice" && bearer != "sf-bob" {
+				t.Errorf("a stream with the token %q", bearer)
+			}
+		}
 	})
 }
 
@@ -506,14 +658,15 @@ func TestSharedDatabase(t *testing.T) {
 		first, second := targets[order[0]], targets[order[1]]
 		t.Run(first.name+" then "+second.name, func(t *testing.T) {
 			t.Parallel()
-			i, f, _ := web(t, first)
+			i, f, good := web(t, first)
+			i.dial("/ws/shell", good)
 			i.eventually("a notification stream", func() bool { return f.Notify(`{"type":"ping"}`) > 0 })
 			f.Notify(`{"title":"One","body":"b","urgency":"critical","channel":"general","id":"7","sound":"ding","sent_at":"2026-01-02T03:04:05.123Z"}`)
 			f.Notify(`{"title":"Two","id":"8","sent_at":"2026-01-02T03:04:06Z"}`)
-			i.eventually("both", func() bool { return object(t, i.do("GET", "/api/notifications", "").body)["unread"] == 2.0 })
-			i.want(200, "PUT", "/api/preferences/sharkfin", `{"level":"passive_only"}`, "Content-Type", "application/json")
-			i.want(200, "POST", "/api/notifications/2/read", "")
-			bell, pref, forts := i.do("GET", "/api/notifications", "").body, i.do("GET", "/api/preferences/sharkfin", "").body, i.do("GET", "/api/forts", "").body
+			i.eventually("both", func() bool { return object(t, i.page("GET", "/api/notifications", "", good).body)["unread"] == 2.0 })
+			same(t, i.page("PUT", "/api/preferences/sharkfin", `{"level":"passive_only"}`, good).status, 200, "set the level")
+			same(t, i.page("POST", "/api/notifications/2/read", "", good).status, 200, "read 2")
+			bell, pref, forts := i.page("GET", "/api/notifications", "", good).body, i.page("GET", "/api/preferences/sharkfin", "", good).body, i.do("GET", "/api/forts", "").body
 			i.down()
 
 			session := domain.OIDCSession{FortName: "app", ServerURL: "https://sf.example", IssuerURL: "https://id.example", ClientID: "c", RedirectURI: "workfort://auth/callback",
@@ -528,14 +681,14 @@ func TestSharedDatabase(t *testing.T) {
 
 			i.tg = second
 			i.up()
-			same(t, object(t, i.do("GET", "/api/notifications", "").body), object(t, bell), "the bell")
-			same(t, i.do("GET", "/api/preferences/sharkfin", "").body, pref, "preference")
+			same(t, object(t, i.page("GET", "/api/notifications", "", good).body), object(t, bell), "the bell")
+			same(t, i.page("GET", "/api/preferences/sharkfin", "", good).body, pref, "preference")
 			same(t, i.do("GET", "/api/forts", "").body, forts, "forts")
-			i.want(200, "POST", "/api/notifications/1/read", "")
+			same(t, i.page("POST", "/api/notifications/1/read", "", good).status, 200, "read 1")
 			i.down()
 			i.tg = first
 			i.up()
-			same(t, object(t, i.do("GET", "/api/notifications", "").body)["unread"], any(0.0), "unread, back at the first")
+			same(t, object(t, i.page("GET", "/api/notifications", "", good).body)["unread"], any(0.0), "unread, back at the first")
 			i.down()
 			if db, err = store.Open(context.Background(), i.db); err != nil {
 				t.Fatal(err)

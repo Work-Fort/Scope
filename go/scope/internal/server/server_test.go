@@ -105,7 +105,7 @@ func TestExpiredToken(t *testing.T) {
 		t.Error("an outage of Passport signed the user out")
 	}
 	now = now.Add(tokenLifetime)
-	if a.Token(context.Background(), "one", good) != "" || a.StreamToken(context.Background(), "one", domain.TrackedService{FromPylon: true}) != "" {
+	if a.Token(context.Background(), "one", good) != "" {
 		t.Error("an expired token is still given out")
 	}
 }
@@ -118,7 +118,7 @@ func TestNothingCrossesForts(t *testing.T) {
 		t.Fatal("control")
 	}
 	svc := domain.TrackedService{Name: "sharkfin", FromPylon: true}
-	if ok, _ := a.Session(ctx, "two", good); ok || a.Token(ctx, "two", good)+a.ServiceToken(ctx, "two", svc, good)+a.Background(ctx, "two")+a.StreamToken(ctx, "two", svc)+a.SignIn("two") != "" {
+	if _, err := a.Session(ctx, "two", good); err == nil || a.Token(ctx, "two", good)+a.ServiceToken(ctx, "two", svc, good)+a.Background(ctx, "two")+a.SignIn("two") != "" {
 		t.Error("fort two gets something of fort one")
 	}
 	prj := "p"
@@ -164,7 +164,7 @@ func TestOneExchangeForManyRequests(t *testing.T) {
 }
 
 func TestOwnPageOnly(t *testing.T) {
-	_, _, s := setup(t)
+	f, _, s := setup(t)
 	for name, h := range map[string]http.Header{
 		"a form":       {"Content-Type": {"text/plain"}},
 		"another site": {"Content-Type": {"application/json"}, "Sec-Fetch-Site": {"same-site"}},
@@ -182,7 +182,7 @@ func TestOwnPageOnly(t *testing.T) {
 			t.Errorf("%s: %d", p, w.Code)
 		}
 	}
-	if w := ask(s, "PUT", "/api/preferences/x", http.Header{"Content-Type": {"text/plain"}}, `{"level":"mute"}`); w.Code != 415 {
+	if w := ask(s, "PUT", "/api/preferences/x", http.Header{"Content-Type": {"text/plain"}, "Cookie": {f.SignIn("alice")}, "Sec-Fetch-Site": {"same-origin"}}, `{"level":"mute"}`); w.Code != 415 {
 		t.Errorf("a preference from a form: %d", w.Code)
 	}
 }

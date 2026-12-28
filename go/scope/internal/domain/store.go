@@ -29,6 +29,10 @@ type Store interface {
 	Ping(ctx context.Context) error
 	Close() error
 
+	// ForOwner is the same store, working on the notifications, preferences and
+	// replay cursors of o only. An opened store works on the zero Owner's.
+	ForOwner(o Owner) Store
+
 	ListForts(ctx context.Context) ([]Fort, error)
 	GetFort(ctx context.Context, name string) (Fort, error)
 	UpsertFort(ctx context.Context, f Fort) error
@@ -59,7 +63,8 @@ type Store interface {
 	UpsertOIDCSession(ctx context.Context, s OIDCSession) error
 	DeleteOIDCSession(ctx context.Context, fort string) error
 
-	// Replay cursors, one per service; they never go down.
+	// Replay cursors, one per service and owner; they never go down. The zero
+	// Owner's Sharkfin cursor is the OIDC session's LastNotificationID.
 	NotificationCursor(ctx context.Context, fort, service string) (int64, error)
 	UpdateNotificationCursor(ctx context.Context, fort, service string, lastID int64) error
 }

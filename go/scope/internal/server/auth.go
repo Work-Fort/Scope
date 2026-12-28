@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -22,8 +23,9 @@ import (
 // server (session cookies) and the private host (the stored sign-in) differ in.
 // Every method answers for one fort; nothing of one fort is used for another.
 type Auth interface {
-	// Session: is the caller signed in to the fort, and as what.
-	Session(ctx context.Context, fort string, h http.Header) (ok bool, role string)
+	// Session is who is signed in to the fort: else domain.ErrSignedOut, or
+	// domain.ErrUnavailable when nobody can tell.
+	Session(ctx context.Context, fort string, h http.Header) (domain.Caller, error)
 	// Token is the caller's own token for the fort's Pylon, or "".
 	Token(ctx context.Context, fort string, h http.Header) string
 	// ServiceToken is the one for a service of the fort, or "" when it may not
@@ -31,17 +33,18 @@ type Auth interface {
 	ServiceToken(ctx context.Context, fort string, s domain.TrackedService, h http.Header) string
 	// Refused: a backend answered 401 to a request with token.
 	Refused(fort, token string, h http.Header)
+	// SignedOut: the caller's session ended. Its tokens are not used again.
+	SignedOut(h http.Header)
 	// SignIn is the address of the fort's sign-in service, or "".
 	SignIn(fort string) string
 	// SignInFound: Pylon named the sign-in service.
 	SignInFound(fort, url string)
 
-	// Background is a token for work no request asked for. It never answers one.
+	// Background is a token for finding the fort's services when no request asked
+	// for it. It never answers a request, or opens a notification stream.
 	Background(ctx context.Context, fort string) string
 	// RejectBackground: Pylon refused it.
 	RejectBackground(fort, token string)
-	// StreamToken is the background token for a service's notifications.
-	StreamToken(ctx context.Context, fort string, s domain.TrackedService) string
 }
 
 const (
@@ -125,33 +128,36 @@ func (a *CookieAuth) ask(ctx context.Context, path, cookie string, out any) (sta
 	return resp.StatusCode
 }
 
-func (a *CookieAuth) Session(ctx context.Context, fort string, h http.Header) (bool, string) {
+func (a *CookieAuth) Session(ctx context.Context, fort string, h http.Header) (domain.Caller, error) {
 	cookie := h.Get("Cookie")
 	if fort != a.fort || cookie == "" {
-		return false, ""
+		return domain.Caller{}, domain.ErrSignedOut
 	}
 	var who struct {
 		Session json.RawMessage `json:"session"`
-		User    *struct {
+		User    struct {
+			ID   string `json:"id"`
 			Role string `json:"role"`
 		} `json:"user"`
 	}
-	status := a.ask(ctx, "/v1/get-session", cookie, &who)
-	if status/100 != 2 || len(who.Session) == 0 || string(who.Session) == "null" || who.User == nil {
-		if status/100 == 2 || refusal(status) {
-			a.forget(cookie) // signed out or revoked: its token ends now
-		}
-		return false, ""
+	// A revoked session must not live on in its signed cache cookie.
+	status := a.ask(ctx, "/v1/get-session?disableCookieCache=true", cookie, &who)
+	refused := status == http.StatusUnauthorized || status == http.StatusForbidden
+	if status/100 != 2 && !refused {
+		return domain.Caller{}, domain.ErrUnavailable
+	}
+	owner, ok := domain.UserOwner(who.User.ID, fort)
+	if refused || !ok || !bytes.HasPrefix(who.Session, []byte("{")) {
+		a.forget(cookie) // signed out or revoked: its token ends now
+		return domain.Caller{}, domain.ErrSignedOut
 	}
 	if who.User.Role == "" {
-		return true, "user"
+		who.User.Role = "user"
 	}
-	return true, who.User.Role
+	return domain.Caller{Owner: owner, Role: who.User.Role}, nil
 }
 
-func refusal(status int) bool {
-	return status == http.StatusUnauthorized || status == http.StatusForbidden
-}
+func (a *CookieAuth) SignedOut(h http.Header) { a.forget(h.Get("Cookie")) }
 
 func (a *CookieAuth) Token(ctx context.Context, fort string, h http.Header) string {
 	cookie := h.Get("Cookie")
@@ -170,10 +176,15 @@ func (a *CookieAuth) Token(ctx context.Context, fort string, h http.Header) stri
 	a.mu.Unlock()
 	// A page starts with many requests at once: one exchange answers them all,
 	// also when the first caller leaves.
-	v, _, _ := a.flight.Do(string(key[:]), func() (any, error) {
+	done := a.flight.DoChan(string(key[:]), func() (any, error) {
 		return a.exchange(context.WithoutCancel(ctx), key, cookie), nil
 	})
-	return v.(string)
+	select {
+	case r := <-done:
+		return r.Val.(string)
+	case <-ctx.Done():
+		return ""
+	}
 }
 
 func (a *CookieAuth) exchange(ctx context.Context, key [32]byte, cookie string) string {
@@ -233,11 +244,18 @@ func (a *CookieAuth) offerBackground(t cachedToken, now time.Time) {
 	}
 }
 
-// drop ends a session's token, and background work that used it.
+// drop ends a session's token. If background work used it, another session's takes
+// over, so that discovery goes on for everybody else.
 func (a *CookieAuth) drop(key [32]byte, t cachedToken) {
 	delete(a.sessions, key)
-	if t.jwt != "" && a.background.jwt == t.jwt {
-		a.background = cachedToken{}
+	if t.jwt == "" || a.background.jwt != t.jwt {
+		return
+	}
+	a.background = cachedToken{}
+	for _, other := range a.sessions {
+		if other.fresh(a.now()) && other.expiry.After(a.background.expiry) {
+			a.background = other
+		}
 	}
 }
 
@@ -294,16 +312,4 @@ func (a *CookieAuth) RejectBackground(fort, token string) {
 			delete(a.sessions, k)
 		}
 	}
-}
-
-func (a *CookieAuth) StreamToken(_ context.Context, fort string, s domain.TrackedService) string {
-	if fort != a.fort || !s.MayGetUserToken() {
-		return ""
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.background.fresh(a.now()) {
-		return ""
-	}
-	return a.background.jwt
 }

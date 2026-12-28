@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -21,8 +22,21 @@ type shellFrame struct {
 	FortWide bool `json:"fort_wide,omitempty"`
 }
 
-// shell serves /ws/shell: the current state first, then every change.
+// closeWait is how long a client that reads nothing may hold up the close.
+const closeWait = time.Second
+
+// shell serves /ws/shell: the current state first, then every change, until the
+// client leaves or the session ends. 401 without a session and 403 from another
+// origin come before the upgrade.
 func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
+	who, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
+	if !s.ownOrigin(r) {
+		foreign(w)
+		return
+	}
 	ws, err := proxy.Upgrade(w, r)
 	if err != nil {
 		return
@@ -30,11 +44,32 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 	defer ws.Close()
 	s.metrics.shells.Add(1)
 	defer s.metrics.shells.Add(-1)
-	changes, stop := s.hub.subscribe() // before the first state, so nothing is missed
+	u, c := s.users.join(who.Owner, r.Header.Get("Cookie"))
+	if u == nil {
+		return
+	}
+	// Even if a write is stuck in a client that reads nothing.
+	defer context.AfterFunc(u.ctx, func() { time.AfterFunc(closeWait, func() { ws.Close() }) })()
+	defer func() {
+		ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNoStatusReceived, ""), time.Now().Add(closeWait))
+	}()
+	defer s.users.leave(u, c) // before the close: it needs no answer
+	// Both before the first state, so nothing is missed.
+	changes, stop := s.hub.subscribe()
 	defer stop()
+	events, stopEvents := u.hub.subscribe()
+	defer stopEvents()
 
-	_, role := s.Auth.Session(r.Context(), s.Fort, r.Header)
+	// The session may have ended after the request was checked and before join,
+	// when a sign-out couldn't find the connection yet.
+	role, ok := s.recheck(u, c)
+	if !ok {
+		return
+	}
 	send := func(f shellFrame) bool {
+		if u.ctx.Err() != nil {
+			return false // nothing goes out once the session is known to have ended
+		}
 		ws.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		return ws.WriteMessage(websocket.TextMessage, encode(f)) == nil
 	}
@@ -47,10 +82,10 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 		}
 		return send(shellFrame{Type: "services_changed", Data: all, FortWide: true})
 	}
-	if !services(s.services(r.Context(), s.Fort)) {
+	if !services(s.services(u.ctx, s.Fort)) {
 		return
 	}
-	badges := s.hub.badgeCounts()
+	badges := u.hub.badgeCounts()
 	for name := range badges {
 		if !visible[name] {
 			delete(badges, name)
@@ -70,31 +105,41 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	var due <-chan time.Time
+	if !s.App { // which the account tells of a sign-out
+		t := time.NewTicker(s.SessionCheck)
+		defer t.Stop()
+		due = t.C
+	}
 	for {
+		sent := true
 		select {
 		case <-gone:
 			return
-		case c, ok := <-changes:
-			if !ok {
+		case <-u.ctx.Done():
+			return
+		case <-due:
+			role, sent = s.recheck(u, c)
+		case <-c.check:
+			role, sent = s.recheck(u, c)
+		case v, ok := <-changes:
+			all, _ := v.([]domain.TrackedService)
+			sent = ok && services(all)
+		case v, ok := <-events:
+			e, _ := v.(notify.Event)
+			switch {
+			case !ok:
 				return
+			case e.Notification != nil:
+				sent = send(shellFrame{Type: "notification", Data: e.Notification})
+			case e.Read != nil:
+				sent = send(shellFrame{Type: "notifications_read", Data: e.Read})
+			case e.Badge != nil && (e.Badge.Count == 0 || visible[e.Badge.Service]):
+				sent = send(shellFrame{Type: "service_badge", Data: e.Badge})
 			}
-			sent := true
-			switch c := c.(type) {
-			case []domain.TrackedService:
-				sent = services(c)
-			case notify.Event:
-				switch {
-				case c.Notification != nil:
-					sent = send(shellFrame{Type: "notification", Data: c.Notification})
-				case c.Read != nil:
-					sent = send(shellFrame{Type: "notifications_read", Data: c.Read})
-				case c.Badge != nil && (c.Badge.Count == 0 || visible[c.Badge.Service]):
-					sent = send(shellFrame{Type: "service_badge", Data: c.Badge})
-				}
-			}
-			if !sent {
-				return
-			}
+		}
+		if !sent {
+			return
 		}
 	}
 }

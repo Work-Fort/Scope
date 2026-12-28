@@ -22,6 +22,9 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
+// ErrRefused: the service answered 401, so it doesn't take the token.
+var ErrRefused = errors.New("token refused")
+
 // Event is one change to show. Exactly one field is set.
 type Event struct {
 	Notification *domain.Notification
@@ -44,6 +47,9 @@ type Options struct {
 	// Delay asks the service to hold notifications back, in case they are read
 	// elsewhere. Critical ones skip it.
 	Delay time.Duration
+	// Moved is told of a new replay cursor, after what it covers was stored and
+	// before the event of it goes out.
+	Moved func(cursor int64)
 }
 
 // Subscriber applies notification frames to the store.
@@ -91,6 +97,9 @@ func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o Opt
 	}
 	ws, resp, err := netx.Dialer().DialContext(ctx, target, h)
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			return o.Since, fmt.Errorf("ws connect error: %w", ErrRefused)
+		}
 		if resp != nil {
 			return o.Since, fmt.Errorf("ws connect error: status %d", resp.StatusCode)
 		}
@@ -131,6 +140,9 @@ func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o Opt
 	ws.SetPingHandler(func(data string) error { alive(); return pong(data) })
 	ws.SetPongHandler(func(string) error { alive(); return nil })
 
+	// A frame that came is stored whole, also when ctx ends meanwhile: the cursor
+	// moves past it.
+	storing, moved := context.WithoutCancel(ctx), o.Since
 	for {
 		alive()
 		kind, data, err := ws.ReadMessage()
@@ -142,6 +154,9 @@ func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o Opt
 				return cur.last, fmt.Errorf("notification websocket silent for %s", o.Pong)
 			}
 			return cur.last, nil
+		}
+		if ctx.Err() != nil {
+			return moved, nil
 		}
 		if kind != websocket.TextMessage {
 			continue
@@ -161,8 +176,15 @@ func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o Opt
 			// Unstorable and duplicate deliveries move the cursor too.
 			cur.received(*f.notification.SourceID, f.notification.Urgency == domain.Critical, time.Now())
 		}
+		last := cur.last
 		mu.Unlock()
-		if e := s.apply(ctx, service, f); e != nil {
+		e := s.apply(storing, service, f)
+		if last > moved {
+			if moved = last; o.Moved != nil {
+				o.Moved(last)
+			}
+		}
+		if e != nil {
 			on(*e)
 		}
 	}

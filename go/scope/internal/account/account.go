@@ -316,14 +316,15 @@ func sessionToken(s *domain.OIDCSession) string {
 	return s.SessionToken
 }
 
-func (a *Account) Session(ctx context.Context, fort string, _ http.Header) (bool, string) {
+// Session: the user of this machine is the zero Owner, on every fort.
+func (a *Account) Session(ctx context.Context, fort string, _ http.Header) (domain.Caller, error) {
 	s := a.Stored(ctx, fort)
 	if sessionToken(s) == "" {
-		return false, ""
+		return domain.Caller{}, domain.ErrSignedOut
 	}
 	var who struct{ Role string }
 	json.Unmarshal([]byte(s.IdentityJSON), &who) // no role when unreadable
-	return true, who.Role
+	return domain.Caller{Role: who.Role}, nil
 }
 
 // Token is the fort's OIDC token, refreshed when it is about to expire or a
@@ -409,6 +410,9 @@ func (a *Account) Refused(fort, token string, _ http.Header) {
 	a.stale[fort] = token // no effect when it isn't the OIDC token
 }
 
+// SignedOut has nothing to forget: Logout and CheckSession did it.
+func (a *Account) SignedOut(http.Header) {}
+
 func (a *Account) SignIn(string) string       { return "" }
 func (a *Account) SignInFound(string, string) {}
 
@@ -416,8 +420,4 @@ func (a *Account) Background(ctx context.Context, fort string) string { return a
 
 func (a *Account) RejectBackground(fort, token string) {
 	a.Refused(fort, token, nil)
-}
-
-func (a *Account) StreamToken(ctx context.Context, fort string, s domain.TrackedService) string {
-	return a.ServiceToken(ctx, fort, s, nil)
 }

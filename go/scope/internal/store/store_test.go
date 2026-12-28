@@ -182,8 +182,94 @@ func contract(t *testing.T, address string) {
 		check("sign-in after reopening", *must(db.OIDCSession(ctx, "a")), s)
 		check("notifications after reopening", len(must(db.ListNotifications(ctx, 50, nil))), 5)
 	}
+	ownersShareNothing(t, db)
 	ok(db.DeleteOIDCSession(ctx, "a"))
 	check("sign-in after its deletion", must(db.OIDCSession(ctx, "a")) == nil, true)
+}
+
+// ownersShareNothing: two users of a fort, one of them on another fort too, and
+// the zero Owner. As scope-core's owners_share_nothing.
+func ownersShareNothing(t *testing.T, db domain.Store) {
+	t.Helper()
+	for _, x := range [][2]string{{"", "home"}, {" ", "home"}, {"u1", ""}} {
+		if o, ok := domain.UserOwner(x[0], x[1]); ok || o != (domain.Owner{}) {
+			t.Errorf("%q names an owner", x)
+		}
+	}
+	check := func(what string, got, want any) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", what, got, want)
+		}
+	}
+	ok := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := domain.Time{Time: time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)}
+	n := domain.Notification{Service: "own", Title: "t", Urgency: domain.Critical, CreatedAt: at, SourceID: ptr(int64(5)), SourceChannel: ptr("ops")}
+	owners := []domain.Owner{{UserID: "u1", Fort: "home"}, {UserID: "u2", Fort: "home"}, {UserID: "u1", Fort: "away"}, {}}
+	zero := must(db.UnreadCount(ctx)) // has rows of its own
+	unread := func(i int) int64 {
+		got := must(db.ForOwner(owners[i]).UnreadCount(ctx))
+		if owners[i].Local() {
+			got -= zero
+		}
+		return got
+	}
+	var ids []int64
+	for i, o := range owners {
+		s := db.ForOwner(o)
+		id, isNew, err := s.InsertNotificationIfNew(ctx, n)
+		ok(err)
+		check("new to each owner", isNew, true)
+		ids = append(ids, id)
+		_, isNew, err = s.InsertNotificationIfNew(ctx, n)
+		ok(err)
+		check("new twice", isNew, false)
+		plain := n
+		plain.Urgency = domain.Passive
+		must(s.InsertNotification(ctx, plain))
+		ok(s.UpdateNotificationCursor(ctx, "home", "own", int64(10+i)))
+	}
+	for i, o := range owners {
+		s := db.ForOwner(o)
+		check("cursor", must(s.NotificationCursor(ctx, "home", "own")), map[string]int64{"u1": 12, "u2": 11, "": 13}[o.UserID])
+		check("unread", unread(i), int64(2))
+		check("critical", *must(s.ListUnreadCritical(ctx, 1))[0].ID, ids[i])
+		if !o.Local() {
+			check("list", len(must(s.ListNotifications(ctx, 10, nil))), 2)
+			check("page", len(must(s.ListNotifications(ctx, 10, ptr(int64(1<<40))))), 2)
+		}
+	}
+	// The first user reads and mutes everything they can.
+	first := db.ForOwner(owners[0])
+	for _, id := range ids[1:] {
+		check("read another's", must(first.MarkOneRead(ctx, id)), false)
+	}
+	ok(first.MarkRead(ctx, 1<<40))
+	check("critical stays", unread(0), int64(1))
+	check("dismissed", must(first.MarkReadBySource(ctx, "own", domain.SourceChannel{Name: "ops"}, 100)), ids[:1])
+	check("nothing left", len(must(first.MarkSourceRead(ctx, "own", 5))), 0)
+	ok(first.SetPreference(ctx, "own", domain.PassiveOnly))
+	ok(first.SetPreference(ctx, "own", domain.Mute))
+	check("muted", must(first.Preference(ctx, "own")), domain.Mute)
+	// A user's Sharkfin cursor needs no OIDC session, unlike the zero Owner's.
+	ok(first.UpdateNotificationCursor(ctx, "home", "sharkfin", 3))
+	ok(first.UpdateNotificationCursor(ctx, "home", "sharkfin", 2))
+	check("sharkfin's cursor", must(first.NotificationCursor(ctx, "home", "sharkfin")), int64(3))
+	for i, o := range owners[1:] {
+		s := db.ForOwner(o)
+		check("others' unread", unread(i+1), int64(2))
+		check("others' level", must(s.Preference(ctx, "own")), domain.AllowUrgent)
+		if o.UserID != "u1" {
+			check("others' cursor", must(s.NotificationCursor(ctx, "home", "sharkfin")), int64(0))
+		}
+	}
+	ok(first.DeleteOIDCSession(ctx, "none"))
+	check("zero Owner's cursor", must(db.NotificationCursor(ctx, "home", "own")), int64(13))
 }
 
 // TestOldDatabase opens one from before pylon tokens, sources and the critical tier.
@@ -207,6 +293,10 @@ func TestOldDatabase(t *testing.T) {
 	defer db.Close()
 	if got := must(db.UnreadCount(ctx)); got != 1 {
 		t.Errorf("%d unread, want only flow's", got)
+	}
+	alice, _ := domain.UserOwner("alice", "home")
+	if got := must(db.ForOwner(alice).ListNotifications(ctx, 9, nil)); len(got) != 0 {
+		t.Errorf("a user got rows from before owners: %+v", got)
 	}
 	if _, err := db.InsertNotification(ctx, domain.Notification{Service: "x", Title: "t", Urgency: domain.Critical, CreatedAt: domain.Time{Time: time.Now()}}); err != nil {
 		t.Errorf("a critical one in an old database: %v", err)

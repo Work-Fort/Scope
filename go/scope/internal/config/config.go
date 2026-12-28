@@ -20,9 +20,13 @@ import (
 )
 
 type Config struct {
-	Listen   string          `yaml:"listen"`
-	Database string          `yaml:"database"`
-	Forts    map[string]Fort `yaml:"forts"`
+	Listen   string `yaml:"listen"`
+	Database string `yaml:"database"`
+	// PublicOrigin is the origin browsers open Scope at (https://scope.example.com),
+	// for a reverse proxy that changes Host. Requests from other origins can't use
+	// the signed-in user's session. Without it, the request's own host counts.
+	PublicOrigin string          `yaml:"public_origin"`
+	Forts        map[string]Fort `yaml:"forts"`
 }
 
 type Fort struct {
