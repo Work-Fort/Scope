@@ -173,4 +173,17 @@ describe('elsewhere', () => {
     shellStorage.removeItem('wf-theme');
     expect([localStorage.getItem('wf-clock'), localStorage.getItem('wf-theme')]).toEqual(['h12', null]);
   });
+
+  it('starts with defaults where localStorage is null, as in the Android window of sudo requests', async () => {
+    vi.resetModules();
+    vi.stubGlobal('localStorage', null);
+    try {
+      const { applyTheme, theme } = await import('../stores/theme');
+      expect(theme()).toBe('dark');
+      applyTheme('light');
+      expect(theme()).toBe('light');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
