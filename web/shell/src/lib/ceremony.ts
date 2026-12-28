@@ -14,7 +14,7 @@ import {
 } from '@workfort/proto';
 import { follow, openTab } from './app-launch';
 import { isCeremonyId } from './ceremony-route';
-import { isTauri, openInSystemBrowser } from './mobile';
+import { isNativeApp, openInSystemBrowser } from './mobile';
 import { decodeWire } from './wire';
 
 const TIMEOUT_MS = 20_000;
@@ -144,7 +144,7 @@ export async function launchCeremony(
   fort: string, id: string, sharedHosts: () => ReadonlySet<string>, expected?: CeremonyHandoff,
 ): Promise<void> {
   let tab: Window | null = null;
-  if (!isTauri()) {
+  if (!isNativeApp()) {
     try {
       tab = openTab('hardware key check');
     } catch {

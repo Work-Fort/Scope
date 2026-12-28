@@ -6,7 +6,7 @@ import { handedness, toggleSidebar } from '../stores/theme';
 import { closeNotificationPanel } from '../stores/notifications';
 import {
   DESKTOP_OPEN_SETTINGS_EVENT,
-  isTauri,
+  isNativeApp,
   isTauriDesktop,
   listenTauri,
   oidcLogout,
@@ -63,7 +63,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   async function handleLogout() {
     clearServiceBadges();
     clearPreferencesSession();
-    if (isTauri()) {
+    if (isNativeApp()) {
       stopAndroidNotifications();
       await oidcLogout(params.fort).catch(() => {});
     } else {

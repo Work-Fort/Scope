@@ -49,7 +49,14 @@ type Host struct {
 
 // commands are all that the page can ask of native code.
 var commands = []string{"get_oidc_session", "start_fort_login", "complete_oidc_callback", "check_oidc_session",
-	"oidc_logout", "cancel_oidc_loopback", "open_external_url"}
+	"oidc_logout", "cancel_oidc_loopback", "open_external_url", "get_shell_preferences", "set_shell_preferences"}
+
+// Limits of one shell preference, in bytes. The shell keeps its values under a
+// third of the second.
+const (
+	maxPreferenceKey   = 512
+	maxPreferenceValue = 256 << 10
+)
 
 func Start(ctx context.Context, o Options) (*Host, error) {
 	db, err := store.Open(ctx, o.Database)
@@ -146,6 +153,8 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 		Redirect string `json:"redirectUri"`
 		Callback string `json:"callbackUrl"`
 		URL      string `json:"url"`
+		// Changes of the shell's preferences; null deletes one.
+		Changes map[string]*string `json:"changes"`
 	}
 	if len(raw) > 0 && json.Unmarshal(raw, &a) != nil {
 		return nil, errors.New("invalid arguments")
@@ -187,6 +196,16 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 	case "cancel_oidc_loopback":
 		h.account.CancelLogin()
 		return nil, nil
+	case "get_shell_preferences":
+		p, err := h.db.ShellPreferences(ctx)
+		return map[string]any{"preferences": p}, err
+	case "set_shell_preferences":
+		for k, v := range a.Changes {
+			if k == "" || len(k) > maxPreferenceKey || v != nil && len(*v) > maxPreferenceValue {
+				return nil, errors.New("this setting is too large")
+			}
+		}
+		return nil, h.db.UpdateShellPreferences(ctx, a.Changes)
 	case "open_external_url":
 		u, err := url.Parse(strings.TrimSpace(a.URL))
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

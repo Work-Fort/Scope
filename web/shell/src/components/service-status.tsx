@@ -14,7 +14,7 @@ import {
   getMobileServiceStatus,
   getOidcSession,
   isAndroid,
-  isTauri,
+  isNativeApp,
   oidcLogout,
   requestBatteryExemption,
   requestNotificationPermission,
@@ -33,7 +33,7 @@ const ServiceStatus: Component = () => {
   const [oidcSession, setOidcSession] = createSignal<OidcSessionView | null>(null);
 
   async function refreshMobileState() {
-    if (!isTauri()) return;
+    if (!isNativeApp()) return;
     setMobileStatus(getMobileServiceStatus());
     const session = await getOidcSession(params.fort).catch(() => null);
     setOidcSession(session);
@@ -171,7 +171,7 @@ const ServiceStatus: Component = () => {
         </div>
       </div>
 
-      <Show when={isTauri()}>
+      <Show when={isNativeApp()}>
         <div style="margin-top: var(--void-space-xl); padding-top: var(--void-space-lg); border-top: 1px solid var(--void-color-border);">
           <h3 style="font-size: var(--void-text-lg); font-weight: var(--void-weight-semibold); margin-bottom: var(--void-space-sm);">
             OIDC Session &amp; Mobile Notifications

@@ -76,6 +76,8 @@ type Bootstrap struct {
 	Origin string `json:"origin"`
 	Boot   string `json:"boot"`
 	Token  string `json:"token"`
+	// Capabilities are the commands that the page may use.
+	Capabilities []string `json:"capabilities"`
 }
 
 func (b Bootstrap) String() string   { return "loopback.Bootstrap{" + b.Origin + " …}" }
@@ -136,7 +138,7 @@ func (s *Server) Bootstrap() Bootstrap {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.boot = random()
-	return Bootstrap{s.origin, s.boot, s.token}
+	return Bootstrap{s.origin, s.boot, s.token, slices.Clone(s.allow)}
 }
 
 func (s *Server) useBoot(got string) bool {

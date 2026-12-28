@@ -25,6 +25,7 @@ import { untrack } from 'solid-js';
 import { createSyncSignal } from './sync-signal';
 import { byteLength, joinUnder } from './command-manifests';
 import { toUrgency, type Urgency } from './urgency';
+import { shellStorage } from './shell-storage';
 
 /** Most sound keys one service may declare; a larger map is dropped whole. */
 export const MAX_SOUNDS = 8;
@@ -176,9 +177,8 @@ function isMode(v: unknown): v is AppSoundMode {
 }
 
 function loadModes(key: string): ModeMap {
-  if (typeof localStorage === 'undefined') return {};
   try {
-    const raw = JSON.parse(localStorage.getItem(key) ?? '{}') as unknown;
+    const raw = JSON.parse(shellStorage.getItem(key) ?? '{}') as unknown;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     const out: ModeMap = {};
     for (const [k, v] of Object.entries(raw)) if (isMode(v) && v !== 'app') out[k] = v;
@@ -190,7 +190,7 @@ function loadModes(key: string): ModeMap {
 
 function saveModes(key: string, value: ModeMap): void {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    shellStorage.setItem(key, JSON.stringify(value));
   } catch {
     // Ignore storage quota errors.
   }

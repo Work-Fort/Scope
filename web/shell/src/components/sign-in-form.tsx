@@ -4,8 +4,12 @@ import {
   completeOidcCallback,
   consumePendingCallbackUrl,
   getOidcSession,
+  hostHas,
   isAndroid,
-  isTauri,
+  isAndroidApp,
+  isNativeApp,
+  NATIVE_SIGN_IN_EVENT,
+  type NativeSignIn,
   openOidcUrl,
   startAndroidNotifications,
   startFortLogin,
@@ -20,7 +24,7 @@ interface SignInFormProps {
 }
 
 function defaultRedirect(): string {
-  return isAndroid()
+  return isAndroidApp()
     ? 'workfort://auth/callback'
     : 'http://127.0.0.1:16199/auth/callback';
 }
@@ -149,7 +153,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
   }
 
   onSettled(() => {
-    if (!isTauri()) return;
+    if (!isNativeApp()) return;
     const signedOut = consumeSignedOut();
     let disposed = false;
     const onCallbackEvent = (ev: Event) => {
@@ -158,6 +162,18 @@ const SignInForm: Component<SignInFormProps> = (props) => {
         void finishOidcCallback(detail);
       }
     };
+    // A loopback host takes the callback itself and says how the sign-in ended.
+    const onNativeSignIn = (ev: Event) => {
+      const detail = (ev as CustomEvent<NativeSignIn | undefined>).detail;
+      if (detail?.fort !== props.fort) return;
+      attempt += 1;
+      setStarting(false);
+      setLoading(false);
+      if (detail.error) return void setError(detail.error);
+      setAwaitingCallback(false);
+      props.onComplete();
+    };
+    window.addEventListener(NATIVE_SIGN_IN_EVENT, onNativeSignIn);
 
     void (async () => {
       try {
@@ -187,6 +203,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
       disposed = true;
       attempt += 1;
       window.removeEventListener('workfort:oidc-callback', onCallbackEvent);
+      window.removeEventListener(NATIVE_SIGN_IN_EVENT, onNativeSignIn);
       void cancelOidcLoopback();
     };
   });
@@ -295,7 +312,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
       </Show>
 
       <Show
-        when={isTauri()}
+        when={isNativeApp()}
         fallback={
           <form onSubmit={handlePasswordSubmit} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
             <void-field label="Email" required>
@@ -457,7 +474,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           </div>
         </Show>
 
-        <Show when={!builtInFort}>
+        <Show when={!builtInFort && hostHas('start_oidc_login')}>
           <div style="margin-top: var(--void-space-xl);">
             <void-accordion>
               <void-accordion-item>

@@ -1,5 +1,7 @@
 import { createSyncSignal } from './sync-signal';
+import { loopbackHost } from './host';
 import { isAndroid, isTauri, syncAndroidHourCycle } from './mobile';
+import { shellStorage } from './shell-storage';
 
 /**
  * Host hour cycle exposed to service remotes.
@@ -11,7 +13,7 @@ import { isAndroid, isTauri, syncAndroidHourCycle } from './mobile';
  *   (`detail: { hourCycle, is24Hour }`) whenever it changes.
  *
  * Effective value = user override (Clock setting) if set, else the OS value
- * (Android bridge or the desktop `get_system_hour_cycle` command).
+ * (Android bridge, loopback host or the desktop `get_system_hour_cycle` command).
  */
 export type HourCycle = 'h23' | 'h12';
 export type ClockPreference = 'system' | HourCycle;
@@ -22,13 +24,13 @@ const DETECT_TIMEOUT_MS = 500;
 
 export const CLOCK_OPTIONS: ReadonlyArray<{ value: ClockPreference; label: string }> = [
   { value: 'system', label: 'System' },
-  { value: 'h12', label: '12h' },
-  { value: 'h23', label: '24h' },
+  { value: 'h12', label: '12-hour' },
+  { value: 'h23', label: '24-hour' },
 ];
 
 function readPreference(): ClockPreference {
   if (typeof window === 'undefined') return 'system';
-  const raw = localStorage.getItem(CLOCK_KEY);
+  const raw = shellStorage.getItem(CLOCK_KEY);
   return raw === 'h12' || raw === 'h23' ? raw : 'system';
 }
 
@@ -72,8 +74,8 @@ function apply(): void {
 
 export function setClockPreference(next: ClockPreference): void {
   setClockPreferenceSignal(next);
-  if (next === 'system') localStorage.removeItem(CLOCK_KEY);
-  else localStorage.setItem(CLOCK_KEY, next);
+  if (next === 'system') shellStorage.removeItem(CLOCK_KEY);
+  else shellStorage.setItem(CLOCK_KEY, next);
   apply();
 }
 
@@ -89,7 +91,7 @@ export function installHourCycle(): void {
   if (installed || typeof window === 'undefined') return;
   installed = true;
 
-  // Android's native bridge dispatches its own event when the system setting
+  // Android's native bridge (or a loopback host) dispatches its own event when the system setting
   // changes. Registered first, so the shell sees it before remotes and can
   // keep a user override authoritative.
   window.addEventListener(EVENT, (e) => {
@@ -105,8 +107,8 @@ export function installHourCycle(): void {
     publish(effective());
   });
 
-  const android = syncAndroidHourCycle();
-  if (android) setSystemHourCycle(android);
+  const native = syncAndroidHourCycle() ?? loopbackHost()?.hourCycle;
+  if (native) setSystemHourCycle(native);
   apply();
 
   if (isTauri() && !isAndroid()) {

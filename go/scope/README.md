@@ -21,6 +21,8 @@ when it can't tell. Changes, `/ws/shell` and WebSockets to services must come fr
 shell open, with the token of their own session only, and end with it. The apps' private host has one user, whom the
 loopback listener let in.
 
+The contract between the shell and an app is `docs/frontend/host-bridge.md`.
+
 An app calls `host.Start`, then `Bootstrap` for every page it opens. It sends the `Boot` value once, as the
 `X-Workfort-Boot` header of the first request to `Origin`, and gives `Token` to the main page only, for the
 `X-Workfort-Loopback` header and the `workfort-token.<token>` WebSocket subprotocol. Never put either in a URL,

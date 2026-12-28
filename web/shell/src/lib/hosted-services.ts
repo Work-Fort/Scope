@@ -7,7 +7,7 @@ import { fromWireJson, TeamDirectorySchema } from '@workfort/proto';
 import type { ServiceInfo } from './api';
 import { AppLaunchError, launchService } from './app-launch';
 import { BrowserUnfitError } from './local-games';
-import { isTauri } from './mobile';
+import { isNativeApp } from './mobile';
 import { createSyncSignal } from './sync-signal';
 import { stripNulls } from './wire';
 import { services } from '../stores/services';
@@ -25,7 +25,7 @@ export const hostedServices = (): ServiceInfo[] => services().filter(isHosted);
 export const canOpen = (s: ServiceInfo): boolean => s.enabled && isHosted(s) && Boolean(s.route_id);
 
 /** Where a hosted service opens, for labels: "opens in a new tab". */
-export const opensIn = (): string => (isTauri() ? 'your browser' : 'a new tab');
+export const opensIn = (): string => (isNativeApp() ? 'your browser' : 'a new tab');
 
 // --- Opening -----------------------------------------------------------------
 

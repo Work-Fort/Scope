@@ -14,7 +14,6 @@ describe('SignInForm', () => {
 
   beforeEach(() => {
     vi.stubGlobal('__TAURI_INTERNALS__', {});
-    vi.spyOn(mobile, 'isTauri').mockReturnValue(true);
     vi.spyOn(mobile, 'getOidcSession').mockResolvedValue(null);
     cancel = vi.spyOn(mobile, 'cancelOidcLoopback').mockResolvedValue(undefined);
     login = vi
@@ -55,6 +54,23 @@ describe('SignInForm', () => {
     expect(login.mock.calls[0][0]).toMatchObject({ fort: 'default', fortUrl: FORT, allowInsecureHttp: false });
     expect(document.querySelector('void-input[name="fort_url"]')).toBeNull();
     expect(document.querySelector('void-accordion')).toBeNull();
+  });
+
+  it('follows a sign-in that the host completed by itself', async () => {
+    const done = vi.fn();
+    const root = document.createElement('div');
+    document.body.append(root);
+    dispose = render(() => <SignInForm fort="default" onComplete={done} />, root);
+    await settle();
+    const ended = (detail: mobile.NativeSignIn) =>
+      window.dispatchEvent(new CustomEvent(mobile.NATIVE_SIGN_IN_EVENT, { detail }));
+    ended({ fort: 'other' });
+    ended({ fort: 'default', error: 'The sign-in was refused' });
+    await settle();
+    expect(done).not.toHaveBeenCalled();
+    expect(document.querySelector('void-banner')!.textContent).toContain('The sign-in was refused');
+    ended({ fort: 'default' });
+    expect(done).toHaveBeenCalledTimes(1);
   });
 
   it('waits for the button after signing out', async () => {

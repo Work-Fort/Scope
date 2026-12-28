@@ -58,6 +58,12 @@ type Store interface {
 	Preference(ctx context.Context, service string) (Level, error)
 	SetPreference(ctx context.Context, service string, l Level) error
 
+	// ShellPreferences are the shell's own settings in the apps: opaque text by key,
+	// for the one user of the machine. ForOwner doesn't change them.
+	ShellPreferences(ctx context.Context) (map[string]string, error)
+	// UpdateShellPreferences stores all changes or none; nil deletes a key.
+	UpdateShellPreferences(ctx context.Context, changes map[string]*string) error
+
 	// OIDCSession returns nil when the fort has none.
 	OIDCSession(ctx context.Context, fort string) (*OIDCSession, error)
 	UpsertOIDCSession(ctx context.Context, s OIDCSession) error

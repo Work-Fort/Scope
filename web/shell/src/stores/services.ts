@@ -15,6 +15,7 @@ import {
   getMobileServiceCredentials,
   getServiceBadges,
   isAndroid,
+  isNativeApp,
   isTauri,
   startAndroidNotifications,
   setAndroidNotificationAuth,
@@ -313,7 +314,7 @@ function connectShellWs(fort: string): void {
  * each time: so ask first, and wait quietly while there is none.
  */
 async function reconnectShellWs(fort: string): Promise<void> {
-  if (!isTauri()) {
+  if (!isNativeApp()) {
     const session = await checkSession(fort);
     if (wsActiveFort !== fort) return;
     if (!session.authenticated) {
@@ -403,7 +404,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
     // Probe for existing session if not in setup mode.
     if (!setupMode()) {
       checkSession(fort).then(async (session) => {
-        if (session.authenticated && isTauri()) {
+        if (session.authenticated && isNativeApp()) {
           const checked = await checkOidcSession(fort).catch(() => ({
             authenticated: true,
             identity: undefined,
@@ -452,7 +453,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
 
   // The apps keep these themselves. scope-server gives them to a signed-in user
   // only, so in the browser they start with the session (above, also after sign-in).
-  if (isTauri() || isAndroid()) startLiveUpdates(fort);
+  if (isNativeApp() || isAndroid()) startLiveUpdates(fort);
 
   // Keep HTTP polling at a slower interval as fallback for conflict detection
   intervalId = setInterval(() => {
