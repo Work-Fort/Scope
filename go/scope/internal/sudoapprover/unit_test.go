@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"slices"
@@ -680,13 +681,73 @@ func TestACommandThatCannotStartIsAnError(t *testing.T) {
 	wantError(t, err, "no such file")
 }
 
+// inheritable opens a file that programs started from here inherit, unlike those that Go
+// opens, under a number that is none of the launcher's own.
+func inheritable(t *testing.T, atLeast int) int {
+	t.Helper()
+	f, err := os.Open("/")
+	check(t, err)
+	defer f.Close()
+	fd, err := unix.FcntlInt(f.Fd(), unix.F_DUPFD, atLeast)
+	check(t, err)
+	t.Cleanup(func() { unix.Close(fd) })
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+	check(t, err)
+	if fd <= fdProcess || flags&unix.FD_CLOEXEC != 0 {
+		t.Fatalf("file %d with flags %d wouldn't be inherited", fd, flags)
+	}
+	return fd
+}
+
+func TestACommandInheritsNoOpenFiles(t *testing.T) {
+	leaks := []int{inheritable(t, fdProcess+1), inheritable(t, 200)}
+	sudo := putFile(t, tempDir(t)+"/sudo", "#!/bin/sh\nls -l /proc/$$/fd\nexit 0\n", 0o755)
+	started, _, err := launchHere(t, sudo)
+	check(t, err)
+	defer started.closePipes()
+	out, err := io.ReadAll(started.stdout)
+	check(t, err)
+	if code, err := started.wait(); err != nil || code != 0 {
+		t.Error(code, err)
+	}
+	// The shell has its script open under a number of its own choice.
+	stdin := false
+	for line := range strings.Lines(string(out)) {
+		left, file, ok := strings.Cut(strings.TrimSpace(line), " -> ")
+		if !ok {
+			continue // The total.
+		}
+		number := left[strings.LastIndexByte(left, ' ')+1:]
+		stdin = stdin || number == "0" && file == "/dev/null"
+		if fd, err := strconv.Atoi(number); err != nil || fd > 2 && file != sudo {
+			t.Errorf("the command has file %s, %s (left open here: %v)", number, file, leaks)
+		}
+	}
+	if !stdin {
+		t.Errorf("file 0 isn't /dev/null in\n%s", out)
+	}
+}
+
+// What is used where the kernel can't do it in one call.
+func TestOpenFilesAreClosedOneByOne(t *testing.T) {
+	// Only files from 200 on, so that the test program's own stay as they are.
+	fd := inheritable(t, 200)
+	check(t, closeOnExecEach(fd+1))
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+	check(t, err)
+	if flags&unix.FD_CLOEXEC != 0 {
+		t.Error("a file below the first one was changed")
+	}
+	check(t, closeOnExecEach(fd))
+	flags, err = unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+	check(t, err)
+	if flags&unix.FD_CLOEXEC == 0 {
+		t.Error("the file would be inherited")
+	}
+}
+
 func TestACommandStartsInACleanProcess(t *testing.T) {
 	t.Setenv("SECRET", "x")
-	leak, err := os.Open("/") // Go's files are closed in commands; this one wouldn't be.
-	check(t, err)
-	defer leak.Close()
-	_, err = unix.FcntlInt(leak.Fd(), unix.F_SETFD, 0)
-	check(t, err)
 	sudo := putFile(t, tempDir(t)+"/sudo", `#!/bin/sh
 for a in "$@"; do echo "arg $a"; done
 /usr/bin/env | /usr/bin/sort

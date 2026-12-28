@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 
@@ -160,8 +162,8 @@ func (c *command) start() (*child, error) {
 	for i, f := range c.files {
 		fds[i] = f.Fd()
 	}
-	// A session of its own: no terminal, and no signals meant for us. The child has these
-	// files only.
+	// A session of its own: no terminal, and no signals meant for us. The launcher closes all
+	// files but the first three before the command starts.
 	pid, err := syscall.ForkExec("/proc/self/exe", c.argv, &syscall.ProcAttr{
 		Env: c.env, Files: fds, Sys: &syscall.SysProcAttr{Setsid: true},
 	})
@@ -201,20 +203,52 @@ func RunLauncher() {
 	if len(os.Args) < 5 || os.Args[1] != launcherArg {
 		return
 	}
-	unix.CloseOnExec(fdFailed)
-	err := becomeCommand(os.Args[2] == "process", os.Args[3:])
+	err := closeOnExecFrom(fdCwd)
+	if err == nil {
+		err = becomeCommand(os.Args[2] == "process", os.Args[3:])
+	}
 	_, _ = unix.Write(fdFailed, []byte(err.Error()))
 	os.Exit(127)
+}
+
+// closeOnExecFrom has the next exec close every file from first on: the launcher's own, and
+// any that the service itself was started with, which the fork copies too. An error means that
+// some may stay open, so nothing may be started.
+func closeOnExecFrom(first int) error {
+	if unix.CloseRange(uint(first), math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC) == nil {
+		return nil
+	}
+	return closeOnExecEach(first) // Linux before 5.11, or a filter that doesn't know the call.
+}
+
+func closeOnExecEach(first int) error {
+	const failed = "the open files can't be closed: %w"
+	open, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return fmt.Errorf(failed, err)
+	}
+	for _, f := range open {
+		fd, err := strconv.Atoi(f.Name())
+		if err != nil {
+			return fmt.Errorf(failed, err)
+		}
+		if fd < first {
+			continue
+		}
+		// EBADF: the one that listed the folder, closed by now.
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil && err != unix.EBADF {
+			return fmt.Errorf(failed, err)
+		}
+	}
+	return nil
 }
 
 func becomeCommand(keep bool, argv []string) error {
 	if err := unix.Fchdir(fdCwd); err != nil {
 		return err
 	}
-	unix.CloseOnExec(fdCwd)
 	unix.Umask(0o022)
 	if keep {
-		unix.CloseOnExec(fdProcess)
 		stat, err := os.ReadFile("/proc/self/stat")
 		if err != nil {
 			return err
