@@ -3,8 +3,6 @@
 package server
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http"
 	"time"
 
@@ -37,14 +35,8 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 
 	_, role := s.Auth.Session(r.Context(), s.Fort, r.Header)
 	send := func(f shellFrame) bool {
-		var b bytes.Buffer
-		e := json.NewEncoder(&b)
-		e.SetEscapeHTML(false)
-		if e.Encode(f) != nil {
-			return false
-		}
 		ws.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		return ws.WriteMessage(websocket.TextMessage, bytes.TrimSpace(b.Bytes())) == nil
+		return ws.WriteMessage(websocket.TextMessage, encode(f)) == nil
 	}
 	visible := map[string]bool{}
 	services := func(all []domain.TrackedService) bool {

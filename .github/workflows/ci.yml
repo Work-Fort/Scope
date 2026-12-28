@@ -213,6 +213,33 @@ jobs:
           for _ in $(seq 50); do [ -S "$socket" ] && break; sleep 0.2; done
           WORKFORT_TEST_ENGINE="unix://$socket" $ENGINE_TESTS
 
+  go-scope:
+    name: Go core and web server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: go-scope-${{ hashFiles('Cargo.lock') }}
+          restore-keys: go-scope-
+      - name: Build the Rust scope-server to compare with
+        run: cargo build --locked -p scope-server
+      - name: go vet and go test -race
+        env:
+          SCOPE_RUST_SERVER: ${{ github.workspace }}/target/debug/scope-server
+        run: bash .mise/tasks/test-go-scope
+
   web-shell:
     name: Shell typecheck, unit & real-browser tests
     runs-on: ubuntu-latest

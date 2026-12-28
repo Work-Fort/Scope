@@ -3,7 +3,7 @@ module github.com/Work-Fort/Scope/go/scope
 go 1.26.12
 
 require (
-	github.com/Work-Fort/Proto v0.112.1
+	github.com/Work-Fort/Proto v0.108.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/jackc/pgx/v5 v5.14.1
 	github.com/mattn/go-sqlite3 v1.14.55

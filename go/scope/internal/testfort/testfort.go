@@ -69,9 +69,13 @@ func New(t *testing.T) *Fort {
 		f.mu.Lock()
 		origins := f.origins
 		f.mu.Unlock()
-		send(w, map[string]any{"services": []any{
+		var ceremony []any
+		for i, o := range origins {
+			ceremony = append(ceremony, map[string]any{"id": fmt.Sprint("keys-", i), "origin": o, "rp_id": strings.TrimPrefix(o, "https://"), "revision": "7"})
+		}
+		send(w, map[string]any{"ceremony_origins": ceremony, "services": []any{
 			map[string]any{"name": "sharkfin", "label": "Sharkfin", "route": "/chat", "base_url": f.URL + "/sf", "ui": true, "connected": true,
-				"notification_path": "/api/v1/notifications/subscribe", "ceremony_origins": origins},
+				"notification_path": "/api/v1/notifications/subscribe"},
 			map[string]any{"name": "admin-only", "label": "Admin", "route": "/a", "base_url": f.URL + "/sf", "connected": true, "admin_only": true},
 			map[string]any{"name": "hosted", "label": "Hosted", "route": "/h", "base_url": f.URL + "/sf", "connected": true, "project_id": "prj_1"},
 		}})

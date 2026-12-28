@@ -38,13 +38,14 @@ type login struct {
 type Account struct {
 	store  domain.Store
 	client *http.Client
-	// Changed is called after a fort's sign-in changed.
+	// Changed is called after a fort's sign-in changed, never with refreshing
+	// held: the server asks for tokens under locks of its own.
 	Changed func(fort string)
 	// Secret returns the client secret of a confidential client by issuer (the
 	// single host version), or "".
 	Secret func(issuer string) string
 
-	refreshing sync.Mutex
+	refreshing sync.Mutex // writes of the stored sign-ins
 
 	mu       sync.Mutex
 	pending  map[string]login
@@ -197,12 +198,7 @@ func (a *Account) CompleteLogin(ctx context.Context, fort, callback string) (*do
 		s.ServerURL, s.SessionToken, s.ExpiresAt, s.IdentityJSON = base, sf.Token, sf.ExpiresAt, sf.Identity
 		break
 	}
-	a.refreshing.Lock()
-	defer a.refreshing.Unlock()
-	if old, err := a.store.OIDCSession(ctx, fort); err == nil && old != nil && old.ServerURL == s.ServerURL {
-		s.LastNotificationID = old.LastNotificationID
-	}
-	if err := a.store.UpsertOIDCSession(ctx, s); err != nil {
+	if err := a.replace(ctx, &s); err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
@@ -211,6 +207,15 @@ func (a *Account) CompleteLogin(ctx context.Context, fort, callback string) (*do
 	a.mu.Unlock()
 	a.Changed(fort)
 	return &s, nil
+}
+
+func (a *Account) replace(ctx context.Context, s *domain.OIDCSession) error {
+	a.refreshing.Lock()
+	defer a.refreshing.Unlock()
+	if old, err := a.store.OIDCSession(ctx, s.FortName); err == nil && old != nil && old.ServerURL == s.ServerURL {
+		s.LastNotificationID = old.LastNotificationID
+	}
+	return a.store.UpsertOIDCSession(ctx, *s)
 }
 
 // Stored is the fort's stored sign-in, or nil.
@@ -234,18 +239,25 @@ func (a *Account) CheckSession(ctx context.Context, fort string) (*domain.OIDCSe
 	if err != nil {
 		return s, false, err
 	}
-	// Read again: a refresh may have stored newer tokens meanwhile.
+	cur, err := a.checked(ctx, *s, now, valid)
+	if !valid {
+		a.Changed(fort)
+	}
+	return cur, valid, err
+}
+
+// checked stores what a check of old found out. It reads the session again: a
+// refresh may have stored newer tokens meanwhile.
+func (a *Account) checked(ctx context.Context, old domain.OIDCSession, now oidc.Session, valid bool) (*domain.OIDCSession, error) {
 	a.refreshing.Lock()
 	defer a.refreshing.Unlock()
-	cur, err := a.store.OIDCSession(ctx, fort)
-	if err != nil || cur == nil || cur.SessionToken != s.SessionToken {
-		return cur, valid, err
+	cur, err := a.store.OIDCSession(ctx, old.FortName)
+	if err != nil || cur == nil || cur.SessionToken != old.SessionToken {
+		return cur, err
 	}
 	if !valid {
 		cur.SessionToken, cur.ExpiresAt, cur.IdentityJSON = "", "", ""
-		err := a.store.UpsertOIDCSession(ctx, *cur)
-		a.Changed(fort)
-		return cur, false, err
+		return cur, a.store.UpsertOIDCSession(ctx, *cur)
 	}
 	if now.ExpiresAt != "" {
 		cur.ExpiresAt = now.ExpiresAt
@@ -253,12 +265,13 @@ func (a *Account) CheckSession(ctx context.Context, fort string) (*domain.OIDCSe
 	if now.Identity != "" {
 		cur.IdentityJSON = now.Identity
 	}
-	return cur, true, a.store.UpsertOIDCSession(ctx, *cur)
+	return cur, a.store.UpsertOIDCSession(ctx, *cur)
 }
 
 // Logout revokes the session at the server and forgets every token here. The
 // fort's addresses stay, for the next sign-in.
 func (a *Account) Logout(ctx context.Context, fort string) error {
+	defer a.Changed(fort) // after the lock is free
 	a.refreshing.Lock()
 	defer a.refreshing.Unlock()
 	s, err := a.store.OIDCSession(ctx, fort)
@@ -271,9 +284,7 @@ func (a *Account) Logout(ctx context.Context, fort string) error {
 		}
 	}
 	s.SessionToken, s.ExpiresAt, s.IdentityJSON, s.OIDCToken, s.OIDCRefreshToken = "", "", "", "", ""
-	err = a.store.UpsertOIDCSession(ctx, *s)
-	a.Changed(fort)
-	return err
+	return a.store.UpsertOIDCSession(ctx, *s)
 }
 
 // Fort is the configuration of a fort the user signed in to.

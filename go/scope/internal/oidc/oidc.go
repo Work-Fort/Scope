@@ -176,7 +176,7 @@ func call(ctx context.Context, c *http.Client, method, target, bearer string, fo
 // address without a trailing slash.
 func CheckEndpoint(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil {
 		return "", errors.New("not a valid address")
 	}
 	local := slices.Contains([]string{"127.0.0.1", "::1", "localhost"}, u.Hostname())

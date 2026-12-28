@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package oidc
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPKCE(t *testing.T) {
+	a, b := NewPKCE(), NewPKCE()
+	if a.Verifier == b.Verifier || a.State == b.State || a.Nonce == b.Nonce || len(a.Verifier) < 43 {
+		t.Error("not random, or too short")
+	}
+	sum := sha256.Sum256([]byte(a.Verifier))
+	if a.Challenge != base64.RawURLEncoding.EncodeToString(sum[:]) {
+		t.Error("the challenge isn't S256 of the verifier")
+	}
+	raw, err := AuthorizationURL(Provider{AuthorizationEndpoint: "https://id.example/auth?tenant=1"}, Config{ClientID: "c", RedirectURI: "workfort://auth/callback"}, a)
+	u, _ := url.Parse(raw)
+	if q := u.Query(); err != nil || q.Get("tenant") != "1" || q.Get("state") != a.State || q.Get("code_challenge_method") != "S256" || strings.Contains(raw, a.Verifier) {
+		t.Errorf("%s, %v", raw, err)
+	}
+}
+
+func TestCallback(t *testing.T) {
+	const cb = "workfort://auth/callback"
+	if code, err := ParseCallback(cb+"?code=abc&state=s", "s"); err != nil || code != "abc" {
+		t.Errorf("control: %q %v", code, err)
+	}
+	for _, bad := range []string{"", "?state=s", "?code=abc", "?code=abc&state=", "?code=abc&state=S", "?error=access_denied&state=s", "?code=&state=s", "?code=abc%zz&state=t"} {
+		if _, err := ParseCallback(cb+bad, "s"); err == nil {
+			t.Errorf("%q was accepted", bad)
+		} else if strings.Contains(err.Error(), "abc") {
+			t.Errorf("the error quotes the code: %v", err)
+		}
+	}
+}
+
+func TestEndpoints(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"https://fort.example": true, "https://fort.example/": true, "http://127.0.0.1:1": true, "http://localhost:1": true,
+		"http://fort.example": false, "ftp://fort.example": false, "": false, "https://": false, "javascript:alert(1)": false, "https://user:pass@fort.example": false,
+	} {
+		if _, err := CheckEndpoint(raw); (err == nil) != ok {
+			t.Errorf("%q: %v", raw, err)
+		}
+	}
+}
+
+func TestExpiry(t *testing.T) {
+	token := func(claims string) string {
+		return "h." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".s"
+	}
+	for name, x := range map[string]struct {
+		token string
+		want  bool
+	}{
+		"past": {token(`{"exp":1}`), true}, "far": {token(`{"exp":4102444800}`), false}, "none": {token(`{}`), false},
+		"opaque": {"abc", false}, "garbage": {"a.!.c", false},
+	} {
+		if got := ExpiresWithin(x.token, time.Minute); got != x.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+func TestTry(t *testing.T) {
+	var asked []string
+	ask := func(status int) error {
+		asked = nil
+		return Tokens{IDToken: "id", AccessToken: "access"}.Try(func(b string) (int, error) {
+			asked = append(asked, b)
+			return status, errors.New("no")
+		})
+	}
+	if ask(401); len(asked) != 2 {
+		t.Errorf("after a 401: %v", asked)
+	}
+	if ask(500); len(asked) != 1 {
+		t.Errorf("after a 500: %v", asked)
+	}
+	if (Tokens{}).Try(func(string) (int, error) { return 200, nil }) == nil {
+		t.Error("no tokens, no error")
+	}
+}
