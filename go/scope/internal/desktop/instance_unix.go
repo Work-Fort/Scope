@@ -5,6 +5,7 @@
 package desktop
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -28,6 +29,38 @@ func InstanceDir(configDir string) string {
 	return configDir
 }
 
+// maxSocketPath is the longest path of a socket: 103 bytes on macOS, 107 on Linux.
+const maxSocketPath = len(unix.RawSockaddrUnix{}.Path) - 1
+
+// socketPath is where the WorkFort of dir listens: in dir, or, when that path is
+// too long for a socket, in a directory of its own in /tmp, which short names.
+// Not $TMPDIR: that can differ between two starts. The lock is always in dir, so
+// nothing that cleans up /tmp lets a second WorkFort start.
+func socketPath(dir string) (path, short string) {
+	if path = filepath.Join(dir, instanceSocket); len(path) <= maxSocketPath {
+		return path, ""
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
+	short = fmt.Sprintf("/tmp/workfort-%d-%x", os.Getuid(), sum[:8])
+	return filepath.Join(short, "sock"), short
+}
+
+// makePrivate makes dir, or takes the one a crash left behind. Everyone can write
+// to /tmp, so it must be a real directory of this user that is closed to others.
+func makePrivate(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(dir, &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != uint32(os.Getuid()) || st.Mode&0o077 != 0 {
+		return fmt.Errorf("%s is not a private directory of this user", dir)
+	}
+	return nil
+}
+
 // claim takes a lock, which ends with the process, and then the socket: one that
 // a crash left behind is nobody's.
 func claim(dir string) (*Instance, error) {
@@ -45,7 +78,13 @@ func claim(dir string) (*Instance, error) {
 		}
 		return nil, fmt.Errorf("lock %s: %w", instanceLock, err)
 	}
-	path := filepath.Join(dir, instanceSocket)
+	path, short := socketPath(dir)
+	if short != "" {
+		if err := makePrivate(short); err != nil {
+			lock.Close()
+			return nil, err
+		}
+	}
 	os.Remove(path)
 	l, err := net.Listen("unix", path)
 	if err == nil {
@@ -58,11 +97,17 @@ func claim(dir string) (*Instance, error) {
 		lock.Close()
 		return nil, err
 	}
-	return &Instance{listener: l, release: func() { lock.Close() }}, nil
+	return &Instance{listener: l, release: func() {
+		if short != "" {
+			os.Remove(short) // before the lock ends: the next one makes it again
+		}
+		lock.Close()
+	}}, nil
 }
 
 func dialInstance(dir string) (net.Conn, error) {
-	conn, err := net.DialTimeout("unix", filepath.Join(dir, instanceSocket), handoverTimeout)
+	path, _ := socketPath(dir)
+	conn, err := net.DialTimeout("unix", path, handoverTimeout)
 	if err != nil {
 		return nil, err
 	}
