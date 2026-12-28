@@ -1420,6 +1420,7 @@ export function installTauriShims(): void {
   if (loopbackHost()) {
     // Requests are real there (`host.ts`); the host lets the page navigate nowhere else.
     shimsInstalled = true;
+    if (hostHas('start_provider_sign_in')) window.__WORKFORT_PROVIDER_SIGNIN__ = createWorkFortProviderSignIn();
     installExternalLinkHandler((url) => {
       void openInSystemBrowser(url).catch(() => console.warn('Could not open a link'));
     });

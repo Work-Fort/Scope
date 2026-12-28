@@ -109,6 +109,20 @@ describe('loopback host', () => {
     expect(go.requests[0].body).toBe(bytes);
   });
 
+  it('offers the provider sign-in of a host that has it', async () => {
+    await start();
+    (await import('./mobile')).installTauriShims();
+    expect(window.__WORKFORT_PROVIDER_SIGNIN__).toBeUndefined();
+    await start({ capabilities: ['start_provider_sign_in', 'cancel_provider_sign_in'] });
+    (await import('./mobile')).installTauriShims();
+    const signIn = window.__WORKFORT_PROVIDER_SIGNIN__!;
+    delete window.__WORKFORT_PROVIDER_SIGNIN__;
+    await signIn.start({ provider: 'openai-chatgpt', account: 'a' });
+    await signIn.cancel();
+    expect(go.calls('start_provider_sign_in')).toMatchObject([{ provider: 'openai-chatgpt', account: 'a' }]);
+    expect(go.calls('cancel_provider_sign_in')).toHaveLength(1);
+  });
+
   it('opens links that leave the app in the system browser', async () => {
     await start({ platform: 'android' });
     const mobile = await import('./mobile');

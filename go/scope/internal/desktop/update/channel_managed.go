@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build !direct_download
+//go:build !direct_download || appstore
 
 package update
 

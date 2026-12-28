@@ -103,6 +103,7 @@ func run(folder string, at places, launch *update.Launch) error {
 	if err != nil {
 		return err
 	}
+	leave := instance.Close // the restarted program needs the place
 	// With other folders this is somebody's trial beside the installed app.
 	if at.config == systemPlaces().config {
 		release, err := tauri.Claim(a.secondInstance)
@@ -113,7 +114,7 @@ func run(folder string, at places, launch *update.Launch) error {
 		if err != nil {
 			slog.Warn("a Tauri WorkFort could start beside this one", "error", err)
 		} else {
-			defer release()
+			leave = func() { release(); instance.Close() }
 		}
 	}
 	if l, err := desktop.OpenLog(at.logs); err != nil {
@@ -124,7 +125,7 @@ func run(folder string, at places, launch *update.Launch) error {
 		a.logFile = l.Path()
 	}
 	if err := a.start(launch); err != nil {
-		instance.Close()
+		leave()
 		return err
 	}
 	webview.Reopened = func() { go a.desk.ShowMain() }
@@ -136,7 +137,7 @@ func run(folder string, at places, launch *update.Launch) error {
 		}
 	})
 	a.stop()
-	instance.Close() // the restarted program needs its place
+	leave()
 	if err = errors.Join(err, failed); err != nil {
 		return err
 	}
