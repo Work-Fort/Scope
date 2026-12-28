@@ -79,11 +79,6 @@ func run(web, database string) error {
 	var failed error
 	err = webview.Run(func() {
 		window, failed = webview.Open(webview.Options{Title: "WorkFort", Page: h.Bootstrap(), HourCycle: cycle,
-			External: func(url string) {
-				if err := webview.Browse(url); err != nil {
-					slog.Warn("no browser", "error", err)
-				}
-			},
 			Closed: webview.Quit,
 		})
 		if failed != nil {

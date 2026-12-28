@@ -94,7 +94,7 @@ func gone(id uintptr) {
 	}
 }
 
-func navigate(id uintptr, address string, clicked bool) bool {
+func navigate(id uintptr, address string) bool {
 	w := find(id)
-	return w != nil && w.navigate(address, clicked)
+	return w != nil && w.navigate(address)
 }

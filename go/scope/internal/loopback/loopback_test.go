@@ -221,7 +221,7 @@ func TestWebSocket(t *testing.T) {
 func TestAnswers(t *testing.T) {
 	c := start(t)
 	open := c.do("GET", "/open", "", c.good())
-	if open.StatusCode != 200 || open.Header.Get("Access-Control-Allow-Origin") != "" || open.Header.Get("Content-Security-Policy") != csp {
+	if open.StatusCode != 200 || open.Header.Get("Access-Control-Allow-Origin") != "" || open.Header.Get("Content-Security-Policy") != policy(runtime.GOOS) {
 		t.Errorf("a service changed the rules: %v", open.Header)
 	}
 	if away := c.do("GET", "/away", "", c.good()); away.StatusCode != 502 || away.Header.Get("Location") != "" {
@@ -254,6 +254,17 @@ func TestHostName(t *testing.T) {
 		a, b := hostName(system), hostName(system)
 		if a == b || len(a) != len("wf-.localhost")+32 || !strings.HasPrefix(a, "wf-") || !strings.HasSuffix(a, ".localhost") {
 			t.Errorf("%s: %q, %q", system, a, b)
+		}
+	}
+}
+
+// On Windows the page can't even ask for a new window.
+func TestPolicy(t *testing.T) {
+	for system, want := range map[string]bool{"windows": true, "linux": false, "darwin": false, "android": false} {
+		got := policy(system)
+		_, sandbox, found := strings.Cut(got, "; sandbox ")
+		if !strings.HasPrefix(got, csp) || found != want || strings.Contains(sandbox, "popups") || strings.Contains(sandbox, "top-navigation") {
+			t.Errorf("%s: %s", system, got)
 		}
 	}
 }

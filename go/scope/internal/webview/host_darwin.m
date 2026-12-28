@@ -20,12 +20,11 @@ static NSString *text(const char *s) { return [NSString stringWithUTF8String:s];
 
 - (BOOL)allow:(WKNavigationAction *)action {
 	NSString *address = action.request.URL.absoluteString ?: @"";
-	return wfNavigate(self.number, (char *)address.UTF8String, action.navigationType == WKNavigationTypeLinkActivated) != 0;
+	return wfNavigate(self.number, (char *)address.UTF8String) != 0;
 }
 
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
-	// Without a target frame it is a new window, which createWebView below refuses:
-	// refuse it here, or the address would be handed out twice.
+	// Without a target frame it is a new window.
 	BOOL allow = [self allow:action];
 	decide(allow && action.targetFrame != nil && !action.shouldPerformDownload ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }

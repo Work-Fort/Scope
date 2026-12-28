@@ -10,7 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 )
+
+// handle is what webviewtest asks: the WebView.
+func (w *Window) handle() unsafe.Pointer { return unsafe.Pointer(w.native.c.view) }
 
 // browser puts a stand-in for the browser behind the real xdg-open call.
 func browser(t *testing.T) func(string) error {

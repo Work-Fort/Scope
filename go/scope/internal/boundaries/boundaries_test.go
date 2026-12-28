@@ -31,7 +31,7 @@ var (
 	// tools of the adapters: outgoing connections and the Proto messages.
 	tools = []string{"internal/netx", "internal/wire"}
 	// fixtures are for tests only.
-	fixtures = []string{"internal/testfort"}
+	fixtures = []string{"internal/testfort", "internal/webview/webviewtest"}
 
 	proto     = []string{"github.com/Work-Fort/Proto", "google.golang.org/protobuf", "github.com/golang/protobuf"}
 	databases = []string{"database/sql", "github.com/jackc/pgx", "github.com/mattn/go-sqlite3", "modernc.org/sqlite"}

@@ -95,8 +95,8 @@ func wfRun(id C.uintptr_t) { runPosted(uintptr(id)) }
 func wfClosed(id C.uintptr_t) { gone(uintptr(id)) }
 
 //export wfNavigate
-func wfNavigate(id C.uintptr_t, address *C.char, clicked C.int) C.int {
-	if navigate(uintptr(id), C.GoString(address), clicked != 0) {
+func wfNavigate(id C.uintptr_t, address *C.char) C.int {
+	if navigate(uintptr(id), C.GoString(address)) {
 		return 1
 	}
 	return 0

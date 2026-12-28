@@ -11,8 +11,10 @@
 // never into a bridge here.
 //
 // Every window
-//   - stays on its own origin; other addresses go to Options.External when the user
-//     clicked them, and nowhere otherwise;
+//   - stays on its own origin. It hands no other address to the system's browser
+//     either: the engines take a script for a click, WebView2 for seconds after each
+//     script that native code runs. The shell sends the links that the user clicks
+//     to its server's open_external_url;
 //   - opens no further windows, and gets no permission: clipboard reading, camera,
 //     microphone, location, notifications;
 //   - keeps cookies and storage in memory, or in a folder that ends with it;
@@ -22,7 +24,6 @@ package webview
 import (
 	"encoding/json"
 	"net/url"
-	"strings"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
 )
@@ -35,9 +36,6 @@ type Options struct {
 	Page loopback.Bootstrap
 	// HourCycle is the system's clock format, "h12", "h23" or "" if unknown.
 	HourCycle string
-	// External opens an http(s) address that the user clicked. nil: nothing does.
-	// It is called on a goroutine of its own.
-	External func(url string)
 	// Closed is called on the main thread once the window is gone; nil is fine.
 	Closed func()
 }
@@ -60,27 +58,10 @@ func owns(origin, address string) bool {
 	return err == nil && u.Scheme == o.Scheme && u.Host == o.Host && u.User == nil && u.Opaque == ""
 }
 
-// navigate decides about a navigation of the window or a frame. Only the user's
-// own click leads out, to the system's browser.
-func (o Options) navigate(address string, clicked bool) (allow bool) {
+// navigate decides about a navigation of the window or a frame.
+func (o Options) navigate(address string) (allow bool) {
 	// What an empty frame starts with. It has the page's rights and no more.
-	if owns(o.Page.Origin, address) || address == "about:blank" || address == "about:srcdoc" {
-		return true
-	}
-	if clicked && o.External != nil && leaves(address) {
-		go o.External(address)
-	}
-	return false
-}
-
-// leaves: a click may open address in the system's browser. Names under .localhost
-// are ours, such as another window's.
-func leaves(address string) bool {
-	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil {
-		return false
-	}
-	return !strings.HasSuffix(strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")), ".localhost")
+	return owns(o.Page.Origin, address) || address == "about:blank" || address == "about:srcdoc"
 }
 
 func quote(v any) string {

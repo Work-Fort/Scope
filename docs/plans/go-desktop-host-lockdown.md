@@ -11,12 +11,28 @@ Windows, over the same private Go server as Android.
 
 | | Proven | How |
 |---|---|---|
-| Linux | **Yes**, with WebKit's sandbox on | All tests pass in real windows |
-| Windows | **Not run yet** | Compiles for x86-64 and arm64. The same tests run in CI once the pull request is open |
-| macOS | **Neither compiled nor run yet** | No Apple SDK here. CI compiles it and runs the same tests |
+| Linux | **Yes**, with WebKit's sandbox on | The first version passed in real windows, here and in CI. The rework passed here with the sandbox off; CI runs it with the sandbox on |
+| Windows | **Not yet** | The first CI run found a hole (next section). The fix has not run on WebView2 yet |
+| macOS | **Neither compiled nor run yet** | The first CI job got no runner in 15 minutes and was cancelled |
 
 **Sign-off for macOS and Windows should wait for a green `Go desktop WebView host` job on all three systems.** Workers
 can't start GitHub CI before the publish gate.
+
+## What the first CI run found on Windows
+
+Job 161568714901: a script of the page made the host open the system's browser, and a website got one visit. All other
+Windows tests passed.
+
+- **The browser: cause known.** The host opened an address when WebView2 said that the user had started the navigation.
+  WebView2 also says so for some time after native code has run any script (`ExecuteScript`), as we do for events
+  (WebView2Feedback issue 3255). A real click would have opened the same gap.
+  **Fix, on all three systems:** the host no longer hands any address to the browser by itself.
+- **The visit: cause likely, not proven.** WebView2 asks its host about a new window only once the engine has made it, so
+  the request may already be on its way. Refusing it there is too late.
+  **Fix, on Windows:** the page's policy has a `sandbox` without `allow-popups`, so the engine never makes the window. In
+  Chromium 159, `window.open`, a `target="_blank"` link and a frame's `open` each reached the website without this
+  policy, and none did with it. Cookies, storage, WASM and reload kept working. The tests now name the attempt that
+  causes a visit, so if the cause is another one, CI will show it.
 
 ## Why not Wails
 
@@ -48,13 +64,31 @@ native code is HTTP to the window's own private server.
 commands. An approval window is a second server whose list has `approve`; the main window's server doesn't know that
 command. A page can't claim to be another window, because no message carries a window name.
 
+**The policy (CSP) is not a border between scripts.** `internal/loopback/loopback.go` allows inline scripts,
+`'unsafe-eval'` and requests to any `https:` address, because service UIs need them. So:
+
+- Every service UI (MFE) in the main window shares all of that window's commands. One hostile service UI can use them all,
+  and can send what it reads to any `https:` server.
+- One of those commands is `open_external_url`. Any script in the main window can open an http(s) address in the system's
+  browser with it, without a click.
+- What the policy does give: no frames, no plugins, forms only to our own server, and no `http:` or `ws:` requests to other
+  servers, such as those on this machine.
+
+Real approvals in Slice 6 therefore need all of these:
+
+1. a trusted document of their own, which loads no service UI;
+2. a narrow policy: no inline scripts, no `eval`, no `https:` connections;
+3. a server of their own, whose approval works once and is tied to the request that the user saw.
+
+The approval window in the tests proves only that the two windows are separate. It has the main window's policy.
+
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | Bridge | none registered | none registered | web messages and host objects off |
 | Bootstrap value, once, as a header | `load_request` | `loadRequest` | `NavigateWithWebResourceRequest` |
 | Page token | start script, top frame only | start script, main frame only | start script; checks frame and origin itself, as WebView2 runs it in every frame |
 | Leaving our origin | refused in `decide-policy` | refused in the navigation delegate | cancelled in `NavigationStarting`, frames too |
-| New windows | none | none | none |
+| New windows | none | none | none; the policy's `sandbox` stops them in the engine |
 | Permissions (camera, location, …) | all denied | camera and microphone denied | all denied |
 | Clipboard reading by script | off (`javascript-can-access-clipboard`) | WebKit's default: the user must choose Paste | denied as a permission |
 | Cookies and storage | in memory, per window | in memory, per window | InPrivate, own folder, deleted at the end |
@@ -62,7 +96,8 @@ command. A page can't claim to be another window, because no message carries a w
 | Developer tools | off | off | off |
 | Server name | random `wf-….localhost` | `127.0.0.1` | random `wf-….localhost` |
 
-A link that the user clicks opens in the system's browser. Downloads are refused for now.
+A link that the user clicks opens in the system's browser: the shell catches the click and calls `open_external_url`, as on
+Android. The host does nothing with clicks. A middle click on an outside link does nothing. Downloads are refused for now.
 
 **Server checks** (from slices 1 to 4): port chosen by the system, single-use bootstrap value, exact `Host` and `Origin`,
 `Sec-Fetch-Site`, HttpOnly SameSite=Strict cookie, and the page token on every call and WebSocket. The policy has
@@ -73,31 +108,37 @@ A link that the user clicks opens in the system's browser. Downloads are refused
 `mise run test-go-desktop` opens real windows. The page under test is hostile: it runs in the shell's own realm and has
 kept the page token, which the real shell hides.
 
-Linux, 2026-12-28: WebKitGTK 2.54.3, Fedora 45, kernel 7.3.11, sandbox on. **All tests passed.**
+Linux, 2026-12-28, WebKitGTK 2.54.3 on Fedora 45. The first version passed all tests with the sandbox on. After the rework,
+all but `TestSandbox` passed with the sandbox off, as the worker's container can't start it. CI runs all of them with it on.
 
 | Test | What it shows |
 |---|---|
 | `TestSandbox` | The page's process has its own user, mount and PID namespaces, a system call filter and no new privileges, and can't see a file of the user |
-| `TestPageHasNoNativeAPI` | 28 attempts, all refused: Wails and Tauri globals, message handlers, `/wails/runtime`, clipboard, camera, location, approving by command or on the other server, frames, pop-ups, leaving, closing or moving the window. The approver got nothing; then the approval window approved exactly once |
+| `TestPageHasNoNativeAPI` | 32 attempts, all refused: Wails and Tauri globals, message handlers, `/wails/runtime`, clipboard, camera, location, approving by command or on the other server, frames, pop-ups, leaving, closing or moving the window. The approver got nothing; then the approval window approved exactly once |
+| `TestOtherPortGetsNoSecrets` | Another server on this machine, under our own host name and another port, got no request at all from the page: `fetch`, beacon, WebSocket, markup, forms, new windows, leaving. A second window did reach it, and brought neither `X-Workfort-Boot` nor a cookie |
+| `TestPermissionsAreDenied` | The permission handler denies a request that the test makes itself, so it needs no camera or location service. Linux and macOS ask the handler of a real window. Windows runs the window's own registration against a stand-in for WebView2, and checks new windows, downloads and leaving too |
 | `TestSecretsOfALaunch` | A used or old bootstrap value, a wrong host, origin or frame, and a token without its cookie are refused. No secret in the URL, page, storage or log. After a restart the old port and secrets are dead |
 | `TestForeignPage` | A website in a WebView of the same process, holding the real page token, gets nowhere with `fetch`, script, frame or WebSocket |
 | `TestPageCanWork` | WASM runs. Media from `https:` isn't blocked by the policy; from `http:` it is. Clock format and time zone reach the page |
 | `TestSignInThroughTheBrowser` | PKCE sign-in from the page, through `xdg-open`, back to `127.0.0.1`. A wrong state is refused. The page never gets a token |
 
-**Do the tests notice a hole?** I opened three on purpose, one at a time:
+**Do the tests notice a hole?** I opened these on purpose on Linux, one at a time. The first two
+were tried on the first version only:
 
 | Hole | Result |
 |---|---|
 | A message handler registered | fails, as it should |
 | Clipboard setting on | fails: the page read what another window had copied |
 | Navigation always allowed | fails: the page left and the test timed out |
-| Permission handler allows all | **still passes.** The test machine has no camera or location service, so on Linux the tests don't prove this handler |
+| Permission handler allows all | fails. The first version of the tests missed this |
+| Policy allows `http:` and `ws:` requests | fails: the other port got requests **with our session cookie**, under the shared host name. That is how it would be on macOS, where `127.0.0.1` is everybody's name |
 
 The unchanged shell also starts in this host and shows its sign-in form. I checked that on a screenshot, with the sandbox
 off.
 
-**How the sandbox was tested.** The worker's container hides parts of `/proc`, so `bwrap` can't start in it. The tests ran
-in an emulated machine (QEMU) with Fedora's unchanged kernel instead, as a normal user, on Xvfb.
+**How the sandbox was tested.** The worker's container hides parts of `/proc`, so `bwrap` can't start in it. The first
+version's tests ran in an emulated machine (QEMU) with Fedora's unchanged kernel instead, as a normal user, on Xvfb, and
+then in CI on Ubuntu 24.04.
 
 **Not tested:** a real desktop with a GPU or Wayland; a real browser (on Linux the test's `xdg-open` runs `curl`; on macOS
 and Windows the test follows the address itself); playing a real signed video or a STEP model.
@@ -118,7 +159,9 @@ and Windows the test follows the address itself); playing a real signed video or
    recommend keeping it strict** and shipping the profile. The Tauri app doesn't turn the sandbox on today.
 2. **macOS uses `127.0.0.1`,** because WebKit on macOS 15 can't find names under `.localhost`
    (`docs/research/arcade-localhost`). Cookies there aren't tied to a port. The page can't reach another port, since the
-   policy and the navigation rule both refuse it, and no other browser shares the cookie store.
+   policy and the navigation rule both refuse it, and no other browser shares the cookie store. So on macOS those two rules
+   are what protects the cookie: whoever loosens `connect-src`, `img-src` or the navigation rule gives it away.
+   `TestOtherPortGetsNoSecrets` guards that.
 3. **Desktop proxies on Linux:** GNOME's proxy exceptions don't cover names under `.localhost`, so a proxy could have
    received our secrets. The host never uses one for `http`. For `https` it uses only `HTTPS_PROXY`, not GNOME's setting.
 4. **All service UIs share the shell's rights,** as on Android. That is safe only while no command approves, signs or
@@ -126,7 +169,8 @@ and Windows the test follows the address itself); playing a real signed video or
 
 ## For Slice 6
 
-- Port the approval window onto a second server, as in the test.
+- The approval window: a trusted document, a narrow policy, and approvals that work once and only for their request, on a
+  second server (see above).
 - Downloads, notifications, tray, updates, single instance, restart after a WebView crash.
 - macOS: the menu (without it Cmd+C and Cmd+V don't work), and `NSAllowsLocalNetworking` in `Info.plist`.
 - Linux packages: `bubblewrap`, `xdg-dbus-proxy` and GStreamer's "good" plugins. Without the last, a page with media hung

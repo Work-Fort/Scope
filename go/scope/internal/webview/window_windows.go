@@ -50,10 +50,8 @@ const (
 	setErrorPage    = 20
 	setStatusBar    = 10
 	argsGetURI      = 3 // of navigation, new window and permission
-	navGetUser      = 4
 	navPutCancel    = 8
 	winPutHandled   = 6
-	winGetUser      = 8
 	permPutState    = 7
 	downloadCancel  = 5
 	permissionDeny  = 2
@@ -103,11 +101,6 @@ func (o *object) text(method int) string {
 	}
 	defer windows.CoTaskMemFree(unsafe.Pointer(p))
 	return windows.UTF16PtrToString(p)
-}
-
-func (o *object) flag(method int) bool {
-	var v int32
-	return o.call(method, uintptr(unsafe.Pointer(&v))) == nil && v != 0
 }
 
 func wide(s string) *uint16 {
@@ -374,29 +367,13 @@ func (w *Window) lock(env2 *object) error {
 	}
 	defer view4.release()
 
-	var token int64
-	on := func(o *object, method int, f func(args *object)) error {
-		return o.call(method, newHandler(w.id, func(_, args uintptr) { f(com(args)) }), uintptr(unsafe.Pointer(&token)))
-	}
-	navigation := func(args *object) {
-		if !w.navigate(args.text(argsGetURI), args.flag(navGetUser)) {
-			args.call(navPutCancel, 1)
-		}
-	}
 	for _, err := range []error{
 		settings.call(setWebMessages, 0),
 		settings.call(setHostObjects, 0),
 		settings.call(setDevTools, 0),
 		settings.call(setErrorPage, 0),
 		settings.call(setStatusBar, 0),
-		on(n.view, viewAddNavigation, navigation),
-		on(n.view, viewAddFrameNav, navigation),
-		on(n.view, viewAddNewWindow, func(args *object) {
-			args.call(winPutHandled, 1) // and no window of ours
-			w.navigate(args.text(argsGetURI), args.flag(winGetUser))
-		}),
-		on(n.view, viewAddPermission, func(args *object) { args.call(permPutState, permissionDeny) }),
-		on(view4, view4AddDownload, func(args *object) { args.call(downloadCancel, 1) }),
+		w.refuse(n.view, view4),
 	} {
 		if err != nil {
 			return err
@@ -418,6 +395,29 @@ func (w *Window) lock(env2 *object) error {
 			w.failed(err)
 		}
 	}))
+}
+
+// refuse answers what the page may ask of its window: to leave, new windows,
+// permissions and downloads. view4 is view's ICoreWebView2_4.
+func (w *Window) refuse(view, view4 *object) error {
+	var token int64
+	on := func(o *object, method int, f func(args *object)) error {
+		return o.call(method, newHandler(w.id, func(_, args uintptr) { f(com(args)) }), uintptr(unsafe.Pointer(&token)))
+	}
+	navigation := func(args *object) {
+		if !w.navigate(args.text(argsGetURI)) {
+			args.call(navPutCancel, 1)
+		}
+	}
+	return errors.Join(
+		on(view, viewAddNavigation, navigation),
+		on(view, viewAddFrameNav, navigation),
+		// Handled, and no window of ours. The policy of internal/loopback stops the page
+		// before this: here WebView2 may already have sent the new window's request.
+		on(view, viewAddNewWindow, func(args *object) { args.call(winPutHandled, 1) }),
+		on(view, viewAddPermission, func(args *object) { args.call(permPutState, permissionDeny) }),
+		on(view4, view4AddDownload, func(args *object) { args.call(downloadCancel, 1) }),
+	)
 }
 
 func (w *Window) load(env2 *object) error {

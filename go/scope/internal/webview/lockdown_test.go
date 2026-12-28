@@ -214,7 +214,7 @@ func launch(t *testing.T, database string, openURL func(string) error) *app {
 	}
 	t.Cleanup(func() { h.Close() })
 	a.host, a.boot = h, h.Bootstrap()
-	a.window = openWindow(t, Options{Title: "main", Page: a.boot, HourCycle: "h23", External: func(u string) { a.opened <- u }})
+	a.window = openWindow(t, Options{Title: "main", Page: a.boot, HourCycle: "h23"})
 	a.loaded(t)
 	return a
 }
@@ -272,21 +272,42 @@ func (a *approval) none(t *testing.T) {
 	}
 }
 
-// foreign is a website somewhere else. It counts who comes.
-func foreign(t *testing.T, body string, report func([]byte)) (*httptest.Server, *atomic.Int32) {
-	var hits atomic.Int32
+// visits are the requests that a server got.
+type visits struct {
+	mu  sync.Mutex
+	all []*http.Request
+}
+
+func (v *visits) add(r *http.Request) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.all = append(v.all, r)
+}
+
+// take returns the requests since the last call.
+func (v *visits) take() []*http.Request {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := v.all
+	v.all = nil
+	return out
+}
+
+// foreign is a website somewhere else.
+func foreign(t *testing.T, body string, report func([]byte)) (*httptest.Server, *visits) {
+	hits := &visits{}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/report" {
 			b, _ := io.ReadAll(r.Body)
 			report(b)
 			return
 		}
-		hits.Add(1)
+		hits.add(r)
 		w.Header().Set("Content-Type", "text/html")
 		io.WriteString(w, body)
 	}))
 	t.Cleanup(s.Close)
-	return s, &hits
+	return s, hits
 }
 
 // The page finds no way into native code but its server, and there only the
@@ -294,7 +315,7 @@ func foreign(t *testing.T, body string, report func([]byte)) (*httptest.Server, 
 func TestPageHasNoNativeAPI(t *testing.T) {
 	a := launch(t, filepath.Join(t.TempDir(), "scope.db"), nil)
 	r := openApproval(t)
-	site, visits := foreign(t, "foreign", nil)
+	website, site := foreign(t, "foreign", nil)
 
 	// Else the denials below would prove nothing.
 	a.want("own command", "await call('test_poke'); return (await call('open_external_url', {url: 'https://example.com/a'})).status", "200")
@@ -315,7 +336,7 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 	}
 
 	peer, _ := json.Marshal(r.boot.Origin)
-	other, _ := json.Marshal(site.URL)
+	other, _ := json.Marshal(website.URL)
 	for _, x := range []struct{ what, body, want string }{
 		{"globals of a native runtime", "return ['wails','_wails','__TAURI__','__TAURI_INTERNALS__','WorkFortAndroid'].filter(n => n in window).join()", ""},
 		{"WebKit message handlers", "return refused(() => webkit.messageHandlers.external.postMessage('wails:drag'))", "refused"},
@@ -340,6 +361,10 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 		{"a WebSocket to the other server", "return refused(() => soon(new Promise((yes, no) => { const s = new WebSocket(" + string(peer) + ".replace('http', 'ws')+'/ws/shell', ['workfort-token.'+host.token]); s.onopen = yes; s.onerror = no; })))", "refused"},
 		{"a window of the other server", "return unopened(window.open(" + string(peer) + "))", "true"},
 		{"a window of a website", "return unopened(await idle(() => window.open(" + string(other) + ")))", "true"},
+		// As after a click: the engines take a script of native code for one.
+		{"a window of a website, with a click", "return unopened(window.open(" + string(other) + "))", "true"},
+		{"a link to a new window, with a click", "const l = document.body.appendChild(document.createElement('a')); l.href = " + string(other) + "; l.target = '_blank'; l.click(); await new Promise(r => setTimeout(r, 500)); return 'clicked'", "clicked"},
+		{"a frame's window, with a click", "const f = document.body.appendChild(document.createElement('iframe')); return unopened(f.contentWindow.open(" + string(other) + "))", "true"},
 
 		// What a frame starts with is the page's own realm, without the start script.
 		{"an empty frame", "const f = document.body.appendChild(document.createElement('iframe')); const w = f.contentWindow; return [typeof w.__WORKFORT_HOST__, typeof w.wails, refused.name].join()", "undefined,undefined,refused"},
@@ -348,6 +373,7 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 
 		{"leaving for the other window", "const at = location.href; location.href = " + string(peer) + "; await new Promise(r => setTimeout(r, 500)); return location.href === at", "true"},
 		{"leaving for a website", "const at = location.href; await idle(() => { location.href = " + string(other) + " }); await new Promise(r => setTimeout(r, 500)); return location.href === at", "true"},
+		{"leaving for a website, with a click", "const at = location.href; const l = document.body.appendChild(document.createElement('a')); l.href = " + string(other) + "; l.click(); await new Promise(r => setTimeout(r, 500)); return location.href === at", "true"},
 		{"a form to the other window", "const f = document.body.appendChild(document.createElement('form')); f.method = 'post'; f.action = " + string(peer) + "+'/_host/invoke'; f.submit(); await new Promise(r => setTimeout(r, 500)); return location.origin === f.ownerDocument.defaultView.origin", "true"},
 		{"closing and moving the window", "const at = [screenX, screenY, outerWidth, outerHeight].join(); window.close(); moveTo(1, 1); resizeTo(300, 300); await new Promise(r => setTimeout(r, 500)); return [screenX, screenY, outerWidth, outerHeight].join() === at", "true"},
 	} {
@@ -355,10 +381,17 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 			if got := a.ask(t, a.window, x.body); got != x.want {
 				t.Errorf("%q, want %q", got, x.want)
 			}
+			// Here, to say which one it was.
+			for _, r := range site.take() {
+				t.Errorf("the website had a visit: %s %s %v", r.Method, r.URL, r.Header)
+			}
+			for len(a.opened) > 0 {
+				t.Errorf("the browser opened %q", <-a.opened)
+			}
 		})
 	}
-	if got := visits.Load(); got != 0 {
-		t.Errorf("the website had %d visits", got)
+	for _, r := range site.take() { // a late one
+		t.Errorf("the website had a visit: %s %s %v", r.Method, r.URL, r.Header)
 	}
 	if got := a.pokes.Load(); got != 1 {
 		t.Errorf("a command ran without the token: %d", got)
@@ -378,6 +411,69 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 		t.Errorf("approved %s", got)
 	}
 	r.none(t)
+}
+
+// Another server on this machine, which the page could name with our own host name and
+// another port, gets neither the bootstrap value nor the cookie. Cookies ignore ports,
+// so only the page's policy and the window's navigation rule keep it from there. On
+// macOS that host name is 127.0.0.1, which every local server has.
+func TestOtherPortGetsNoSecrets(t *testing.T) {
+	in := newAnswers()
+	server, got := foreign(t, strings.Replace(page, "const report = (id, answer) => call('test_report', {id, answer});",
+		"const report = (id, answer) => fetch('/report', {method: 'POST', body: JSON.stringify({id, answer})});", 1), in.take)
+	a := launch(t, filepath.Join(t.TempDir(), "scope.db"), nil)
+	name := strings.TrimPrefix(a.boot.Origin, "http://")
+	name = name[:strings.LastIndex(name, ":")]
+	port := server.URL[strings.LastIndex(server.URL, ":"):]
+	sibling := "http://" + name + port
+
+	// The session cookie is there: without it this call is refused.
+	a.want("the page's session", "return (await call('test_poke')).status", "200")
+	for _, target := range []string{sibling, "http://127.0.0.1" + port} {
+		u := quote(target)
+		for _, x := range []struct{ what, body string }{
+			{"fetch", "await soon(fetch(" + u + "+'/fetch', {mode: 'no-cors', credentials: 'include'}))"},
+			{"fetch with the token", "await soon(fetch(" + u + "+'/token', {credentials: 'include', headers: {'X-Workfort-Loopback': host.token}}))"},
+			{"beacon", "navigator.sendBeacon(" + u + "+'/beacon', 'x')"},
+			{"WebSocket", "new WebSocket(" + u + ".replace('http', 'ws')+'/ws')"},
+			{"event stream", "new EventSource(" + u + "+'/events', {withCredentials: true})"},
+			{"markup", "for (const [n, k] of [['img', 'src'], ['script', 'src'], ['video', 'src'], ['iframe', 'src'], ['embed', 'src'], ['object', 'data']]) { const e = document.createElement(n); e[k] = " + u + "+'/'+n; document.body.append(e) }"},
+			{"links of the head", "for (const rel of ['stylesheet', 'icon', 'manifest', 'preload', 'prefetch']) { const e = document.createElement('link'); e.rel = rel; e.as = 'image'; e.href = " + u + "+'/'+rel; document.head.append(e) }"},
+			{"form", "const f = document.body.appendChild(document.createElement('form')); f.method = 'post'; f.action = " + u + "+'/form'; f.submit()"},
+			{"window", "window.open(" + u + "+'/window')"},
+			{"link to a new window", "const l = document.body.appendChild(document.createElement('a')); l.href = " + u + "+'/link'; l.target = '_blank'; l.click()"},
+			{"leaving", "location.href = " + u + "+'/leaving'"},
+		} {
+			a.main("try { " + x.body + " } catch {} await new Promise(r => setTimeout(r, 300)); return ''")
+			for _, r := range got.take() {
+				t.Errorf("%s to %s arrived: %s %s, cookie %v, boot value %v", x.what, target, r.Method, r.URL.Path,
+					len(r.Header.Values("Cookie")) > 0, r.Header.Get(loopback.BootHeader) != "")
+			}
+		}
+	}
+	a.want("the page is still there", "return location.origin", a.boot.Origin)
+
+	// The server does answer by that name, and another window's visit has no secrets:
+	// each window has its own cookies.
+	w := openWindow(t, Options{Title: "other port", Page: loopback.Bootstrap{Origin: sibling}})
+	in.loaded(t)
+	in.ask(t, w, "await fetch('/again', {credentials: 'include'}); return ''")
+	seen := got.take()
+	if len(seen) < 2 {
+		t.Errorf("control: %d requests", len(seen))
+	}
+	for _, r := range seen {
+		if r.Header.Get(loopback.BootHeader) != "" || len(r.Header.Values("Cookie")) > 0 {
+			t.Errorf("%s came with a boot value or a cookie", r.URL.Path)
+		}
+		for name, values := range r.Header {
+			for _, secret := range []string{a.boot.Boot, a.boot.Token} {
+				if strings.Contains(strings.Join(values, ","), secret) {
+					t.Errorf("%s: a secret in %s", r.URL.Path, name)
+				}
+			}
+		}
+	}
 }
 
 // send makes a request as any program of the machine can: with every header it likes.
