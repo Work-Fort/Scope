@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build desktop && (linux || darwin || windows)
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
+	"github.com/Work-Fort/Scope/go/scope/internal/sudoapproval"
+)
+
+// parts is the app without its windows.
+func parts(t *testing.T) *app {
+	dir := t.TempDir()
+	a := &app{at: places{config: filepath.Join(dir, "c"), data: filepath.Join(dir, "d"), database: filepath.Join(dir, "scope.db")},
+		web: fstest.MapFS{"index.html": {Data: []byte("shell")}, "sudo-approval.html": {Data: []byte("review")}}}
+	if err := a.start(update.Record(true)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.stop)
+	return a
+}
+
+// The main page runs the interfaces of the fort's services: it must not get to approve
+// anything, whatever the parts offer.
+func TestMainPageCantApprove(t *testing.T) {
+	a := parts(t)
+	can := a.host.Bootstrap().Capabilities
+	for _, c := range sudoapproval.ReviewCommands {
+		if slices.Contains(can, c) {
+			t.Errorf("the main page may call %s", c)
+		}
+		if _, err := a.answer(context.Background(), c, json.RawMessage(`{"id":"x","approve":true}`)); err == nil {
+			t.Errorf("%s was answered", c)
+		}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s could be given to the main page", c)
+				}
+			}()
+			a.route([]string{c}, a.answer)
+		}()
+	}
+	for _, c := range can {
+		if strings.HasPrefix(c, "sudo_") && !slices.Contains(sudoapproval.MainCommands, c) {
+			t.Errorf("unexpected %s", c)
+		}
+	}
+}
+
+// Every part answers through the one list of commands.
+func TestCommandsReachTheirParts(t *testing.T) {
+	a := parts(t)
+	can := a.host.Bootstrap().Capabilities
+	for command, args := range map[string]string{
+		"get_host_time_zone": "{}", "desktop_prefs_get": "{}", "get_app_update_state": "{}", "get_binary_updated": "{}",
+		"list_media_downloads": "{}", "get_device_bridge_status": "{}", "local_quit_policy_get": "{}", "local_app_list": "{}",
+		"get_last_location": "{}",
+	} {
+		if !slices.Contains(can, command) {
+			t.Errorf("%s isn't offered", command)
+		}
+		if _, err := a.answer(context.Background(), command, json.RawMessage(args)); err != nil {
+			t.Errorf("%s: %v", command, err)
+		}
+	}
+	for _, command := range []string{"local_pick_directory", "start_media_download", "show_desktop_notification", "restart_workfort",
+		"local_init", "local_app_install", "take_back_device", "set_default_loan_minutes", "get_shell_preferences"} {
+		if !slices.Contains(can, command) {
+			t.Errorf("%s isn't offered", command)
+		}
+	}
+}
+
+func TestLocalSignIn(t *testing.T) {
+	a := parts(t)
+	ctx := context.Background()
+	if _, err := a.host.Bearer(ctx, "local", "Local WorkFort"); err == nil || err.Error() != "sign in to Local WorkFort first" {
+		t.Errorf("no sign-in: %v", err)
+	}
+	if err := a.host.SaveSignIn(ctx, "local", "javascript:x", "http://127.0.0.1:1", "c", "r"); err == nil {
+		t.Error("took a bad address")
+	}
+	if err := a.host.SaveSignIn(ctx, "local", "http://127.0.0.1:17000/", "http://127.0.0.1:17001", "scope", "http://127.0.0.1:0/cb"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.host.SignedInForts(ctx, "local"); len(got) != 0 {
+		t.Errorf("signed in without a session: %q", got)
+	}
+	if err := a.host.ForgetSignIn(ctx, "local"); err != nil {
+		t.Error(err)
+	}
+}

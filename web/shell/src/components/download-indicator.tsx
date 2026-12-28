@@ -1,6 +1,6 @@
 import { For, Show, createMemo, type Accessor, type Component } from 'solid-js';
 import { overallPercent, percent, progressText } from '../lib/download-format';
-import { isTauriDesktop, type MediaDownload } from '../lib/mobile';
+import { isDesktopApp, type MediaDownload } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
 import {
   cancelDownload,
@@ -17,7 +17,7 @@ function statusText(d: MediaDownload): string {
       return progressText(d);
     case 'finished':
       // iOS: the app's own folder in the Files app.
-      return isTauriDesktop() ? 'Saved to Downloads' : 'Saved to Files';
+      return isDesktopApp() ? 'Saved to Downloads' : 'Saved to Files';
     case 'failed':
       return d.reason ? `Download failed: ${d.reason}` : 'Download failed';
     case 'cancelled':
@@ -52,7 +52,7 @@ const Item: Component<{ download: Accessor<MediaDownload> }> = (props) => {
       <div class="download-item__status">{statusText(d())}</div>
       <div class="download-item__actions">
         <Show when={d().state === 'running'}>{action('Cancel', cancelDownload)}</Show>
-        <Show when={d().state === 'finished' && isTauriDesktop()}>{action('Show in folder', revealDownload)}</Show>
+        <Show when={d().state === 'finished' && isDesktopApp()}>{action('Show in folder', revealDownload)}</Show>
         <Show when={d().state === 'failed' && d().retryable}>{action('Retry', retryDownload)}</Show>
         <Show when={d().state !== 'running'}>{action('Dismiss', dismissDownload)}</Show>
       </div>

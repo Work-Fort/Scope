@@ -6,7 +6,7 @@ import {
   DEVICE_BRIDGE_REQUEST_EVENT,
   DEVICE_BRIDGE_STATUS_EVENT,
   getDeviceBridgeStatus,
-  isTauriDesktop,
+  isDesktopApp,
   listenTauri,
   setDeviceBridgeEnabled,
   setTrayLoanMinutes,
@@ -90,7 +90,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   }
 
   onSettled(() => {
-    if (!isTauriDesktop()) return;
+    if (!isDesktopApp()) return;
     let disposed = false;
     let inTray = '';
     const followLoanMinutes = (minutes: string) => {

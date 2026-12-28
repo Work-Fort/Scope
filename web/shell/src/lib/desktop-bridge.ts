@@ -8,6 +8,7 @@ import {
   dismissAndroidCritical,
   getServiceBadges,
   isAndroid,
+  isDesktopApp,
   isTauri,
   listenTauri,
   OIDC_CALLBACK_EVENT,
@@ -105,6 +106,11 @@ function installBellEvents(onNew?: (n: ShellNotification, payload: DesktopNotifi
   void Promise.allSettled([onNotification, onRead]).then(() => fetchNotifications());
 }
 
+/** Go desktop host: a new notification that came over `/ws/shell`. */
+export const alertNewNotification = (n: ShellNotification & { quiet?: boolean }): void => {
+  if (!n.quiet) alertDesktop(n, notificationRoute(n));
+};
+
 /** Plays the app's sound and raises a native toast, respecting mute/quiet/focus. */
 function alertDesktop(n: ShellNotification, route: string | null): void {
   const suppressed = isUrgencySuppressed(n.urgency);
@@ -147,7 +153,10 @@ export function installDesktopBridge(): void {
   if (installed) return;
   installed = true;
 
-  if (!isTauri() && !isAndroid()) {
+  // The Go desktop host: the bell's changes come over `/ws/shell`, as in a browser,
+  // and `stores/services.ts` hands new ones to `alertNewNotification`.
+  const loopbackDesktop = isDesktopApp() && !isTauri();
+  if (!isTauri() && !isAndroid() && !loopbackDesktop) {
     watchCriticalAlerts({
       repeat: (n) => void playNotificationSound({ service: n.service, sound: n.sound, urgency: n.urgency }).catch(() => {}),
     });
@@ -170,9 +179,11 @@ export function installDesktopBridge(): void {
 
   void listenTauri<string>(DESKTOP_OPEN_ROUTE_EVENT, forwardOpenRoute);
 
-  installBellEvents((n, payload) => {
-    if (!payload.quiet) alertDesktop(n, toastRoute(payload));
-  });
+  if (!loopbackDesktop) {
+    installBellEvents((n, payload) => {
+      if (!payload.quiet) alertDesktop(n, toastRoute(payload));
+    });
+  }
 
   void listenTauri<number>(DESKTOP_CRITICAL_HANDLED_EVENT, (id) => markNotificationRead(id));
   watchCriticalAlerts({
@@ -182,6 +193,7 @@ export function installDesktopBridge(): void {
     },
   });
 
+  if (loopbackDesktop) return; // badges too
   void listenTauri<{ service?: unknown; count?: unknown }>(DESKTOP_SERVICE_BADGE_EVENT, (p) => {
     setServiceBadge(p?.service, p?.count);
   }).then(() => hydrateServiceBadges());

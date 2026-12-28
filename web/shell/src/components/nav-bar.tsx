@@ -7,7 +7,7 @@ import { closeNotificationPanel } from '../stores/notifications';
 import {
   DESKTOP_OPEN_SETTINGS_EVENT,
   isNativeApp,
-  isTauriDesktop,
+  isDesktopApp,
   listenTauri,
   oidcLogout,
   stopAndroidNotifications,
@@ -40,7 +40,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   // The tray menu's "Open Settings…" (desktop; Rust shows the window first),
   // and its "Update available…" item (payload "about").
   onSettled(() => {
-    if (!isTauriDesktop()) return;
+    if (!isDesktopApp()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listenTauri<string | null>(DESKTOP_OPEN_SETTINGS_EVENT, (tab) =>

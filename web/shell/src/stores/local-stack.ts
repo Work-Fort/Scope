@@ -3,7 +3,7 @@ import {
   LOCAL_UPDATE_PROGRESS_EVENT,
   applyLocalStackUpdates,
   getLocalStackUpdates,
-  isTauriDesktop,
+  isDesktopApp,
   listenTauri,
   type LocalStackComponent,
   type LocalStackProgress,
@@ -182,7 +182,7 @@ export function applyUpdatesState(u: LocalStackUpdates | null): void {
 
 /** Re-reads the pending updates. Failures (engine stopped) stay quiet. */
 export async function refresh(): Promise<void> {
-  if (!isTauriDesktop()) return;
+  if (!isDesktopApp()) return;
   patch({ checking: true });
   try {
     const u = await getLocalStackUpdates();
@@ -210,7 +210,7 @@ export function recordProgress(p: LocalStackProgress): void {
  * `confirm`; `allowActiveWorkers` (the "Update anyway" button) goes ahead.
  */
 export async function applyUpdates(allowActiveWorkers = false): Promise<void> {
-  if (!isTauriDesktop() || localStack().applying) return;
+  if (!isDesktopApp() || localStack().applying) return;
   patch({ applying: true, steps: {}, confirm: null, error: null, warnings: [], finished: false });
   syncBanner(localStack().updates, true);
   try {
@@ -249,7 +249,7 @@ export function cancelConfirm(): void {
  * Rust answers without touching any engine when Local WorkFort isn't set up.
  */
 export function startLocalStackUpdates(delayMs = STARTUP_CHECK_DELAY_MS): () => void {
-  if (!isTauriDesktop()) return () => {};
+  if (!isDesktopApp()) return () => {};
   let disposed = false;
   let unlisten: (() => void) | undefined;
   const timer = setTimeout(() => void refresh(), delayMs);

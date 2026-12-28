@@ -27,7 +27,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import type { AppBuild } from './app-launch';
 import { AppLaunchError } from './app-launch-error';
 import { LOCAL_FORT } from './local-onboarding';
-import { isTauriDesktop, localGames, localOpenGame, type LocalBrowser, type LocalGames } from './mobile';
+import { isDesktopApp, localGames, localOpenGame, type LocalBrowser, type LocalGames } from './mobile';
 import { createSyncSignal } from './sync-signal';
 import { stripNulls } from './wire';
 import { shellStorage } from './shell-storage';
@@ -39,7 +39,7 @@ const MAX_POLLS = 70;
 const STORAGE_KEY = 'wf-local-games-browsers';
 
 /** Whether games of `fort` open through Local WorkFort's own port. */
-export const opensLocally = (fort: string): boolean => fort === LOCAL_FORT && isTauriDesktop();
+export const opensLocally = (fort: string): boolean => fort === LOCAL_FORT && isDesktopApp();
 
 // --- Can games open here? ----------------------------------------------------
 

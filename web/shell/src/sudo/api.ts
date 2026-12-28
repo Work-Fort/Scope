@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * What answers the approval window: on Linux the commands of
- * `src-tauri/src/sudo_approval/window.rs`, on Android `SudoApprovalBridge.kt`,
+ * `src-tauri/src/sudo_approval/window.rs`, or of `go/scope/internal/sudoapproval`
+ * in the Go desktop host, on Android `SudoApprovalBridge.kt`,
  * which knows the same commands by the same names.
  */
 import { invoke as invokeTauri } from '@tauri-apps/api/core';
+import { invokeHost, loopbackHost } from '../lib/host';
 import { listenTauri } from '../lib/mobile';
 
 /** A new request is here, and its toast waits for the sound. Only on the desktop: Android's has its own. */
@@ -25,7 +27,8 @@ declare global {
 
 async function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   const android = window.WorkFortSudo;
-  if (!android) return invokeTauri<T>(command, args);
+  // Not through invokeHost in Tauri: it loads Tauri's API first, and an answer must not wait for that.
+  if (!android) return loopbackHost() ? invokeHost<T>(command, args) : invokeTauri<T>(command, args);
   const answer = JSON.parse(android.call(command, JSON.stringify(args))) as { ok?: T; error?: string };
   if (answer.error !== undefined) throw answer.error;
   return (answer.ok ?? null) as T;

@@ -8,6 +8,7 @@ const unlisten = vi.hoisted(() => vi.fn());
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isTauriDesktop: () => true,
+  isDesktopApp: () => true,
   getDesktopPrefs: async () => null,
   getDeviceBridgeStatus: async () => null,
   listenTauri: async (event: string, handler: (payload: unknown) => void) => {

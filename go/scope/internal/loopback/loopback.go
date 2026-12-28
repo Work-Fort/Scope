@@ -61,11 +61,17 @@ const csp = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'
 	"font-src 'self' data:; connect-src 'self' https:; frame-src 'none'; frame-ancestors 'none'; " +
 	"object-src 'none'; base-uri 'none'; form-action 'self'"
 
+// approvalCSP is for a page that approves: only our own files run and answer in it.
+// Inline styles are the components' own.
+const approvalCSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+	"font-src 'self' data:; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; " +
+	"base-uri 'none'; form-action 'none'"
+
 // policy is csp, and on Windows no new windows: WebView2 asks its host about one only
 // after the engine has made it, when the request may be on its way. Links don't need
 // them: the shell sends those to open_external_url. Not elsewhere, as an engine may
 // refuse a page with both a sandbox and a Cross-Origin-Opener-Policy; Chromium doesn't.
-func policy(system string) string {
+func policy(system, csp string) string {
 	if system == "windows" {
 		return csp + "; sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-pointer-lock"
 	}
@@ -77,6 +83,7 @@ type Invoke func(ctx context.Context, command string, args json.RawMessage) (any
 
 type Server struct {
 	host, origin, cookie, token string
+	csp                         string
 
 	next   http.Handler
 	invoke Invoke
@@ -125,6 +132,18 @@ func hostName(system string) string {
 // Start listens on a port the system picks. The page may use only the commands
 // in allow.
 func Start(next http.Handler, invoke Invoke, allow ...string) (*Server, error) {
+	return listen(csp, next, invoke, allow)
+}
+
+// StartApproval is Start for a page that may approve something. It has a server of
+// its own, so no page of another one has its cookie, its token or its commands, and
+// a policy under which nothing but next's own files runs. next must serve trusted
+// files only, never a fort's.
+func StartApproval(next http.Handler, invoke Invoke, allow ...string) (*Server, error) {
+	return listen(approvalCSP, next, invoke, allow)
+}
+
+func listen(csp string, next http.Handler, invoke Invoke, allow []string) (*Server, error) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -133,7 +152,7 @@ func Start(next http.Handler, invoke Invoke, allow ...string) (*Server, error) {
 	host := hostName(runtime.GOOS) + ":" + port
 	s := &Server{
 		host: host, origin: "http://" + host, cookie: random(), token: random(),
-		next: next, invoke: invoke, allow: allow, live: map[net.Conn]bool{},
+		csp: csp, next: next, invoke: invoke, allow: allow, live: map[net.Conn]bool{},
 	}
 	s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 64 << 10}
 	go s.srv.Serve(ln)
@@ -263,7 +282,7 @@ func (s *Server) takeProtocol(h http.Header) (ok bool) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out := w.Header()
-	out.Set("Content-Security-Policy", policy(runtime.GOOS))
+	out.Set("Content-Security-Policy", policy(runtime.GOOS, s.csp))
 	out.Set("X-Frame-Options", "DENY")
 	out.Set("X-Content-Type-Options", "nosniff")
 	out.Set("Referrer-Policy", "same-origin")

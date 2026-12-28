@@ -42,6 +42,7 @@ const (
 	viewAddPermission    = 23
 	viewAddStartScript   = 27
 	viewExecuteScript    = 29
+	viewReload           = 31
 	viewAddNewWindow     = 44
 	viewAddRequest       = 55
 	viewAddRequestFilter = 57
@@ -173,6 +174,14 @@ var (
 	postMessage     = user32.NewProc("PostMessageW")
 	postQuitMessage = user32.NewProc("PostQuitMessage")
 	loadCursor      = user32.NewProc("LoadCursorW")
+	getWindowRect   = user32.NewProc("GetWindowRect")
+	isZoomed        = user32.NewProc("IsZoomed")
+	isIconic        = user32.NewProc("IsIconic")
+	setForeground   = user32.NewProc("SetForegroundWindow")
+	monitorFromRect = user32.NewProc("MonitorFromRect")
+	isVisible       = user32.NewProc("IsWindowVisible")
+	getForeground   = user32.NewProc("GetForegroundWindow")
+	flashWindow     = user32.NewProc("FlashWindowEx")
 	setDPIAwareness = user32.NewProc("SetProcessDpiAwarenessContext")
 
 	className  = windows.StringToUTF16Ptr("WorkFort")
@@ -183,8 +192,11 @@ var (
 
 const (
 	wmDestroy  = 0x0002
+	wmMove     = 0x0003
 	wmSize     = 0x0005
 	wmSetFocus = 0x0007
+	wmClose    = 0x0010
+	wmMinMax   = 0x0024 // WM_GETMINMAXINFO
 	wmPosted   = 0x8001 // WM_APP+1
 	wsWindow   = 0x00CF0000
 	useDefault = 0x80000000
@@ -209,10 +221,28 @@ func windowProc(hwnd, message, w, l uintptr) uintptr {
 	case wmSize:
 		if win := find(hwnds[hwnd]); win != nil {
 			win.fit()
+			win.report()
+		}
+	case wmMove:
+		if win := find(hwnds[hwnd]); win != nil {
+			win.report()
+		}
+	case wmMinMax:
+		if win := find(hwnds[hwnd]); win != nil && win.MinWidth > 0 && win.MinHeight > 0 {
+			// MINMAXINFO: five points, of which the fourth is the smallest size.
+			info := (*[10]int32)(ptr(l))
+			info[6], info[7] = int32(win.MinWidth), int32(win.MinHeight)
+			return 0
+		}
+	case wmClose:
+		if closing(hwnds[hwnd]) {
+			showWindow.Call(hwnd, swHide)
+			return 0
 		}
 	case wmSetFocus:
 		if win := find(hwnds[hwnd]); win != nil {
 			win.focus()
+			focused(win.id)
 		}
 		return 0
 	case wmDestroy:
@@ -294,14 +324,29 @@ func (w *Window) open() error {
 		return err
 	}
 	width, height := w.size()
+	x, y := uintptr(useDefault), uintptr(useDefault)
+	if p := w.Place; p != nil {
+		at := rect{int32(p.X), int32(p.Y), int32(p.X + width), int32(p.Y + height)}
+		if monitor, _, _ := monitorFromRect.Call(uintptr(unsafe.Pointer(&at)), 0); monitor != 0 { // it may be gone since
+			x, y = uintptr(p.X), uintptr(p.Y)
+		}
+	}
 	n.hwnd, _, err = createWindow.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(wide(w.Title))), wsWindow,
-		useDefault, useDefault, uintptr(width), uintptr(height), 0, 0, module, 0)
+		x, y, uintptr(width), uintptr(height), 0, 0, module, 0)
 	if n.hwnd == 0 {
 		os.RemoveAll(n.folder)
 		return err
 	}
 	hwnds[n.hwnd] = w.id
-	showWindow.Call(n.hwnd, 5) // SW_SHOW
+	switch {
+	case w.Hidden:
+	case w.Background:
+		showWindow.Call(n.hwnd, swNoActivate)
+	case w.Place != nil && w.Place.Maximized:
+		showWindow.Call(n.hwnd, swMaximize)
+	default:
+		showWindow.Call(n.hwnd, swShow)
+	}
 	err = webviewloader.CreateCoreWebView2EnvironmentWithOptions(created(func(env *object, err error) {
 		if err == nil {
 			err = w.start(env)
@@ -521,6 +566,123 @@ func (w *Window) run(script string) {
 }
 
 func (w *Window) close() { destroyWindow.Call(w.native.hwnd) }
+
+const (
+	swHide       = 0
+	swMaximize   = 3
+	swNoActivate = 4
+	swShow       = 5
+	swRestore    = 9
+)
+
+func (w *Window) show() {
+	how := uintptr(swShow)
+	if small, _, _ := isIconic.Call(w.native.hwnd); small != 0 {
+		how = swRestore
+	}
+	showWindow.Call(w.native.hwnd, how)
+	setForeground.Call(w.native.hwnd)
+}
+
+func (w *Window) hide() { showWindow.Call(w.native.hwnd, swHide) }
+
+func (w *Window) reload() {
+	if w.native.view != nil {
+		w.native.view.call(viewReload)
+	}
+}
+
+func (w *Window) status() Status {
+	visible, _, _ := isVisible.Call(w.native.hwnd)
+	small, _, _ := isIconic.Call(w.native.hwnd)
+	front, _, _ := getForeground.Call()
+	return Status{Visible: visible != 0, Minimized: small != 0, Focused: front == w.native.hwnd}
+}
+
+func (w *Window) attention(on bool) {
+	info := struct {
+		size                  uint32
+		hwnd                  uintptr
+		flags, count, timeout uint32
+	}{hwnd: w.native.hwnd}
+	info.size = uint32(unsafe.Sizeof(info))
+	if on {
+		info.flags = 3 | 12 // FLASHW_ALL, FLASHW_TIMERNOFG: until the window is in front
+	}
+	flashWindow.Call(uintptr(unsafe.Pointer(&info)))
+}
+
+func (w *Window) report() {
+	if small, _, _ := isIconic.Call(w.native.hwnd); small != 0 {
+		return
+	}
+	var r rect
+	if ok, _, _ := getWindowRect.Call(w.native.hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return
+	}
+	zoomed, _, _ := isZoomed.Call(w.native.hwnd)
+	moved(w.id, Geometry{X: int(r.left), Y: int(r.top), Width: int(r.right - r.left), Height: int(r.bottom - r.top), Maximized: zoomed != 0})
+}
+
+// The methods of IFileOpenDialog and IShellItem by their place in the table (ShObjIdl.h).
+const (
+	dialogShow       = 3
+	dialogSetOptions = 9
+	dialogGetOptions = 10
+	dialogSetTitle   = 17
+	dialogGetResult  = 20
+	itemGetName      = 5
+
+	onlyFolders   = 0x20 | 0x40 // FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM
+	fileName      = 0x80058000  // SIGDN_FILESYSPATH
+	userCancelled = 0x800704C7
+	inProcess     = 1
+)
+
+var (
+	ole32          = windows.NewLazySystemDLL("ole32.dll")
+	createInstance = ole32.NewProc("CoCreateInstance")
+
+	clsidFileOpenDialog = windows.GUID{Data1: 0xDC1C5A9C, Data2: 0xE88A, Data3: 0x4DDE, Data4: [8]byte{0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7}}
+	iidFileOpenDialog   = windows.GUID{Data1: 0xD57C7288, Data2: 0xD4AD, Data3: 0x4768, Data4: [8]byte{0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60}}
+)
+
+func pickFolder(title string, done func(string, error)) {
+	if startPick(done) {
+		endPick(askFolder(title)) // the dialog runs the event loop until it closes
+	}
+}
+
+func askFolder(title string) (string, error) {
+	var dialog, item *object
+	if r, _, _ := createInstance.Call(uintptr(unsafe.Pointer(&clsidFileOpenDialog)), 0, inProcess,
+		uintptr(unsafe.Pointer(&iidFileOpenDialog)), uintptr(unsafe.Pointer(&dialog))); int32(r) < 0 || dialog == nil {
+		return "", fmt.Errorf("no folder dialog: %#x", uint32(r))
+	}
+	defer dialog.release()
+	var options uint32
+	if err := errors.Join(dialog.call(dialogGetOptions, uintptr(unsafe.Pointer(&options))),
+		dialog.call(dialogSetOptions, uintptr(options|onlyFolders)),
+		dialog.call(dialogSetTitle, uintptr(unsafe.Pointer(wide(title))))); err != nil {
+		return "", err
+	}
+	if r, _, _ := syscall.SyscallN(dialog.methods[dialogShow], uintptr(unsafe.Pointer(dialog)), 0); int32(r) < 0 {
+		if uint32(r) == userCancelled {
+			return "", nil
+		}
+		return "", fmt.Errorf("the folder dialog failed: %#x", uint32(r))
+	}
+	if err := dialog.call(dialogGetResult, uintptr(unsafe.Pointer(&item))); err != nil {
+		return "", err
+	}
+	defer item.release()
+	var name *uint16
+	if err := item.call(itemGetName, fileName, uintptr(unsafe.Pointer(&name))); err != nil {
+		return "", err
+	}
+	defer windows.CoTaskMemFree(unsafe.Pointer(name))
+	return windows.UTF16PtrToString(name), nil
+}
 
 func (w *Window) end() {
 	n := &w.native

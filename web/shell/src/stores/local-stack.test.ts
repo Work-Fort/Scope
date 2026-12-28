@@ -11,6 +11,7 @@ const desktop = vi.hoisted(() => ({
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isTauriDesktop: () => desktop.isDesktop,
+  isDesktopApp: () => desktop.isDesktop,
   getLocalStackUpdates: desktop.getLocalStackUpdates,
   applyLocalStackUpdates: desktop.applyLocalStackUpdates,
   listenTauri: async (event: string, handler: (payload: unknown) => void) => {

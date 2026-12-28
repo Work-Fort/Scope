@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -89,4 +90,42 @@ func ours(pid string) bool {
 		}
 	}
 	return false
+}
+
+// A hidden window loads its page, comes up where it was, and its close button asks.
+func TestHiddenWindowAndItsPlace(t *testing.T) {
+	r := openApproval(t) // a page that reports
+	places, asked := make(chan Geometry, 64), make(chan bool, 1)
+	w := openWindow(t, Options{Title: "hidden", Page: r.boot, Hidden: true, MinWidth: 300, MinHeight: 200,
+		Place: &Geometry{X: 40, Y: 50, Width: 640, Height: 480},
+		Moved: func(g Geometry) { places <- g }, CloseRequested: func() bool { asked <- true; return true }})
+	select {
+	case g := <-places:
+		t.Errorf("a hidden window is at %+v", g)
+	case <-time.After(300 * time.Millisecond):
+	}
+	w.Show()
+	for timeout := time.After(10 * time.Second); ; {
+		select {
+		case g := <-places:
+			if g.Width != 640 || g.Height != 480 {
+				continue // on its way
+			}
+		case <-timeout:
+			t.Fatal("the window didn't come up in its size")
+		}
+		break
+	}
+	hide := make(chan bool, 1)
+	Do(func() { hide <- closing(w.id) })
+	if !<-hide || !<-asked {
+		t.Error("the close button wasn't asked about")
+	}
+	w.Hide()
+	w.Show()
+	done := make(chan bool, 1)
+	Do(func() { done <- find(w.id) != nil })
+	if !<-done {
+		t.Error("hiding ended the window")
+	}
 }

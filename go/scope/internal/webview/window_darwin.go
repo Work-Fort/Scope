@@ -33,14 +33,13 @@ func Quit() { Do(func() { C.wf_quit() }) }
 func post(id uintptr) { C.wf_post(C.uintptr_t(id)) }
 
 func (w *Window) open() error {
-	width, height := w.size()
 	args := [...]*C.char{C.CString(w.Title), C.CString(w.Page.Origin + "/"), C.CString(loopback.BootHeader), C.CString(w.Page.Boot), C.CString(w.startScript())}
 	defer func() {
 		for _, c := range args {
 			C.free(unsafe.Pointer(c))
 		}
 	}()
-	w.native.window = C.wf_open(C.uintptr_t(w.id), args[0], C.int(width), C.int(height), args[1], args[2], args[3], args[4])
+	w.native.window = C.wf_open(C.uintptr_t(w.id), args[0], w.look(), args[1], args[2], args[3], args[4])
 	return nil
 }
 
@@ -51,6 +50,93 @@ func (w *Window) run(script string) {
 }
 
 func (w *Window) close() { C.wf_close(w.native.window) }
+
+func (w *Window) show() { C.wf_show(w.native.window) }
+
+func (w *Window) hide() { C.wf_hide(w.native.window) }
+
+func (w *Window) reload() { C.wf_reload(w.native.window) }
+
+func (w *Window) status() Status { return statusOf(C.wf_status(w.native.window)) }
+
+func (w *Window) attention(on bool) {
+	if on {
+		C.wf_attention(1)
+	} else {
+		C.wf_attention(0)
+	}
+}
+
+func statusOf(bits C.int) Status {
+	return Status{Visible: bits&1 != 0, Minimized: bits&2 != 0, Focused: bits&4 != 0}
+}
+
+//export wfFocused
+func wfFocused(id C.uintptr_t) { focused(uintptr(id)) }
+
+// look is how the window comes up, for the C side.
+func (w *Window) look() (l C.wf_look) {
+	flag := func(b bool) C.int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	width, height := w.size()
+	l.w, l.h, l.min_w, l.min_h = C.int(width), C.int(height), C.int(w.MinWidth), C.int(w.MinHeight)
+	if p := w.Place; p != nil {
+		l.placed, l.x, l.y, l.maximized = 1, C.int(p.X), C.int(p.Y), flag(p.Maximized)
+	}
+	l.hidden, l.background = flag(w.Hidden), flag(w.Background)
+	return l
+}
+
+func pickFolder(title string, done func(string, error)) {
+	if !startPick(done) {
+		return
+	}
+	c := C.CString(title)
+	defer C.free(unsafe.Pointer(c))
+	C.wf_pick_folder(c)
+}
+
+//export wfPicked
+func wfPicked(path *C.char) {
+	if path == nil {
+		endPick("", nil)
+		return
+	}
+	endPick(C.GoString(path), nil)
+}
+
+//export wfClosing
+func wfClosing(id C.uintptr_t) C.int {
+	if closing(uintptr(id)) {
+		return 1
+	}
+	return 0
+}
+
+//export wfMoved
+func wfMoved(id C.uintptr_t, x, y, w, h, maximized C.int) {
+	moved(uintptr(id), Geometry{X: int(x), Y: int(y), Width: int(w), Height: int(h), Maximized: maximized != 0})
+}
+
+//export wfReopened
+func wfReopened() {
+	if Reopened != nil {
+		Reopened()
+	}
+}
+
+//export wfQuitAsked
+func wfQuitAsked() {
+	if QuitAsked != nil {
+		QuitAsked()
+		return
+	}
+	Quit()
+}
 
 //export wfRun
 func wfRun(id C.uintptr_t) { runPosted(uintptr(id)) }

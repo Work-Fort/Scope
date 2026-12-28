@@ -4,7 +4,7 @@ import {
   checkForAppUpdate,
   dismissAppUpdate,
   getAppUpdateState,
-  isTauriDesktop,
+  isDesktopApp,
   listenTauri,
   type AppUpdateState,
 } from '../lib/mobile';
@@ -57,7 +57,7 @@ export function applyState(state: AppUpdateState | null): void {
  * function that stops listening.
  */
 export function startAppUpdates(): () => void {
-  if (!isTauriDesktop()) return () => {};
+  if (!isDesktopApp()) return () => {};
   let disposed = false;
   let unlisten: (() => void) | undefined;
   void getAppUpdateState().then(

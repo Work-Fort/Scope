@@ -38,9 +38,41 @@ type Options struct {
 	HourCycle string
 	// Closed is called on the main thread once the window is gone; nil is fine.
 	Closed func()
+
+	// Place is where the window was last; nil leaves it to the system. Its size wins
+	// over Width and Height.
+	Place               *Geometry
+	MinWidth, MinHeight int
+	// Hidden: Show brings the window up. Background: it comes up without the keyboard
+	// focus, as someone may be typing elsewhere.
+	Hidden, Background bool
+	// Moved is called on the main thread with each new place; nil is fine.
+	Moved func(Geometry)
+	// CloseRequested decides on the main thread what the window's close button does:
+	// true hides the window. nil closes it.
+	CloseRequested func() (hide bool)
+	// Focused is called on the main thread when the window gets the keyboard; nil is fine.
+	Focused func()
+}
+
+// Status is what the window looks like to the user.
+type Status struct {
+	Visible   bool // not hidden; a minimised window counts
+	Minimized bool
+	Focused   bool
+}
+
+// Geometry is a window's place, in the units and from the corner that the system
+// counts in: it means something on the same system only.
+type Geometry struct {
+	X, Y, Width, Height int
+	Maximized           bool
 }
 
 func (o Options) size() (w, h int) {
+	if o.Place != nil && o.Place.Width > 0 && o.Place.Height > 0 {
+		return max(o.Place.Width, o.MinWidth), max(o.Place.Height, o.MinHeight)
+	}
 	if o.Width <= 0 || o.Height <= 0 {
 		return 1200, 800
 	}

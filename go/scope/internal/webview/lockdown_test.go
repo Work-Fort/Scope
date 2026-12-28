@@ -240,11 +240,18 @@ type approval struct {
 
 func openApproval(t *testing.T) *approval {
 	a := &approval{answers: newAnswers(), approved: make(chan string, 8)}
-	files := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// Its policy takes no inline script.
+	html, script, _ := strings.Cut(strings.TrimSuffix(page, "</script>"), "<script>")
+	files := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/page.js" {
+			w.Header().Set("Content-Type", "text/javascript")
+			io.WriteString(w, script)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html")
-		io.WriteString(w, page)
+		io.WriteString(w, html+`<script src="/page.js"></script>`)
 	})
-	s, err := loopback.Start(files, func(_ context.Context, command string, args json.RawMessage) (any, error) {
+	s, err := loopback.StartApproval(files, func(_ context.Context, command string, args json.RawMessage) (any, error) {
 		switch command {
 		case "approve":
 			a.approved <- string(args)

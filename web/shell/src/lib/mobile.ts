@@ -208,10 +208,12 @@ export function isTauriDesktop(): boolean {
   return isTauri() && !isAndroid() && !isTauriIos();
 }
 
-async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(cmd, args);
+/** The desktop app, whatever hosts it: Tauri, or the Go core with its loopback server. */
+export function isDesktopApp(): boolean {
+  return isTauriDesktop() || loopbackHost()?.info.platform === 'desktop';
 }
+
+const invokeTauri = invokeHost;
 
 /** Desktop: the current per-service app badge counts kept by Rust. */
 export async function getServiceBadges(): Promise<Record<string, number> | null> {
@@ -233,24 +235,24 @@ export interface DesktopPrefs {
 export const DESKTOP_OPEN_SETTINGS_EVENT = 'workfort://open-settings';
 
 export async function getDesktopPrefs(): Promise<DesktopPrefs | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<DesktopPrefs>('desktop_prefs_get');
 }
 
 export async function setCloseToTray(closeToTray: boolean): Promise<void> {
-  if (!isTauriDesktop()) return;
+  if (!isDesktopApp()) return;
   await invokeTauri<void>('desktop_prefs_set', { closeToTray });
 }
 
 /** Tells the tray menu what its quick extend adds to a phone's loan. */
 export async function setTrayLoanMinutes(minutes: number): Promise<void> {
-  if (!isTauriDesktop()) return;
+  if (!isDesktopApp()) return;
   await invokeTauri<void>('set_default_loan_minutes', { minutes });
 }
 
 /** Path of the desktop app's log file; null elsewhere or when there is none. */
 export async function getLogFile(): Promise<string | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<string | null>('get_log_file');
 }
 
@@ -306,13 +308,13 @@ export interface DeviceBridgeStatus {
 export const DEVICE_BRIDGE_STATUS_EVENT = 'workfort://device-bridge-status';
 
 export async function getDeviceBridgeStatus(): Promise<DeviceBridgeStatus | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<DeviceBridgeStatus>('get_device_bridge_status');
 }
 
 /** The device bridge kill-switch; resolves to the new status. */
 export async function setDeviceBridgeEnabled(enabled: boolean): Promise<DeviceBridgeStatus | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<DeviceBridgeStatus>('set_device_bridge_enabled', { enabled });
 }
 
@@ -368,17 +370,17 @@ export interface AppUpdateState {
 export const APP_UPDATE_EVENT = 'workfort://app-update';
 
 export async function getAppUpdateState(): Promise<AppUpdateState | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<AppUpdateState>('get_app_update_state');
 }
 
 export async function checkForAppUpdate(): Promise<AppUpdateState | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<AppUpdateState>('check_for_app_update');
 }
 
 export async function dismissAppUpdate(version?: string): Promise<AppUpdateState | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<AppUpdateState>('dismiss_app_update', { version: version ?? null });
 }
 
@@ -388,13 +390,13 @@ export async function dismissAppUpdate(version?: string): Promise<AppUpdateState
 export const BINARY_UPDATED_EVENT = 'workfort://binary-updated';
 
 export async function getBinaryUpdated(): Promise<boolean> {
-  if (!isTauriDesktop()) return false;
+  if (!isDesktopApp()) return false;
   return invokeTauri<boolean>('get_binary_updated');
 }
 
 /** Exits and starts the updated binary; rejects when there is none. */
 export async function restartWorkfort(): Promise<void> {
-  if (!isTauriDesktop()) return;
+  if (!isDesktopApp()) return;
   await invokeTauri<void>('restart_workfort');
 }
 
@@ -427,7 +429,7 @@ export interface MediaDownloads {
 export const MEDIA_DOWNLOAD_EVENT = 'workfort://media-download';
 
 /** True where the shell shows downloads. The browser and Android do it themselves. */
-export const showsMediaDownloads = (): boolean => isTauri() && !isAndroid();
+export const showsMediaDownloads = (): boolean => (isTauri() && !isAndroid()) || isDesktopApp();
 
 export async function listMediaDownloads(): Promise<MediaDownloads | null> {
   if (!showsMediaDownloads()) return null;
@@ -435,6 +437,12 @@ export async function listMediaDownloads(): Promise<MediaDownloads | null> {
 }
 
 /** Each resolves to false when the download is no longer in a state for it. */
+/** Go desktop host: saves a service's file to Downloads, straight from the storage. */
+export function startMediaDownload(url: string): void {
+  const { pathname, search } = new URL(url);
+  void invokeTauri('start_media_download', { url: pathname + search }).catch(() => console.warn('Could not save a file'));
+}
+
 export const cancelMediaDownload = (id: number): Promise<boolean> => invokeTauri('cancel_media_download', { id });
 export const retryMediaDownload = (id: number): Promise<boolean> => invokeTauri('retry_media_download', { id });
 export const dismissMediaDownload = (id: number): Promise<boolean> => invokeTauri('dismiss_media_download', { id });
@@ -502,12 +510,12 @@ export interface LocalStackProgress {
 export const LOCAL_UPDATE_PROGRESS_EVENT = 'local://update-progress';
 
 export async function getLocalStackUpdates(): Promise<LocalStackUpdates | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<LocalStackUpdates>('get_local_stack_updates');
 }
 
 export async function applyLocalStackUpdates(allowActiveWorkers = false): Promise<LocalStackApplyOutcome | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<LocalStackApplyOutcome>('apply_local_stack_updates', { allowActiveWorkers });
 }
 
@@ -535,7 +543,7 @@ export interface LocalOnboardingAgent {
 export async function localBootstrapOnboardingAgent(
   profile?: LocalAgentProfile,
 ): Promise<LocalOnboardingAgent | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return invokeTauri<LocalOnboardingAgent>('local_bootstrap_onboarding_agent', { profile: profile ?? null });
 }
 
@@ -652,7 +660,7 @@ export interface LocalLlmServer {
 }
 
 function desktopOnly<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isTauriDesktop()) return Promise.reject(new Error('Local WorkFort needs the desktop app'));
+  if (!isDesktopApp()) return Promise.reject(new Error('Local WorkFort needs the desktop app'));
   return invokeTauri<T>(cmd, args);
 }
 
@@ -889,7 +897,7 @@ export async function showDesktopNotification(params: {
   /** Bell id of a critical notification: its toast stays until clicked or closed. */
   criticalId?: number;
 }): Promise<void> {
-  if (!isTauriDesktop()) return;
+  if (!isDesktopApp()) return;
   await invokeTauri<void>('show_desktop_notification', {
     title: params.title,
     body: params.body ?? null,
@@ -904,7 +912,7 @@ export const DESKTOP_CRITICAL_HANDLED_EVENT = 'workfort://critical-handled';
 
 /** Takes down the toasts of critical notifications that are no longer unread. */
 export async function closeCriticalNotifications(ids: number[], noneLeft: boolean): Promise<void> {
-  if (!isTauriDesktop()) return;
+  if (!isDesktopApp()) return;
   await invokeTauri<void>('close_critical_notifications', { ids, noneLeft });
 }
 
@@ -932,8 +940,17 @@ export interface DesktopNotificationPayload {
   sound?: string | null;
 }
 
-/** Subscribes to a Tauri event; returns an unlisten function (no-op outside Tauri). */
+/**
+ * Subscribes to an event of the app; returns an unlisten function (no-op in a
+ * browser). The Go desktop host sends the same events by the same names, as
+ * events of the window.
+ */
 export async function listenTauri<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
+  if (loopbackHost()?.info.platform === 'desktop') {
+    const on = (e: Event) => handler((e as CustomEvent<T>).detail);
+    window.addEventListener(event, on);
+    return () => window.removeEventListener(event, on);
+  }
   if (!isTauri()) return () => {};
   const { listen } = await import('@tauri-apps/api/event');
   return listen<T>(event, (e) => handler(e.payload));
@@ -1407,6 +1424,7 @@ export function installTauriShims(): void {
       void openInSystemBrowser(url).catch(() => console.warn('Could not open a link'));
     });
     if (isAndroid()) installFileLinkHandler();
+    else if (hostHas('start_media_download')) installFileLinkHandler(startMediaDownload);
     return;
   }
   if (!isTauri()) return;

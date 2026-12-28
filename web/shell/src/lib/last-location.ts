@@ -14,7 +14,7 @@
  *   only need to keep their URL up to date with `history.pushState` /
  *   `replaceState` (docs/frontend/service-contract.md).
  */
-import { isTauri } from './host';
+import { hostHas, invokeHost } from './host';
 import { shellStorage } from './shell-storage';
 
 export const LAST_LOCATION_STORAGE_KEY = 'wf-last-location-v1';
@@ -104,11 +104,6 @@ function readLocalStorage(): LastLocation | null {
   }
 }
 
-async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(cmd, args);
-}
-
 /** The saved location (after {@link hydrateLastLocation}, or from the shell's settings). */
 export function getLastLocation(): LastLocation | null {
   if (!current) current = readLocalStorage();
@@ -127,9 +122,9 @@ export function savedSubRoute(fort: string): string | null {
 export async function hydrateLastLocation(timeoutMs = 1500): Promise<void> {
   const local = readLocalStorage();
   let file: LastLocation | null = null;
-  if (isTauri()) {
+  if (hostHas('get_last_location')) {
     file = await Promise.race([
-      invoke<unknown>('get_last_location').then(parseLastLocation, () => null),
+      invokeHost<unknown>('get_last_location').then(parseLastLocation, () => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
     ]);
   }
@@ -148,9 +143,9 @@ function store(next: LastLocation | null): void {
   } catch {
     // Storage full or disabled: the Tauri file still has it.
   }
-  if (isTauri()) {
+  if (hostHas('set_last_location')) {
     const value = next ?? { version: 1, lastFort: '', perFort: {}, updatedAt: Date.now() };
-    void invoke<void>('set_last_location', { location: value }).catch(() => {});
+    void invokeHost<void>('set_last_location', { location: value }).catch(() => {});
   }
 }
 

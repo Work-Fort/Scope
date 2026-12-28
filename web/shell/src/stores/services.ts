@@ -7,6 +7,7 @@ import { addToast, dismissToast } from './toasts';
 import { clearServiceBadges, replaceServiceBadges, setServiceBadge } from './service-badges';
 import { setFortTheme } from './theme-knobs';
 import { addNotification, applyNotificationsRead, fetchNotifications, isUrgencySuppressed } from './notifications';
+import { alertNewNotification } from '../lib/desktop-bridge';
 import { playNotificationSound, registerSoundSources } from '../lib/notification-sounds';
 import { registerPreferenceSources } from '../lib/preferences';
 import { installAndroidSoundModeSync, syncAndroidNotificationSounds } from '../lib/android-sounds';
@@ -16,6 +17,7 @@ import {
   getServiceBadges,
   isAndroid,
   isNativeApp,
+  isDesktopApp,
   isTauri,
   startAndroidNotifications,
   setAndroidNotificationAuth,
@@ -258,7 +260,9 @@ export function handleShellWsMessage(fort: string, msg: any): void {
       addNotification(msg.data);
       // Desktop plays from its Tauri notification event (desktop-bridge.ts), and
       // Android's notification service plays by itself.
-      if (!isTauri() && !isAndroid() && typeof msg.data?.service === 'string') {
+      if (isDesktopApp() && !isTauri()) {
+        alertNewNotification(msg.data);
+      } else if (!isTauri() && !isAndroid() && typeof msg.data?.service === 'string') {
         void playNotificationSound({
           service: msg.data.service,
           sound: msg.data.sound,

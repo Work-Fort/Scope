@@ -1,7 +1,7 @@
 import { createMemo, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import { fetchForts, checkFortServices, type FortInfo } from '../lib/api';
-import { getOidcSession, isNativeApp, isTauriDesktop, localWizardStateGet, peekPendingRoute } from '../lib/mobile';
+import { getOidcSession, isNativeApp, isDesktopApp, localWizardStateGet, peekPendingRoute } from '../lib/mobile';
 import { LOCAL_FORT } from '../lib/local-onboarding';
 import { parsePersisted } from '../lib/onboarding/deps';
 import { getLastLocation } from '../lib/last-location';
@@ -45,7 +45,7 @@ export function restoreTarget(fortNames: readonly string[]): string | null {
  * going on. Never on Android, in a browser, or when a fort exists.
  */
 export async function wizardNeeded(forts: readonly FortInfo[]): Promise<boolean> {
-  if (!isTauriDesktop()) return false;
+  if (!isDesktopApp()) return false;
   const saved = parsePersisted(await localWizardStateGet().catch(() => null));
   // A finished setup never comes back, whatever the fort list says.
   if (saved?.done) return false;

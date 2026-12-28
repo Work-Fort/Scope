@@ -4,7 +4,11 @@
 
 package webview
 
-import "sync"
+import (
+	"errors"
+	"sync"
+	"time"
+)
 
 // Window is one window on the screen. Its methods may be called from any goroutine.
 type Window struct {
@@ -12,6 +16,10 @@ type Window struct {
 	id     uintptr
 	native system
 }
+
+// Reopened (a click on the Dock icon) and QuitAsked (the menu, or the end of the
+// session) are macOS's questions, on the main thread. Set them before Run.
+var Reopened, QuitAsked func()
 
 var (
 	mu     sync.Mutex
@@ -85,6 +93,80 @@ func (w *Window) Close() {
 			w.close()
 		}
 	})
+}
+
+// Show brings the window to the front, also a hidden or minimised one.
+func (w *Window) Show() { w.do(w.show) }
+
+func (w *Window) Hide() { w.do(w.hide) }
+
+// Reload loads the page again, without its help: it may hang.
+func (w *Window) Reload() { w.do(w.reload) }
+
+// Attention asks for the user on the taskbar or the dock, or stops that.
+func (w *Window) Attention(on bool) { w.do(func() { w.attention(on) }) }
+
+// Status asks the main thread and waits, so don't call it there. A window that is
+// gone, or a main thread that doesn't answer, gives the zero Status.
+func (w *Window) Status() Status {
+	c := make(chan Status, 1)
+	w.do(func() { c <- w.status() })
+	select {
+	case s := <-c:
+		return s
+	case <-time.After(2 * time.Second):
+		return Status{}
+	}
+}
+
+func focused(id uintptr) {
+	if w := find(id); w != nil && w.Options.Focused != nil {
+		w.Options.Focused()
+	}
+}
+
+func (w *Window) do(f func()) {
+	Do(func() {
+		if find(w.id) != nil {
+			f()
+		}
+	})
+}
+
+// PickFolder asks the user for a folder, and calls done on the main thread: with ""
+// if they chose none. The page can't choose for them.
+func PickFolder(title string, done func(path string, err error)) {
+	Do(func() { pickFolder(title, done) })
+}
+
+var picked func(string, error) // main thread only: one dialog at a time
+
+func startPick(done func(string, error)) bool {
+	if picked != nil {
+		done("", errors.New("a folder is being chosen already"))
+		return false
+	}
+	picked = done
+	return true
+}
+
+func endPick(path string, err error) {
+	if done := picked; done != nil {
+		picked = nil
+		done(path, err)
+	}
+}
+
+// closing answers the close button.
+func closing(id uintptr) (hide bool) {
+	w := find(id)
+	return w != nil && w.CloseRequested != nil && w.CloseRequested()
+}
+
+func moved(id uintptr, g Geometry) {
+	if w := find(id); w != nil && w.Moved != nil && g.Width > 0 && g.Height > 0 {
+		w.Moved(g)
+	}
 }
 
 // gone: the system ended the window.
