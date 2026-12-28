@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Install the Go app's Linux tarball on Ubuntu 24.04 and check that WebKit's sandbox works there with AppArmor's restriction on (CI only: it installs to /usr/local with sudo)"
+set -euo pipefail
+
+[ "${CI:-}" = true ] || { echo "this changes the system, so it only runs in CI" >&2; exit 1; }
+restricted() {
+  test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1 || {
+    echo "kernel.apparmor_restrict_unprivileged_userns isn't 1: this machine proves nothing" >&2
+    exit 1
+  }
+}
+restricted
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+session=(dbus-run-session -- xvfb-run -a)
+
+echo '==> Building the sandbox test'
+(cd go/scope && go test -c -tags desktop,embed_web,direct_download -o "$work/tests" ./internal/webview)
+sandbox() { (cd go/scope/internal/webview && timeout 100 "${session[@]}" "$1" -test.v -test.count=1 -test.run '^TestSandbox$'); }
+
+echo '==> Without the profile it must fail, else this test proves nothing'
+if sandbox "$work/tests"; then
+  echo "WebKit's sandbox works without a profile here" >&2
+  exit 1
+fi
+
+echo '==> Installing the tarball'
+tar -C "$work" -xJf "dist/go/workfort-desktop-linux-$(go env GOARCH).tar.xz"
+sudo "$work"/workfort-desktop-linux-*/install.sh
+sudo aa-status --json | grep '"workfort"' > /dev/null
+/usr/local/bin/workfort -version
+
+echo '==> The installed app in a window'
+export HOME=$work/home
+mkdir -p "$HOME"
+(unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME; exec timeout -k 5 60 "${session[@]}" /usr/local/bin/workfort) > "$work/app.log" 2>&1 &
+app=$!
+found=
+for _ in $(seq 50); do
+  sleep 1
+  for pid in $(pgrep WebKitWebProces || true); do
+    ids=$(sed -n 's/^NSpid:\t//p' "/proc/$pid/status" 2>/dev/null || true)
+    if [ "$(wc -w <<< "$ids")" -ge 2 ] && grep -q '^Seccomp:.2' "/proc/$pid/status"; then found=$pid; fi
+  done
+  if [ -n "$found" ] || ! kill -0 "$app" 2>/dev/null; then break; fi
+done
+if [ -z "$found" ]; then
+  cat "$work/app.log" >&2
+  echo "the installed app has no page in a sandbox" >&2
+  exit 1
+fi
+echo "page process $found is in its own namespaces: $(cat "/proc/$(pgrep -xo workfort)/attr/current")"
+kill "$app" 2>/dev/null || true
+wait "$app" || true
+
+echo '==> The sandbox test under the same profile'
+sudo install -m755 "$work/tests" /usr/local/bin/workfort
+sandbox /usr/local/bin/workfort | tee "$work/log"
+grep -q -- '--- PASS: TestSandbox' "$work/log"
+restricted
+echo "ok: WebKit's sandbox works with the restriction on"

@@ -1,0 +1,307 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds and checks the packages of the Go programs, which will replace the Rust and
+# Tauri ones (docs/plans/go-ga-parity-checklist.md). They are candidates: they stay
+# artifacts of the run. Don't attach them to a GitHub release before the change, as the
+# installed apps offer whatever installer a release has.
+name: Go packages
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: vX.Y.Z, also the ref to build; empty builds the current commit as v0.99.0
+        type: string
+        default: ""
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SCOPE_VERSION: ${{ inputs.version || 'v0.99.0' }}
+
+jobs:
+  parity:
+    name: Same fingerprints and database as Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.version }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: go-parity-${{ hashFiles('Cargo.lock') }}
+          restore-keys: go-parity-
+      - name: Install the Tauri app's build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+          # `tauri::generate_context!` embeds web/shell/dist, which these tests don't use.
+          mkdir -p web/shell/dist
+          echo '<!doctype html>' > web/shell/dist/index.html
+      - run: bash .mise/tasks/test-go-parity
+
+  linux:
+    name: Linux tarball (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.version }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install WebKitGTK and what its sandbox needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev bubblewrap xdg-dbus-proxy dbus xvfb xauth apparmor-utils \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - run: bash .mise/tasks/build/go-linux
+      - run: bash .mise/tasks/check/go-updaters
+      - name: Tests with the shell inside, as a direct download
+        working-directory: go/scope
+        run: go test -count=1 -tags desktop,embed_web,direct_download ./internal/webdist ./internal/desktop/update ./cmd/scope-server
+      # kernel.apparmor_restrict_unprivileged_userns stays 1 in this job.
+      - name: WebKit's sandbox on a stock Ubuntu 24.04
+        if: matrix.arch == 'amd64'
+        run: bash .mise/tasks/test-go-linux-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-candidate-linux-${{ matrix.arch }}
+          path: dist/go/workfort-desktop-linux-*
+          if-no-files-found: error
+          retention-days: 14
+
+  aur:
+    name: Arch package with the Go programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.version }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/aur-build/cargo
+            ~/.cache/aur-build/pnpm
+          key: aur-build-go-${{ hashFiles('Cargo.lock', 'web/pnpm-lock.yaml') }}
+          restore-keys: aur-build-
+      - name: makepkg build, install and check files
+        run: |
+          AUR_PKGBUILD=aur/go/PKGBUILD \
+          AUR_CARGO_CACHE="$HOME/.cache/aur-build/cargo" \
+          AUR_PNPM_CACHE="$HOME/.cache/aur-build/pnpm" \
+            ./aur/test-build.sh
+
+  macos:
+    name: macOS disk images
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.version }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: bash .mise/tasks/build/go-macos
+      - name: No private selectors in an App Store build
+        run: bash .mise/tasks/check/go-appstore
+      - name: The app starts from its disk image
+        run: |
+          set -euo pipefail
+          mount=$RUNNER_TEMP/dmg
+          hdiutil attach -quiet -nobrowse -mountpoint "$mount" dist/go/workfort-desktop-macos-arm64.dmg
+          codesign --verify --strict "$mount/WorkFort.app"
+          "$mount/WorkFort.app/Contents/MacOS/workfort" -version | grep -F "WorkFort $SCOPE_VERSION (direct download, with the shell)"
+          hdiutil detach -quiet "$mount"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-candidate-macos
+          path: dist/go/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.version }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Find or install NSIS
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) { choco install nsis --yes --no-progress }
+          if (!(Test-Path $nsis)) { throw "no makensis" }
+          "MAKENSIS=$nsis" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Build
+        shell: bash
+        run: bash .mise/tasks/build/go-windows
+      - name: Install, start, update and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:SCOPE_VERSION.TrimStart("v")
+          $setup = "dist\go\workfort-desktop-windows-x64-setup.exe"
+          $exe = "$env:LOCALAPPDATA\WorkFort\workfort.exe"
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WorkFort"
+          function Install {
+            $p = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "the installer ended with $($p.ExitCode)" }
+            if ((Get-Item $exe).VersionInfo.ProductVersion -notlike "$version*") { throw "wrong version in $exe" }
+            if ((Get-ItemProperty $key).DisplayVersion -ne $version) { throw "wrong version in the uninstall entry" }
+          }
+          Install
+          $out = "$env:RUNNER_TEMP\version.txt"
+          Start-Process $exe -ArgumentList "-version" -Wait -RedirectStandardOutput $out
+          if ("$(Get-Content $out)" -ne "WorkFort v$version (direct download, with the shell)") { throw "it says: $(Get-Content $out)" }
+          $id = (New-Object -ComObject Shell.Application).NameSpace("$env:APPDATA\Microsoft\Windows\Start Menu\Programs").ParseName("WorkFort.lnk").ExtendedProperty("System.AppUserModel.ID")
+          if ($id -ne "com.workfort.app") { throw "the shortcut's app ID is '$id'" }
+          # Again while it runs, as for an update.
+          $app = Start-Process $exe -PassThru
+          Start-Sleep 10
+          if ($app.HasExited) { throw "the app ended with $($app.ExitCode)" }
+          if (!(Get-Process msedgewebview2 -ErrorAction SilentlyContinue)) { throw "the app has no page" }
+          Install
+          if (!$app.WaitForExit(5000)) { throw "the old app still runs" }
+          Start-Process "$env:LOCALAPPDATA\WorkFort\uninstall.exe" -ArgumentList "/S", "_?=$env:LOCALAPPDATA\WorkFort" -Wait
+          if ((Test-Path $exe) -or (Test-Path $key)) { throw "not uninstalled" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-candidate-windows
+          path: dist/go/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Android App Bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.version }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install the Android SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "ndk;27.0.12077973" >/dev/null
+      # The upload key stays with android-play-publish.yml.
+      - name: Build with a key for tests, and check for Google Play
+        run: WORKFORT_TEST_KEY=1 bash .mise/tasks/build/go-android-play
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-candidate-android-test-key
+          path: dist/go/workfort-play*
+          if-no-files-found: error
+          retention-days: 14
+
+  server:
+    name: Web server and container
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.version }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: bash .mise/tasks/build/go-server amd64 arm64
+      - name: Container
+        run: |
+          set -euo pipefail
+          docker build -f packaging/server/Dockerfile --build-arg TARGETARCH=amd64 -t workfort-server:candidate dist/go
+          test "$(docker run --rm workfort-server:candidate --version)" = "workfort-server $SCOPE_VERSION"
+          mkdir -p "$RUNNER_TEMP/config/workfort"
+          printf 'listen: 0.0.0.0:16100\nforts:\n  main:\n    local: false\n    pylon: http://127.0.0.1:9\n' > "$RUNNER_TEMP/config/workfort/config.yaml"
+          docker run -d --name server --read-only --tmpfs /data:mode=1777 -v "$RUNNER_TEMP/config:/config:ro" -p 127.0.0.1:16100:16100 workfort-server:candidate
+          if ! curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:16100/ | grep -i '<!doctype html' > /dev/null; then
+            docker logs server
+            exit 1
+          fi
+          docker rm -f server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-candidate-server
+          path: dist/go/workfort-server-linux-*
+          if-no-files-found: error
+          retention-days: 14

@@ -269,7 +269,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Isolation tests in real windows
         shell: bash
-        run: bash .mise/tasks/test-go-desktop -v
+        run: ${{ runner.os == 'Linux' && 'dbus-run-session --' || '' }} bash .mise/tasks/test-go-desktop -v
       - name: Build the application
         shell: bash
         working-directory: go/scope
@@ -303,6 +303,10 @@ jobs:
         run: bash .mise/tasks/test-android-go
       - name: Debug and release APKs
         run: bash .mise/tasks/build/android-go
+
+  go-packages:
+    name: Go packages
+    uses: ./.github/workflows/go-packages.yml
 
   web-shell:
     name: Shell typecheck, unit & real-browser tests
