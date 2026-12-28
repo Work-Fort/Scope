@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: Apache-2.0
+//go:build desktop
+
+#import <Cocoa/Cocoa.h>
+
+#include "_cgo_export.h"
+
+// A click or key press meant for something else can't agree this soon.
+static const NSTimeInterval PAUSE = 1;
+static const CGFloat WIDTH = 560, MARGIN = 20, NAMES = 140, ROW_GAP = 8, FIELD = 26, BUTTON = 32;
+static const CGFloat VALUES = 560 - 3 * 20 - 140;
+static const CGFloat MAX_DETAILS = 480; // so that the whole window fits on a screen with 768 lines
+
+static NSString *text(const char *s) { return [NSString stringWithUTF8String:s] ?: @""; }
+
+// HKReview is a review being put together.
+@interface HKReview : NSObject
+@property(nonatomic, copy) NSString *title, *keyLabel, *pinLabel;
+@property(nonatomic, strong) NSMutableArray<NSString *> *names, *values, *keys;
+@end
+
+@implementation HKReview
+@end
+
+// HKWindow is one window. It hears what the person does and passes it on, once.
+@interface HKWindow : NSObject <NSWindowDelegate, NSTextFieldDelegate>
+@property(nonatomic) uintptr_t number;
+@property(nonatomic) NSInteger key;
+@property(nonatomic) BOOL ready, answered, isMessage;
+@property(nonatomic, strong) NSWindow *window;
+@property(nonatomic, strong) NSButton *accept, *close;
+@property(nonatomic, strong) NSPopUpButton *list;
+@property(nonatomic, strong) NSSecureTextField *pin;
+@end
+
+static NSMutableDictionary<NSNumber *, HKWindow *> *windows; // on the main thread
+
+@implementation HKWindow
+
+// Without a PIN field only the pause counts.
+- (BOOL)agreeable {
+	return self.ready && (self.pin == nil || self.pin.stringValue.length > 0);
+}
+
+- (void)update {
+	self.accept.enabled = [self agreeable];
+}
+
+- (void)pauseIsOver {
+	self.ready = YES;
+	[self update];
+}
+
+- (void)controlTextDidChange:(NSNotification *)notification {
+	[self update];
+}
+
+- (void)end {
+	[NSObject cancelPreviousPerformRequestsWithTarget:self];
+	self.window.delegate = nil;
+	self.pin.delegate = nil;
+	[self.window close];
+	[windows removeObjectForKey:@(self.number)];
+}
+
+- (void)answer:(int)what key:(NSInteger)key {
+	if (self.answered)
+		return;
+	self.answered = YES;
+	if (what == HK_AGREED) {
+		const char *pin = self.pin.stringValue.UTF8String ?: "";
+		hkAnswered(self.number, what, (int)key, (char *)pin, (int)strlen(pin));
+	} else {
+		hkAnswered(self.number, what, (int)key, NULL, 0);
+	}
+	self.pin.stringValue = @"";
+	if (self.isMessage) {
+		self.close.enabled = NO; // hk_close ends it
+		return;
+	}
+	[self.window orderOut:nil];
+	// Not from inside one of its own actions.
+	dispatch_async(dispatch_get_main_queue(), ^{ [self end]; });
+}
+
+- (void)accept:(id)sender {
+	if ([self agreeable])
+		[self answer:HK_AGREED key:self.key];
+}
+
+- (void)close:(id)sender {
+	[self answer:HK_CLOSED key:0];
+}
+
+- (void)otherKey:(id)sender {
+	NSInteger chosen = self.list.indexOfSelectedItem;
+	if (chosen >= 0 && chosen != self.key)
+		[self answer:HK_OTHER_KEY key:chosen];
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)window {
+	[self answer:HK_CLOSED key:0];
+	return NO;
+}
+
+@end
+
+// label is plain text that wraps: markup in a request stays visible as such.
+static NSTextField *label(NSString *text, CGFloat width, BOOL dim, CGFloat *height) {
+	NSTextField *l = [NSTextField wrappingLabelWithString:text];
+	// Words that are too long are broken, without a hyphen.
+	l.lineBreakMode = NSLineBreakByWordWrapping;
+	if (dim)
+		l.textColor = NSColor.secondaryLabelColor;
+	*height = ceil([l.cell cellSizeForBounds:NSMakeRect(0, 0, width, 10000)].height);
+	return l;
+}
+
+// place puts a view in a parent whose y axis points up; y counts from the top.
+static void place(NSView *parent, NSView *view, CGFloat x, CGFloat y, CGFloat width, CGFloat height) {
+	view.frame = NSMakeRect(x, parent.frame.size.height - y - height, width, height);
+	[parent addSubview:view];
+}
+
+// details is the rows of the review. Only they scroll.
+static NSScrollView *details(HKReview *r) {
+	NSMutableArray<NSArray *> *rows = [NSMutableArray array];
+	CGFloat all = 2 * MARGIN - ROW_GAP;
+	for (NSUInteger i = 0; i < r.names.count; i++) {
+		CGFloat a, b;
+		NSTextField *name = label(r.names[i], NAMES, YES, &a), *value = label(r.values[i], VALUES, NO, &b);
+		[rows addObject:@[name, value, @(a), @(b)]];
+		all += MAX(a, b) + ROW_GAP;
+	}
+	NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, WIDTH, all)];
+	CGFloat y = MARGIN;
+	for (NSArray *row in rows) {
+		CGFloat a = [row[2] doubleValue], b = [row[3] doubleValue];
+		place(content, row[0], MARGIN, y, NAMES, a);
+		place(content, row[1], 2 * MARGIN + NAMES, y, VALUES, b);
+		y += MAX(a, b) + ROW_GAP;
+	}
+	CGFloat shown = MIN(all, MAX_DETAILS);
+	NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, WIDTH, shown)];
+	scroll.scrollerStyle = NSScrollerStyleLegacy; // always visible if there is more to read
+	scroll.hasVerticalScroller = all > shown;
+	scroll.documentView = content;
+	[content scrollPoint:NSMakePoint(0, all)];
+	return scroll;
+}
+
+// make returns a window with an empty content view of this size.
+static HKWindow *make(uintptr_t number, NSString *title, CGFloat width, CGFloat height) {
+	HKWindow *w = [HKWindow new];
+	w.number = number;
+	w.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+	                                       styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+	                                         backing:NSBackingStoreBuffered
+	                                           defer:NO];
+	w.window.releasedWhenClosed = NO;
+	w.window.title = [title stringByAppendingString:@" - WorkFort"];
+	w.window.delegate = w;
+	w.window.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+	return w;
+}
+
+// button adds one at the bottom, left of right, which it moves.
+static NSButton *button(HKWindow *w, NSString *title, SEL action, NSString *key, CGFloat *right) {
+	NSButton *b = [NSButton buttonWithTitle:title target:w action:action];
+	b.keyEquivalent = key;
+	[b sizeToFit];
+	CGFloat width = MAX(b.frame.size.width, 88);
+	*right -= width;
+	NSView *content = w.window.contentView;
+	place(content, b, *right, content.frame.size.height - MARGIN - BUTTON, width, BUTTON);
+	*right -= 8;
+	return b;
+}
+
+static void show(HKWindow *w, BOOL front) {
+	if (windows == nil)
+		windows = [NSMutableDictionary dictionary];
+	windows[@(w.number)] = w; // AppKit holds it weakly
+	[w.window center];
+	if (front) {
+		[w.window makeKeyAndOrderFront:nil];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		[NSApplication.sharedApplication activateIgnoringOtherApps:YES]; // its successor needs macOS 14
+#pragma clang diagnostic pop
+	} else {
+		[w.window orderFrontRegardless]; // someone may be typing elsewhere
+	}
+}
+
+hk_review *hk_review_new(const char *title, const char *key_label, const char *pin_label) {
+	HKReview *r = [HKReview new];
+	r.title = text(title);
+	r.keyLabel = text(key_label);
+	r.pinLabel = text(pin_label);
+	r.names = [NSMutableArray array];
+	r.values = [NSMutableArray array];
+	r.keys = [NSMutableArray array];
+	return (hk_review *)CFBridgingRetain(r);
+}
+
+void hk_review_line(hk_review *review, const char *name, const char *value) {
+	HKReview *r = (__bridge HKReview *)(void *)review;
+	[r.names addObject:text(name)];
+	[r.values addObject:text(value)];
+}
+
+void hk_review_key(hk_review *review, const char *key) { [((__bridge HKReview *)(void *)review).keys addObject:text(key)]; }
+
+static void ask(uintptr_t number, HKReview *r, int key, BOOL asks_pin, BOOL front) {
+	NSScrollView *scroll = details(r);
+	CGFloat shown = scroll.frame.size.height, x = 2 * MARGIN + NAMES;
+	CGFloat fields = (asks_pin ? 2 : 1) * (FIELD + ROW_GAP);
+	HKWindow *w = make(number, r.title, WIDTH, shown + MARGIN + fields + BUTTON + 2 * MARGIN);
+	w.key = key;
+	NSView *content = w.window.contentView;
+	place(content, scroll, 0, 0, WIDTH, shown);
+	CGFloat y = shown + MARGIN, height;
+
+	NSTextField *name = label(r.keyLabel, NAMES, YES, &height);
+	place(content, name, MARGIN, y + 4, NAMES, height);
+	w.list = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+	for (NSString *k in r.keys) // not addItemWithTitle: of the button, which drops an earlier equal title
+		[w.list.menu addItemWithTitle:k action:nil keyEquivalent:@""];
+	[w.list selectItemAtIndex:key];
+	w.list.target = w;
+	w.list.action = @selector(otherKey:);
+	place(content, w.list, x, y, VALUES, FIELD);
+	y += FIELD + ROW_GAP;
+	if (asks_pin) {
+		name = label(r.pinLabel, NAMES, YES, &height);
+		place(content, name, MARGIN, y + 4, NAMES, height);
+		w.pin = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
+		w.pin.delegate = w;
+		place(content, w.pin, x, y, VALUES, FIELD);
+		w.window.initialFirstResponder = w.pin;
+	}
+	// On macOS the action is on the right.
+	CGFloat right = WIDTH - MARGIN;
+	w.accept = button(w, r.title, @selector(accept:), @"\r", &right);
+	w.accept.enabled = NO;
+	w.close = button(w, @"Cancel", @selector(close:), @"\033", &right);
+	[w performSelector:@selector(pauseIsOver) withObject:nil afterDelay:PAUSE];
+	show(w, front);
+}
+
+void hk_ask(uintptr_t id, hk_review *review, int key, int asks_pin, int front) {
+	HKReview *r = CFBridgingRelease(review);
+	dispatch_async(dispatch_get_main_queue(), ^{ ask(id, r, key, asks_pin != 0, front != 0); });
+}
+
+void hk_message(uintptr_t id, const char *title, const char *body, const char *button_title, int failed, int front) {
+	NSString *t = text(title), *b = text(body), *close = text(button_title);
+	dispatch_async(dispatch_get_main_queue(), ^{
+		CGFloat width = 440, height;
+		NSTextField *l = label(b, width - 2 * MARGIN, NO, &height);
+		HKWindow *w = make(id, t, width, height + 3 * MARGIN + BUTTON);
+		w.isMessage = YES;
+		place(w.window.contentView, l, MARGIN, MARGIN, width - 2 * MARGIN, height);
+		CGFloat right = width - MARGIN;
+		w.close = button(w, close, @selector(close:), @"\033", &right);
+		show(w, front != 0);
+	});
+}
+
+void hk_close(uintptr_t id) {
+	dispatch_async(dispatch_get_main_queue(), ^{ [windows[@(id)] end]; });
+}
