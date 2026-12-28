@@ -1327,6 +1327,26 @@ export function installExternalLinkHandler(
 }
 
 /**
+ * Android's loopback host: a click on a service's file with the `download` attribute
+ * becomes a plain navigation, which `MainActivity` gives to the system's downloads. The
+ * WebView would fetch such a file by itself, without the page's token, and be refused.
+ */
+export function installFileLinkHandler(
+  navigate: (url: string) => void = (url) => window.location.assign(url),
+  win: Window = window,
+): void {
+  win.document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    const link = event.composedPath().find((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement);
+    if (!link?.hasAttribute('download') || !link.hasAttribute('href')) return;
+    const url = new URL(link.href, win.location.href);
+    if (url.origin !== win.location.origin || !/^\/forts\/[^/]+\/api\/./.test(url.pathname)) return;
+    event.preventDefault();
+    navigate(url.href);
+  });
+}
+
+/**
  * Serializes a fetch body for `proxy_http`, which carries text only. Returns
  * the body's implied content type. Rejects binary bodies instead of corrupting
  * them: they belong on the loopback address (`window.__WORKFORT_MEDIA__`).
@@ -1386,6 +1406,7 @@ export function installTauriShims(): void {
     installExternalLinkHandler((url) => {
       void openInSystemBrowser(url).catch(() => console.warn('Could not open a link'));
     });
+    if (isAndroid()) installFileLinkHandler();
     return;
   }
   if (!isTauri()) return;

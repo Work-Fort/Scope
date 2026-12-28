@@ -78,18 +78,19 @@ function change(key: string, value: string | null): void {
   void flush();
 }
 
+/** `localStorage` is null in an Android WebView without DOM storage: the window of `sudo` requests. */
 export const shellStorage = {
   getItem(key: string): string | null {
     if (values) return values.get(key) ?? null;
-    return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+    return typeof localStorage === 'undefined' ? null : (localStorage?.getItem(key) ?? null);
   },
   /** May throw, as `localStorage` does: too large, full or blocked. */
   setItem(key: string, value: string): void {
     if (values) change(key, value);
-    else localStorage.setItem(key, value);
+    else localStorage?.setItem(key, value);
   },
   removeItem(key: string): void {
     if (values) change(key, null);
-    else localStorage.removeItem(key);
+    else localStorage?.removeItem(key);
   },
 };

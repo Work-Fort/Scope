@@ -1,7 +1,8 @@
 # The Android app on the Go core
 
 A thin Kotlin app around the shared Go core (`go/scope`), with no Tauri and no Rust. The Tauri app in
-`src-tauri/gen/android` still ships, and nothing here changes it.
+`src-tauri/gen/android` still ships, and nothing here changes it. What was checked on a real phone, and how to run it
+again: [the parity report](../docs/plans/go-android-parity-report.md).
 
 ```sh
 mise run build:android-go     # the shell, then app-debug.apk and app-release(-unsigned).apk
