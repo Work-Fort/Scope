@@ -201,7 +201,8 @@ While WorkFort is muted or in quiet hours, a phone shows requests without a soun
 An answer counts only if all of this is true. Denying is checked in the same way.
 
 1. The device is on this machine's list, and its owner is in the admin group now.
-2. The signature (ECDSA with P-256 and SHA-256) is valid for the key on the list.
+2. The signature (ECDSA with P-256 and SHA-256) is valid for the key on the list. It is not post-quantum; there is a
+   [proposal for a version that is](approval-signature-migration.md).
 3. What was signed names this machine, this request, the SHA-256 of the exact bytes that the machine sent, and the same
    decision that Flow reports.
 4. The request is still open, and then everything that is checked for an answer at the machine.
