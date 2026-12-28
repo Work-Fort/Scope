@@ -165,7 +165,7 @@ func (s *Server) unknown(w http.ResponseWriter, r *http.Request, fort, name stri
 		err.Text = "auth service not available"
 	}
 	// The private host knows no services of a fort before the sign-in.
-	if s.onDemand() {
+	if s.App {
 		if ok, _ := s.Auth.Session(r.Context(), fort, r.Header); !ok {
 			http.Error(w, "not signed in", http.StatusUnauthorized)
 			return nil

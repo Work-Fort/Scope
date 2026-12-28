@@ -37,8 +37,9 @@ type Options struct {
 	// Limits of proxied requests; zero: proxy.DefaultLimits.
 	Limits proxy.Limits
 
-	// The private host's differences; nil on the web server.
-
+	// App: this is an app's private host, which has the one user's stored sign-in
+	// and any fort they are signed in to.
+	App bool
 	// Lookup finds a fort's configuration. Without it, that is the store's.
 	Lookup func(ctx context.Context, name string) (domain.Fort, error)
 	// List answers /api/forts.
@@ -108,10 +109,10 @@ func (s *Server) discoveryErrors() (n uint64) {
 func (s *Server) services(ctx context.Context, fort string) []domain.TrackedService {
 	if fort == s.Fort {
 		found := s.state(fort).Services()
-		if len(found) > 0 || s.Options.Lookup == nil || !s.onDemand() {
+		if len(found) > 0 || !s.App {
 			return found
 		}
-	} else if !s.onDemand() {
+	} else if !s.App {
 		return nil
 	}
 	if _, err := s.Lookup(ctx, fort); err != nil {
@@ -126,8 +127,6 @@ func (s *Server) services(ctx context.Context, fort string) []domain.TrackedServ
 	}
 	return f.Services()
 }
-
-func (s *Server) onDemand() bool { _, web := s.Auth.(*CookieAuth); return !web }
 
 // refresh reads a fort's services now and tells the shells what changed.
 func (s *Server) refresh(ctx context.Context, fort, token string) {
@@ -312,7 +311,7 @@ func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(index)))
-	if s.onDemand() {
+	if s.App {
 		w.WriteHeader(http.StatusOK)
 	} else {
 		w.WriteHeader(http.StatusNotFound)
