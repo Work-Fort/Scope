@@ -134,10 +134,16 @@ func (s *Server) target(r *http.Request, fort, rest string) (t proxy.Target, nam
 	return t, name, false
 }
 
-// service proxies one request to a service, WebSockets included.
+// service proxies one request to a service, WebSockets included. One from another
+// origin is refused before anything is done with its cookie: browsers send that
+// along, and CORS doesn't cover WebSockets.
 func (s *Server) service(w http.ResponseWriter, r *http.Request, fort, rest string) *proxy.Error {
 	if proxy.HasDotSegment(rest) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
+		return nil
+	}
+	if websocket.IsWebSocketUpgrade(r) && !s.ownOrigin(r) {
+		foreign(w)
 		return nil
 	}
 	t, name, ok := s.target(r, fort, rest)
@@ -174,10 +180,15 @@ func (s *Server) unknown(w http.ResponseWriter, r *http.Request, fort, name stri
 	return err
 }
 
-// fortWS serves /forts/{fort}/ws/{service}/{path}: WebSockets only.
+// fortWS serves /forts/{fort}/ws/{service}/{path}: WebSockets only, and as in
+// service only from Scope's own origin.
 func (s *Server) fortWS(w http.ResponseWriter, r *http.Request, fort, rest string) {
 	if !websocket.IsWebSocketUpgrade(r) || proxy.HasDotSegment(rest) {
 		http.Error(w, "WebSocket requests only", http.StatusBadRequest)
+		return
+	}
+	if !s.ownOrigin(r) {
+		foreign(w)
 		return
 	}
 	t, name, ok := s.target(r, fort, rest)

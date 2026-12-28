@@ -478,6 +478,34 @@ func TestShellPush(t *testing.T) {
 	})
 }
 
+func TestProxiedWebSocketOrigin(t *testing.T) {
+	each(t, func(t *testing.T, tg target) {
+		i, f, good := web(t, tg)
+		own := "http://" + i.addr
+		const evil = "https://evil.example"
+		alice := f.SignIn("alice") // whose cookie no token is cached for
+		before := f.Exchanged()
+		for _, path := range []string{"/forts/default/ws/sharkfin/api/v1/ws", "/forts/default/api/sharkfin/api/v1/ws", "/forts/default/ws/none/x"} {
+			for _, h := range []http.Header{
+				{}, {"Sec-Fetch-Site": {"same-origin"}}, {"Origin": {evil}}, {"Origin": {evil}, "Sec-Fetch-Site": {"same-origin"}},
+				{"Origin": {"null"}}, {"Origin": {"http://127.0.0.1:1"}}, {"Origin": {own, evil}},
+				{"Origin": {own}, "Sec-Fetch-Site": {"same-site"}}, {"Origin": {own}, "Sec-Fetch-Site": {"cross-site"}},
+			} {
+				h.Set("Cookie", alice)
+				same(t, i.open(path, h), 403, fmt.Sprint(path, " with ", h))
+			}
+		}
+		same(t, f.Exchanged()-before, 0, "token exchanges")
+		same(t, len(f.Take()), 0, "requests the services saw")
+		for _, path := range []string{"/forts/default/ws/sharkfin/api/v1/ws", "/forts/default/api/sharkfin/api/v1/ws"} {
+			for _, h := range []http.Header{{"Origin": {own}}, {"Origin": {own}, "Sec-Fetch-Site": {"same-origin"}}} {
+				h.Set("Cookie", good)
+				same(t, i.open(path, h), 101, fmt.Sprint(path, " with ", h))
+			}
+		}
+	})
+}
+
 // upgrade tries to open /ws/shell and returns the status.
 func (i *instance) upgrade(cookie, origin string) int {
 	i.t.Helper()
@@ -487,7 +515,13 @@ func (i *instance) upgrade(cookie, origin string) int {
 			h.Set(k, v)
 		}
 	}
-	c, resp, err := websocket.DefaultDialer.Dial("ws://"+i.addr+"/ws/shell", h)
+	return i.open("/ws/shell", h)
+}
+
+// open tries to open a WebSocket and returns the status.
+func (i *instance) open(path string, h http.Header) int {
+	i.t.Helper()
+	c, resp, err := websocket.DefaultDialer.Dial("ws://"+i.addr+path, h)
 	if err == nil {
 		c.Close()
 	}

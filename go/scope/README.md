@@ -16,7 +16,7 @@ module does not change them, and both open the same databases.
 
 Notifications, preferences, replay cursors and `/ws/shell` belong to one signed-in user of the fort. The web
 server asks the sign-in service whose session a request has before it reads anything else: `401` without one, `503`
-when it can't tell. Changes and `/ws/shell` must come from Scope's own origin (`403`): the request's `Host`, or
+when it can't tell. Changes, `/ws/shell` and WebSockets to services must come from Scope's own origin (`403`): the request's `Host`, or
 `public_origin` in `config.yaml` behind a proxy that changes it. A user's notification streams run while they have a
 shell open, with the token of their own session only, and end with it. The apps' private host has one user, whom the
 loopback listener let in.

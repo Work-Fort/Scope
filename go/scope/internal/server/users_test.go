@@ -362,3 +362,62 @@ func TestOrigins(t *testing.T) {
 		t.Error("two origins")
 	}
 }
+
+// TestProxiedWebSocketOrigin: a WebSocket to a service opens for Scope's own
+// page only. For another, the cookie isn't exchanged and no service is asked.
+func TestProxiedWebSocketOrigin(t *testing.T) {
+	w := newWorld(t, 0)
+	w.f.Take()
+	const evil = "https://evil.example"
+	dial := func(path string, h http.Header) int {
+		t.Helper()
+		h = h.Clone()
+		h.Set("Cookie", w.alice)
+		c, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(w.url, "http")+path, h)
+		if resp == nil {
+			t.Fatal(err)
+		}
+		if err == nil {
+			defer c.Close()
+			// The service is dialed after the upgrade: its echo says that it was.
+			c.SetReadDeadline(time.Now().Add(10 * time.Second))
+			c.WriteMessage(websocket.TextMessage, []byte("hi"))
+			if _, b, err := c.ReadMessage(); err != nil || string(b) != "hi" {
+				t.Errorf("%s: %q %v", path, b, err)
+			}
+		}
+		return resp.StatusCode
+	}
+	before := w.f.Exchanged()
+	// A service that doesn't exist answers alike: nothing was looked up.
+	for _, path := range []string{"/forts/one/ws/sharkfin/api/v1/ws", "/forts/one/api/sharkfin/api/v1/ws", "/forts/one/api/auth/ws", "/forts/one/ws/none/ws"} {
+		for _, h := range []http.Header{
+			{},
+			{"Sec-Fetch-Site": {"same-origin"}},
+			{"Origin": {evil}},
+			{"Origin": {evil}, "Sec-Fetch-Site": {"same-origin"}},
+			{"Origin": {"null"}},
+			{"Origin": {"http://127.0.0.1:1"}},
+			{"Origin": {w.url}, "Sec-Fetch-Site": {"same-site"}},
+			{"Origin": {w.url}, "Sec-Fetch-Site": {"cross-site"}},
+			{"Origin": {w.url, evil}},
+		} {
+			if got := dial(path, h); got != 403 {
+				t.Errorf("%s with %v: %d", path, h, got)
+			}
+		}
+	}
+	if n, seen := w.f.Exchanged()-before, w.f.Take(); n != 0 || len(seen) != 0 {
+		t.Errorf("%d token exchanges, and the services saw %+v", n, seen)
+	}
+	for _, path := range []string{"/forts/one/ws/sharkfin/api/v1/ws", "/forts/one/api/sharkfin/api/v1/ws"} {
+		for _, h := range []http.Header{{"Origin": {w.url}}, {"Origin": {w.url}, "Sec-Fetch-Site": {"same-origin"}}} {
+			if got := dial(path, h); got != 101 {
+				t.Errorf("%s with %v: %d", path, h, got)
+			}
+			if seen := w.f.Take(); len(seen) != 1 || seen[0].Bearer != "sf-alice" {
+				t.Errorf("%s: the service saw %+v", path, seen)
+			}
+		}
+	}
+}

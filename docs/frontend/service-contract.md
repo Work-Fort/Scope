@@ -164,6 +164,7 @@ Discovery:        Pylon  -> probe_url (or url)/ui/health
 
 - `/forts/{fort}/api/{name}/*` (HTTP and WebSocket) maps to `{url}/*`. Always build requests from `props.apiBase`.
 - Scope adds `Authorization: Bearer <oidc-jwt>` for the signed-in user to HTTP requests and WebSocket upgrades. Never put tokens in query strings. Signed media URLs (`/media/...?exp&sig`) are the exception: they are forwarded without a token.
+- `scope-server` opens a WebSocket only for its own page: it answers 403 to an upgrade whose `Origin` is missing or another one.
 - `url` must be reachable from the Scope web server and from every desktop and Android client. `probe_url` only needs to be reachable from Pylon.
 - **Services enforce access themselves.** Validate the OIDC JWT and check roles or groups on every HTTP and WebSocket route. `admin_only` only hides the service from non-admins in Scope's UI; it does not block requests.
 - **Long-lived streams need a keepalive.** Scope closes a response after 90 s without data. Send something at least every 15 s, for example an SSE comment (`: keepalive`), and have the client reconnect.

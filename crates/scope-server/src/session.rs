@@ -159,16 +159,18 @@ pub fn foreign_origin() -> Response {
 /// change it.
 fn is_cross_site(headers: &HeaderMap) -> bool {
     headers
-        .get("sec-fetch-site")
-        .is_some_and(|site| site.as_bytes() != b"same-origin")
+        .get_all("sec-fetch-site")
+        .iter()
+        .any(|site| site.as_bytes() != b"same-origin")
 }
 
 /// Whether the request names Scope's own origin in `Origin`: `public_origin` when
 /// one is configured, else the host the request was sent to. TLS usually ends
-/// before Scope, so only a configured origin also pins the scheme.
+/// before Scope, so only a configured origin also pins the scheme. More than one
+/// `Origin` is none.
 pub fn is_own_origin(headers: &HeaderMap, public_origin: Option<&str>) -> bool {
     let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    if is_cross_site(headers) {
+    if is_cross_site(headers) || headers.get_all("origin").iter().count() != 1 {
         return false;
     }
     let Some(origin) = value("origin").and_then(|o| Url::parse(o).ok()) else {
@@ -219,6 +221,24 @@ mod tests {
             ]),
             None
         ));
+    }
+
+    #[test]
+    fn repeated_headers_must_all_be_right() {
+        let own = ("origin", "https://scope.example");
+        let host = ("host", "scope.example");
+        let ok = |more: &[(&'static str, &str)]| {
+            let mut all = HeaderMap::new();
+            for (k, v) in [own, host].iter().chain(more) {
+                all.append(*k, v.parse().unwrap());
+            }
+            is_own_origin(&all, None)
+        };
+        let same = ("sec-fetch-site", "same-origin");
+        assert!(ok(&[same]));
+        assert!(!ok(&[("origin", "https://evil.example")]));
+        assert!(!ok(&[own]));
+        assert!(!ok(&[same, ("sec-fetch-site", "cross-site")]));
     }
 
     #[test]
