@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <stdint.h>
+
+// The native windows of GTK and AppKit. All of these may be called from any thread:
+// they run on the main one, in order. Each window has an ID of ours, and says what the
+// person did through hkAnswered. All texts are plain and copied.
+
+enum { HK_CLOSED, HK_AGREED, HK_OTHER_KEY };
+
+// A review being put together. hk_ask takes it over.
+typedef struct hk_review hk_review;
+hk_review *hk_review_new(const char *title, const char *key_label, const char *pin_label);
+void hk_review_line(hk_review *review, const char *name, const char *value);
+void hk_review_key(hk_review *review, const char *label);
+void hk_ask(uintptr_t id, hk_review *review, int key, int asks_pin, int front);
+
+// A window with a text and one button. It stays until hk_close, also after a click.
+void hk_message(uintptr_t id, const char *title, const char *text, const char *button, int failed, int front);
+void hk_close(uintptr_t id);

@@ -83,6 +83,7 @@ and the Tauri app's desktop commands, by the same names, arguments and results. 
 | `devicebridge` | `get_device_bridge_status`, `set_device_bridge_enabled`, `lend_device`, `extend_device_loan`, `take_back_device` |
 | `local`, `local/apps` | `local_*`, `get_local_stack_updates`, `apply_local_stack_updates` |
 | `sudoapproval` | `sudo_approval_summary`, `sudo_approval_open`, `sudo_approval_can_sign`, `sudo_approval_open_device`, `sudo_approval_open_jobs`, `sudo_approval_chimed` |
+| `hardwarekey` (in `cmd/scope-desktop`) | `hardware_key_open` (`requestId`; `null`, opens the native window), `hardware_key_status` (`requestId`; one word) |
 
 `start_media_download` takes `url`, the path of a service's file below `/forts/{fort}/api/`, and optionally `filename`. The host asks
 the service for the signed link and saves the file from the storage itself. The page never gets the link.
@@ -147,7 +148,7 @@ In the shell's code, use `shellStorage` (`web/shell/src/lib/shell-storage.ts`), 
 
 ## Not covered yet
 
-A desktop loopback host doesn't yet offer what the shell gets from the Tauri desktop app: updates, the tray, the device bridge, downloads, Local WorkFort, provider sign-in, system notifications, and the button for `sudo` requests. The shell hides these there. On Android, no service has hardware-key requests yet, so each one is refused, as in the Tauri app.
+A desktop loopback host doesn't yet offer what the shell gets from the Tauri desktop app: updates, the tray, the device bridge, downloads, Local WorkFort, provider sign-in, system notifications, and the button for `sudo` requests. The shell hides these there. No service has hardware-key requests yet, so each one is refused on the desktop and on Android, as in the Tauri app.
 
 ## Changing it
 

@@ -4,9 +4,10 @@
 set -euo pipefail
 
 cd go/scope
-go vet -tags desktop ./internal/webview ./internal/clock ./internal/desktop/... ./cmd/scope-desktop
+go vet -tags desktop ./internal/webview ./internal/clock ./internal/desktop/... ./internal/hardwarekey/... ./cmd/scope-desktop
 packages=(./internal/webview ./internal/clock ./internal/loopback ./cmd/scope-desktop
-  ./internal/desktop/... ./internal/sudoapproval ./internal/devicebridge ./internal/downloads ./internal/local/...)
+  ./internal/desktop/... ./internal/sudoapproval ./internal/devicebridge ./internal/downloads
+  ./internal/hardwarekey/... ./internal/local/...)
 # -count=1: the test cache does not see that the system's WebView changed.
 if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ]; then
   exec xvfb-run -a go test -tags desktop -count=1 -timeout 5m "$@" "${packages[@]}"

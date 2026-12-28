@@ -8,6 +8,7 @@ yet:** no service hands out such requests, so the app refuses every one (`NotCon
 |---|---|
 | `crates/hardware-key` | All rules and protocols. Knows no app shell, web view or phone API. |
 | `src-tauri/src/hardware_key/` | The screens for Linux (GTK), macOS (AppKit) and Windows (Win32), the Android bridge (JNI), and the two commands for web content. |
+| `go/scope/internal/hardwarekey/` | The same rules, protocols and desktop screens in Go, for the desktop app on the Go core, which doesn't ship yet. `device` reaches the keys, `screen` has the screens. |
 | `HardwareKeyActivity.kt`, `HardwareKeyLinks.kt` | The Android screen, and moving bytes over NFC and USB. |
 
 ## Rules
@@ -98,6 +99,20 @@ The same tests also passed as Windows programs under Wine.
 | iOS | **GAP**: there is no iOS app | **GAP** | **GAP** | **GAP** |
 
 Of the systems' own WebAuthn services only `webauthn.dll` is used, not `androidx.credentials` or `ASAuthorization`.
+
+### The Go port
+
+Its tests (`go/scope/internal/hardwarekey`) run the same cases with keys in software, and compare the digest of a request
+with the Rust crate's. **No physical key was used here either.** `mise run test-go-desktop` opens the real windows, reads
+them, types a PIN and clicks. With `SCREENSHOTS=folder` it also saves pictures of them, except on Windows.
+
+| Platform | Built here | Screen | Transports in code |
+|---|---|---|---|
+| Linux | Yes | GTK, looked at with synthetic content | USB: PC/SC, FIDO over `hidraw` |
+| macOS | **GAP:** only CI compiles it | AppKit. **GAP:** nobody has looked at it | USB: PC/SC, FIDO over IOKit |
+| Windows | Compiled and vetted; only CI runs it | Win32. **GAP:** nobody has looked at it | USB: PC/SC, FIDO through `webauthn.dll` |
+
+Go can't overwrite every copy of a secret: text, and buffers inside the `age` library, stay until their memory is reused.
 
 ## Checking real devices
 

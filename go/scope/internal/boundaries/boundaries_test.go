@@ -26,16 +26,17 @@ var (
 	wiring = []string{"cmd", "internal/native"}
 	// adapters are the providers. Only wiring imports them.
 	adapters = []string{"internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/store",
-		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/local", "internal/sudoapproval"}
+		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/sudoapproval"}
 	// parts are the desktop's adapters. They get what they need as options, so one
 	// that approves or lends can be read by itself: none knows another.
-	parts = []string{"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/local", "internal/sudoapproval"}
+	parts = []string{"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/sudoapproval"}
 	// core must not reach an adapter or its tools, not even through another package.
 	core = []string{"internal/account", "internal/clock", "internal/domain", "internal/host", "internal/server", "internal/webview"}
 	// tools of the adapters: outgoing connections and the Proto messages.
 	tools = []string{"internal/netx", "internal/wire"}
 	// fixtures are for tests only.
-	fixtures = []string{"internal/testfort", "internal/webview/webviewtest", "internal/local/stack/stacktest", "internal/desktop/internal/fakebus"}
+	fixtures = []string{"internal/testfort", "internal/webview/webviewtest", "internal/local/stack/stacktest", "internal/desktop/internal/fakebus",
+		"internal/hardwarekey/screen/screentest"}
 
 	proto     = []string{"github.com/Work-Fort/Proto", "google.golang.org/protobuf", "github.com/golang/protobuf"}
 	databases = []string{"database/sql", "github.com/jackc/pgx", "github.com/mattn/go-sqlite3", "modernc.org/sqlite"}
@@ -242,6 +243,9 @@ func TestTheRulesBite(t *testing.T) {
 		{"internal/webview/a.go", "internal/sudoapproval", true},
 		{"internal/downloads/a.go", "internal/sudoapproval", true},
 		{"internal/sudoapproval/a.go", "internal/loopback", true},
+		{"internal/hardwarekey/screen/a.go", "internal/webview", true},
+		{"internal/server/a.go", "internal/hardwarekey", true},
+		{"internal/hardwarekey/screen/a.go", "internal/hardwarekey/screen/screentest", true},
 		{"internal/local/apps/a.go", "internal/local/stack", false},
 		{"internal/local/apps/a.go", "internal/wire", false},
 		{"internal/local/apps/a.go", "google.golang.org/protobuf/proto", true},

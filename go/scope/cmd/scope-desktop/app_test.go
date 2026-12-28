@@ -64,7 +64,7 @@ func TestCommandsReachTheirParts(t *testing.T) {
 	for command, args := range map[string]string{
 		"get_host_time_zone": "{}", "desktop_prefs_get": "{}", "get_app_update_state": "{}", "get_binary_updated": "{}",
 		"list_media_downloads": "{}", "get_device_bridge_status": "{}", "local_quit_policy_get": "{}", "local_app_list": "{}",
-		"get_last_location": "{}",
+		"get_last_location": "{}", "hardware_key_status": `{"requestId":"req_1"}`,
 	} {
 		if !slices.Contains(can, command) {
 			t.Errorf("%s isn't offered", command)
@@ -74,7 +74,7 @@ func TestCommandsReachTheirParts(t *testing.T) {
 		}
 	}
 	for _, command := range []string{"local_pick_directory", "start_media_download", "show_desktop_notification", "restart_workfort",
-		"local_init", "local_app_install", "take_back_device", "set_default_loan_minutes", "get_shell_preferences"} {
+		"local_init", "local_app_install", "take_back_device", "set_default_loan_minutes", "get_shell_preferences", "hardware_key_open"} {
 		if !slices.Contains(can, command) {
 			t.Errorf("%s isn't offered", command)
 		}
