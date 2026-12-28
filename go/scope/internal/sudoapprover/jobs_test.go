@@ -54,7 +54,7 @@ func (m *machine) appears(name string) {
 	}
 }
 
-func (m *machine) chmod(name string, mode os.FileMode) {
+func (m *machine) chmodTo(name string, mode os.FileMode) {
 	m.t.Helper()
 	check(m.t, os.Chmod(m.path(name), mode))
 }
@@ -152,17 +152,17 @@ func TestFilesOthersCanChangeStopTheStart(t *testing.T) {
 	m.deployJob("true")
 	agent := m.connect(bot)
 	for name, usual := range map[string]os.FileMode{"deploy": 0o755, "compose.yaml": 0o644} {
-		m.chmod(name, 0o777)
+		m.chmodTo(name, 0o777)
 		agent.deployRefused("unsafe_files")
-		m.chmod(name, usual)
+		m.chmodTo(name, usual)
 		agent.wait(agent.deployed())
 	}
-	m.chmod("jobs/deploy.toml", 0o666)
+	m.chmodTo("jobs/deploy.toml", 0o666)
 	agent.deployRefused("broken_job")
-	m.chmod("jobs/deploy.toml", 0o644)
-	m.chmod("jobs", 0o777)
+	m.chmodTo("jobs/deploy.toml", 0o644)
+	m.chmodTo("jobs", 0o777)
 	agent.deployRefused("broken_job")
-	m.chmod("jobs", 0o755)
+	m.chmodTo("jobs", 0o755)
 	equal(t, len(agent.runs()), 2)
 }
 
@@ -561,7 +561,7 @@ func TestAJobFileThatCouldNotBeInstalledIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t)
 	installer, open := m.program("workfort-sudo-approver", "true"), m.program("open", "true")
-	m.chmod("open", 0o777)
+	m.chmodTo("open", 0o777)
 	good := jobScript(installer, "/usr/bin/true")
 	admin, agent := m.connect(ann), m.connect(bot)
 	with := func(old, now string) string { return strings.Replace(good, old, now, 1) }
@@ -597,7 +597,7 @@ func TestEverythingInTheJobsFoldersIsCheckedAtEveryStart(t *testing.T) {
 	m.deployJobWith("echo x >> "+m.path("ran"), fmt.Sprintf("timeout_seconds = 30\nfolders = [%q]", m.path("repo")))
 	agent := m.connect(bot)
 	same(t, agent.wait(agent.deployed()), "state", "completed")
-	m.chmod("repo/deep/file", 0o666)
+	m.chmodTo("repo/deep/file", 0o666)
 	end := agent.wait(agent.deployed())
 	same(t, end, "state", "not_run")
 	says(t, end, "reason", "deep/file is writable by others")

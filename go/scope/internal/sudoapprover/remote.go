@@ -406,5 +406,10 @@ func (s *Service) waitRemoteChange(limit time.Duration) {
 	select {
 	case <-s.remoteNews:
 	case <-time.After(limit):
+		// Both may be true, and what is known now is no news later.
+		select {
+		case <-s.remoteNews:
+		default:
+		}
 	}
 }

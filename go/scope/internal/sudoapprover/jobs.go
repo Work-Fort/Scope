@@ -109,11 +109,11 @@ type storedState struct {
 	Version string `json:"version"`
 }
 
-// signal wakes those who wait for a change under a mutex.
-type signal struct{ told chan struct{} }
+// news wakes those who wait for a change under a mutex.
+type news struct{ told chan struct{} }
 
 // tell wakes all. Call it with the mutex held.
-func (s *signal) tell() {
+func (s *news) tell() {
 	if s.told != nil {
 		close(s.told)
 		s.told = nil
@@ -121,7 +121,7 @@ func (s *signal) tell() {
 }
 
 // wait gives mu up until tell or for limit at most.
-func (s *signal) wait(mu *sync.Mutex, limit time.Duration) {
+func (s *news) wait(mu *sync.Mutex, limit time.Duration) {
 	if s.told == nil {
 		s.told = make(chan struct{})
 	}
@@ -145,7 +145,7 @@ type jobs struct {
 	// service's, never before.
 	mu      sync.Mutex
 	records map[string]*jobRecord
-	changed signal
+	changed news
 	// listener is told after a run started or ended and after a job was switched. The service
 	// may hold its lock then, so it must not take it.
 	listener func()

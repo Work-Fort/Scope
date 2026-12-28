@@ -71,7 +71,7 @@ type Service struct {
 	sent        map[string]sent
 	// untold are the job runs whose agents couldn't be told yet, which was logged.
 	untold  map[string]bool
-	changed signal
+	changed news
 }
 
 func audit(event string, r *record, detail any) {

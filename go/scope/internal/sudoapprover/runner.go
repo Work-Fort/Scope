@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -69,6 +71,9 @@ func (c *command) close() {
 }
 
 func (l launch) command() (c *command, err error) {
+	if !canLaunch.Load() {
+		return nil, errors.New("this program can't start commands: it doesn't call RunLauncher")
+	}
 	c = &command{}
 	defer func() {
 		if err != nil {
@@ -185,9 +190,14 @@ func (c *child) closePipes() {
 	c.stderr.Close()
 }
 
+// canLaunch: this program has called RunLauncher. One that never does would run itself again
+// and again instead of the command.
+var canLaunch atomic.Bool
+
 // RunLauncher does the launcher's part, if this process is one, and then doesn't return. The
-// main function must call it before anything else.
+// main function must call it before anything else. Without it no command starts.
 func RunLauncher() {
+	canLaunch.Store(true)
 	if len(os.Args) < 5 || os.Args[1] != launcherArg {
 		return
 	}
@@ -213,6 +223,9 @@ func becomeCommand(keep bool, argv []string) error {
 			return errors.Join(unix.EIO, err)
 		}
 	}
+	// systemd has its services ignore this one, which a command would inherit. A signal that
+	// is caught is back at its default after the exec.
+	signal.Notify(make(chan os.Signal, 1), unix.SIGPIPE)
 	return unix.Exec(argv[0], argv, os.Environ())
 }
 

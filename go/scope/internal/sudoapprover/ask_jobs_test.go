@@ -23,8 +23,8 @@ import (
 // only root could give files to another. So these can't run as root; root.sh has the same with
 // real accounts.
 
-// wantFields fails unless the message has these values.
-func wantFields(t *testing.T, got, want object) {
+// wantFieldsAsked fails unless the message has these values.
+func wantFieldsAsked(t *testing.T, got, want object) {
 	t.Helper()
 	for name, v := range want {
 		if got[name] != v {
@@ -48,7 +48,7 @@ func askedMachine(t *testing.T, extra, prepare string) *machine {
 	return m
 }
 
-func waitForFile(t *testing.T, path string) {
+func waitForFileAsked(t *testing.T, path string) {
 	t.Helper()
 	for since := time.Now(); !exists(path); time.Sleep(10 * time.Millisecond) {
 		if time.Since(since) > 10*time.Second {
@@ -73,7 +73,7 @@ func TestAnAdminReviewsThePreviewAndTheJobRunsWithItsPlan(t *testing.T) {
 	admin, agent := m.connect(ann), m.connect(bot)
 	id := agent.asked()
 	request := admin.expect("request")
-	wantFields(t, request, object{"id": id, "requester": "bot"})
+	wantFieldsAsked(t, request, object{"id": id, "requester": "bot"})
 	sum, text := previewParts(t, request)
 	if text != "preview would change ca\n" || sum != sha([]byte(text)) || request["inline_approve"] == true {
 		t.Fatal(request)
@@ -99,20 +99,20 @@ func TestAnAdminReviewsThePreviewAndTheJobRunsWithItsPlan(t *testing.T) {
 		t.Fatal("it doesn't wait")
 	}
 	reply := m.connect(bot2).up()
-	wantFields(t, reply, object{"code": "already_running"})
+	wantFieldsAsked(t, reply, object{"code": "already_running"})
 	wantIn(t, reply["message"], "waits for an admin")
 
 	// Only an admin's approval counts.
 	agent.answer(id, "approve")
 	agent.expect("error")
 	admin.answer(id, "yes")
-	wantFields(t, admin.expect("error"), object{"code": "invalid_decision"})
+	wantFieldsAsked(t, admin.expect("error"), object{"code": "invalid_decision"})
 	if exists(m.path("applied")) {
 		t.Fatal("it ran")
 	}
 	admin.answer(id, "approve")
-	wantFields(t, admin.expect("resolved"), object{"outcome": "approved"})
-	wantFields(t, agent.wait(id), object{"state": "completed", "exit_code": 0.0, "answered_by": "ann"})
+	wantFieldsAsked(t, admin.expect("resolved"), object{"outcome": "approved"})
+	wantFieldsAsked(t, agent.wait(id), object{"state": "completed", "exit_code": 0.0, "answered_by": "ann"})
 	if out := agent.output(id); out != "done\n" {
 		t.Fatalf("%q", out)
 	}
@@ -122,7 +122,7 @@ func TestAnAdminReviewsThePreviewAndTheJobRunsWithItsPlan(t *testing.T) {
 
 	// Used up.
 	admin.answer(id, "approve")
-	wantFields(t, admin.expect("error"), object{"code": "not_open"})
+	wantFieldsAsked(t, admin.expect("error"), object{"code": "not_open"})
 	if got := m.read("applied"); strings.Count(got, "\n") != 1 {
 		t.Fatalf("%q", got)
 	}
@@ -142,7 +142,7 @@ func TestAJobWithoutAPreparationAsksToo(t *testing.T) {
 	admin, agent := m.connect(ann), m.connect(bot)
 	id := agent.ask(object{"type": "job_start", "job": "up"})["id"].(string)
 	request := admin.expect("request")
-	wantFields(t, request, object{"details": "Job: up\nDescription: x\n"})
+	wantFieldsAsked(t, request, object{"details": "Job: up\nDescription: x\n"})
 	if request["inline_approve"] == true {
 		t.Fatal(request)
 	}
@@ -198,9 +198,9 @@ func TestAPreparationHasATimeLimitAndCanBeWithdrawn(t *testing.T) {
 		t.Fatal(s)
 	}
 	cancel := object{"type": "cancel", "id": id}
-	wantFields(t, m.connect(bot2).ask(cancel), object{"code": "not_found"})
+	wantFieldsAsked(t, m.connect(bot2).ask(cancel), object{"code": "not_found"})
 	agent.ask(cancel)
-	wantFields(t, agent.wait(id), object{"state": "cancelled"})
+	wantFieldsAsked(t, agent.wait(id), object{"state": "cancelled"})
 	if time.Since(began) > 20*time.Second {
 		t.Fatal("too slow")
 	}
@@ -229,15 +229,15 @@ func TestWithoutApprovalThePlanIsRemovedAndNothingRuns(t *testing.T) {
 			m.service.tick()
 			agent = m.connect(bot)
 		}
-		wantFields(t, agent.wait(id), object{"state": how})
+		wantFieldsAsked(t, agent.wait(id), object{"state": how})
 		m.nothingLeft(id)
 		// An approval that comes too late.
 		late := m.connect(ben)
 		late.answer(id, "approve")
-		wantFields(t, late.expect("error"), object{"code": "not_open"})
+		wantFieldsAsked(t, late.expect("error"), object{"code": "not_open"})
 		m.nothingLeft(id)
 		runs := agent.ask(object{"type": "job_runs"})["runs"].([]any)
-		wantFields(t, runs[0].(object), object{"result": how})
+		wantFieldsAsked(t, runs[0].(object), object{"result": how})
 	}
 }
 
@@ -309,7 +309,7 @@ func TestThePreparationNeedsAnAccountThatNoAgentControls(t *testing.T) {
 	m := askedMachine(t, "", preview)
 	agent, admin := m.connect(bot), m.connect(ann)
 	m.accounts.set(me(), "preview", "preview", "docker")
-	wantFields(t, agent.up(), object{"code": "broken_job"})
+	wantFieldsAsked(t, agent.up(), object{"code": "broken_job"})
 	m.accounts.set(me(), "preview", "preview", "bot")
 	wantIn(t, agent.up()["message"], "in the group bot, like the agent account bot")
 	m.accounts.set(me(), "preview", "preview")
@@ -317,14 +317,14 @@ func TestThePreparationNeedsAnAccountThatNoAgentControls(t *testing.T) {
 	for _, c := range [][2]string{{"bot2", "agent account"}, {"ann", "group wheel"}, {"nobody-here", "no such account"}} {
 		m.editJob(`"preview"`, `"`+c[0]+`"`)
 		reply := agent.up()
-		wantFields(t, reply, object{"code": "broken_job"})
+		wantFieldsAsked(t, reply, object{"code": "broken_job"})
 		wantIn(t, reply["message"], c[1])
 		m.editJob(`account = "`+c[0]+`"`, `account = "preview"`)
 	}
 	// The preparation's own files count as well.
 	m.chmod("prepare", 0o777)
-	wantFields(t, agent.up(), object{"code": "unsafe_files"})
-	wantFields(t, agent.ask(object{"type": "job_start", "job": "up", "inputs": object{"stack": "-x"}}), object{"code": "invalid_input"})
+	wantFieldsAsked(t, agent.up(), object{"code": "unsafe_files"})
+	wantFieldsAsked(t, agent.ask(object{"type": "job_start", "job": "up", "inputs": object{"stack": "-x"}}), object{"code": "invalid_input"})
 	admin.silent()
 }
 
@@ -339,7 +339,7 @@ func TestAnOpenRequestSurvivesARestartAndAPreparationDoesNot(t *testing.T) {
 		t.Fatalf("%q", text)
 	}
 	admin.answer(id, "approve")
-	wantFields(t, m.connect(bot).wait(id), object{"exit_code": 0.0})
+	wantFieldsAsked(t, m.connect(bot).wait(id), object{"exit_code": 0.0})
 	if got := m.read("applied"); strings.Count(got, "\n") != 1 {
 		t.Fatalf("%q", got)
 	}
@@ -350,7 +350,7 @@ func TestAnOpenRequestSurvivesARestartAndAPreparationDoesNot(t *testing.T) {
 	m.connect(ann).expect("request")
 	m.set(id, "phase", "approved")
 	m.restart()
-	wantFields(t, m.connect(bot).wait(id), object{"state": "not_run"})
+	wantFieldsAsked(t, m.connect(bot).wait(id), object{"state": "not_run"})
 	m.nothingLeft(id)
 
 	// The request was never stored.
@@ -358,15 +358,15 @@ func TestAnOpenRequestSurvivesARestartAndAPreparationDoesNot(t *testing.T) {
 	m.connect(ann).expect("request")
 	check(t, os.RemoveAll(m.path("state/requests/"+id)))
 	m.restart()
-	wantFields(t, m.connect(bot).wait(id), object{"state": "not_run"})
+	wantFieldsAsked(t, m.connect(bot).wait(id), object{"state": "not_run"})
 	m.nothingLeft(id)
 
 	began := m.path("began")
 	m.askJob(fmt.Sprintf("echo $$ > %[1]s.new; mv %[1]s.new %[1]s; exec sleep 60", began), m.apply())
 	id = m.connect(bot).asked()
-	waitForFile(t, began)
+	waitForFileAsked(t, began)
 	m.restartWhilePreparing()
-	wantFields(t, m.connect(bot).wait(id), object{"state": "not_run"})
+	wantFieldsAsked(t, m.connect(bot).wait(id), object{"state": "not_run"})
 	line, err := os.ReadFile("/proc/" + strings.TrimSpace(m.read("began")) + "/stat")
 	if err == nil && !strings.Contains(string(line), ") Z ") {
 		t.Fatalf("it still runs: %s", line)
@@ -402,7 +402,7 @@ func TestRequestsOfJobsCountTowardsTheLimits(t *testing.T) {
 	id := agent.asked()
 	m.connect(ann).expect("request")
 	agent.ask(object{"type": "cancel", "id": id})
-	wantFields(t, agent.up(), object{"code": "too_many_requests"})
+	wantFieldsAsked(t, agent.up(), object{"code": "too_many_requests"})
 }
 
 func TestAKeyForThePreparationsAccountStopsTheNextPreparation(t *testing.T) {
@@ -439,7 +439,7 @@ func TestTheAgentIsToldHowAJobEnded(t *testing.T) {
 	for _, how := range []string{"completed", "denied", "expired", "not_run"} {
 		admin, agent := m.connect(ann), m.connect(bot)
 		id := agent.askedFor("agt_1")
-		wantFields(t, admin.expect("request"), object{"notify_agent_id": "agt_1"})
+		wantFieldsAsked(t, admin.expect("request"), object{"notify_agent_id": "agt_1"})
 		switch how {
 		case "completed":
 			admin.answer(id, "approve")
@@ -456,8 +456,8 @@ func TestTheAgentIsToldHowAJobEnded(t *testing.T) {
 		if how != "expired" {
 			admin.expect("resolved")
 		}
-		wantFields(t, admin.expect("finished"), object{"id": id, "notify_agent_id": "agt_1", "result": how})
-		wantFields(t, m.connect(bot).wait(id), object{"state": how})
+		wantFieldsAsked(t, admin.expect("finished"), object{"id": id, "notify_agent_id": "agt_1", "result": how})
+		wantFieldsAsked(t, m.connect(bot).wait(id), object{"state": how})
 		admin.acknowledge(id)
 		admin.silent()
 		// The next one is told on the connection of the next round.
@@ -468,7 +468,7 @@ func TestTheAgentIsToldHowAJobEnded(t *testing.T) {
 	id := agent.askedFor("agt_1")
 	admin.expect("request")
 	agent.ask(object{"type": "cancel", "id": id})
-	wantFields(t, admin.expect("resolved"), object{"outcome": "cancelled"})
+	wantFieldsAsked(t, admin.expect("resolved"), object{"outcome": "cancelled"})
 	m.service.tick()
 	admin.silent()
 }
@@ -498,7 +498,7 @@ func TestTheAgentIsToldOfAPreparationThatFailed(t *testing.T) {
 	m.nothingLeft(id)
 	// Nobody can answer it.
 	admin.answer(id, "approve")
-	wantFields(t, admin.expect("error"), object{"code": "not_open"})
+	wantFieldsAsked(t, admin.expect("error"), object{"code": "not_open"})
 	// Told until WorkFort confirms it, also after a restart, and then never again.
 	m.restart()
 	admin = m.connect(ann)
@@ -523,7 +523,7 @@ func TestTheAgentIsToldOfAPreparationThatFailed(t *testing.T) {
 	agent = m.connect(bot)
 	id = agent.askedFor("agt_1")
 	agent.ask(object{"type": "cancel", "id": id})
-	wantFields(t, agent.wait(id), object{"state": "cancelled"})
+	wantFieldsAsked(t, agent.wait(id), object{"state": "cancelled"})
 	m.askJob("exit 4", m.apply())
 	agent.unprepared("exit code 4")
 	m.service.tick()
@@ -535,9 +535,9 @@ func TestTheAgentIsToldWhenTheServiceStoppedBeforeAnyoneWasAsked(t *testing.T) {
 	m := machineWith(t, "job_stop_seconds = 0", time.Minute)
 	m.askJob("touch "+m.path("began")+"; exec sleep 60", m.apply())
 	id := m.connect(bot).askedFor("agt_1")
-	waitForFile(t, m.path("began"))
+	waitForFileAsked(t, m.path("began"))
 	m.restartWhilePreparing()
-	wantFields(t, m.connect(bot).wait(id), object{"state": "not_run"})
+	wantFieldsAsked(t, m.connect(bot).wait(id), object{"state": "not_run"})
 	m.service.tick()
 	admin := m.connect(ann)
 	admin.expectNotRun(id)
@@ -589,7 +589,7 @@ func TestTheAgentIsToldWhenTheServiceStoppedWhileItStoredTheRequest(t *testing.T
 	if exists(request) {
 		t.Fatal("half a request is left")
 	}
-	wantFields(t, m.connect(bot).wait(id), object{"state": "not_run"})
+	wantFieldsAsked(t, m.connect(bot).wait(id), object{"state": "not_run"})
 	m.toldOnce(id)
 	if got := m.read(unreadable); got != "{" {
 		t.Fatalf("%q", got)
@@ -607,7 +607,7 @@ func TestTheAgentIsToldOnceTheRequestCanBeStored(t *testing.T) {
 		agent := m.connect(bot)
 		id := agent.askedFor("agt_1")
 		end := agent.wait(id)
-		wantFields(t, end, object{"state": "not_run"})
+		wantFieldsAsked(t, end, object{"state": "not_run"})
 		wantIn(t, end["reason"], c[1])
 		m.service.tick()
 		m.service.tick()
@@ -627,12 +627,12 @@ func TestOnlyAJobThatAsksCanWakeAnAgent(t *testing.T) {
 	m := askedMachine(t, "", preview)
 	admin, agent := m.connect(ann), m.connect(bot)
 	for _, bad := range []string{"", "a b", "a\nb"} {
-		wantFields(t, agent.ask(object{"type": "job_start", "job": "up", "inputs": object{"stack": "ca"}, "notify_agent_id": bad}),
+		wantFieldsAsked(t, agent.ask(object{"type": "job_start", "job": "up", "inputs": object{"stack": "ca"}, "notify_agent_id": bad}),
 			object{"code": "invalid"})
 	}
 	m.installPlain(`touch "$0.ran"`, "")
 	reply := agent.ask(object{"type": "job_start", "job": "up", "notify_agent_id": "agt_1"})
-	wantFields(t, reply, object{"code": "invalid"})
+	wantFieldsAsked(t, reply, object{"code": "invalid"})
 	wantIn(t, reply["message"], "--wait")
 	if runs, ok := agent.ask(object{"type": "job_runs"})["runs"].([]any); !ok || len(runs) != 0 {
 		t.Fatal(runs)
@@ -691,8 +691,8 @@ func TestTheWrapperNamesTheAgentToWake(t *testing.T) {
 		t.Fatal(code, errs)
 	}
 	id := strings.TrimSpace(out)
-	wantFields(t, admin.expect("request"), object{"id": id, "notify_agent_id": "agt_1"})
+	wantFieldsAsked(t, admin.expect("request"), object{"id": id, "notify_agent_id": "agt_1"})
 	admin.answer(id, "approve")
 	admin.expect("resolved")
-	wantFields(t, admin.expect("finished"), object{"result": "completed", "exit_code": 0.0})
+	wantFieldsAsked(t, admin.expect("finished"), object{"result": "completed", "exit_code": 0.0})
 }

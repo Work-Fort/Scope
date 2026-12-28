@@ -22,7 +22,7 @@ import (
 // chmodRaw sets exactly these bits, the sticky one too.
 func chmodRaw(path string, mode uint32) error { return unix.Chmod(path, mode) }
 
-func wantError(t *testing.T, err error, part string) {
+func needError(t *testing.T, err error, part string) {
 	t.Helper()
 	if err == nil || !strings.Contains(err.Error(), part) {
 		t.Fatalf("got %v, want %q", err, part)
@@ -105,7 +105,7 @@ func TestOnlyAFileOfItsOwnIsAPlan(t *testing.T) {
 	refused := func(why string) {
 		t.Helper()
 		_, err := f.read()
-		wantError(t, err, why)
+		needError(t, err, why)
 	}
 	refused("no plan")
 	check(t, os.Symlink("/etc/passwd", plan))
@@ -126,7 +126,7 @@ func TestOnlyAFileOfItsOwnIsAPlan(t *testing.T) {
 	check(t, os.Truncate(plan, maxPlan+1))
 	refused("64 MiB")
 	_, err = (&planFolder{f.path, me() + 1}).read()
-	wantError(t, err, "regular file")
+	needError(t, err, "regular file")
 	f.remove()
 	if exists(f.path) {
 		t.Fatal("it is still there")
@@ -199,7 +199,7 @@ func folderHash(t *testing.T, folders ...string) map[string]string {
 func folderRefused(t *testing.T, folder, why string) {
 	t.Helper()
 	_, err := hashFolders([]string{folder}, me())
-	wantError(t, err, why)
+	needError(t, err, why)
 	if again := checkFolders([]string{folder}, me()); again == nil || again.Error() != err.Error() {
 		t.Fatalf("%v, but %v", err, again)
 	}
@@ -266,7 +266,7 @@ func TestOneEntryThatOthersCanChangeIsEnough(t *testing.T) {
 	}
 	folderHash(t, root)
 	_, err := hashFolders([]string{root}, me()+1)
-	wantError(t, err, "belong to root")
+	needError(t, err, "belong to root")
 	check(t, unix.Mkfifo(filepath.Join(root, "fifo"), 0o700))
 	folderRefused(t, root, "neither a file")
 }

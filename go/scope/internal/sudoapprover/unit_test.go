@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -441,7 +442,7 @@ func TestTheExamplesInTheDocsAreJobFiles(t *testing.T) {
 
 // Keys and devices.
 
-func newTestKey(t *testing.T) *signingKey {
+func newTestKeyUnit(t *testing.T) *signingKey {
 	t.Helper()
 	b, err := generateKey()
 	check(t, err)
@@ -452,7 +453,7 @@ func newTestKey(t *testing.T) *signingKey {
 
 func TestASignatureCountsForItsKeyAndMessageOnly(t *testing.T) {
 	t.Parallel()
-	a, b, message := newTestKey(t), newTestKey(t), []byte("message")
+	a, b, message := newTestKeyUnit(t), newTestKeyUnit(t), []byte("message")
 	signature, err := a.sign(message)
 	check(t, err)
 	if !verify(algorithm, a.public, message, signature) {
@@ -473,7 +474,7 @@ func TestASignatureCountsForItsKeyAndMessageOnly(t *testing.T) {
 
 func TestOnlyOneFormOfAPublicKeyIsAccepted(t *testing.T) {
 	t.Parallel()
-	good := newTestKey(t).public
+	good := newTestKeyUnit(t).public
 	_, err := parseKey(good)
 	check(t, err)
 	compressed, curve := slices.Clone(good), slices.Clone(good)
@@ -515,7 +516,7 @@ func TestAnAdminsKeyStays(t *testing.T) {
 
 func TestDevicesAreAddedRemovedAndLogged(t *testing.T) {
 	t.Parallel()
-	dir, key := tempDir(t), newTestKey(t)
+	dir, key := tempDir(t), newTestKeyUnit(t)
 	d := NewDevices(dir, me())
 	empty := func() {
 		t.Helper()
@@ -564,7 +565,7 @@ func TestDevicesAreAddedRemovedAndLogged(t *testing.T) {
 
 func TestAChangedDeviceIsNotUsed(t *testing.T) {
 	t.Parallel()
-	a, b := newTestKey(t), newTestKey(t)
+	a, b := newTestKeyUnit(t), newTestKeyUnit(t)
 	good := Device{a.id, algorithm, base64.StdEncoding.EncodeToString(a.public), "ann", time.Now(), "ann"}
 	_, err := good.key()
 	check(t, err)
@@ -718,10 +719,16 @@ exit 7
 	realSh := target.RunPath
 	for _, want := range []string{"arg -n\narg -H\narg -u\narg root\narg --\narg " + realSh + "\narg a b\narg \n", "HOME=/root\n", "LANG=C.UTF-8\n",
 		"LOGNAME=root\n", "PATH=" + securePath + "\n", "SHELL=/bin/sh\n", "USER=root\n", "\n/usr\n", "\n0022\n",
-		"\nfds 0 1 2 3\n" /* 3 is the folder that ls lists. */, "SigIgn:\t0000000000000000\n"} {
+		"\nfds 0 1 2 3\n" /* 3 is the folder that ls lists. */} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
+	}
+	// A shell that runs this in the background has it ignore SIGINT and SIGQUIT, which stays so.
+	_, ignored, _ := strings.Cut(out, "SigIgn:\t")
+	ignored, _, _ = strings.Cut(ignored, "\n")
+	if mask, err := strconv.ParseUint(ignored, 16, 64); err != nil || mask&(1<<(unix.SIGPIPE-1)) != 0 {
+		t.Errorf("SIGPIPE is ignored: %q", ignored)
 	}
 	if strings.Contains(out, "SECRET") || strings.Contains(out, "GO") {
 		t.Errorf("the environment isn't clean:\n%s", out)
