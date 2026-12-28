@@ -3,7 +3,7 @@ import { fetchServices, fetchFortTheme, checkSession, isAdminRole, toServiceInfo
 import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
 import { decodeServiceEntries } from '../lib/wire';
 import { addBanner, removeBanner, banners } from './banners';
-import { addToast } from './toasts';
+import { addToast, dismissToast } from './toasts';
 import { clearServiceBadges, replaceServiceBadges, setServiceBadge } from './service-badges';
 import { setFortTheme } from './theme-knobs';
 import { addNotification, applyNotificationsRead, fetchNotifications, isUrgencySuppressed } from './notifications';
@@ -112,40 +112,68 @@ export function clearAuthRequired(): void {
   setNeedsAuth(false);
 }
 
-let prevConnected = new Map<string, boolean>();
+/** Last known `connected` state: fort -> service name -> connected. */
+const prevConnected = new Map<string, Map<string, boolean>>();
+/** Toast of each open disconnect notice: fort -> service name -> toast id. */
+const disconnectToasts = new Map<string, Map<string, string>>();
 let prevVersions = new Map<string, string>();
 
-function handleServiceUpdate(services: ServiceInfo[], fort?: string): void {
-  if (fort) setCurrentFort(fort);
+const disconnectBannerKey = (fort: string, service: string) => `disconnected:${fort}:${service}`;
 
-  const nextConnected = new Map<string, boolean>();
+/** Opens the disconnect notice (toast and banner) of a service, replacing an open one. */
+function showDisconnectNotice(fort: string, svc: ServiceInfo): void {
+  clearDisconnectNotice(fort, svc.name);
+  let open = disconnectToasts.get(fort);
+  if (!open) disconnectToasts.set(fort, (open = new Map()));
+  open.set(svc.name, addToast('error', `${svc.label} disconnected`, { sticky: true }));
+  addBanner(
+    disconnectBannerKey(fort, svc.name),
+    'warning',
+    `${svc.label} is not responding`,
+    `Service "${svc.name}" is unreachable. This page will update when it recovers.`,
+    'system',
+  );
+}
+
+/** Closes the disconnect notice of a service, if one is open. */
+function clearDisconnectNotice(fort: string, service: string): void {
+  const open = disconnectToasts.get(fort);
+  const toast = open?.get(service);
+  if (!open || toast === undefined) return;
+  dismissToast(toast);
+  removeBanner(disconnectBannerKey(fort, service));
+  open.delete(service);
+}
+
+/** Closes every disconnect notice and forgets the connection states they came from. */
+function resetConnectionTracking(): void {
+  for (const [fort, open] of disconnectToasts) {
+    for (const service of [...open.keys()]) clearDisconnectNotice(fort, service);
+  }
+  disconnectToasts.clear();
+  prevConnected.clear();
+}
+
+function handleServiceUpdate(services: ServiceInfo[], fort: string = currentFort()): void {
+  const prev = prevConnected.get(fort);
+  const next = new Map(services.map((svc) => [svc.name, svc.connected]));
+  prevConnected.set(fort, next);
+
+  // Services that recovered, or left the catalog.
+  for (const name of [...(disconnectToasts.get(fort)?.keys() ?? [])]) {
+    if (next.get(name) !== false) clearDisconnectNotice(fort, name);
+  }
+
   for (const svc of services) {
-    nextConnected.set(svc.name, svc.connected);
-    const was = prevConnected.get(svc.name);
+    const was = prev?.get(svc.name);
     // A hosted service stops and starts with its VM: that is its project's
     // business, not an outage of the fort, and there can be hundreds.
-    if (was !== undefined && was !== svc.connected && !svc.project_id) {
-      if (svc.connected) {
-        addToast('success', `${svc.label} reconnected`);
-        removeBanner(`disconnected:${svc.name}`);
-      } else {
-        addToast('error', `${svc.label} disconnected`, { sticky: true });
-        addBanner(
-          `disconnected:${svc.name}`,
-          'warning',
-          `${svc.label} is not responding`,
-          `Service "${svc.name}" is unreachable. This page will update when it recovers.`,
-          'system',
-        );
-      }
-    }
+    if (was === undefined || was === svc.connected || svc.project_id) continue;
+    if (svc.connected) addToast('success', `${svc.label} reconnected`);
+    else showDisconnectNotice(fort, svc);
   }
-  prevConnected = nextConnected;
 
   for (const svc of services) {
-    if (svc.connected) {
-      removeBanner(`disconnected:${svc.name}`);
-    }
     const stamp = svc.ui_hash?.trim() || svc.version?.trim();
     if (stamp) {
       const prevStamp = prevVersions.get(svc.name);
@@ -198,6 +226,7 @@ function handlePollResult(res: ServicesResponse): void {
   const services = toServiceInfos(res.services);
 
   registerNewRemotes(res.fort, services, isLocalFort());
+  if (res.fort) setCurrentFort(res.fort);
   handleServiceUpdate(services, res.fort);
 }
 
@@ -219,7 +248,7 @@ export function handleShellWsMessage(fort: string, msg: any): void {
         ? [...pushed, ...serviceList().filter((s) => s.project_id && !pushed.some((p) => p.name === s.name))]
         : pushed;
       registerNewRemotes(fort, services, isLocalFort());
-      handleServiceUpdate(services);
+      handleServiceUpdate(services, fort);
       break;
     }
     case 'notification':
@@ -305,7 +334,6 @@ export function startPolling(fort: string, info?: FortInfo): void {
     // Never let the previous fort's theme or info leak into this one.
     setFortTheme(null);
     setFortInfo(null);
-    prevConnected = new Map();
     prevVersions = new Map();
     setServiceList([]);
     setConflictList([]);
@@ -427,6 +455,7 @@ export function stopPolling(): void {
   }
   activeFort = null;
   disconnectShellWs();
+  resetConnectionTracking();
 }
 
 export const services = () =>
