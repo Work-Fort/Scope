@@ -34,6 +34,7 @@ fi
 aab=android/app/build/outputs/bundle/release/app-release.aab
 python3 .mise/tasks/check/android-bundle "$aab" --package-name app.workfort.android \
   --version-code "$code" --version-name "$version"
+python3 .mise/tasks/check/android-firebase --play "$aab"
 cp "$aab" "$out/workfort-play.aab"
 cp android/app/build/outputs/mapping/release/mapping.txt "$out/workfort-play-mapping.txt"
 echo "Built $out/workfort-play.aab ($version, versionCode $code)"

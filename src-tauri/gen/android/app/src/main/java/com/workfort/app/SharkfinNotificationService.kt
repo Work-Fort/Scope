@@ -342,6 +342,8 @@ class SharkfinNotificationService : Service() {
         val ticket = stream.ticket
         val cursorHold = ReplayCursorHold(ticket?.held ?: sessionStore.getHeldCriticals(stream.service))
         stream.cursorHold = cursorHold
+        // A frame wasn't handled, so no later one may move the cursor past it.
+        var broken = false
         stream.webSocket = client.newWebSocket(requestBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 mainHandler.post {
@@ -364,7 +366,7 @@ class SharkfinNotificationService : Service() {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (stream.webSocket !== webSocket) return
+                if (broken || stream.webSocket !== webSocket) return
                 stream.lastRxElapsedMs = SystemClock.elapsedRealtime()
                 when (val frame = NotificationProtocol.parseIncomingFrame(text)) {
                     IncomingFrame.Ping -> {
@@ -397,7 +399,10 @@ class SharkfinNotificationService : Service() {
                     }
                     is IncomingFrame.Message ->
                         if (ticket != null) {
-                            handleSharkfin(stream, webSocket, ticket, cursorHold, frame, text)
+                            if (!handleSharkfin(stream, webSocket, ticket, cursorHold, frame, text)) {
+                                broken = true
+                                webSocket.cancel() // connects again after a while, and replays it
+                            }
                         } else {
                             handleMessage(stream, cursorHold, frame, text)
                         }
@@ -450,7 +455,7 @@ class SharkfinNotificationService : Service() {
         })
     }
 
-    /** The fetch after a wake ([FortAccounts.fromPage]) moves the same cursor. */
+    /** The fetch after a wake ([FortAccounts.fromPage]) moves the same cursor. `false` when it couldn't be stored. */
     private fun handleSharkfin(
         stream: Stream,
         webSocket: WebSocket,
@@ -458,7 +463,7 @@ class SharkfinNotificationService : Service() {
         cursorHold: ReplayCursorHold,
         frame: IncomingFrame.Message,
         text: String,
-    ) {
+    ): Boolean {
         val critical = NotificationProtocol.tier(frame) == NotificationTier.CRITICAL
         val handled = try {
             sessionStore.accounts.fromStream(ticket, frame, critical) {
@@ -468,9 +473,8 @@ class SharkfinNotificationService : Service() {
                 postUnlessSuppressed(stream.service, frame, critical)
             }
         } catch (e: IOException) {
-            // Not stored, so it comes again with the next connection.
             Log.w(TAG, "Cursor not stored: ${e.message}")
-            return
+            return false
         }
         when (handled) {
             FortAccounts.Handling.STALE -> replaceStale(stream, webSocket)
@@ -478,9 +482,10 @@ class SharkfinNotificationService : Service() {
                 Log.d(TAG, "Skipping ${stream.service} id=${frame.id}: $handled")
             FortAccounts.Handling.NEW -> Unit
         }
-        if (handled == FortAccounts.Handling.STALE || frame.id <= 0L) return
+        if (handled == FortAccounts.Handling.STALE || frame.id <= 0L) return true
         // Also a replayed one: this connection has to see it before the cursor can pass it.
         if (critical) cursorHold.hold(frame.id, SystemClock.elapsedRealtime()) else cursorHold.release(frame.id)
+        return true
     }
 
     /** The sign-in or the replay epoch of this connection is over: what it sends no longer counts. */
@@ -536,10 +541,10 @@ class SharkfinNotificationService : Service() {
     private fun postUnlessSuppressed(service: String, frame: IncomingFrame.Message, critical: Boolean) {
         val suppressionReason = prefsStore.suppressionReasonNow(critical)
         if (suppressionReason != null) {
-            Log.i(TAG, "Suppressed notification ${service} id=${frame.id} channel=${frame.channel ?: "-"} reason=$suppressionReason")
+            Log.i(TAG, "Suppressed notification $service id=${frame.id} channel=${frame.channel ?: "-"} reason=$suppressionReason")
             return
         }
-        Log.i(TAG, "Notification received ${service} id=${frame.id} channel=${frame.channel ?: "-"} urgency=${frame.urgency}")
+        Log.i(TAG, "Notification received $service id=${frame.id} channel=${frame.channel ?: "-"} urgency=${frame.urgency}")
         postIncomingNotification(service, frame)
     }
 

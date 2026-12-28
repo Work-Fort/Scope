@@ -130,6 +130,8 @@ object StorePush : PushWakes.Host {
         if (result == PushWakes.Wake.FETCHED || result == PushWakes.Wake.INCOMPLETE) later(fetch = false)
     }
 
+    internal fun missed() = later(fetch = true)
+
     internal fun tokenChanged() = later(fetch = false)
 
     // ---- PushWakes.Host ------------------------------------------------------------------------
@@ -173,6 +175,9 @@ object StorePush : PushWakes.Host {
 /** Firebase's half. A push only says which grant it is for; whatever else it has is ignored. */
 class WakeService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) = StorePush.pushed(message.data)
+
+    /** Google dropped some that waited too long. */
+    override fun onDeletedMessages() = StorePush.missed()
 
     override fun onNewToken(token: String) = StorePush.tokenChanged()
 }

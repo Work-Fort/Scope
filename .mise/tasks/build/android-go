@@ -13,3 +13,7 @@ for apk in app/build/outputs/apk/*/*.apk; do
   "$zipalign" -c -P 16 4 "$apk"
   echo "Built android/$apk"
 done
+case " $* " in
+  *workfortStore=play*) python3 ../.mise/tasks/check/android-firebase --play app/build/outputs/apk/*/*.apk ;;
+  *) python3 ../.mise/tasks/check/android-firebase app/build/outputs/apk/*/*.apk ;;
+esac

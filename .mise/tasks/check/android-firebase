@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check that Android packages have no Firebase or Google Play services in them, or with --play that they do"
+"""Reads the class names in every .dex file, the file names and the manifest of .apk and .aab files."""
+import argparse
+import re
+import sys
+import zipfile
+
+# R8 renames classes, but not the components and the entry points that the libraries keep. A debug
+# APK has every name, so check one of those as well.
+# Only types ("Lcom/google/...;"): AndroidX and OkHttp have names such as an intent's as plain text.
+TYPE = re.compile(rb"Lcom/google/(?:firebase|android/gms|android/datatransport)/[\w$/-]+;")
+COMPONENT = re.compile(rb"com\.google\.(?:firebase|android\.gms|android\.datatransport)\.[\w$.]+")
+FILES = re.compile(r"(?i)(?:^|/)(?:firebase|play-services|transport-)[^/]*\.properties$")
+
+
+def found(package):
+    names = set()
+    with zipfile.ZipFile(package) as z:
+        dex = [n for n in z.namelist() if re.search(r"(?:^|/)classes\d*\.dex$", n)]
+        if not dex:
+            sys.exit(f"{package}: no code in it")
+        names.update(n for n in z.namelist() if FILES.search(n))
+        for name in dex:
+            names.update(m.decode() for m in TYPE.findall(z.read(name)))
+        for name in z.namelist():
+            if name.endswith("AndroidManifest.xml"):
+                # Binary XML has UTF-16 or UTF-8 strings, a bundle's has UTF-8.
+                data = z.read(name)
+                names.update(m.decode() for m in COMPONENT.findall(data) + COMPONENT.findall(data.replace(b"\0", b"")))
+    return sorted(names)
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("packages", nargs="+")
+parser.add_argument("--play", action="store_true", help="fail when it is missing instead")
+args = parser.parse_args()
+failed = False
+for package in args.packages:
+    names = found(package)
+    if bool(names) != args.play:
+        failed = True
+        print(f"{package}: " + (f"{len(names)} names of Firebase or Google Play services, such as {', '.join(names[:5])}" if names else "Firebase is missing"), file=sys.stderr)
+    else:
+        print(f"ok: {package}: {f'{len(names)} names of Firebase' if names else 'no Firebase or Google Play services'}")
+sys.exit(failed)
