@@ -105,6 +105,8 @@ func (a *app) ok(command, args string) string {
 // installed puts the harness's install where the commands find it.
 func (a *app) installed() *app {
 	a.t.Helper()
+	// As the Service will look at it: Flow's engine socket differs by system.
+	a.o.platform = stack.CurrentPlatform()
 	cfg := testConfig()
 	cfg.EngineEndpoint = "unix:///fake.sock"
 	_, err := a.o.init(a.t.Context(), cfg, localUser{name: "kaz"})
