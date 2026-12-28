@@ -24,6 +24,7 @@ import (
 // We call them ourselves: the generated Go bindings leave out the inherited methods
 // of ICoreWebView2_2 and later, so they call others than they name.
 const (
+	envCreateResponse     = 4  // ICoreWebView2Environment
 	env2CreateRequest     = 8  // ICoreWebView2Environment2
 	env10CreateOptions    = 20 // ICoreWebView2Environment10
 	env10CreateController = 21
@@ -31,6 +32,7 @@ const (
 
 	ctlPutVisible = 4 // ICoreWebView2Controller
 	ctlPutBounds  = 6
+	ctlMoveFocus  = 12
 	ctlClose      = 24
 	ctlGetView    = 25
 
@@ -41,6 +43,8 @@ const (
 	viewAddStartScript   = 27
 	viewExecuteScript    = 29
 	viewAddNewWindow     = 44
+	viewAddRequest       = 55
+	viewAddRequestFilter = 57
 	view2NavigateRequest = 63 // ICoreWebView2_2
 	view4AddDownload     = 75 // ICoreWebView2_4
 
@@ -49,9 +53,12 @@ const (
 	setHostObjects  = 16
 	setErrorPage    = 20
 	setStatusBar    = 10
-	argsGetURI      = 3 // of navigation, new window and permission
+	argsGetURI      = 3 // of navigation, new window and permission; of a request too
 	navPutCancel    = 8
 	winPutHandled   = 6
+	reqGetRequest   = 3
+	reqPutResponse  = 5
+	documents       = 1 // COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
 	permPutState    = 7
 	downloadCancel  = 5
 	permissionDeny  = 2
@@ -147,6 +154,7 @@ type system struct {
 	hwnd             uintptr
 	folder           string
 	controller, view *object
+	env              *object  // its ICoreWebView2Environment2
 	waiting          []string // scripts from before the page
 }
 
@@ -158,6 +166,7 @@ var (
 	destroyWindow   = user32.NewProc("DestroyWindow")
 	showWindow      = user32.NewProc("ShowWindow")
 	getClientRect   = user32.NewProc("GetClientRect")
+	getFocus        = user32.NewProc("GetFocus")
 	getMessage      = user32.NewProc("GetMessageW")
 	translate       = user32.NewProc("TranslateMessage")
 	dispatch        = user32.NewProc("DispatchMessageW")
@@ -175,6 +184,7 @@ var (
 const (
 	wmDestroy  = 0x0002
 	wmSize     = 0x0005
+	wmSetFocus = 0x0007
 	wmPosted   = 0x8001 // WM_APP+1
 	wsWindow   = 0x00CF0000
 	useDefault = 0x80000000
@@ -200,6 +210,11 @@ func windowProc(hwnd, message, w, l uintptr) uintptr {
 		if win := find(hwnds[hwnd]); win != nil {
 			win.fit()
 		}
+	case wmSetFocus:
+		if win := find(hwnds[hwnd]); win != nil {
+			win.focus()
+		}
+		return 0
 	case wmDestroy:
 		id, ok := hwnds[hwnd]
 		delete(hwnds, hwnd)
@@ -310,10 +325,14 @@ func (w *Window) failed(err error) {
 }
 
 func (w *Window) start(env *object) error {
+	if find(w.id) == nil { // closed meanwhile
+		return nil
+	}
 	env2, err := env.as(&iidEnvironment2)
 	if err != nil {
 		return err
 	}
+	w.native.env = env2 // end releases it
 	env10, err := env.as(&iidEnvironment10)
 	if err != nil {
 		return err
@@ -328,7 +347,6 @@ func (w *Window) start(env *object) error {
 		return err
 	}
 	return env10.call(env10CreateController, w.native.hwnd, uintptr(unsafe.Pointer(options)), newHandler(w.id, func(code, controller uintptr) {
-		defer env2.release()
 		if int32(code) < 0 || controller == 0 {
 			w.failed(fmt.Errorf("WebView2: no view: %#x", uint32(code)))
 			return
@@ -339,14 +357,14 @@ func (w *Window) start(env *object) error {
 		}
 		com(controller).call(1) // AddRef
 		w.native.controller = com(controller)
-		if err := w.lock(env2); err != nil {
+		if err := w.lock(); err != nil {
 			w.failed(err)
 		}
 	}))
 }
 
 // lock closes every way out of the page, and only then loads it.
-func (w *Window) lock(env2 *object) error {
+func (w *Window) lock() error {
 	n := &w.native
 	if err := n.controller.call(ctlGetView, uintptr(unsafe.Pointer(&n.view))); err != nil {
 		return err
@@ -373,7 +391,7 @@ func (w *Window) lock(env2 *object) error {
 		settings.call(setDevTools, 0),
 		settings.call(setErrorPage, 0),
 		settings.call(setStatusBar, 0),
-		w.refuse(n.view, view4),
+		w.refuse(n.env, n.view, view4),
 	} {
 		if err != nil {
 			return err
@@ -383,13 +401,16 @@ func (w *Window) lock(env2 *object) error {
 	if err := n.controller.call(ctlPutVisible, 1); err != nil {
 		return err
 	}
+	if has, _, _ := getFocus.Call(); has == n.hwnd {
+		w.focus() // the window got it before there was a view
+	}
 	// The script has to be in place before the page loads.
 	return n.view.call(viewAddStartScript, uintptr(unsafe.Pointer(wide(w.startScript()))), newHandler(w.id, func(code, _ uintptr) {
 		err := error(nil)
 		if int32(code) < 0 {
 			err = fmt.Errorf("WebView2: no start script: %#x", uint32(code))
 		} else if find(w.id) != nil {
-			err = w.load(env2)
+			err = w.load()
 		}
 		if err != nil {
 			w.failed(err)
@@ -398,8 +419,8 @@ func (w *Window) lock(env2 *object) error {
 }
 
 // refuse answers what the page may ask of its window: to leave, new windows,
-// permissions and downloads. view4 is view's ICoreWebView2_4.
-func (w *Window) refuse(view, view4 *object) error {
+// permissions and downloads. view4 is view's ICoreWebView2_4, env has to outlive view.
+func (w *Window) refuse(env, view, view4 *object) error {
 	var token int64
 	on := func(o *object, method int, f func(args *object)) error {
 		return o.call(method, newHandler(w.id, func(_, args uintptr) { f(com(args)) }), uintptr(unsafe.Pointer(&token)))
@@ -410,8 +431,13 @@ func (w *Window) refuse(view, view4 *object) error {
 		}
 	}
 	return errors.Join(
+		// A cancelled navigation leaves the page where it is. But WebView2 may send its
+		// GET while it still asks (says its reference), with our cookie if the address
+		// has our host name. So the request itself is answered here as well.
 		on(view, viewAddNavigation, navigation),
 		on(view, viewAddFrameNav, navigation),
+		view.call(viewAddRequestFilter, uintptr(unsafe.Pointer(wide("*"))), documents),
+		on(view, viewAddRequest, func(args *object) { w.answer(env, args) }),
 		// Handled, and no window of ours. The policy of internal/loopback stops the page
 		// before this: here WebView2 may already have sent the new window's request.
 		on(view, viewAddNewWindow, func(args *object) { args.call(winPutHandled, 1) }),
@@ -420,9 +446,29 @@ func (w *Window) refuse(view, view4 *object) error {
 	)
 }
 
-func (w *Window) load(env2 *object) error {
+// answer lets the request for a document go to our own server only. Any other gets an
+// empty 403 and doesn't reach the network.
+func (w *Window) answer(env, args *object) {
+	var request, response *object
+	if args.call(reqGetRequest, uintptr(unsafe.Pointer(&request))) == nil && request != nil {
+		defer request.release()
+		if w.navigate(request.text(argsGetURI)) {
+			return
+		}
+	}
+	err := env.call(envCreateResponse, 0, 403, uintptr(unsafe.Pointer(wide("Refused"))), uintptr(unsafe.Pointer(wide(""))), uintptr(unsafe.Pointer(&response)))
+	if err == nil {
+		defer response.release()
+		err = args.call(reqPutResponse, uintptr(unsafe.Pointer(response)))
+	}
+	if err != nil {
+		w.failed(err) // nothing holds the page back then
+	}
+}
+
+func (w *Window) load() error {
 	var request *object
-	if err := env2.call(env2CreateRequest, uintptr(unsafe.Pointer(wide(w.Page.Origin+"/"))), uintptr(unsafe.Pointer(wide("GET"))), 0,
+	if err := w.native.env.call(env2CreateRequest, uintptr(unsafe.Pointer(wide(w.Page.Origin+"/"))), uintptr(unsafe.Pointer(wide("GET"))), 0,
 		uintptr(unsafe.Pointer(wide(loopback.BootHeader+": "+w.Page.Boot))), uintptr(unsafe.Pointer(&request))); err != nil {
 		return err
 	}
@@ -459,6 +505,13 @@ func (w *Window) fit() {
 	w.native.controller.call(ctlPutBounds, uintptr(unsafe.Pointer(&r)))
 }
 
+// focus passes the keyboard on from the window to its page.
+func (w *Window) focus() {
+	if w.native.controller != nil {
+		w.native.controller.call(ctlMoveFocus, 0) // COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC
+	}
+}
+
 func (w *Window) run(script string) {
 	if w.native.view == nil {
 		w.native.waiting = append(w.native.waiting, script)
@@ -477,6 +530,8 @@ func (w *Window) end() {
 		n.controller.release()
 		n.controller, n.view = nil, nil
 	}
+	n.env.release()
+	n.env = nil
 	handlers.Range(func(h, id any) bool {
 		if id == w.id {
 			// WebView2 may still hold it for a moment.

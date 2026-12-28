@@ -80,6 +80,7 @@ func keepLog(t *testing.T) *log {
 type answers struct {
 	mu   sync.Mutex
 	next int
+	dead bool // the page has stopped answering
 	wait map[string]chan string
 	load chan struct{} // one for each time a page has loaded
 }
@@ -129,6 +130,7 @@ func (a *answers) ask(t *testing.T, w *Window, body string) string {
 	case got := <-c:
 		return got
 	case <-time.After(20 * time.Second):
+		a.dead = true
 		t.Fatalf("no answer to %s", body)
 		return ""
 	}
@@ -389,6 +391,9 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 				t.Errorf("the browser opened %q", <-a.opened)
 			}
 		})
+		if a.dead { // no later answer would mean anything
+			t.FailNow()
+		}
 	}
 	for _, r := range site.take() { // a late one
 		t.Errorf("the website had a visit: %s %s %v", r.Method, r.URL, r.Header)
@@ -617,7 +622,22 @@ func TestPageCanWork(t *testing.T) {
 	a.want("secure context", "return isSecureContext && !!crypto.subtle", "true")
 
 	a.want("clock format", "return host.hourCycle", "h23")
-	if runtime.GOOS != "windows" {
+	switch runtime.GOOS {
+	case "darwin":
+		// The system starts WebKit's processes, without our TZ: they have its own zone.
+		file, err := os.Readlink("/etc/localtime")
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, err := time.LoadLocation(file[strings.Index(file, "zoneinfo/")+len("zoneinfo/"):])
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, east := time.Now().In(at).Zone()
+		if got := a.main("return new Date().getTimezoneOffset()"); got != fmt.Sprint(-east/60) && got != "-540" {
+			t.Errorf("time zone: %s, want that of %s (%d) or of TZ (-540)", got, at, -east/60)
+		}
+	case "linux":
 		a.want("time zone", "return Intl.DateTimeFormat().resolvedOptions().timeZone+new Date(0).getTimezoneOffset()", zone+"-540")
 	}
 	got := a.main("const p = new Promise(yes => addEventListener('workfort:hour-cycle', e => yes(e.detail.hourCycle), {once: true})); window.clock = p; return 'listening'")

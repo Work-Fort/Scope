@@ -9,6 +9,25 @@
 
 static NSString *text(const char *s) { return [NSString stringWithUTF8String:s]; }
 
+// WebKit's switches for features. Not in its public headers: see no_script_paste.
+@interface WKPreferences (WFFeatures)
++ (NSArray *)_features;
+- (void)_setEnabled:(BOOL)value forFeature:(id)feature;
+@end
+
+// no_script_paste makes WebKit refuse a script that reads the clipboard. By default a
+// script that runs after a click opens a menu with Paste, and the page's process stands
+// still until the user has answered. The user's own Cmd+V doesn't need this. Without the
+// switch (before macOS 13.3) WebKit's menu stays: a read still takes the user's choice.
+static void no_script_paste(WKPreferences *preferences) {
+	if (![WKPreferences respondsToSelector:@selector(_features)] || ![preferences respondsToSelector:@selector(_setEnabled:forFeature:)])
+		return;
+	for (id feature in [WKPreferences _features]) {
+		if ([[feature valueForKey:@"key"] isEqual:@"DOMPasteAccessRequestsEnabled"])
+			[preferences _setEnabled:NO forFeature:feature];
+	}
+}
+
 // WFWindow is one window with its WebView, and all that the WebView may ask.
 @interface WFWindow : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic) uintptr_t number;
@@ -90,6 +109,7 @@ void *wf_open(uintptr_t id, const char *title, int w, int h, const char *origin,
 		// A store of its own, in memory: other cookies, other processes.
 		configuration.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
 		configuration.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+		no_script_paste(configuration.preferences);
 		// No addScriptMessageHandler and no setURLSchemeHandler: see webview.go.
 		[configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:text(script) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
 
