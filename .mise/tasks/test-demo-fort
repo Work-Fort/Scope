@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Vet and test the demo fort (go/demo-fort), without starting its services"
+set -euo pipefail
+
+cd go/demo-fort
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+  printf 'not formatted with gofmt:\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+go vet ./...
+go test -race -count=1 ./...

@@ -148,7 +148,7 @@
     {"file": "web/shell/src/lib/ceremony.ts", "call": "getOrigins: getJson(`/forts/${encodeURIComponent(fort)}/api/ceremony-origins`)", "types": ["ListCeremonyOriginsResponse"]},
     {"file": "web/shell/src/lib/flow-stream.ts", "call": "openFlowStream: newWebSocket(`${scheme}//${window.location.host}/forts/${encodeURIComponent(fort)}/ws/flow${path}`)", "types": ["NotificationKeepalive", "CeremonyStatusChanged@web/shell/src/stores/ceremony.ts", "ProjectProvisioningProgressEvent@web/shell/src/projects/follow.ts"]},
     {"file": "web/shell/src/lib/commands.ts", "call": "getJson: window.fetch(url)", "none": "Helper: its callers are listed on their own."},
-    {"file": "web/shell/src/lib/commands.ts", "call": "quotas: getJson(`${apiBase(fort, 'allot')}/pools`, 'Allot', signal)", "types": ["ListPoolsResponse", "QuotaPool", "QuotaWindow"]},
+    {"file": "web/shell/src/lib/commands.ts", "call": "quotas: getJson(`${apiBase(fort, svc?.name ?? 'supply-depot')}/pools`, 'Supply Depot', signal)", "types": ["ListPoolsResponse", "QuotaPool", "QuotaWindow"]},
     {"file": "web/shell/src/lib/commands.ts", "call": "workitem: getJson(itemsUrl(fort, query.trim(), 15), 'Flow', signal)", "types": ["WorkItemRow"]},
     {"file": "web/shell/src/lib/commands.ts", "call": "workitem: getJson(itemsUrl(fort, query, 1), 'Flow', signal)", "types": ["WorkItemRow"]},
     {"file": "web/shell/src/lib/commands.ts", "call": "fetchList: getJson(url, label, signal)", "none": "Helper: its callers are listed on their own."},

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the release-candidate APK for Google Play screenshots: the app of the Play bundle, as an APK (docs/play-store-screenshots.md)"
+set -euo pipefail
+
+: "${SCOPE_VERSION:?set it to the candidate, vX.Y.Z-rc.N}"
+version=${SCOPE_VERSION#v}
+if ! [[ $version =~ ^[0-9]+\.[0-9]{1,3}\.[0-9]{1,3}-rc\.[0-9]+$ ]]; then
+  echo "SCOPE_VERSION must be vX.Y.Z-rc.N; got '$version'." >&2
+  exit 1
+fi
+
+if [ "${WORKFORT_TEST_KEY:-}" = 1 ]; then
+  # A new key for each build: uninstall the last candidate before installing this one.
+  temp=$(mktemp -d)
+  trap 'rm -rf "$temp"' EXIT
+  export WORKFORT_KEYSTORE=$temp/test.jks WORKFORT_KEYSTORE_PASSWORD=test-only WORKFORT_KEY_ALIAS=test WORKFORT_KEY_PASSWORD=test-only
+  keytool -genkeypair -keystore "$WORKFORT_KEYSTORE" -storepass test-only -keypass test-only -alias test \
+    -keyalg RSA -keysize 2048 -validity 60 -dname CN=test 2>/dev/null
+fi
+: "${WORKFORT_KEYSTORE:?set it to the signing keystore file, or WORKFORT_TEST_KEY=1}"
+: "${WORKFORT_KEYSTORE_PASSWORD:?}" "${WORKFORT_KEY_ALIAS:?}" "${WORKFORT_KEY_PASSWORD:?}"
+# Gradle resolves a relative path from its own project folder.
+WORKFORT_KEYSTORE=$(realpath -e "$WORKFORT_KEYSTORE")
+export WORKFORT_KEYSTORE
+
+if [ "${WORKFORT_WEB_BUILT:-}" != 1 ]; then
+  (cd web && pnpm install --frozen-lockfile && pnpm --filter @workfort/shell build)
+fi
+# As build:go-android-play, so the pictures show the app that goes to the store.
+(cd android && ./gradlew --console=plain assembleRelease -PworkfortReplaces=true -PworkfortStore=play \
+  -PworkfortVersion="$version" -PworkfortAbis="${WORKFORT_ABIS:-arm64-v8a,armeabi-v7a,x86_64}")
+
+apk=android/app/build/outputs/apk/release/app-release.apk
+tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1 | xargs dirname)
+"$tools/apksigner" verify "$apk"
+"$tools/zipalign" -c -P 16 4 "$apk"
+# Read the whole answer first: grep -q would end aapt2 early, which pipefail reports as a failure.
+badging=$("$tools/aapt2" dump badging "$apk")
+grep -q "^package: name='app.workfort.android' .*versionName='$version'" <<<"$badging"
+if grep -q '^application-debuggable' <<<"$badging"; then
+  echo "The candidate is debuggable." >&2
+  exit 1
+fi
+out=dist/android-rc
+mkdir -p "$out"
+cp "$apk" "$out/workfort-$version.apk"
+(cd "$out" && sha256sum "workfort-$version.apk" | tee "workfort-$version.apk.sha256")
+echo "Built $out/workfort-$version.apk"
