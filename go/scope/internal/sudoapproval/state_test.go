@@ -260,6 +260,37 @@ func TestToastsOfferApproveOnlyForWhatTheyShowInFull(t *testing.T) {
 	}
 }
 
+// The frame that the root service sends for a command that powers off the machine.
+func TestPowerWarningNeedsReview(t *testing.T) {
+	const warning = "This command powers off the machine and sets an alarm to wake it: `/usr/bin/rtcwake -m off -s 60`"
+	line, err := json.Marshal(map[string]any{"type": "request", "id": "1", "requester": "bot", "cwd": "/",
+		"executable": "/usr/bin/rtcwake", "argv": []string{"/usr/bin/rtcwake", "-m", "off", "-s", "60"},
+		"warnings": []string{warning}, "inline_approve": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := new(requestFrame)
+	if !decodeFrame(line, f) {
+		t.Fatal("not read")
+	}
+	toast := requestToast(f, nil)
+	if offersApprove(toast) || !strings.HasSuffix(toast.Body, "\nThere is a warning.") {
+		t.Errorf("%+v", toast)
+	}
+	a := connected()
+	a.request(f)
+	if a.answer("1", true, true) == nil {
+		t.Error("approved on the notification")
+	}
+	if got := a.detail("1").WarningTexts; !slices.Equal(got, []string{warning}) {
+		t.Errorf("Review shows %q", got)
+	}
+	a.openView(review("1"), true)
+	if err := a.answer("1", true, false); err != nil {
+		t.Errorf("not approved in Review: %v", err)
+	}
+}
+
 func TestToastsShowHiddenCharacters(t *testing.T) {
 	f := frame("1")
 	f.InlineApprove = false
