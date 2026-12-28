@@ -2,11 +2,11 @@ use chrono::Utc;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 use crate::domain::{
-    Fort, Notification, NotificationLevel, ServiceConfig, SourceChannel, Store, StoredOidcSession,
-    Urgency,
+    Fort, Notification, NotificationLevel, Owner, ServiceConfig, SourceChannel, Store,
+    StoredOidcSession, Urgency,
 };
 
-use super::SqliteStore;
+use super::{SqlitePool, SqliteStore};
 
 async fn mem_store() -> SqliteStore {
     SqliteStore::open(":memory:").await.unwrap()
@@ -755,5 +755,59 @@ async fn a_database_limited_to_two_urgencies_is_opened_without_losing_rows() {
             ]
         );
         store.pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn owners_share_nothing() {
+    let store = SqliteStore::open(":memory:").await.unwrap();
+    crate::infra::owner_tests::owners_share_nothing(&store).await;
+}
+
+/// A database from before owners existed: everything in it stays with the
+/// default owner, and no user sees it.
+#[tokio::test]
+async fn rows_from_before_owners_belong_to_the_default_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scope.db");
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    for sql in [
+        include_str!("../../../migrations/sqlite/001_initial.sql"),
+        include_str!("../../../migrations/sqlite/003_notification_cursors.sql"),
+        "INSERT INTO notifications (service, title, urgency) VALUES ('flow', 'old', 'passive'); \
+         INSERT INTO preferences VALUES ('flow', 'mute'); \
+         INSERT INTO notification_cursors VALUES ('home', 'flow', 7)",
+    ] {
+        for stmt in sql.split(';').filter(|s| !s.trim().is_empty()) {
+            sqlx::query(stmt).execute(&pool).await.unwrap();
+        }
+    }
+    pool.close().await;
+
+    // The second time, there is nothing left to migrate.
+    for _ in 0..2 {
+        let store = SqliteStore::open(path.to_str().unwrap()).await.unwrap();
+        let list = store.list_notifications(10, None).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "old");
+        let level = store.get_preference("flow").await.unwrap();
+        assert_eq!(level, NotificationLevel::Mute);
+        let cursor = store.get_notification_cursor("home", "flow").await;
+        assert_eq!(cursor.unwrap(), 7);
+
+        let user = store.for_owner(Owner::user("u1", "home").unwrap());
+        assert!(user.list_notifications(10, None).await.unwrap().is_empty());
+        assert_eq!(user.unread_count().await.unwrap(), 0);
+        let level = user.get_preference("flow").await.unwrap();
+        assert_eq!(level, NotificationLevel::AllowUrgent);
+        let cursor = user.get_notification_cursor("home", "flow").await;
+        assert_eq!(cursor.unwrap(), 0);
+        store.close().await;
     }
 }

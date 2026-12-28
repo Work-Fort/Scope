@@ -1,15 +1,18 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
 use crate::domain::{
-    Fort, Notification, NotificationLevel, ServiceConfig, SourceChannel, Store, StoredOidcSession,
-    Urgency, SHARKFIN_SERVICE,
+    Fort, Notification, NotificationLevel, Owner, ServiceConfig, SourceChannel, Store,
+    StoredOidcSession, Urgency, SHARKFIN_SERVICE,
 };
 use crate::Error;
 
 pub struct SqliteStore {
     pool: SqlitePool,
+    owner: Owner,
 }
 
 impl SqliteStore {
@@ -95,6 +98,7 @@ impl SqliteStore {
             }
         }
         open_urgency_column(&pool).await?;
+        add_owner_columns(&pool).await?;
 
         // Name and UUID matches are separate OR arms, so each gets an index.
         for stmt in [
@@ -108,7 +112,10 @@ impl SqliteStore {
 
         mark_unsourced_sharkfin_read(&pool).await?;
 
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            owner: Owner::default(),
+        })
     }
 }
 
@@ -128,6 +135,26 @@ async fn open_urgency_column(pool: &SqlitePool) -> Result<(), Error> {
     for stmt in
         include_str!("../../../migrations/sqlite/004_notification_urgency_open.sql").split(';')
     {
+        if !stmt.trim().is_empty() {
+            sqlx::query(stmt).execute(&mut *tx).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Databases from before owners existed hold one user's rows: give them to the
+/// default owner, once.
+async fn add_owner_columns(pool: &SqlitePool) -> Result<(), Error> {
+    let owned =
+        sqlx::query("SELECT 1 FROM pragma_table_info('notifications') WHERE name = 'user_id'")
+            .fetch_optional(pool)
+            .await?;
+    if owned.is_some() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    for stmt in include_str!("../../../migrations/sqlite/005_owners.sql").split(';') {
         if !stmt.trim().is_empty() {
             sqlx::query(stmt).execute(&mut *tx).await?;
         }
@@ -203,6 +230,13 @@ fn str_to_level(s: &str) -> NotificationLevel {
 
 #[async_trait]
 impl Store for SqliteStore {
+    fn for_owner(&self, owner: Owner) -> Arc<dyn Store> {
+        Arc::new(Self {
+            pool: self.pool.clone(),
+            owner,
+        })
+    }
+
     async fn ping(&self) -> crate::domain::ports::Result<()> {
         sqlx::query("SELECT 1").execute(&self.pool).await?;
         Ok(())
@@ -326,8 +360,9 @@ impl Store for SqliteStore {
         let created = n.created_at.to_rfc3339();
         let row = sqlx::query(
             "INSERT INTO notifications \
-             (service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+             (service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid, \
+              user_id, fort) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
         .bind(&n.service)
         .bind(&n.title)
@@ -338,6 +373,8 @@ impl Store for SqliteStore {
         .bind(n.source_id)
         .bind(&n.source_channel)
         .bind(&n.source_channel_uuid)
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
         .fetch_one(&self.pool)
         .await?;
 
@@ -350,10 +387,12 @@ impl Store for SqliteStore {
     ) -> crate::domain::ports::Result<Option<i64>> {
         let row = sqlx::query(
             "INSERT INTO notifications \
-             (service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid) \
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 \
+             (service, title, body, urgency, route, created_at, source_id, source_channel, source_channel_uuid, \
+              user_id, fort) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11 \
              WHERE NOT EXISTS ( \
-                 SELECT 1 FROM notifications WHERE service = ?1 AND source_id = ?7 \
+                 SELECT 1 FROM notifications WHERE user_id = ?10 AND fort = ?11 \
+                 AND service = ?1 AND source_id = ?7 \
                  AND (source_channel_uuid = ?9 \
                       OR ((source_channel_uuid IS NULL OR ?9 IS NULL) \
                           AND source_channel IS ?8 AND created_at = ?6))) \
@@ -368,6 +407,8 @@ impl Store for SqliteStore {
         .bind(n.source_id)
         .bind(&n.source_channel)
         .bind(&n.source_channel_uuid)
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
         .fetch_optional(&self.pool)
         .await?;
 
@@ -383,19 +424,25 @@ impl Store for SqliteStore {
             sqlx::query(
                 "SELECT id, service, title, body, urgency, route, read, created_at, \
                  source_id, source_channel, source_channel_uuid \
-                 FROM notifications WHERE id < ? ORDER BY id DESC LIMIT ?",
+                 FROM notifications WHERE user_id = ?3 AND fort = ?4 \
+                 AND id < ?1 ORDER BY id DESC LIMIT ?2",
             )
             .bind(bid)
             .bind(limit)
+            .bind(self.owner.user_id())
+            .bind(self.owner.fort())
             .fetch_all(&self.pool)
             .await?
         } else {
             sqlx::query(
                 "SELECT id, service, title, body, urgency, route, read, created_at, \
                  source_id, source_channel, source_channel_uuid \
-                 FROM notifications ORDER BY id DESC LIMIT ?",
+                 FROM notifications WHERE user_id = ?2 AND fort = ?3 \
+                 ORDER BY id DESC LIMIT ?1",
             )
             .bind(limit)
+            .bind(self.owner.user_id())
+            .bind(self.owner.fort())
             .fetch_all(&self.pool)
             .await?
         };
@@ -410,35 +457,54 @@ impl Store for SqliteStore {
         let rows = sqlx::query(
             "SELECT id, service, title, body, urgency, route, read, created_at, \
              source_id, source_channel, source_channel_uuid \
-             FROM notifications WHERE read = 0 AND urgency = 'critical' \
-             ORDER BY id DESC LIMIT ?",
+             FROM notifications WHERE user_id = ?2 AND fort = ?3 \
+             AND read = 0 AND urgency = 'critical' \
+             ORDER BY id DESC LIMIT ?1",
         )
         .bind(limit)
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.iter().map(notification_from_row).collect())
     }
 
     async fn unread_count(&self) -> crate::domain::ports::Result<i64> {
-        let row = sqlx::query("SELECT COUNT(*) as cnt FROM notifications WHERE read = 0")
-            .fetch_one(&self.pool)
-            .await?;
+        let row = sqlx::query(
+            "SELECT COUNT(*) as cnt FROM notifications \
+             WHERE user_id = ?1 AND fort = ?2 AND read = 0",
+        )
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
+        .fetch_one(&self.pool)
+        .await?;
         Ok(row.get::<i64, _>("cnt"))
     }
 
     async fn mark_read(&self, up_to_id: i64) -> crate::domain::ports::Result<()> {
-        sqlx::query("UPDATE notifications SET read = 1 WHERE id <= ? AND read = 0 AND urgency <> 'critical'")
-            .bind(up_to_id)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE notifications SET read = 1 \
+             WHERE user_id = ?2 AND fort = ?3 \
+             AND id <= ?1 AND read = 0 AND urgency <> 'critical'",
+        )
+        .bind(up_to_id)
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
     async fn mark_one_read(&self, id: i64) -> crate::domain::ports::Result<bool> {
-        let res = sqlx::query("UPDATE notifications SET read = 1 WHERE id = ? AND read = 0")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        let res = sqlx::query(
+            "UPDATE notifications SET read = 1 \
+             WHERE user_id = ?2 AND fort = ?3 AND id = ?1 AND read = 0",
+        )
+        .bind(id)
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
+        .execute(&self.pool)
+        .await?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -449,10 +515,13 @@ impl Store for SqliteStore {
     ) -> crate::domain::ports::Result<Vec<i64>> {
         let rows = sqlx::query(
             "UPDATE notifications SET read = 1 \
-             WHERE read = 0 AND service = ?1 AND source_id = ?2 RETURNING id",
+             WHERE user_id = ?3 AND fort = ?4 \
+             AND read = 0 AND service = ?1 AND source_id = ?2 RETURNING id",
         )
         .bind(service)
         .bind(source_id)
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|r| r.get("id")).collect())
@@ -466,7 +535,8 @@ impl Store for SqliteStore {
     ) -> crate::domain::ports::Result<Vec<i64>> {
         let rows = sqlx::query(
             "UPDATE notifications SET read = 1 \
-             WHERE read = 0 AND service = ?1 \
+             WHERE user_id = ?5 AND fort = ?6 \
+               AND read = 0 AND service = ?1 \
                AND source_id IS NOT NULL AND source_id <= ?2 \
                AND ((?3 IS NOT NULL AND source_channel_uuid = ?3) \
                     OR ((?3 IS NULL OR source_channel_uuid IS NULL) AND source_channel = ?4)) \
@@ -476,6 +546,8 @@ impl Store for SqliteStore {
         .bind(up_to_source_id)
         .bind(channel.uuid)
         .bind(channel.name)
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
         .fetch_all(&self.pool)
         .await?;
         let mut ids: Vec<i64> = rows.into_iter().map(|r| r.get("id")).collect();
@@ -487,10 +559,15 @@ impl Store for SqliteStore {
         &self,
         service: &str,
     ) -> crate::domain::ports::Result<NotificationLevel> {
-        let row = sqlx::query("SELECT level FROM preferences WHERE service = ?")
-            .bind(service)
-            .fetch_optional(&self.pool)
-            .await?;
+        let row = sqlx::query(
+            "SELECT level FROM preferences \
+             WHERE user_id = ?2 AND fort = ?3 AND service = ?1",
+        )
+        .bind(service)
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
+        .fetch_optional(&self.pool)
+        .await?;
         match row {
             Some(r) => Ok(str_to_level(r.get("level"))),
             None => Ok(NotificationLevel::AllowUrgent),
@@ -502,11 +579,17 @@ impl Store for SqliteStore {
         service: &str,
         level: NotificationLevel,
     ) -> crate::domain::ports::Result<()> {
-        sqlx::query("INSERT OR REPLACE INTO preferences (service, level) VALUES (?, ?)")
-            .bind(service)
-            .bind(level_to_str(level))
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "INSERT INTO preferences (user_id, fort, service, level) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (user_id, fort, service) DO UPDATE SET level = excluded.level",
+        )
+        .bind(self.owner.user_id())
+        .bind(self.owner.fort())
+        .bind(service)
+        .bind(level_to_str(level))
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -570,8 +653,9 @@ impl Store for SqliteStore {
             .bind(fort_name)
             .execute(&self.pool)
             .await?;
-        sqlx::query("DELETE FROM notification_cursors WHERE fort_name = ?")
+        sqlx::query("DELETE FROM notification_cursors WHERE fort_name = ? AND user_id = ?")
             .bind(fort_name)
+            .bind(self.owner.user_id())
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -598,7 +682,7 @@ impl Store for SqliteStore {
         fort_name: &str,
         service: &str,
     ) -> crate::domain::ports::Result<i64> {
-        if service == SHARKFIN_SERVICE {
+        if service == SHARKFIN_SERVICE && self.owner.is_default() {
             return Ok(self
                 .get_oidc_session(fort_name)
                 .await?
@@ -606,10 +690,11 @@ impl Store for SqliteStore {
         }
         let row = sqlx::query(
             "SELECT last_notification_id FROM notification_cursors \
-             WHERE fort_name = ? AND service = ?",
+             WHERE fort_name = ? AND service = ? AND user_id = ?",
         )
         .bind(fort_name)
         .bind(service)
+        .bind(self.owner.user_id())
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map_or(0, |r| r.get("last_notification_id")))
@@ -621,18 +706,19 @@ impl Store for SqliteStore {
         service: &str,
         last_id: i64,
     ) -> crate::domain::ports::Result<()> {
-        if service == SHARKFIN_SERVICE {
+        if service == SHARKFIN_SERVICE && self.owner.is_default() {
             return self.update_last_notification_id(fort_name, last_id).await;
         }
         sqlx::query(
-            "INSERT INTO notification_cursors (fort_name, service, last_notification_id) \
-             VALUES (?, ?, ?) \
-             ON CONFLICT (fort_name, service) DO UPDATE SET \
+            "INSERT INTO notification_cursors (fort_name, service, last_notification_id, user_id) \
+             VALUES (?, ?, ?, ?) \
+             ON CONFLICT (user_id, fort_name, service) DO UPDATE SET \
              last_notification_id = MAX(last_notification_id, excluded.last_notification_id)",
         )
         .bind(fort_name)
         .bind(service)
         .bind(last_id)
+        .bind(self.owner.user_id())
         .execute(&self.pool)
         .await?;
         Ok(())

@@ -81,7 +81,8 @@ async fn recorder(sink: Option<String>, bounce: bool) -> (String, Log) {
                 }
                 "/v1/token" => Json(json!({ "token": "jwt-alice" })).into_response(),
                 "/v1/get-session" => {
-                    Json(json!({ "session": {}, "user": { "role": "admin" } })).into_response()
+                    Json(json!({ "session": {}, "user": { "id": "u1", "role": "admin" } }))
+                        .into_response()
                 }
                 _ => "ok".into_response(),
             }
@@ -158,14 +159,13 @@ async fn world(passport_known: bool, passport_bounces: bool) -> World {
     let state = Arc::new(AppState {
         store,
         discovery,
-        notify_tx: broadcast::channel(4).0,
-        read_tx: broadcast::channel(4).0,
         services_tx: broadcast::channel(4).0,
-        badges: Default::default(),
-        badge_tx: broadcast::channel(4).0,
+        users: Default::default(),
         proxy: ProxyHandler::new(),
         tokens: Default::default(),
         passport_urls: Mutex::new(passport_urls),
+        sign_in: crate::routes::proxy::sign_in_client(),
+        public_origin: None,
         metrics: Default::default(),
     });
     World {

@@ -11,8 +11,10 @@ use tower_http::services::{ServeDir, ServeFile};
 mod metrics;
 mod notifications;
 mod routes;
+mod session;
 mod state;
 mod tokens;
+mod users;
 
 use state::AppState;
 
@@ -39,6 +41,8 @@ async fn main() {
     // Sign-in services set in the config; Pylon never overrides these.
     let configured_passports = config.passport_urls();
 
+    let public_origin = config.public_origin.clone();
+
     // Seed forts from config into store
     for fort in config.into_forts() {
         if let Err(e) = store.upsert_fort(&fort).await {
@@ -46,10 +50,7 @@ async fn main() {
         }
     }
 
-    // Create discovery and notification broadcast
     let discovery = Arc::new(scope_core::infra::discovery::ServiceDiscovery::new());
-    let (notify_tx, _) = broadcast::channel(256);
-    let (read_tx, _) = broadcast::channel(256);
     let (services_tx, _) = broadcast::channel::<Vec<scope_core::domain::TrackedService>>(16);
 
     let proxy = scope_core::infra::proxy::ProxyHandler::new();
@@ -57,14 +58,13 @@ async fn main() {
     let state = Arc::new(AppState {
         store,
         discovery,
-        notify_tx,
-        read_tx,
         services_tx,
-        badges: Default::default(),
-        badge_tx: tokio::sync::broadcast::channel(64).0,
+        users: Default::default(),
         proxy,
         tokens: Default::default(),
         passport_urls: Mutex::new(configured_passports.clone()),
+        sign_in: crate::routes::proxy::sign_in_client(),
+        public_origin,
         metrics: Default::default(),
     });
     state.metrics.set_store_up(state.store.ping().await.is_ok());
@@ -109,10 +109,6 @@ async fn main() {
                 std::process::exit(1);
             }
         };
-
-        // Notification streams for every service advertising a
-        // `notification_path`, reconciled as discovery changes.
-        notifications::start(Arc::clone(&state), fort.name.clone());
 
         let state_clone = Arc::clone(&state);
         let fort_clone = fort.clone();
@@ -270,3 +266,5 @@ fn build_app(state: Arc<AppState>, spa_dir: &str) -> Router {
 
 #[cfg(test)]
 mod app_tests;
+#[cfg(test)]
+mod isolation_tests;

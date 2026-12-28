@@ -19,13 +19,16 @@ const AUTH_SERVICE: &str = "auth";
 
 /// A client for sending the session cookie to the sign-in service. It never
 /// follows a redirect, so the cookie can't end up anywhere else.
-pub(super) fn sign_in_client() -> Option<reqwest::Client> {
+pub(crate) fn sign_in_client() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .timeout(SIGN_IN_TIMEOUT)
         .build()
-        .map_err(|e| log::error!("sign-in client: {e}"))
-        .ok()
+        .expect("sign-in client")
 }
+
+/// A sign-in service that takes longer than this counts as unavailable.
+const SIGN_IN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Exchange the request's session cookie for a JWT via Passport's /v1/token
 /// endpoint (Better Auth JWT plugin), without checking the cache, and cache it
@@ -35,11 +38,13 @@ pub async fn exchange_cookie_for_token(
     fort: &str,
     headers: &HeaderMap,
 ) -> Option<String> {
-    let cookie = headers.get("cookie")?.to_str().ok()?;
+    exchange_cookie(state, fort, headers.get("cookie")?.to_str().ok()?).await
+}
 
+async fn exchange_cookie(state: &AppState, fort: &str, cookie: &str) -> Option<String> {
     let auth_url = state.passport_urls.lock().await.get(fort).cloned()?;
-    let client = sign_in_client()?;
-    let resp = client
+    let resp = state
+        .sign_in
         .get(format!("{auth_url}/v1/token"))
         .header("cookie", cookie)
         .send()
@@ -61,10 +66,15 @@ pub async fn exchange_cookie_for_token(
 /// exchanged. `None` for a request without a cookie.
 async fn get_or_refresh_token(state: &AppState, fort: &str, headers: &HeaderMap) -> Option<String> {
     let cookie = headers.get("cookie")?.to_str().ok()?;
+    session_token(state, fort, cookie).await
+}
+
+/// The JWT of the session behind `cookie`, cached or newly exchanged.
+pub(crate) async fn session_token(state: &AppState, fort: &str, cookie: &str) -> Option<String> {
     let cached = state.tokens.lock().await.session(fort, cookie);
     match cached {
         Some(jwt) => Some(jwt),
-        None => exchange_cookie_for_token(state, fort, headers).await,
+        None => exchange_cookie(state, fort, cookie).await,
     }
 }
 
@@ -243,6 +253,21 @@ pub async fn proxy_handler(
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
 
+    // Signing out ends the user's shell connections and streams before the session
+    // goes, and again after, for a connection made in between.
+    let signing_out = if service_name == AUTH_SERVICE
+        && method == "POST"
+        && service_path.trim_end_matches('/') == "/v1/sign-out"
+    {
+        let cookie = req.headers().get("cookie").and_then(|v| v.to_str().ok());
+        let caller = crate::session::authenticate(&state, Some(&fort), req.headers()).await;
+        let owner = caller.ok().map(|c| c.owner);
+        state.end_user(owner.as_ref(), cookie).await;
+        Some((owner, cookie.map(str::to_string)))
+    } else {
+        None
+    };
+
     let query = query.as_deref();
     let auth = scope_core::infra::proxy::ForwardAuth {
         token: token.as_deref(),
@@ -288,6 +313,9 @@ pub async fn proxy_handler(
             )
             .await
     };
+    if let Some((owner, cookie)) = signing_out {
+        state.end_user(owner.as_ref(), cookie.as_deref()).await;
+    }
     match result {
         Ok(resp) => streamed_response(resp),
         Err(e) => proxy_failure(e.status(), e.to_string()),

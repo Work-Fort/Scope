@@ -12,6 +12,9 @@ pub enum Error {
     Database(#[from] sqlx::Error),
     #[error("config error: {0}")]
     Config(String),
+    /// A service refused the user's token (`401`).
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
     #[error("{0}")]
     Other(String),
 }
