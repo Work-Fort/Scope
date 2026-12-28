@@ -239,6 +239,8 @@ jobs:
         env:
           SCOPE_RUST_SERVER: ${{ github.workspace }}/target/debug/scope-server
         run: bash .mise/tasks/test-go-scope
+      - name: Demo fort for the store pictures
+        run: bash .mise/tasks/test-demo-fort
 
   go-desktop:
     name: Go desktop WebView host (${{ matrix.name }})
