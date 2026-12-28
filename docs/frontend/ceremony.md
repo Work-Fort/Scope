@@ -44,7 +44,7 @@ In the apps the shell runs on a local address and knows the fort's Pylon, sign-i
 
 Only Flow's answer to `GET /v1/ceremonies/{id}`. A link back, the window getting the focus, a `ceremony_status` frame and the deadline only make the shell ask again. Once a request has ended, no later answer changes it.
 
-The shell keeps nothing but the ID (`localStorage`), so that the request is there again after the system ended the app.
+The shell keeps nothing but the ID (with its [settings](./host-bridge.md#settings)), so that the request is there again after the system ended the app.
 
 Texts for `CeremonyErrorCode` are in `web/shell/src/lib/ceremony.ts`. Browsers report a cancellation, a timeout and often a wrong key alike, so the text for `CANCELLED` names all three. "Different key" is only shown for `WRONG_KEY`.
 

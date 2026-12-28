@@ -2,6 +2,7 @@ import { createSyncSignal } from '../lib/sync-signal';
 import { applyKnobs, parseKnobs, type RejectedKnob } from '@voidable/theme/knobs.js';
 import type { KnobName, SkinName, ThemeName } from '@voidable/theme/names';
 import knobsJson from '@voidable/theme/knobs.json';
+import { shellStorage } from '../lib/shell-storage';
 
 /**
  * Voidable look of the shell: the preset theme, the skin and the knobs.
@@ -9,7 +10,7 @@ import knobsJson from '@voidable/theme/knobs.json';
  * Layers, later wins:
  *   1. Voidable's defaults, with Scope's own preset ({@link DEFAULT_THEME});
  *   2. the fort theme (served by the fort; untrusted, so always parsed);
- *   3. the user's override (Settings > Theme), saved in localStorage.
+ *   3. the user's override (Settings > Theme), saved in the shell's settings.
  * A layer that names a preset starts over from that preset: its knobs are
  * changes on top of it, so knobs of the layers below no longer apply.
  *
@@ -131,7 +132,7 @@ export function resolveTheme(user: ThemeOverride | null, fort: unknown = null): 
 
 function load(): ThemeOverride | null {
   if (typeof window === 'undefined') return null;
-  const raw = localStorage.getItem(STORAGE_KEY);
+  const raw = shellStorage.getItem(STORAGE_KEY);
   if (!raw) return null;
   try {
     const { override } = sanitize(JSON.parse(raw));
@@ -162,8 +163,8 @@ export const canReset = () => userOverride() !== null;
 
 function persist(next: ThemeOverride | null): void {
   if (typeof window === 'undefined') return;
-  if (next) localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  else localStorage.removeItem(STORAGE_KEY);
+  if (next) shellStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  else shellStorage.removeItem(STORAGE_KEY);
 }
 
 function same(a: ThemeOverride | null, b: ThemeOverride | null): boolean {

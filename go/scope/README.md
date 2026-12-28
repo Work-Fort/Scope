@@ -31,6 +31,8 @@ loopback listener let in.
 `discovery`, `proxy`, `notify`) behind them. `TestNothingGoesAroundThePorts` in `internal/boundaries` fails on an
 import that goes around a port; a new adapter or entry point has to be named there.
 
+The contract between the shell and an app is `docs/frontend/host-bridge.md`.
+
 An app calls `native.Start`, then `Bootstrap` for every page it opens. It sends the `Boot` value once, as the
 `X-Workfort-Boot` header of the first request to `Origin`, and gives `Token` to the main page only, for the
 `X-Workfort-Loopback` header and the `workfort-token.<token>` WebSocket subprotocol. Never put either in a URL,

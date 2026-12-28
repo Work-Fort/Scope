@@ -113,6 +113,11 @@ func contract(t *testing.T, address string) {
 		}
 	}
 
+	check("no shell preferences", must(db.ShellPreferences(ctx)), map[string]string{})
+	ok(db.UpdateShellPreferences(ctx, map[string]*string{"wf-theme": ptr("dark"), "wf-clock": ptr("h12"), "gone": nil}))
+	ok(db.ForOwner(domain.Owner{UserID: "u", Fort: "f"}).UpdateShellPreferences(ctx, map[string]*string{"wf-theme": ptr("light"), "wf-clock": nil}))
+	check("shell preferences", must(db.ShellPreferences(ctx)), map[string]string{"wf-theme": "light"})
+
 	fort := domain.Fort{Name: "a", Local: true, Pylon: ptr("https://p"), Services: []domain.ServiceConfig{{URL: "http://s1"}, {URL: "http://s2"}}}
 	ok(db.UpsertFort(ctx, fort))
 	fort.Services = fort.Services[:1]

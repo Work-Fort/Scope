@@ -17,6 +17,7 @@ import { openFlowStream } from '../lib/flow-stream';
 import { createSyncSignal } from '../lib/sync-signal';
 import { decodeWire } from '../lib/wire';
 import { fortAddresses } from './services';
+import { shellStorage } from '../lib/shell-storage';
 
 export interface OpenCeremony {
   fort: string;
@@ -67,8 +68,8 @@ let session: Session | null = null;
 
 function remember(fort: string, id: string | null): void {
   try {
-    if (id) localStorage.setItem(KEY + fort, id);
-    else localStorage.removeItem(KEY + fort);
+    if (id) shellStorage.setItem(KEY + fort, id);
+    else shellStorage.removeItem(KEY + fort);
   } catch {
     // Without storage it isn't there after a restart; Flow still has it.
   }
@@ -185,7 +186,7 @@ export function restoreCeremony(fort: string): void {
   if (session) return;
   let id: string | null = null;
   try {
-    id = localStorage.getItem(KEY + fort);
+    id = shellStorage.getItem(KEY + fort);
   } catch {
     // Nothing was kept.
   }

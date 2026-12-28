@@ -3,7 +3,7 @@
  * view, e.g. `/forts/home/chat?channel=scope`) across quits and crashes, so the
  * next launch opens there instead of the first service.
  *
- * - Stored in `localStorage` (`wf-last-location-v1`) on every platform, and in
+ * - Stored in the shell's settings (`shell-storage.ts`, `wf-last-location-v1`) on every platform, and in
  *   the Tauri app also in a crash-safe file (`last-location.json`, written with
  *   an atomic rename by `src-tauri/src/last_location.rs`): WebKitGTK hard exits
  *   and Android process kills can drop `localStorage` writes.
@@ -14,6 +14,8 @@
  *   only need to keep their URL up to date with `history.pushState` /
  *   `replaceState` (docs/frontend/service-contract.md).
  */
+import { isTauri } from './host';
+import { shellStorage } from './shell-storage';
 
 export const LAST_LOCATION_STORAGE_KEY = 'wf-last-location-v1';
 
@@ -96,14 +98,10 @@ let current: LastLocation | null = null;
 
 function readLocalStorage(): LastLocation | null {
   try {
-    return parseLastLocation(window.localStorage.getItem(LAST_LOCATION_STORAGE_KEY));
+    return parseLastLocation(shellStorage.getItem(LAST_LOCATION_STORAGE_KEY));
   } catch {
     return null;
   }
-}
-
-function isTauri(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 }
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -111,7 +109,7 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return invoke<T>(cmd, args);
 }
 
-/** The saved location (after {@link hydrateLastLocation}, or from `localStorage`). */
+/** The saved location (after {@link hydrateLastLocation}, or from the shell's settings). */
 export function getLastLocation(): LastLocation | null {
   if (!current) current = readLocalStorage();
   return current;
@@ -145,8 +143,8 @@ export async function hydrateLastLocation(timeoutMs = 1500): Promise<void> {
 function store(next: LastLocation | null): void {
   current = next;
   try {
-    if (next) window.localStorage.setItem(LAST_LOCATION_STORAGE_KEY, JSON.stringify(next));
-    else window.localStorage.removeItem(LAST_LOCATION_STORAGE_KEY);
+    if (next) shellStorage.setItem(LAST_LOCATION_STORAGE_KEY, JSON.stringify(next));
+    else shellStorage.removeItem(LAST_LOCATION_STORAGE_KEY);
   } catch {
     // Storage full or disabled: the Tauri file still has it.
   }

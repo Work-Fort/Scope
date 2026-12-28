@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -263,6 +265,48 @@ func TestWrongStateEndsTheAttempt(t *testing.T) {
 	a.call(422, "open_external_url", map[string]string{"url": "file:///etc/passwd"})
 	a.call(200, "open_external_url", map[string]string{"url": "https://example.com"})
 	a.call(403, "sudo_approval_answer", nil)
+}
+
+// TestShellPreferences: the origin changes with each launch, and with it the page's own storage.
+func TestShellPreferences(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "scope.db")
+	a := launch(t, db)
+	if !slices.Contains(a.boot.Capabilities, "get_shell_preferences") || !slices.Contains(a.boot.Capabilities, "set_shell_preferences") {
+		t.Fatalf("native code is not told of them: %v", a.boot.Capabilities)
+	}
+	set := func(status int, changes string) {
+		t.Helper()
+		got, _, body := a.send("POST", "/_host/invoke", `{"command":"set_shell_preferences","args":{"changes":`+changes+`}}`, a.header())
+		if got != status {
+			t.Fatalf("%.80s: %d %q, want %d", changes, got, body, status)
+		}
+	}
+	want := func(want map[string]any) {
+		t.Helper()
+		if got := a.call(200, "get_shell_preferences", nil)["preferences"]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	want(map[string]any{})
+	set(200, `{"wf-theme":"light","wf-clock":"h23","wf-handedness":"left"}`)
+	set(200, `{"wf-clock":"h12","wf-handedness":null}`)
+	set(422, `{"wf-theme":"dark","big":"`+strings.Repeat("x", maxPreferenceValue+1)+`"}`)
+	set(422, `{"":"x"}`)
+	set(422, `{"wf-theme":1}`)
+
+	origin := a.boot.Origin
+	a.Close()
+	a = launch(t, db)
+	if a.boot.Origin == origin {
+		t.Fatal("the same origin again")
+	}
+	want(map[string]any{"wf-theme": "light", "wf-clock": "h12"})
+
+	h := a.header()
+	h.Del(loopback.TokenHeader)
+	if got, _, _ := a.send("POST", "/_host/invoke", `{"command":"get_shell_preferences"}`, h); got != 401 {
+		t.Errorf("without the page token: %d", got)
+	}
 }
 
 func TestTwoForts(t *testing.T) {

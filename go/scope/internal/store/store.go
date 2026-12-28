@@ -28,6 +28,10 @@ import (
 //go:embed migrations
 var migrations embed.FS
 
+// shellPreferences is a table that only the Go apps use, so it is not among the
+// shared migrations. The Rust apps ignore it.
+const shellPreferences = "CREATE TABLE IF NOT EXISTS shell_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+
 // DB is a domain.Store. Its SQL is written once, with numbered parameters
 // (?1), which Postgres spells $1.
 type DB struct {
@@ -54,6 +58,9 @@ func Open(ctx context.Context, address string) (*DB, error) {
 			return nil, dbErr(err)
 		}
 		err = s.migrateSQLite(ctx)
+	}
+	if err == nil {
+		_, err = s.db.ExecContext(ctx, shellPreferences)
 	}
 	if err != nil {
 		s.db.Close()
@@ -553,4 +560,31 @@ func (s *DB) UpdateNotificationCursor(ctx context.Context, fort, service string,
 		ON CONFLICT (user_id, fort_name, service) DO UPDATE SET last_notification_id = excluded.last_notification_id
 		WHERE notification_cursors.last_notification_id < excluded.last_notification_id`, fort, service, lastID, s.owner.UserID)
 	return err
+}
+
+func (s *DB) ShellPreferences(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	err := s.query(ctx, func(r *sql.Rows) error {
+		var k, v string
+		err := r.Scan(&k, &v)
+		out[k] = v
+		return err
+	}, "SELECT key, value FROM shell_preferences")
+	return out, err
+}
+
+func (s *DB) UpdateShellPreferences(ctx context.Context, changes map[string]*string) error {
+	return dbErr(s.inTx(ctx, func(tx *sql.Tx) error {
+		for k, v := range changes {
+			q, args := "DELETE FROM shell_preferences WHERE key = ?1", []any{k}
+			if v != nil {
+				q = "INSERT INTO shell_preferences (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+				args = append(args, *v)
+			}
+			if _, err := tx.ExecContext(ctx, s.sql(q), args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 }
