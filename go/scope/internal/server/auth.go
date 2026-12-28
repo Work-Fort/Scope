@@ -3,12 +3,9 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
-	"io"
-	"log/slog"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -16,7 +13,6 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
-	"github.com/Work-Fort/Scope/go/scope/internal/netx"
 )
 
 // Auth decides who a request is from and which token it gets. It is what the web
@@ -71,7 +67,7 @@ func (t cachedToken) fresh(now time.Time) bool {
 type CookieAuth struct {
 	fort       string
 	configured bool
-	client     *http.Client
+	verifier   SessionVerifier
 	flight     singleflight.Group
 	now        func() time.Time
 
@@ -83,8 +79,8 @@ type CookieAuth struct {
 
 // NewCookieAuth: signIn is the configured sign-in service; without one, the one
 // Pylon names is used.
-func NewCookieAuth(fort, signIn string) *CookieAuth {
-	return &CookieAuth{fort: fort, signIn: signIn, configured: signIn != "", client: netx.Client(15 * time.Second),
+func NewCookieAuth(fort, signIn string, v SessionVerifier) *CookieAuth {
+	return &CookieAuth{fort: fort, signIn: signIn, configured: signIn != "", verifier: v,
 		sessions: map[[32]byte]cachedToken{}, now: time.Now}
 }
 
@@ -105,56 +101,28 @@ func (a *CookieAuth) SignInFound(fort, url string) {
 	}
 }
 
-// ask calls the sign-in service with the caller's cookie. status 0: no answer.
-func (a *CookieAuth) ask(ctx context.Context, path, cookie string, out any) (status int) {
-	base := a.SignIn(a.fort)
-	if base == "" || cookie == "" {
-		return 0
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
-	if err != nil {
-		return 0
-	}
-	req.Header.Set("Cookie", cookie)
-	resp, err := a.client.Do(req)
-	if err != nil {
-		slog.Warn("sign-in service unreachable", "error", err)
-		return 0
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 == 2 && json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out) != nil {
-		return 0
-	}
-	return resp.StatusCode
-}
-
 func (a *CookieAuth) Session(ctx context.Context, fort string, h http.Header) (domain.Caller, error) {
 	cookie := h.Get("Cookie")
 	if fort != a.fort || cookie == "" {
 		return domain.Caller{}, domain.ErrSignedOut
 	}
-	var who struct {
-		Session json.RawMessage `json:"session"`
-		User    struct {
-			ID   string `json:"id"`
-			Role string `json:"role"`
-		} `json:"user"`
-	}
-	// A revoked session must not live on in its signed cache cookie.
-	status := a.ask(ctx, "/v1/get-session?disableCookieCache=true", cookie, &who)
-	refused := status == http.StatusUnauthorized || status == http.StatusForbidden
-	if status/100 != 2 && !refused {
+	signIn := a.SignIn(fort)
+	if signIn == "" {
 		return domain.Caller{}, domain.ErrUnavailable
 	}
-	owner, ok := domain.UserOwner(who.User.ID, fort)
-	if refused || !ok || !bytes.HasPrefix(who.Session, []byte("{")) {
+	id, role, err := a.verifier.Session(ctx, signIn, cookie)
+	if err != nil && !errors.Is(err, domain.ErrSignedOut) {
+		return domain.Caller{}, domain.ErrUnavailable
+	}
+	owner, ok := domain.UserOwner(id, fort)
+	if err != nil || !ok {
 		a.forget(cookie) // signed out or revoked: its token ends now
 		return domain.Caller{}, domain.ErrSignedOut
 	}
-	if who.User.Role == "" {
-		who.User.Role = "user"
+	if role == "" {
+		role = "user"
 	}
-	return domain.Caller{Owner: owner, Role: who.User.Role}, nil
+	return domain.Caller{Owner: owner, Role: role}, nil
 }
 
 func (a *CookieAuth) SignedOut(h http.Header) { a.forget(h.Get("Cookie")) }
@@ -188,23 +156,20 @@ func (a *CookieAuth) Token(ctx context.Context, fort string, h http.Header) stri
 }
 
 func (a *CookieAuth) exchange(ctx context.Context, key [32]byte, cookie string) string {
-	var answer struct {
-		Token string `json:"token"`
+	jwt, err := "", domain.ErrUnavailable
+	if signIn := a.SignIn(a.fort); signIn != "" {
+		jwt, err = a.verifier.Token(ctx, signIn, cookie)
 	}
-	status := a.ask(ctx, "/v1/token", cookie, &answer)
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if status/100 == 2 && answer.Token != "" {
-		t := cachedToken{answer.Token, now.Add(tokenLifetime), now}
+	if err == nil && jwt != "" {
+		t := cachedToken{jwt, now.Add(tokenLifetime), now}
 		a.insert(key, t, now)
 		return t.jwt
 	}
-	if status != 0 {
-		slog.Warn("token exchange failed", "status", status)
-	}
 	old := a.sessions[key]
-	if status == 0 || status >= 500 {
+	if err != nil && !errors.Is(err, domain.ErrSignedOut) {
 		if old.fresh(now) { // unreachable says nothing about the session
 			return old.jwt
 		}

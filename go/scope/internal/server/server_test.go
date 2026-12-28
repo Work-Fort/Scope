@@ -12,10 +12,23 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/discovery"
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/notify"
+	"github.com/Work-Fort/Scope/go/scope/internal/passport"
+	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
 	"github.com/Work-Fort/Scope/go/scope/internal/store"
 	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
+	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
+
+// testPorts has the real adapters.
+var testPorts = Ports{
+	Proxy:           proxy.New(proxy.DefaultLimits),
+	NewDiscovery:    func() Discovery { return discovery.New() },
+	Notifications:   func(s domain.Store) Subscriber { return &notify.Subscriber{Store: s} },
+	CeremonyOrigins: wire.CeremonyOrigins,
+}
 
 func setup(t *testing.T) (*testfort.Fort, *CookieAuth, *Server) {
 	f := testfort.New(t)
@@ -29,8 +42,8 @@ func setup(t *testing.T) (*testfort.Fort, *CookieAuth, *Server) {
 			t.Fatal(err)
 		}
 	}
-	a := NewCookieAuth("one", f.URL+"/passport")
-	s := New(Options{Store: db, Auth: a, Fort: "one", Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}})
+	a := NewCookieAuth("one", f.URL+"/passport", passport.New())
+	s := New(Options{Ports: testPorts, Store: db, Auth: a, Fort: "one", Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}})
 	s.refresh(context.Background(), "one", "")
 	return f, a, s
 }

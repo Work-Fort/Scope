@@ -13,11 +13,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/httpx"
 	"github.com/Work-Fort/Scope/go/scope/internal/netx"
 )
 
@@ -35,23 +36,7 @@ type Limits struct {
 
 var DefaultLimits = Limits{Connect: 10 * time.Second, Idle: 90 * time.Second, Response: 2 * time.Minute, UploadResponse: 15 * time.Minute}
 
-// drainIdle: stop discarding a refused body when the caller pauses this long.
-const drainIdle = 30 * time.Second
-
-// Target is where a request goes and which credentials go with it.
-type Target struct {
-	Base string
-	// Path is escaped, as it came; Query is passed on verbatim.
-	Path, Query string
-	// Bearer is the only Authorization the backend gets.
-	Bearer string
-	// SessionCookie passes the caller's session cookie on. Whoever has it can get
-	// a token for the user: only for the sign-in service. Only its answers may set
-	// cookies.
-	SessionCookie bool
-}
-
-func (t Target) url() (*url.URL, error) {
+func targetURL(t domain.ProxyTarget) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimRight(t.Base, "/") + t.Path)
 	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
 		return nil, errors.New("bad service address")
@@ -60,21 +45,10 @@ func (t Target) url() (*url.URL, error) {
 	return u, nil
 }
 
-// Error is a request that got no answer from the backend. Its text is for the
-// caller: no addresses, and no query, which can hold a signature.
-type Error struct {
-	Status int
-	Text   string
-	Cause  error
-}
-
-func (e *Error) Error() string { return e.Text }
-func (e *Error) Unwrap() error { return e.Cause }
-
 var (
-	errNoResponse = &Error{Status: http.StatusGatewayTimeout, Text: "timed out waiting for the backend's response"}
-	errStalled    = &Error{Status: http.StatusGatewayTimeout, Text: "upload stalled"}
-	errIdle       = &Error{Status: http.StatusGatewayTimeout, Text: "backend response stalled"}
+	errNoResponse = &domain.ProxyError{Status: http.StatusGatewayTimeout, Text: "timed out waiting for the backend's response"}
+	errStalled    = &domain.ProxyError{Status: http.StatusGatewayTimeout, Text: "upload stalled"}
+	errIdle       = &domain.ProxyError{Status: http.StatusGatewayTimeout, Text: "backend response stalled"}
 	errAbandoned  = errors.New("upload abandoned")
 )
 
@@ -129,7 +103,7 @@ func (c *uploadConn) Write(p []byte) (int, error) {
 
 // Do sends a request with a buffered body and returns the answer's head. The
 // body stops with an error when it stalls. Close it.
-func (p *Proxy) Do(ctx context.Context, method string, t Target, header http.Header, body []byte) (*http.Response, *Error) {
+func (p *Proxy) Do(ctx context.Context, method string, t domain.ProxyTarget, header http.Header, body []byte) (*http.Response, *domain.ProxyError) {
 	return p.send(ctx, p.stream, method, t, header, func(req *http.Request, cancel context.CancelCauseFunc) func() {
 		if len(body) > 0 {
 			req.Body = io.NopCloser(bytes.NewReader(body))
@@ -141,17 +115,17 @@ func (p *Proxy) Do(ctx context.Context, method string, t Target, header http.Hea
 	})
 }
 
-func (p *Proxy) send(ctx context.Context, tr *http.Transport, method string, t Target, header http.Header,
-	prepare func(*http.Request, context.CancelCauseFunc) (answered func())) (*http.Response, *Error) {
-	u, err := t.url()
+func (p *Proxy) send(ctx context.Context, tr *http.Transport, method string, t domain.ProxyTarget, header http.Header,
+	prepare func(*http.Request, context.CancelCauseFunc) (answered func())) (*http.Response, *domain.ProxyError) {
+	u, err := targetURL(t)
 	if err != nil {
-		return nil, &Error{http.StatusBadGateway, err.Error(), nil}
+		return nil, &domain.ProxyError{Status: http.StatusBadGateway, Text: err.Error()}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
 		cancel(nil)
-		return nil, &Error{http.StatusBadGateway, "bad request for the service", nil}
+		return nil, &domain.ProxyError{Status: http.StatusBadGateway, Text: "bad request for the service"}
 	}
 	req.URL = u // keeps the path's escaping
 	req.Header = outgoing(header, t, u)
@@ -161,11 +135,11 @@ func (p *Proxy) send(ctx context.Context, tr *http.Transport, method string, t T
 	if err != nil {
 		cause := context.Cause(ctx)
 		cancel(nil)
-		var ours *Error
+		var ours *domain.ProxyError
 		if errors.As(cause, &ours) {
 			return nil, ours
 		}
-		return nil, &Error{http.StatusBadGateway, "service unreachable", err}
+		return nil, &domain.ProxyError{Status: http.StatusBadGateway, Text: "service unreachable", Cause: err}
 	}
 	dropHop(resp.Header)
 	if !t.SessionCookie {
@@ -202,102 +176,26 @@ func (b *idleBody) Close() error {
 	return err
 }
 
-// Answer writes resp as it arrives and closes it. When the backend breaks off,
-// so does the answer: the caller must not take it for complete.
-func Answer(w http.ResponseWriter, resp *http.Response) {
-	defer resp.Body.Close()
-	h := w.Header()
-	for name, v := range resp.Header {
-		h[name] = v
-	}
-	if resp.Header.Get("Content-Type") == "" {
-		h["Content-Type"] = nil // no guessing
-	}
-	w.WriteHeader(resp.StatusCode)
-	rc := http.NewResponseController(w)
-	rc.Flush() // the head of an event stream, before its first event
-	buf := make([]byte, 32<<10)
-	for {
-		n, err := resp.Body.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return // the caller left
-			}
-			rc.Flush()
-		}
-		if err == io.EOF {
-			return
-		}
-		if err != nil {
-			panic(http.ErrAbortHandler)
-		}
-	}
-}
-
-// Refuse answers in plain text, complete at once even when the caller is still
-// sending its body.
-func Refuse(w http.ResponseWriter, status int, text string) {
-	h := w.Header()
-	h.Set("Content-Type", "text/plain; charset=utf-8")
-	h.Set("Content-Length", strconv.Itoa(len(text)))
-	w.WriteHeader(status)
-	io.WriteString(w, text)
-	http.NewResponseController(w).Flush()
-}
-
-// Forward passes r on to t. It returns an *Error when Scope had to answer itself
+// Forward passes r on to t. It returns an error when Scope had to answer itself
 // because the backend couldn't; the answer is written either way.
-func (p *Proxy) Forward(w http.ResponseWriter, r *http.Request, t Target) *Error {
+func (p *Proxy) Forward(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget) *domain.ProxyError {
 	if IsStreamingUpload(r, t.Path) {
 		return p.forwardUpload(w, r, t)
 	}
-	body, ok := ReadBody(w, r)
+	body, ok := httpx.ReadBody(w, r)
 	if !ok {
 		return nil
 	}
 	resp, perr := p.Do(r.Context(), r.Method, t, r.Header, body)
 	if perr != nil {
-		Refuse(w, perr.Status, perr.Text)
+		httpx.Refuse(w, perr.Status, perr.Text)
 		return perr
 	}
-	Answer(w, resp)
+	httpx.Answer(w, resp)
 	return nil
 }
 
-// ReadBody buffers a body of at most MaxBuffered. Otherwise it answers itself
-// and returns false.
-func ReadBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBuffered+1))
-	if err != nil {
-		Refuse(w, http.StatusBadRequest, "body read failed")
-		return nil, false
-	}
-	if len(body) > MaxBuffered {
-		rc := http.NewResponseController(w)
-		rc.EnableFullDuplex()
-		Refuse(w, http.StatusRequestEntityTooLarge, "request body too large")
-		drain(rc, r.Body)
-		return nil, false
-	}
-	return body, true
-}
-
-// drain reads and drops the rest of a body. Browsers send all of it before they
-// look at the answer; closing on them would show as a network error.
-func drain(rc *http.ResponseController, body io.Reader) {
-	buf := make([]byte, 32<<10)
-	for {
-		rc.SetReadDeadline(time.Now().Add(drainIdle))
-		if _, err := body.Read(buf); err != nil {
-			if err == io.EOF {
-				rc.SetReadDeadline(time.Time{})
-			}
-			return
-		}
-	}
-}
-
-func (p *Proxy) forwardUpload(w http.ResponseWriter, r *http.Request, t Target) *Error {
+func (p *Proxy) forwardUpload(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget) *domain.ProxyError {
 	rc := http.NewResponseController(w)
 	rc.EnableFullDuplex() // answers may come while the body is still arriving
 	up := &uploadBody{src: r.Body, last: time.Now(), held: make(chan struct{}), aborted: make(chan struct{})}
@@ -312,18 +210,17 @@ func (p *Proxy) forwardUpload(w http.ResponseWriter, r *http.Request, t Target) 
 	})
 	if perr != nil {
 		up.abort()
-		Refuse(w, perr.Status, perr.Text)
+		httpx.Refuse(w, perr.Status, perr.Text)
 	} else {
 		if resp.StatusCode >= 400 {
 			close(up.held) // refused: send no more, but read the answer first
 		}
 		func() {
 			defer up.abort()
-			Answer(w, resp)
+			httpx.Answer(w, resp)
 		}()
 	}
-	rc.SetReadDeadline(time.Now().Add(drainIdle))
-	drain(rc, readerFunc(up.discard))
+	httpx.Drain(rc, readerFunc(up.discard))
 	return perr
 }
 

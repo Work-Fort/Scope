@@ -12,33 +12,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
 
-func TestRules(t *testing.T) {
-	for in, want := range map[string]bool{
-		"/media/a/b.png?exp=1&sig=x": true, "/media/a?sig=x&exp=1": true,
-		"/media/a?exp=1": false, "/media/a?exp=&sig=": false, "/media/?exp=1&sig=x": false, "/media/../a?exp=1&sig=x": false,
-		"/media/%2e%2e/a?exp=1&sig=x": false, "/api/a?exp=1&sig=x": false,
-	} {
-		path, query, _ := strings.Cut(in, "?")
-		if IsSignedMedia(path, query) != want {
-			t.Errorf("signed media %s: want %v", in, want)
-		}
-	}
-	for in, want := range map[string]bool{"a/b": false, "a/../b": true, "a/%2E./b": true, "a/%2e": true, "a/..b": false, "": false} {
-		if HasDotSegment(in) != want {
-			t.Errorf("dot segment %q: want %v", in, want)
-		}
-	}
-	for in, want := range map[string]bool{"svc_1-a": true, "": false, "-a": false, "a.b": false, "a%2fb": false, strings.Repeat("a", 129): false} {
-		if IsServiceRef(in) != want {
-			t.Errorf("service ref %q: want %v", in, want)
-		}
-	}
-}
-
 // through runs a proxy in front of h.
-func through(t *testing.T, l Limits, target Target, h http.HandlerFunc) string {
+func through(t *testing.T, l Limits, target domain.ProxyTarget, h http.HandlerFunc) string {
 	backend := httptest.NewServer(h)
 	t.Cleanup(func() { backend.CloseClientConnections(); backend.Close() })
 	p := New(l)
@@ -54,7 +33,7 @@ func through(t *testing.T, l Limits, target Target, h http.HandlerFunc) string {
 
 func TestHeaders(t *testing.T) {
 	var got http.Header
-	url := through(t, DefaultLimits, Target{Bearer: "ours"}, func(w http.ResponseWriter, r *http.Request) {
+	url := through(t, DefaultLimits, domain.ProxyTarget{Bearer: "ours"}, func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Clone()
 		got.Set("Path", r.URL.RequestURI())
 		w.Header().Set("Set-Cookie", "stolen=1")
@@ -86,7 +65,7 @@ func TestHeaders(t *testing.T) {
 // sends, and one that refuses early is heard.
 func TestUploadStreams(t *testing.T) {
 	first := make(chan struct{})
-	url := through(t, DefaultLimits, Target{}, func(w http.ResponseWriter, r *http.Request) {
+	url := through(t, DefaultLimits, domain.ProxyTarget{}, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/base/refuse" {
 			w.Header().Set("Connection", "close")
 			http.Error(w, "too large", http.StatusRequestEntityTooLarge)
@@ -131,7 +110,7 @@ func TestTimeouts(t *testing.T) {
 	stop := make(chan struct{})
 	defer close(stop)
 	l := Limits{Connect: time.Second, Idle: 200 * time.Millisecond, Response: 200 * time.Millisecond, UploadResponse: 200 * time.Millisecond}
-	url := through(t, l, Target{}, func(w http.ResponseWriter, r *http.Request) {
+	url := through(t, l, domain.ProxyTarget{}, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/base/partial" {
 			io.WriteString(w, "some")
 			http.NewResponseController(w).Flush()
@@ -173,14 +152,14 @@ func TestUnreachable(t *testing.T) {
 	addr := ln.Addr().String()
 	ln.Close()
 	w := httptest.NewRecorder()
-	perr := New(DefaultLimits).Forward(w, httptest.NewRequest("GET", "/x", nil), Target{Base: "http://" + addr, Path: "/x", Bearer: "secret"})
+	perr := New(DefaultLimits).Forward(w, httptest.NewRequest("GET", "/x", nil), domain.ProxyTarget{Base: "http://" + addr, Path: "/x", Bearer: "secret"})
 	if perr == nil || w.Code != 502 || strings.Contains(w.Body.String(), addr) || strings.Contains(w.Body.String(), "secret") {
 		t.Errorf("%v: %d %q", perr, w.Code, w.Body)
 	}
 }
 
 func TestRedirectsAreTheCallers(t *testing.T) {
-	url := through(t, DefaultLimits, Target{Bearer: "ours"}, func(w http.ResponseWriter, r *http.Request) {
+	url := through(t, DefaultLimits, domain.ProxyTarget{Bearer: "ours"}, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://storage.example/file?sig=1", http.StatusFound)
 	})
 	c, err := net.Dial("tcp", strings.TrimPrefix(url, "http://"))

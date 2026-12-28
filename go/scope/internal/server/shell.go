@@ -10,8 +10,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
-	"github.com/Work-Fort/Scope/go/scope/internal/notify"
-	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
+	"github.com/Work-Fort/Scope/go/scope/internal/httpx"
 )
 
 type shellFrame struct {
@@ -37,7 +36,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 		foreign(w)
 		return
 	}
-	ws, err := proxy.Upgrade(w, r)
+	ws, err := httpx.Upgrade(w, r)
 	if err != nil {
 		return
 	}
@@ -126,7 +125,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 			all, _ := v.([]domain.TrackedService)
 			sent = ok && services(all)
 		case v, ok := <-events:
-			e, _ := v.(notify.Event)
+			e, _ := v.(domain.NotificationEvent)
 			switch {
 			case !ok:
 				return

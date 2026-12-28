@@ -5,13 +5,11 @@ package proxy
 import (
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
-)
 
-// MaxBuffered is the largest request body that is buffered; bigger declared
-// bodies are streamed (see IsStreamingUpload).
-const MaxBuffered = 10 << 20
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/httpx"
+)
 
 // sessionCookie is the one cookie the sign-in service gets. The provider's other
 // cookie holds origin information that makes it reject the request.
@@ -37,7 +35,7 @@ func dropHop(h http.Header) {
 
 // outgoing is what a backend gets of the caller's headers: it sees Scope as its
 // client, not the browser. Credentials are only ever the ones in t.
-func outgoing(in http.Header, t Target, base *url.URL) http.Header {
+func outgoing(in http.Header, t domain.ProxyTarget, base *url.URL) http.Header {
 	h := in.Clone()
 	if h == nil {
 		h = http.Header{}
@@ -77,31 +75,9 @@ func outgoing(in http.Header, t Target, base *url.URL) http.Header {
 	return h
 }
 
-func safeSegment(s string) bool {
-	return s != "" && s != "." && s != ".." && !strings.ContainsFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r))
-	})
-}
-
-// IsSignedMedia: /media/{seg}[/{seg}...] with exp and sig. The signature is the
-// authorization, so the request goes on without a token or cookie.
-func IsSignedMedia(path, query string) bool {
-	rest, ok := strings.CutPrefix(path, "/media/")
-	if !ok || slices.ContainsFunc(strings.Split(rest, "/"), func(s string) bool { return !safeSegment(s) }) {
-		return false
-	}
-	has := func(key string) bool {
-		return slices.ContainsFunc(strings.Split(query, "&"), func(p string) bool {
-			v, ok := strings.CutPrefix(p, key+"=")
-			return ok && v != ""
-		})
-	}
-	return has("exp") && has("sig")
-}
-
 // IsStreamingUpload: the body goes on as it arrives, without a cap; the backend
 // has its own limit. True for Sharkfin attachments, binary and multipart types,
-// and anything that declares more than MaxBuffered.
+// and anything that declares more than httpx.MaxBuffered.
 func IsStreamingUpload(r *http.Request, path string) bool {
 	if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch {
 		return false
@@ -113,7 +89,7 @@ func IsStreamingUpload(r *http.Request, path string) bool {
 	}
 	mime, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
 	mime = strings.ToLower(strings.TrimSpace(mime))
-	if mime == "application/octet-stream" || r.ContentLength > MaxBuffered {
+	if mime == "application/octet-stream" || r.ContentLength > httpx.MaxBuffered {
 		return true
 	}
 	for _, p := range []string{"multipart/", "audio/", "video/", "image/"} {
@@ -122,47 +98,4 @@ func IsStreamingUpload(r *http.Request, path string) bool {
 		}
 	}
 	return false
-}
-
-// HasDotSegment finds "." and ".." segments, also percent-encoded: they could
-// leave the service's base path with the user's token. Browsers resolve them.
-func HasDotSegment(path string) bool {
-	return slices.ContainsFunc(strings.Split(path, "/"), func(s string) bool {
-		s = strings.ReplaceAll(strings.ToLower(s), "%2e", ".")
-		return s == "." || s == ".."
-	})
-}
-
-// IsServiceRef: a Pylon record ID or slug, checked on the raw segment, so
-// encoded dots and separators fail.
-func IsServiceRef(s string) bool {
-	if s == "" || len(s) > 128 || s[0] == '-' || s[0] == '_' {
-		return false
-	}
-	return safeSegment(s) && !strings.Contains(s, ".")
-}
-
-// AdminServicesPath maps a request below /forts/{fort}/api/admin to Pylon's
-// service-admin API; "" when it isn't part of it.
-func AdminServicesPath(method, rest string) string {
-	rest = strings.TrimSuffix(rest, "/")
-	allowed := func(path string, methods ...string) string {
-		if slices.Contains(methods, method) {
-			return "/api/admin" + path
-		}
-		return ""
-	}
-	if rest == "/services" {
-		return allowed(rest, "GET", "POST")
-	}
-	name, ok := strings.CutPrefix(rest, "/services/")
-	switch {
-	case !ok:
-		return ""
-	case name == "probe":
-		return allowed(rest, "POST")
-	case IsServiceRef(name):
-		return allowed(rest, "GET", "PUT", "DELETE")
-	}
-	return ""
 }

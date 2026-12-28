@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package domain holds Scope's own types and the storage port. Their JSON is
+// Package domain holds Scope's own types, the storage port and what the
+// other ports pass. Their JSON is
 // what web/shell reads, so it must stay what crates/scope-core produces.
 package domain
 

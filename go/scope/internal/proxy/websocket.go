@@ -13,37 +13,22 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/httpx"
 	"github.com/Work-Fort/Scope/go/scope/internal/netx"
 )
 
 const (
-	maxMessage  = 64 << 20
 	writeWait   = 90 * time.Second
 	closeWait   = 2 * time.Second
 	controlWait = 5 * time.Second
 )
 
-// Upgrade accepts the caller's WebSocket. Any origin may connect here, as in
-// scope-server; the private host checks it before. A subprotocol that is already
-// among the answer's headers is confirmed.
-func Upgrade(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
-	h := http.Header{}
-	if p := w.Header().Get("Sec-WebSocket-Protocol"); p != "" {
-		h.Set("Sec-WebSocket-Protocol", p)
-	}
-	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	c, err := up.Upgrade(w, r, h)
-	if err == nil {
-		c.SetReadLimit(maxMessage)
-	}
-	return c, err
-}
-
 // WebSocket connects the caller to t and pipes both ways until one side ends. A
 // backend that refuses shows as close code 4000 + its status, which a browser
 // can read; the HTTP status of a failed handshake it can't.
-func (p *Proxy) WebSocket(w http.ResponseWriter, r *http.Request, t Target, service string) {
-	client, err := Upgrade(w, r)
+func (p *Proxy) WebSocket(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget, service string) {
+	client, err := httpx.Upgrade(w, r)
 	if err != nil {
 		return // answered by the upgrader
 	}
@@ -52,7 +37,7 @@ func (p *Proxy) WebSocket(w http.ResponseWriter, r *http.Request, t Target, serv
 	if t.Bearer != "" {
 		h.Set("Authorization", "Bearer "+t.Bearer)
 	}
-	u, err := t.url()
+	u, err := targetURL(t)
 	if err != nil {
 		closeWith(client, 4502, "upstream websocket unavailable")
 		return
@@ -66,7 +51,7 @@ func (p *Proxy) WebSocket(w http.ResponseWriter, r *http.Request, t Target, serv
 		return
 	}
 	defer backend.Close()
-	backend.SetReadLimit(maxMessage)
+	backend.SetReadLimit(httpx.MaxMessage)
 
 	done := make(chan struct{}, 2)
 	go pipe(client, backend, done)

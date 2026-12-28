@@ -17,7 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
+	"github.com/Work-Fort/Scope/go/scope/internal/httpx"
 )
 
 // client is a program that connects to the port itself and can forge any header.
@@ -39,7 +39,7 @@ func start(t *testing.T) client {
 			if strings.Contains(r.Header.Get("Sec-WebSocket-Protocol"), TokenProtocol) {
 				t.Error("the token reached the handler")
 			}
-			if c, err := proxy.Upgrade(w, r); err == nil {
+			if c, err := httpx.Upgrade(w, r); err == nil {
 				defer c.Close()
 				c.WriteMessage(websocket.TextMessage, []byte("live"))
 				c.ReadMessage() // until the caller or the server ends it

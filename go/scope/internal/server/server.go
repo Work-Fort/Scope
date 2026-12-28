@@ -21,14 +21,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Work-Fort/Scope/go/scope/internal/discovery"
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
-	"github.com/Work-Fort/Scope/go/scope/internal/notify"
-	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
 )
 
-// Options of a Server. Store, Auth, Fort and Web are required.
+// Options of a Server. Ports, Store, Auth, Fort and Web are required.
 type Options struct {
+	Ports
 	Store domain.Store
 	Auth  Auth
 	// Fort is the fort that background work follows. The routes without a fort
@@ -40,8 +38,6 @@ type Options struct {
 	PublicOrigin string
 	// SessionCheck is how often an open shell's session is checked again; 0: 30 s.
 	SessionCheck time.Duration
-	// Limits of proxied requests; zero: proxy.DefaultLimits.
-	Limits proxy.Limits
 
 	// App: this is an app's private host, which has the one user's stored sign-in
 	// and any fort they are signed in to.
@@ -58,7 +54,6 @@ type Server struct {
 	// store: notifications, preferences and replay cursors belong to a user. Reach
 	// them through ForOwner only.
 	store   domain.Store
-	proxy   *proxy.Proxy
 	hub     *hub // the fort's services
 	users   users
 	metrics metrics
@@ -69,15 +64,12 @@ type Server struct {
 }
 
 type fortState struct {
-	*discovery.Discovery
+	Discovery
 	refreshing sync.Mutex
 	refreshed  time.Time
 }
 
 func New(o Options) *Server {
-	if o.Limits == (proxy.Limits{}) {
-		o.Limits = proxy.DefaultLimits
-	}
 	if o.SessionCheck == 0 {
 		o.SessionCheck = 30 * time.Second
 	}
@@ -87,7 +79,7 @@ func New(o Options) *Server {
 	if o.List == nil {
 		o.List = func(ctx context.Context) (any, error) { return o.Store.ListForts(ctx) }
 	}
-	s := &Server{Options: o, store: o.Store, proxy: proxy.New(o.Limits), hub: newHub(), wake: make(chan struct{}, 1),
+	s := &Server{Options: o, store: o.Store, hub: newHub(), wake: make(chan struct{}, 1),
 		forts: map[string]*fortState{}}
 	s.users.streams, s.users.connected = s.streams, map[domain.Owner]*user{}
 	if o.App {
@@ -103,7 +95,7 @@ func (s *Server) state(fort string) *fortState {
 	defer s.mu.Unlock()
 	f := s.forts[fort]
 	if f == nil {
-		f = &fortState{Discovery: discovery.New()}
+		f = &fortState{Discovery: s.NewDiscovery()}
 		s.forts[fort] = f
 	}
 	return f
@@ -152,9 +144,9 @@ func (s *Server) refresh(ctx context.Context, fort, token string) {
 	d := s.state(fort).Discovery
 	changed, outcome, signIn := d.Refresh(ctx, f, token)
 	switch outcome {
-	case discovery.AuthRequired:
+	case domain.DiscoveryAuthRequired:
 		s.Auth.SignInFound(fort, signIn)
-	case discovery.Expired:
+	case domain.DiscoveryExpired:
 		s.Auth.RejectBackground(fort, token)
 	}
 	if changed && fort == s.Fort {
@@ -437,7 +429,7 @@ func (s *Server) markOneRead(w http.ResponseWriter, r *http.Request, raw string)
 	read := domain.NotificationsRead{ReadIDs: []int64{}}
 	if changed {
 		read.ReadIDs = append(read.ReadIDs, id)
-		s.users.event(who.Owner, notify.Event{Read: &read})
+		s.users.event(who.Owner, domain.NotificationEvent{Read: &read})
 	}
 	writeJSON(w, http.StatusOK, read)
 }
