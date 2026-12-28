@@ -37,6 +37,7 @@ pub mod job_sync;
 pub mod jobs;
 pub mod keys;
 pub mod logins;
+mod power;
 pub mod preparation;
 pub mod process;
 pub mod protocol;
