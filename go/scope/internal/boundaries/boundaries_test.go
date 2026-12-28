@@ -27,7 +27,7 @@ var (
 	// adapters are the providers. Only wiring imports them.
 	adapters = []string{"internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/store"}
 	// core must not reach an adapter or its tools, not even through another package.
-	core = []string{"internal/account", "internal/domain", "internal/host", "internal/server"}
+	core = []string{"internal/account", "internal/clock", "internal/domain", "internal/host", "internal/server", "internal/webview"}
 	// tools of the adapters: outgoing connections and the Proto messages.
 	tools = []string{"internal/netx", "internal/wire"}
 	// fixtures are for tests only.

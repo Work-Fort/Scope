@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,9 @@ func TestRequests(t *testing.T) {
 		"a service worker":               {c.good(TokenHeader, "", "Origin", "", "Sec-Fetch-Dest", "serviceworker"), 403},
 		"a foreign link":                 {c.good(TokenHeader, "", "Origin", "", "Sec-Fetch-Dest", "document", "Sec-Fetch-Site", "cross-site"), 403},
 	} {
+		if name == "by address" && runtime.GOOS == "darwin" {
+			continue // the address is the name there: see hostName
+		}
 		t.Run(name, func(t *testing.T) {
 			if resp := c.do("GET", "/x?limit=2", "", x.header); resp.StatusCode != x.want {
 				t.Errorf("status %d, want %d", resp.StatusCode, x.want)
@@ -238,5 +242,18 @@ func TestAnswers(t *testing.T) {
 	}
 	if got := c.do("POST", invokePath, `{"command":"allowed"}`, c.good(TokenHeader, "")); got.StatusCode != 401 {
 		t.Errorf("a command without the token: %d", got.StatusCode)
+	}
+}
+
+// macOS 15 finds no name under .localhost. Everywhere else a launch has its own.
+func TestHostName(t *testing.T) {
+	if got := hostName("darwin"); got != "127.0.0.1" {
+		t.Error(got)
+	}
+	for _, system := range []string{"linux", "windows", "android"} {
+		a, b := hostName(system), hostName(system)
+		if a == b || len(a) != len("wf-.localhost")+32 || !strings.HasPrefix(a, "wf-") || !strings.HasSuffix(a, ".localhost") {
+			t.Errorf("%s: %q, %q", system, a, b)
+		}
 	}
 }

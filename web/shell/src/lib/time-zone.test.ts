@@ -148,7 +148,7 @@ describe('installTimeZone', () => {
     invoke.mockResolvedValue(result);
     await start();
 
-    expect(invoke).toHaveBeenCalledWith('get_host_time_zone');
+    expect(invoke).toHaveBeenCalledWith('get_host_time_zone', undefined);
     expect(published()).toEqual(CLEARED);
     expect(seen).toEqual([]);
   });
@@ -245,5 +245,37 @@ describe('host dates', () => {
     expect(tz.hostMinutesOfDay(date)).toBe(23 * 60 + 59);
     expect(tz.isSameHostDay(date, new Date(2026, 11, 26))).toBe(true);
     expect(tz.isSameHostDay(date, new Date(2026, 11, 27))).toBe(false);
+  });
+
+  it('asks a loopback host that has the command, and no other', async () => {
+    const answer = host('Etc/GMT+6', SYSTEM);
+    const fetch = vi.fn(async () => new Response(JSON.stringify(answer)));
+    vi.stubGlobal('fetch', fetch);
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    webview(OLD_RULES);
+    const launch = async (capabilities: string[]) => {
+      vi.resetModules();
+      Object.defineProperty(window, '__WORKFORT_HOST__', {
+        value: { version: 1, transport: 'loopback', platform: 'desktop', token: 'tok', capabilities },
+        configurable: true,
+        writable: true,
+      });
+      (await import('./host')).startHost();
+      const tz = await import('./time-zone');
+      tz.installTimeZone();
+      await tz.timeZoneReady();
+    };
+    try {
+      await launch([]);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(published()).toEqual(CLEARED);
+      await launch(['get_host_time_zone']);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(published()).toEqual(['Etc/GMT+6', 'Etc/GMT+6', list(SYSTEM)]);
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      delete window.__WORKFORT_HOST__;
+      vi.unstubAllGlobals();
+    }
   });
 });

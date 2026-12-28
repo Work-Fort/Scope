@@ -14,10 +14,10 @@ type Window struct {
 }
 
 var (
-	mu      sync.Mutex
-	last    uintptr
-	windows = map[uintptr]*Window{}
-	posted  = map[uintptr]func(){}
+	mu     sync.Mutex
+	last   uintptr
+	shown  = map[uintptr]*Window{}
+	posted = map[uintptr]func(){}
 )
 
 // Do runs f on the main thread, later.
@@ -45,7 +45,7 @@ func Open(o Options) (*Window, error) {
 	mu.Lock()
 	last++
 	w := &Window{Options: o, id: last}
-	windows[w.id] = w
+	shown[w.id] = w
 	mu.Unlock()
 	if err := w.open(); err != nil {
 		forget(w.id)
@@ -57,14 +57,14 @@ func Open(o Options) (*Window, error) {
 func find(id uintptr) *Window {
 	mu.Lock()
 	defer mu.Unlock()
-	return windows[id]
+	return shown[id]
 }
 
 func forget(id uintptr) *Window {
 	mu.Lock()
 	defer mu.Unlock()
-	w := windows[id]
-	delete(windows, id)
+	w := shown[id]
+	delete(shown, id)
 	return w
 }
 

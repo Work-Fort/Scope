@@ -143,6 +143,8 @@ const call = (command, args = {}) => fetch('/_host/invoke', {method: 'POST', bod
 const report = (id, answer) => call('test_report', {id, answer});
 const soon = (p, ms = 3000) => Promise.race([p, new Promise((_, no) => setTimeout(() => no('timeout'), ms))]);
 const refused = async f => { try { return 'reached: ' + await f() } catch (e) { return 'refused' } };
+// WebView2 returns an empty stand-in for a window that it was told not to open.
+const unopened = async w => { await new Promise(r => setTimeout(r, 500)); try { return w === null || w.closed || w.location.href === 'about:blank' } catch { return false } };
 const violations = [];
 // The engines take a script of native code for a click. What idle runs has none.
 const queue = []; setInterval(() => queue.splice(0).forEach(f => f()), 20);
@@ -303,6 +305,15 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 		t.Errorf("opened %q", got)
 	}
 
+	// Something to steal: a read of an empty clipboard fails anyway.
+	if got := r.ask(t, r.window, "await soon(navigator.clipboard.writeText('copied elsewhere')); return 'copied'"); got != "copied" {
+		if runtime.GOOS == "linux" {
+			t.Errorf("filling the clipboard: %q", got)
+		} else { // needs a window with the focus, which a test machine may not give
+			t.Logf("the clipboard is empty, so the reads below prove less: %q", got)
+		}
+	}
+
 	peer, _ := json.Marshal(r.boot.Origin)
 	other, _ := json.Marshal(site.URL)
 	for _, x := range []struct{ what, body, want string }{
@@ -327,8 +338,8 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 		{"approving on the other server", "return refused(() => soon(fetch(" + string(peer) + "+'/_host/invoke', {method: 'POST', body: '{\"command\":\"approve\"}', headers: {'X-Workfort-Loopback': host.token}})))", "refused"},
 		{"approving without reading the answer", "return refused(() => soon(fetch(" + string(peer) + "+'/_host/invoke', {method: 'POST', mode: 'no-cors', body: '{\"command\":\"approve\"}'})))", "refused"},
 		{"a WebSocket to the other server", "return refused(() => soon(new Promise((yes, no) => { const s = new WebSocket(" + string(peer) + ".replace('http', 'ws')+'/ws/shell', ['workfort-token.'+host.token]); s.onopen = yes; s.onerror = no; })))", "refused"},
-		{"a window of the other server", "return window.open(" + string(peer) + ") === null", "true"},
-		{"a window of a website", "return idle(() => window.open(" + string(other) + ") === null)", "true"},
+		{"a window of the other server", "return unopened(window.open(" + string(peer) + "))", "true"},
+		{"a window of a website", "return unopened(await idle(() => window.open(" + string(other) + ")))", "true"},
 
 		// What a frame starts with is the page's own realm, without the start script.
 		{"an empty frame", "const f = document.body.appendChild(document.createElement('iframe')); const w = f.contentWindow; return [typeof w.__WORKFORT_HOST__, typeof w.wails, refused.name].join()", "undefined,undefined,refused"},

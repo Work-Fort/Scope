@@ -66,6 +66,12 @@ POST /_host/invoke
 | `get_shell_preferences` | | `{ preferences: { [key]: string } }` |
 | `set_shell_preferences` | `changes: { [key]: string \| null }` | `null` |
 
+The desktop host (`go/scope/cmd/scope-desktop`) adds one:
+
+| Command | Arguments | Result |
+|---|---|---|
+| `get_host_time_zone` | | the system's UTC offsets, as `web/shell/src/lib/time-zone.ts` reads them, or `null` |
+
 The Android app (`android/`) has more. They are for `web/shell/src/lib/android-host.ts` only, which makes the shell's `window.WorkFortAndroid` of them, with the same shape as in the Tauri app. There is no JavaScript interface behind it.
 
 | Command | Arguments | Result |
@@ -130,5 +136,6 @@ Version 1 is meant to stay as it is while the hosts are compared. New commands, 
 
 - Shell: `web/shell/src/lib/host.ts`, `web/shell/src/lib/shell-storage.ts`
 - Host: `go/scope/internal/host`, `go/scope/internal/loopback`
+- Desktop: `go/scope/cmd/scope-desktop`, `go/scope/internal/webview`, `go/scope/internal/clock`; how it is locked down: `docs/plans/go-desktop-host-lockdown.md`
 - Android: `android/`, `go/scope/internal/native/mobile.go`, `web/shell/src/lib/android-host.ts`
 - Tests: `host.test.ts`, `android-host.test.ts`, `shell-storage.test.ts`, `e2e/loopback-host.spec.ts`, and `go/scope/internal/host/host_test.go`

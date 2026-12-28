@@ -27,11 +27,11 @@ type system struct{ c C.wf_window }
 // Run shows windows until Quit. Call it on the main thread, which the caller has
 // locked in an init function. start runs there first.
 func Run(start func()) error {
-	// Any of these turns WebKit's sandbox off, for this process and its children.
+	// These turn the sandbox off, or let others inspect the page.
 	for _, name := range []string{"WEBKIT_FORCE_SANDBOX", "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "WEBKIT_INSPECTOR_SERVER", "WEBKIT_INSPECTOR_HTTP_SERVER"} {
 		os.Unsetenv(name)
 	}
-	// Without it WebKit ends the whole process when it starts the first page.
+	// Without them WebKit ends the whole process at the first page.
 	for _, name := range []string{"bwrap", "xdg-dbus-proxy"} {
 		if _, err := exec.LookPath(name); err != nil {
 			return errors.New("the WebView's sandbox needs the program " + name)
