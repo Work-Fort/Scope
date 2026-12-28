@@ -5,14 +5,17 @@
 package webview
 
 /*
-#cgo pkg-config: gtk+-3.0 webkit2gtk-4.1
+#cgo pkg-config: gtk+-3.0 webkit2gtk-4.1 atk
 #include <stdlib.h>
+#include "atk_key_listener_guard.h"
 #include "host_linux.h"
 */
 import "C"
 
 import (
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,7 +25,10 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
 )
 
-type system struct{ c C.wf_window }
+type system struct {
+	c       C.wf_window
+	reloads reloads // main thread only
+}
 
 // Run shows windows until Quit. Call it on the main thread, which the caller has
 // locked in an init function. start runs there first.
@@ -37,8 +43,16 @@ func Run(start func()) error {
 			return errors.New("the WebView's sandbox needs the program " + name)
 		}
 	}
-	if C.wf_init() == 0 {
+	// The web processes get this environment.
+	for name, value := range videoEnv(os.LookupEnv) {
+		os.Setenv(name, value)
+	}
+	var guard C.int
+	if C.wf_init(&guard) == 0 {
 		return errors.New("no display")
+	}
+	if guard != C.WORKFORT_ATK_GUARD_INSTALLED {
+		slog.Warn("no guard against the crash of GTK's accessibility (docs/desktop/linux-accessibility-crash.md)", "code", int(guard))
 	}
 	Do(start)
 	C.gtk_main()
@@ -74,8 +88,14 @@ func (w *Window) open() error {
 	if p := httpsProxy(); p != "" {
 		proxy = text(p)
 	}
+	var extensions *C.char
+	if dir, err := webExtensions(); err != nil {
+		slog.Warn("no WebKit extensions: videos show up in the desktop's media controls", "error", err)
+	} else if dir != "" {
+		extensions = text(dir)
+	}
 	w.native.c = C.wf_open(C.uintptr_t(w.id), text(w.Title), w.look(), text(w.Page.Origin+"/"),
-		text(loopback.BootHeader), text(w.Page.Boot), text(w.startScript()), proxy)
+		text(loopback.BootHeader), text(w.Page.Boot), text(w.startScript()), proxy, extensions)
 	return nil
 }
 
@@ -91,7 +111,10 @@ func (w *Window) show() { C.wf_show(w.native.c.window) }
 
 func (w *Window) hide() { C.gtk_widget_hide(w.native.c.window) }
 
-func (w *Window) reload() { C.webkit_web_view_reload(w.native.c.view) }
+func (w *Window) reload() { C.wf_reload(w.native.c.view) }
+
+// load is the reload after a crash, when there is no process to end.
+func (w *Window) load() { C.wf_load(w.native.c.view) }
 
 func (w *Window) status() Status { return statusOf(C.wf_status(w.native.c.window)) }
 
@@ -156,6 +179,22 @@ func wfClosing(id C.uintptr_t) C.int {
 //export wfMoved
 func wfMoved(id C.uintptr_t, x, y, w, h, maximized C.int) {
 	moved(uintptr(id), Geometry{X: int(x), Y: int(y), Width: int(w), Height: int(h), Maximized: maximized != 0})
+}
+
+//export wfEnded
+func wfEnded(id C.uintptr_t, reason C.int) {
+	if w := find(uintptr(id)); w != nil {
+		w.processEnded(ending(reason), fmt.Sprintf("%d.%d.%d", C.webkit_get_major_version(), C.webkit_get_minor_version(), C.webkit_get_micro_version()))
+	}
+}
+
+//export wfResponsive
+func wfResponsive(yes C.int) {
+	if yes != 0 {
+		report("WorkFort web process is responsive again")
+	} else {
+		report("WorkFort web process is unresponsive")
+	}
 }
 
 //export wfRun

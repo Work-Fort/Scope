@@ -2417,4 +2417,111 @@ pub mod tests {
             .unwrap();
         assert!(!keeper_keys_present(&h.orch.secrets).unwrap());
     }
+
+    /// What this app and the Go app (go/scope) must agree on byte for byte, or
+    /// changing from one to the other recreates Local WorkFort's containers.
+    /// The Go tests read the same file. After an intended change, write it anew:
+    /// `UPDATE_LOCAL_SPECS=1 cargo test -p workfort --lib local_spec_samples`.
+    #[test]
+    fn local_spec_samples() {
+        use crate::local::games::GamePort;
+        use crate::local::keeper::{keeper_spec, KeeperPlan, DEFS};
+        use crate::local::network::NetworkRuntime;
+
+        let m = manifest::embedded();
+        // Also what JSON escapes, and what it doesn't.
+        let odd = "C:\\Users\\Zoë \"x\" <&>\u{2028}\u{7f}\u{1}\t\\share";
+        let mut samples = BTreeMap::new();
+        for (setup, base, game_port, engine_socket, max_workers, share) in [
+            ("plain", 16180, None, None, None, None),
+            (
+                "full",
+                16200,
+                Some(GamePort {
+                    port: 16290,
+                    ipv6: true,
+                }),
+                Some("/run/user/1000/podman/podman.sock"),
+                Some(2),
+                Some("/home/kaz/.config/com.workfort.app/keepers"),
+            ),
+            (
+                "odd",
+                16180,
+                Some(GamePort {
+                    port: 443,
+                    ipv6: false,
+                }),
+                Some("//./pipe/docker_engine"),
+                Some(0),
+                Some(odd),
+            ),
+        ] {
+            let ports = HostPorts { base };
+            let keepers: Vec<KeeperPlan> = share
+                .iter()
+                .flat_map(|share| {
+                    DEFS.iter().map(move |def| KeeperPlan {
+                        def,
+                        share_host: format!("{share}/{}", def.name),
+                    })
+                })
+                .collect();
+            for with_seed in [false, true] {
+                let opts = ServiceOptions {
+                    with_seed,
+                    combine_seed: false,
+                    game_port,
+                    engine_socket: engine_socket.map(Into::into),
+                    max_workers,
+                    keepers: keepers.clone(),
+                };
+                for name in SERVICES {
+                    let when = if with_seed { "first" } else { "later" };
+                    let spec = service_spec(m, name, ports, &opts);
+                    samples.insert(format!("{setup}/{name}/{when}"), spec);
+                }
+            }
+            for plan in &keepers {
+                for (net, layout) in [
+                    ("direct", NetworkRuntime::default()),
+                    (
+                        "proxy",
+                        NetworkRuntime {
+                            volume: Some("workfort-keeper-network".into()),
+                            env: vec![("ADJUTANT_PROXY_FILE".into(), "/x/proxy.env".into())],
+                        },
+                    ),
+                ] {
+                    let spec = keeper_spec(m, plan, &layout);
+                    samples.insert(format!("{setup}/{}/{net}", plan.def.name), spec);
+                }
+            }
+        }
+        let samples: BTreeMap<_, _> = samples
+            .into_iter()
+            .map(|(name, mut spec)| {
+                let fingerprint = spec.labels[LABEL_SPEC].clone();
+                spec.labels.clear();
+                let json = serde_json::to_string(&spec).unwrap();
+                (
+                    name,
+                    BTreeMap::from([("fingerprint", fingerprint), ("json", json)]),
+                )
+            })
+            .collect();
+        let got = serde_json::to_string_pretty(&samples).unwrap() + "\n";
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../go/scope/internal/local/stack/testdata/rust-specs.json"
+        );
+        if std::env::var_os("UPDATE_LOCAL_SPECS").is_some() {
+            std::fs::write(path, &got).unwrap();
+        }
+        let want = std::fs::read_to_string(path).unwrap();
+        assert!(
+            got == want.replace("\r\n", "\n"),
+            "{path} is out of date, and so may the Go app be"
+        );
+    }
 }

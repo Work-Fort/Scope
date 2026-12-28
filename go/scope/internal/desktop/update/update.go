@@ -4,8 +4,9 @@
 // (GitHub is asked shortly after the start and every 6 hours), and one that
 // already replaced the running program on disk, which a restart starts.
 //
-// Nothing is downloaded or installed here: the page opens the installer's address
-// in the browser, and Linux updates through its package manager.
+// Nothing is downloaded or installed here. A program that its user downloaded
+// (SelfUpdate) gives the page the installer's address, which opens in the browser. Any
+// other gives it the release's page only: the package manager or the store updates it.
 package update
 
 import (

@@ -208,6 +208,11 @@ func same(got, want string) bool {
 // What a page's own markup loads. It can't carry the token.
 var markup = []string{"script", "style", "image", "font", "audio", "video", "track", "manifest"}
 
+func (s *Server) hasCookie(r *http.Request) bool {
+	c := r.CookiesNamed(CookieName)
+	return len(c) == 1 && same(c[0].Value, s.cookie)
+}
+
 // check returns 0, or the status and the reason of a refusal.
 func (s *Server) check(r *http.Request) (int, string) {
 	h := r.Header
@@ -220,13 +225,15 @@ func (s *Server) check(r *http.Request) (int, string) {
 	site, dest := h.Get("Sec-Fetch-Site"), h.Get("Sec-Fetch-Dest")
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
 
-	if boot := h.Get(BootHeader); boot != "" {
+	// WebKit repeats the first request, header and all, when it loads the page again.
+	// Then the cookie counts, as it does without the header.
+	if boot := h.Get(BootHeader); boot != "" && !s.hasCookie(r) {
 		if r.Method != http.MethodGet || r.URL.RequestURI() != "/" || site != "none" || dest != "document" || !s.useBoot(boot) {
 			return http.StatusUnauthorized, "bootstrap"
 		}
 		return 0, ""
 	}
-	if c := r.CookiesNamed(CookieName); len(c) != 1 || !same(c[0].Value, s.cookie) {
+	if !s.hasCookie(r) {
 		return http.StatusUnauthorized, "cookie"
 	}
 	if strings.EqualFold(h.Get("Upgrade"), "websocket") {
@@ -294,7 +301,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "refused", status)
 		return
 	}
-	if r.Header.Get(BootHeader) != "" {
+	if r.Header.Get(BootHeader) != "" && !s.hasCookie(r) {
 		out.Set("Cache-Control", "no-store")
 		http.SetCookie(w, &http.Cookie{Name: CookieName, Value: s.cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	}

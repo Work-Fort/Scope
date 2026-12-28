@@ -72,29 +72,7 @@ func TestReleases(t *testing.T) {
 	if l.Version != "v0.46.0" || l.DownloadURL != l.ReleaseURL || l.AssetName != nil {
 		t.Errorf("%+v", l)
 	}
-	if l = latestOf(scope("v0.45.0"), "darwin", "arm64"); *l.AssetName != "workfort-desktop-macos-arm64.dmg" || l.DownloadURL != "https://example.invalid/"+*l.AssetName {
-		t.Errorf("%+v", l)
-	}
-	few := []asset{{Name: "workfort-desktop-windows-x64.msi"}, {Name: "WorkFort.dmg"}, {Name: "workfort_0.45.0_amd64.AppImage"}}
-	for _, c := range []struct {
-		assets         []asset
-		os, arch, want string
-	}{
-		{l2(), "darwin", "arm64", "workfort-desktop-macos-arm64.dmg"}, {l2(), "darwin", "amd64", "workfort-desktop-macos-x64.dmg"},
-		{l2(), "windows", "amd64", "workfort-desktop-windows-x64-setup.exe"}, {l2(), "linux", "amd64", ""}, {l2(), "freebsd", "amd64", ""},
-		{few, "windows", "arm64", few[0].Name}, {few, "darwin", "arm64", few[1].Name}, {few, "linux", "amd64", few[2].Name},
-	} {
-		got := ""
-		if a := selectAsset(c.assets, c.os, c.arch); a != nil {
-			got = a.Name
-		}
-		if got != c.want {
-			t.Errorf("%s %s: %q, want %q", c.os, c.arch, got, c.want)
-		}
-	}
 }
-
-func l2() []asset { return scope("v1.0.0").Assets }
 
 // github answers without a network.
 type github struct {

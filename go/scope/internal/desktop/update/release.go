@@ -61,54 +61,8 @@ func latestOf(r release, goos, arch string) *Latest {
 		return nil
 	}
 	l := &Latest{Version: display(*r.Tag), ReleaseURL: r.Page, DownloadURL: r.Page}
-	if a := selectAsset(r.Assets, goos, arch); a != nil {
-		l.DownloadURL, l.AssetName = a.URL, &a.Name
-	}
+	offer(l, r.Assets, goos, arch)
 	return l
-}
-
-// selectAsset finds the installer by the names that the release workflow gives:
-// workfort-desktop-macos-arm64.dmg, workfort-desktop-windows-x64-setup.exe, ….
-// Linux installs through its package manager; only an AppImage would match.
-func selectAsset(assets []asset, goos, arch string) *asset {
-	var tokens []string
-	switch arch {
-	case "arm64":
-		tokens = []string{"arm64", "aarch64"}
-	case "amd64":
-		tokens = []string{"x64", "x86_64", "amd64"}
-	}
-	tokens = append(tokens, "universal")
-	first := func(suffix string) *asset {
-		var other *asset
-		for i := range assets {
-			name := strings.ToLower(assets[i].Name)
-			if !strings.HasSuffix(name, suffix) {
-				continue
-			}
-			for _, t := range tokens {
-				if strings.Contains(name, t) {
-					return &assets[i]
-				}
-			}
-			if other == nil {
-				other = &assets[i]
-			}
-		}
-		return other
-	}
-	switch goos {
-	case "darwin":
-		return first(".dmg")
-	case "windows":
-		if a := first("-setup.exe"); a != nil {
-			return a
-		}
-		return first(".msi")
-	case "linux":
-		return first(".appimage")
-	}
-	return nil
 }
 
 func classify(status int, remaining string) string {
