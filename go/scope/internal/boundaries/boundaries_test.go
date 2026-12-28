@@ -26,7 +26,7 @@ var (
 	wiring = []string{"cmd", "internal/native"}
 	// adapters are the providers. Only wiring imports them.
 	adapters = []string{"internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/store",
-		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/providersignin", "internal/sudoapproval"}
+		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/providersignin", "internal/sudoapproval", "internal/sudoapprover"}
 	// parts are the desktop's adapters. They get what they need as options, so one
 	// that approves or lends can be read by itself: none knows another.
 	parts = []string{"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/providersignin", "internal/sudoapproval"}

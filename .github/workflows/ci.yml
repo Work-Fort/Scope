@@ -83,6 +83,37 @@ jobs:
           SUDO_APPROVER_THROWAWAY: "1"
         run: bash .mise/tasks/test-sudo-approver-root
 
+  go-sudo-approver:
+    name: Go sudo approval service
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: go-sudo-approver-${{ hashFiles('Cargo.lock') }}
+          restore-keys: go-sudo-approver-
+      # As in the job sudo-approver.
+      - name: Let only root change the folders in PATH
+        run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
+      - name: Test it with the Rust service and wrapper
+        run: bash .mise/tasks/test-go-sudo-approver-interop
+      - name: Test it as root with real accounts and sudo, alone and mixed with the Rust programs
+        env:
+          SUDO_APPROVER_THROWAWAY: "1"
+        run: bash .mise/tasks/test-go-sudo-approver-root
+
   rerun-unassigned:
     name: Re-run script for jobs without a runner
     runs-on: ubuntu-latest
@@ -235,6 +266,9 @@ jobs:
           restore-keys: go-scope-
       - name: Build the Rust scope-server to compare with
         run: cargo build --locked -p scope-server
+      # As in the job sudo-approver.
+      - name: Let only root change the folders in PATH
+        run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
       - name: go vet and go test -race
         env:
           SCOPE_RUST_SERVER: ${{ github.workspace }}/target/debug/scope-server
