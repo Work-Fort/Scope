@@ -6,6 +6,7 @@ package native
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/discovery"
@@ -28,6 +29,11 @@ type Options struct {
 	OpenURL  func(url string) error
 	SignedIn func(fort string, err error)
 	Secret   func(issuer string) string
+
+	Commands    []string
+	Native      func(ctx context.Context, command string, args json.RawMessage) (any, error)
+	OwnStreams  bool
+	AuthChanged func()
 }
 
 // Start opens the database and runs the app's private backend until its Close.
@@ -45,5 +51,6 @@ func Start(ctx context.Context, o Options) (*host.Host, error) {
 			CeremonyOrigins: wire.CeremonyOrigins,
 		},
 		Fort: o.Fort, OpenURL: o.OpenURL, SignedIn: o.SignedIn, Secret: o.Secret,
+		Commands: o.Commands, Native: o.Native, OwnStreams: o.OwnStreams, AuthChanged: o.AuthChanged,
 	})
 }

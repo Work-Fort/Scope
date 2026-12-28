@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
+	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
+)
+
+// phone is an app whose native code reads the streams and answers commands.
+func phone(t *testing.T) (*app, chan struct{}) {
+	changed := make(chan struct{}, 16)
+	return launchWith(t, filepath.Join(t.TempDir(), "scope.db"), func(o *Options) {
+		o.OwnStreams = true
+		o.AuthChanged = func() { changed <- struct{}{} }
+		o.Commands = []string{"android_state", "android_sudo_open"}
+		o.Native = func(_ context.Context, command string, args json.RawMessage) (any, error) {
+			if command == "android_sudo_open" {
+				return nil, errors.New("not now")
+			}
+			return json.RawMessage(fmt.Sprintf(`{"args":%s}`, args)), nil
+		}
+	}), changed
+}
+
+func TestNativeCommands(t *testing.T) {
+	a, _ := phone(t)
+	if got := a.call(200, "android_state", map[string]string{"x": "1"}); fmt.Sprint(got) != "map[args:map[x:1]]" {
+		t.Errorf("answer: %v", got)
+	}
+	if got := a.call(422, "android_sudo_open", nil); got["error"] != "not now" {
+		t.Errorf("refusal: %v", got)
+	}
+	// Neither what native code didn't name, nor what it asks of Go itself.
+	for _, c := range []string{"android_sudo_answer", "sudo_approval_answer", "notification_auth", "bootstrap", "download_link"} {
+		a.call(403, c, nil)
+	}
+	if !strings.Contains(strings.Join(a.boot.Capabilities, " "), "android_state") {
+		t.Errorf("capabilities: %v", a.boot.Capabilities)
+	}
+}
+
+func TestNotificationAuth(t *testing.T) {
+	ctx, f := context.Background(), testfort.New(t)
+	a, changed := phone(t)
+	if auth, err := a.NotificationAuth(ctx, ""); auth != nil || err != nil {
+		t.Fatalf("signed out: %v %v", auth, err)
+	}
+	a.signIn(f, "default")
+	select {
+	case <-changed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("native code didn't hear of the sign-in")
+	}
+	first, err := a.NotificationAuth(ctx, "")
+	if err != nil || first == nil {
+		t.Fatalf("signed in: %v %v", first, err)
+	}
+	if first.Server != f.URL+"/sf" || !strings.HasPrefix(first.Session, "sf-session") || first.Token == "" || first.Fort != "default" {
+		t.Error("incomplete sign-in")
+	}
+	// Known, and none with a stream but Sharkfin, which has its own session.
+	if first.Services == nil || len(first.Services) != 0 {
+		t.Errorf("services: %v", first.Services)
+	}
+	if s := fmt.Sprintf("%v %+v %#v", first, *first, *first); strings.Contains(s, first.Session) || strings.Contains(s, first.Token) {
+		t.Error("printing it shows a token")
+	}
+	if again, _ := a.NotificationAuth(ctx, "another-token"); again.Token != first.Token {
+		t.Error("replaced a token that nobody refused")
+	}
+	if fresh, _ := a.NotificationAuth(ctx, first.Token); fresh.Token == first.Token || fresh.Session != first.Session {
+		t.Error("kept the refused token")
+	}
+	a.call(200, "oidc_logout", map[string]string{"fort": "default"})
+	if auth, err := a.NotificationAuth(ctx, ""); auth != nil || err != nil {
+		t.Errorf("after the sign-out: %v %v", auth, err)
+	}
+}
+
+// TestOwnStreams: Go opens no stream, and what native code reads reaches the bell.
+func TestOwnStreams(t *testing.T) {
+	ctx, f := context.Background(), testfort.New(t)
+	a, _ := phone(t)
+	a.signIn(f, "default")
+	a.want(200, "/api/services") // the services are known
+
+	dial, host := a.addr()
+	h := a.header()
+	h.Del(loopback.TokenHeader)
+	h.Set("Host", host)
+	d := websocket.Dialer{Subprotocols: []string{loopback.Protocol, loopback.TokenProtocol + a.boot.Token}, HandshakeTimeout: 10 * time.Second}
+	shell, _, err := d.Dial("ws://"+dial+"/ws/shell", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
+	shell.SetReadDeadline(time.Now().Add(15 * time.Second))
+	hear := func(kind, part string) {
+		t.Helper()
+		for {
+			_, b, err := shell.ReadMessage()
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", kind, err)
+			}
+			if strings.Contains(string(b), `"type":"`+kind+`"`) {
+				if !strings.Contains(string(b), part) {
+					t.Errorf("%s: %s", kind, b)
+				}
+				return
+			}
+		}
+	}
+	frame := []byte(`{"id":"800","channel":"ops","title":"Türe 🚪","urgency":"critical","sent_at":"2026-12-28T05:00:00Z"}`)
+	a.ApplyFrame(ctx, "sharkfin", frame)
+	hear("notification", "Türe 🚪")
+	a.ApplyFrame(ctx, "sharkfin", frame) // a replay
+	a.ApplyFrame(ctx, "sharkfin", []byte(`not json`))
+	if s := a.want(200, "/api/notifications"); !strings.Contains(s, `"unread":1`) {
+		t.Errorf("the bell: %s", s)
+	}
+	if err := a.MarkSourceRead(ctx, "sharkfin", 800); err != nil {
+		t.Error(err)
+	}
+	hear("notifications_read", "read_ids")
+	if s := a.want(200, "/api/notifications"); !strings.Contains(s, `"unread":0`) {
+		t.Errorf("after reading: %s", s)
+	}
+	if f.Notify(`{"type":"ping"}`) != 0 {
+		t.Error("Go opened a notification stream of its own")
+	}
+}
+
+func TestDownloadLink(t *testing.T) {
+	ctx, f := context.Background(), testfort.New(t)
+	a, _ := phone(t)
+	a.signIn(f, "default")
+	f.Take()
+	got, err := a.DownloadLink(ctx, "/forts/default/api/sharkfin/api/v1/moved")
+	if err != nil || got != "https://storage.example/f?sig=1" {
+		t.Errorf("a redirect to the storage: %q %v", got, err)
+	}
+	for _, path := range []string{
+		"/forts/default/api/sharkfin/api/v1/messages",         // no redirect: Go doesn't pass files on
+		"/forts/default/api/sharkfin/media/a/b?exp=1&sig=abc", // the test fort is on plain HTTP
+		"/forts/default/api/auth/x", "/forts/default/api/unknown/x", "/forts/default/api/sharkfin/../x",
+		"/forts/default/ws/sharkfin/x", "/api/session", "https://elsewhere.example/forts/default/api/sharkfin/x", "", "%",
+	} {
+		if got, err := a.DownloadLink(ctx, path); err == nil {
+			t.Errorf("%q gave %q", path, got)
+		}
+	}
+	for _, r := range f.Take() {
+		if strings.Contains(r.Path, "/media/") {
+			t.Errorf("a signed file was fetched: %s", r.Path)
+		}
+	}
+	if status, _, _ := a.send("GET", "/forts/default/api/sharkfin/api/v1/moved", "", http.Header{}); status != 401 {
+		t.Errorf("without the cookie: %d", status)
+	}
+}

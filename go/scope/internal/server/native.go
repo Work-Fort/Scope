@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+)
+
+// What native code of an app asks of the server directly. None of it is
+// reachable for the page.
+
+// NotificationService is a service with a notification stream, as Android's
+// notification service keeps them.
+type NotificationService struct {
+	Name string `json:"name"`
+	Base string `json:"base_url"`
+	Path string `json:"notification_path"`
+}
+
+// NotificationServices are the main fort's services whose streams take the user's
+// OIDC token. Sharkfin isn't one: it has a session of its own. nil: the services
+// aren't known, for example without a network.
+func (s *Server) NotificationServices(ctx context.Context) []NotificationService {
+	all := s.services(ctx, s.Fort)
+	if len(all) == 0 {
+		return nil
+	}
+	out := []NotificationService{}
+	for _, svc := range all {
+		if svc.Name != domain.SharkfinService && svc.MayGetUserToken() && subscribeURL(svc) != "" {
+			out = append(out, NotificationService{svc.Name, strings.TrimRight(strings.TrimSpace(svc.BaseURL), "/"), strings.TrimSpace(*svc.NotificationPath)})
+		}
+	}
+	return out
+}
+
+// ApplyFrame stores a frame of service's stream and tells the open shell.
+func (s *Server) ApplyFrame(ctx context.Context, service string, frame []byte) {
+	if e := s.Notifications(s.store.ForOwner(domain.Owner{})).ApplyFrame(ctx, service, frame); e != nil {
+		s.users.event(domain.Owner{}, *e)
+	}
+}
+
+// MarkSourceRead marks the notification of service's message id read, and tells
+// the open shell.
+func (s *Server) MarkSourceRead(ctx context.Context, service string, id int64) error {
+	ids, err := s.store.ForOwner(domain.Owner{}).MarkSourceRead(ctx, service, id)
+	if err == nil && len(ids) > 0 {
+		s.users.event(domain.Owner{}, domain.NotificationEvent{Read: &domain.NotificationsRead{ReadIDs: ids}})
+	}
+	return err
+}
+
+var errNoDirectLink = errors.New("this file has no direct download link")
+
+// DownloadLink finds the address outside of Scope that a file below
+// /forts/{fort}/api/{service} is downloaded from: files never pass through here.
+// The address carries its own signature, and no token of the user.
+func (s *Server) DownloadLink(ctx context.Context, path string) (string, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return "", errNoDirectLink
+	}
+	rest, ok := strings.CutPrefix(r.URL.EscapedPath(), "/forts/")
+	raw, rest, _ := strings.Cut(rest, "/")
+	fort, err := url.PathUnescape(raw)
+	rest, api := strings.CutPrefix(rest, "api/")
+	if !ok || !api || err != nil || r.URL.Host != "" || hasDotSegment(rest) {
+		return "", errNoDirectLink
+	}
+	t, _, ok := s.target(r, fort, rest)
+	if !ok || t.SessionCookie {
+		return "", errNoDirectLink
+	}
+	if isSignedMedia(t.Path, t.Query) {
+		return https(strings.TrimRight(t.Base, "/") + t.Path + "?" + t.Query)
+	}
+	// Only the redirect is wanted, so the body is closed unread.
+	resp, perr := s.Proxy.Do(ctx, http.MethodGet, t, http.Header{"Range": {"bytes=0-0"}}, nil)
+	if perr != nil {
+		return "", perr
+	}
+	resp.Body.Close()
+	to := resp.Header.Get("Location")
+	if resp.StatusCode/100 != 3 || to == "" {
+		return "", errNoDirectLink
+	}
+	base, err := url.Parse(strings.TrimRight(t.Base, "/") + t.Path)
+	if err != nil {
+		return "", errNoDirectLink
+	}
+	u, err := base.Parse(to)
+	if err != nil {
+		return "", errNoDirectLink
+	}
+	return https(u.String())
+}
+
+func https(raw string) (string, error) {
+	if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return "", errNoDirectLink
+	}
+	return raw, nil
+}

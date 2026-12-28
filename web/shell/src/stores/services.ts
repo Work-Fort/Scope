@@ -256,8 +256,9 @@ export function handleShellWsMessage(fort: string, msg: any): void {
     }
     case 'notification':
       addNotification(msg.data);
-      // Desktop plays from its Tauri notification event (desktop-bridge.ts).
-      if (!isTauri() && typeof msg.data?.service === 'string') {
+      // Desktop plays from its Tauri notification event (desktop-bridge.ts), and
+      // Android's notification service plays by itself.
+      if (!isTauri() && !isAndroid() && typeof msg.data?.service === 'string') {
         void playNotificationSound({
           service: msg.data.service,
           sound: msg.data.sound,
@@ -331,8 +332,8 @@ async function reconnectShellWs(fort: string): Promise<void> {
 function startLiveUpdates(fort: string): void {
   if (activeFort !== fort) return;
   fetchNotifications().catch(() => {});
-  // Android gets them from its own service.
-  if (isAndroid()) return;
+  // The Tauri app on Android gets them from its own service, through Tauri's events.
+  if (isAndroid() && isTauri()) return;
   if (wsReconnectTimer) {
     clearTimeout(wsReconnectTimer);
     wsReconnectTimer = null;

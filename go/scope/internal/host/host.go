@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/account"
@@ -35,6 +36,17 @@ type Options struct {
 	SignedIn func(fort string, err error)
 	// Secret: see account.Account.
 	Secret func(issuer string) string
+
+	// Commands are the page's commands that native code answers itself, with Native.
+	// Every service's interface can use them: see docs/frontend/host-bridge.md.
+	Commands []string
+	Native   func(ctx context.Context, command string, args json.RawMessage) (any, error)
+	// OwnStreams: native code reads the notification streams, with NotificationAuth
+	// and ApplyFrame.
+	OwnStreams bool
+	// AuthChanged tells native code to ask for NotificationAuth again; nil is fine.
+	// It is called on a goroutine of its own.
+	AuthChanged func()
 }
 
 // Host runs until Close.
@@ -76,9 +88,15 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 	if o.Secret != nil {
 		h.account.Secret = o.Secret
 	}
-	h.server = server.New(server.Options{Ports: o.Ports, Store: db, Auth: h.account, Fort: o.Fort, Web: o.Web, App: true, Lookup: h.fort})
-	h.account.Changed = h.server.Forget
-	if h.page, err = loopback.Start(h.server, h.invoke, commands...); err != nil {
+	h.server = server.New(server.Options{Ports: o.Ports, Store: db, Auth: h.account, Fort: o.Fort, Web: o.Web, App: true, Lookup: h.fort,
+		OwnStreams: o.OwnStreams, ServicesChanged: o.AuthChanged})
+	h.account.Changed = func(fort string) {
+		h.server.Forget(fort)
+		if o.AuthChanged != nil {
+			go o.AuthChanged()
+		}
+	}
+	if h.page, err = loopback.Start(h.server, h.invoke, slices.Concat(commands, o.Commands)...); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -147,6 +165,9 @@ func viewOf(s *domain.OIDCSession) *view {
 }
 
 func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) (any, error) {
+	if slices.Contains(h.Commands, command) {
+		return h.Native(ctx, command, raw)
+	}
 	var a struct {
 		Fort     string `json:"fort"`
 		FortURL  string `json:"fortUrl"`

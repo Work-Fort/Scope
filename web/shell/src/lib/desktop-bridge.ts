@@ -147,7 +147,7 @@ export function installDesktopBridge(): void {
   if (installed) return;
   installed = true;
 
-  if (!isTauri()) {
+  if (!isTauri() && !isAndroid()) {
     watchCriticalAlerts({
       repeat: (n) => void playNotificationSound({ service: n.service, sound: n.sound, urgency: n.urgency }).catch(() => {}),
     });

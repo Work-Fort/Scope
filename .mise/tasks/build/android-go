@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the debug and release APKs of the Android app on the Go core (android/README.md); arguments go to Gradle"
+set -euo pipefail
+
+(cd web && pnpm install --frozen-lockfile && pnpm --filter @workfort/shell build)
+cd android
+./gradlew --console=plain assembleDebug assembleRelease "$@"
+
+# Google Play asks for 16 KB pages, in the APK and in the libraries.
+zipalign=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -1)
+for apk in app/build/outputs/apk/*/*.apk; do
+  "$zipalign" -c -P 16 4 "$apk"
+  echo "Built android/$apk"
+done

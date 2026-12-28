@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's notification system reads the services' sounds. Nothing else is shared. -->
+<paths>
+    <files-path name="notification_sounds" path="notification-sounds/" />
+</paths>

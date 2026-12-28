@@ -66,6 +66,24 @@ POST /_host/invoke
 | `get_shell_preferences` | | `{ preferences: { [key]: string } }` |
 | `set_shell_preferences` | `changes: { [key]: string \| null }` | `null` |
 
+The Android app (`android/`) has more. They are for `web/shell/src/lib/android-host.ts` only, which makes the shell's `window.WorkFortAndroid` of them, with the same shape as in the Tauri app. There is no JavaScript interface behind it.
+
+| Command | Arguments | Result |
+|---|---|---|
+| `android_state` | | the phone's state, as in `workfort:android-state` below, with `pendingCallbackUrl` and `pendingRoute`. The host sends events only after this question, so listen first |
+| `android_open_custom_tab` | `url` (http or https) | `null`; for sign-in and hardware-key ceremonies |
+| `android_sudo_open` | `view`: `list`, `device` or `jobs` | `null`; opens the native window |
+| `android_hardware_key_open` | `id` | `null`; opens the native window |
+| `android_hardware_key_status` | `id` | one word |
+| `android_notification_preferences_set` | `preferences` | the new state |
+| `android_notification_permission`, `android_battery_exemption` | | `null`; Android asks the user |
+| `android_critical_dismiss` | `service`, `sourceId` | `null` |
+| `android_sounds_set` | `service`, `sounds` | whether they were stored |
+| `android_sound_mode` | `service`, `mode` | `null` |
+| `android_sounds_retain` | `services` | `null` |
+| `android_system_bars` | `dark` | `null` |
+| `android_back_intercept` | `enabled` | `null` |
+
 Without `start_oidc_login` in `capabilities`, the sign-in page has no manual form.
 
 ## Events
@@ -78,6 +96,9 @@ Native code dispatches these on `window` as a `CustomEvent`:
 | `workfort:signed-in` | `{ fort, error? }` | a sign-in that the host completed by itself ended (`Options.SignedIn`). `error` is a sentence |
 | `workfort:open-route` | the route | the user clicked a notification |
 | `workfort:hour-cycle` | `{ hourCycle, is24Hour }` | the system's clock format changed |
+| `workfort:android-state` | `{ status, notificationPreferences, sudo, is24Hour, soundSources }` | Android: the app came back to the front, or a permission changed |
+| `workfort:sudo-approvals` | `{ open, notices }` | Android: the number of open `sudo` requests changed |
+| `workfort:android-back` | | Android: Back was pressed while `android_back_intercept` is on |
 
 ## Settings
 
@@ -101,7 +122,7 @@ In the shell's code, use `shellStorage` (`web/shell/src/lib/shell-storage.ts`), 
 
 ## Not covered yet
 
-A loopback host doesn't yet offer what the shell gets from the Tauri desktop app or from Android's `WorkFortAndroid`: updates, the tray, the device bridge, downloads, Local WorkFort, provider sign-in, system notifications, and the button for `sudo` requests. The shell hides these there.
+A desktop loopback host doesn't yet offer what the shell gets from the Tauri desktop app: updates, the tray, the device bridge, downloads, Local WorkFort, provider sign-in, system notifications, and the button for `sudo` requests. The shell hides these there. On Android, no service has hardware-key requests yet, so each one is refused, as in the Tauri app.
 
 ## Changing it
 
@@ -109,4 +130,5 @@ Version 1 is meant to stay as it is while the hosts are compared. New commands, 
 
 - Shell: `web/shell/src/lib/host.ts`, `web/shell/src/lib/shell-storage.ts`
 - Host: `go/scope/internal/host`, `go/scope/internal/loopback`
-- Tests: `host.test.ts`, `shell-storage.test.ts`, `e2e/loopback-host.spec.ts`, and `go/scope/internal/host/host_test.go`
+- Android: `android/`, `go/scope/internal/native/mobile.go`, `web/shell/src/lib/android-host.ts`
+- Tests: `host.test.ts`, `android-host.test.ts`, `shell-storage.test.ts`, `e2e/loopback-host.spec.ts`, and `go/scope/internal/host/host_test.go`

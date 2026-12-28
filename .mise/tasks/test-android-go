@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Test the Go Android app (android/): its Kotlin code, and Go's JNI library in this machine's Java. Needs no phone"
+set -euo pipefail
+
+root=$PWD
+JAVA_HOME=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+(
+  cd go/scope
+  CGO_ENABLED=1 CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/$os" \
+    go build -buildmode=c-shared -tags workfort_jvm -o "$work/libworkfort_lib.so" ./cmd/scope-android
+  "$JAVA_HOME/bin/javac" -d "$work/classes" cmd/scope-android/testdata/com/workfort/app/GoHost.java
+)
+mkdir "$work/shell"
+echo 'the shell' >"$work/shell/index.html"
+"$JAVA_HOME/bin/jar" --create --no-manifest --file "$work/app.zip" -C "$work" shell
+# Go has signal handlers of its own; libjsig lets both have theirs, as Android's libsigchain does.
+LD_PRELOAD="$JAVA_HOME/lib/libjsig.so" timeout 120 "$JAVA_HOME/bin/java" -Xcheck:jni -cp "$work/classes" com.workfort.app.GoHost \
+  "$work/libworkfort_lib.so" "$work/scope.db" "$work/app.zip"
+
+cd "$root/android"
+./gradlew --console=plain testDebugUnitTest

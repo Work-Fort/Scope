@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="host_old_webview">Update Android System WebView in the Play Store, then open WorkFort again.</string>
+    <string name="host_not_started">WorkFort couldn\'t start.</string>
+    <string name="host_retry">Try again</string>
+    <string name="download_started">Downloading %1$s</string>
+    <string name="download_failed">This file can\'t be downloaded.</string>
+    <string name="file_picker_failed">No app can choose a file.</string>
+</resources>

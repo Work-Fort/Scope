@@ -50,6 +50,8 @@ type Discovery interface {
 // ctx ends, and returns the replay cursor to go on from.
 type Subscriber interface {
 	Subscribe(ctx context.Context, service, url string, o domain.Subscription, on func(domain.NotificationEvent)) (int64, error)
+	// ApplyFrame stores one frame that native code received. nil: nothing to show.
+	ApplyFrame(ctx context.Context, service string, frame []byte) *domain.NotificationEvent
 }
 
 // SessionVerifier asks a fort's sign-in service, at signIn, about a session
