@@ -90,10 +90,17 @@ func TestAReviewIsReadAndAgreedTo(t *testing.T) {
 		t.Error("can't agree with a PIN")
 	}
 	picture(t, w, "unlock")
-	w.Type("")
-	if w.Enabled("Unlock") {
-		t.Error("can agree without a PIN")
+	for range 50 { // the button is right as soon as the field has changed
+		w.Type("")
+		if w.Enabled("Unlock") {
+			t.Fatal("can agree without a PIN")
+		}
+		w.Type("1")
+		if !w.Enabled("Unlock") {
+			t.Fatal("can't agree with a new PIN")
+		}
 	}
+	w.Type("")
 	w.Click("Unlock")
 	if len(answer) > 0 {
 		t.Fatal("agreed without a PIN")

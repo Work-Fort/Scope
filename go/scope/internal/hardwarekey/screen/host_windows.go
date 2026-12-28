@@ -61,6 +61,7 @@ const (
 	wsPopup, wsChild, wsVisible             = 0x80000000, 0x40000000, 0x10000000
 	wsClipChildren, wsCaption, wsBorder     = 0x02000000, 0x00C00000, 0x00800000
 	wsVScroll, wsSysMenu, wsTabStop         = 0x00200000, 0x00080000, 0x00010000
+	wsDisabled                              = 0x08000000
 	wsExDlgModalFrame, wsExControlParent    = 1, 0x10000
 	ssNoPrefix, ssEditControl               = 0x80, 0x2000
 	esPassword, esAutoHScroll, cbsDropDown  = 0x20, 0x80, 3 // CBS_DROPDOWNLIST
@@ -190,11 +191,20 @@ type event struct {
 // its thread uses this.
 var events []event
 
+// onPINChange, if set, runs while the PIN's field reports a change: whoever changed it
+// finds the button right as soon as the field has the text. Like events, it belongs to
+// the window shown.
+var onPINChange func()
+
 // onMessage handles the messages of both classes.
 func onMessage(window uintptr, message uint32, w, l uintptr) uintptr {
 	switch message {
 	case wmCommand:
-		events = append(events, event{message, int32(w & 0xffff), int32(w >> 16 & 0xffff)})
+		e := event{message, int32(w & 0xffff), int32(w >> 16 & 0xffff)}
+		if e.control == pinID && e.change == enChange && onPINChange != nil {
+			onPINChange()
+		}
+		events = append(events, e)
 	case wmClose, wmTimer, wmDone:
 		events = append(events, event{what: message})
 	case wmVScroll:
@@ -281,7 +291,7 @@ const (
 func create(title string) *shown {
 	runtime.LockOSThread()
 	register()
-	events = nil
+	events, onPINChange = nil, nil
 	s := &shown{}
 	// Windows scales this window itself on a screen with another scale.
 	s.oldDPI = call(setThreadDpi, dpiSystemAware)
@@ -299,7 +309,7 @@ func (s *shown) close() {
 	call(destroyWindow, s.window)
 	call(deleteObject, s.font)
 	call(setThreadDpi, s.oldDPI)
-	events = nil
+	events, onPINChange = nil, nil
 	runtime.UnlockOSThread()
 }
 
@@ -355,8 +365,9 @@ func (s *shown) addDetails(lines []hardwarekey.Line) int32 {
 }
 
 type button struct {
-	id    int32
-	label string
+	id       int32
+	label    string
+	disabled bool // from the start, before anyone can click it
 }
 
 // finish adds the buttons at the bottom right, the first one as the default, and shows
@@ -373,6 +384,9 @@ func (s *shown) finish(width, y int32, front bool, buttons ...button) {
 		style := uintptr(wsTabStop)
 		if n == 0 {
 			style |= bsDefPushButton
+		}
+		if b.disabled {
+			style |= wsDisabled
 		}
 		s.add(s.window, "BUTTON", b.label, style, b.id, x, y, size(b), height)
 		x += size(b) + s.px(8)
@@ -481,8 +495,7 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 		s.text(s.window, systemPIN, 0, x, y+s.px(4), values, field)
 	}
 	y += field + edge
-	s.finish(s.px(windowWidth), y, front, button{acceptID, r.Title}, button{closeID, "Cancel"})
-	s.enable(acceptID, false)
+	s.finish(s.px(windowWidth), y, front, button{id: acceptID, label: r.Title, disabled: true}, button{id: closeID, label: "Cancel"})
 	if front && asksPIN {
 		s.focus(pinID)
 	} else if front {
@@ -493,6 +506,7 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 	agreeable := func() bool {
 		return time.Since(since) >= pause && (!asksPIN || call(getWindowTextLength, s.control(pinID)) > 0)
 	}
+	onPINChange = func() { s.enable(acceptID, agreeable()) }
 	for {
 		e, ok := s.next()
 		switch {
@@ -508,7 +522,7 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 			if chosen := int(int32(call(sendMessage, keys, cbGetCurSel, 0, 0))); chosen >= 0 && chosen != r.Key {
 				return Answer{Kind: OtherKey, Key: chosen}
 			}
-		case e.what == wmTimer, e == event{wmCommand, pinID, enChange}:
+		case e.what == wmTimer:
 			s.enable(acceptID, agreeable())
 		}
 	}
@@ -520,7 +534,7 @@ func message(title, text, label string, front bool) *shown {
 	edge, width := s.px(margin), s.px(messageWidth)
 	height := s.height(text, width-2*edge)
 	s.text(s.window, text, 0, edge, edge, width-2*edge, height)
-	s.finish(width, height+2*edge, front, button{closeID, label})
+	s.finish(width, height+2*edge, front, button{id: closeID, label: label})
 	return s
 }
 
