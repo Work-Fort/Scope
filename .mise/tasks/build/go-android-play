@@ -29,7 +29,7 @@ code=$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
 if [ "${WORKFORT_WEB_BUILT:-}" != 1 ]; then
   (cd web && pnpm install --frozen-lockfile && pnpm --filter @workfort/shell build)
 fi
-(cd android && ./gradlew --console=plain bundleRelease -PworkfortReplaces=true -PworkfortVersion="$version" \
+(cd android && ./gradlew --console=plain bundleRelease -PworkfortReplaces=true -PworkfortStore=play -PworkfortVersion="$version" \
   -PworkfortAbis="${WORKFORT_ABIS:-arm64-v8a,armeabi-v7a,x86_64}")
 aab=android/app/build/outputs/bundle/release/app-release.aab
 python3 .mise/tasks/check/android-bundle "$aab" --package-name app.workfort.android \

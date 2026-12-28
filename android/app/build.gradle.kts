@@ -17,6 +17,11 @@ fun option(name: String): String? = providers.gradleProperty(name).orNull?.trim(
 // app installs beside it.
 val replaces = option("workfortReplaces") == "true"
 
+// -PworkfortStore=play drops the permissions Google Play restricts, as WORKFORT_STORE does for the
+// Tauri app. Unset builds the app people install themselves.
+val store = option("workfortStore").orEmpty()
+if (store !in listOf("", "play")) throw GradleException("workfortStore must be empty or play, not $store")
+
 // -PworkfortAbis=arm64-v8a,armeabi-v7a
 class Abi(val goArch: String, val clang: String)
 val knownAbis = mapOf(
@@ -154,6 +159,9 @@ val goLibraries = abis.map { abi ->
 
 fun ndkHost(): String = if (System.getProperty("os.name").startsWith("Mac")) "darwin-x86_64" else "linux-x86_64"
 
+if (store == "play") {
+    android.sourceSets.getByName("release").manifest.srcFile(File(tauriApp, "src/play/AndroidManifest.xml"))
+}
 android.sourceSets {
     getByName("main") {
         java.srcDir(layout.buildDirectory.dir("shared/java"))
