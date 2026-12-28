@@ -74,8 +74,7 @@ func (w *Window) open() error {
 	if p := httpsProxy(); p != "" {
 		proxy = text(p)
 	}
-	width, height := w.size()
-	w.native.c = C.wf_open(C.uintptr_t(w.id), text(w.Title), C.int(width), C.int(height), text(w.Page.Origin+"/"),
+	w.native.c = C.wf_open(C.uintptr_t(w.id), text(w.Title), w.look(), text(w.Page.Origin+"/"),
 		text(loopback.BootHeader), text(w.Page.Boot), text(w.startScript()), proxy)
 	return nil
 }
@@ -87,6 +86,58 @@ func (w *Window) run(script string) {
 }
 
 func (w *Window) close() { C.wf_close(w.native.c.window) }
+
+func (w *Window) show() { C.wf_show(w.native.c.window) }
+
+func (w *Window) hide() { C.gtk_widget_hide(w.native.c.window) }
+
+// look is how the window comes up, for the C side.
+func (w *Window) look() (l C.wf_look) {
+	flag := func(b bool) C.int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	width, height := w.size()
+	l.w, l.h, l.min_w, l.min_h = C.int(width), C.int(height), C.int(w.MinWidth), C.int(w.MinHeight)
+	if p := w.Place; p != nil {
+		l.placed, l.x, l.y, l.maximized = 1, C.int(p.X), C.int(p.Y), flag(p.Maximized)
+	}
+	l.hidden, l.background = flag(w.Hidden), flag(w.Background)
+	return l
+}
+
+func pickFolder(title string, done func(string, error)) {
+	if !startPick(done) {
+		return
+	}
+	c := C.CString(title)
+	defer C.free(unsafe.Pointer(c))
+	C.wf_pick_folder(c)
+}
+
+//export wfPicked
+func wfPicked(path *C.char) {
+	if path == nil {
+		endPick("", nil)
+		return
+	}
+	endPick(C.GoString(path), nil)
+}
+
+//export wfClosing
+func wfClosing(id C.uintptr_t) C.int {
+	if closing(uintptr(id)) {
+		return 1
+	}
+	return 0
+}
+
+//export wfMoved
+func wfMoved(id C.uintptr_t, x, y, w, h, maximized C.int) {
+	moved(uintptr(id), Geometry{X: int(x), Y: int(y), Width: int(w), Height: int(h), Maximized: maximized != 0})
+}
 
 //export wfRun
 func wfRun(id C.uintptr_t) { runPosted(uintptr(id)) }

@@ -41,9 +41,38 @@ static gboolean no_permission(WebKitWebView *view, WebKitPermissionRequest *requ
 
 static void no_download(WebKitWebContext *context, WebKitDownload *download, gpointer id) { webkit_download_cancel(download); }
 
+static gboolean closing(GtkWidget *window, GdkEvent *event, gpointer id) {
+	if (!wfClosing((uintptr_t)id))
+		return FALSE;
+	gtk_widget_hide(window);
+	return TRUE;
+}
+
+static void report(GtkWidget *window, gpointer id) {
+	int x, y, w, h;
+	gtk_window_get_position(GTK_WINDOW(window), &x, &y);
+	gtk_window_get_size(GTK_WINDOW(window), &w, &h);
+	wfMoved((uintptr_t)id, x, y, w, h, gtk_window_is_maximized(GTK_WINDOW(window)));
+}
+
+static gboolean configured(GtkWidget *window, GdkEvent *event, gpointer id) {
+	report(window, id);
+	return FALSE;
+}
+
+// on_screen: a monitor may be gone since.
+static gboolean on_screen(int x, int y) {
+	GdkRectangle r;
+	GdkMonitor *monitor = gdk_display_get_monitor_at_point(gdk_display_get_default(), x, y);
+	if (!monitor)
+		return FALSE;
+	gdk_monitor_get_geometry(monitor, &r);
+	return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
+}
+
 static void closed(GtkWidget *window, gpointer id) { wfClosed((uintptr_t)id); }
 
-wf_window wf_open(uintptr_t id, const char *title, int w, int h, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy) {
+wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy) {
 	gpointer data = (gpointer)id;
 	// A context of its own: other cookies, other processes.
 	WebKitWebContext *context = webkit_web_context_new_ephemeral();
@@ -85,10 +114,22 @@ wf_window wf_open(uintptr_t id, const char *title, int w, int h, const char *ori
 
 	out.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
 	gtk_window_set_title(GTK_WINDOW(out.window), title);
-	gtk_window_set_default_size(GTK_WINDOW(out.window), w, h);
+	gtk_window_set_default_size(GTK_WINDOW(out.window), look.w, look.h);
+	if (look.min_w > 0 && look.min_h > 0)
+		gtk_widget_set_size_request(GTK_WIDGET(out.view), look.min_w, look.min_h);
+	if (look.placed && on_screen(look.x, look.y))
+		gtk_window_move(GTK_WINDOW(out.window), look.x, look.y);
+	if (look.maximized)
+		gtk_window_maximize(GTK_WINDOW(out.window));
+	gtk_window_set_focus_on_map(GTK_WINDOW(out.window), !look.background);
 	gtk_container_add(GTK_CONTAINER(out.window), GTK_WIDGET(out.view));
 	g_signal_connect(out.window, "destroy", G_CALLBACK(closed), data);
-	gtk_widget_show_all(out.window);
+	g_signal_connect(out.window, "delete-event", G_CALLBACK(closing), data);
+	g_signal_connect_after(out.window, "configure-event", G_CALLBACK(configured), data);
+	g_signal_connect_after(out.window, "window-state-event", G_CALLBACK(configured), data);
+	gtk_widget_show(GTK_WIDGET(out.view));
+	if (!look.hidden)
+		gtk_widget_show(out.window);
 
 	WebKitURIRequest *request = webkit_uri_request_new(origin);
 	soup_message_headers_replace(webkit_uri_request_get_http_headers(request), boot_header, boot);
@@ -102,3 +143,23 @@ void wf_eval(WebKitWebView *view, const char *script) {
 }
 
 void wf_close(GtkWidget *window) { gtk_widget_destroy(window); }
+
+void wf_show(GtkWidget *window) {
+	gtk_window_set_focus_on_map(GTK_WINDOW(window), TRUE);
+	gtk_window_deiconify(GTK_WINDOW(window));
+	gtk_widget_show(window);
+	gtk_window_present_with_time(GTK_WINDOW(window), GDK_CURRENT_TIME);
+}
+
+static void folder_picked(GtkNativeDialog *dialog, int response, gpointer data) {
+	char *path = response == GTK_RESPONSE_ACCEPT ? gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog)) : NULL;
+	wfPicked(path);
+	g_free(path);
+	g_object_unref(dialog);
+}
+
+void wf_pick_folder(const char *title) {
+	GtkFileChooserNative *dialog = gtk_file_chooser_native_new(title, NULL, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, NULL, NULL);
+	g_signal_connect(dialog, "response", G_CALLBACK(folder_picked), NULL);
+	gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
+}

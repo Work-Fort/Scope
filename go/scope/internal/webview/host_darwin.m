@@ -71,6 +71,28 @@ static void no_script_paste(WKPreferences *preferences) {
 	}];
 }
 
+// The close button only: wf_close goes on without asking.
+- (BOOL)windowShouldClose:(NSWindow *)window {
+	if (!wfClosing(self.number))
+		return YES;
+	[window orderOut:nil];
+	return NO;
+}
+
+- (void)report {
+	if (self.window.miniaturized)
+		return;
+	NSRect r = [self.window contentRectForFrameRect:self.window.frame];
+	wfMoved(self.number, (int)r.origin.x, (int)r.origin.y, (int)r.size.width, (int)r.size.height, self.window.zoomed);
+}
+
+- (void)windowDidMove:(NSNotification *)notification { [self report]; }
+- (void)windowDidEndLiveResize:(NSNotification *)notification { [self report]; }
+- (void)windowDidResize:(NSNotification *)notification {
+	if (!self.window.inLiveResize)
+		[self report];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
 	self.view.navigationDelegate = nil;
 	self.view.UIDelegate = nil;
@@ -85,10 +107,58 @@ static void no_script_paste(WKPreferences *preferences) {
 
 @end
 
+// WFApp is what the Dock and the menu ask of the application.
+@interface WFApp : NSObject <NSApplicationDelegate>
+@end
+
+@implementation WFApp
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+	wfReopened();
+	return NO;
+}
+// Go ends the application: it has a server and a database to close.
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+	wfQuitAsked();
+	return NSTerminateCancel;
+}
+@end
+
+static WFApp *delegate;
+
+static NSMenu *submenu(NSMenu *bar, NSString *title) {
+	NSMenuItem *item = [bar addItemWithTitle:title action:nil keyEquivalent:@""];
+	item.submenu = [[NSMenu alloc] initWithTitle:title];
+	return item.submenu;
+}
+
+// Without a menu Cmd+C, Cmd+V and Cmd+Q do nothing.
+static NSMenu *menu(void) {
+	NSMenu *bar = [[NSMenu alloc] init];
+	NSMenu *app = submenu(bar, @"WorkFort");
+	[app addItemWithTitle:@"Hide WorkFort" action:@selector(hide:) keyEquivalent:@"h"];
+	[app addItem:[NSMenuItem separatorItem]];
+	[app addItemWithTitle:@"Quit WorkFort" action:@selector(terminate:) keyEquivalent:@"q"];
+	NSMenu *edit = submenu(bar, @"Edit");
+	[edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+	[edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+	[edit addItem:[NSMenuItem separatorItem]];
+	[edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+	[edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+	[edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+	[edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+	NSMenu *window = submenu(bar, @"Window");
+	[window addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+	[window addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+	return bar;
+}
+
 void wf_run(void) {
 	@autoreleasepool {
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+		delegate = [[WFApp alloc] init];
+		NSApp.delegate = delegate;
+		NSApp.mainMenu = menu();
 	}
 	[NSApp run];
 }
@@ -103,7 +173,7 @@ void wf_post(uintptr_t id) {
 	dispatch_async(dispatch_get_main_queue(), ^{ wfRun(id); });
 }
 
-void *wf_open(uintptr_t id, const char *title, int w, int h, const char *origin, const char *boot_header, const char *boot, const char *script) {
+void *wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script) {
 	@autoreleasepool {
 		WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
 		// A store of its own, in memory: other cookies, other processes.
@@ -115,7 +185,7 @@ void *wf_open(uintptr_t id, const char *title, int w, int h, const char *origin,
 
 		WFWindow *out = [[WFWindow alloc] init];
 		out.number = id;
-		NSRect frame = NSMakeRect(0, 0, w, h);
+		NSRect frame = NSMakeRect(0, 0, look.w, look.h);
 		out.view = [[WKWebView alloc] initWithFrame:frame configuration:configuration];
 		out.view.navigationDelegate = out;
 		out.view.UIDelegate = out;
@@ -128,8 +198,23 @@ void *wf_open(uintptr_t id, const char *title, int w, int h, const char *origin,
 		out.window.title = text(title);
 		out.window.contentView = out.view;
 		out.window.delegate = out;
+		if (look.min_w > 0 && look.min_h > 0)
+			out.window.contentMinSize = NSMakeSize(look.min_w, look.min_h);
 		[out.window center];
-		[out.window makeKeyAndOrderFront:nil];
+		if (look.placed) {
+			NSRect place = [out.window frameRectForContentRect:NSMakeRect(look.x, look.y, look.w, look.h)];
+			for (NSScreen *screen in NSScreen.screens) // a screen may be gone since
+				if (NSIntersectsRect(screen.visibleFrame, place)) {
+					[out.window setFrame:place display:NO];
+					break;
+				}
+		}
+		if (look.maximized && !out.window.zoomed)
+			[out.window zoom:nil];
+		if (look.background && !look.hidden)
+			[out.window orderFrontRegardless]; // in front, without the keyboard
+		else if (!look.hidden)
+			[out.window makeKeyAndOrderFront:nil];
 
 		NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:text(origin)]];
 		[request setValue:text(boot) forHTTPHeaderField:text(boot_header)];
@@ -147,5 +232,34 @@ void wf_eval(void *window, const char *script) {
 void wf_close(void *window) {
 	@autoreleasepool {
 		[((__bridge WFWindow *)window).window close];
+	}
+}
+
+void wf_show(void *window) {
+	@autoreleasepool {
+		NSWindow *w = ((__bridge WFWindow *)window).window;
+		if (w.miniaturized)
+			[w deminiaturize:nil];
+		[NSApp activateIgnoringOtherApps:YES];
+		[w makeKeyAndOrderFront:nil];
+	}
+}
+
+void wf_hide(void *window) {
+	@autoreleasepool {
+		[((__bridge WFWindow *)window).window orderOut:nil];
+	}
+}
+
+void wf_pick_folder(const char *title) {
+	@autoreleasepool {
+		NSOpenPanel *panel = [NSOpenPanel openPanel];
+		panel.message = text(title);
+		panel.canChooseFiles = NO;
+		panel.canChooseDirectories = YES;
+		panel.canCreateDirectories = YES;
+		[panel beginWithCompletionHandler:^(NSModalResponse response) {
+			wfPicked(response == NSModalResponseOK ? (char *)panel.URL.fileSystemRepresentation : NULL);
+		}];
 	}
 }
