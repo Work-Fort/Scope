@@ -46,14 +46,17 @@ func (l *Lease) EndsAt() (time.Time, bool) {
 type DeviceStatus struct {
 	LocalDevice
 	// DeviceID is Nexus's ID, once registered.
-	DeviceID  *string `json:"device_id"`
-	Lease     *Lease  `json:"lease"`
-	Streaming bool    `json:"streaming"`
+	DeviceID *string `json:"device_id"`
+	Lease    *Lease  `json:"lease"`
+	// Streaming: the tunnel or the local bridge uses the phone. Kept by shared.
+	Streaming bool `json:"streaming"`
 	// LastError is why the phone last could not be used, until it answers again,
 	// is unplugged, or the bridge is turned off. Kept by shared, as is Busy.
 	LastError *string `json:"last_error"`
 	// Busy: another program on this computer has the phone.
 	Busy bool `json:"busy"`
+	// tunneled: a stream of the tunnel has the phone.
+	tunneled bool
 }
 
 type ConnectionState string
@@ -134,6 +137,9 @@ type shared struct {
 	status Status
 	// errors by local ID: the status's list is rebuilt on every poll.
 	errors map[string]string
+	// local counts the local bridge's streams by local ID, for the same reason. An
+	// old stream may still be ending when the next one starts.
+	local map[string]int
 	// on ends the moment the switch is turned off, also when it is turned on
 	// again at once. changed is closed on every change of the switch.
 	on      context.Context
@@ -142,7 +148,7 @@ type shared struct {
 }
 
 func newShared(enabled bool, notify func(Status)) *shared {
-	s := &shared{notify: notify, errors: map[string]string{}, changed: make(chan struct{})}
+	s := &shared{notify: notify, errors: map[string]string{}, local: map[string]int{}, changed: make(chan struct{})}
 	s.status = Status{Enabled: enabled, Connection: Connecting, Devices: []DeviceStatus{}}
 	s.on, s.off = context.WithCancel(context.Background())
 	if !enabled {
@@ -213,6 +219,15 @@ func (s *shared) setHeld(id string, held bool) {
 	})
 }
 
+// addLocal counts a stream of the local bridge (1), or its end (-1).
+func (s *shared) addLocal(id string, n int) {
+	s.change(func(*Status) {
+		if s.local[id] += n; s.local[id] == 0 {
+			delete(s.local, id)
+		}
+	})
+}
+
 // change applies f and announces the status if it is different then. f may
 // replace fields but not write through them, as older copies are out there.
 func (s *shared) change(f func(*Status)) {
@@ -246,8 +261,9 @@ func (s *shared) settle() {
 		d := &st.Devices[i]
 		attached[d.LocalID] = true
 		if !st.Enabled {
-			d.DeviceID, d.Lease, d.Streaming = nil, nil, false
+			d.DeviceID, d.Lease, d.tunneled = nil, nil, false
 		}
+		d.Streaming = d.tunneled || st.Enabled && s.local[d.LocalID] > 0
 		d.LastError, d.Busy = nil, false
 		if text, ok := s.errors[d.LocalID]; ok {
 			d.LastError, d.Busy = &text, text == busyText
