@@ -324,7 +324,7 @@ func (s *session) publish() {
 			}
 		}
 		for _, st := range s.streams {
-			d.Streaming = d.Streaming || st.localID == d.LocalID && st.link != nil
+			d.tunneled = d.tunneled || st.localID == d.LocalID && st.link != nil
 		}
 	}
 	s.b.shared.change(func(st *Status) {
@@ -602,15 +602,7 @@ func (b *Bridge) showLocal() error {
 	if err != nil {
 		return err
 	}
-	b.shared.change(func(st *Status) {
-		list := plainStatus(devices)
-		for i := range list {
-			list[i].Streaming = slices.ContainsFunc(st.Devices, func(o DeviceStatus) bool {
-				return o.LocalID == list[i].LocalID && o.Streaming
-			})
-		}
-		st.Devices = list
-	})
+	b.shared.change(func(st *Status) { st.Devices = plainStatus(devices) })
 	b.checkHeld(devices)
 	return nil
 }
