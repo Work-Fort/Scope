@@ -7,7 +7,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::files::{find_program, follow, hash_file, only_changeable_by, others_can};
-use crate::job_file::Definition;
+use crate::job_file::{Arg, Definition};
+use crate::power;
 use crate::protocol::{Submit, MAX_ARGV, MAX_SCRIPT, SCRIPT_TOO_LONG};
 
 /// The program and folder of a request, pinned to what they are now.
@@ -171,9 +172,12 @@ pub fn prepare(submit: &Submit, trusted_uid: u32, own_paths: &[&Path]) -> Result
             warnings.extend(about);
             preparation_account = job.preparation.map(|p| p.account);
         }
-        Some(_) => {}
+        Some(script) => {
+            warnings.extend(power::script_warnings(script, is_shell(&target)));
+        }
         None => {
             warnings.extend(program_warning(&target));
+            warnings.extend(power_warning(&target, &args));
             // With a warning it takes a look in Review: a job is never switched
             // on from a notification.
             if is_approver(&target) && args.iter().any(|a| a == "job-on") {
@@ -412,6 +416,13 @@ fn job_warnings(
         ));
     }
     warnings.extend(program_warning(&target).map(|w| format!("The job's program {w}")));
+    let shown = |arg: &Arg| match arg {
+        Arg::Fixed(text) => text.clone(),
+        Arg::Input(input) => format!("<{}>", input.input),
+        Arg::SavedPlan(_) => "<saved plan>".to_owned(),
+    };
+    let job_args: Vec<String> = job.args.iter().map(shown).collect();
+    warnings.extend(power_warning(&target, &job_args).map(|w| format!("In the job: {w}")));
     Ok((job, warnings))
 }
 
@@ -439,6 +450,24 @@ fn program_warning(target: &Target) -> Option<String> {
         } else {
             None
         }
+    })
+}
+
+/// Warns about a command that powers off, restarts or suspends the machine.
+/// `reboot` is often a symlink to `systemctl`, which goes by the name it is
+/// called with, so that name comes first.
+fn power_warning(target: &Target, args: &[String]) -> Option<String> {
+    [&target.run_path, &target.executable]
+        .iter()
+        .find_map(|p| power::warning(p.to_str()?, args))
+}
+
+/// Whether scripts for this program are shell code.
+fn is_shell(target: &Target) -> bool {
+    const NAMES: &[&str] = &["sh", "bash", "dash", "zsh", "fish", "ksh", "mksh", "ash"];
+    [&target.run_path, &target.executable].iter().any(|p| {
+        let name = p.file_name().and_then(|n| n.to_str());
+        name.is_some_and(|n| NAMES.contains(&n))
     })
 }
 
@@ -632,6 +661,59 @@ mod tests {
         let name = file.to_str().unwrap();
         assert!(warn(&["true", name]).contains("can be changed"));
         assert!(warn(&["true", &format!("--from={name}")]).contains("can be changed"));
+    }
+
+    #[test]
+    fn power_commands_are_warned_about_and_need_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let program = |name: &str| {
+            let file = dir.join(name);
+            std::fs::write(&file, name).unwrap();
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+            file.to_str().unwrap().to_owned()
+        };
+        let systemctl = program("systemctl");
+        let rtcwake = program("rtcwake");
+        let shutdown = program("shutdown");
+        // As systemd installs it.
+        let reboot = dir.join("reboot");
+        std::os::unix::fs::symlink(&systemctl, &reboot).unwrap();
+        let reboot = reboot.to_str().unwrap();
+        for (argv, does) in [
+            (
+                vec![rtcwake.as_str(), "-m", "off", "-s", "60"],
+                "powers off",
+            ),
+            (vec![&rtcwake, "-m", "mem"], "to sleep"),
+            (vec![&shutdown, "-h", "now"], "powers off"),
+            (vec![reboot], "restarts"),
+            (vec![&systemctl, "reboot"], "restarts"),
+        ] {
+            let p = prepare(&cmd(&argv), me()).unwrap();
+            assert!(!p.plain, "{p:?}");
+            assert_eq!(p.warnings.len(), 1, "{p:?}");
+            assert!(p.warnings[0].contains(does), "{p:?}");
+        }
+        for argv in [
+            vec![rtcwake.as_str(), "-m", "show"],
+            vec![&systemctl, "restart", "nginx"],
+        ] {
+            let p = prepare(&cmd(&argv), me()).unwrap();
+            assert!(p.plain && p.warnings.is_empty(), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn power_commands_in_a_script_are_warned_about() {
+        let p = prepare(&script("#!/bin/sh\nsync\nrtcwake -m off -s 60\n"), me()).unwrap();
+        assert!(!p.plain);
+        assert_eq!(p.warnings.len(), 1, "{p:?}");
+        let text = &p.warnings[0];
+        assert!(
+            text.contains("powers off") && text.contains("`rtcwake -m off -s 60`"),
+            "{text}"
+        );
     }
 
     /// A folder that anyone can write to, and its path.

@@ -442,8 +442,8 @@ workfort-sudo-approve --script deploy.toml    # needs the first line of the exam
 ```
 
 The admin gets a warning that names the job and the accounts that can then run it as root without asking, and another if
-its program is a shell or can start other programs. A job file that couldn't be installed is refused right away, before
-anyone is asked.
+its program is a shell or can start other programs, or if it powers off, restarts or suspends the machine. A job file
+that couldn't be installed is refused right away, before anyone is asked.
 
 - A job that is off stays off when its file is installed again.
 - A request for `job-on` always needs Review: Approve isn't offered on its notification.
@@ -501,10 +501,14 @@ back, but can't switch a job on or off.
 - **What was approved is what runs.** The service checks the program's SHA-256, the folder, the script's copy and the
   account's right to ask again after the approval. If one changed, nothing runs and the agent is told why.
 - **Approve on the notification** is only offered for a short command of plain characters without a warning. Shells,
-  interpreters, editors, programs that start others, arguments that name files others can change or create, a folder
+  interpreters, editors, programs that start others, commands that power off, restart or suspend the machine (such as
+  `rtcwake -m off`, `reboot` or `systemctl suspend`), arguments that name files others can change or create, a folder
   that others can change, and every script need the Review window. So does a command that runs in `state_dir`,
   `jobs_dir` or `plans_dir`, or names a path in them, the config file, or a folder that contains any of these, such as
   `/etc` or `/`, also through a symlink: deleting a job's state file, for one, would switch the job back on.
+
+A script gets a warning too if it seems to contain such a power command. This looks for the usual commands by name, so a
+script without the warning can still do it: read the script.
 
 **Not covered:** the contents of other files that a command reads. A file named as an argument that others can change or
 create gets a warning. Use `--script` instead of `bash some-file`.
