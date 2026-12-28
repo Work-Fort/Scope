@@ -1,6 +1,6 @@
 import { For, Show, createSignal, onCleanup, onSettled, type Component } from 'solid-js';
 import type { ServiceInfo } from '../lib/api';
-import { getLogFile, isAndroid, isTauri } from '../lib/mobile';
+import { getLogFile, isAndroidApp, isNativeApp } from '../lib/mobile';
 import { loadedRemoteInfo, remoteStamp, type RemoteInfo } from '../lib/remotes';
 import { SCOPE_VERSION, SHELL_LIBRARIES, SHELL_LIBRARY_NAMES } from '../lib/version';
 import { fortName } from '../stores/services';
@@ -16,8 +16,8 @@ const HASH_CHARS = 12;
 const FEEDBACK_MS = 2000;
 
 export function currentRuntime(): Runtime {
-  if (isAndroid()) return 'Android';
-  if (isTauri()) return 'Desktop';
+  if (isAndroidApp()) return 'Android';
+  if (isNativeApp()) return 'Desktop';
   return 'Web';
 }
 

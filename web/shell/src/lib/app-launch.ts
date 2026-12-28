@@ -17,7 +17,7 @@ import {
 } from '@workfort/proto';
 import { AppLaunchError } from './app-launch-error';
 import { openGameUrl, opensLocally, readyBrowser, type LocalBrowserReady, type LocalPlay } from './local-games';
-import { isTauri, openInSystemBrowser } from './mobile';
+import { isNativeApp, openInSystemBrowser } from './mobile';
 import { stripNulls } from './wire';
 
 export { AppLaunchError };
@@ -164,7 +164,7 @@ async function openTarget(
     if (!url) throw new AppLaunchError('unsafe_url');
     return openGameUrl(url, browser);
   }
-  const tab = isTauri() ? null : openTab(title);
+  const tab = isNativeApp() ? null : openTab(title);
   try {
     const launch = await requestLaunch(fort, target);
     const url = checkedLaunchUrl(launch.launchUrl, launch.appDomain);

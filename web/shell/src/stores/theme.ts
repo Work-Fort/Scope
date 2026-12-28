@@ -1,6 +1,7 @@
 import { createSyncSignal } from '../lib/sync-signal';
 import { setAndroidSystemBarTheme } from '../lib/mobile';
 import { setFontScale } from './theme-knobs';
+import { shellStorage } from '../lib/shell-storage';
 
 export type Theme = 'dark' | 'light';
 export type Handedness = 'left' | 'right';
@@ -14,15 +15,15 @@ export const TEXT_SCALE_STEP = 0.05;
 
 function getInitialTheme(): Theme {
   if (typeof window === 'undefined') return 'dark';
-  return (localStorage.getItem(STORAGE_KEY) as Theme) ?? 'dark';
+  return (shellStorage.getItem(STORAGE_KEY) as Theme) ?? 'dark';
 }
 
 const [theme, setTheme] = createSyncSignal<Theme>(getInitialTheme());
 
-export function applyTheme(next: Theme): void {
+export function applyTheme(next: Theme, persist = true): void {
   setTheme(next);
   document.documentElement.setAttribute('data-theme', next);
-  localStorage.setItem(STORAGE_KEY, next);
+  if (persist) shellStorage.setItem(STORAGE_KEY, next);
   setAndroidSystemBarTheme(next === 'dark');
 }
 
@@ -32,13 +33,13 @@ export { theme };
 
 const [handedness, setHandedness] = createSyncSignal<Handedness>(
   (typeof window !== 'undefined'
-    ? (localStorage.getItem(HANDEDNESS_KEY) as Handedness)
+    ? (shellStorage.getItem(HANDEDNESS_KEY) as Handedness)
     : null) || 'right',
 );
 
 export function applyHandedness(next: Handedness): void {
   setHandedness(next);
-  localStorage.setItem(HANDEDNESS_KEY, next);
+  shellStorage.setItem(HANDEDNESS_KEY, next);
 }
 
 export { handedness };
@@ -67,7 +68,7 @@ export function snapTextScale(scale: number): number {
 
 function getInitialTextScale(): number {
   if (typeof window === 'undefined') return 1;
-  const raw = localStorage.getItem(TEXT_SCALE_KEY);
+  const raw = shellStorage.getItem(TEXT_SCALE_KEY);
   if (!raw) return 1;
   return clampTextScale(Number.parseFloat(raw));
 }
@@ -95,9 +96,9 @@ export function applyTextScale(next: number, persist = true, showHud = false): v
   setFontScale(clamped);
   if (persist && typeof window !== 'undefined') {
     if (clamped === 1) {
-      localStorage.removeItem(TEXT_SCALE_KEY);
+      shellStorage.removeItem(TEXT_SCALE_KEY);
     } else {
-      localStorage.setItem(TEXT_SCALE_KEY, clamped.toFixed(2));
+      shellStorage.setItem(TEXT_SCALE_KEY, clamped.toFixed(2));
     }
   }
   if (showHud) {
@@ -108,5 +109,5 @@ export function applyTextScale(next: number, persist = true, showHud = false): v
 export { textScale, textScaleHudVisible };
 
 // Apply saved theme and text scale on load.
-applyTheme(getInitialTheme());
+applyTheme(getInitialTheme(), false);
 applyTextScale(getInitialTextScale(), false, false);

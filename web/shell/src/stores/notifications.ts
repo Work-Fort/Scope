@@ -15,6 +15,7 @@ import {
   type BellState,
   type NotificationsReadUpdate,
 } from './notification-read';
+import { shellStorage } from '../lib/shell-storage';
 
 export interface ShellNotification {
   id: number;
@@ -102,7 +103,7 @@ function loadInitialPrefs(): NotificationPreferences {
   }
   if (typeof window !== 'undefined') {
     try {
-      const saved = localStorage.getItem(PREFS_STORAGE_KEY);
+      const saved = shellStorage.getItem(PREFS_STORAGE_KEY);
       if (saved) {
         return normalizePrefs(JSON.parse(saved) as Partial<NotificationPreferences>);
       }
@@ -128,7 +129,7 @@ function saveNotificationPrefs(next: NotificationPreferences): void {
   setNowMinutes(currentMinutesOfDay());
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(normalized));
+      shellStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(normalized));
     } catch {
       // Ignore storage quota errors.
     }

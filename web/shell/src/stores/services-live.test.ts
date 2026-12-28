@@ -19,6 +19,7 @@ vi.mock('./notifications', async (importOriginal) => ({
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isTauri: () => mocks.tauri,
+  isNativeApp: () => mocks.tauri,
   isAndroid: () => false,
   getServiceBadges: () => Promise.resolve({}),
   checkOidcSession: () => Promise.resolve({ authenticated: false }),

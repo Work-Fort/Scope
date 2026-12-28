@@ -3,7 +3,7 @@
  * `window.__WORKFORT_PREFERENCES__` (see docs/frontend/service-contract.md).
  *
  * Each app keeps its preferences in a namespace (`^[a-z][a-z0-9-]{0,62}$`)
- * holding one JSON object. Reads are synchronous from a `localStorage` cache
+ * holding one JSON object. Reads are synchronous from a local cache (`shell-storage.ts`)
  * keyed by `(fort, namespace)`, so a remote can lay itself out on first paint
  * without a flash. Writes apply an RFC 7396 merge patch to the cache at once,
  * notify subscribers, and are written through (debounced) to Hive's
@@ -13,6 +13,7 @@
  * the session is signed in. Without it (local mode, offline, a pre-preferences
  * Hive answering 404) the cache simply stays local, without errors or banners.
  */
+import { shellStorage } from './shell-storage';
 
 /** Namespace rule shared with Hive. */
 export const PREFERENCES_NAMESPACE_RE = /^[a-z][a-z0-9-]{0,62}$/;
@@ -196,7 +197,7 @@ function readCache(fort: string, ns: string): Json {
   if (cached) return cached;
   let value: Json = {};
   try {
-    const raw = localStorage.getItem(key);
+    const raw = shellStorage.getItem(key);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     if (isPlainObject(parsed)) value = parsed;
   } catch {
@@ -210,8 +211,8 @@ function writeCache(fort: string, ns: string, value: Json): void {
   const key = storageKey(fort, ns);
   memory.set(key, value);
   try {
-    if (Object.keys(value).length === 0) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(value));
+    if (Object.keys(value).length === 0) shellStorage.removeItem(key);
+    else shellStorage.setItem(key, JSON.stringify(value));
   } catch {
     // Quota or private mode: the in-memory copy still serves this session.
   }

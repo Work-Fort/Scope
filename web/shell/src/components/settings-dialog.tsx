@@ -128,9 +128,9 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                   </void-segmented-control>
                 </void-row>
                 <void-row>
-                  <void-row-text><span>Clock</span></void-row-text>
+                  <void-row-text><span>Clock format</span></void-row-text>
                   <void-segmented-control
-                    aria-label="Clock"
+                    aria-label="Clock format"
                     prop:value={clockPreference()}
                     ref={voidOn('void-segmented-control', 'void-change', (e) =>
                       setClockPreference(e.detail.value as ClockPreference))}

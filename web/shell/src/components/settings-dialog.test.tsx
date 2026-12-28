@@ -50,7 +50,7 @@ describe('SettingsDialog', () => {
     mount();
     expect(segmented('Colour scheme').value).toBe('light');
     expect(segmented('Menu side').value).toBe('left');
-    expect(segmented('Clock').value).toBe('h23');
+    expect(segmented('Clock format').value).toBe('h23');
     expect(textSize().value).toBe(135);
   });
 
@@ -62,11 +62,11 @@ describe('SettingsDialog', () => {
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(localStorage.getItem('wf-theme')).toBe('light');
 
-    expect(segments('Clock')).toEqual([['system', 'System'], ['h12', '12h'], ['h23', '24h']]);
-    change(segmented('Clock'), 'h23');
+    expect(segments('Clock format')).toEqual([['system', 'System'], ['h12', '12-hour'], ['h23', '24-hour']]);
+    change(segmented('Clock format'), 'h23');
     expect(clockPreference()).toBe('h23');
     expect(localStorage.getItem('wf-clock')).toBe('h23');
-    change(segmented('Clock'), 'system');
+    change(segmented('Clock format'), 'system');
     expect(localStorage.getItem('wf-clock')).toBeNull();
 
     expect(segments('Menu side')).toEqual([['left', 'Left'], ['right', 'Right']]);

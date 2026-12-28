@@ -1,5 +1,16 @@
 import { markSignedOut } from './app-variant';
+import {
+  hostHas,
+  invokeHost,
+  isNativeApp,
+  isTauri,
+  loopbackHost,
+  takePendingCallbackUrl,
+  takePendingRoute,
+} from './host';
 import { clearFortLocation } from './last-location';
+
+export { hostHas, isNativeApp, isTauri };
 
 export interface OidcSessionView {
   fort_name: string;
@@ -175,12 +186,14 @@ declare global {
   }
 }
 
-export function isTauri(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
-}
-
+/** The Android app with its native bridge (`WorkFortAndroid`): notifications, sounds, system bars. */
 export function isAndroid(): boolean {
   return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid);
+}
+
+/** Any Android app, also one whose host has no `WorkFortAndroid`. */
+export function isAndroidApp(): boolean {
+  return isAndroid() || loopbackHost()?.info.platform === 'android';
 }
 
 /** The iOS app. An iPad may call itself a Mac, but Macs have no touch screen. */
@@ -724,10 +737,10 @@ export function localWizardStateSet(state: unknown): Promise<void> {
   return desktopOnly('local_wizard_state_set', { state });
 }
 
-/** Opens an http(s) URL in the system browser (desktop), else a new tab. */
+/** Opens an http(s) URL in the system browser (desktop, loopback host), else a new tab. */
 export function openExternalUrl(url: string): void {
-  if (isTauriDesktop()) {
-    void invokeTauri<void>('open_external_url', { url }).catch(() => {
+  if (isTauriDesktop() || loopbackHost()) {
+    void invokeHost<void>('open_external_url', { url }).catch(() => {
       window.open(url, '_blank', 'noopener,noreferrer');
     });
   } else {
@@ -736,28 +749,28 @@ export function openExternalUrl(url: string): void {
 }
 
 /**
- * Opens an http(s) URL in the system browser from the desktop or Android app.
+ * Opens an http(s) URL in the system browser from any app.
  * Rejects when that fails; unlike {@link openExternalUrl}, never tries twice.
  */
 export function openInSystemBrowser(url: string): Promise<void> {
-  return invokeTauri<void>('open_external_url', { url });
+  return invokeHost<void>('open_external_url', { url });
 }
 
 export async function getOidcSession(fort: string): Promise<OidcSessionView | null> {
-  if (!isTauri()) return null;
-  return invokeTauri<OidcSessionView | null>('get_oidc_session', { fort });
+  if (!isNativeApp()) return null;
+  return invokeHost<OidcSessionView | null>('get_oidc_session', { fort });
 }
 
 export async function getMobileServiceCredentials(
   fort: string,
   forceRefresh = false,
 ): Promise<MobileServiceCredentials | null> {
-  if (!isTauri()) return null;
-  return invokeTauri<MobileServiceCredentials | null>('get_mobile_service_credentials', { fort, forceRefresh });
+  if (!hostHas('get_mobile_service_credentials')) return null;
+  return invokeHost<MobileServiceCredentials | null>('get_mobile_service_credentials', { fort, forceRefresh });
 }
 
 export async function discoverFort(fortUrl: string): Promise<FortDiscovery> {
-  return invokeTauri('discover_fort', { fortUrl });
+  return invokeHost('discover_fort', { fortUrl });
 }
 
 export type StartFortLoginResponse =
@@ -771,7 +784,7 @@ export async function startFortLogin(params: {
   allowInsecureHttp?: boolean;
 }): Promise<StartFortLoginResponse> {
   await oidcCancel;
-  return invokeTauri('start_fort_login', {
+  return invokeHost('start_fort_login', {
     fort: params.fort,
     fortUrl: params.fortUrl,
     redirectUri: params.redirectUri,
@@ -787,7 +800,7 @@ export async function startOidcLogin(params: {
   redirect_uri: string;
 }): Promise<{ auth_url: string; state: string }> {
   await oidcCancel;
-  return invokeTauri('start_oidc_login', {
+  return invokeHost('start_oidc_login', {
     fort: params.fort,
     serverUrl: params.server_url,
     issuerUrl: params.issuer_url,
@@ -800,22 +813,22 @@ export async function completeOidcCallback(
   fort: string,
   callbackUrl: string,
 ): Promise<CompleteOidcResponse> {
-  return invokeTauri('complete_oidc_callback', { fort, callbackUrl });
+  return invokeHost('complete_oidc_callback', { fort, callbackUrl });
 }
 
 export async function checkOidcSession(
   fort: string,
 ): Promise<{ authenticated: boolean; expires_at?: string | null; identity?: OidcSessionView['identity'] }> {
-  if (!isTauri()) return { authenticated: false };
-  return invokeTauri('check_oidc_session', { fort });
+  if (!isNativeApp()) return { authenticated: false };
+  return invokeHost('check_oidc_session', { fort });
 }
 
 export async function oidcLogout(fort: string): Promise<void> {
   // A signed-out fort opens at its first service next time.
   clearFortLocation(fort);
-  if (!isTauri()) return;
+  if (!isNativeApp()) return;
   markSignedOut();
-  await invokeTauri('oidc_logout', { fort });
+  await invokeHost('oidc_logout', { fort });
 }
 
 /**
@@ -826,9 +839,9 @@ export async function oidcLogout(fort: string): Promise<void> {
 export async function openOidcUrl(url: string): Promise<void> {
   if (window.WorkFortAndroid) {
     window.WorkFortAndroid.openCustomTab(url);
-  } else if (isTauri()) {
-    // Desktop: hand off to the system browser; the loopback listener brings the
-    // callback back.
+  } else if (isNativeApp()) {
+    // Hand off to the system browser; the loopback listener or the app's
+    // own link brings the callback back.
     await openInSystemBrowser(url);
   } else {
     window.open(url, '_blank', 'noopener,noreferrer');
@@ -840,9 +853,17 @@ let oidcCancel: Promise<void> = Promise.resolve();
 
 /** Ends the pending desktop sign-in: its loopback listener, or its fort lookup. */
 export async function cancelOidcLoopback(): Promise<void> {
-  if (!isTauri() || isAndroid()) return;
-  oidcCancel = invokeTauri<void>('cancel_oidc_loopback').catch(() => {});
+  if (!isNativeApp() || isAndroid()) return;
+  oidcCancel = invokeHost<void>('cancel_oidc_loopback').catch(() => {});
   await oidcCancel;
+}
+
+/** Window event of a loopback host: a sign-in that it completed by itself has ended. */
+export const NATIVE_SIGN_IN_EVENT = 'workfort:signed-in';
+export interface NativeSignIn {
+  fort: string;
+  /** Why it failed, as a sentence. */
+  error?: string;
 }
 
 /** Tauri event names emitted by the desktop Rust side. */
@@ -1021,7 +1042,7 @@ export function syncAndroidHourCycle(): 'h23' | 'h12' | undefined {
 }
 
 export function consumePendingCallbackUrl(): string {
-  return window.WorkFortAndroid?.consumePendingCallbackUrl() ?? '';
+  return window.WorkFortAndroid?.consumePendingCallbackUrl() || takePendingCallbackUrl();
 }
 
 /** A route taken from the Android bridge by {@link peekPendingRoute}, not yet consumed. */
@@ -1029,7 +1050,7 @@ let peekedRoute = '';
 
 function takeNativePendingRoute(): string {
   try {
-    return window.WorkFortAndroid?.consumePendingRoute() ?? '';
+    return window.WorkFortAndroid?.consumePendingRoute() || takePendingRoute();
   } catch {
     return '';
   }
@@ -1270,7 +1291,7 @@ export function openLink(url: string): void {
 }
 
 /**
- * Android: hands every link that leaves the app to `open`, whether it is
+ * Android and loopback hosts: hands every link that leaves the app to `open`, whether it is
  * clicked (with or without `target="_blank"`, also inside shadow roots and
  * service UIs) or opened with `window.open`. The Android WebView reports no new
  * windows, and would otherwise load the address in the app's only window.
@@ -1344,7 +1365,8 @@ export function tauriShimsReady(): Promise<void> {
 }
 
 /**
- * Installs Tauri WebView shims (Android, Linux WebKitGTK, other desktops):
+ * On a loopback host, only sends links that leave the app to the system browser.
+ * Else installs Tauri WebView shims (Android, Linux WebKitGTK, other desktops):
  * - Routes non-GET same-origin API calls through Tauri's `proxy_http` command
  *   because Android `shouldInterceptRequest` drops request bodies and custom
  *   scheme bodies are unreliable across WebKitGTK versions.
@@ -1357,7 +1379,16 @@ export function tauriShimsReady(): Promise<void> {
  *   media files to Downloads, through Rust's link rules (`external_links.rs`).
  */
 export function installTauriShims(): void {
-  if (shimsInstalled || !isTauri()) return;
+  if (shimsInstalled) return;
+  if (loopbackHost()) {
+    // Requests are real there (`host.ts`); the host lets the page navigate nowhere else.
+    shimsInstalled = true;
+    installExternalLinkHandler((url) => {
+      void openInSystemBrowser(url).catch(() => console.warn('Could not open a link'));
+    });
+    return;
+  }
+  if (!isTauri()) return;
   shimsInstalled = true;
 
   if (isTauriDesktop()) {

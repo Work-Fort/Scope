@@ -1,7 +1,7 @@
 import { createMemo, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import { fetchForts, checkFortServices, type FortInfo } from '../lib/api';
-import { getOidcSession, isTauri, isTauriDesktop, localWizardStateGet, peekPendingRoute } from '../lib/mobile';
+import { getOidcSession, isNativeApp, isTauriDesktop, localWizardStateGet, peekPendingRoute } from '../lib/mobile';
 import { LOCAL_FORT } from '../lib/local-onboarding';
 import { parsePersisted } from '../lib/onboarding/deps';
 import { getLastLocation } from '../lib/last-location';
@@ -66,7 +66,7 @@ const FortPicker: Component = () => {
   const wizard = createMemo(() => wizardNeeded(forts()));
   const restore = createMemo(() => {
     const names = forts().map((f) => f.name);
-    return restoreTarget(names.length === 0 && isTauri() ? ['default'] : names);
+    return restoreTarget(names.length === 0 && isNativeApp() ? ['default'] : names);
   });
 
   return (
@@ -101,7 +101,7 @@ const FortPicker: Component = () => {
         <Match when={forts().length === 1}>
           <Redirect href={`/forts/${forts()[0].name}`} />
         </Match>
-        <Match when={isTauri()}>
+        <Match when={isNativeApp()}>
           <Redirect href="/forts/default" />
         </Match>
       </Switch>

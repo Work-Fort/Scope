@@ -427,7 +427,7 @@ window.__WORKFORT_PREFERENCES__ = Object.freeze({
 
 - **Namespace:** one per app, usually your service name; it must match
   `^[a-z][a-z0-9-]{0,62}$`. The value is one JSON object of at most 16 KiB.
-- **`get`** is synchronous: it reads a `localStorage` cache keyed by
+- **`get`** is synchronous: it reads a local cache keyed by
   `(fort, namespace)`, so read it before your first render and lay out without
   a flash. It returns a copy (`{}` when unset or for an invalid namespace).
 - **`patch`** applies an [RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)
@@ -448,7 +448,7 @@ window.__WORKFORT_PREFERENCES__ = Object.freeze({
   and the user is signed in; Scope hydrates every namespace with one
   `GET /forts/{fort}/api/hive/v1/me/preferences`. Without Hive (local mode,
   offline, or an older Hive answering `404`) preferences silently stay in
-  `localStorage`; edits made offline are sent once Hive is reachable again.
+  the local cache; edits made offline are sent once Hive is reachable again.
 - Keep preferences cosmetic: never store secrets or data the service itself
   owns.
 
@@ -462,7 +462,8 @@ function onDragEnd(width: number) {
 ```
 
 When the bridge is missing (your UI running standalone, or an older Scope),
-fall back to your own `localStorage` key.
+fall back to your own `localStorage` key. In an app on a
+[loopback host](./host-bridge.md#settings), `localStorage` is empty after every restart.
 
 ## Notification stream (`notification_path`)
 

@@ -30,6 +30,7 @@ import { LOCAL_FORT } from './local-onboarding';
 import { isTauriDesktop, localGames, localOpenGame, type LocalBrowser, type LocalGames } from './mobile';
 import { createSyncSignal } from './sync-signal';
 import { stripNulls } from './wire';
+import { shellStorage } from './shell-storage';
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const POLL_MS = 1000;
@@ -80,7 +81,7 @@ interface Remembered {
 
 function remembered(): Remembered {
   try {
-    const r = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
+    const r = JSON.parse(shellStorage.getItem(STORAGE_KEY) ?? '{}');
     return {
       passed: Array.isArray(r.passed) ? r.passed.filter((id: unknown) => typeof id === 'string') : [],
       chosen: typeof r.chosen === 'string' ? r.chosen : undefined,
@@ -94,7 +95,7 @@ function remember(id: string, chosen: boolean): void {
   const r = remembered();
   const next: Remembered = { passed: [...new Set([...r.passed, id])], chosen: chosen ? id : r.chosen };
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    shellStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
     // Restricted webviews: the check runs again next time.
   }

@@ -6,11 +6,12 @@
  * which so has no SSRF surface) and is untrusted: {@link parseCatalog} checks
  * every field strictly and drops app entries that break the contract.
  */
+import { shellStorage } from './shell-storage';
 
 /** Default catalog, published alongside the WorkFort documentation. */
 export const DEFAULT_CATALOG_URL = 'https://docs.workfort.dev/catalog.json';
 
-/** localStorage key of the operator's catalog URL. */
+/** Settings key of the operator's catalog URL. */
 export const CATALOG_URL_STORAGE_KEY = 'workfort:app-store:catalog-url';
 
 /** A service slug: also Pylon's `ServiceManifest.name`. */
@@ -411,7 +412,7 @@ export function compatibilityIssueText(issue: CompatibilityIssue): string {
 
 export function getCatalogUrl(): string {
   try {
-    const saved = localStorage.getItem(CATALOG_URL_STORAGE_KEY);
+    const saved = shellStorage.getItem(CATALOG_URL_STORAGE_KEY);
     if (saved && isHttpUrl(saved)) return saved;
   } catch {
     // Storage unavailable: use the default.
@@ -423,8 +424,8 @@ export function getCatalogUrl(): string {
 export function setCatalogUrl(url: string): void {
   const value = url.trim();
   try {
-    if (!value || value === DEFAULT_CATALOG_URL) localStorage.removeItem(CATALOG_URL_STORAGE_KEY);
-    else localStorage.setItem(CATALOG_URL_STORAGE_KEY, value);
+    if (!value || value === DEFAULT_CATALOG_URL) shellStorage.removeItem(CATALOG_URL_STORAGE_KEY);
+    else shellStorage.setItem(CATALOG_URL_STORAGE_KEY, value);
   } catch {
     // Storage unavailable: the URL lasts for this session only.
   }

@@ -12,6 +12,7 @@ import {
 } from '../lib/app-deploy';
 import { voidOn } from '../lib/void-events';
 import AppIcon from './app-icon';
+import { shellStorage } from '../lib/shell-storage';
 
 interface Props {
   fort: string;
@@ -32,7 +33,7 @@ const OIDC_STORAGE_PREFIX = 'workfort:app-store:oidc:';
 
 function loadOidc(fort: string): Partial<FortOidcContext> {
   try {
-    const raw = localStorage.getItem(OIDC_STORAGE_PREFIX + fort);
+    const raw = shellStorage.getItem(OIDC_STORAGE_PREFIX + fort);
     const v = raw ? JSON.parse(raw) : null;
     if (v && typeof v === 'object') {
       const s = (k: string) => (typeof v[k] === 'string' ? v[k] : '');
@@ -46,7 +47,7 @@ function loadOidc(fort: string): Partial<FortOidcContext> {
 
 function saveOidc(fort: string, ctx: Partial<FortOidcContext>): void {
   try {
-    localStorage.setItem(OIDC_STORAGE_PREFIX + fort, JSON.stringify(ctx));
+    shellStorage.setItem(OIDC_STORAGE_PREFIX + fort, JSON.stringify(ctx));
   } catch {
     // Storage unavailable.
   }

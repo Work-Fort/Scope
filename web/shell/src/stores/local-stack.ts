@@ -13,6 +13,7 @@ import {
 import { addBanner, banners, removeBanner } from './banners';
 import { requestOpenSettings } from './settings-request';
 import { addToast } from './toasts';
+import { shellStorage } from '../lib/shell-storage';
 
 /**
  * Local WorkFort stack & runtime updates (#scope#1356): what Rust's
@@ -79,7 +80,7 @@ export const bannerKey = (fingerprint: string) => `${BANNER_PREFIX}${fingerprint
 
 function dismissedFingerprint(): string | null {
   try {
-    return localStorage.getItem(DISMISSED_KEY);
+    return shellStorage.getItem(DISMISSED_KEY);
   } catch {
     return null;
   }
@@ -87,7 +88,7 @@ function dismissedFingerprint(): string | null {
 
 function rememberDismissed(fingerprint: string): void {
   try {
-    localStorage.setItem(DISMISSED_KEY, fingerprint);
+    shellStorage.setItem(DISMISSED_KEY, fingerprint);
   } catch {
     // Restricted webviews: the card comes back next launch.
   }
