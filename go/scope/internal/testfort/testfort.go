@@ -221,6 +221,9 @@ func New(t *testing.T) *Fort {
 			c.WriteMessage(kind, data)
 		}
 	})
+	mux.HandleFunc("GET /sf/ui/health", func(w http.ResponseWriter, r *http.Request) {
+		send(w, map[string]any{"name": "sharkfin", "label": "Sharkfin", "route": "/chat"})
+	})
 	mux.HandleFunc("GET /sf/api/v1/events", func(w http.ResponseWriter, r *http.Request) {
 		if !f.authed(w, r, "") {
 			return

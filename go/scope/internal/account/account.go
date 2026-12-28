@@ -300,6 +300,7 @@ func (a *Account) Fort(ctx context.Context, name string) (domain.Fort, error) {
 	if s.PylonURL != "" {
 		f.Pylon = &s.PylonURL
 	} else if s.ServerURL != "" { // stored before forts had a Pylon
+		f.Local = true // look for it at its own address
 		f.Services = append(f.Services, domain.ServiceConfig{URL: s.ServerURL})
 	}
 	return f, nil

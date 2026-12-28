@@ -20,6 +20,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
 	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
 )
@@ -396,4 +397,14 @@ func TestSignInWhilePageLoads(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("stuck")
 	}
+}
+
+// TestSignInWithoutPylon: one that an old version of the app stored.
+func TestSignInWithoutPylon(t *testing.T) {
+	f, a := testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))
+	f.SignIn("old")
+	if err := a.db.UpsertOIDCSession(context.Background(), domain.OIDCSession{FortName: "old", ServerURL: f.URL + "/sf", SessionToken: "sf-old"}); err != nil {
+		t.Fatal(err)
+	}
+	a.want(200, strings.Replace(messages, "default", "old", 1))
 }
