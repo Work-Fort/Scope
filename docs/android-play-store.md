@@ -130,7 +130,8 @@ input only helps where its rules allow the branch.
 
 `WORKFORT_STORE=play`, set by the build task, merges
 [`src/play/AndroidManifest.xml`](../src-tauri/gen/android/app/src/play/AndroidManifest.xml)
-over the normal manifest. Other builds keep both permissions.
+over the normal manifest. Other builds keep both permissions. The shell reads the same
+variable when it is built, and turns off [account creation](#account-deletion).
 
 | Permission | Why Play builds leave it out | What the app does instead |
 |---|---|---|
@@ -197,7 +198,7 @@ permission, a library or a new kind of data.
 | Fort address and name, sign-in client settings | On the device |
 | Session token, OpenID Connect (OIDC) access and refresh tokens | On the device, and sent to the fort and its sign-in server. The app's database holds them unencrypted in private app storage; the notification service's copy is encrypted with an Android Keystore key |
 | Name, email address, user ID | Received from the fort's sign-in server; shown in the app and kept on the device |
-| Password | Typed into the fort's sign-in page in the browser. Only the first administrator of a new fort types one into the app, which sends it to that fort |
+| Password | Typed into the fort's sign-in page in the browser. Only **Legacy password sign-in** takes one in the app, for an existing account, and sends it to the fort |
 | Messages, files and other content | Exchanged with the fort. Downloads are saved to the phone |
 | Notification settings, sounds and read positions | On the device |
 
@@ -214,11 +215,11 @@ permission, a library or a new kind of data.
   also stops transfers to a new phone on Android 12 and later, so the tokens stay on the
   device. On a new phone, users sign in again.
 
-Settle this before submitting:
-
-- **"Is all data encrypted in transit?"** The app uses HTTPS, but for a fort without it
-  the user can choose **Continue over HTTP** after a warning. Answer "yes" only if Play
-  builds lose that option.
+- **"Is all data encrypted in transit?"** Answer "no". The app uses HTTPS, but for a fort
+  without it the user can choose **Continue over HTTP** after a warning. Play builds keep
+  that option on purpose, for forts in a homelab or behind a VPN such as Tailscale or
+  WireGuard. So not every connection that a user sets up is forced over HTTPS, and the
+  form must say so.
 
 ## App access for reviewers
 
@@ -247,12 +248,14 @@ Test the login on a phone that has never had the app before each submission.
 
 ## Account deletion
 
-The app can create an account: on a fort nobody has set up yet, it shows
-**Create Admin Account**. Play therefore asks for account deletion, both in the app and at a web address.
-The app has no way to delete an account today; **Sign out** only revokes the session and removes the tokens from the phone.
+Play builds can't create accounts, so Play's requirement to offer account deletion in the
+app doesn't apply. On a fort nobody has set up yet, other builds show **Create Admin
+Account** (`SetupForm`). Play builds never show that form. They tell the user to finish the
+setup in a desktop browser or to ask the server's administrator.
 
-Before submitting, either add deletion to the app or remove account creation from Play
-builds. For the web address, publish a page that:
+The app has no way to delete an account; **Sign out** only revokes the session and removes
+the tokens from the phone. For the account deletion address in the store listing, publish
+a page that:
 
 - names the WorkFort application and its developer as in the store listing
 - says how to ask for deletion: for a self-hosted fort, its administrator; for a fort

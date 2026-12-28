@@ -32,6 +32,10 @@ val appVersion = option("workfortVersion") ?: (JsonSlurper().parse(File(repo, "s
 val appVersionCode = appVersion.substringBefore('-').split(".").map { it.toInt() }
     .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
 
+// WORKFORT_STORE=play, as in the Tauri app's build. The shell learns it from HostCommands.bootScript.
+val store = providers.environmentVariable("WORKFORT_STORE").orNull?.trim().orEmpty()
+if (store !in listOf("", "play")) throw GradleException("WORKFORT_STORE must be empty or play, not $store")
+
 // Release signing key, from the environment only. Without it a release APK is unsigned.
 val releaseKeystore = providers.environmentVariable("WORKFORT_KEYSTORE").orNull?.takeIf { it.isNotBlank() }
 
@@ -47,6 +51,7 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
+        buildConfigField("String", "STORE", "\"$store\"")
         ndk { abiFilters += abis }
     }
     signingConfigs {

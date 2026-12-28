@@ -23,6 +23,8 @@ export interface WorkFortHost {
   readonly platform: 'android' | 'desktop';
   /** The commands that this host answers. */
   readonly capabilities: readonly string[];
+  /** The app store that the app was built for, if any. */
+  readonly store?: 'play';
 }
 
 /** What native code sets. {@link startHost} takes it and keeps the token out of the page's reach. */
@@ -88,6 +90,7 @@ export function startHost(): void {
     transport: 'loopback',
     platform: boot.platform,
     capabilities: Object.freeze([...boot.capabilities]),
+    ...(boot.store === 'play' ? { store: boot.store } : {}),
   });
   loopback = {
     info,

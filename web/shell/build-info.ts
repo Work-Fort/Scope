@@ -61,11 +61,23 @@ export function builtInFortUrl(): string | null {
   return url;
 }
 
+/**
+ * The app store this build is for (`WORKFORT_STORE`, also read by the Android
+ * app's `build.gradle.kts`): `play` for Google Play, else null.
+ */
+export function appStore(): 'play' | null {
+  const store = process.env.WORKFORT_STORE?.trim();
+  if (!store) return null;
+  if (store !== 'play') throw new Error(`WORKFORT_STORE must be empty or play, not ${store}`);
+  return store;
+}
+
 /** Vite `define` entries read by src/lib/version.ts and src/lib/app-variant.ts. */
 export function buildInfoDefines(): Record<string, string> {
   return {
     __SCOPE_VERSION__: JSON.stringify(scopeVersion()),
     __SHELL_LIBRARIES__: JSON.stringify(shellLibraryVersions()),
     __BUILT_IN_FORT_URL__: JSON.stringify(builtInFortUrl()),
+    __WORKFORT_STORE__: JSON.stringify(appStore()),
   };
 }

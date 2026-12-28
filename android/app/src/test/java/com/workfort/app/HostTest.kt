@@ -30,7 +30,7 @@ class HostTest {
 
     @Test
     fun `the boot script has what the shell expects`() {
-        val js = HostCommands.bootScript("to\"ken", JSONArray(listOf("android_state")), is24Hour = true)
+        val js = HostCommands.bootScript("to\"ken", JSONArray(listOf("android_state")), is24Hour = true, store = "")
         assertTrue(js, js.startsWith("if (window === window.top) { window.__WORKFORT_HOST__ = {"))
         val host = JSONObject(js.substringAfter("__WORKFORT_HOST__ = ").substringBeforeLast("; }"))
         assertEquals(1, host.getInt("version"))
@@ -38,6 +38,13 @@ class HostTest {
         assertEquals("android", host.getString("platform"))
         assertEquals("to\"ken", host.getString("token"))
         assertEquals("h23", host.getString("hourCycle"))
+        assertFalse(host.has("store"))
+    }
+
+    @Test
+    fun `the boot script says that the app is for Google Play`() {
+        val js = HostCommands.bootScript("token", JSONArray(), is24Hour = true, store = "play")
+        assertEquals("play", JSONObject(js.substringAfter("__WORKFORT_HOST__ = ").substringBeforeLast("; }")).getString("store"))
     }
 
     @Test

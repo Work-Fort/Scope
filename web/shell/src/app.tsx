@@ -25,8 +25,10 @@ import Unavailable from './components/unavailable';
 import HostedNotice from './components/hosted-notice';
 import FortPicker from './components/fort-picker';
 import SetupForm from './components/setup-form';
+import SetupNotice from './components/setup-notice';
 import SignInForm from './components/sign-in-form';
 import type { ServiceModule } from './lib/remotes';
+import { isPlayBuild } from './lib/app-variant';
 import { canOpen } from './lib/hosted-services';
 import { REFUSAL_MESSAGES, uiRefusal } from './lib/page-trust';
 import ServiceStatus from './components/service-status';
@@ -127,7 +129,9 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
   return (
     <FortShellContext value={{ setSidebarMount }}>
       <Show when={!isSetupMode()} fallback={
-        <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); pollFort(params.fort); }} />
+        isPlayBuild()
+          ? <SetupNotice />
+          : <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); pollFort(params.fort); }} />
       }>
         <Show when={isSessionChecked()} fallback={
           <div style="display:flex;align-items:center;justify-content:center;height:100vh;color:var(--void-color-text-secondary)">Loading…</div>

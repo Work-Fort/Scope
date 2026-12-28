@@ -16,6 +16,10 @@ Both need `ANDROID_HOME` with `platforms;android-36`, `build-tools;35.0.0` and `
 | `-PworkfortVersion=0.80.0` | the version; else the one in `src-tauri/tauri.conf.json` |
 | `-PworkfortReplaces=true` | the shipping app's ID, `app.workfort.android`: an update that takes over its data |
 
+`WORKFORT_STORE=play` in the environment makes it a Google Play build: the shell then can't create a fort's first
+account ([Account deletion](../docs/android-play-store.md#account-deletion)). The bundle that goes to Play is still the
+Tauri app's.
+
 Without `workfortReplaces` the app is "WorkFort Preview", `app.workfort.android.next`, beside the shipping one. With
 both installed, Android asks which one opens a `workfort://` link, also after a sign-in.
 

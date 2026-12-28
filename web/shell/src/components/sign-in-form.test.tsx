@@ -56,6 +56,24 @@ describe('SignInForm', () => {
     expect(document.querySelector('void-accordion')).toBeNull();
   });
 
+  it.each([['Google Play', true], ['the normal', false]])('offers HTTP after a warning in %s build', async (_, play) => {
+    vi.spyOn(variant, 'isPlayBuild').mockReturnValue(play);
+    const http = 'http://fort.example.com';
+    login.mockResolvedValueOnce({ status: 'http_fallback_required', http_url: http, https_url: FORT, reason: 'refused' });
+    start();
+    document.querySelector('void-input[name="fort_url"]')!
+      .dispatchEvent(new CustomEvent('void-input', { detail: { value: 'fort.example.com' } }));
+    await settle();
+    document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    const button = () => [...document.querySelectorAll('void-button')].find((b) => b.textContent === 'Continue over HTTP');
+    await vi.waitFor(() => expect(button()).toBeDefined());
+    expect(document.body.textContent).toContain('does not encrypt');
+    expect(login.mock.calls[0][0]).toMatchObject({ allowInsecureHttp: false });
+    button()!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(2));
+    expect(login.mock.calls[1][0]).toMatchObject({ fortUrl: http, allowInsecureHttp: true });
+  });
+
   it('follows a sign-in that the host completed by itself', async () => {
     const done = vi.fn();
     const root = document.createElement('div');

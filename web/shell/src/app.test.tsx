@@ -3,6 +3,8 @@ import { render } from '@solidjs/web';
 import App, { isRestorableSubRoute } from './app';
 import { LAST_LOCATION_STORAGE_KEY, resetLastLocationForTests } from './lib/last-location';
 import { restoreTarget } from './components/fort-picker';
+import * as variant from './lib/app-variant';
+import { handleShellWsMessage } from './stores/services';
 
 class FakeSocket extends EventTarget {
   static OPEN = 1;
@@ -58,6 +60,56 @@ describe('App routing', () => {
     await vi.waitFor(() => expect(document.querySelector('.fort-picker')).toBeNull());
     // The fort shell mounts: no session, so it asks to sign in.
     await vi.waitFor(() => expect(document.querySelector('form void-input')).not.toBeNull());
+  });
+
+  describe('on a fort nobody has set up', () => {
+    const auth = (setup_mode: boolean) => [{ name: 'auth', base_url: 'http://auth', setup_mode }];
+    const open = () => {
+      const fetched = vi.fn((input: RequestInfo | URL) => Promise.resolve(
+        String(input) === '/api/forts' ? Response.json([{ name: 'fresh', local: true }])
+        : String(input) === '/forts/fresh/api/services' ? Response.json({ fort: 'fresh', services: auth(true) })
+        : new Response('{}', { status: 404 }),
+      ));
+      vi.stubGlobal('WebSocket', FakeSocket);
+      vi.stubGlobal('fetch', fetched);
+      start('/forts/fresh');
+      return fetched;
+    };
+    afterEach(() => vi.restoreAllMocks());
+
+    it('creates the first account', async () => {
+      const fetched = open();
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Create Admin Account'));
+      expect(document.querySelector('[data-setup-notice]')).toBeNull();
+      for (const [name, value] of [['email', 'a@example.com'], ['username', 'a'], ['password', 'pw'], ['confirmPassword', 'pw']]) {
+        document.querySelector(`void-input[name="${name}"]`)!
+          .dispatchEvent(new CustomEvent('void-input', { detail: { value } }));
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      await vi.waitFor(() =>
+        expect(fetched.mock.calls.map(([url]) => String(url))).toContain('/forts/fresh/api/auth/v1/sign-up/email'));
+    });
+
+    it('only says where to set it up in the Google Play app, then asks to sign in', async () => {
+      vi.spyOn(variant, 'isPlayBuild').mockReturnValue(true);
+      const fetched = open();
+      await vi.waitFor(() => expect(document.querySelector('[data-setup-notice]')).not.toBeNull());
+      expect(document.body.textContent).toContain('in a web browser on a computer');
+      expect(document.body.textContent).not.toContain('Create Admin Account');
+      expect(document.querySelector('form, void-input, void-button')).toBeNull();
+
+      // The stores outlive a test: only this one's own answer counts.
+      const asked = () => fetched.mock.calls.some(([url]) => String(url) === '/forts/fresh/api/services');
+      await vi.waitFor(() => expect(asked()).toBe(true));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(document.querySelector('[data-setup-notice]')).not.toBeNull();
+
+      handleShellWsMessage('fresh', { type: 'services_changed', data: auth(false) });
+      await vi.waitFor(() => expect(document.querySelector('form void-input[name="password"]')).not.toBeNull());
+      expect(document.querySelector('[data-setup-notice]')).toBeNull();
+      expect(fetched.mock.calls.filter(([url]) => String(url).includes('sign-up'))).toEqual([]);
+    });
   });
 
   it('goes straight to the only fort', async () => {

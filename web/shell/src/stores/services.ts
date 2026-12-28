@@ -1,6 +1,7 @@
 import { createSyncSignal } from '../lib/sync-signal';
 import { fetchServices, fetchFortTheme, checkSession, isAdminRole, toServiceInfos, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
 import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
+import { isPlayBuild } from '../lib/app-variant';
 import { decodeServiceEntries } from '../lib/wire';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast, dismissToast } from './toasts';
@@ -201,7 +202,8 @@ function handleServiceUpdate(services: ServiceInfo[], fort: string = currentFort
   const authSvc = services.find((s) => s.name === 'auth');
   setSetupMode(authSvc?.setup_mode === true);
 
-  if (authSvc?.setup_mode) {
+  // A Play build can't set the fort up: once that was done elsewhere, it asks to sign in.
+  if (authSvc?.setup_mode && !isPlayBuild()) {
     setNeedsAuth(false);
   }
 }

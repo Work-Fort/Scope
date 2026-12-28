@@ -25,15 +25,18 @@ window.__WORKFORT_HOST__ = {
   platform: 'android',          // or 'desktop'
   token: '…',                   // Bootstrap's token
   capabilities: ['open_external_url', /* … */], // Bootstrap's capabilities
+  store: 'play',                // optional: the app was built for Google Play
   hourCycle: 'h23',             // optional: the system's clock format, 'h12' or 'h23'
   pendingCallbackUrl: '…',      // optional: the workfort:// callback that started the app
   pendingRoute: '/forts/…',     // optional: the notification route that started the app
 };
 ```
 
+With `store: 'play'`, or in a shell built with `WORKFORT_STORE=play`, the shell doesn't create a fort's first account ([why](../android-play-store.md#account-deletion)).
+
 Set `pendingCallbackUrl` and `pendingRoute` for the first page of a launch only. A reload would otherwise replay them.
 
-The shell takes the object before it does anything else, and replaces it with a frozen `{ version, transport, platform, capabilities }`. The token and the pending values are then no longer in the page's reach as data. If the version or a required field isn't what the shell knows, it logs an error and uses no host.
+The shell takes the object before it does anything else, and replaces it with a frozen `{ version, transport, platform, capabilities }`, plus `store` if it was set. The token and the pending values are then no longer in the page's reach as data. If the version or a required field isn't what the shell knows, it logs an error and uses no host.
 
 ## Requests
 

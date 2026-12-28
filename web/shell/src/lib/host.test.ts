@@ -37,6 +37,18 @@ describe('loopback host', () => {
     expect([host.hostHas('open_external_url'), host.hostHas('sudo_approval_answer')]).toEqual([true, false]);
   });
 
+  it('says that the app was built for Google Play', async () => {
+    await start({ platform: 'android', store: 'play' });
+    expect(window.__WORKFORT_HOST__?.store).toBe('play');
+    expect((await import('./app-variant')).isPlayBuild()).toBe(true);
+  });
+
+  it.each([undefined, '', 'other'])('is no Google Play app with the store %j', async (store) => {
+    await start({ platform: 'android', store });
+    expect(window.__WORKFORT_HOST__).not.toHaveProperty('store');
+    expect((await import('./app-variant')).isPlayBuild()).toBe(false);
+  });
+
   it('gives the pending callback and route once', async () => {
     const host = await start({ pendingCallbackUrl: 'workfort://auth/callback?code=c', pendingRoute: '/forts/a/chat' });
     expect([host.takePendingCallbackUrl(), host.takePendingCallbackUrl()]).toEqual(['workfort://auth/callback?code=c', '']);

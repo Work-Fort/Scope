@@ -176,7 +176,9 @@ class MainActivity : AppCompatActivity() {
         // The token goes to the main frame of this address only.
         WebViewCompat.addDocumentStartJavaScript(
             view,
-            HostCommands.bootScript(boot.getString("token"), boot.getJSONArray("capabilities"), DateFormat.is24HourFormat(this)),
+            HostCommands.bootScript(
+                boot.getString("token"), boot.getJSONArray("capabilities"), DateFormat.is24HourFormat(this), BuildConfig.STORE,
+            ),
             setOf(origin),
         )
         frame.removeAllViews()

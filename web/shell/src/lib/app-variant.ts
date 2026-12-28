@@ -1,6 +1,9 @@
-// Build-time constant from vite.config.ts (`build-info.ts`). Tests run without
-// it (vitest.config.ts has no `define`), hence the guard.
+import { loopbackHost } from './host';
+
+// Build-time constants from vite.config.ts (`build-info.ts`). Tests run without
+// them (vitest.config.ts has no `define`), hence the guards.
 declare const __BUILT_IN_FORT_URL__: string | null | undefined;
+declare const __WORKFORT_STORE__: 'play' | null | undefined;
 
 const SIGNED_OUT_KEY = 'workfort:signed-out';
 
@@ -10,6 +13,15 @@ const SIGNED_OUT_KEY = 'workfort:signed-out';
  */
 export function builtInFortUrl(): string | null {
   return typeof __BUILT_IN_FORT_URL__ === 'string' ? __BUILT_IN_FORT_URL__ : null;
+}
+
+/**
+ * True in the Google Play app, which must not create accounts: Play would then
+ * ask for account deletion in the app (docs/android-play-store.md). Either the
+ * shell was built for Play, or the app that hosts it says that it was.
+ */
+export function isPlayBuild(): boolean {
+  return (typeof __WORKFORT_STORE__ === 'string' && __WORKFORT_STORE__ === 'play') || loopbackHost()?.info.store === 'play';
 }
 
 /** Signing out must not open the login again by itself: it could sign straight back in. */

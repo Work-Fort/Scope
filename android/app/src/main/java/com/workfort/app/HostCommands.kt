@@ -60,7 +60,7 @@ object HostCommands {
     }
 
     /** The object of `web/shell/src/lib/host.ts`, set before the page's own scripts run. */
-    fun bootScript(token: String, capabilities: JSONArray, is24Hour: Boolean): String {
+    fun bootScript(token: String, capabilities: JSONArray, is24Hour: Boolean, store: String): String {
         val host = JSONObject()
             .put("version", 1)
             .put("transport", "loopback")
@@ -68,6 +68,7 @@ object HostCommands {
             .put("token", token)
             .put("capabilities", capabilities)
             .put("hourCycle", if (is24Hour) "h23" else "h12")
+        if (store.isNotEmpty()) host.put("store", store)
         return "if (window === window.top) { window.__WORKFORT_HOST__ = ${script(host)}; }"
     }
 
