@@ -58,7 +58,7 @@ async fn setup() -> (String, Arc<AtomicUsize>) {
 }
 
 /// [`setup`], and the server's state.
-async fn setup_state() -> (String, Arc<AtomicUsize>, Arc<AppState>) {
+pub(super) async fn setup_state() -> (String, Arc<AtomicUsize>, Arc<AppState>) {
     let exchanges = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&exchanges);
     let echo_credentials = any(|h: HeaderMap| async move { credentials(&h) });
@@ -160,6 +160,7 @@ async fn ws_first_message(scope: &str, path: &str, headers: &[(&'static str, &st
     let mut req = format!("{url}/forts/default/{path}")
         .into_client_request()
         .unwrap();
+    req.headers_mut().insert("origin", scope.parse().unwrap());
     for (k, v) in headers {
         req.headers_mut().insert(*k, v.parse().unwrap());
     }

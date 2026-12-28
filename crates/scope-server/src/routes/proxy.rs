@@ -8,6 +8,7 @@ use futures_util::StreamExt;
 use scope_core::domain::TrackedService;
 use std::sync::Arc;
 
+use crate::session::{foreign_origin, is_own_origin};
 use crate::state::AppState;
 
 /// Largest buffered request body passed to a backend. Streaming uploads (see
@@ -164,7 +165,9 @@ fn proxy_failure(status: StatusCode, body: impl IntoResponse) -> Response {
 }
 
 /// ANY /forts/{fort}/api/{*rest}
-/// Handles both HTTP requests and WebSocket upgrades.
+/// Handles both HTTP requests and WebSocket upgrades. An upgrade from another
+/// origin gets 403 before anything is done with its cookie: browsers send that
+/// along, and CORS doesn't cover WebSockets.
 pub async fn proxy_handler(
     State(state): State<Arc<AppState>>,
     Path((fort, rest)): Path<(String, String)>,
@@ -177,6 +180,9 @@ pub async fn proxy_handler(
         .and_then(|v| v.to_str().ok())
         .map(|v| v.eq_ignore_ascii_case("websocket"))
         .unwrap_or(false);
+    if is_ws_upgrade && !is_own_origin(req.headers(), state.public_origin.as_deref()) {
+        return foreign_origin();
+    }
     // Extract service name from rest path (first segment)
     let parts: Vec<&str> = rest.splitn(2, '/').collect();
     let service_name = parts[0];
@@ -645,7 +651,10 @@ async fn ws_proxy_handler_for(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
     ws_path: &'static str,
-) -> impl IntoResponse {
+) -> Response {
+    if !is_own_origin(&headers, state.public_origin.as_deref()) {
+        return foreign_origin();
+    }
     let Some(backend) = resolve_backend(&state, &fort, &service).await else {
         return (
             StatusCode::BAD_GATEWAY,
@@ -666,14 +675,17 @@ async fn ws_proxy_handler_for(
     })
 }
 
-/// ANY /forts/{fort}/ws/{*rest}
+/// ANY /forts/{fort}/ws/{*rest}: 403 from another origin, as in [`proxy_handler`].
 pub async fn ws_proxy_handler(
     State(state): State<Arc<AppState>>,
     Path((fort, rest)): Path<(String, String)>,
     uri: axum::http::Uri,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
-) -> impl IntoResponse {
+) -> Response {
+    if !is_own_origin(&headers, state.public_origin.as_deref()) {
+        return foreign_origin();
+    }
     // Extract service name from rest path (first segment)
     let parts: Vec<&str> = rest.splitn(2, '/').collect();
     let service_name = parts[0].to_string();
@@ -809,6 +821,9 @@ mod session_token_tests;
 
 #[cfg(test)]
 mod credential_tests;
+
+#[cfg(test)]
+mod ws_origin_tests;
 
 #[cfg(test)]
 mod media_tests;

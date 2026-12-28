@@ -211,7 +211,11 @@ impl World {
     async fn ws(&self, path: &str) -> Result<(), u16> {
         let url = self.scope.replacen("http", "ws", 1);
         let mut req = format!("{url}/{path}").into_client_request().unwrap();
-        for (k, v) in [("cookie", COOKIES), ("authorization", CLIENT_AUTH)] {
+        for (k, v) in [
+            ("cookie", COOKIES),
+            ("authorization", CLIENT_AUTH),
+            ("origin", &self.scope),
+        ] {
             req.headers_mut().insert(k, v.parse().unwrap());
         }
         match tokio_tungstenite::connect_async(req).await {
