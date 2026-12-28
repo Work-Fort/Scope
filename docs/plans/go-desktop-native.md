@@ -44,9 +44,13 @@ Flow item `wi_ce69eb4e` (slice 6 of 8), 2026-12-28. Builds on [the lockdown](./g
   JSON written by hand, not against the Rust program. If it differs, changing apps recreates the containers (their data stays).
 - **Single instance:** the Tauri and the Go app don't see each other, so both can run at once.
 
+- **Hardware keys** (`internal/hardwarekey`): a key that stops answering in any way while it signs counts as "outcome unknown", also
+  if PC/SC says that there is no card or no service. The Rust app takes a few of these for "not asked" and would allow another try.
+- **The macOS hardware-key windows** were never looked at. CI builds them and clicks through them.
+
 ## Not ported
 
-- Service provider sign-in (`provider_signin.rs`), and the hardware-key dialogs (`hardware_key/`).
+- Service provider sign-in (`provider_signin.rs`).
 - Reloading after a WebView crash, and the WebKitGTK workarounds (`atk_guard.rs`, `linux_video.rs`, `webkit_crash.rs`).
 - Download progress in the Windows taskbar and the macOS Dock.
 - Plain-HTTP storage: downloads take signed HTTPS links only.
@@ -55,7 +59,7 @@ Flow item `wi_ce69eb4e` (slice 6 of 8), 2026-12-28. Builds on [the lockdown](./g
 
 1. A green `Go desktop WebView host` job on all three systems.
 2. By hand: a phone on Linux and Windows (large pull, unplug, turn off during a transfer), Local WorkFort on Docker and Podman,
-   one approval against the real root service, and the tray and notifications on each system.
+   one approval against the real root service, a hardware key on each system (`docs/hardware-key.md`), and the tray and notifications on each system.
 3. Compare a container's `dev.workfort.spec` label between the two apps.
 4. Packaging: the shell's build is still given with `-web`, and there is no installer.
 

@@ -1095,7 +1095,10 @@ func TestASilentKeyIsGivenUp(t *testing.T) {
 				cancel := &Cancel{}
 				start := time.Now()
 				if x.cancel {
-					time.AfterFunc(10*time.Second, func() { cancel.Cancel(); s.keepalive.Store(false) })
+					time.AfterFunc(10*time.Second+time.Millisecond, func() { // not at the same instant as a report
+						cancel.Cancel()
+						s.keepalive.Store(false)
+					})
 				}
 				_, err := key.Exchange([]byte{0x04}, cancel)
 				if took := time.Since(start); err != x.want || took < x.after || took > x.after+time.Second || s.cancels != x.cancels {

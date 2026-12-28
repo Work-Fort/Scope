@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
 	"github.com/Work-Fort/Scope/go/scope/internal/devicebridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/downloads"
+	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey"
 	"github.com/Work-Fort/Scope/go/scope/internal/host"
 	"github.com/Work-Fort/Scope/go/scope/internal/local"
 	"github.com/Work-Fort/Scope/go/scope/internal/local/apps"
@@ -153,6 +154,14 @@ func (a *app) start(launch *update.Launch) error {
 	a.route(sudoapproval.MainCommands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 		return a.sudo.Load().InvokeMain(ctx, c, args)
 	})
+
+	// No service hands out hardware-key requests yet, so each one is refused.
+	keys, err := hardwareKeys(a.at.data, hardwarekey.NotConnected{}, showHardwareKey)
+	if err != nil {
+		slog.Warn("no hardware keys", "error", err)
+	} else {
+		a.route(hardwareKeyCommands, keys)
+	}
 
 	var names []string
 	for c := range a.commands {
