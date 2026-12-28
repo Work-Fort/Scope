@@ -1103,12 +1103,13 @@ void-nav-bar {
   color: var(--void-color-text-secondary);
 }
 .cloud-account-deletion p {
-  margin: var(--void-space-xs) 0 0;
+  margin: 0;
 }
 .cloud-account-deletion__link {
   display: inline-flex;
   align-items: center;
   gap: var(--void-space-xs);
+  padding-block: var(--void-space-sm); /* room for a finger */
   font-size: var(--void-text-sm);
   color: var(--void-color-text);
   text-decoration: underline;
