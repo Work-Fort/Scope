@@ -86,6 +86,7 @@ static void no_script_paste(WKPreferences *preferences) {
 	wfMoved(self.number, (int)r.origin.x, (int)r.origin.y, (int)r.size.width, (int)r.size.height, self.window.zoomed);
 }
 
+- (void)windowDidBecomeKey:(NSNotification *)notification { wfFocused(self.number); }
 - (void)windowDidMove:(NSNotification *)notification { [self report]; }
 - (void)windowDidEndLiveResize:(NSNotification *)notification { [self report]; }
 - (void)windowDidResize:(NSNotification *)notification {
@@ -262,4 +263,23 @@ void wf_pick_folder(const char *title) {
 			wfPicked(response == NSModalResponseOK ? (char *)panel.URL.fileSystemRepresentation : NULL);
 		}];
 	}
+}
+
+void wf_reload(void *window) {
+	@autoreleasepool {
+		[((__bridge WFWindow *)window).view reload];
+	}
+}
+
+// wf_status: 1 visible, 2 minimised, 4 with the keyboard.
+int wf_status(void *window) {
+	NSWindow *w = ((__bridge WFWindow *)window).window;
+	return (w.visible || w.miniaturized ? 1 : 0) | (w.miniaturized ? 2 : 0) | (w.keyWindow && NSApp.active ? 4 : 0);
+}
+
+void wf_attention(int on) {
+	static NSInteger request = 0;
+	if (request)
+		[NSApp cancelUserAttentionRequest:request];
+	request = on ? [NSApp requestUserAttention:NSCriticalRequest] : 0;
 }

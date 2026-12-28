@@ -88,7 +88,7 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 	if o.Secret != nil {
 		h.account.Secret = o.Secret
 	}
-	h.server = server.New(server.Options{Ports: o.Ports, Store: db, Auth: h.account, Fort: o.Fort, Web: o.Web, App: true, Lookup: h.fort,
+	h.server = server.New(server.Options{Ports: o.Ports, Store: db, Auth: h.account, Fort: o.Fort, Web: o.Web, App: true, Lookup: h.fort, List: h.forts,
 		OwnStreams: o.OwnStreams, ServicesChanged: o.AuthChanged})
 	h.account.Changed = func(fort string) {
 		h.server.Forget(fort)

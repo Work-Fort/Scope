@@ -51,6 +51,15 @@ type Options struct {
 	// CloseRequested decides on the main thread what the window's close button does:
 	// true hides the window. nil closes it.
 	CloseRequested func() (hide bool)
+	// Focused is called on the main thread when the window gets the keyboard; nil is fine.
+	Focused func()
+}
+
+// Status is what the window looks like to the user.
+type Status struct {
+	Visible   bool // not hidden; a minimised window counts
+	Minimized bool
+	Focused   bool
 }
 
 // Geometry is a window's place, in the units and from the corner that the system

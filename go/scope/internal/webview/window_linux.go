@@ -91,6 +91,25 @@ func (w *Window) show() { C.wf_show(w.native.c.window) }
 
 func (w *Window) hide() { C.gtk_widget_hide(w.native.c.window) }
 
+func (w *Window) reload() { C.webkit_web_view_reload(w.native.c.view) }
+
+func (w *Window) status() Status { return statusOf(C.wf_status(w.native.c.window)) }
+
+func (w *Window) attention(on bool) {
+	var hint C.gboolean
+	if on {
+		hint = 1
+	}
+	C.gtk_window_set_urgency_hint((*C.GtkWindow)(unsafe.Pointer(w.native.c.window)), hint)
+}
+
+func statusOf(bits C.int) Status {
+	return Status{Visible: bits&1 != 0, Minimized: bits&2 != 0, Focused: bits&4 != 0}
+}
+
+//export wfFocused
+func wfFocused(id C.uintptr_t) { focused(uintptr(id)) }
+
 // look is how the window comes up, for the C side.
 func (w *Window) look() (l C.wf_look) {
 	flag := func(b bool) C.int {

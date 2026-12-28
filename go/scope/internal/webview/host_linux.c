@@ -48,6 +48,11 @@ static gboolean closing(GtkWidget *window, GdkEvent *event, gpointer id) {
 	return TRUE;
 }
 
+static gboolean focus(GtkWidget *window, GdkEvent *event, gpointer id) {
+	wfFocused((uintptr_t)id);
+	return FALSE;
+}
+
 static void report(GtkWidget *window, gpointer id) {
 	int x, y, w, h;
 	gtk_window_get_position(GTK_WINDOW(window), &x, &y);
@@ -125,6 +130,7 @@ wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *ori
 	gtk_container_add(GTK_CONTAINER(out.window), GTK_WIDGET(out.view));
 	g_signal_connect(out.window, "destroy", G_CALLBACK(closed), data);
 	g_signal_connect(out.window, "delete-event", G_CALLBACK(closing), data);
+	g_signal_connect(out.window, "focus-in-event", G_CALLBACK(focus), data);
 	g_signal_connect_after(out.window, "configure-event", G_CALLBACK(configured), data);
 	g_signal_connect_after(out.window, "window-state-event", G_CALLBACK(configured), data);
 	gtk_widget_show(GTK_WIDGET(out.view));
@@ -162,4 +168,11 @@ void wf_pick_folder(const char *title) {
 	GtkFileChooserNative *dialog = gtk_file_chooser_native_new(title, NULL, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, NULL, NULL);
 	g_signal_connect(dialog, "response", G_CALLBACK(folder_picked), NULL);
 	gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
+}
+
+// wf_status: 1 visible, 2 minimised, 4 with the keyboard.
+int wf_status(GtkWidget *window) {
+	GdkWindow *surface = gtk_widget_get_window(window);
+	int minimised = surface && (gdk_window_get_state(surface) & GDK_WINDOW_STATE_ICONIFIED);
+	return (gtk_widget_get_visible(window) ? 1 : 0) | (minimised ? 2 : 0) | (gtk_window_is_active(GTK_WINDOW(window)) ? 4 : 0);
 }

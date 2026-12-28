@@ -25,13 +25,17 @@ var (
 	// entry point.
 	wiring = []string{"cmd", "internal/native"}
 	// adapters are the providers. Only wiring imports them.
-	adapters = []string{"internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/store"}
+	adapters = []string{"internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/store",
+		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/local", "internal/sudoapproval"}
+	// parts are the desktop's adapters. They get what they need as options, so one
+	// that approves or lends can be read by itself: none knows another.
+	parts = []string{"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/local", "internal/sudoapproval"}
 	// core must not reach an adapter or its tools, not even through another package.
 	core = []string{"internal/account", "internal/clock", "internal/domain", "internal/host", "internal/server", "internal/webview"}
 	// tools of the adapters: outgoing connections and the Proto messages.
 	tools = []string{"internal/netx", "internal/wire"}
 	// fixtures are for tests only.
-	fixtures = []string{"internal/testfort", "internal/webview/webviewtest"}
+	fixtures = []string{"internal/testfort", "internal/webview/webviewtest", "internal/local/stack/stacktest", "internal/desktop/internal/fakebus"}
 
 	proto     = []string{"github.com/Work-Fort/Proto", "google.golang.org/protobuf", "github.com/golang/protobuf"}
 	databases = []string{"database/sql", "github.com/jackc/pgx", "github.com/mattn/go-sqlite3", "modernc.org/sqlite"}
@@ -40,6 +44,16 @@ var (
 // within: pkg is one of the roots or below one.
 func within(pkg string, roots []string) bool {
 	return slices.ContainsFunc(roots, func(r string) bool { return pkg == r || strings.HasPrefix(pkg, r+"/") })
+}
+
+// root is the one of roots that pkg is in, or pkg.
+func root(pkg string, roots []string) string {
+	for _, r := range roots {
+		if within(pkg, []string{r}) {
+			return r
+		}
+	}
+	return pkg
 }
 
 // file is a source file by its path in the module, with what it imports. Packages
@@ -85,7 +99,7 @@ func violations(files []file) (out []string) {
 				}
 				graph[pkg][i] = true
 			}
-			if within(i, adapters) && !within(pkg, wiring) && !within(pkg, []string{i}) {
+			if within(i, adapters) && !within(pkg, wiring) && !within(pkg, []string{root(i, adapters)}) {
 				report(i, "only wiring ("+strings.Join(wiring, ", ")+") chooses an adapter")
 			}
 			if within(i, tools) && !within(pkg, slices.Concat(adapters, tools, wiring)) {
@@ -94,7 +108,10 @@ func violations(files []file) (out []string) {
 			if within(i, wiring) && !within(pkg, []string{"cmd"}) {
 				report(i, "nothing depends on wiring")
 			}
-			if within(i, fixtures) {
+			if within(pkg, parts) && within(i, []string{"internal/host", "internal/server", "internal/loopback", "internal/webview", "internal/account"}) {
+				report(i, "the desktop's parts get it as an option")
+			}
+			if within(i, fixtures) && !within(pkg, fixtures) {
 				report(i, "it is for tests")
 			}
 		}
@@ -220,6 +237,14 @@ func TestTheRulesBite(t *testing.T) {
 		{"internal/config/a.go", "internal/store", true},
 		{"internal/host/a.go", "internal/native", true},
 		{"internal/host/a.go", "internal/testfort", true},
+		{"cmd/scope-desktop/a.go", "internal/sudoapproval", false},
+		{"internal/host/a.go", "internal/sudoapproval", true},
+		{"internal/webview/a.go", "internal/sudoapproval", true},
+		{"internal/downloads/a.go", "internal/sudoapproval", true},
+		{"internal/sudoapproval/a.go", "internal/loopback", true},
+		{"internal/local/apps/a.go", "internal/local/stack", false},
+		{"internal/local/apps/a.go", "internal/wire", false},
+		{"internal/local/apps/a.go", "google.golang.org/protobuf/proto", true},
 	} {
 		if got := violations([]file{{x.path, []string{x.imported}}}); (len(got) > 0) != x.bad {
 			t.Errorf("%s importing %s: %q", x.path, x.imported, got)

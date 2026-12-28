@@ -42,6 +42,7 @@ const (
 	viewAddPermission    = 23
 	viewAddStartScript   = 27
 	viewExecuteScript    = 29
+	viewReload           = 31
 	viewAddNewWindow     = 44
 	viewAddRequest       = 55
 	viewAddRequestFilter = 57
@@ -178,6 +179,9 @@ var (
 	isIconic        = user32.NewProc("IsIconic")
 	setForeground   = user32.NewProc("SetForegroundWindow")
 	monitorFromRect = user32.NewProc("MonitorFromRect")
+	isVisible       = user32.NewProc("IsWindowVisible")
+	getForeground   = user32.NewProc("GetForegroundWindow")
+	flashWindow     = user32.NewProc("FlashWindowEx")
 	setDPIAwareness = user32.NewProc("SetProcessDpiAwarenessContext")
 
 	className  = windows.StringToUTF16Ptr("WorkFort")
@@ -238,6 +242,7 @@ func windowProc(hwnd, message, w, l uintptr) uintptr {
 	case wmSetFocus:
 		if win := find(hwnds[hwnd]); win != nil {
 			win.focus()
+			focused(win.id)
 		}
 		return 0
 	case wmDestroy:
@@ -580,6 +585,32 @@ func (w *Window) show() {
 }
 
 func (w *Window) hide() { showWindow.Call(w.native.hwnd, swHide) }
+
+func (w *Window) reload() {
+	if w.native.view != nil {
+		w.native.view.call(viewReload)
+	}
+}
+
+func (w *Window) status() Status {
+	visible, _, _ := isVisible.Call(w.native.hwnd)
+	small, _, _ := isIconic.Call(w.native.hwnd)
+	front, _, _ := getForeground.Call()
+	return Status{Visible: visible != 0, Minimized: small != 0, Focused: front == w.native.hwnd}
+}
+
+func (w *Window) attention(on bool) {
+	info := struct {
+		size                  uint32
+		hwnd                  uintptr
+		flags, count, timeout uint32
+	}{hwnd: w.native.hwnd}
+	info.size = uint32(unsafe.Sizeof(info))
+	if on {
+		info.flags = 3 | 12 // FLASHW_ALL, FLASHW_TIMERNOFG: until the window is in front
+	}
+	flashWindow.Call(uintptr(unsafe.Pointer(&info)))
+}
 
 func (w *Window) report() {
 	if small, _, _ := isIconic.Call(w.native.hwnd); small != 0 {

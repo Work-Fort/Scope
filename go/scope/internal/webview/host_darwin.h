@@ -19,4 +19,7 @@ void wf_eval(void *window, const char *script);
 void wf_close(void *window);
 void wf_show(void *window);
 void wf_hide(void *window);
+void wf_reload(void *window);
+int wf_status(void *window);
+void wf_attention(int on);
 void wf_pick_folder(const char *title);

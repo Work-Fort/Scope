@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/gorilla/websocket"
 
@@ -40,9 +41,21 @@ func (s *Server) nativeTarget(ctx context.Context, method, service, path string)
 
 // Call asks a service of the main fort as the user, for native code. body is JSON.
 func (s *Server) Call(ctx context.Context, service, method, path string, body []byte) (status int, answer []byte, err error) {
+	status, answer, token, err := s.call(ctx, service, method, path, body)
+	if err == nil && status == http.StatusUnauthorized {
+		// Once more, if there is a newer token.
+		s.Auth.Refused(s.Fort, token, nil)
+		if t, terr := s.nativeTarget(ctx, method, service, path); terr == nil && t.Bearer != token {
+			status, answer, _, err = s.call(ctx, service, method, path, body)
+		}
+	}
+	return status, answer, err
+}
+
+func (s *Server) call(ctx context.Context, service, method, path string, body []byte) (status int, answer []byte, token string, err error) {
 	t, err := s.nativeTarget(ctx, method, service, path)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	h := http.Header{"Accept": {"application/json"}}
 	if len(body) > 0 {
@@ -50,17 +63,14 @@ func (s *Server) Call(ctx context.Context, service, method, path string, body []
 	}
 	resp, perr := s.Proxy.Do(ctx, method, t, h, body)
 	if perr != nil {
-		return 0, nil, perr
+		return 0, nil, t.Bearer, perr
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		s.Auth.Refused(s.Fort, t.Bearer, nil)
-	}
 	answer, err = io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err == nil && len(answer) > maxAnswer {
 		err = errors.New("the service's answer is too large")
 	}
-	return resp.StatusCode, answer, err
+	return resp.StatusCode, answer, t.Bearer, err
 }
 
 // Dial opens a WebSocket to a service of the main fort as the user, for native code.
@@ -69,5 +79,19 @@ func (s *Server) Dial(ctx context.Context, service, path string) (*websocket.Con
 	if err != nil {
 		return nil, err
 	}
-	return s.Proxy.Dial(ctx, t)
+	c, err := s.Proxy.Dial(ctx, t)
+	var refused *websocket.CloseError
+	if errors.As(err, &refused) && refused.Code == 4000+http.StatusUnauthorized {
+		// Once more, if there is a newer token.
+		s.Auth.Refused(s.Fort, t.Bearer, nil)
+		if newer, terr := s.nativeTarget(ctx, http.MethodGet, service, path); terr == nil && newer.Bearer != t.Bearer {
+			return s.Proxy.Dial(ctx, newer)
+		}
+	}
+	return c, err
+}
+
+// HasService tells native code whether the main fort has a service.
+func (s *Server) HasService(ctx context.Context, name string) bool {
+	return slices.ContainsFunc(s.services(ctx, s.Fort), func(svc domain.TrackedService) bool { return svc.Name == name && !svc.Hosted() })
 }

@@ -1,0 +1,603 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package devicebridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// mockNexus is Nexus and the host's port to it: each tunnel comes out of tunnels,
+// each lease call goes to lease.
+type mockNexus struct {
+	server  *httptest.Server
+	tunnels chan *websocket.Conn
+	lease   func(method, path, body string) (int, string)
+	// down makes Dial fail.
+	down atomic.Bool
+}
+
+func newNexus(t *testing.T) *mockNexus {
+	n := &mockNexus{tunnels: make(chan *websocket.Conn, 8)}
+	mux := http.NewServeMux()
+	mux.HandleFunc(connectPath, func(w http.ResponseWriter, r *http.Request) {
+		ws, err := new(websocket.Upgrader).Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		n.tunnels <- ws
+	})
+	n.server = httptest.NewServer(mux)
+	t.Cleanup(n.server.Close)
+	return n
+}
+
+func (n *mockNexus) Dial(ctx context.Context, service, path string) (*websocket.Conn, error) {
+	if n.down.Load() {
+		return nil, errors.New("connection refused")
+	}
+	if service != "nexus" {
+		return nil, errors.New("wrong service")
+	}
+	ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(n.server.URL, "http")+path, nil)
+	return ws, err
+}
+
+func (n *mockNexus) Call(_ context.Context, service, method, path string, body []byte) (int, []byte, error) {
+	if n.down.Load() || service != "nexus" {
+		return 0, nil, errors.New("connection refused")
+	}
+	status, answer := n.lease(method, path, string(body))
+	return status, []byte(answer), nil
+}
+
+type fixture struct {
+	t      *testing.T
+	bridge *Bridge
+	fake   *fakeTransport
+	nexus  *mockNexus
+	ws     *websocket.Conn
+	stop   func()
+	seen   func() []Status
+}
+
+// setUp runs a bridge with fast timing; o may change it before it runs.
+func setUp(t *testing.T, fake *fakeTransport, change func(*Bridge)) *fixture {
+	f := &fixture{t: t, fake: fake, nexus: newNexus(t)}
+	var mu sync.Mutex
+	var seen []Status
+	f.seen = func() []Status { mu.Lock(); defer mu.Unlock(); return append([]Status(nil), seen...) }
+	f.bridge = New(Options{
+		Nexus: f.nexus, ConfigDir: t.TempDir(), Transport: fake, Log: slog.New(slog.DiscardHandler),
+		Emit: func(event string, detail any) {
+			if event != StatusEvent {
+				t.Errorf("event %s", event)
+			}
+			mu.Lock()
+			seen = append(seen, detail.(Status))
+			mu.Unlock()
+		},
+	})
+	f.bridge.timing = timing{ping: 100 * time.Millisecond, readDeadline: 5 * time.Second, poll: 10 * time.Millisecond, open: patience}
+	f.bridge.minBackoff = 10 * time.Millisecond
+	if change != nil {
+		change(f.bridge)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); f.bridge.Run(ctx) }()
+	f.stop = func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(patience):
+			t.Error("the bridge did not stop")
+		}
+	}
+	t.Cleanup(func() { f.stop() })
+	return f
+}
+
+// connect accepts the next tunnel and checks the list that comes with it.
+func (f *fixture) connect(devices ...registerDevice) {
+	f.t.Helper()
+	f.ws = receive(f.t, f.nexus.tunnels, "tunnel")
+	f.t.Cleanup(func() { f.ws.Close() })
+	f.wantRegister(devices...)
+}
+
+func start(t *testing.T, fake *fakeTransport) *fixture {
+	f := setUp(t, fake, nil)
+	f.connect(registerDevice{LocalDevice: pixel("A")})
+	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A","kind":"adb","serial":"A"}]}`)
+	return f
+}
+
+func (f *fixture) send(frame string) {
+	f.t.Helper()
+	if err := f.ws.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) next() (int, []byte) {
+	f.t.Helper()
+	_ = f.ws.SetReadDeadline(time.Now().Add(patience))
+	kind, data, err := f.ws.ReadMessage()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return kind, data
+}
+
+func (f *fixture) want(frame string) {
+	f.t.Helper()
+	if kind, got := f.next(); kind != websocket.TextMessage || string(got) != frame {
+		f.t.Fatalf("got %q, want %s", got, frame)
+	}
+}
+
+func (f *fixture) wantRegister(devices ...registerDevice) {
+	f.t.Helper()
+	if devices == nil {
+		devices = []registerDevice{}
+	}
+	want, _ := json.Marshal(registerFrame{"register", devices})
+	f.want(string(want))
+}
+
+func (f *fixture) row() DeviceStatus {
+	if s := f.bridge.Status(); len(s.Devices) > 0 {
+		return s.Devices[0]
+	}
+	return DeviceStatus{}
+}
+
+func (f *fixture) openStream() *phone {
+	f.t.Helper()
+	f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
+	f.want(`{"type":"stream_ready","stream_id":1}`)
+	return receive(f.t, f.fake.phones, "open")
+}
+
+const leaseUpdated = `{"type":"lease_updated","device_id":"rdev_a","lease":{"lease_id":"l1","lessee":"scope-dev","vm_id":"vm_1","expires_at":"2026-12-24T14:30:00Z","lent_by":"owner"}}`
+
+func (f *fixture) lease() {
+	f.send(leaseUpdated)
+	eventually(f.t, "the lease", func() bool { return f.row().Lease != nil })
+}
+
+func TestFrames(t *testing.T) {
+	for want, frame := range map[string]any{
+		`{"type":"register","devices":[{"local_id":"usb:A","kind":"adb","serial":"A","label":"Pixel 5"}]}`:             registerFrame{"register", []registerDevice{{LocalDevice: pixel("A")}}},
+		`{"type":"register","devices":[{"local_id":"usb:A","kind":"adb","serial":"A","label":"Pixel 5","busy":true}]}`: registerFrame{"register", []registerDevice{{pixel("A"), true}}},
+		`{"type":"stream_ready","stream_id":1}`:                      streamReady(1),
+		`{"type":"stream_close","stream_id":1,"reason":"unplugged"}`: streamClose(1, Unplugged),
+		`{"type":"stream_close","stream_id":1,"reason":"busy"}`:      streamClose(1, Busy),
+	} {
+		if got, _ := json.Marshal(frame); string(got) != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	}
+	frames := dataFrames(0x01020304, bytes.Repeat([]byte{9}, maxFramePayload+10))
+	if len(frames) != 2 || len(frames[0]) != 4+maxFramePayload || !bytes.Equal(frames[1], append([]byte{1, 2, 3, 4}, bytes.Repeat([]byte{9}, 10)...)) {
+		t.Error("wrong chunks")
+	}
+	if _, _, ok := splitDataFrame([]byte{0, 1}); ok {
+		t.Error("took a short frame")
+	}
+}
+
+func TestLeaseAndStreamLifecycle(t *testing.T) {
+	f := start(t, newFake(pixel("A")))
+	f.lease()
+	d := f.row()
+	if f.bridge.Status().Connection != Connected || *d.DeviceID != "rdev_a" || *d.Lease.LentBy != "owner" || *d.Lease.VMID != "vm_1" {
+		t.Fatalf("%+v", d)
+	}
+	f.send(`{"type":"something_new"}`)
+	f.send(`not JSON`)
+
+	p := f.openStream()
+	eventually(t, "streaming", func() bool { return f.row().Streaming })
+	if err := f.ws.WriteMessage(websocket.BinaryMessage, append([]byte{0, 0, 0, 1}, "CNXN"...)); err != nil {
+		t.Fatal(err)
+	}
+	if got := receive(t, p.fromHost, "bytes"); string(got) != "CNXN" {
+		t.Fatalf("%q", got)
+	}
+	p.toHost <- LinkEvent{Data: []byte("reply")}
+	if kind, got := f.next(); kind != websocket.BinaryMessage || string(got) != "\x00\x00\x00\x01reply" {
+		t.Fatalf("%q", got)
+	}
+	f.send(`{"type":"stream_open","stream_id":8,"device_id":"rdev_a"}`)
+	f.want(`{"type":"stream_close","stream_id":8,"reason":"error"}`)
+	f.send(`{"type":"stream_close","stream_id":1,"reason":"eof"}`)
+	receive(t, p.closed, "close")
+	eventually(t, "no stream", func() bool { return !f.row().Streaming })
+
+	// The same ID again, then the phone ends it.
+	p = f.openStream()
+	p.toHost <- LinkEvent{Closed: EOF}
+	f.want(`{"type":"stream_close","stream_id":1,"reason":"eof"}`)
+	receive(t, p.closed, "close")
+
+	f.send(`{"type":"lease_updated","device_id":"rdev_a"}`)
+	eventually(t, "no lease", func() bool { return f.row().Lease == nil })
+
+	// Nexus goes away: registrations end, and the bridge connects again.
+	f.ws.Close()
+	f.connect(registerDevice{LocalDevice: pixel("A")})
+	eventually(t, "a fresh start", func() bool { return f.row().DeviceID == nil })
+}
+
+func TestUnplugClosesTheStreamAndRegistersAgain(t *testing.T) {
+	fake := newFake(pixel("A"), pixel("B"))
+	f := setUp(t, fake, nil)
+	f.connect(registerDevice{LocalDevice: pixel("A")}, registerDevice{LocalDevice: pixel("B")})
+	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"},{"id":"rdev_b","serial":"B"}]}`)
+	p := f.openStream()
+	fake.set(func() { fake.devices = fake.devices[1:] })
+	f.wantRegister(registerDevice{LocalDevice: pixel("B")})
+	f.want(`{"type":"stream_close","stream_id":1,"reason":"unplugged"}`)
+	receive(t, p.closed, "close")
+	if d := f.row(); d.DeviceID == nil || *d.DeviceID != "rdev_b" {
+		t.Fatalf("%+v", d)
+	}
+	f.send(`{"type":"stream_open","stream_id":2,"device_id":"rdev_a"}`)
+	f.want(`{"type":"stream_close","stream_id":2,"reason":"error"}`)
+}
+
+func TestErrorsStayOnThePhoneUntilItAnswers(t *testing.T) {
+	fake := newFake(pixel("A"))
+	fake.openError = fs.ErrPermission
+	f := start(t, fake)
+	f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
+	f.want(`{"type":"stream_close","stream_id":1,"reason":"error"}`)
+	want := func(text string) {
+		t.Helper()
+		if got := f.row().LastError; got == nil || *got != text {
+			t.Fatalf("got %v", got)
+		}
+	}
+	want(openErrorText(fs.ErrPermission))
+	fake.set(func() { fake.openError = nil })
+
+	p := f.openStream()
+	p.toHost <- LinkEvent{Closed: Failed, Error: "endpoint stalled"}
+	f.want(`{"type":"stream_close","stream_id":1,"reason":"error"}`)
+	want("Lost the connection to the phone: endpoint stalled")
+
+	p = f.openStream()
+	want("Lost the connection to the phone: endpoint stalled")
+	p.toHost <- LinkEvent{Data: []byte("CNXN")}
+	f.next()
+	if got := f.row().LastError; got != nil {
+		t.Fatalf("still %q", *got)
+	}
+}
+
+func TestClosingAStreamCancelsItsOpen(t *testing.T) {
+	fake := newFake(pixel("A"))
+	fake.stall = true
+	f := start(t, fake)
+	for range 20 { // the next open races with the cancelled one
+		f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
+		receive(t, fake.stalled, "open")
+		f.send(`{"type":"stream_close","stream_id":1,"reason":"error"}`)
+	}
+	fake.set(func() { fake.stall = false })
+	f.openStream()
+}
+
+func TestAStalledOpenTimesOut(t *testing.T) {
+	fake := newFake(pixel("A"))
+	fake.stall = true
+	f := setUp(t, fake, func(b *Bridge) { b.timing.open = 50 * time.Millisecond })
+	f.connect(registerDevice{LocalDevice: pixel("A")})
+	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}`)
+	f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
+	f.want(`{"type":"stream_close","stream_id":1,"reason":"error"}`)
+	if got := f.row().LastError; got == nil || *got != "Can't open the phone: opening the USB device timed out" {
+		t.Fatalf("got %v", got)
+	}
+	fake.set(func() { fake.stall = false })
+	f.openStream()
+}
+
+func TestAPhoneHeldByAnotherProgram(t *testing.T) {
+	for _, canTell := range []bool{true, false} {
+		fake := newFake(pixel("A"))
+		fake.held, fake.canTell = true, canTell
+		f := setUp(t, fake, nil)
+		free, busy := registerDevice{pixel("A"), false}, registerDevice{pixel("A"), true}
+		f.connect(registerDevice{pixel("A"), canTell})
+		f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}`)
+		f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
+		f.want(`{"type":"stream_close","stream_id":1,"reason":"busy"}`)
+		if d := f.row(); !d.Busy || *d.LastError != busyText {
+			t.Fatalf("%+v", d)
+		}
+		if !canTell {
+			f.wantRegister(busy)
+		}
+		// Where we can tell, we notice that it is free. Our own failed open hides
+		// that for the grace, so the test ends it.
+		fake.set(func() { fake.held = false })
+		if canTell {
+			e := f.bridge.transport.(*exclusive)
+			e.mu.Lock()
+			clear(e.released)
+			e.mu.Unlock()
+			f.wantRegister(free)
+		}
+		f.openStream()
+		if !canTell {
+			f.wantRegister(free)
+		}
+		if f.row().Busy {
+			t.Error("still busy")
+		}
+		f.stop()
+	}
+}
+
+// A phone that takes nothing makes Nexus wait, but not the kill switch.
+func TestKillSwitchCutsAtOnceAndIsRemembered(t *testing.T) {
+	fake := newFake(pixel("A"))
+	fake.queue = 0
+	f := start(t, fake)
+	f.lease()
+	p := f.openStream()
+	for range 3 {
+		if err := f.ws.WriteMessage(websocket.BinaryMessage, []byte{0, 0, 0, 1, 'x'}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.bridge.Invoke(t.Context(), "set_device_bridge_enabled", json.RawMessage(`{"enabled":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := got.(Status); s.Enabled || s.Connection != Disabled || s.Devices[0].Lease != nil || s.Devices[0].Streaming {
+		t.Fatalf("%+v", s)
+	}
+	receive(t, p.closed, "close")
+	_ = f.ws.SetReadDeadline(time.Now().Add(patience))
+	for {
+		_, _, err := f.ws.ReadMessage()
+		if err != nil {
+			var timeout net.Error
+			if errors.As(err, &timeout) && timeout.Timeout() {
+				t.Fatal("the tunnel stayed open")
+			}
+			break
+		}
+	}
+
+	// After a restart it is still off: nothing connects.
+	f.stop()
+	again := New(Options{Nexus: f.nexus, ConfigDir: f.bridge.dir, Transport: fake, Log: f.bridge.log})
+	again.timing, again.minBackoff = f.bridge.timing, f.bridge.minBackoff
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	again.Run(ctx)
+	if s := again.Status(); s.Enabled || s.Connection != Disabled || len(f.nexus.tunnels) != 0 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestKillSwitchCutsAlsoWhenItCannotBeSaved(t *testing.T) {
+	f := start(t, newFake(pixel("A")))
+	p := f.openStream()
+	f.bridge.dir += "/device-bridge.json\x00"
+	if _, err := f.bridge.SetEnabled(false); err == nil {
+		t.Error("no word that it was not saved")
+	}
+	receive(t, p.closed, "close")
+	if f.bridge.Status().Enabled {
+		t.Error("still on")
+	}
+}
+
+func TestTakeBackCutsTheStreamWithoutNexus(t *testing.T) {
+	fake := newFake(pixel("A"))
+	fake.queue = 0
+	f := start(t, fake)
+	f.lease()
+	p := f.openStream()
+	if err := f.ws.WriteMessage(websocket.BinaryMessage, []byte{0, 0, 0, 1, 'x'}); err != nil {
+		t.Fatal(err)
+	}
+	takeBack := func() error {
+		_, err := f.bridge.Invoke(t.Context(), "take_back_device", json.RawMessage(`{"deviceId":"rdev_a"}`))
+		return err
+	}
+	// Refused: the loan goes on.
+	f.nexus.lease = func(string, string, string) (int, string) { return 500, `{"detail":"no"}` }
+	if err := takeBack(); err == nil || err.Error() != "Nexus refused: no" {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.closed:
+		t.Fatal("cut a loan that goes on")
+	default:
+	}
+	f.nexus.lease = func(method, path, body string) (int, string) {
+		if method != "DELETE" || path != "/v1/remote-devices/rdev_a/lease" || body != "" {
+			t.Errorf("%s %s %s", method, path, body)
+		}
+		return 204, ""
+	}
+	if err := takeBack(); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, p.closed, "close")
+	f.want(`{"type":"stream_close","stream_id":1,"reason":"eof"}`)
+}
+
+func TestAnEndedLeaseCutsItsStream(t *testing.T) {
+	f := start(t, newFake(pixel("A")))
+	f.lease()
+	p := f.openStream()
+	f.send(`{"type":"lease_updated","device_id":"rdev_a","lease":null}`)
+	receive(t, p.closed, "close")
+	f.want(`{"type":"stream_close","stream_id":1,"reason":"eof"}`)
+}
+
+func TestASilentNexusIsGivenUp(t *testing.T) {
+	f := setUp(t, newFake(), func(b *Bridge) { b.timing.readDeadline = 100 * time.Millisecond })
+	// Never read, so that no ping is answered.
+	silent := receive(t, f.nexus.tunnels, "tunnel")
+	defer silent.Close()
+	receive(t, f.nexus.tunnels, "new tunnel")
+}
+
+func TestPingsKeepAQuietTunnel(t *testing.T) {
+	f := setUp(t, newFake(), func(b *Bridge) { b.timing.readDeadline, b.timing.ping = 300*time.Millisecond, 20*time.Millisecond })
+	ws := receive(t, f.nexus.tunnels, "tunnel")
+	defer ws.Close()
+	pings, pong := 0, ws.PingHandler()
+	enough := errors.New("enough")
+	ws.SetPingHandler(func(s string) error {
+		if pings++; pings == 30 { // twice the deadline
+			return enough
+		}
+		return pong(s)
+	})
+	for {
+		if _, _, err := ws.ReadMessage(); err != nil {
+			if !errors.Is(err, enough) {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if len(f.nexus.tunnels) != 0 {
+		t.Error("connected again")
+	}
+}
+
+func TestFailedConnectsFetchTheServicesAgain(t *testing.T) {
+	refreshed := make(chan struct{}, 64)
+	var f *fixture
+	f = setUp(t, newFake(pixel("A")), func(b *Bridge) {
+		b.refresh = func(context.Context) { refreshed <- struct{}{} }
+		b.nexus.(*mockNexus).down.Store(true)
+	})
+	receive(t, refreshed, "refresh")
+	if s := f.bridge.Status(); s.Error == nil || *s.Error != "connection refused" {
+		t.Errorf("%+v", s)
+	}
+	f.nexus.down.Store(false)
+	f.connect(registerDevice{LocalDevice: pixel("A")})
+	for _, s := range f.seen() {
+		if s.Connection == Offline && s.Error == nil {
+			t.Error("offline without a reason")
+		}
+	}
+}
+
+func TestNothingToConnectTo(t *testing.T) {
+	for _, state := range []ConnectionState{NoSession, NoNexus} {
+		f := setUp(t, newFake(pixel("A")), func(b *Bridge) { b.ready = func(context.Context) ConnectionState { return state } })
+		eventually(t, "the state", func() bool { return f.bridge.Status().Connection == state })
+		if f.row().Label != "Pixel 5" || len(f.nexus.tunnels) != 0 {
+			t.Error("no phone, or a tunnel")
+		}
+	}
+	fake := newFake()
+	fake.listError = ErrUnsupported
+	f := setUp(t, fake, nil)
+	eventually(t, "a clear error", func() bool {
+		s := f.bridge.Status()
+		return s.Connection == Offline && s.Error != nil && *s.Error == ErrUnsupported.Error()
+	})
+}
+
+func TestLocalBridge(t *testing.T) {
+	fake := newFake(pixel("A"))
+	fake.openError = errors.New("no luck")
+	f := setUp(t, fake, func(b *Bridge) { b.listen = "127.0.0.1:0" })
+	eventually(t, "listening", func() bool { s := f.bridge.Status(); return s.LocalListen != nil && len(s.Devices) == 1 })
+	addr := *f.bridge.Status().LocalListen
+	dial := func() net.Conn {
+		t.Helper()
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		_ = c.SetDeadline(time.Now().Add(patience))
+		return c
+	}
+	ends := func(c net.Conn) {
+		t.Helper()
+		var timeout net.Error
+		if _, err := c.Read(make([]byte, 1)); err == nil || errors.As(err, &timeout) && timeout.Timeout() {
+			t.Fatalf("the connection goes on: %v", err)
+		}
+	}
+	ends(dial())
+	if got := f.row().LastError; got == nil || *got != "Can't open the phone: no luck" {
+		t.Fatalf("got %v", got)
+	}
+	fake.set(func() { fake.openError = nil })
+
+	c := dial()
+	if _, err := c.Write([]byte("CNXN")); err != nil {
+		t.Fatal(err)
+	}
+	p := receive(t, fake.phones, "open")
+	if got := receive(t, p.fromHost, "bytes"); string(got) != "CNXN" {
+		t.Fatalf("%q", got)
+	}
+	eventually(t, "streaming", func() bool { return f.row().Streaming })
+	p.toHost <- LinkEvent{Data: []byte("reply")}
+	buf := make([]byte, 5)
+	if _, err := c.Read(buf); err != nil || string(buf) != "reply" {
+		t.Fatalf("%q %v", buf, err)
+	}
+	ends(dial()) // no second stream
+	c.Close()
+	receive(t, p.closed, "close")
+	p.toHost <- LinkEvent{Closed: EOF}
+	eventually(t, "no stream", func() bool { return !f.row().Streaming })
+
+	c = dial()
+	p = receive(t, fake.phones, "open")
+	p.toHost <- LinkEvent{Closed: Unplugged, Error: "device disconnected"}
+	ends(c)
+	eventually(t, "the error", func() bool {
+		e := f.row().LastError
+		return e != nil && *e == "Lost the connection to the phone: device disconnected"
+	})
+
+	c = dial()
+	p = receive(t, fake.phones, "open")
+	if _, err := f.bridge.SetEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, p.closed, "close")
+	ends(c)
+	close(p.toHost)
+	eventually(t, "not listening", func() bool { return f.bridge.Status().LocalListen == nil })
+	if c, err := net.Dial("tcp", addr); err == nil {
+		c.Close()
+		t.Error("still listening")
+	}
+}

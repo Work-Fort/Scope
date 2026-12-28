@@ -7,6 +7,7 @@ package webview
 import (
 	"errors"
 	"sync"
+	"time"
 )
 
 // Window is one window on the screen. Its methods may be called from any goroutine.
@@ -98,6 +99,31 @@ func (w *Window) Close() {
 func (w *Window) Show() { w.do(w.show) }
 
 func (w *Window) Hide() { w.do(w.hide) }
+
+// Reload loads the page again, without its help: it may hang.
+func (w *Window) Reload() { w.do(w.reload) }
+
+// Attention asks for the user on the taskbar or the dock, or stops that.
+func (w *Window) Attention(on bool) { w.do(func() { w.attention(on) }) }
+
+// Status asks the main thread and waits, so don't call it there. A window that is
+// gone, or a main thread that doesn't answer, gives the zero Status.
+func (w *Window) Status() Status {
+	c := make(chan Status, 1)
+	w.do(func() { c <- w.status() })
+	select {
+	case s := <-c:
+		return s
+	case <-time.After(2 * time.Second):
+		return Status{}
+	}
+}
+
+func focused(id uintptr) {
+	if w := find(id); w != nil && w.Options.Focused != nil {
+		w.Options.Focused()
+	}
+}
 
 func (w *Window) do(f func()) {
 	Do(func() {

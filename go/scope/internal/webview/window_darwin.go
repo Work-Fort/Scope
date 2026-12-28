@@ -55,6 +55,25 @@ func (w *Window) show() { C.wf_show(w.native.window) }
 
 func (w *Window) hide() { C.wf_hide(w.native.window) }
 
+func (w *Window) reload() { C.wf_reload(w.native.window) }
+
+func (w *Window) status() Status { return statusOf(C.wf_status(w.native.window)) }
+
+func (w *Window) attention(on bool) {
+	if on {
+		C.wf_attention(1)
+	} else {
+		C.wf_attention(0)
+	}
+}
+
+func statusOf(bits C.int) Status {
+	return Status{Visible: bits&1 != 0, Minimized: bits&2 != 0, Focused: bits&4 != 0}
+}
+
+//export wfFocused
+func wfFocused(id C.uintptr_t) { focused(uintptr(id)) }
+
 // look is how the window comes up, for the C side.
 func (w *Window) look() (l C.wf_look) {
 	flag := func(b bool) C.int {
