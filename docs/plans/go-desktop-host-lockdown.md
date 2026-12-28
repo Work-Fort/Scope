@@ -11,28 +11,46 @@ Windows, over the same private Go server as Android.
 
 | | Proven | How |
 |---|---|---|
-| Linux | **Yes**, with WebKit's sandbox on | The first version passed in real windows, here and in CI. The rework passed here with the sandbox off; CI runs it with the sandbox on |
-| Windows | **Not yet** | The first CI run found a hole (next section). The fix has not run on WebView2 yet |
-| macOS | **Neither compiled nor run yet** | The first CI job got no runner in 15 minutes and was cancelled |
+| Linux | **Yes**, with WebKit's sandbox on | Passed in real windows in the second CI run. The latest changes passed here with the sandbox off |
+| Windows | **Not yet** | The second CI run passed all but one kind of attempt (next section). The fix has not run on WebView2 yet |
+| macOS | **Not yet** | The second CI run compiled it and opened real windows, then stopped at the clipboard (next section). The fix has been neither compiled nor run |
 
 **Sign-off for macOS and Windows should wait for a green `Go desktop WebView host` job on all three systems.** Workers
 can't start GitHub CI before the publish gate.
 
-## What the first CI run found on Windows
+## What CI found
 
-Job 161568714901: a script of the page made the host open the system's browser, and a website got one visit. All other
-Windows tests passed.
+**Windows, first run** (job 161568714901): a script of the page made the host open the system's browser, and a website got
+a visit.
 
-- **The browser: cause known.** The host opened an address when WebView2 said that the user had started the navigation.
-  WebView2 also says so for some time after native code has run any script (`ExecuteScript`), as we do for events
-  (WebView2Feedback issue 3255). A real click would have opened the same gap.
-  **Fix, on all three systems:** the host no longer hands any address to the browser by itself.
-- **The visit: cause likely, not proven.** WebView2 asks its host about a new window only once the engine has made it, so
-  the request may already be on its way. Refusing it there is too late.
-  **Fix, on Windows:** the page's policy has a `sandbox` without `allow-popups`, so the engine never makes the window. In
-  Chromium 159, `window.open`, a `target="_blank"` link and a frame's `open` each reached the website without this
-  policy, and none did with it. Cookies, storage, WASM and reload kept working. The tests now name the attempt that
-  causes a visit, so if the cause is another one, CI will show it.
+- **The browser.** The host opened an address when WebView2 said that the user had started the navigation. WebView2 also
+  says so for some time after native code has run any script (WebView2Feedback issue 3255). **Fix, on all three systems:**
+  the host no longer hands any address to the browser by itself.
+- **New windows.** WebView2 asks its host about a new window only once the engine has made it, and the request may already
+  be on its way. **Fix, on Windows:** the page's policy has a `sandbox` without `allow-popups`, so the engine never makes
+  the window. All tests of new windows passed in the second run.
+
+**Windows, second run** (job 161584200079): `location.href = …` and a click on a link still reached other servers. The page
+stayed where it was, but the request had gone out, and to another port under our own host name it carried **our session
+cookie**.
+
+- **Cause:** cancelling in `NavigationStarting` is too late. Its reference says: "For performance reasons, `GET` HTTP
+  requests may happen, while the host is responding." This fits the run: the form, a `POST`, was not sent.
+- **Fix:** the host now also handles `WebResourceRequested` for every document. A document from anywhere but our own server
+  gets an empty 403 from the host. By WebView2's documentation a request goes on only if the host sets no response. If the
+  host can't set one, it closes the window.
+
+**macOS, second run** (job 161584200111): the page stopped answering at `navigator.clipboard.readText()`, and the job timed
+out. The later tests did not run.
+
+- **Cause:** when a script reads the clipboard after a click, WebKit opens a menu with "Paste", and the page's process
+  stands still until the user answers. WebKit also takes a script of native code for a click. (Read in WebKit's source:
+  `LocalFrame::requestDOMPasteAccess`, `WebViewImpl::requestDOMPasteAccess`.)
+- **Fix:** the host turns off WebKit's feature `DOMPasteAccessRequestsEnabled`, so WebKit refuses at once and shows no menu.
+  The user's own Cmd+V doesn't depend on it.
+- **Trade-off:** that switch is not in WebKit's public headers. The host looks for it at run time. Where it is missing
+  (before macOS 13.3), the menu stays, and a read still needs the user's choice. Apple's App Store may refuse such a
+  switch; we don't ship there today.
 
 ## Why not Wails
 
@@ -87,10 +105,10 @@ The approval window in the tests proves only that the two windows are separate. 
 | Bridge | none registered | none registered | web messages and host objects off |
 | Bootstrap value, once, as a header | `load_request` | `loadRequest` | `NavigateWithWebResourceRequest` |
 | Page token | start script, top frame only | start script, main frame only | start script; checks frame and origin itself, as WebView2 runs it in every frame |
-| Leaving our origin | refused in `decide-policy` | refused in the navigation delegate | cancelled in `NavigationStarting`, frames too |
+| Leaving our origin | refused in `decide-policy` | refused in the navigation delegate | cancelled in `NavigationStarting`, frames too; the request for a foreign document is answered by the host (`WebResourceRequested`) |
 | New windows | none | none | none; the policy's `sandbox` stops them in the engine |
 | Permissions (camera, location, …) | all denied | camera and microphone denied | all denied |
-| Clipboard reading by script | off (`javascript-can-access-clipboard`) | WebKit's default: the user must choose Paste | denied as a permission |
+| Clipboard reading by script | off (`javascript-can-access-clipboard`) | refused: WebKit's Paste menu for scripts is off (macOS 13.3 and later) | denied as a permission |
 | Cookies and storage | in memory, per window | in memory, per window | InPrivate, own folder, deleted at the end |
 | Process sandbox | `bwrap`, turned on by us | WebKit's own | WebView2's own |
 | Developer tools | off | off | off |
@@ -108,15 +126,16 @@ Android. The host does nothing with clicks. A middle click on an outside link do
 `mise run test-go-desktop` opens real windows. The page under test is hostile: it runs in the shell's own realm and has
 kept the page token, which the real shell hides.
 
-Linux, 2026-12-28, WebKitGTK 2.54.3 on Fedora 45. The first version passed all tests with the sandbox on. After the rework,
-all but `TestSandbox` passed with the sandbox off, as the worker's container can't start it. CI runs all of them with it on.
+Linux, 2026-12-28. The second CI run passed all tests with the sandbox on. After the latest changes, all but `TestSandbox`
+passed on WebKitGTK 2.54.5 (Fedora 45) with the sandbox off, as the worker's container can't start it. CI runs all of them
+with it on.
 
 | Test | What it shows |
 |---|---|
 | `TestSandbox` | The page's process has its own user, mount and PID namespaces, a system call filter and no new privileges, and can't see a file of the user |
 | `TestPageHasNoNativeAPI` | 32 attempts, all refused: Wails and Tauri globals, message handlers, `/wails/runtime`, clipboard, camera, location, approving by command or on the other server, frames, pop-ups, leaving, closing or moving the window. The approver got nothing; then the approval window approved exactly once |
 | `TestOtherPortGetsNoSecrets` | Another server on this machine, under our own host name and another port, got no request at all from the page: `fetch`, beacon, WebSocket, markup, forms, new windows, leaving. A second window did reach it, and brought neither `X-Workfort-Boot` nor a cookie |
-| `TestPermissionsAreDenied` | The permission handler denies a request that the test makes itself, so it needs no camera or location service. Linux and macOS ask the handler of a real window. Windows runs the window's own registration against a stand-in for WebView2, and checks new windows, downloads and leaving too |
+| `TestPermissionsAreDenied` | The permission handler denies a request that the test makes itself, so it needs no camera or location service. Linux and macOS ask the handler of a real window. Windows runs the window's own registration against a stand-in for WebView2, and checks new windows, downloads, leaving and requests for foreign documents too |
 | `TestSecretsOfALaunch` | A used or old bootstrap value, a wrong host, origin or frame, and a token without its cookie are refused. No secret in the URL, page, storage or log. After a restart the old port and secrets are dead |
 | `TestForeignPage` | A website in a WebView of the same process, holding the real page token, gets nowhere with `fetch`, script, frame or WebSocket |
 | `TestPageCanWork` | WASM runs. Media from `https:` isn't blocked by the policy; from `http:` it is. Clock format and time zone reach the page |
@@ -133,7 +152,9 @@ were tried on the first version only:
 | Permission handler allows all | fails. The first version of the tests missed this |
 | Policy allows `http:` and `ws:` requests | fails: the other port got requests **with our session cookie**, under the shared host name. That is how it would be on macOS, where `127.0.0.1` is everybody's name |
 
-On Windows, `TestPermissionsAreDenied` ran in Wine 11.23, without WebView2: it passed, and failed once the handler allowed.
+On Windows, `TestPermissionsAreDenied` ran in Wine 11.23, against its stand-in for WebView2: it passed, and failed once the
+permission handler allowed or the request handler answered nothing. I also tried the real WebView2 159 in Wine. It never
+showed a page, so it proves nothing.
 
 The unchanged shell also starts in this host and shows its sign-in form. I checked that on a screenshot, with the sandbox
 off.
@@ -151,6 +172,7 @@ and Windows the test follows the address itself); playing a real signed video or
   still wins; that code is unchanged. The host looks for a change every 5 minutes.
 - **Time zone:** a new command, `get_host_time_zone`, gives the shell the system's UTC offsets, as the Tauri app does. The
   only change in `web/shell` is that `time-zone.ts` now asks a loopback host too.
+- **macOS** starts WebKit's processes itself, so they have the system's zone and not a `TZ` set for our process.
 - **Windows** gives no IANA zone name (`systemZone` is `null`). The shell doesn't use the name.
 
 ## Trade-offs to decide on
