@@ -514,11 +514,13 @@ func TestReleaseParity(t *testing.T) {
 			const go = await fetch('/_host/invoke', { method: 'POST', body: JSON.stringify({ command: 'start_fort_login', args: { fort: 'parity-ca', fortUrl: '`+private+`', redirectUri: 'workfort://auth/callback' } }) });
 			const answer = await go.json();
 			return { webview: await opaque('`+private+`/ui/health'), untrusted: await opaque('https://self-signed.badssl.com/'), go: go.status, state: answer.status ?? answer.error };`, &got)
-		if got["webview"] != "opaque" || got["untrusted"] == "opaque" || got["go"] != 200.0 {
+		// 404: Go trusted the server, which only isn't a fort.
+		trusted := got["go"] == 200.0 || strings.Contains(fmt.Sprint(got["state"]), "returned 404")
+		if got["webview"] != "opaque" || got["untrusted"] == "opaque" || !trusted {
 			t.Error(got)
 		}
-		t.Log("webview:", got["webview"], "self-signed:", got["untrusted"], "go:", got["go"])
-		t.Log(d.sh("logcat -d -s UserCaExporter | grep -o 'Exported [0-9]* user CA' | tail -1"))
+		t.Log("webview:", got["webview"], "self-signed:", got["untrusted"], "go:", got["state"])
+		t.Log(d.sh("logcat -d | grep UserCaExporter | grep -o 'Exported [0-9]* user CA' | tail -1"))
 	})
 	var origin string
 	step("foreign pages, frames and other programs", func(t *testing.T) {
@@ -590,7 +592,13 @@ func TestReleaseParity(t *testing.T) {
 		}
 	})
 	step("no secrets in the log", func(t *testing.T) {
-		log := d.adb(t, "logcat", "-d")
+		var lines []string
+		for _, line := range strings.Split(d.adb(t, "logcat", "-d"), "\n") {
+			if !strings.Contains(line, " adbd ") { // repeats this test's own commands
+				lines = append(lines, line)
+			}
+		}
+		log := strings.Join(lines, "\n")
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for s := range f.secrets {
@@ -603,6 +611,6 @@ func TestReleaseParity(t *testing.T) {
 				t.Errorf("%s is in the log", name)
 			}
 		}
-		t.Logf("%d secrets looked for in %d lines", len(f.secrets), strings.Count(log, "\n"))
+		t.Logf("%d secrets looked for in %d lines", len(f.secrets), len(lines))
 	})
 }

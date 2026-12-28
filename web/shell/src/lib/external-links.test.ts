@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { installExternalLinkHandler, linkLeavingApp } from './mobile';
+import { installExternalLinkHandler, installFileLinkHandler, linkLeavingApp } from './mobile';
 
 const app = { href: 'http://tauri.localhost/forts/default/chat', protocol: 'http:', host: 'tauri.localhost' };
 const media = 'http://127.0.0.1:4567/forts/default/api/sharkfin/media/att_1?exp=1&disp=attachment&sig=a';
@@ -121,5 +121,30 @@ describe('installExternalLinkHandler', () => {
       [undefined, undefined, undefined],
     ]);
     expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('installFileLinkHandler', () => {
+  it('navigates to a service file with a download attribute, and leaves other links alone', () => {
+    const navigate = vi.fn();
+    installFileLinkHandler(navigate);
+    const click = (href: string, download: boolean) => {
+      const a = document.createElement('a');
+      a.href = href;
+      if (download) a.download = '';
+      document.body.append(a);
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, composed: true });
+      // jsdom can't navigate.
+      a.addEventListener('click', (e) => { if (!download) e.preventDefault(); });
+      a.dispatchEvent(event);
+      a.remove();
+      return event.defaultPrevented;
+    };
+    expect(click('/forts/home/api/chat/media/1', true)).toBe(true);
+    expect(navigate.mock.calls).toEqual([[`${location.origin}/forts/home/api/chat/media/1`]]);
+    click('/forts/home/api/chat/media/1', false);
+    click('blob:nothing', true);
+    click('https://storage.example/forts/home/api/x', true);
+    expect(navigate).toHaveBeenCalledTimes(1);
   });
 });
