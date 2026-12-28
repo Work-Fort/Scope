@@ -7,7 +7,7 @@ package domain
 import "strings"
 
 // SharkfinService is the service that has a session token of its own, and whose
-// replay cursor lives in the OIDC session row.
+// replay cursor lives in the OIDC session row for the zero Owner.
 const SharkfinService = "sharkfin"
 
 // Fort is one configured fort.

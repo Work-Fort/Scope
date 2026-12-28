@@ -75,7 +75,8 @@ func run(ctx context.Context) error {
 	if len(forts) > 1 {
 		slog.Warn("scope-server supports one fort: using the first", "configured", len(forts), "fort", fort)
 	}
-	srv := server.New(server.Options{Store: db, Auth: server.NewCookieAuth(fort, cfg.PassportURLs()[fort]), Fort: fort, Web: os.DirFS(webDir)})
+	srv := server.New(server.Options{Store: db, Auth: server.NewCookieAuth(fort, cfg.PassportURLs()[fort]), Fort: fort, Web: os.DirFS(webDir),
+		PublicOrigin: cfg.PublicOrigin})
 
 	failed := make(chan error, 2)
 	listen := func(what, addr string, h http.Handler) (*http.Server, error) {

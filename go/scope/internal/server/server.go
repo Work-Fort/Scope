@@ -35,6 +35,11 @@ type Options struct {
 	// (/api/session, /api/services, /ws/shell) are about it.
 	Fort string
 	Web  fs.FS
+	// PublicOrigin is the origin browsers open the shell at; "": the host that a
+	// request was sent to.
+	PublicOrigin string
+	// SessionCheck is how often an open shell's session is checked again; 0: 30 s.
+	SessionCheck time.Duration
 	// Limits of proxied requests; zero: proxy.DefaultLimits.
 	Limits proxy.Limits
 
@@ -50,15 +55,17 @@ type Options struct {
 // Server is an http.Handler. Run does its background work.
 type Server struct {
 	Options
+	// store: notifications, preferences and replay cursors belong to a user. Reach
+	// them through ForOwner only.
 	store   domain.Store
 	proxy   *proxy.Proxy
-	hub     *hub
+	hub     *hub // the fort's services
+	users   users
 	metrics metrics
 	wake    chan struct{}
 
-	mu     sync.Mutex
-	forts  map[string]*fortState
-	cursor map[string]int64 // replay cursor per service
+	mu    sync.Mutex
+	forts map[string]*fortState
 }
 
 type fortState struct {
@@ -71,6 +78,9 @@ func New(o Options) *Server {
 	if o.Limits == (proxy.Limits{}) {
 		o.Limits = proxy.DefaultLimits
 	}
+	if o.SessionCheck == 0 {
+		o.SessionCheck = 30 * time.Second
+	}
 	if o.Lookup == nil {
 		o.Lookup = o.Store.GetFort
 	}
@@ -78,7 +88,11 @@ func New(o Options) *Server {
 		o.List = func(ctx context.Context) (any, error) { return o.Store.ListForts(ctx) }
 	}
 	s := &Server{Options: o, store: o.Store, proxy: proxy.New(o.Limits), hub: newHub(), wake: make(chan struct{}, 1),
-		forts: map[string]*fortState{}, cursor: map[string]int64{}}
+		forts: map[string]*fortState{}}
+	s.users.streams, s.users.connected = s.streams, map[domain.Owner]*user{}
+	if o.App {
+		s.users.addLocked(domain.Owner{}) // Run starts the streams
+	}
 	s.state(o.Fort)
 	s.checkStore(context.Background())
 	return s
@@ -228,13 +242,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/session":
 		if allow(w, r, "GET") {
-			writeSession(w, s, r, s.Fort)
+			who, err := s.session(r.Context(), s.Fort, r.Header)
+			writeSession(w, who, err)
 		}
 		return
 	case "/api/services":
 		if allow(w, r, "GET") {
-			_, role := s.Auth.Session(r.Context(), s.Fort, r.Header)
-			writeJSON(w, http.StatusOK, map[string]any{"services": domain.FilterForRole(s.services(r.Context(), s.Fort), role)})
+			who, _ := s.session(r.Context(), s.Fort, r.Header)
+			writeJSON(w, http.StatusOK, map[string]any{"services": domain.FilterForRole(s.services(r.Context(), s.Fort), who.Role)})
 		}
 		return
 	case "/api/notifications":
@@ -331,14 +346,13 @@ func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func writeSession(w http.ResponseWriter, s *Server, r *http.Request, fort string) bool {
-	ok, role := s.Auth.Session(r.Context(), fort, r.Header)
-	out := map[string]any{"authenticated": ok}
-	if ok && role != "" {
-		out["role"] = role
+// writeSession: a session that can't be checked is none.
+func writeSession(w http.ResponseWriter, who domain.Caller, err error) {
+	out := map[string]any{"authenticated": err == nil}
+	if err == nil && who.Role != "" {
+		out["role"] = who.Role
 	}
 	writeJSON(w, http.StatusOK, out)
-	return ok
 }
 
 const (
@@ -347,6 +361,10 @@ const (
 )
 
 func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
+	who, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
 	limit, before := int64(defaultList), (*int64)(nil)
 	q := r.URL.Query()
 	for key, set := range map[string]func(int64){"limit": func(n int64) { limit = n }, "before_id": func(n int64) { before = &n }} {
@@ -359,21 +377,21 @@ func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
 			set(n)
 		}
 	}
-	list, err := s.store.ListNotifications(r.Context(), limit, before)
+	store := s.store.ForOwner(who.Owner)
+	list, err := store.ListNotifications(r.Context(), limit, before)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	unread, _ := s.store.UnreadCount(r.Context())
-	critical, _ := s.store.ListUnreadCritical(r.Context(), maxCritical)
+	unread, _ := store.UnreadCount(r.Context())
+	critical, _ := store.ListUnreadCritical(r.Context(), maxCritical)
 	if critical == nil {
 		critical = []domain.Notification{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"notifications": list, "unread": unread, "critical": critical})
 }
 
-// readJSON takes application/json only, which another site can't send without a
-// CORS preflight.
+// readJSON takes application/json only.
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	if t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || t != "application/json" {
 		http.Error(w, "Expected request with `Content-Type: application/json`", http.StatusUnsupportedMediaType)
@@ -387,23 +405,31 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *Server) markRead(w http.ResponseWriter, r *http.Request) {
+	who, ok := s.changer(w, r)
+	if !ok {
+		return
+	}
 	var body map[string]any
 	if !readJSON(w, r, &body) {
 		return
 	}
 	upTo, _ := body["up_to_id"].(float64)
-	if err := s.store.MarkRead(r.Context(), int64(upTo)); err != nil {
+	if err := s.store.ForOwner(who.Owner).MarkRead(r.Context(), int64(upTo)); err != nil {
 		fail(w, err)
 	}
 }
 
 func (s *Server) markOneRead(w http.ResponseWriter, r *http.Request, raw string) {
+	who, ok := s.changer(w, r)
+	if !ok {
+		return
+	}
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
 		http.Error(w, "invalid id", http.StatusBadRequest)
 		return
 	}
-	changed, err := s.store.MarkOneRead(r.Context(), id)
+	changed, err := s.store.ForOwner(who.Owner).MarkOneRead(r.Context(), id)
 	if err != nil {
 		fail(w, err)
 		return
@@ -411,24 +437,32 @@ func (s *Server) markOneRead(w http.ResponseWriter, r *http.Request, raw string)
 	read := domain.NotificationsRead{ReadIDs: []int64{}}
 	if changed {
 		read.ReadIDs = append(read.ReadIDs, id)
-		s.hub.event(notify.Event{Read: &read})
+		s.users.event(who.Owner, notify.Event{Read: &read})
 	}
 	writeJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) preference(w http.ResponseWriter, r *http.Request, service string) {
 	if r.Method == http.MethodPut {
+		who, ok := s.changer(w, r)
+		if !ok {
+			return
+		}
 		var body map[string]any
 		if !readJSON(w, r, &body) {
 			return
 		}
 		level, _ := body["level"].(string)
-		if err := s.store.SetPreference(r.Context(), service, domain.LevelFrom(level)); err != nil {
+		if err := s.store.ForOwner(who.Owner).SetPreference(r.Context(), service, domain.LevelFrom(level)); err != nil {
 			fail(w, err)
 		}
 		return
 	}
-	level, err := s.store.Preference(r.Context(), service)
+	who, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
+	level, err := s.store.ForOwner(who.Owner).Preference(r.Context(), service)
 	if err != nil {
 		fail(w, err)
 		return

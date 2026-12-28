@@ -10,8 +10,9 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/notify"
 )
 
-// hub passes live changes to the open shells: []domain.TrackedService,
-// notify.Event. It also keeps the services' badge counts.
+// hub passes live changes on: the server's has the fort's services
+// ([]domain.TrackedService), each user's has their notify.Events and keeps their
+// badge counts.
 type hub struct {
 	mu     sync.Mutex
 	subs   map[chan any]bool

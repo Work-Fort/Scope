@@ -4,7 +4,10 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,12 +23,11 @@ const (
 	healthyAfter           = 30 * time.Second
 )
 
-// Run keeps the fort's services current and one notification stream open per
-// service that has one, until ctx ends.
+// Run keeps the fort's services current until ctx ends. Then it ends the users'
+// shells and notification streams.
 func (s *Server) Run(ctx context.Context) {
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	wg.Go(func() { s.streams(ctx) })
+	defer s.users.close()
+	s.users.startLocal()
 	for {
 		every := localPoll
 		if f, err := s.Lookup(ctx, s.Fort); err == nil {
@@ -62,18 +64,21 @@ func subscribeURL(svc domain.TrackedService) string {
 	return base + "/" + strings.TrimLeft(path, "/")
 }
 
+// wanted are the streams to keep open: service -> address. On the web server
+// those are of services that may get the user's token: what another one sends
+// isn't meant for this user.
 func (s *Server) wanted() map[string]string {
 	out := map[string]string{}
 	for _, svc := range s.state(s.Fort).Services() {
-		if u := subscribeURL(svc); u != "" {
+		if u := subscribeURL(svc); u != "" && (s.App || svc.MayGetUserToken()) {
 			out[svc.Name] = u
 		}
 	}
 	return out
 }
 
-// streams starts and stops notification streams as services come and go.
-func (s *Server) streams(ctx context.Context) {
+// streams starts and stops a user's notification streams as services come and go.
+func (s *Server) streams(ctx context.Context, u *user) {
 	type stream struct {
 		url  string
 		stop context.CancelFunc
@@ -91,9 +96,9 @@ func (s *Server) streams(ctx context.Context) {
 				delete(running, name)
 			}
 		}
-		for name := range s.hub.badgeCounts() {
+		for name := range u.hub.badgeCounts() {
 			if wanted[name] == "" { // gone: it has no open actions to show
-				s.hub.event(notify.Event{Badge: &notify.Badge{Service: name}})
+				u.hub.event(notify.Event{Badge: &notify.Badge{Service: name}})
 			}
 		}
 		for name, url := range wanted {
@@ -101,7 +106,7 @@ func (s *Server) streams(ctx context.Context) {
 				slog.Info("subscribing to notifications", "service", name)
 				sub, cancel := context.WithCancel(ctx)
 				running[name] = stream{url, cancel}
-				wg.Go(func() { s.follow(sub, name, url) })
+				wg.Go(func() { s.follow(sub, u, name, url) })
 			}
 		}
 		timer := time.NewTimer(reconcileEvery)
@@ -116,25 +121,22 @@ func (s *Server) streams(ctx context.Context) {
 				return
 			case <-timer.C:
 				break wait
-			case c, ok := <-changes:
+			case _, ok := <-changes: // the services
 				if !ok {
 					changes, stop = s.hub.subscribe()
-					break wait
 				}
-				if _, services := c.([]domain.TrackedService); services {
-					timer.Stop()
-					break wait
-				}
+				timer.Stop()
+				break wait
 			}
 		}
 	}
 }
 
-func (s *Server) follow(ctx context.Context, service, url string) {
+func (s *Server) follow(ctx context.Context, u *user, service, url string) {
 	backoff := minBackoff
 	for ctx.Err() == nil {
 		started := time.Now()
-		s.stream(ctx, service, url)
+		s.stream(ctx, u, service, url)
 		if time.Since(started) >= healthyAfter {
 			backoff = minBackoff
 		}
@@ -146,33 +148,54 @@ func (s *Server) follow(ctx context.Context, service, url string) {
 	}
 }
 
-// stream runs one connection, from the service's own cursor on.
-func (s *Server) stream(ctx context.Context, service, url string) {
-	since, _ := s.store.NotificationCursor(ctx, s.Fort, service)
-	s.mu.Lock()
-	since = max(since, s.cursor[service])
-	s.mu.Unlock()
-	token := ""
-	for _, svc := range s.state(s.Fort).Services() {
-		// Not when the service has moved: the old address gets nothing.
-		if svc.Name == service && subscribeURL(svc) == url {
-			token = s.Auth.StreamToken(ctx, s.Fort, svc)
+// streamToken is a token of the user's own sessions for a service's stream, with
+// the session it is of. Without one there is no stream: nobody else's will do.
+func (s *Server) streamToken(ctx context.Context, u *user, service, url string) (token string, session http.Header, ok bool) {
+	services := s.state(s.Fort).Services()
+	i := slices.IndexFunc(services, func(svc domain.TrackedService) bool {
+		return svc.Name == service && subscribeURL(svc) == url // else it moved: the old address gets nothing
+	})
+	if i < 0 {
+		return "", nil, false
+	}
+	if s.App {
+		return s.Auth.ServiceToken(ctx, s.Fort, services[i], nil), nil, true
+	}
+	for _, cookie := range s.users.cookies(u) {
+		session = http.Header{"Cookie": {cookie}}
+		if token = s.Auth.ServiceToken(ctx, s.Fort, services[i], session); token != "" {
+			return token, session, true
 		}
 	}
-	sub := notify.Subscriber{Store: s.store}
-	last, err := sub.Subscribe(ctx, service, url, notify.Options{Token: token, Since: since}, func(e notify.Event) {
+	s.users.check(u) // they may have ended
+	return "", nil, false
+}
+
+// stream runs one connection, from the user's own cursor for the service on.
+func (s *Server) stream(ctx context.Context, u *user, service, url string) {
+	token, session, ok := s.streamToken(ctx, u, service, url)
+	if !ok || ctx.Err() != nil {
+		return
+	}
+	store := s.store.ForOwner(u.owner)
+	since, _ := store.NotificationCursor(ctx, s.Fort, service)
+	sub := notify.Subscriber{Store: store}
+	_, err := sub.Subscribe(ctx, service, url, notify.Options{Token: token, Since: since, Moved: func(cursor int64) {
+		// Also when ctx has ended: this is how coming back avoids a replay.
+		if err := store.UpdateNotificationCursor(context.WithoutCancel(ctx), s.Fort, service, cursor); err != nil {
+			slog.Warn("notification cursor not saved", "service", service, "error", err)
+		}
+	}}, func(e notify.Event) {
 		if ctx.Err() == nil {
-			s.hub.event(e)
+			u.hub.event(e)
 		}
 	})
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("notification stream failed", "service", service, "error", err)
+	if err == nil || ctx.Err() != nil {
+		return
 	}
-	if last > since {
-		s.mu.Lock()
-		s.cursor[service] = max(s.cursor[service], last)
-		s.mu.Unlock()
-		// Also when ctx has ended: this is how a restart avoids a replay.
-		s.store.UpdateNotificationCursor(context.WithoutCancel(ctx), s.Fort, service, last)
+	slog.Warn("notification stream failed", "service", service, "error", err)
+	if errors.Is(err, notify.ErrRefused) && !s.App {
+		s.Auth.Refused(s.Fort, token, session)
+		s.users.check(u)
 	}
 }

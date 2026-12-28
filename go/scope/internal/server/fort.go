@@ -72,7 +72,7 @@ func (s *Server) tracked(w http.ResponseWriter, f func(http.ResponseWriter) *pro
 
 func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort string) {
 	ctx := r.Context()
-	_, role := s.Auth.Session(ctx, fort, r.Header)
+	who, _ := s.session(ctx, fort, r.Header)
 	services := s.services(ctx, fort)
 	// Pylon decides which hosted services a caller sees; the answer is theirs only.
 	if f, err := s.Lookup(ctx, fort); err == nil && f.PylonURL() != "" {
@@ -82,7 +82,7 @@ func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort strin
 			}
 		}
 	}
-	out := map[string]any{"fort": fort, "services": domain.FilterForRole(services, role), "conflicts": []any{}}
+	out := map[string]any{"fort": fort, "services": domain.FilterForRole(services, who.Role), "conflicts": []any{}}
 	if u := s.Auth.SignIn(fort); u != "" {
 		out["passport_url"] = u
 	}
@@ -91,18 +91,14 @@ func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort strin
 
 func (s *Server) fortSession(w http.ResponseWriter, r *http.Request, fort string) {
 	ctx := r.Context()
-	ok, role := s.Auth.Session(ctx, fort, r.Header)
+	who, err := s.session(ctx, fort, r.Header)
 	// The first sign-in: background work was waiting for a token.
-	if ok && fort == s.Fort && s.Auth.Background(ctx, fort) == "" {
+	if err == nil && fort == s.Fort && s.Auth.Background(ctx, fort) == "" {
 		if token := s.Auth.Token(ctx, fort, r.Header); token != "" {
 			s.refresh(ctx, fort, token)
 		}
 	}
-	out := map[string]any{"authenticated": ok}
-	if ok && role != "" {
-		out["role"] = role
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeSession(w, who, err)
 }
 
 // target resolves a service of the fort. Hosted services are not proxied: they
@@ -152,6 +148,9 @@ func (s *Server) service(w http.ResponseWriter, r *http.Request, fort, rest stri
 		s.proxy.WebSocket(w, r, t, name)
 		return nil
 	}
+	if name == authService {
+		defer s.authRequest(r, fort, t.Path)()
+	}
 	err := s.proxy.Forward(w, r, t)
 	if rec, ok := w.(*recorder); ok && rec.status == http.StatusUnauthorized {
 		s.Auth.Refused(fort, t.Bearer, r.Header)
@@ -166,7 +165,7 @@ func (s *Server) unknown(w http.ResponseWriter, r *http.Request, fort, name stri
 	}
 	// The private host knows no services of a fort before the sign-in.
 	if s.App {
-		if ok, _ := s.Auth.Session(r.Context(), fort, r.Header); !ok {
+		if _, err := s.Auth.Session(r.Context(), fort, r.Header); err != nil {
 			http.Error(w, "not signed in", http.StatusUnauthorized)
 			return nil
 		}

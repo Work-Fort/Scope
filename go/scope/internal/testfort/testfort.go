@@ -38,12 +38,19 @@ type Fort struct {
 	cookies   map[string]bool
 	refresh   map[string]bool
 	requests  []Seen
-	streams   []chan string
+	streams   map[*stream]bool
 	origins   []string
 	next      int
 	Exchanges int
 	// TokenLife is the lifetime of the OIDC tokens it gives out.
 	TokenLife time.Duration
+
+	down, noTokens bool // of the sign-in service
+}
+
+type stream struct {
+	bearer, since string
+	frames        chan string
 }
 
 func jwt(name string, life time.Duration) string {
@@ -57,7 +64,7 @@ func send(w http.ResponseWriter, v any) {
 }
 
 func New(t *testing.T) *Fort {
-	f := &Fort{codes: map[string]url.Values{}, sessions: map[string]bool{}, cookies: map[string]bool{}, refresh: map[string]bool{},
+	f := &Fort{codes: map[string]url.Values{}, sessions: map[string]bool{}, cookies: map[string]bool{}, refresh: map[string]bool{}, streams: map[*stream]bool{},
 		TokenLife: time.Hour, origins: []string{"https://one.example"}}
 	mux := http.NewServeMux()
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -131,13 +138,23 @@ func New(t *testing.T) *Fort {
 		return c.Value
 	}
 	mux.HandleFunc("GET /passport/v1/token", func(w http.ResponseWriter, r *http.Request) {
-		if name := valid(r); name != "" {
+		f.mu.Lock()
+		off := f.noTokens
+		f.mu.Unlock()
+		if name := valid(r); name != "" && !off {
 			send(w, map[string]any{"token": "sf-" + name})
 			return
 		}
 		http.Error(w, "no session", http.StatusUnauthorized)
 	})
 	mux.HandleFunc("GET /passport/v1/get-session", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		down := f.down
+		f.mu.Unlock()
+		if down {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
 		name := valid(r)
 		if name == "" {
 			send(w, nil)
@@ -147,7 +164,11 @@ func New(t *testing.T) *Fort {
 		if strings.HasPrefix(name, "admin") {
 			role = "admin"
 		}
-		send(w, map[string]any{"session": map[string]any{"id": "s"}, "user": map[string]any{"id": "u", "role": role}})
+		send(w, map[string]any{"session": map[string]any{"id": "s"}, "user": map[string]any{"id": "user-" + user(name), "role": role}})
+	})
+	mux.HandleFunc("POST /passport/v1/sign-out", func(w http.ResponseWriter, r *http.Request) {
+		f.EndSession(valid(r))
+		send(w, map[string]any{"success": true})
 	})
 	mux.HandleFunc("/sf/api/v1/auth/session", func(w http.ResponseWriter, r *http.Request) {
 		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -178,10 +199,15 @@ func New(t *testing.T) *Fort {
 			return
 		}
 		defer c.Close()
-		frames := make(chan string, 16)
+		st := &stream{strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), r.URL.Query().Get("since"), make(chan string, 16)}
 		f.mu.Lock()
-		f.streams = append(f.streams, frames)
+		f.streams[st] = true
 		f.mu.Unlock()
+		defer func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			delete(f.streams, st)
+		}()
 		gone := make(chan struct{})
 		go func() {
 			defer close(gone)
@@ -193,7 +219,7 @@ func New(t *testing.T) *Fort {
 		}()
 		for {
 			select {
-			case m := <-frames:
+			case m := <-st.frames:
 				c.WriteMessage(websocket.TextMessage, []byte(m))
 			case <-gone:
 				return
@@ -276,8 +302,12 @@ func (f *Fort) authed(w http.ResponseWriter, r *http.Request, body string) bool 
 	return true
 }
 
+// user is whose session name is: "bob" and "bob.2" are both bob's.
+func user(name string) string { u, _, _ := strings.Cut(name, "."); return u }
+
 // SignIn makes a Passport session and returns its Cookie header. Names that
-// start with admin are administrators.
+// start with admin are administrators; "bob" and "bob.2" are both bob's. The
+// services take the token "sf-" + name.
 func (f *Fort) SignIn(name string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -318,10 +348,71 @@ func (f *Fort) SetOrigins(o ...string) {
 func (f *Fort) Notify(frame string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, c := range f.streams {
-		c <- frame
+	for s := range f.streams {
+		s.frames <- frame
 	}
 	return len(f.streams)
+}
+
+// NotifyUser is Notify for the streams of one session only.
+func (f *Fort) NotifyUser(name, frame string) (n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for s := range f.streams {
+		if s.bearer == "sf-"+name {
+			s.frames <- frame
+			n++
+		}
+	}
+	return n
+}
+
+// Streams are the replay cursors of a session's open notification streams.
+func (f *Fort) Streams(name string) (since []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for s := range f.streams {
+		if s.bearer == "sf-"+name {
+			since = append(since, s.since)
+		}
+	}
+	return since
+}
+
+// Subscribers are the tokens of every request for a notification stream since
+// the last Take.
+func (f *Fort) Subscribers() (out []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.requests {
+		if strings.Contains(r.Path, "/notifications/subscribe") {
+			out = append(out, r.Bearer)
+		}
+	}
+	return out
+}
+
+// EndSession ends one Passport session. The services go on taking its token,
+// which lives as long as it lives.
+func (f *Fort) EndSession(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.cookies, name)
+}
+
+// RefuseToken makes the services refuse a session's token.
+func (f *Fort) RefuseToken(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.sessions, "sf-"+name)
+}
+
+// Passport changes what the sign-in service can do: answer at all, and give
+// tokens.
+func (f *Fort) Passport(up, tokens bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.down, f.noTokens = !up, !tokens
 }
 
 func (f *Fort) Exchanged() int {

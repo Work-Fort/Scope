@@ -351,13 +351,29 @@ func TestLiveThroughLoopback(t *testing.T) {
 			break
 		}
 	}
+	// The user of this machine has the bell and the levels, signed in or not.
+	a.call(200, "oidc_logout", map[string]string{"fort": "default"})
+	if s := a.want(200, "/api/notifications"); !strings.Contains(s, `"Live"`) {
+		t.Errorf("the bell: %s", s)
+	}
+	h := a.header()
+	h.Set("Content-Type", "application/json")
+	if got, _, body := a.send("PUT", "/api/preferences/sharkfin", `{"level":"mute"}`, h); got != 200 {
+		t.Errorf("a level: %d %q", got, body)
+	}
+	if s := a.want(200, "/api/preferences/sharkfin"); !strings.Contains(s, `"mute"`) {
+		t.Errorf("the level: %s", s)
+	}
 	for _, r := range f.Take() {
 		if r.Leaked || r.Cookie != "" {
 			t.Errorf("a loopback secret reached the fort: %+v", r)
 		}
 	}
 	a.Close()
-	if _, _, err := shell.ReadMessage(); err == nil {
+	for err = nil; err == nil; { // what was sent before the end
+		_, _, err = shell.ReadMessage()
+	}
+	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 		t.Error("the shell's WebSocket outlived the host")
 	}
 }
