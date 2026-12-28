@@ -24,16 +24,16 @@ jobs:
             browsers: chrome firefox edge
           - os: windows-latest
             browsers: chrome firefox edge
-          - os: macos-15
+          - os: blacksmith-6vcpu-macos-15
             browsers: chrome firefox edge safari safari-opened
           # One browser per job: started together here, none came up in time.
-          - os: macos-26
+          - os: blacksmith-6vcpu-macos-26
             browsers: chrome
-          - os: macos-26
+          - os: blacksmith-6vcpu-macos-26
             browsers: firefox
-          - os: macos-26
+          - os: blacksmith-6vcpu-macos-26
             browsers: edge
-          - os: macos-26
+          - os: blacksmith-6vcpu-macos-26
             browsers: safari safari-opened
     defaults:
       run:
