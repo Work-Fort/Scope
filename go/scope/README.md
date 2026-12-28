@@ -7,8 +7,13 @@ module does not change them, and both open the same databases.
 |---|---|
 | `cmd/scope-server` | the web server; same `config.yaml`, flags and environment as the Rust one |
 | `cmd/scope-android` | the library of the Android app in [`android/`](../../android/README.md): `internal/native` over JNI |
-| `cmd/scope-desktop` | the desktop window, not shipping yet; needs `-tags desktop` |
+| `cmd/scope-desktop` | the desktop application, not shipping yet; needs `-tags desktop` |
 | `internal/webview`, `internal/clock` | windows of the system's WebView, locked to one loopback server each; the system's clock format and time zone |
+| `internal/desktop` | tray, preferences, the window's place, single instance, log; `toast`: notifications; `update`: new releases and a replaced program |
+| `internal/sudoapproval` | agents' `sudo` requests: the client of the root service's socket, and what the approval window may do |
+| `internal/local` | Local WorkFort: setup, start, stop, updates, keepers; `stack`: container engine, manifest, secrets; `apps`: App Store installs, games, tools |
+| `internal/devicebridge` | phones on USB for the fort's Nexus, and their loans |
+| `internal/downloads` | files saved straight from the storage |
 | `internal/native` | where the desktop and mobile apps come in; like `cmd/`, it chooses the providers behind the ports |
 | `internal/domain` | Scope's own types and the storage port; standard library only |
 | `internal/server` | the shell's files, `/api`, `/forts/{fort}/api`, `/ws/shell`, notification streams, metrics |
@@ -31,7 +36,8 @@ loopback listener let in.
 
 `server`, `account` and `host` reach the outside through ports only: `domain.Store`, `internal/server/ports.go` and
 `account.IdentityProvider`. `cmd/scope-server` and `internal/native` put the adapters (`store`, `oidc`, `passport`,
-`discovery`, `proxy`, `notify`) behind them. `TestNothingGoesAroundThePorts` in `internal/boundaries` fails on an
+`discovery`, `proxy`, `notify`) behind them. The desktop's parts get what they need as options from `cmd/scope-desktop`, and
+none imports another. `TestNothingGoesAroundThePorts` in `internal/boundaries` fails on an
 import that goes around a port; a new adapter or entry point has to be named there.
 
 The contract between the shell and an app is `docs/frontend/host-bridge.md`.
@@ -44,6 +50,6 @@ a log or a file.
 Run the tests with `mise run test-go-scope`. They compare with the Rust server when `cargo build -p scope-server`
 has built it, or `SCOPE_RUST_SERVER` names it.
 
-`mise run test-go-desktop` checks the isolation of the desktop windows, in real ones. On Linux it needs WebKitGTK 4.1,
+`mise run test-go-desktop` checks the isolation of the desktop windows, in real ones, and the desktop's parts. On Linux it needs WebKitGTK 4.1,
 `bwrap`, `xdg-dbus-proxy`, GStreamer's "good" plugins and Xvfb, and a system that lets a user make namespaces: WebKit's
 sandbox is always on. See `docs/plans/go-desktop-host-lockdown.md`.

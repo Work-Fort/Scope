@@ -36,7 +36,11 @@ func main() {
 	flag.StringVar(&at.data, "data-dir", at.data, "the folder of the data, shared with the Tauri app")
 	flag.Bool("background", false, "start in the tray, without a window")
 	flag.Bool("show", false, "with -background: show the window all the same")
+	data := at.data
 	flag.Parse()
+	if at.data != data {
+		at.logs = filepath.Join(at.data, "logs")
+	}
 	if at.database == "" {
 		at.database = filepath.Join(at.data, "scope.db")
 	}
