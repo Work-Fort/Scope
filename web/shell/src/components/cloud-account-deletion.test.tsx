@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flush, type Component } from 'solid-js';
+import { render } from '@solidjs/web';
+import App from '../app';
+import * as mobile from '../lib/mobile';
+import { resetLastLocationForTests } from '../lib/last-location';
+import { CloudAccountDeletionLink } from './cloud-account-deletion';
+import SettingsDialog from './settings-dialog';
+import SetupForm from './setup-form';
+
+// Written out: the test must notice when the constant changes.
+const URL = 'https://workfort.app/account/delete';
+
+class FakeSocket extends EventTarget {
+  static OPEN = 1;
+  readyState = 0;
+  close() {}
+  send() {}
+}
+
+describe('Delete WorkFort Cloud account', () => {
+  let dispose: (() => void) | undefined;
+
+  const mount = (View: Component) => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    dispose = render(() => <View />, root);
+  };
+  const link = () => document.querySelector<HTMLAnchorElement>('a[data-cloud-account-deletion]');
+  const expectLink = () => {
+    const a = link()!;
+    expect(a.textContent).toBe('Delete WorkFort Cloud account');
+    expect(a.getAttribute('href')).toBe(URL);
+    expect(a.target).toBe('_blank');
+    expect(a.rel).toBe('noopener noreferrer');
+  };
+  const click = () => {
+    const event = new MouseEvent('click', { bubbles: true, composed: true, cancelable: true });
+    link()!.dispatchEvent(event);
+    return event;
+  };
+  const openApp = (path: string, api: (url: string) => Promise<Response>) => {
+    vi.stubGlobal('WebSocket', FakeSocket);
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => api(String(input))));
+    window.history.replaceState(null, '', path);
+    mount(App);
+  };
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    document.body.innerHTML = '';
+    window.localStorage.clear();
+    resetLastLocationForTests();
+    window.history.replaceState(null, '', '/');
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  describe('is reachable', () => {
+    it('on the sign-in page of a fort that is down', async () => {
+      openApp('/forts/down', () => Promise.reject(new TypeError('Failed to fetch')));
+      await vi.waitFor(() => expect(document.querySelector('input, void-input')).not.toBeNull());
+      expectLink();
+    });
+
+    it('while a fort does not answer', async () => {
+      vi.useFakeTimers();
+      openApp('/forts/hangs', (url) =>
+        url === '/api/forts' ? Promise.resolve(Response.json([{ name: 'hangs', local: false }])) : new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(document.querySelector('.fort-loading')).not.toBeNull();
+      expect(link()).toBeNull();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expectLink();
+    });
+
+    it.each([
+      ['in the list of forts', () => Promise.resolve(Response.json([{ name: 'a', local: true }, { name: 'b', local: true }]))],
+      ['without a fort', () => Promise.resolve(Response.json([]))],
+      ['when the list of forts fails', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ])('%s', async (_, forts) => {
+      openApp('/', (url) => (url === '/api/forts' ? forts() : Promise.resolve(new Response('{}', { status: 404 }))));
+      await vi.waitFor(() => expect(link()).not.toBeNull());
+      expectLink();
+    });
+
+    it('in Settings, apart from forts, plans and store subscriptions', () => {
+      mount(() => <SettingsDialog open onClose={() => {}} />);
+      expectLink();
+      const row = link()!.closest('void-row')!;
+      expect(row.closest('void-tabs-content')!.getAttribute('value')).toBe('general');
+      expect(row.textContent).toContain('Deleting a Fort, hibernating it and its prepaid plan are separate from this.');
+      expect(row.textContent).toContain('Cancel a subscription bought in an app store in that store.');
+    });
+  });
+
+  it('ignores addresses that a fort supplies', async () => {
+    const evil = 'https://evil.example/account/delete';
+    openApp('/forts/home', (url) =>
+      Promise.resolve(
+        url.endsWith('/api/services')
+          ? Response.json({ fort: 'home', services: [], conflicts: [], passport_url: evil, account_deletion_url: evil })
+          : Response.json({ authenticated: false, account_deletion_url: evil }),
+      ));
+    await vi.waitFor(() => expect(link()).not.toBeNull());
+    expectLink();
+    expect(document.body.innerHTML).not.toContain('evil.example');
+  });
+
+  it('is a plain new tab in the browser', () => {
+    const open = vi.spyOn(mobile, 'openExternalUrl').mockImplementation(() => {});
+    mount(CloudAccountDeletionLink);
+    // jsdom can't navigate.
+    let followed = false;
+    window.addEventListener('click', (e) => { followed = !e.defaultPrevented; e.preventDefault(); }, { once: true });
+    click();
+    expect(followed).toBe(true);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('opens the system browser from the apps, once', () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    const open = vi.spyOn(mobile, 'openExternalUrl').mockImplementation(() => {});
+    // Installed before the shell renders, as in main.tsx.
+    const other = vi.fn();
+    const nativeOpen = window.open;
+    mobile.installExternalLinkHandler(other);
+    window.open = nativeOpen;
+    mount(CloudAccountDeletionLink);
+    expect(click().defaultPrevented).toBe(true);
+    expect(open.mock.calls).toEqual([[URL]]);
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  it('stays out of the setup of a self-hosted fort', () => {
+    mount(() => <SetupForm fort="home" onComplete={() => {}} />);
+    flush();
+    expect(document.querySelector('h1')!.textContent).toBe('Create Admin Account');
+    expect([...document.querySelectorAll('void-input')].map((el) => el.getAttribute('name')))
+      .toEqual(['email', 'username', 'password', 'confirmPassword']);
+    expect(link()).toBeNull();
+    expect(document.body.textContent).not.toContain('Cloud');
+  });
+});

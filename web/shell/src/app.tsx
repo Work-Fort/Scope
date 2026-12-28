@@ -24,6 +24,7 @@ import ServiceMount from './components/service-mount';
 import Unavailable from './components/unavailable';
 import HostedNotice from './components/hosted-notice';
 import FortPicker from './components/fort-picker';
+import { FortLoading } from './components/cloud-account-deletion';
 import SetupForm from './components/setup-form';
 import SignInForm from './components/sign-in-form';
 import type { ServiceModule } from './lib/remotes';
@@ -129,9 +130,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
       <Show when={!isSetupMode()} fallback={
         <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); pollFort(params.fort); }} />
       }>
-        <Show when={isSessionChecked()} fallback={
-          <div style="display:flex;align-items:center;justify-content:center;height:100vh;color:var(--void-color-text-secondary)">Loading…</div>
-        }>
+        <Show when={isSessionChecked()} fallback={<FortLoading />}>
           <Show when={!isAuthRequired()} fallback={
             <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); pollFort(params.fort); }} />
           }>

@@ -218,7 +218,9 @@ Settle this before submitting:
 
 - **"Is all data encrypted in transit?"** The app uses HTTPS, but for a fort without it
   the user can choose **Continue over HTTP** after a warning. Answer "yes" only if Play
-  builds lose that option.
+  builds lose that option. Google's User Data policy asks for modern cryptography, such
+  as HTTPS, for personal and sensitive data, so Play builds must require protected
+  transport. Other builds keep the choice, for self-hosted forts on a VPN or a home network.
 
 ## App access for reviewers
 
@@ -247,17 +249,67 @@ Test the login on a phone that has never had the app before each submission.
 
 ## Account deletion
 
-The app can create an account: on a fort nobody has set up yet, it shows
-**Create Admin Account**. Play therefore asks for account deletion, both in the app and at a web address.
-The app has no way to delete an account today; **Sign out** only revokes the session and removes the tokens from the phone.
+Play asks for a way to request account deletion in the app and at a web address. For
+WorkFort Cloud accounts, both lead to the same page:
 
-Before submitting, either add deletion to the app or remove account creation from Play
-builds. For the web address, publish a page that:
+**https://workfort.app/account/delete**
 
-- names the WorkFort application and its developer as in the store listing
-- says how to ask for deletion: for a self-hosted fort, its administrator; for a fort
-  Kazatronics runs, a contact address
-- says what is deleted, what is kept, and for how long
+Enter this address in Play Console > App content > Data safety, as the account deletion URL.
+
+### In the app
+
+**Delete WorkFort Cloud account** opens the page in the system's browser. It is:
+
+- under the sign-in form, also when nobody is signed in or the fort can't be reached
+- in the fort picker, and on the loading screen of a fort that takes long to answer
+- in **Settings > General**
+
+The app doesn't check for a Cloud session first: finding the page needs no sign-in. The page
+itself asks people to sign in and confirm. Its address is fixed in the app
+(`web/shell/src/components/cloud-account-deletion.tsx`): it never comes from a fort, and
+carries no token, session or account identifier.
+
+### On the web
+
+The page works in any browser, without the app. It also links people who are the only owner
+of a fort to `/account`, where they can export, hibernate or delete that fort in the
+browser, and to support when a deletion is stuck. Nobody has to install the app again.
+
+### What it doesn't cover
+
+These are separate from the deletion of a Cloud account. The app's texts and the store
+listing must not mix them up:
+
+- **Deleting a fort.** A fort can have other owners and members. Deleting one owner's
+  account doesn't by itself delete a shared fort.
+- **Hibernating a fort, and its prepaid plan.** Both belong to the fort.
+- **Subscriptions bought in an app store.** People cancel them in that store.
+- **Accounts on a self-hosted fort.** On a fort nobody has set up yet, the app shows
+  **Create Admin Account**. That account exists only on that fort, and is not a WorkFort
+  Cloud account: the page can't delete it. The fort's administrator does. The app has no
+  way to delete it, and **Sign out** only revokes the session and removes the tokens from
+  the phone. Settle how to answer Play for these accounts before submitting.
+
+## Before submitting
+
+Each of these must be checked on the build that goes to Play. None is covered by the
+automated tests.
+
+- [ ] **Protected transport:** the Play build offers no **Continue over HTTP** and sends
+      nothing over plain HTTP, as the [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
+      requires. Other builds still let people choose HTTP for a self-hosted fort.
+- [ ] **Reviewer sign-in:** the reviewer login works on a phone that never had the app
+      (see [App access for reviewers](#app-access-for-reviewers)).
+- [ ] **Single sign-on (SSO) registration audit:** go through every sign-in page that the app opens and
+      note whether people can create an account there. Each kind of account that can be
+      created needs a way to delete it.
+- [ ] **System browser on a real device:** on a phone with the Play build,
+      **Delete WorkFort Cloud account** opens the page in the system's browser, not inside
+      the app: from the sign-in page while signed out, with the fort down, and from Settings.
+- [ ] **Deletion without the app:** uninstall the app, then complete a deletion in the
+      browser, including the export, hibernation or deletion of a fort by its only owner.
+- [ ] **Stuck deletions reach an operator:** a support case for a stuck deletion raises an
+      alert, and an operator confirms that it arrived.
 
 ## Store listing checklist
 
@@ -267,12 +319,13 @@ builds. For the web address, publish a page that:
 - [ ] Phone screenshots: 2 to 8, 9:16 or 16:9. Four or more at 1080 x 1920 to be eligible for promotion
 - [ ] 7-inch and 10-inch tablet screenshots: 4 to 8 each, 9:16 or 16:9, sides of at least 1080 px
 - [ ] Privacy policy at a public address, matching the data safety answers
-- [ ] Account deletion address
+- [ ] Account deletion address: https://workfort.app/account/delete
 - [ ] Support email address
 - [ ] Category, content rating questionnaire, target audience, and ads declaration ("no ads")
 - [ ] Foreground service declarations with both videos
 - [ ] Data safety form
 - [ ] Reviewer login
+- [ ] Everything under [Before submitting](#before-submitting)
 
 Screenshots must show sample data only: no real names, messages or internal addresses.
 
@@ -284,4 +337,5 @@ Screenshots must show sample data only: no real names, messages or internal addr
 - [Backup and device transfers](https://developer.android.com/identity/data/autobackup)
 - [16 KB pages](https://developer.android.com/guide/practices/page-sizes)
 - [Account deletion](https://support.google.com/googleplay/android-developer/answer/13327111)
+- [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
 - [Store listing assets](https://support.google.com/googleplay/android-developer/answer/9866151)

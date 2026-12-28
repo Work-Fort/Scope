@@ -1080,6 +1080,40 @@ void-nav-bar {
   font-weight: var(--void-weight-semibold);
   margin-bottom: var(--void-space-md);
 }
+.fort-picker__message {
+  text-align: center;
+}
+
+/* While a fort is asked for its services */
+.fort-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: var(--void-space-lg);
+  color: var(--void-color-text-secondary);
+}
+
+/* The link to the deletion page of WorkFort Cloud accounts */
+.cloud-account-deletion {
+  margin-top: var(--void-space-xl);
+  text-align: center;
+  font-size: var(--void-text-sm);
+  color: var(--void-color-text-secondary);
+}
+.cloud-account-deletion p {
+  margin: 0;
+}
+.cloud-account-deletion__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-xs);
+  padding-block: var(--void-space-sm); /* room for a finger */
+  font-size: var(--void-text-sm);
+  color: var(--void-color-text);
+  text-decoration: underline;
+}
 
 /* Service Status */
 .service-status {

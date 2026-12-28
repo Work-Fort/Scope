@@ -1,4 +1,4 @@
-import { createMemo, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
+import { createMemo, Errored, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import { fetchForts, checkFortServices, type FortInfo } from '../lib/api';
 import { getOidcSession, isNativeApp, isDesktopApp, localWizardStateGet, peekPendingRoute } from '../lib/mobile';
@@ -8,6 +8,7 @@ import { getLastLocation } from '../lib/last-location';
 import { voidOn } from '../lib/void-events';
 import Redirect from './redirect';
 import OnboardingWizard from './onboarding-wizard';
+import { CloudAccountDeletionNote } from './cloud-account-deletion';
 
 /** Names of the Pylon forts that expose any service over plain HTTP. */
 async function httpWarningsFor(forts: FortInfo[]): Promise<Record<string, boolean>> {
@@ -59,6 +60,14 @@ export async function wizardNeeded(forts: readonly FortInfo[]): Promise<boolean>
   return false;
 }
 
+/** The picker's page when there is no fort to pick. */
+const NoForts: Component<{ message: string }> = (props) => (
+  <div class="fort-picker">
+    <p class="fort-picker__message">{props.message}</p>
+    <CloudAccountDeletionNote />
+  </div>
+);
+
 const FortPicker: Component = () => {
   const navigate = useNavigate();
   const forts = createMemo(() => fetchForts());
@@ -70,42 +79,45 @@ const FortPicker: Component = () => {
   });
 
   return (
-    <Loading fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
-      <Switch fallback={<div class="shell-unavailable">No forts configured.</div>}>
-        <Match when={wizard()}>
-          <OnboardingWizard />
-        </Match>
-        <Match when={restore()}>
-          {(href) => <Redirect href={href()} />}
-        </Match>
-        <Match when={forts().length > 1}>
-          <div class="fort-picker">
-            <h2 class="fort-picker__title">Select a Fort</h2>
-            <void-list dividers>
-              <For each={forts()}>
-                {(fort) => (
-                  <void-list-item
-                    interactive
-                    ref={voidOn('void-list-item', 'void-click', () => navigate(`/forts/${fort.name}`))}
-                  >
-                    {fort.name}
-                    <Show when={httpWarnings()[fort.name]}>
-                      <void-badge color="warning">HTTP</void-badge>
-                    </Show>
-                  </void-list-item>
-                )}
-              </For>
-            </void-list>
-          </div>
-        </Match>
-        <Match when={forts().length === 1}>
-          <Redirect href={`/forts/${forts()[0].name}`} />
-        </Match>
-        <Match when={isNativeApp()}>
-          <Redirect href="/forts/default" />
-        </Match>
-      </Switch>
-    </Loading>
+    <Errored fallback={<NoForts message="The list of forts could not be loaded. Reload to try again." />}>
+      <Loading fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
+        <Switch fallback={<NoForts message="No forts configured." />}>
+          <Match when={wizard()}>
+            <OnboardingWizard />
+          </Match>
+          <Match when={restore()}>
+            {(href) => <Redirect href={href()} />}
+          </Match>
+          <Match when={forts().length > 1}>
+            <div class="fort-picker">
+              <h2 class="fort-picker__title">Select a Fort</h2>
+              <void-list dividers>
+                <For each={forts()}>
+                  {(fort) => (
+                    <void-list-item
+                      interactive
+                      ref={voidOn('void-list-item', 'void-click', () => navigate(`/forts/${fort.name}`))}
+                    >
+                      {fort.name}
+                      <Show when={httpWarnings()[fort.name]}>
+                        <void-badge color="warning">HTTP</void-badge>
+                      </Show>
+                    </void-list-item>
+                  )}
+                </For>
+              </void-list>
+              <CloudAccountDeletionNote />
+            </div>
+          </Match>
+          <Match when={forts().length === 1}>
+            <Redirect href={`/forts/${forts()[0].name}`} />
+          </Match>
+          <Match when={isNativeApp()}>
+            <Redirect href="/forts/default" />
+          </Match>
+        </Switch>
+      </Loading>
+    </Errored>
   );
 };
 

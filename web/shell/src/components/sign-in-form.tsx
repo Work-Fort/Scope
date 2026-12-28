@@ -17,6 +17,7 @@ import {
 } from '../lib/mobile';
 import { builtInFortUrl, consumeSignedOut } from '../lib/app-variant';
 import { voidOn } from '../lib/void-events';
+import { CloudAccountDeletionNote } from './cloud-account-deletion';
 
 interface SignInFormProps {
   fort: string;
@@ -560,6 +561,8 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           </div>
         </Show>
       </Show>
+
+      <CloudAccountDeletionNote />
     </div>
   );
 };
