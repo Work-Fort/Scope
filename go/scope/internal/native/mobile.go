@@ -133,6 +133,7 @@ func (a *Android) Call(method string, args []byte) (any, error) {
 	var in struct {
 		Refused string `json:"refused"`
 		Path    string `json:"path"`
+		Fort    string `json:"fort"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, errors.New("invalid arguments")
@@ -148,6 +149,10 @@ func (a *Android) Call(method string, args []byte) (any, error) {
 			return nil, err
 		}
 		return auth, nil
+	case "notification_accounts":
+		return h.NotificationAccounts(ctx)
+	case "renew_session":
+		return h.RenewSession(ctx, in.Fort, in.Refused)
 	case "download_link":
 		return h.DownloadLink(ctx, in.Path)
 	}

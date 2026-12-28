@@ -348,6 +348,51 @@ func (a *Account) Token(ctx context.Context, fort string, _ http.Header) string 
 	return s.OIDCToken
 }
 
+// RenewSession replaces the Sharkfin session that the server refused with a new one
+// from the user's OIDC sign-in, and returns the session token that counts now. It
+// asks once: the caller gives up when that one is refused too.
+func (a *Account) RenewSession(ctx context.Context, fort, refused string) (string, error) {
+	s, err := a.store.OIDCSession(ctx, fort)
+	if err != nil {
+		return "", err
+	}
+	if s == nil || s.SessionToken == "" {
+		return "", domain.ErrSignedOut
+	}
+	if s.SessionToken != refused && sessionToken(s) != "" {
+		return s.SessionToken, nil // already replaced
+	}
+	server, token := s.ServerURL, a.Token(ctx, fort, nil)
+	if token == "" {
+		return "", domain.ErrSignedOut
+	}
+	fresh, err := a.identity.NewSession(ctx, server, domain.Tokens{IDToken: token})
+	if err != nil {
+		return "", err
+	}
+	a.refreshing.Lock()
+	defer a.refreshing.Unlock()
+	cur, err := a.store.OIDCSession(ctx, fort)
+	if err != nil {
+		return "", err
+	}
+	if cur == nil || cur.SessionToken != s.SessionToken || cur.ServerURL != server {
+		// Signed out, or signed in again, meanwhile: this session is nobody's.
+		if err := a.identity.RevokeSession(ctx, server, fresh.Token); err != nil {
+			slog.Warn("session not revoked at the server", "error", err)
+		}
+		if t := sessionToken(cur); t != "" {
+			return t, nil
+		}
+		return "", domain.ErrSignedOut
+	}
+	cur.SessionToken, cur.ExpiresAt, cur.IdentityJSON = fresh.Token, fresh.ExpiresAt, fresh.Identity
+	if err := a.store.UpsertOIDCSession(ctx, *cur); err != nil {
+		return "", err
+	}
+	return fresh.Token, nil
+}
+
 func (a *Account) needsRefresh(fort string, s *domain.OIDCSession) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

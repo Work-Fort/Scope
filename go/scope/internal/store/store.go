@@ -511,6 +511,30 @@ func (s *DB) OIDCSession(ctx context.Context, fort string) (*domain.OIDCSession,
 	return &x, nil
 }
 
+func (s *DB) OIDCSessions(ctx context.Context) ([]domain.OIDCSession, error) {
+	var names []string
+	err := s.query(ctx, func(r *sql.Rows) error {
+		var name string
+		err := r.Scan(&name)
+		names = append(names, name)
+		return err
+	}, "SELECT fort_name FROM oidc_sessions ORDER BY fort_name")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.OIDCSession, 0, len(names))
+	for _, name := range names {
+		x, err := s.OIDCSession(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		if x != nil {
+			out = append(out, *x)
+		}
+	}
+	return out, nil
+}
+
 func (s *DB) UpsertOIDCSession(ctx context.Context, x domain.OIDCSession) error {
 	_, err := s.exec(ctx, `INSERT INTO oidc_sessions (fort_name, server_url, issuer_url, client_id, redirect_uri,
 		session_token, expires_at, identity_json, last_notification_id, pylon_url, oidc_token, oidc_refresh_token)

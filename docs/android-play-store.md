@@ -135,12 +135,33 @@ over the normal manifest. Other builds keep both permissions.
 | Permission | Why Play builds leave it out | What the app does instead |
 |---|---|---|
 | `REQUEST_INSTALL_PACKAGES` | Play allows it only when installing packages is a core function | Tapping a downloaded `.apk` opens the Downloads list; the user installs it from there |
-| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Play accepts it for chat apps only if they can't use Firebase Cloud Messaging (FCM) | "Disable battery optimization" opens Android's list, where the user picks WorkFort |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Play accepts it for chat apps only if they can't use Firebase Cloud Messaging (FCM), and Play builds do | "Disable battery optimization" opens Android's list, where the user picks WorkFort |
 
-To ask for the battery permission after all, the case would be: forts are self-hosted,
-so there is no central server that could send through FCM. Play may not accept that, and a refusal
-holds up the release. Without it, Android may delay notifications in Doze until the
-user makes the exemption in the settings.
+Don't ask for the battery permission: FCM wakes the app in Doze ([Push](#push)). What has no
+push, such as Flow's notifications and forts that don't use the relay, may be late in Doze
+until the user makes the exemption in the settings.
+
+## Push
+
+The Play build of the Go app (`build:go-android-play`) has Firebase Cloud Messaging; no other build has. The
+bundle that `build:android-play` makes from the Tauri app has none either: until the Go app replaces
+it, leave the push parts out of the answers below.
+
+`https://push.workfort.app`, the push relay that Kazatronics runs, sends the pushes. A push only
+wakes the app, which then reads the notifications from the user's own fort. It has a random
+name and nothing else: no message, sender, channel, fort or user. How it works is in
+[the Android app's README](../android/README.md#push-in-google-play-builds).
+
+The build needs the four values of the Firebase app for `app.workfort.android`, or it gets no push:
+
+```sh
+export ORG_GRADLE_PROJECT_workfortFirebaseAppId=...      # mobilesdk_app_id in google-services.json
+export ORG_GRADLE_PROJECT_workfortFirebaseApiKey=...     # current_key
+export ORG_GRADLE_PROJECT_workfortFirebaseProjectId=...  # project_id
+export ORG_GRADLE_PROJECT_workfortFirebaseSenderId=...   # project_number
+```
+
+They aren't secret, since every copy of the app has them. The key that can send pushes is the relay's.
 
 ## Foreground services
 
@@ -154,8 +175,9 @@ description, the effect of an interruption, and a link to a video.
 - **Description:** "While the user is signed in, the WorkFort application keeps a
   connection to the user's own WorkFort server (their fort) to receive chat messages,
   mentions and approval requests, and shows them as notifications. A permanent
-  notification shows the connection. Forts are self-hosted, so no central push service
-  can deliver these messages."
+  notification shows the connection. Push messages wake the app for new chat messages
+  where the server supports it. They don't cover approval requests and other services'
+  notifications, or servers that don't use the push service."
 - **If deferred or interrupted:** "Messages and urgent approval requests arrive late or
   not at all until the user opens the app."
 - **Video:**
@@ -168,7 +190,8 @@ description, the effect of an interruption, and a link to a video.
 
 > **Risk:** Play describes this type as continuing text messaging between a user's
 > devices, which is narrower than what the service does. If the review refuses it, the
-> alternatives are the `specialUse` type with a written reason, or FCM through a relay.
+> alternatives are the `specialUse` type with a written reason, or no service in Play builds:
+> chat messages would still come through [push](#push), approval requests only while the app is open.
 
 ### `dataSync`: `MediaDownloadService`
 
@@ -200,14 +223,19 @@ permission, a library or a new kind of data.
 | Password | Typed into the fort's sign-in page in the browser. Only the first administrator of a new fort types one into the app, which sends it to that fort |
 | Messages, files and other content | Exchanged with the fort. Downloads are saved to the phone |
 | Notification settings, sounds and read positions | On the device |
+| Push token of this installation (a device ID), only once the user is signed in to a fort that uses the push relay | Sent to `push.workfort.app`, which passes it to Google's FCM to deliver a push. Never sent to a fort |
+| Push metadata: a random name per fort, the fort's public push key, the network address, and when a fort sends a wake | `push.workfort.app` and, for the delivery, Google's FCM. No message content, names or fort addresses. The random name, its send-only key and the phone's model go to that fort |
 
-- **Who runs the server:** the user or their organization chooses the fort. The app has no built-in server
-  and sends nothing to the developer. For forts Kazatronics runs, such as the
-  reviewers' one, Kazatronics receives that data.
-- **No third-party SDKs** for ads, analytics or crash reports, and no advertising ID.
+- **Who runs the server:** the user or their organization chooses the fort. The only server that is built in
+  is the push relay, `push.workfort.app`: the developer receives the push token and metadata above, and
+  nothing else. For forts Kazatronics runs, such as the reviewers' one, Kazatronics receives that data too.
+- **No third-party SDKs** for ads, analytics or crash reports, and no advertising ID. Firebase Cloud Messaging
+  is the only Google SDK. It also has an installation ID of its own, which it sends to Google.
 - **Collected or shared:** data sent off the device counts as collected, even when it
   goes to a server the user picked. Declare name, email address, user IDs, messages, and
-  files as collected for app functionality and account management, and not shared.
+  files as collected for app functionality and account management, and not shared. Declare the
+  push token and Firebase's installation ID as "Device or other IDs", collected for app functionality.
+  Compare with [what Firebase says about its SDKs](https://firebase.google.com/docs/android/play-data-disclosure).
 
 - **Android backup:** off. `allowBackup="false"` stops Google backups, and
   [`data_extraction_rules.xml`](../src-tauri/gen/android/app/src/main/res/xml/data_extraction_rules.xml)
@@ -298,6 +326,8 @@ automated tests.
 - [ ] **Protected transport:** the Play build offers no **Continue over HTTP** and sends
       nothing over plain HTTP, as the [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
       requires. Other builds still let people choose HTTP for a self-hosted fort.
+- [ ] **Push on a real phone:** with two forts signed in, a message at each wakes the app and shows the
+      right fort's notification. After signing out of one, only the other's still arrive.
 - [ ] **Reviewer sign-in:** the reviewer login works on a phone that never had the app
       (see [App access for reviewers](#app-access-for-reviewers)).
 - [ ] **Single sign-on (SSO) registration audit:** go through every sign-in page that the app opens and
