@@ -175,8 +175,12 @@ func TestReleaseParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		f.mu.Lock()
+		pages := len(f.callbacks)
+		f.mu.Unlock()
 		d.sh("am start -W -a android.intent.action.VIEW -d '" + f.URL + "/authorize?" + u.RawQuery + "' com.android.chrome")
-		d.see(t, "Allow sign-in")
+		d.wait(t, "the fort's sign-in page", 30*time.Second, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.callbacks) > pages })
+		time.Sleep(2 * time.Second)
 	}
 	// back answers Android's question which of the installed apps gets the link.
 	back := func(t *testing.T) {
@@ -196,17 +200,27 @@ func TestReleaseParity(t *testing.T) {
 		}, func() string { return text(d.screen()) })
 	}
 	open := func(t *testing.T, name string) { // a service from the shell's menu
-		d.tap(t, `Open app launcher.*`)
-		d.tap(t, name+`(,.*)?`)
+		// A notification that drops in may be in the way for a moment.
+		d.wait(t, name+" in the menu", 40*time.Second, func() bool {
+			all := d.screen()
+			if n, ok := find(all, named(`(Online )?`+name+`(,.*)?`)); ok && strings.Contains(text(all), "New project") {
+				d.tapNode(n)
+				return true
+			}
+			if n, ok := find(all, named(`Open app launcher.*`)); ok {
+				d.tapNode(n)
+			}
+			return false
+		}, func() string { return text(d.screen()) })
 	}
 	const api = "/forts/default/api"
 
 	must("sign-in form", func(t *testing.T) { d.launch(); d.see(t, "Fort Address.*"); d.shot("sign-in") })
 	step("wrong state is refused", func(t *testing.T) {
 		signInPage(t)
-		d.tap(t, "Wrong state")
+		d.sh("input tap 540 1700")
 		back(t)
-		d.see(t, ".*(state|sign-in).*(match|expired|again|invalid|unknown|not).*")
+		d.see(t, "OIDC state mismatch")
 		d.shot("wrong-state")
 		if n := f.Exchanged(); n != 0 {
 			t.Errorf("%d codes were exchanged", n)
@@ -221,14 +235,14 @@ func TestReleaseParity(t *testing.T) {
 		f.mu.Unlock()
 		d.stop()
 		d.sh("am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d '" + late + "' " + d.app)
-		d.see(t, ".*(state|sign-in).*(match|expired|again|invalid|unknown|not).*")
+		d.see(t, "No pending OIDC login for this fort.*")
 		if n := f.Exchanged(); n != 0 {
 			t.Errorf("%d codes were exchanged", n)
 		}
 	})
 	must("sign-in with PKCE through a Custom Tab", func(t *testing.T) {
 		signInPage(t)
-		d.tap(t, "Allow sign-in")
+		d.sh("input tap 540 800")
 		back(t)
 		d.wait(t, "the code's exchange", 30*time.Second, func() bool { return f.Exchanged() == 1 })
 	})
@@ -288,7 +302,7 @@ func TestReleaseParity(t *testing.T) {
 			}
 			eval(t, `return { Path: location.pathname, Text: document.querySelector('main')?.innerText.slice(0, 300) ?? document.body.innerText.slice(0, 300),
 				Files: performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/`+ui.name+`/ui/')).length,
-				Unavail: /unavailable|failed to load/i.test(document.body.innerText) }`, &got)
+				Unavail: !!document.querySelector('.shell-unavailable') }`, &got)
 			t.Logf("%+v", got)
 			d.shot("ui-" + ui.name)
 			if got.Files < 2 || got.Unavail {
@@ -324,7 +338,9 @@ func TestReleaseParity(t *testing.T) {
 			}
 		}
 		out := d.sh("am broadcast -n " + d.app + "/com.workfort.app.SudoAnswerReceiver -a com.workfort.app.action.SUDO_APPROVE --es key x")
-		t.Log(out)
+		if log := d.sh("logcat -d | grep 'Permission Denial.*SudoAnswerReceiver' | tail -1"); log == "" {
+			t.Errorf("SudoAnswerReceiver: %s", out)
+		}
 		if out := d.sh("am start -W -n " + d.app + "/com.workfort.app.MainActivity"); strings.Contains(out, "not exported") {
 			t.Errorf("control: %s", out)
 		}

@@ -247,8 +247,9 @@ func (f *fort) authorize(t *testing.T, w http.ResponseWriter, r *http.Request, i
 	f.callbacks = append(f.callbacks, good)
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "text/html")
-	fmt.Fprintf(w, `<meta name="viewport" content="width=device-width"><title>Test sign-in</title><h1>Test sign-in</h1>
-<p style="font-size:2em"><a href="%s">Allow sign-in</a></p><p style="font-size:2em"><a href="%s">Wrong state</a></p>`,
+	// Two halves, because Chrome doesn't tell uiautomator what is on a page.
+	fmt.Fprintf(w, `<meta name="viewport" content="width=device-width"><title>Test sign-in</title>
+<style>body{margin:0}a{display:block;height:45vh;font-size:3em;background:#cfc}a+a{background:#fcc}</style><a href="%s">Allow sign-in</a><a href="%s">Wrong state</a>`,
 		strings.ReplaceAll(good, "&", "&amp;"), strings.ReplaceAll(bad.String(), "&", "&amp;"))
 }
 
