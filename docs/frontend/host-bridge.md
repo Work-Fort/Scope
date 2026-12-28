@@ -148,7 +148,7 @@ In the shell's code, use `shellStorage` (`web/shell/src/lib/shell-storage.ts`), 
 
 ## Not covered yet
 
-A desktop loopback host doesn't yet offer what the shell gets from the Tauri desktop app: updates, the tray, the device bridge, downloads, Local WorkFort, provider sign-in, system notifications, and the button for `sudo` requests. The shell hides these there. No service has hardware-key requests yet, so each one is refused on the desktop and on Android, as in the Tauri app.
+The Go desktop app has the commands of the Tauri one, but no device bridge on macOS ([checklist](../plans/go-ga-parity-checklist.md)). The shell hides what isn't in `capabilities`; `window.__WORKFORT_PROVIDER_SIGNIN__` exists only with `start_provider_sign_in`. No service has hardware-key requests yet, so each one is refused on the desktop and on Android, as in the Tauri app.
 
 ## Changing it
 
