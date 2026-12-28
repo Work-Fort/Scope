@@ -272,6 +272,18 @@ func openApproval(t *testing.T) *approval {
 	return a
 }
 
+// The tray's "Reload window" on each system.
+func TestReload(t *testing.T) {
+	r := openApproval(t)
+	for range 2 {
+		r.window.Reload()
+		r.loaded(t)
+	}
+	if got := r.ask(t, r.window, "return 1+1"); got != "2" {
+		t.Error(got)
+	}
+}
+
 func (a *approval) none(t *testing.T) {
 	t.Helper()
 	select {

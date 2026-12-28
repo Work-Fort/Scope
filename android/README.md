@@ -9,13 +9,17 @@ mise run build:android-go     # the shell, then app-debug.apk and app-release(-u
 mise run test-android-go      # Kotlin unit tests, and Go's JNI library in this machine's Java
 ```
 
-Both need `ANDROID_HOME` with `platforms;android-36`, `build-tools;35.0.0` and `ndk;27.0.12077973`.
+The bundle for Google Play that takes the shipping app's place: `SCOPE_VERSION=vX.Y.Z mise run build:go-android-play`, with the upload
+key or `WORKFORT_TEST_KEY=1`. It isn't published yet ([checklist](../docs/plans/go-ga-parity-checklist.md)).
+
+All need `ANDROID_HOME` with `platforms;android-36`, `build-tools;35.0.0` and `ndk;27.0.12077973`.
 
 | Gradle property | Meaning |
 |---|---|
 | `-PworkfortAbis=arm64-v8a` | the processors to build for: `arm64-v8a`, `x86_64` (both are the default), `armeabi-v7a` |
 | `-PworkfortVersion=0.80.0` | the version; else the one in `src-tauri/tauri.conf.json` |
 | `-PworkfortReplaces=true` | the shipping app's ID, `app.workfort.android`: an update that takes over its data |
+| `-PworkfortStore=play` | leaves out the permissions Google Play restricts |
 
 Without `workfortReplaces` the app is "WorkFort Preview", `app.workfort.android.next`, beside the shipping one. With
 both installed, Android asks which one opens a `workfort://` link, also after a sign-in.

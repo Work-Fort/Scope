@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check how a built Go desktop app gets its updates: <program> <direct|managed> <version>"
+set -euo pipefail
+
+program=$1 channel=$2 version=$3
+case $channel in
+  direct) want="direct download" ;;
+  managed) want="updated by its package manager or store" ;;
+  *) echo "direct or managed, not $channel" >&2; exit 2 ;;
+esac
+# A program for another system can't run here; its build settings say it as well.
+tags=$(go version -m "$program" | sed -n 's/^\tbuild\t-tags=//p')
+direct=managed
+[[ ,$tags, == *,direct_download,* && ,$tags, != *,appstore,* ]] && direct=direct
+[ "$direct" = "$channel" ] || { echo "$program is $direct, not $channel (tags $tags)" >&2; exit 1; }
+[[ ,$tags, == *,embed_web,* ]] || { echo "$program has no shell inside" >&2; exit 1; }
+if [ "$(go version -m "$program" | sed -n 's/^\tbuild\tGOOS=//p')" = "$(go env GOOS)" ] &&
+  [ "$(go version -m "$program" | sed -n 's/^\tbuild\tGOARCH=//p')" = "$(go env GOARCH)" ] && [ "$(go env GOOS)" != windows ]; then
+  says=$("$program" -version)
+  [ "$says" = "WorkFort v$version ($want, with the shell)" ] || { echo "$program says: $says" >&2; exit 1; }
+  echo "$says"
+fi
+echo "ok: $program is a $channel build"

@@ -162,6 +162,15 @@ func TestBootstrap(t *testing.T) {
 	if got := c.do("GET", "/", "", h); got.StatusCode != 401 || got.Header.Get("Set-Cookie") != "" {
 		t.Errorf("used twice: %d", got.StatusCode)
 	}
+	// WebKit's reload repeats the header; the cookie is what counts then.
+	h["Cookie"] = CookieName + "=" + c.s.cookie
+	if got := c.do("GET", "/", "", h); got.StatusCode != 200 || got.Header.Get("Set-Cookie") != "" {
+		t.Errorf("a reload: %d", got.StatusCode)
+	}
+	h["Cookie"] = CookieName + "=x"
+	if got := c.do("GET", "/", "", h); got.StatusCode != 401 {
+		t.Errorf("a reload with a wrong cookie: %d", got.StatusCode)
+	}
 	if got := c.do("GET", "/", "", map[string]string{BootHeader: "x", "Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document"}); got.StatusCode != 401 {
 		t.Errorf("wrong value: %d", got.StatusCode)
 	}

@@ -9,11 +9,13 @@ module does not change them, and both open the same databases.
 | `cmd/scope-android` | the library of the Android app in [`android/`](../../android/README.md): `internal/native` over JNI |
 | `cmd/scope-desktop` | the desktop application, not shipping yet; needs `-tags desktop` |
 | `internal/webview`, `internal/clock` | windows of the system's WebView, locked to one loopback server each; the system's clock format and time zone |
-| `internal/desktop` | tray, preferences, the window's place, single instance, log; `toast`: notifications; `update`: new releases and a replaced program |
+| `internal/desktop` | tray, preferences, the window's place, single instance, log; `toast`: notifications; `update`: new releases and a replaced program; `tauri`: one instance together with the Tauri app |
 | `internal/sudoapproval` | agents' `sudo` requests: the client of the root service's socket, and what the approval window may do |
 | `internal/hardwarekey` | approving, signing and unlocking with a hardware key ([`docs/hardware-key.md`](../../docs/hardware-key.md)): rules and protocols; `device`: the systems' ways to a key; `screen`: native screens |
 | `internal/local` | Local WorkFort: setup, start, stop, updates, keepers; `stack`: container engine, manifest, secrets; `apps`: App Store installs, games, tools |
 | `internal/devicebridge` | phones on USB for the fort's Nexus, and their loans |
+| `internal/providersignin` | signs an agent account in to ChatGPT for Hive ([`docs/frontend/provider-sign-in.md`](../../docs/frontend/provider-sign-in.md)) |
+| `internal/webdist` | the built shell inside the programs, with the tag `embed_web` |
 | `internal/downloads` | files saved straight from the storage |
 | `internal/native` | where the desktop and mobile apps come in; like `cmd/`, it chooses the providers behind the ports |
 | `internal/domain` | Scope's own types and the storage port; standard library only |
@@ -41,12 +43,23 @@ loopback listener let in.
 none imports another. `TestNothingGoesAroundThePorts` in `internal/boundaries` fails on an
 import that goes around a port; a new adapter or entry point has to be named there.
 
+Packages of these programs: [`packaging/`](../../packaging/README.md). What is left before they ship: `docs/plans/go-ga-parity-checklist.md`.
+
+| Build tag | Meaning |
+|---|---|
+| `desktop` | the window code of `cmd/scope-desktop` |
+| `embed_web` | the shell is inside; run `mise run build:go-web` first |
+| `direct_download` | the desktop app looks for releases itself; never for a package manager or a store |
+| `appstore` | macOS: no private WebKit selectors, no updates |
+
 The contract between the shell and an app is `docs/frontend/host-bridge.md`.
 
 An app calls `native.Start`, then `Bootstrap` for every page it opens. It sends the `Boot` value once, as the
 `X-Workfort-Boot` header of the first request to `Origin`, and gives `Token` to the main page only, for the
 `X-Workfort-Loopback` header and the `workfort-token.<token>` WebSocket subprotocol. Never put either in a URL,
 a log or a file.
+
+`mise run test-go-parity` compares container fingerprints and the database's upgrade with the Rust code.
 
 Run the tests with `mise run test-go-scope`. They compare with the Rust server when `cargo build -p scope-server`
 has built it, or `SCOPE_RUST_SERVER` names it.

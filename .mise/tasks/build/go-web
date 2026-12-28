@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the web shell and put it where the Go programs embed it (tag embed_web), with WebKitGTK's extensions on Linux"
+set -euo pipefail
+
+if [ "${WORKFORT_WEB_BUILT:-}" != 1 ]; then
+  (cd web && pnpm install --frozen-lockfile && pnpm --filter @workfort/shell build)
+fi
+test -f web/shell/dist/index.html
+
+# Generated and ignored by Git.
+out=go/scope/internal/webdist/dist
+rm -rf "$out"
+cp -R web/shell/dist "$out"
+
+if [ "$(uname -s)" = Linux ]; then
+  ext=go/scope/internal/webview/extension
+  rm -rf "$ext/dist"
+  mkdir "$ext/dist"
+  for name in no_mpris crash_report; do
+    "${CC:-cc}" -shared -fPIC -fvisibility=hidden -O2 -Wall -Werror -o "$ext/dist/$name.so" "$ext/webkit_$name.c"
+  done
+fi
+echo "The shell is in $out"

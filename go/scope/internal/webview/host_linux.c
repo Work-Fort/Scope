@@ -3,8 +3,13 @@
 
 #include "host_linux.h"
 #include "_cgo_export.h"
+#include "atk_key_listener_guard.h"
 
-int wf_init(void) { return gtk_init_check(NULL, NULL); }
+// wf_init starts GTK. guard is what the ATK guard says: see atk_key_listener_guard.h.
+int wf_init(int *guard) {
+	*guard = workfort_atk_guard_install(); // before any main loop; it starts GTK too
+	return gtk_init_check(NULL, NULL);
+}
 
 static gboolean run(gpointer id) {
 	wfRun((uintptr_t)id);
@@ -75,14 +80,26 @@ static gboolean on_screen(int x, int y) {
 	return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
 }
 
+static void process_ended(WebKitWebView *view, WebKitWebProcessTerminationReason reason, gpointer id) { wfEnded((uintptr_t)id, reason); }
+
+static void responsive(WebKitWebView *view, GParamSpec *property, gpointer id) {
+	wfResponsive(webkit_web_view_get_is_web_process_responsive(view));
+}
+
+static void keep_uri(WebKitWebView *view, GParamSpec *property, gpointer unused);
+
 static void closed(GtkWidget *window, gpointer id) { wfClosed((uintptr_t)id); }
 
-wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy) {
+wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy, const char *extensions) {
 	gpointer data = (gpointer)id;
 	// A context of its own: other cookies, other processes.
 	WebKitWebContext *context = webkit_web_context_new_ephemeral();
 	webkit_web_context_set_sandbox_enabled(context, TRUE); // before any process starts
 	g_signal_connect(context, "download-started", G_CALLBACK(no_download), data);
+	if (extensions) {
+		webkit_web_context_set_web_extensions_directory(context, extensions);
+		webkit_web_context_add_path_to_sandbox(context, extensions, TRUE);
+	}
 
 	// A proxy of the desktop would get the page's secrets: GNOME's list of exceptions
 	// has localhost, but not the names under it. So http, which is our own server
@@ -115,6 +132,9 @@ wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *ori
 	g_object_unref(context);
 	g_signal_connect(out.view, "decide-policy", G_CALLBACK(decide), data);
 	g_signal_connect(out.view, "create", G_CALLBACK(no_window), data);
+	g_signal_connect(out.view, "notify::uri", G_CALLBACK(keep_uri), NULL);
+	g_signal_connect(out.view, "web-process-terminated", G_CALLBACK(process_ended), data);
+	g_signal_connect(out.view, "notify::is-web-process-responsive", G_CALLBACK(responsive), data);
 	g_signal_connect(out.view, "permission-request", G_CALLBACK(no_permission), data);
 
 	out.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -146,6 +166,28 @@ wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *ori
 
 void wf_eval(WebKitWebView *view, const char *script) {
 	webkit_web_view_evaluate_javascript(view, script, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+// wf_load loads the page again, in a new web process if there is none. Not with WebKit's
+// reload: that repeats the first request with its header, whose value works only once.
+// The cookie is what lets the page in now.
+void wf_load(WebKitWebView *view) {
+	const char *uri = g_object_get_data(G_OBJECT(view), "wf-uri");
+	if (uri)
+		webkit_web_view_load_uri(view, uri);
+}
+
+// keep_uri remembers where the page is: after a crash WebKit has forgotten.
+static void keep_uri(WebKitWebView *view, GParamSpec *property, gpointer unused) {
+	const char *uri = webkit_web_view_get_uri(view);
+	if (uri && *uri)
+		g_object_set_data_full(G_OBJECT(view), "wf-uri", g_strdup(uri), g_free);
+}
+
+// wf_reload starts a new web process: the old one may hang.
+void wf_reload(WebKitWebView *view) {
+	webkit_web_view_terminate_web_process(view);
+	wf_load(view);
 }
 
 void wf_close(GtkWidget *window) { gtk_widget_destroy(window); }

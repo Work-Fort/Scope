@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check on macOS that the tag appstore leaves WebKit's private selectors and the updater's download out of the Go app"
+set -euo pipefail
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+private='_setEnabled:forFeature:|DOMPasteAccessRequestsEnabled'
+cd go/scope
+go build -tags desktop -o "$work/usual" ./cmd/scope-desktop
+go build -tags desktop,direct_download,appstore -o "$work/appstore" ./cmd/scope-desktop
+# To files, not pipes: grep -q stops reading at its first match, macOS's strings
+# then fails to write, and pipefail fails the check.
+strings -a "$work/usual" >"$work/usual.txt"
+strings -a "$work/appstore" >"$work/appstore.txt"
+# The usual build has them: else this check looks for the wrong names.
+grep -Eq "$private" "$work/usual.txt"
+if grep -E "$private" "$work/appstore.txt"; then
+  echo "an App Store build has private selectors" >&2
+  exit 1
+fi
+"$work/appstore" -version | grep -F "updated by its package manager or store"
+echo "ok: no private selectors"

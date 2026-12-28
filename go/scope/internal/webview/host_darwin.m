@@ -9,6 +9,7 @@
 
 static NSString *text(const char *s) { return [NSString stringWithUTF8String:s]; }
 
+#ifndef WF_APP_STORE // see appstore_darwin.go
 // WebKit's switches for features. Not in its public headers: see no_script_paste.
 @interface WKPreferences (WFFeatures)
 + (NSArray *)_features;
@@ -27,6 +28,9 @@ static void no_script_paste(WKPreferences *preferences) {
 			[preferences _setEnabled:NO forFeature:feature];
 	}
 }
+#else
+static void no_script_paste(WKPreferences *preferences) {}
+#endif
 
 // WFWindow is one window with its WebView, and all that the WebView may ask.
 @interface WFWindow : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate>

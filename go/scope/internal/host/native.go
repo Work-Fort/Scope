@@ -69,6 +69,11 @@ func (h *Host) Call(ctx context.Context, service, method, path string, body []by
 	return h.server.Call(ctx, service, method, path, body)
 }
 
+// CallFort is Call for any of the user's forts.
+func (h *Host) CallFort(ctx context.Context, fort, service, method, path string, body []byte) (status int, answer []byte, err error) {
+	return h.server.CallFort(ctx, fort, service, method, path, body)
+}
+
 // Dial opens a WebSocket to a service of the main fort as the user.
 func (h *Host) Dial(ctx context.Context, service, path string) (*websocket.Conn, error) {
 	return h.server.Dial(ctx, service, path)

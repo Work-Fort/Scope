@@ -33,6 +33,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/local/stack"
 	"github.com/Work-Fort/Scope/go/scope/internal/native"
 	"github.com/Work-Fort/Scope/go/scope/internal/netx"
+	"github.com/Work-Fort/Scope/go/scope/internal/providersignin"
 	"github.com/Work-Fort/Scope/go/scope/internal/sudoapproval"
 	"github.com/Work-Fort/Scope/go/scope/internal/webview"
 )
@@ -153,6 +154,15 @@ func (a *app) start(launch *update.Launch) error {
 	})
 	a.route(sudoapproval.MainCommands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 		return a.sudo.Load().InvokeMain(ctx, c, args)
+	})
+
+	signIns := providersignin.New(providersignin.Options{Browse: webview.Browse, CameBack: func() { a.desk.ShowMain() },
+		Hive: func(ctx context.Context, fort, method, path string, body []byte) (int, []byte, error) {
+			return a.host.CallFort(ctx, fort, "hive", method, path, body)
+		}})
+	// A sign-in goes on in the browser when the page that asked is gone.
+	a.route(providersignin.Commands, func(_ context.Context, c string, args json.RawMessage) (any, error) {
+		return signIns.Invoke(a.ctx, c, args)
 	})
 
 	// No service hands out hardware-key requests yet, so each one is refused.

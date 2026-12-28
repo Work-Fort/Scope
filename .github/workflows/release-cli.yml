@@ -510,6 +510,18 @@ jobs:
           path: build/workfort-desktop-*
           retention-days: 7
 
+  # The Go programs' packages of this version, for trials. Nothing here waits for them
+  # and they aren't part of the release (go-packages.yml says why).
+  go-packages:
+    name: Go candidates
+    needs: tag
+    if: needs.tag.outputs.should_release == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/go-packages.yml
+    with:
+      version: ${{ needs.tag.outputs.new_tag }}
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest

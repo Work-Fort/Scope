@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build and check the Android App Bundle of the Go app that takes the shipping app's place on Google Play (packaging/README.md)"
+set -euo pipefail
+
+if [ "${WORKFORT_TEST_KEY:-}" = 1 ]; then
+  # For checks. Google Play refuses a bundle with this key.
+  temp=$(mktemp -d)
+  trap 'rm -rf "$temp"' EXIT
+  export WORKFORT_KEYSTORE=$temp/test.jks WORKFORT_KEYSTORE_PASSWORD=test-only WORKFORT_KEY_ALIAS=test WORKFORT_KEY_PASSWORD=test-only
+  keytool -genkeypair -keystore "$WORKFORT_KEYSTORE" -storepass test-only -keypass test-only -alias test \
+    -keyalg RSA -keysize 2048 -validity 2 -dname CN=test 2>/dev/null
+fi
+: "${WORKFORT_KEYSTORE:?set it to the upload keystore file (docs/android-play-store.md), or WORKFORT_TEST_KEY=1}"
+: "${WORKFORT_KEYSTORE_PASSWORD:?}" "${WORKFORT_KEY_ALIAS:?}" "${WORKFORT_KEY_PASSWORD:?}"
+# Gradle resolves a relative path from its own project folder.
+WORKFORT_KEYSTORE=$(realpath -e "$WORKFORT_KEYSTORE")
+export WORKFORT_KEYSTORE
+
+: "${SCOPE_VERSION:?set it to the release, vX.Y.Z}"
+source packaging/version.sh
+if ! [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+  echo "Minor and patch must stay below 1000, or versionCodes would overlap." >&2
+  exit 1
+fi
+# As for the shipping app, so an update always has a higher one.
+code=$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
+
+if [ "${WORKFORT_WEB_BUILT:-}" != 1 ]; then
+  (cd web && pnpm install --frozen-lockfile && pnpm --filter @workfort/shell build)
+fi
+(cd android && ./gradlew --console=plain bundleRelease -PworkfortReplaces=true -PworkfortStore=play -PworkfortVersion="$version" \
+  -PworkfortAbis="${WORKFORT_ABIS:-arm64-v8a,armeabi-v7a,x86_64}")
+aab=android/app/build/outputs/bundle/release/app-release.aab
+python3 .mise/tasks/check/android-bundle "$aab" --package-name app.workfort.android \
+  --version-code "$code" --version-name "$version"
+cp "$aab" "$out/workfort-play.aab"
+cp android/app/build/outputs/mapping/release/mapping.txt "$out/workfort-play-mapping.txt"
+echo "Built $out/workfort-play.aab ($version, versionCode $code)"

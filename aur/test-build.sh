@@ -13,6 +13,8 @@
 #   AUR_CARGO_CACHE  cargo registry/ and git/ (mounted into ~/.cargo)
 #   AUR_PNPM_CACHE   pnpm content-addressable store
 #
+# AUR_PKGBUILD=aur/go/PKGBUILD builds the candidate with the Go programs instead.
+#
 # Usage: aur/test-build.sh
 set -euo pipefail
 
@@ -28,8 +30,9 @@ trap 'rm -rf "$work"' EXIT
 git archive --format=tar.gz --prefix="Scope-0.0.0/" -o "$work/v0.0.0.tar.gz" HEAD
 
 mkdir "$work/orig"
-cp aur/PKGBUILD aur/workfort.install aur/srcinfo.sh "$work/orig/"
-cp aur/PKGBUILD aur/workfort.install "$work/"
+pkgbuild="${AUR_PKGBUILD:-aur/PKGBUILD}"
+cp "$pkgbuild" aur/workfort.install aur/srcinfo.sh "$work/orig/"
+cp "$pkgbuild" aur/workfort.install "$work/"
 sed -i 's|^source=.*|source=("v${pkgver}.tar.gz")|' "$work/PKGBUILD"
 sed -i "s|^sha256sums=.*|sha256sums=('SKIP')|" "$work/PKGBUILD"
 grep -qx 'source=("v${pkgver}.tar.gz")' "$work/PKGBUILD"
@@ -94,7 +97,7 @@ step 'Planting mise trap shims'
 shims="$home/.local/share/mise/shims"
 rustbin="$home/.local/share/mise/installs/rust/1.92.0/bin"
 mkdir -p "$shims" "$rustbin"
-for f in "$shims"/{rustc,cargo,node,pnpm,sccache} "$rustbin"/{rustc,cargo}; do
+for f in "$shims"/{rustc,cargo,go,node,pnpm,sccache} "$rustbin"/{rustc,cargo}; do
   printf '#!/bin/sh\necho "aur/test-build.sh: mise trap %s was invoked; PKGBUILD must use /usr/bin tools" >&2\nexit 99\n' "$f" > "$f"
   chmod 0755 "$f"
 done
@@ -156,8 +159,16 @@ if command -v systemd-analyze >/dev/null; then
   check env XDG_RUNTIME_DIR="$runtime" \
     systemd-analyze verify --user /usr/lib/systemd/user/workfort.service
 fi
-# The tray backend is loaded at run time (dlopen), so ldd does not catch it.
-check test -e /usr/lib/libayatana-appindicator3.so.1
+if grep -q libayatana-appindicator /src/PKGBUILD; then
+  # The tray backend is loaded at run time (dlopen), so ldd does not catch it.
+  check test -e /usr/lib/libayatana-appindicator3.so.1
+else
+  # The Go programs: updated by pacman only, and with what WebKit's sandbox needs.
+  check test "$(/usr/bin/workfort -version)" = 'WorkFort v0.0.0 (updated by its package manager or store, with the shell)'
+  check test "$(/usr/bin/workfort-server --version)" = 'workfort-server v0.0.0'
+  check test -x /usr/bin/bwrap
+  check test -x /usr/bin/xdg-dbus-proxy
+fi
 check test -f /usr/share/licenses/workfort/LICENSE.md
 for size in 32 64 128 256 512; do
   check test -f "/usr/share/icons/hicolor/${size}x${size}/apps/workfort.png"

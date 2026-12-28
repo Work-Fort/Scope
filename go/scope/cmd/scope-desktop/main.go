@@ -3,19 +3,23 @@
 //go:build desktop && (linux || darwin || windows)
 
 // Command scope-desktop is the WorkFort application's desktop window on the Go
-// core. It doesn't ship yet: see docs/plans/go-desktop-native.md.
+// core. It doesn't ship yet: see docs/plans/go-ga-parity-checklist.md.
 package main
 
 import (
 	"errors"
 	"flag"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop"
+	"github.com/Work-Fort/Scope/go/scope/internal/desktop/tauri"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
+	"github.com/Work-Fort/Scope/go/scope/internal/webdist"
 	"github.com/Work-Fort/Scope/go/scope/internal/webview"
 )
 
@@ -30,7 +34,8 @@ func main() {
 	// First: the environment as WorkFort got it, for a restart after an update.
 	launch := update.Record(version == "dev")
 	at := systemPlaces()
-	web := flag.String("web", "", "the shell's build (web/shell/dist)")
+	web := flag.String("web", "", "a folder with the shell's build (web/shell/dist), instead of the one in the program")
+	about := flag.Bool("version", false, "print the version and end")
 	flag.StringVar(&at.database, "db", "", "the database: a file, as in config.yaml (default: scope.db in the data folder)")
 	flag.StringVar(&at.config, "config-dir", at.config, "the folder of the settings, shared with the Tauri app")
 	flag.StringVar(&at.data, "data-dir", at.data, "the folder of the data, shared with the Tauri app")
@@ -38,6 +43,10 @@ func main() {
 	flag.Bool("show", false, "with -background: show the window all the same")
 	data := at.data
 	flag.Parse()
+	if *about {
+		fmt.Println(describe())
+		return
+	}
 	if at.data != data {
 		at.logs = filepath.Join(at.data, "logs")
 	}
@@ -50,11 +59,34 @@ func main() {
 	}
 }
 
-func run(web string, at places, launch *update.Launch) error {
-	if web == "" {
-		return errors.New("-web is required")
+// describe is what -version prints. Packaging checks it.
+func describe() string {
+	updates, shell := "updated by its package manager or store", "no shell"
+	if update.SelfUpdate {
+		updates = "direct download"
 	}
-	if _, err := os.Stat(filepath.Join(web, "index.html")); err != nil {
+	if webdist.FS() != nil {
+		shell = "with the shell"
+	}
+	return fmt.Sprintf("WorkFort %s (%s, %s)", version, updates, shell)
+}
+
+// shellFiles are those of folder, or without one those in the program.
+func shellFiles(folder string) (fs.FS, error) {
+	files := webdist.FS()
+	if folder != "" {
+		files = os.DirFS(folder)
+	}
+	if files == nil {
+		return nil, errors.New("this program was built without the shell: -web is required")
+	}
+	_, err := fs.Stat(files, "index.html")
+	return files, err
+}
+
+func run(folder string, at places, launch *update.Launch) error {
+	web, err := shellFiles(folder)
+	if err != nil {
 		return err
 	}
 	for _, dir := range []string{at.config, at.data} {
@@ -62,7 +94,7 @@ func run(web string, at places, launch *update.Launch) error {
 			return err
 		}
 	}
-	a := &app{at: at, web: os.DirFS(web)}
+	a := &app{at: at, web: web}
 	// A second start hands its arguments to this one and ends.
 	instance, err := desktop.Acquire(desktop.InstanceDir(at.config), os.Args[1:], a.secondInstance)
 	if errors.Is(err, desktop.ErrRunning) {
@@ -70,6 +102,20 @@ func run(web string, at places, launch *update.Launch) error {
 	}
 	if err != nil {
 		return err
+	}
+	leave := instance.Close // the restarted program needs the place
+	// With other folders this is somebody's trial beside the installed app.
+	if at.config == systemPlaces().config {
+		release, err := tauri.Claim(a.secondInstance)
+		if errors.Is(err, tauri.ErrRunning) {
+			instance.Close()
+			return nil
+		}
+		if err != nil {
+			slog.Warn("a Tauri WorkFort could start beside this one", "error", err)
+		} else {
+			leave = func() { release(); instance.Close() }
+		}
 	}
 	if l, err := desktop.OpenLog(at.logs); err != nil {
 		slog.Warn("no log file", "error", err)
@@ -79,7 +125,7 @@ func run(web string, at places, launch *update.Launch) error {
 		a.logFile = l.Path()
 	}
 	if err := a.start(launch); err != nil {
-		instance.Close()
+		leave()
 		return err
 	}
 	webview.Reopened = func() { go a.desk.ShowMain() }
@@ -91,7 +137,7 @@ func run(web string, at places, launch *update.Launch) error {
 		}
 	})
 	a.stop()
-	instance.Close() // the restarted program needs its place
+	leave()
 	if err = errors.Join(err, failed); err != nil {
 		return err
 	}

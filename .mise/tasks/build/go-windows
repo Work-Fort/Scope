@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Package the Go desktop app for Windows as an NSIS installer, unsigned (needs makensis)"
+set -euo pipefail
+
+source packaging/version.sh
+bash .mise/tasks/build/go-web
+exe=$out/workfort.exe
+resource=$PWD/go/scope/cmd/scope-desktop/rsrc
+trap 'rm -f "${resource}"_windows_*.syso "$exe"' EXIT
+# The icon, the manifest and the version. Not a dependency of the module: only this uses it.
+(cd packaging/windows && GOOS='' GOARCH='' GOFLAGS='' go run github.com/tc-hib/go-winres@v0.3.3 make --in winres.json --arch amd64 \
+  --out "$resource" --file-version "$version" --product-version "$version")
+(cd go/scope && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -tags desktop,embed_web,direct_download \
+  -ldflags "-s -w -H windowsgui -X main.version=v$version" -o "$exe" ./cmd/scope-desktop)
+bash .mise/tasks/check/go-channel "$exe" direct "$version"
+
+native() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }
+installer=$out/workfort-desktop-windows-x64-setup.exe
+# -D instead of /D: Git's shell on Windows takes /D for a path.
+"${MAKENSIS:-makensis}" -V2 -WX "-DVERSION=$version" "-DEXE=$(native "$exe")" "-DICON=$(native "$PWD/src-tauri/icons/icon.ico")" \
+  "-DOUT=$(native "$installer")" packaging/windows/installer.nsi
+echo "Built $installer"

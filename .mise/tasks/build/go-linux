@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Package the Go desktop app for Linux as a tarball (packaging/README.md)"
+set -euo pipefail
+
+source packaging/version.sh
+bash .mise/tasks/build/go-web
+arch=$(go env GOARCH)
+name=workfort-desktop-linux-$arch
+dir=$out/$name
+rm -rf "$dir"
+mkdir -p "$dir"/{bin,apparmor,share/applications,lib/systemd/user}
+(cd go/scope && go build -trimpath -buildmode=pie -tags desktop,embed_web,direct_download \
+  -ldflags "-s -w -X main.version=v$version" -o "$dir/bin/workfort" ./cmd/scope-desktop)
+bash .mise/tasks/check/go-channel "$dir/bin/workfort" direct "$version"
+
+install -m644 src-tauri/linux/workfort.desktop "$dir/share/applications/"
+sed 's|^ExecStart=/usr/bin/|ExecStart=/usr/local/bin/|' src-tauri/linux/workfort.service > "$dir/lib/systemd/user/workfort.service"
+install -m644 packaging/linux/workfort.apparmor "$dir/apparmor/workfort"
+install -m644 packaging/linux/README.md LICENSE.md "$dir/"
+install -m755 packaging/linux/install.sh "$dir/"
+for icon in 32x32:32x32 64x64:64x64 128x128:128x128 256x256:128x128@2x 512x512:icon; do
+  install -Dm644 "src-tauri/icons/${icon#*:}.png" "$dir/share/icons/hicolor/${icon%%:*}/apps/workfort.png"
+done
+tar -C "$out" --owner=0 --group=0 -cJf "$out/$name.tar.xz" "$name"
+rm -rf "$dir"
+(cd "$out" && sha256sum "$name.tar.xz" > "$name.sha256")
+echo "Built $out/$name.tar.xz"

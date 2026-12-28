@@ -13,3 +13,7 @@ crates/scope-core/sqlite::memory:*
 .sharkfin/
 test-results/
 playwright-report/
+
+/go/scope/internal/webdist/dist/
+/dist/
+/go/scope/internal/webview/extension/dist/

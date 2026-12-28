@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<!-- As in the Tauri app: it has the same permissions, sign-ins and place in Applications. -->
+	<key>CFBundleIdentifier</key><string>com.workfort.app</string>
+	<key>CFBundleName</key><string>WorkFort</string>
+	<key>CFBundleDisplayName</key><string>WorkFort</string>
+	<key>CFBundleExecutable</key><string>workfort</string>
+	<key>CFBundleIconFile</key><string>icon.icns</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<!-- Go 1.26 needs macOS 12. -->
+	<key>LSMinimumSystemVersion</key><string>12.0</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<!-- The page comes from http://127.0.0.1. -->
+	<key>NSAppTransportSecurity</key>
+	<dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>

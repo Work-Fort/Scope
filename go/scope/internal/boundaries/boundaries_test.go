@@ -26,10 +26,10 @@ var (
 	wiring = []string{"cmd", "internal/native"}
 	// adapters are the providers. Only wiring imports them.
 	adapters = []string{"internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/store",
-		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/sudoapproval"}
+		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/providersignin", "internal/sudoapproval"}
 	// parts are the desktop's adapters. They get what they need as options, so one
 	// that approves or lends can be read by itself: none knows another.
-	parts = []string{"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/sudoapproval"}
+	parts = []string{"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/providersignin", "internal/sudoapproval"}
 	// core must not reach an adapter or its tools, not even through another package.
 	core = []string{"internal/account", "internal/clock", "internal/domain", "internal/host", "internal/server", "internal/webview"}
 	// tools of the adapters: outgoing connections and the Proto messages.

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Package the Go desktop app for macOS as WorkFort.app in a .dmg, signed ad hoc; arguments are processors (default: arm64 x64)"
+set -euo pipefail
+
+source packaging/version.sh
+bash .mise/tasks/build/go-web
+[ $# -gt 0 ] || set -- arm64 x64
+export MACOSX_DEPLOYMENT_TARGET=12.0
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for name in "$@"; do
+  case $name in arm64) arch=arm64 clang=arm64 ;; x64) arch=amd64 clang=x86_64 ;; *) echo "arm64 or x64, not $name" >&2; exit 2 ;; esac
+  app=$work/$name/WorkFort.app
+  mkdir -p "$app/Contents"/{MacOS,Resources}
+  (cd go/scope && CGO_ENABLED=1 GOOS=darwin GOARCH=$arch CC="clang -arch $clang" go build -trimpath \
+    -tags desktop,embed_web,direct_download -ldflags "-s -w -X main.version=v$version" -o "$app/Contents/MacOS/workfort" ./cmd/scope-desktop)
+  bash .mise/tasks/check/go-channel "$app/Contents/MacOS/workfort" direct "$version"
+  sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+  plutil -lint "$app/Contents/Info.plist"
+  cp src-tauri/icons/icon.icns "$app/Contents/Resources/"
+  # Apple Silicon runs no program without a signature. This one names nobody:
+  # signing and notarizing for a release come later.
+  codesign --force --sign - "$app"
+  codesign --verify --strict --verbose=2 "$app"
+  ln -s /Applications "$work/$name/Applications"
+  dmg=$out/workfort-desktop-macos-$name.dmg
+  hdiutil create -quiet -volname WorkFort -srcfolder "$work/$name" -format UDZO -ov "$dmg"
+  hdiutil verify -quiet "$dmg"
+  echo "Built $dmg"
+done

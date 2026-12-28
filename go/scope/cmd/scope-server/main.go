@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,13 +27,29 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
 	"github.com/Work-Fort/Scope/go/scope/internal/server"
 	"github.com/Work-Fort/Scope/go/scope/internal/store"
+	"github.com/Work-Fort/Scope/go/scope/internal/webdist"
 	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
-// webDir is relative to the working directory, as in the container image.
+// webDir is where a program without the shell finds it: relative to the working
+// directory, as the Rust server does.
 const webDir = "web/shell/dist"
 
+// version is set by the release build (-ldflags "-X main.version=…").
+var version = "dev"
+
+func shellFiles() fs.FS {
+	if files := webdist.FS(); files != nil {
+		return files
+	}
+	return os.DirFS(webDir)
+}
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("workfort-server", version)
+		return
+	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel(os.Getenv("RUST_LOG"))})))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -88,7 +105,7 @@ func run(ctx context.Context) error {
 			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
 			CeremonyOrigins: wire.CeremonyOrigins,
 		},
-		Store: db, Auth: server.NewCookieAuth(fort, cfg.PassportURLs()[fort], passport.New()), Fort: fort, Web: os.DirFS(webDir),
+		Store: db, Auth: server.NewCookieAuth(fort, cfg.PassportURLs()[fort], passport.New()), Fort: fort, Web: shellFiles(),
 		PublicOrigin: cfg.PublicOrigin,
 	})
 

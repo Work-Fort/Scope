@@ -18,10 +18,12 @@ typedef struct {
 	int hidden, background;
 } wf_look;
 
-int wf_init(void);
+int wf_init(int *guard);
 void wf_post(uintptr_t id);
-wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy);
+wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy, const char *extensions);
 void wf_eval(WebKitWebView *view, const char *script);
+void wf_load(WebKitWebView *view);
+void wf_reload(WebKitWebView *view);
 void wf_close(GtkWidget *window);
 void wf_show(GtkWidget *window);
 int wf_status(GtkWidget *window);
