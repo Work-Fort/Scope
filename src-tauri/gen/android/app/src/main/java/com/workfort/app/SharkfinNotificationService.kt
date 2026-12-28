@@ -274,7 +274,7 @@ class SharkfinNotificationService : Service() {
 
     private fun connectIfNeeded(stream: Stream, forceReconnect: Boolean = false) {
         if (stoppedByAuthFailure || stream.closed) return
-        val session = sessionStore.load() ?: run {
+        if (sessionStore.load() == null) {
             stopForegroundServiceCleanly()
             return
         }

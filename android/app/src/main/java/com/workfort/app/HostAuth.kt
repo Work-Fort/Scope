@@ -3,6 +3,7 @@ package com.workfort.app
 
 import android.content.Context
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -27,14 +28,34 @@ object HostAuth {
         worker.execute {
             try {
                 val store = SecureSessionStore(app)
+                // First, as it needs no network: a route has to go at once with its sign-in.
+                syncAccounts(app, store, GoHost.request("notification_accounts") as JSONArray)
                 val args = JSONObject()
                 if (refused) args.put("refused", store.loadOidcToken().orEmpty())
                 apply(app, store, GoHost.request("notification_auth", args) as JSONObject?)
+                StorePush.accountsChanged()
             } catch (e: Exception) {
                 // Offline, or Go didn't start. What is stored stays.
                 Log.w(TAG, "no sign-in from Go: ${e.javaClass.simpleName}")
             }
         }
+    }
+
+    /** The other forts, too: a wake can come from each. Who isn't in [all] is signed out. */
+    private fun syncAccounts(app: Context, store: SecureSessionStore, all: JSONArray) {
+        store.sharkfinTicket() // takes over the cursor that an earlier version stored
+        val before = store.accounts.signedIn().map { it.key }
+        store.accounts.sync(
+            (0 until all.length()).map { all.getJSONObject(it) }.map {
+                FortAccounts.SignedIn(
+                    FortAccountKey(it.getString("fort"), it.optString("account")),
+                    it.getString("server_url"), it.getString("session_token"), it.getBoolean("main"),
+                )
+            },
+        )
+        val now = store.accounts.signedIn().map { it.key }.toSet()
+        before.filter { it !in now }.forEach { FetchedTray.clear(app, it) }
+        StorePush.accountsChanged()
     }
 
     private fun apply(app: Context, store: SecureSessionStore, auth: JSONObject?) {
@@ -49,8 +70,10 @@ object HostAuth {
         val server = auth.getString("server_url").trim().trimEnd('/')
         val session = auth.getString("session_token")
         val fort = auth.getString("fort")
-        val sessionChanged = saved == null || saved.serverUrl != server || saved.sessionToken != session || saved.fortName != fort
-        if (sessionChanged) store.save(server, fort, session)
+        val account = auth.optString("account")
+        val sessionChanged = saved == null || saved.serverUrl != server || saved.sessionToken != session || saved.fortName != fort ||
+            saved.account != account
+        if (sessionChanged) store.save(server, fort, session, account)
 
         val token = auth.getString("oidc_token")
         // Not known right now: keep the earlier ones.

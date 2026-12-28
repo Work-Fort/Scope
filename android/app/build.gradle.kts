@@ -66,6 +66,18 @@ android {
             }
         }
     }
+    defaultConfig {
+        // Which Firebase app the Google Play build belongs to. Not secret: every APK shows them.
+        // Without all four the build works, but gets no push.
+        for (name in listOf("AppId", "ApiKey", "ProjectId", "SenderId")) {
+            val value = option("workfortFirebase$name").orEmpty()
+            if (store == "play") {
+                if (value.isEmpty()) logger.warn("workfortFirebase$name is not set: this build gets no push")
+                if (!Regex("[A-Za-z0-9:._-]*").matches(value)) throw GradleException("workfortFirebase$name is malformed")
+                buildConfigField("String", "FIREBASE_" + name.replace(Regex("(?<=[a-z])(?=[A-Z])"), "_").uppercase(), "\"$value\"")
+            }
+        }
+    }
     buildTypes {
         getByName("release") {
             signingConfig = signingConfigs.findByName("release")
@@ -159,9 +171,15 @@ val goLibraries = abis.map { abi ->
 
 fun ndkHost(): String = if (System.getProperty("os.name").startsWith("Mac")) "darwin-x86_64" else "linux-x86_64"
 
+// Firebase, and what uses it, is in builds for Google Play only. src/selfhosted has the same class
+// without it.
 if (store == "play") {
-    android.sourceSets.getByName("release").manifest.srcFile(File(tauriApp, "src/play/AndroidManifest.xml"))
+    for (type in listOf("debug", "release")) {
+        android.sourceSets.getByName(type).manifest.srcFile("src/play/AndroidManifest.xml")
+    }
+    dependencies.add("implementation", "com.google.firebase:firebase-messaging:25.0.1")
 }
+android.sourceSets.getByName("main").java.srcDir(if (store == "play") "src/play/java" else "src/selfhosted/java")
 android.sourceSets {
     getByName("main") {
         java.srcDir(layout.buildDirectory.dir("shared/java"))
@@ -190,5 +208,6 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.json:json:20240303")
 }

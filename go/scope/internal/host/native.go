@@ -77,8 +77,8 @@ func (h *Host) NotificationAccounts(ctx context.Context) ([]NotificationAccount,
 	out := []NotificationAccount{}
 	for i := range sessions {
 		s := &sessions[i]
-		if s.SessionToken == "" || s.ServerURL == "" {
-			continue
+		if _, err := h.account.Session(ctx, s.FortName, nil); err != nil || s.ServerURL == "" {
+			continue // signed out, or expired: NotificationAuth sees it the same way
 		}
 		out = append(out, NotificationAccount{Fort: s.FortName, Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Main: s.FortName == h.Fort})
 	}

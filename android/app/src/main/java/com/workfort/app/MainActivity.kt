@@ -110,6 +110,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        StorePush.resumed()
         val is24 = DateFormat.is24HourFormat(this)
         dispatch("workfort:hour-cycle", JSONObject().put("hourCycle", if (is24) "h23" else "h12").put("is24Hour", is24))
         dispatchState()
