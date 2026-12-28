@@ -133,6 +133,8 @@ were tried on the first version only:
 | Permission handler allows all | fails. The first version of the tests missed this |
 | Policy allows `http:` and `ws:` requests | fails: the other port got requests **with our session cookie**, under the shared host name. That is how it would be on macOS, where `127.0.0.1` is everybody's name |
 
+On Windows, `TestPermissionsAreDenied` ran in Wine 11.23, without WebView2: it passed, and failed once the handler allowed.
+
 The unchanged shell also starts in this host and shows its sign-in form. I checked that on a screenshot, with the sandbox
 off.
 
