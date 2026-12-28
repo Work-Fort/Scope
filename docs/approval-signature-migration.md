@@ -116,9 +116,12 @@ Read from the code as it is now. These decide the order of the rollout.
 
 1. **Flow refuses SHA-384 references.** A gate's `ref` must be 40 or 64 hex digits, or `sha256:` and 64. A SHA-384 has 96.
    The item can't enter the gate, so nobody sees the request. Flow must accept it first.
-2. **The gate names one field**, `{{field.request_sha256}}`, for all items of a machine.
-3. **Old clients refuse version 2 safely.** They list such a request as one that can't be shown and can't be answered.
-   An old root service refuses to sign for it (`unsupported_version`).
+2. **The gate names one field**, `{{field.request_sha256}}`, for all items of a machine. Flow reads it only when an item
+   enters the gate, and freezes the result for that visit. See [open visits](#open-visits-when-the-workflow-changes).
+3. **Old clients refuse version 2, but don't say why.** They take only a `ref` of 64 hex digits, and check that before they
+   download the request. So they list it as one that can't be shown, because "its gate doesn't name a request". They never
+   get to the check that would say that a newer version is needed. An old root service is another case: if it is given
+   the bytes of a version 2 request to sign, it does read the version, and refuses with `unsupported_version`.
 4. **`devices.json` must keep its form.** The reader refuses unknown fields, and one such entry makes the whole list
    unreadable. An entry with an unknown algorithm counts as damaged: an answer by that device is then neither accepted
    nor refused, and is tried again and again.
@@ -148,8 +151,8 @@ Only maintained, standard ones; no cryptography of our own. Checked on 2026-12-2
 | Go | Standard library | [`crypto/mldsa`](https://pkg.go.dev/crypto/mldsa) and `crypto/x509` [from Go 1.27](https://go.dev/doc/go1.27). This repository is on 1.26. |
 | Android | Keystore; [StrongBox lists only P-256](https://developer.android.com/privacy-and-security/keystore) | [Keystore from API level 37](https://developer.android.com/reference/android/security/keystore/KeyProperties#KEY_ALGORITHM_ML_DSA_87). The app supports level 24 and is compiled against 36. Which phones do it in secure hardware is not verified. |
 
-So on phones with StrongBox, either new algorithm would probably mean leaving it. That is a real loss against someone who has the
-phone, and has to be weighed against the gain.
+So on phones with StrongBox, either new algorithm would probably mean leaving it. That is a real loss against someone
+who has the phone, and has to be weighed against the gain.
 
 ## Proposed version 2
 
@@ -164,9 +167,10 @@ phone, and has to be weighed against the gain.
   using HashML-DSA, would be another scheme that standard verifiers refuse.
 - **The context string stays empty.** Not every library has a stable interface for it. The `purpose` in the statement
   already keeps signatures for different things apart.
-- Public keys are SPKI in DER: for ML-DSA-87 as in [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), without algorithm
-  parameters. As now, exactly one form is accepted. The verifier must check that itself, because `aws-lc-rs` also takes
-  bare keys. Private keys on a desktop are PKCS#8 with the seed.
+- Public keys are SPKI in DER. For ML-DSA-87 that is as in [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), where
+  algorithm parameters must be absent. For ECDSA they must be there and name the curve, P-384
+  ([RFC 5480](https://www.rfc-editor.org/rfc/rfc5480)). As now, exactly one form is accepted. The verifier must check that
+  itself, because `aws-lc-rs` also takes bare keys. Private keys on a desktop are PKCS#8 with the seed.
 - A key ID is the lowercase hex SHA-384 of the SPKI. Its 96 digits are shown in full, in groups of four.
 
 ### Messages
@@ -193,17 +197,20 @@ message RemoteApprovalStatementV2 {
   to the signature only help to find the key.
 - The rule of version 1 stays: **whoever makes a message writes its bytes once, and everybody else stores, hashes, signs
   and verifies exactly those bytes.** Nobody parses and writes them again.
-- The Flow item gets one neutral field, `request_digest`, which the gate names for both versions. `request_sha256` stays on
-  items of version 1. The gate's kind stays too, so that old clients show that something waits for a newer version.
+- The Flow item gets one neutral field, `request_digest`, which the gate names for both versions. `request_sha256`
+  stays on items of version 1. The gate's kind stays too, so that old clients at least list the request as one that
+  they can't show. Their text doesn't mention a newer version, and can't be changed any more. Clients from step 2 of
+  the rollout on know a `ref` of 96 digits.
 - A new message, `device_key_v2`, tells the desktop app about the second key. Old apps ignore it. `sign` stays: the
   version in the request's bytes decides which key and statement are used. **`sign_job_off` has no such bytes and needs
   an explicit version.**
 
 ### How the machine decides
 
-A root-owned setting in `[remote]`, for example `approval_version`, says which version new requests get. It is `1` if
-absent. **One request has exactly one version, fixed when it is made and stored with it.** It is never offered in both,
-because an attacker would then choose the weaker one.
+A root-owned setting in `[remote]`, for example `approval_version`, says which version new requests get. What it means
+when it is absent depends on [whether version 2 was ever activated](#activation-is-remembered). **One request has
+exactly one version, fixed when it is made and stored with it.** It is never offered in both, because an attacker
+would then choose the weaker one.
 
 An answer of version 2 counts only if all of this is true, in this order:
 
@@ -217,13 +224,55 @@ An answer of version 2 counts only if all of this is true, in this order:
 
 **Requests of version 1 are checked exactly as today**, with version 1 keys only. Neither kind of key counts for the other
 version. Flow, a client and a request can't change the version, and an error never leads to version 1.
+**Version 1 verification stays until the last open request of version 1 has ended**, also after version 2 is activated.
 
 An Off for a job has no request with a version. Its nonce is therefore issued for the version that is set, and changing
 the setting makes a new nonce for every job. An Off of the other version then no longer counts, also not a saved one.
 
 **Replay and expiry stay as they are:** random IDs used once, approval stored before anything runs, a job nonce that is
-replaced in the same step, `expires_at` enforced by the service's own clock, and three answers that don't count end a
-request. A valid signature is not a time stamp: an old one stays valid but finds no open request.
+replaced in the same step, and `expires_at` enforced by the service's own clock. A valid signature is not a time stamp: an
+old one stays valid but finds no open request.
+
+**The limit of three stays as it is too.** It counts only answers that were checked and found invalid while the request was
+open. As now, an item that somebody closes in Flow counts as one, and the same answer is never counted twice. These
+don't count:
+
+- An answer that can't be checked at the moment: the setting and the state file below don't agree, the device list is
+  damaged or can't be read, or the disk fails. The request stays open, and the service tries again. (A device list that
+  isn't there is an empty one, as now: then the device isn't on it, and that does count.)
+- An answer to a request that has expired or ended, so also a replayed one. There is nothing open to count for.
+- An Off for a job. It is refused and logged, but has no limit.
+
+### Activation is remembered
+
+"Absent means version 1" is right for a machine that never had version 2, and a silent downgrade for one that has. So the
+service has to know which it is. Root activates version 2 with a command, which writes **a state file that only root can
+change**, for example `<state_dir>/approval-policy.json`. It is written atomically, and holds the version in force and, for
+each change, who made it, when and why. The setting and the state must agree:
+
+| State file | Setting | Result |
+|---|---|---|
+| None, and no trace of version 2 | Absent or `1` | Version 1. **This is every installation of today; it needs no change** |
+| None, and no trace of version 2 | `2` | Closed: version 2 must be activated with the command |
+| None, but a trace of version 2 | Any | Closed: the state was lost |
+| Prepared: version 2 keys may be enrolled, version 1 is in force | Absent or `1` | Version 1 |
+| Prepared | `2` | Closed: not activated yet |
+| Version 2 in force | `2` | Version 2 |
+| Version 2 in force | Absent or `1` | **Closed: a missing setting is not a way back** |
+| Rolled back to version 1 by the command | Absent or `1` | Version 1 |
+| Rolled back to version 1 by the command | `2` | Closed until it is activated again |
+| Damaged, unreadable, of an unknown form, or others can change it | Any | Closed |
+| Any | Unknown, misspelled or of the wrong type | The service doesn't start, as with any config error today |
+
+- **Closed** means that remote approval stops in both versions. No request is filed, and no answer or Off is judged or
+  counted. Open requests stay open and still expire. The reason is in the audit log. Approval at the machine itself, where
+  it is allowed, still works, so an admin can repair it there. Otherwise that needs another way in as root.
+- **A trace** is `devices-v2.json` or a stored request of version 2. The state "prepared" is therefore written before
+  the first of them. A version 2 key for signing is no trace: it is for approving other machines.
+- **The service never writes a missing state again by itself**, and never guesses one. Root does it with the command, which
+  is logged.
+- The limit of this: root can replace the config and the whole state folder with an old copy. The service can't tell that
+  from an old installation. If the state folder is just lost, `devices.json` is lost with it, and no device counts.
 
 ### On disk
 
@@ -231,6 +280,7 @@ request. A valid signature is not a time stamp: an old one stays valid but finds
 |---|---|
 | `devices.json` | `devices-v2.json` |
 | `device-keys/<uid>.json` | `device-keys-v2/<uid>.json` |
+| | `approval-policy.json`: [the version in force](#activation-is-remembered) |
 | `request.json` with `*_sha256` | The same file with a format version and `*_sha384`, **without the required version 1 fields** |
 
 An old service can't read a version 2 record, skips it and never runs it. While it is installed, the output of such
@@ -259,35 +309,66 @@ That is harmless: a job that was off stays off, and an Off that was signed befor
 |---|---|---|
 | 0 | Review this page and settle the open choices | |
 | 1 | Proto: the new messages, with samples for every language. Flow: accept 96 hex digits as a `ref` | Nothing uses them yet |
-| 2 | Services and clients that know version 2. The setting stays at 1. Services write `request_digest`, also on open items | Install the old version |
-| 3 | The machine's workflow names `request_digest`. Only after step 2 on that machine | The old workflow first, then the old service |
-| 4 | Enroll the new keys | Remove them |
-| 5 | Set version 2, machine by machine, starting with one that has another way in | See below |
+| 2 | Services and clients that know version 2. The setting stays absent or `1`. Services write `request_digest` on new items and add it to all open ones | **Remove `approval_version` from the config, even if it is `1`.** Then install the old version |
+| 3 | The machine's workflow names `request_digest`. Only after step 2 on that machine, and when every open item has the field | The old workflow first, then as in step 2 |
+| 4 | Enroll the new keys. The state file says "prepared" from here on | Remove them. For an old service, also as in steps 3 and 2 |
+| 5 | Activate version 2 with the command, machine by machine, starting with one that has another way in. **Flow must have step 1 by now** | See below |
 | 6 | When no request of version 1 is open: remove its keys from the list | Enroll again, by hand |
-| 7 | A later release drops version 1 | |
+| 7 | A later release drops version 1, for machines that have done step 6 | |
 
 **P-256 protects nothing less until step 6.** As long as a version 1 key is enrolled and the setting can be 1, the machine
 is as strong as version 1.
 
+### Open visits when the workflow changes
+
+**Nothing has to be drained before step 3.** Flow fills in the gate's subject when an item enters the gate, and stores it
+for that visit. Neither the added field nor the new workflow changes a visit that is open:
+
+- **An item that stays at the gate keeps its version 1 `ref`, its `subject_digest` and the approvals it has.** It ends under
+  them, checked as version 1.
+- **An item that enters the gate again**, for example after an answer that didn't count, gets a new subject from
+  `request_digest`. For a request of version 1 that is the same SHA-256 as before, so Flow accepts it even without
+  step 1. It is a new visit, so approvals of the earlier one don't count for it.
+
+This holds under these conditions:
+
+1. **Add the field first, then switch the workflow.** That goes for every open item, also one that was just answered: it
+   may go back to the gate. Without the field it can't, and its request waits unseen until it expires or is withdrawn.
+2. **Change only the `ref` in the gate's subject.** The subject stays on, and `require_signature` stays as it is. Changing
+   either could cost an open visit its approvals.
+3. **Flow takes 96 digits (step 1) before any item of version 2 enters or re-enters a gate.**
+4. **Version 1 verification and its keys stay until those visits have ended** (step 6). Requests without an expiry can stay
+   open for as long as nobody answers; then answer or withdraw them.
+
+### Going back from version 2
+
 **Going back from step 5** is a decision of root on that machine, is logged, and never happens by itself:
 
-1. Set version 1 again with the new service still installed. New requests are of version 1. Open ones of version 2 keep it:
-   let them end or withdraw them.
-2. Only then, if needed, restore the old workflow, **remove the new setting from the config** (the old service doesn't
-   start with it), and install the old service.
+1. Go back to version 1 with the command, with the new service still installed. It asks for a reason, notes the change in
+   the state file and the audit log, and the setting is removed or set to `1` with it. **Editing or losing the setting alone
+   closes remote approval instead.** New requests are of version 1. Open ones of version 2 keep it: let them end or
+   withdraw them.
+2. Only then, if needed, restore the old workflow, **remove the setting from the config, also if it is `1`** (the old
+   service doesn't start with it), and install the old service.
+
+An old service doesn't know the state file, and uses version 1 whatever it says. Only its refusal to start with
+`approval_version = 2` in the config stands in the way of installing one by mistake. When a newer service is installed
+again, it reads the state: after a rollback with the command it goes on with version 1, otherwise it is closed.
 
 If the old service is installed too early, it skips open version 2 requests and withdraws their items in Flow. Nothing
 runs. But the records stay on disk, and a newer service would file them again later. That is why they must end first.
 
 ## Tests
 
-Every case runs with the Rust and the Go service, and with both desktop clients and Android where they take part.
+The version 1 cases run with the Rust and the Go service. The version 2 cases run with each service that gets version 2,
+which [choice 7](#open-choices) decides. If that is only Go, Rust has no version 2 tests and takes part as the old service.
+Both desktop clients and Android are tested where they take part.
 
 ### Same bytes everywhere
 
-- Fixed samples in Proto: request, statements, SPKI, key ID and signature for each algorithm. Each language verifies the
-  signatures of all others. ML-DSA signatures may be randomized, so tests verify them and never compare them with a
-  signature made again.
+- Fixed samples in Proto: request, statements, SPKI, key ID and signature for each algorithm. Each implementation of
+  an algorithm verifies the signatures of all others. ML-DSA signatures may be randomized, so tests verify them and
+  never compare them with a signature made again.
 - The official FIPS 204 test vectors for ML-DSA-87 in the CI of each library version that is used.
 - A statement with other spacing or order of fields, signed as such, is valid. The same one written again after signing is
   not.
@@ -299,29 +380,72 @@ Every case runs with the Rust and the Go service, and with both desktop clients 
 |---|---|---|---|
 | Old | 1 | New | Works as today, signed with the version 1 key |
 | New, set to 1 | 1 | Old | Works as today |
-| New, set to 2 | 2 | Old | Shown as needing a newer version. No signature, nothing runs |
-| New, set to 2 | 2 | New app, old root service on that desktop | `unsupported_version`, the request stays open |
+| New, set to 2 | 2 | Old client, desktop or Android | Listed as one that can't be shown: "its gate doesn't name a request". Not downloaded, no signature, nothing runs. **The text doesn't mention a newer version** |
+| New, set to 2 | 2 | Old root service, given the request's bytes to sign directly or by a new app | `unsupported_version`, no signature, the request stays open |
 | New, set to 2 | 2 | New, but not enrolled for 2 | Refused and counted, also if its version 1 key is enrolled |
 | New, just set to 2 | 1, still open | Old or new | Works as version 1 until it ends |
 | New, set back to 1 | 2, still open | New | Works as version 2 until it ends |
 | Old, after a rollback | 2, on disk | Any | Skipped, never runs, item withdrawn |
-| Any | 2 | Flow without step 1 | Not shown to anyone, nothing runs, the error is logged |
+| New | 2 | Flow without step 1 | Can't enter the gate. Not shown to anyone, nothing runs, the error is logged |
+
+### Open visits
+
+With requests of version 1 that are open while steps 2 to 5 happen:
+
+| Case | Expected |
+|---|---|
+| At the gate the whole time: field added, workflow switched, version 2 activated, then answered | The same `ref`, `subject_digest` and earlier approvals throughout. The version 1 answer counts and the command runs once |
+| The same, with an approval given before the switch and read by the service after it | It counts |
+| An answer that doesn't count, before or after the switch, and then the item goes back to the gate | A new visit with the same SHA-256 as `ref`. An approval of the earlier visit doesn't count; a new version 1 answer does. The number of invalid answers is kept |
+| Entering the gate again after the switch, without `request_digest` | Refused by Flow, nothing runs, the error is logged. After the field is added, it works |
+| The same with a `request_digest` that isn't the digest of the request | Clients can't show it, and an answer with it doesn't count |
+| An answer by a version 2 key for an open request of version 1 | Refused and counted |
+| Version 2 enters or re-enters a gate, with Flow before and after step 1 | Refused by Flow before, works after |
+| The old workflow restored while version 1 is at the gate, and on re-entry | As in the first and third case, from `request_sha256` |
+
+### The version in force
+
+Each case also after a restart of the service. "Closed" is as [above](#activation-is-remembered).
+
+| Case | Expected |
+|---|---|
+| Untouched version 1 installation: no setting, no state file | Version 1, as today |
+| **Version 2 activated, then the setting is lost, and the service restarts** | Closed. No version 1 request is filed, no version 1 answer counts |
+| Version 2 activated, then the setting is changed to `1` by hand | Closed |
+| Version 2 activated, then the state file is lost, with the setting at `2` | Closed |
+| Version 2 activated, then both are lost, with `devices-v2.json` or a version 2 request still there | Closed |
+| The state file is damaged, empty, of an unknown form, or others can change it | Closed |
+| The setting is `2` without activation | Closed |
+| The setting is unknown, misspelled or of the wrong type | The service doesn't start |
+| A valid answer arrives while closed, and the policy is then repaired | Not counted as invalid; it counts after the repair if the request is still open |
+| Stopped in the middle of activation or rollback | The old version, the new one, or closed. Never version 1 after a completed activation |
+| Rollback with the command | Version 1, with who, when and why in the state file and the audit log |
+| Old service with `approval_version` in the config, `1` or `2` | It doesn't start. Without the setting it does |
+| Old service after a rollback, then the new one again | Version 1. Without the rollback command: closed |
 
 ### Must be refused
 
-| Group | Cases |
-|---|---|
-| Downgrade | Version 1 statement or key for a version 2 request, and the other way round; `algorithm` changed next to the signature or inside; P-384 where root hasn't allowed it; ML-DSA-44 or ML-DSA-65; the setting absent, unknown or misspelled |
-| Wrong scheme | HashML-DSA; ML-DSA over the SHA-384 of the statement; a context that isn't empty; P-384 with SHA-256; P-256 with SHA-384 |
-| Keys | Bare key; SPKI with parameters, extra bytes or a wrong length; P-256 key in `devices-v2.json`; key ID that is a SHA-256 or doesn't match; unknown algorithm in the list |
-| Signature | Empty, cut off, one byte longer, one bit changed; by another enrolled device |
-| Digest | SHA-256 or uppercase hex in `request_sha384`; a SHA-384 cut to 64 digits; one byte of the request changed |
-| Meaning | Another machine, request, purpose or version; a decision that is empty, unknown or differs from Flow's; an approval used as an Off and the reverse |
-| Replay | The same answer twice; after the end, after a restart and after a rollback and upgrade; an Off with an old nonce, or saved before the setting changed |
-| Expiry | A valid answer after `expires_at`, also when Flow delivers it late |
-| Disk | Record with both digests; record without a version but with version 2 fields; program, script, plan or folder changed after the request; list or key file that others can change |
+**Counted** says whether the refusal is one of the three that end a request. It applies while the request is open.
 
-Each refusal must leave a line in the audit log, and three must still end the request.
+| Group | Cases | Counted |
+|---|---|---|
+| Downgrade | Version 1 statement or key for a version 2 request, and the other way round; `algorithm` changed next to the signature or inside; P-384 where root hasn't allowed it; ML-DSA-44 or ML-DSA-65 | Yes |
+| Wrong scheme | HashML-DSA; ML-DSA over the SHA-384 of the statement; a context that isn't empty; P-384 with SHA-256; P-256 with SHA-384 | Yes |
+| Signature | None, empty, cut off, one byte longer, one bit changed; by another enrolled device; key ID that is a SHA-256 or isn't on the list | Yes |
+| Digest | SHA-256 or uppercase hex in `request_sha384`; a SHA-384 cut to 64 digits; the digest of a request with one byte changed | Yes |
+| Meaning | Another machine, request, purpose or version; a decision that is empty, unknown or differs from Flow's; an Off used as an approval | Yes |
+| Keys, at enrollment | Bare key; SPKI with extra bytes or a wrong length; P-256 key. **ML-DSA-87:** any algorithm parameters, also NULL. **P-384:** parameters that are missing, spell out the curve, or name another one | No answer is involved |
+| Keys, in the list | The same in `devices-v2.json`; key ID that doesn't match its key; unknown algorithm | No: can't be checked |
+| Disk | List, key file or state file that others can change or that can't be read; the disk is full when the answer is stored | No: can't be checked |
+| Records | Record with both digests; record without a version but with version 2 fields | No: skipped, never runs |
+| Changed since the request | Program, script, plan or folder | No: the approval counts, but the request ends without running |
+| Replay | The same answer twice; an answer after the end, after a restart, and after a rollback and upgrade | No: judged already, or nothing is open |
+| Expiry | A valid answer after `expires_at`, also when Flow delivers it late | No: it has ended |
+| Off for a job | An old nonce; one saved before the setting changed; the other version; an approval used as an Off | No: refused each time, and the job stays on |
+
+Every answer that is checked and refused, and every refused Off, must leave a line in the audit log. Three different counted
+answers must end the request, and two must not. Any number of refusals that aren't counted must not end it. An answer to a
+request that isn't open must change nothing.
 
 ## Open choices
 
