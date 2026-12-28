@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package loopback serves the unchanged shell and the fort API to one WebView
+// over real HTTP and WebSockets on 127.0.0.1, and to nobody else. An address on
+// the loopback interface proves nothing: every program on the machine can connect,
+// and every page in the WebView can try.
+//
+// A request needs all of:
+//   - the exact Host, a random name under .localhost for this launch. Cookies
+//     ignore ports, so on 127.0.0.1 another local server could be sent ours;
+//   - no Origin, or exactly ours, and a Sec-Fetch-Site the browser sets itself;
+//   - the session cookie (HttpOnly, SameSite=Strict), given out only for a
+//     single-use bootstrap value that native code sends as a header;
+//   - for everything but the browser's own loads of scripts, styles and media:
+//     the page token, which native code puts in the main page only.
+package loopback
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	BootHeader  = "X-Workfort-Boot"
+	TokenHeader = "X-Workfort-Loopback"
+	CookieName  = "workfort_loopback"
+	// Protocol is the WebSocket subprotocol we answer with; the token follows
+	// TokenProtocol, because a page can't set headers on a WebSocket.
+	Protocol      = "workfort-loopback"
+	TokenProtocol = "workfort-token."
+
+	invokePath = "/_host/invoke"
+)
+
+// csp runs only this server's scripts and lets nobody frame the page. Files and
+// media load straight from the storage that a signed link names, never through
+// Scope, so https is open to those, as in the Tauri app.
+const csp = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
+	"style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; " +
+	"font-src 'self' data:; connect-src 'self' https:; frame-src 'none'; frame-ancestors 'none'; " +
+	"object-src 'none'; base-uri 'none'; form-action 'self'"
+
+// Invoke answers one command of the page.
+type Invoke func(ctx context.Context, command string, args json.RawMessage) (any, error)
+
+type Server struct {
+	host, origin, cookie, token string
+
+	next   http.Handler
+	invoke Invoke
+	allow  []string
+	srv    *http.Server
+
+	mu     sync.Mutex
+	boot   string
+	closed bool
+	live   map[net.Conn]bool // WebSockets, which http.Server no longer knows
+}
+
+// Bootstrap is what native code needs to open the page. Only the native call that
+// returns it carries it: never a URL, a log or a file. Printing one hides it.
+type Bootstrap struct {
+	Origin string `json:"origin"`
+	Boot   string `json:"boot"`
+	Token  string `json:"token"`
+}
+
+func (b Bootstrap) String() string   { return "loopback.Bootstrap{" + b.Origin + " …}" }
+func (b Bootstrap) GoString() string { return b.String() }
+
+func random() string {
+	b := make([]byte, 32)
+	rand.Read(b) // never fails (crypto/rand)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// Start listens on a port the system picks. The page may use only the commands
+// in allow.
+func Start(next http.Handler, invoke Invoke, allow ...string) (*Server, error) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	name := make([]byte, 16)
+	rand.Read(name)
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	host := "wf-" + hex.EncodeToString(name) + ".localhost:" + port
+	s := &Server{
+		host: host, origin: "http://" + host, cookie: random(), token: random(),
+		next: next, invoke: invoke, allow: allow, live: map[net.Conn]bool{},
+	}
+	s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 64 << 10}
+	go s.srv.Serve(ln)
+	return s, nil
+}
+
+// Close ends the server and every open WebSocket. Its secrets end with it.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	s.boot, s.closed = "", true
+	for c := range s.live {
+		c.Close()
+	}
+	s.mu.Unlock()
+	return s.srv.Close()
+}
+
+// liveConn is a WebSocket's connection, which Close must end.
+type liveConn struct {
+	net.Conn
+	s *Server
+}
+
+func (c liveConn) Close() error {
+	c.s.mu.Lock()
+	delete(c.s.live, c.Conn)
+	c.s.mu.Unlock()
+	return c.Conn.Close()
+}
+
+// Bootstrap makes a new single-use value; an unused older one stops working.
+func (s *Server) Bootstrap() Bootstrap {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.boot = random()
+	return Bootstrap{s.origin, s.boot, s.token}
+}
+
+func (s *Server) useBoot(got string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !same(got, s.boot) {
+		return false
+	}
+	s.boot = ""
+	return true
+}
+
+func same(got, want string) bool {
+	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+// What a page's own markup loads. It can't carry the token.
+var markup = []string{"script", "style", "image", "font", "audio", "video", "track", "manifest"}
+
+// check returns 0, or the status and the reason of a refusal.
+func (s *Server) check(r *http.Request) (int, string) {
+	h := r.Header
+	if r.Host != s.host {
+		return http.StatusMisdirectedRequest, "host"
+	}
+	if o := h.Values("Origin"); len(o) > 0 && (len(o) != 1 || o[0] != s.origin) {
+		return http.StatusForbidden, "origin"
+	}
+	site, dest := h.Get("Sec-Fetch-Site"), h.Get("Sec-Fetch-Dest")
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+
+	if boot := h.Get(BootHeader); boot != "" {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/" || site != "none" || dest != "document" || !s.useBoot(boot) {
+			return http.StatusUnauthorized, "bootstrap"
+		}
+		return 0, ""
+	}
+	if c := r.CookiesNamed(CookieName); len(c) != 1 || !same(c[0].Value, s.cookie) {
+		return http.StatusUnauthorized, "cookie"
+	}
+	if strings.EqualFold(h.Get("Upgrade"), "websocket") {
+		// Browsers always send Origin here, and not all send Sec-Fetch-Site.
+		if h.Get("Origin") == "" || (site != "" && site != "same-origin") {
+			return http.StatusForbidden, "websocket origin"
+		}
+		if !s.takeProtocol(h) {
+			return http.StatusUnauthorized, "websocket token"
+		}
+		return 0, ""
+	}
+	if dest == "document" {
+		// Reloads and navigations inside the shell.
+		if !read || (site != "same-origin" && site != "none") {
+			return http.StatusForbidden, "navigation"
+		}
+		return 0, ""
+	}
+	if site != "same-origin" {
+		return http.StatusForbidden, "site"
+	}
+	if read && slices.Contains(markup, dest) {
+		return 0, ""
+	}
+	if dest != "empty" {
+		return http.StatusForbidden, "destination" // frames, objects, workers
+	}
+	if !same(h.Get(TokenHeader), s.token) {
+		return http.StatusUnauthorized, "token"
+	}
+	return 0, ""
+}
+
+// takeProtocol checks the token among the WebSocket subprotocols and leaves the
+// page's own ones.
+func (s *Server) takeProtocol(h http.Header) (ok bool) {
+	var own []string
+	for _, p := range strings.Split(strings.Join(h.Values("Sec-WebSocket-Protocol"), ","), ",") {
+		p = strings.TrimSpace(p)
+		if token, is := strings.CutPrefix(p, TokenProtocol); is {
+			ok = ok || same(token, s.token)
+		} else if p != "" && p != Protocol {
+			own = append(own, p)
+		}
+	}
+	h.Del("Sec-WebSocket-Protocol")
+	if len(own) > 0 {
+		h.Set("Sec-WebSocket-Protocol", strings.Join(own, ", "))
+	}
+	return ok
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	out := w.Header()
+	out.Set("Content-Security-Policy", csp)
+	out.Set("X-Frame-Options", "DENY")
+	out.Set("X-Content-Type-Options", "nosniff")
+	out.Set("Referrer-Policy", "same-origin")
+	out.Set("Cross-Origin-Resource-Policy", "same-origin")
+	out.Set("Cross-Origin-Opener-Policy", "same-origin")
+
+	if status, why := s.check(r); status != 0 {
+		slog.Warn("loopback: refused", "why", why) // no URL: it could hold a secret
+		http.Error(w, "refused", status)
+		return
+	}
+	if r.Header.Get(BootHeader) != "" {
+		out.Set("Cache-Control", "no-store")
+		http.SetCookie(w, &http.Cookie{Name: CookieName, Value: s.cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	}
+	// A link of the page to a file may lead to the storage itself. Requests with
+	// the token may not: fetch() would send the token along.
+	media := r.Header.Get(TokenHeader) == "" && slices.Contains([]string{"image", "audio", "video"}, r.Header.Get("Sec-Fetch-Dest"))
+	// Ours stay here: no service of a fort gets to see them.
+	r.Header.Del(BootHeader)
+	r.Header.Del(TokenHeader)
+	r.Header.Del("Cookie")
+	if r.URL.Path == invokePath {
+		s.serveInvoke(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/wails/") {
+		http.NotFound(w, r) // not the shell's index.html, which would look like an answer
+		return
+	}
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && r.Header.Get("Sec-WebSocket-Protocol") == "" {
+		out.Set("Sec-WebSocket-Protocol", Protocol)
+	}
+	s.next.ServeHTTP(&answer{ResponseWriter: w, s: s, media: media, policy: out.Clone()}, r)
+}
+
+func (s *Server) serveInvoke(w http.ResponseWriter, r *http.Request) {
+	var call struct {
+		Command string          `json:"command"`
+		Args    json.RawMessage `json:"args"`
+	}
+	if r.Method != http.MethodPost || json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&call) != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if !slices.Contains(s.allow, call.Command) {
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]string{"error": "not available to the page"})
+		return
+	}
+	out, err := s.invoke(r.Context(), call.Command, call.Args)
+	if err != nil {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	json.NewEncoder(w).Encode(out)
+}
+
+// answer holds a fort's response to our rules: it can't open the server to
+// other origins, loosen the page's policy, or send the page's token elsewhere.
+type answer struct {
+	http.ResponseWriter
+	s      *Server
+	media  bool // a redirect to https is fine
+	policy http.Header
+	done   bool
+}
+
+func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
+
+// Hijack is what a WebSocket upgrade asks for.
+func (a *answer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, rw, err := http.NewResponseController(a.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	a.done = true
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	if a.s.closed {
+		c.Close()
+		return nil, nil, net.ErrClosed
+	}
+	a.s.live[c] = true
+	return liveConn{c, a.s}, rw, nil
+}
+
+func (a *answer) WriteHeader(status int) {
+	if a.done {
+		return
+	}
+	a.done = status >= 200 || status == http.StatusSwitchingProtocols
+	h := a.Header()
+	for name := range h {
+		if strings.HasPrefix(name, "Access-Control-") {
+			h.Del(name)
+		}
+	}
+	for _, name := range []string{"Content-Security-Policy", "X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy", "Cross-Origin-Resource-Policy", "Cross-Origin-Opener-Policy"} {
+		h[name] = a.policy[name]
+	}
+	if to := h.Get("Location"); to != "" {
+		base, _ := url.Parse(a.s.origin)
+		u, err := base.Parse(to)
+		if err != nil || (u.Scheme != base.Scheme || u.Host != base.Host) && !(a.media && u.Scheme == "https") {
+			h.Del("Location")
+			status = http.StatusBadGateway
+		}
+	}
+	a.ResponseWriter.WriteHeader(status)
+}
+
+func (a *answer) Write(p []byte) (int, error) {
+	if !a.done {
+		a.WriteHeader(http.StatusOK)
+	}
+	return a.ResponseWriter.Write(p)
+}

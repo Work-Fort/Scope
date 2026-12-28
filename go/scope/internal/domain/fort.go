@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package domain holds Scope's own types and the storage port. Their JSON is
+// what web/shell reads, so it must stay what crates/scope-core produces.
+package domain
+
+import "strings"
+
+// SharkfinService is the service that has a session token of its own, and whose
+// replay cursor lives in the OIDC session row.
+const SharkfinService = "sharkfin"
+
+// Fort is one configured fort.
+type Fort struct {
+	Name     string          `json:"name"`
+	Local    bool            `json:"local"`
+	Pylon    *string         `json:"pylon,omitempty"`
+	Services []ServiceConfig `json:"services"`
+}
+
+// PylonURL is the fort's Pylon address without a trailing slash, or "".
+func (f Fort) PylonURL() string {
+	if f.Pylon == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(*f.Pylon), "/")
+}
+
+// ServiceConfig is a service address probed directly.
+type ServiceConfig struct {
+	URL string `json:"url"`
+}
+
+// TrackedService is a service found at runtime, by Pylon or by a probe.
+type TrackedService struct {
+	Name                string            `json:"name"`
+	Label               string            `json:"label"`
+	Route               string            `json:"route"`
+	BaseURL             string            `json:"base_url"`
+	UI                  bool              `json:"ui"`
+	Connected           bool              `json:"connected"`
+	SetupMode           bool              `json:"setup_mode"`
+	AdminOnly           bool              `json:"admin_only"`
+	Display             string            `json:"display"`
+	WSPaths             []string          `json:"ws_paths"`
+	NotificationPath    *string           `json:"notification_path,omitempty"`
+	Version             *string           `json:"version,omitempty"`
+	UIHash              *string           `json:"ui_hash,omitempty"`
+	CommandsPath        *string           `json:"commands_path,omitempty"`
+	NotificationSounds  map[string]string `json:"notification_sounds,omitempty"`
+	Capabilities        []string          `json:"capabilities,omitempty"`
+	CapabilityBasePaths map[string]string `json:"capability_base_paths,omitempty"`
+	// ProjectID is the Hive project of a hosted service; nil for a fort-wide one.
+	// Pylon lists a hosted service only for callers who can access its project,
+	// so a list with one belongs to that caller.
+	ProjectID *string `json:"project_id,omitempty"`
+	RouteID   *string `json:"route_id,omitempty"`
+	// FromPylon: Pylon's own listing named this service, not a probe. Only the
+	// code that decodes Pylon's answer sets it.
+	FromPylon bool `json:"from_pylon"`
+}
+
+// Hosted is true for a service hosted by a project. Scope never proxies to one.
+func (s TrackedService) Hosted() bool { return s.ProjectID != nil }
+
+// MayGetUserToken: only the fort-wide services Pylon lists get the user's token.
+func (s TrackedService) MayGetUserToken() bool { return s.FromPylon && !s.Hosted() }
+
+// IsAdminRole reports whether role may see admin_only services.
+func IsAdminRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	return r == "admin" || r == "super_admin"
+}
+
+// FilterForRole leaves admin_only services out unless role is an admin's. The
+// result is never nil, so it encodes as a JSON array.
+func FilterForRole(services []TrackedService, role string) []TrackedService {
+	out := make([]TrackedService, 0, len(services))
+	for _, s := range services {
+		if !s.AdminOnly || IsAdminRole(role) {
+			out = append(out, s)
+		}
+	}
+	return out
+}

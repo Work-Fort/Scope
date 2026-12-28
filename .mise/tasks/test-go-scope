@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Vet and test the Go core and web server (go/scope), against the Rust scope-server too when it is built"
+set -euo pipefail
+
+cd go/scope
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+  printf 'not formatted with gofmt:\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+go vet ./...
+# -count=1: the test cache does not see that the servers under test changed.
+go test -race -count=1 ./...

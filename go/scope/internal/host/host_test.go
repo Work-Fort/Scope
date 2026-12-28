@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package host
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
+	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
+)
+
+// app is a launch of an app: its host and what its WebView would send.
+type app struct {
+	*Host
+	t      *testing.T
+	boot   loopback.Bootstrap
+	cookie string
+	signed chan error
+}
+
+func launch(t *testing.T, db string) *app {
+	a := &app{t: t, signed: make(chan error, 1)}
+	h, err := Start(context.Background(), Options{Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}, Database: db,
+		SignedIn: func(_ string, err error) { a.signed <- err }, OpenURL: func(string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Host, a.boot = h, h.Bootstrap()
+	t.Cleanup(func() { h.Close() })
+	status, header, body := a.send("GET", "/", "", http.Header{loopback.BootHeader: {a.boot.Boot}, "Sec-Fetch-Site": {"none"}, "Sec-Fetch-Dest": {"document"}})
+	if status != 200 || body != "shell" {
+		t.Fatalf("the page: %d %q", status, body)
+	}
+	a.cookie, _, _ = strings.Cut(header.Get("Set-Cookie"), ";")
+	return a
+}
+
+func (a *app) addr() (dial, host string) {
+	host = strings.TrimPrefix(a.boot.Origin, "http://")
+	return "127.0.0.1" + host[strings.LastIndex(host, ":"):], host
+}
+
+func (a *app) send(method, path, body string, h http.Header) (int, http.Header, string) {
+	a.t.Helper()
+	dial, host := a.addr()
+	r, _ := http.NewRequest(method, "http://"+dial+path, strings.NewReader(body))
+	r.Header, r.Host = h, host
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, string(b)
+}
+
+func (a *app) header() http.Header {
+	return http.Header{"Origin": {a.boot.Origin}, "Sec-Fetch-Site": {"same-origin"}, "Sec-Fetch-Dest": {"empty"},
+		"Cookie": {a.cookie}, loopback.TokenHeader: {a.boot.Token}}
+}
+
+func (a *app) want(status int, path string) string {
+	a.t.Helper()
+	got, _, body := a.send("GET", path, "", a.header())
+	if got != status {
+		a.t.Fatalf("%s: %d %q, want %d", path, got, body, status)
+	}
+	return body
+}
+
+func (a *app) call(status int, command string, args map[string]string) (v map[string]any) {
+	a.t.Helper()
+	b, _ := json.Marshal(map[string]any{"command": command, "args": args})
+	got, _, body := a.send("POST", "/_host/invoke", string(b), a.header())
+	if got != status {
+		a.t.Fatalf("%s: %d %q, want %d", command, got, body, status)
+	}
+	if strings.Contains(body, "sf-session") || strings.Contains(body, "refresh-") {
+		a.t.Errorf("%s gives the page a token", command)
+	}
+	json.Unmarshal([]byte(body), &v)
+	return v
+}
+
+// browser follows the provider's redirect up to the callback address.
+func (a *app) browser(authURL string) string {
+	a.t.Helper()
+	c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Get(authURL)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.Header.Get("Location")
+}
+
+const (
+	messages = "/forts/default/api/sharkfin/api/v1/messages?limit=2"
+	system   = "workfort://auth/callback"
+)
+
+func (a *app) signIn(f *testfort.Fort, fort string) {
+	a.t.Helper()
+	got := a.call(200, "start_fort_login", map[string]string{"fort": fort, "fortUrl": f.URL, "redirectUri": system})
+	a.call(200, "complete_oidc_callback", map[string]string{"fort": fort, "callbackUrl": a.browser(got["auth_url"].(string))})
+}
+
+func (a *app) authenticated(fort string) bool {
+	a.t.Helper()
+	return a.call(200, "check_oidc_session", map[string]string{"fort": fort})["authenticated"] == true
+}
+
+func TestSignIn(t *testing.T) {
+	var log bytes.Buffer
+	var mu sync.Mutex
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(writer(func(p []byte) { mu.Lock(); log.Write(p); mu.Unlock() }), nil)))
+	defer slog.SetDefault(old)
+
+	f, db := testfort.New(t), filepath.Join(t.TempDir(), "scope.db")
+	a := launch(t, db)
+	if a.authenticated("default") {
+		t.Fatal("signed in at the first launch")
+	}
+	a.want(401, messages)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect := "http://" + ln.Addr().String() + "/auth/callback"
+	ln.Close()
+	login := a.call(200, "start_fort_login", map[string]string{"fort": "default", "fortUrl": f.URL, "redirectUri": redirect})
+	u, _ := url.Parse(login["auth_url"].(string))
+	if q := u.Query(); q.Get("code_challenge_method") != "S256" || q.Get("nonce") == "" || q.Get("state") != login["state"] || q.Get("code_challenge") == "" {
+		t.Errorf("authorization request: %v", q)
+	}
+	get := func(u string) int {
+		resp, err := http.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, bad := range []string{"?code=x&state=wrong", "?code=x"} {
+		if got := get(redirect + bad); got != 400 {
+			t.Errorf("callback %s: %d", bad, got)
+		}
+	}
+	if f.Exchanged() != 0 {
+		t.Error("a code was exchanged for a wrong state")
+	}
+	if got := get(a.browser(login["auth_url"].(string))); got != 200 {
+		t.Fatalf("callback: %d", got)
+	}
+	select {
+	case err := <-a.signed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no sign-in within 10 s")
+	}
+	proxied := func() {
+		t.Helper()
+		f.Take()
+		a.want(200, messages)
+		if got := f.Take(); len(got) != 1 || !strings.HasPrefix(got[0].Bearer, "sf-session-") || got[0].Cookie != "" || got[0].Leaked {
+			t.Fatalf("the backend saw %+v", got)
+		}
+	}
+	proxied()
+	if s := a.want(200, "/api/session"); !strings.Contains(s, `"role":"admin"`) {
+		t.Errorf("session: %s", s)
+	}
+
+	// The next launch has the session, and the last one's secrets are worthless.
+	stale := a.header()
+	a.Close()
+	a = launch(t, db)
+	stale.Set("Origin", a.boot.Origin)
+	if got, _, _ := a.send("GET", messages, "", stale); got != 401 {
+		t.Errorf("the last launch's secrets: %d", got)
+	}
+	if !a.authenticated("default") {
+		t.Fatal("signed out by a restart")
+	}
+	proxied()
+
+	// Revoked at the fort.
+	f.Revoke()
+	f.Take()
+	a.want(401, messages)
+	if a.authenticated("default") {
+		t.Error("revoked, but still signed in")
+	}
+	f.Take()
+	a.want(401, messages)
+	for _, r := range f.Take() {
+		if r.Bearer != "" {
+			t.Errorf("the revoked token was sent again: %+v", r)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, secret := range []string{a.boot.Boot, a.boot.Token, a.cookie, "sf-session-", "refresh-", "code=", "code-1"} {
+		if strings.Contains(log.String(), secret) {
+			t.Errorf("the log holds a secret (%.12s…)", secret)
+		}
+	}
+}
+
+type writer func([]byte)
+
+func (w writer) Write(p []byte) (int, error) { w(p); return len(p), nil }
+
+func TestWrongStateEndsTheAttempt(t *testing.T) {
+	f, a := testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))
+	login := a.call(200, "start_fort_login", map[string]string{"fort": "m", "fortUrl": f.URL, "redirectUri": system})
+	good := a.browser(login["auth_url"].(string))
+	a.call(422, "complete_oidc_callback", map[string]string{"fort": "m", "callbackUrl": system + "?code=x&state=no"})
+	a.call(422, "complete_oidc_callback", map[string]string{"fort": "m", "callbackUrl": good})
+	if f.Exchanged() != 0 || a.authenticated("m") {
+		t.Error("a sign-in with a wrong state went on")
+	}
+	for _, redirect := range []string{"http://192.0.2.1:80/x", "https://evil.example/", "workfort://other"} {
+		a.call(422, "start_fort_login", map[string]string{"fort": "m", "fortUrl": f.URL, "redirectUri": redirect})
+	}
+	a.call(422, "open_external_url", map[string]string{"url": "file:///etc/passwd"})
+	a.call(200, "open_external_url", map[string]string{"url": "https://example.com"})
+	a.call(403, "sudo_approval_answer", nil)
+}
+
+func TestTwoForts(t *testing.T) {
+	one, two, a := testfort.New(t), testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))
+	a.signIn(one, "default")
+	other := strings.Replace(messages, "default", "two", 1)
+	a.want(401, other)
+	if got := two.Take(); len(got) != 0 {
+		t.Errorf("fort two was asked without a sign-in: %+v", got)
+	}
+	// Sessions of both have distinct names: two counts further.
+	two.SignIn("x")
+	a.signIn(two, "two")
+	one.Take()
+	two.Take()
+	a.want(200, messages)
+	a.want(200, other)
+	if a, b := one.Take(), two.Take(); len(a) != 1 || len(b) != 1 {
+		t.Errorf("one saw %+v, two saw %+v", a, b)
+	}
+	a.want(502, "/forts/default/api/hosted/x")
+
+	a.call(200, "oidc_logout", map[string]string{"fort": "default"})
+	a.want(401, messages)
+	a.want(200, other)
+	if a.authenticated("default") || !a.authenticated("two") {
+		t.Error("the sign-out took the wrong fort")
+	}
+}
+
+func TestRefresh(t *testing.T) {
+	f, a := testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))
+	f.TokenLife = 30 * time.Second // so it is due at once
+	a.signIn(f, "default")
+	before, _ := a.db.OIDCSession(context.Background(), "default")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() { defer wg.Done(); a.account.Token(context.Background(), "default", nil) }()
+	}
+	wg.Wait()
+	after, _ := a.db.OIDCSession(context.Background(), "default")
+	if before.OIDCToken == after.OIDCToken || before.OIDCRefreshToken == after.OIDCRefreshToken || after.OIDCRefreshToken == "" {
+		t.Error("not refreshed")
+	}
+	if after.SessionToken != before.SessionToken {
+		t.Error("the refresh changed the session")
+	}
+	f.Revoke()
+	n := f.Exchanged()
+	for range 3 {
+		a.account.Token(context.Background(), "default", nil)
+	}
+	if got := f.Exchanged() - n; got != 1 {
+		t.Errorf("%d tries with a refused refresh token, want 1", got)
+	}
+}
+
+func TestLiveThroughLoopback(t *testing.T) {
+	f, a := testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))
+	a.signIn(f, "default")
+	dial, host := a.addr()
+	open := func(path string, protocols ...string) (*websocket.Conn, error) {
+		h := a.header()
+		h.Del(loopback.TokenHeader)
+		h.Set("Host", host)
+		d := websocket.Dialer{Subprotocols: protocols, HandshakeTimeout: 10 * time.Second}
+		c, _, err := d.Dial("ws://"+dial+path, h)
+		if err == nil {
+			c.SetReadDeadline(time.Now().Add(15 * time.Second))
+			t.Cleanup(func() { c.Close() })
+		}
+		return c, err
+	}
+	token := []string{loopback.Protocol, loopback.TokenProtocol + a.boot.Token}
+	if _, err := open("/ws/shell"); err == nil {
+		t.Error("a WebSocket opened with the cookie alone")
+	}
+	c, err := open("/forts/default/ws/sharkfin/api/v1/ws", token...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.WriteMessage(websocket.TextMessage, []byte("hi"))
+	if _, b, err := c.ReadMessage(); err != nil || string(b) != "hi" {
+		t.Errorf("proxied WebSocket: %q %v", b, err)
+	}
+	shell, err := open("/ws/shell", token...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(15 * time.Second); f.Notify(`{"type":"ping"}`) == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no notification stream within 15 s")
+		}
+	}
+	f.Notify(`{"title":"Live","id":"1"}`)
+	for {
+		_, b, err := shell.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), `"Live"`) {
+			break
+		}
+	}
+	for _, r := range f.Take() {
+		if r.Leaked || r.Cookie != "" {
+			t.Errorf("a loopback secret reached the fort: %+v", r)
+		}
+	}
+	a.Close()
+	if _, _, err := shell.ReadMessage(); err == nil {
+		t.Error("the shell's WebSocket outlived the host")
+	}
+}
+
+// TestSignInWhilePageLoads: a sign-in or -out waits for nothing that waits for it.
+func TestSignInWhilePageLoads(t *testing.T) {
+	f, a := testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))
+	f.TokenLife = 30 * time.Second // every use refreshes
+	stop, done := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					a.send("GET", "/api/services", "", a.header())
+				}
+			}
+		}()
+	}
+	go func() {
+		defer close(done)
+		for range 10 {
+			a.signIn(f, "default")
+			a.authenticated("default")
+			a.call(200, "oidc_logout", map[string]string{"fort": "default"})
+		}
+		close(stop)
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("stuck")
+	}
+}
+
+// TestSignInWithoutPylon: one that an old version of the app stored.
+func TestSignInWithoutPylon(t *testing.T) {
+	f, a := testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))
+	f.SignIn("old")
+	if err := a.db.UpsertOIDCSession(context.Background(), domain.OIDCSession{FortName: "old", ServerURL: f.URL + "/sf", SessionToken: "sf-old"}); err != nil {
+		t.Fatal(err)
+	}
+	a.want(200, strings.Replace(messages, "default", "old", 1))
+}
