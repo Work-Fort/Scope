@@ -218,7 +218,7 @@ const str = (value: unknown): string | undefined => (typeof value === 'string' &
 
 /**
  * A time in Unix milliseconds as ISO 8601 UTC. 0 and anything before it is
- * "no time": idle Allot windows report `resetsAt: 0`, which is not 1970.
+ * "no time": idle Supply Depot windows report `resetsAt: 0`, which is not 1970.
  */
 function isoUtc(value: bigint | undefined): string | undefined {
   if (value === undefined || value <= 0n) return undefined;
@@ -233,7 +233,7 @@ function formatPercent(value: number | undefined): string | undefined {
   return `${Math.round(value * 10) / 10}%`;
 }
 
-/** Plain markdown summary of an Allot `/v1/pools` response, readable in CLI/MCP. */
+/** Plain markdown summary of a Supply Depot `/v1/pools` response, readable in CLI/MCP. */
 export function quotasMarkdown(data: unknown): string {
   const lines = ['**Subscription quotas**'];
   const raw = isObject(data) && Array.isArray(data.pools) ? data.pools.filter(isObject) : [];
@@ -265,7 +265,7 @@ export function quotasMarkdown(data: unknown): string {
   return lines.join('\n');
 }
 
-/** When Allot answered; the pools themselves are decoded one by one. */
+/** When Supply Depot answered; the pools themselves are decoded one by one. */
 function poolsReadAt(data: unknown): string | undefined {
   try {
     return isObject(data) ? isoUtc(decodeWire(ListPoolsResponseSchema, { at: data.at }).at) : undefined;
@@ -274,17 +274,22 @@ function poolsReadAt(data: unknown): string | undefined {
   }
 }
 
+/** Supply Depot, or `allot`, its name on Forts not yet upgraded to v0.5.0. */
+const quotaService = (list: ServiceInfo[]): ServiceInfo | undefined =>
+  connected(list, 'supply-depot') ?? connected(list, 'allot');
+
 const quotas: CommandDef = {
   descriptor: {
     name: 'quotas',
     description: 'Show subscription pool quotas and pacing',
     usage: '/quotas [--share]',
-    service: 'allot',
+    service: 'supply-depot',
   },
-  // Allot has no UI in GA, so only connectivity gates the command.
-  available: (list) => !!connected(list, 'allot'),
+  // The command works without the service's UI, so only connectivity gates it.
+  available: (list) => !!quotaService(list),
   async execute(_args, fort, list, signal) {
-    const res = await getJson(`${apiBase(fort, 'allot')}/pools`, 'Allot', signal);
+    const svc = quotaService(list);
+    const res = await getJson(`${apiBase(fort, svc?.name ?? 'supply-depot')}/pools`, 'Supply Depot', signal);
     if (!res.ok) return res;
     const data = res.body;
     const result: SlashCommandResult = {
@@ -296,9 +301,8 @@ const quotas: CommandDef = {
       markdown: quotasMarkdown(data),
       shareable: true,
     };
-    const svc = connected(list, 'allot');
     if (svc?.ui === true) {
-      const route = entityRoute(svc.route || '/allot', fort);
+      const route = entityRoute(svc.route || '/quotas', fort);
       if (route) result.route = route;
     }
     return result;

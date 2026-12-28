@@ -129,7 +129,7 @@ jobs:
           # Apple Silicon and Intel macOS is cross-compiled (check only), so
           # the job only waits for a single scarce macOS runner.
           - name: macos
-            runner: macos-15
+            runner: blacksmith-6vcpu-macos-15
             targets: aarch64-apple-darwin,x86_64-apple-darwin
             test_target: aarch64-apple-darwin
             check_target: x86_64-apple-darwin
@@ -239,6 +239,8 @@ jobs:
         env:
           SCOPE_RUST_SERVER: ${{ github.workspace }}/target/debug/scope-server
         run: bash .mise/tasks/test-go-scope
+      - name: Demo fort for the store pictures
+        run: bash .mise/tasks/test-demo-fort
 
   go-desktop:
     name: Go desktop WebView host (${{ matrix.name }})
@@ -249,7 +251,7 @@ jobs:
       matrix:
         include:
           - { name: linux, runner: ubuntu-24.04 }
-          - { name: macos, runner: macos-15 }
+          - { name: macos, runner: blacksmith-6vcpu-macos-15 }
           - { name: windows, runner: windows-latest }
     steps:
       - uses: actions/checkout@v6

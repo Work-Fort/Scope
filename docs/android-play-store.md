@@ -358,6 +358,7 @@ automated tests.
 - [ ] Everything under [Before submitting](#before-submitting)
 
 Screenshots must show sample data only: no real names, messages or internal addresses.
+[play-store-screenshots.md](play-store-screenshots.md) has the build, the demo fort and the steps.
 
 ## References
 

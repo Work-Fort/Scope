@@ -555,11 +555,21 @@ fn a_job_that_can_run_anything_is_pointed_out() {
     let m = Machine::new();
     let installer = m.program("workfort-sudo-approver", "true");
     let docker = m.program("docker", "true");
+    let shutdown = m.program("shutdown", "true");
     let mut admin = m.connect(ANN);
-    for (program, why) in [
-        ("/bin/sh", "is a shell or interpreter"),
-        (&docker, "docker can start other programs"),
-        (&installer, "can change which jobs run as root"),
+    for (program, start, why) in [
+        ("/bin/sh", "The job's program ", "is a shell or interpreter"),
+        (&shutdown, "In the job: ", "powers off the machine"),
+        (
+            &docker,
+            "The job's program ",
+            "docker can start other programs",
+        ),
+        (
+            &installer,
+            "The job's program ",
+            "can change which jobs run as root",
+        ),
     ] {
         let script = job_script(&installer, program);
         m.connect(BOT)
@@ -569,7 +579,7 @@ fn a_job_that_can_run_anything_is_pointed_out() {
         assert!(warnings[0].as_str().unwrap().contains("without asking"));
         let second = warnings[1].as_str().unwrap();
         assert!(
-            second.starts_with("The job's program ") && second.contains(why),
+            second.starts_with(start) && second.contains(why),
             "{second}"
         );
     }

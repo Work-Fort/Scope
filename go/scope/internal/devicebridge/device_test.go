@@ -271,7 +271,7 @@ func TestSwitchClearsStatusAndLateWritesDoNotUndoIt(t *testing.T) {
 	publish := func() {
 		s.change(func(st *Status) {
 			d := deviceRow("scope-dev", true)
-			d.Streaming = true
+			d.tunneled = true
 			st.Connection, st.Error, st.Devices = Connected, ptr("late"), []DeviceStatus{d}
 		})
 	}

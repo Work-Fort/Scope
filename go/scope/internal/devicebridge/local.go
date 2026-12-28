@@ -15,16 +15,6 @@ import (
 // Without it nothing listens.
 const ListenEnv = "WORKFORT_DEVICE_BRIDGE_LISTEN"
 
-func (b *Bridge) setStreaming(id string, streaming bool) {
-	b.shared.change(func(st *Status) {
-		for i := range st.Devices {
-			if st.Devices[i].LocalID == id {
-				st.Devices[i].Streaming = streaming
-			}
-		}
-	})
-}
-
 // openFree opens the first phone without a stream.
 func (b *Bridge) openFree(ctx context.Context) (string, Link) {
 	devices, _ := b.transport.List()
@@ -53,8 +43,8 @@ func (b *Bridge) relay(ctx context.Context, tcp net.Conn) {
 	cut := func() { link.Close(); tcp.Close() }
 	defer context.AfterFunc(ctx, cut)()
 	b.shared.setHeld(id, false)
-	b.setStreaming(id, true)
-	defer b.setStreaming(id, false)
+	b.shared.addLocal(id, 1)
+	defer b.shared.addLocal(id, -1)
 
 	var toPhone sync.WaitGroup
 	toPhone.Go(func() {

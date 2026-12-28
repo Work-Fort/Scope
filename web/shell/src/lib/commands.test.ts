@@ -98,7 +98,7 @@ let routes: Record<string, Handler>;
 
 beforeEach(() => {
   state.fort = 'home';
-  state.services = [svc('allot', { ui: false }), svc('flow')];
+  state.services = [svc('supply-depot', { ui: false }), svc('flow')];
   state.listeners.clear();
   navigate.mockReset();
   clearCommandCaches();
@@ -134,14 +134,14 @@ describe('installCommandBridge', () => {
 });
 
 describe('list', () => {
-  it('lists help, quotas (allot without UI), the flow portals (flow with UI) and armory', async () => {
+  it('lists help, quotas (supply-depot without UI), the flow portals (flow with UI) and armory', async () => {
     const list = await listCommands();
     expect(list.map((c) => c.name)).toEqual(['help', 'quotas', 'workitem', 'milestone', 'armory']);
     expect(list[1]).toEqual({
       name: 'quotas',
       description: 'Show subscription pool quotas and pacing',
       usage: '/quotas [--share]',
-      service: 'allot',
+      service: 'supply-depot',
     });
     expect(list[2]).toEqual({
       name: 'workitem',
@@ -155,12 +155,12 @@ describe('list', () => {
   });
 
   it('hides commands whose service is disconnected or disabled', async () => {
-    state.services = [svc('allot', { connected: false }), svc('flow', { enabled: false })];
+    state.services = [svc('supply-depot', { connected: false }), svc('flow', { enabled: false })];
     expect(await names()).toEqual(['help', 'armory']);
   });
 
   it('requires flow to have a UI', async () => {
-    state.services = [svc('allot', { ui: false }), svc('flow', { ui: false })];
+    state.services = [svc('supply-depot', { ui: false }), svc('flow', { ui: false })];
     expect(await names()).toEqual(['help', 'quotas', 'armory']);
   });
 
@@ -173,7 +173,7 @@ describe('list', () => {
 
   it('fetches the services of another fort', async () => {
     routes['/forts/other/api/services'] = () =>
-      json({ fort: 'other', services: [{ name: 'allot', label: 'Allot', route: '/allot', ui: false, connected: true }] });
+      json({ fort: 'other', services: [{ name: 'supply-depot', label: 'Supply Depot', route: '/quotas', ui: false, connected: true }] });
     expect(await names({ fort: 'other' })).toEqual(['help', 'quotas', 'armory']);
   });
 });
@@ -212,7 +212,7 @@ describe('/help', () => {
 });
 
 describe('/quotas', () => {
-  const URL = '/forts/home/api/allot/v1/pools';
+  const URL = '/forts/home/api/supply-depot/v1/pools';
 
   it('returns the pools unchanged, with fetchedAt and a markdown fallback', async () => {
     routes[URL] = () => json(POOLS);
@@ -229,11 +229,31 @@ describe('/quotas', () => {
     expect(urls()).toEqual([URL]);
   });
 
-  it('includes the route only when allot has a UI', async () => {
-    state.services = [svc('allot', { ui: true, route: '/allot' })];
+  it('links to /quotas when supply-depot has a UI', async () => {
     routes[URL] = () => json(POOLS);
-    const res = (await executeCommand('quotas', '')) as { route?: string };
-    expect(res.route).toBe('/forts/home/allot');
+    for (const route of ['/quotas', undefined]) {
+      state.services = [svc('supply-depot', { route })];
+      expect(await executeCommand('quotas', '')).toMatchObject({ ok: true, route: '/forts/home/quotas' });
+    }
+    expect(urls()).toEqual([URL, URL]);
+  });
+
+  it('falls back to allot on forts that only have the legacy service', async () => {
+    const legacy = '/forts/home/api/allot/v1/pools';
+    routes[legacy] = () => json(POOLS);
+    for (const services of [[svc('allot')], [svc('supply-depot', { connected: false }), svc('allot')]]) {
+      state.services = services;
+      expect(await names()).toContain('quotas');
+      expect(await executeCommand('quotas', '')).toMatchObject({ ok: true, kind: 'quotas', route: '/forts/home/allot' });
+    }
+    expect(urls()).toEqual([legacy, legacy]);
+  });
+
+  it('prefers supply-depot when both are connected', async () => {
+    state.services = [svc('allot'), svc('supply-depot', { route: '/quotas' })];
+    routes[URL] = () => json(POOLS);
+    expect(await executeCommand('quotas', '')).toMatchObject({ ok: true, route: '/forts/home/quotas' });
+    expect(urls()).toEqual([URL]);
   });
 
   it('falls back to now when at is missing or invalid', async () => {
@@ -267,9 +287,12 @@ describe('/quotas', () => {
     expect(await executeCommand('quotas', '')).toMatchObject({ ok: false, code: 'failed' });
   });
 
-  it('is unavailable when allot is disconnected', async () => {
-    state.services = [svc('allot', { connected: false })];
-    expect(await executeCommand('quotas', '')).toMatchObject({ ok: false, code: 'unavailable' });
+  it('is unavailable when neither supply-depot nor allot is connected', async () => {
+    for (const services of [[], [svc('supply-depot', { connected: false }), svc('allot', { connected: false })]]) {
+      state.services = services;
+      expect(await names()).not.toContain('quotas');
+      expect(await executeCommand('quotas', '')).toMatchObject({ ok: false, code: 'unavailable' });
+    }
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -285,8 +308,8 @@ describe('/quotas', () => {
 
   it('uses ctx.fort', async () => {
     routes['/forts/ox/api/services'] = () =>
-      json({ fort: 'ox', services: [{ name: 'allot', label: 'Allot', route: '/allot', ui: false, connected: true }] });
-    routes['/forts/ox/api/allot/v1/pools'] = () => json(POOLS);
+      json({ fort: 'ox', services: [{ name: 'supply-depot', label: 'Supply Depot', route: '/quotas', ui: false, connected: true }] });
+    routes['/forts/ox/api/supply-depot/v1/pools'] = () => json(POOLS);
     expect(await executeCommand('quotas', '', { fort: ' ox ' })).toMatchObject({ ok: true, kind: 'quotas' });
   });
 });
@@ -1189,7 +1212,7 @@ describe('service command manifests', () => {
 
 describe('result shareability', () => {
   it('marks quotas shareable and armory not', async () => {
-    routes['/forts/home/api/allot/v1/pools'] = () => json(POOLS);
+    routes['/forts/home/api/supply-depot/v1/pools'] = () => json(POOLS);
     expect(await executeCommand('quotas', '')).toMatchObject({ shareable: true });
     state.services = [];
     routes[DEFAULT_CATALOG_URL] = () => json(catalogOf([]));
