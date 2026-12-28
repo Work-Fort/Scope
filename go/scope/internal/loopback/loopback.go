@@ -7,7 +7,8 @@
 //
 // A request needs all of:
 //   - the exact Host, a random name under .localhost for this launch. Cookies
-//     ignore ports, so on 127.0.0.1 another local server could be sent ours;
+//     ignore ports, so on 127.0.0.1 another local server could be sent ours
+//     (macOS has to use 127.0.0.1: see hostName);
 //   - no Origin, or exactly ours, and a Sec-Fetch-Site the browser sets itself;
 //   - the session cookie (HttpOnly, SameSite=Strict), given out only for a
 //     single-use bootstrap value that native code sends as a header;
@@ -27,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -92,6 +94,20 @@ func random() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// hostName is a random name for this launch. WebKit on macOS 15 can't look up names
+// under .localhost (docs/research/arcade-localhost), so there it is the address.
+// The cookie then fits every port of 127.0.0.1, but this WebView goes to no other
+// one: the policy above and internal/webview refuse all http but our own origin,
+// and its cookies are in memory only, apart from any browser's.
+func hostName(system string) string {
+	if system == "darwin" {
+		return "127.0.0.1"
+	}
+	name := make([]byte, 16)
+	rand.Read(name)
+	return "wf-" + hex.EncodeToString(name) + ".localhost"
+}
+
 // Start listens on a port the system picks. The page may use only the commands
 // in allow.
 func Start(next http.Handler, invoke Invoke, allow ...string) (*Server, error) {
@@ -99,10 +115,8 @@ func Start(next http.Handler, invoke Invoke, allow ...string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := make([]byte, 16)
-	rand.Read(name)
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	host := "wf-" + hex.EncodeToString(name) + ".localhost:" + port
+	host := hostName(runtime.GOOS) + ":" + port
 	s := &Server{
 		host: host, origin: "http://" + host, cookie: random(), token: random(),
 		next: next, invoke: invoke, allow: allow, live: map[net.Conn]bool{},

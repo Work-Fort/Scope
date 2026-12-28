@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+//go:build desktop
+
+#include "host_linux.h"
+#include "_cgo_export.h"
+
+int wf_init(void) { return gtk_init_check(NULL, NULL); }
+
+static gboolean run(gpointer id) {
+	wfRun((uintptr_t)id);
+	return G_SOURCE_REMOVE;
+}
+
+void wf_post(uintptr_t id) { g_idle_add(run, (gpointer)id); }
+
+static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer id) {
+	if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
+		// What WebKit can't show would become a download.
+		if (!webkit_response_policy_decision_is_mime_type_supported(WEBKIT_RESPONSE_POLICY_DECISION(decision))) {
+			webkit_policy_decision_ignore(decision);
+			return TRUE;
+		}
+		return FALSE;
+	}
+	WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+	const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+	int allow = wfNavigate((uintptr_t)id, (char *)uri, webkit_navigation_action_is_user_gesture(action));
+	if (allow && type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION)
+		webkit_policy_decision_use(decision);
+	else
+		webkit_policy_decision_ignore(decision);
+	return TRUE;
+}
+
+static GtkWidget *no_window(WebKitWebView *view, WebKitNavigationAction *action, gpointer id) { return NULL; }
+
+static gboolean no_permission(WebKitWebView *view, WebKitPermissionRequest *request, gpointer id) {
+	webkit_permission_request_deny(request);
+	return TRUE;
+}
+
+static void no_download(WebKitWebContext *context, WebKitDownload *download, gpointer id) { webkit_download_cancel(download); }
+
+static void closed(GtkWidget *window, gpointer id) { wfClosed((uintptr_t)id); }
+
+wf_window wf_open(uintptr_t id, const char *title, int w, int h, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy) {
+	gpointer data = (gpointer)id;
+	// A context of its own: other cookies, other processes.
+	WebKitWebContext *context = webkit_web_context_new_ephemeral();
+	webkit_web_context_set_sandbox_enabled(context, TRUE); // before any process starts
+	g_signal_connect(context, "download-started", G_CALLBACK(no_download), data);
+
+	// A proxy of the desktop would get the page's secrets: GNOME's list of exceptions
+	// has localhost, but not the names under it. So http, which is our own server
+	// only, never uses one.
+	WebKitNetworkProxySettings *proxy = webkit_network_proxy_settings_new(NULL, NULL);
+	if (https_proxy)
+		webkit_network_proxy_settings_add_proxy_for_scheme(proxy, "https", https_proxy);
+	webkit_website_data_manager_set_network_proxy_settings(webkit_web_context_get_website_data_manager(context),
+		https_proxy ? WEBKIT_NETWORK_PROXY_MODE_CUSTOM : WEBKIT_NETWORK_PROXY_MODE_NO_PROXY, https_proxy ? proxy : NULL);
+	webkit_network_proxy_settings_free(proxy);
+
+	WebKitUserContentManager *content = webkit_user_content_manager_new();
+	WebKitUserScript *start = webkit_user_script_new(script, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+	webkit_user_content_manager_add_script(content, start);
+	webkit_user_script_unref(start);
+
+	WebKitSettings *settings = webkit_settings_new_with_settings(
+		"enable-developer-extras", FALSE,
+		"javascript-can-access-clipboard", FALSE,
+		"javascript-can-open-windows-automatically", FALSE,
+		"allow-file-access-from-file-urls", FALSE,
+		"allow-universal-access-from-file-urls", FALSE,
+		"disable-web-security", FALSE,
+		NULL);
+
+	wf_window out;
+	out.view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context, "user-content-manager", content, "settings", settings, NULL));
+	g_object_unref(settings);
+	g_object_unref(content);
+	g_object_unref(context);
+	g_signal_connect(out.view, "decide-policy", G_CALLBACK(decide), data);
+	g_signal_connect(out.view, "create", G_CALLBACK(no_window), data);
+	g_signal_connect(out.view, "permission-request", G_CALLBACK(no_permission), data);
+
+	out.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+	gtk_window_set_title(GTK_WINDOW(out.window), title);
+	gtk_window_set_default_size(GTK_WINDOW(out.window), w, h);
+	gtk_container_add(GTK_CONTAINER(out.window), GTK_WIDGET(out.view));
+	g_signal_connect(out.window, "destroy", G_CALLBACK(closed), data);
+	gtk_widget_show_all(out.window);
+
+	WebKitURIRequest *request = webkit_uri_request_new(origin);
+	soup_message_headers_replace(webkit_uri_request_get_http_headers(request), boot_header, boot);
+	webkit_web_view_load_request(out.view, request);
+	g_object_unref(request);
+	return out;
+}
+
+void wf_eval(WebKitWebView *view, const char *script) {
+	webkit_web_view_evaluate_javascript(view, script, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+void wf_close(GtkWidget *window) { gtk_widget_destroy(window); }
