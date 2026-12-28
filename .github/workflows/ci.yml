@@ -266,6 +266,9 @@ jobs:
           restore-keys: go-scope-
       - name: Build the Rust scope-server to compare with
         run: cargo build --locked -p scope-server
+      # As in the job sudo-approver.
+      - name: Let only root change the folders in PATH
+        run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
       - name: go vet and go test -race
         env:
           SCOPE_RUST_SERVER: ${{ github.workspace }}/target/debug/scope-server
