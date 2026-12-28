@@ -4,9 +4,12 @@ package host
 
 import (
 	"context"
+	"encoding/json"
+	"time"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/server"
 )
 
@@ -14,6 +17,8 @@ import (
 // itself. It holds tokens: never give it to the page, and never log it.
 type NotificationAuth struct {
 	Fort string `json:"fort"`
+	// Account is the ID of the user at Sharkfin, or "" when it isn't known.
+	Account string `json:"account"`
 	// Server and Session are Sharkfin's.
 	Server  string `json:"server_url"`
 	Session string `json:"session_token"`
@@ -45,7 +50,58 @@ func (h *Host) NotificationAuth(ctx context.Context, refused string) (*Notificat
 	if err != nil || s == nil || s.SessionToken == "" {
 		return nil, err
 	}
-	return &NotificationAuth{Fort: h.Fort, Server: s.ServerURL, Session: s.SessionToken, Token: token, Services: services}, nil
+	return &NotificationAuth{Fort: h.Fort, Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Token: token, Services: services}, nil
+}
+
+// NotificationAccount is one fort that the user is signed in to. It holds a token:
+// see NotificationAuth.
+type NotificationAccount struct {
+	Fort    string `json:"fort"`
+	Account string `json:"account"`
+	Server  string `json:"server_url"`
+	Session string `json:"session_token"`
+	// Main is the fort whose streams NotificationAuth is for.
+	Main bool `json:"main"`
+}
+
+func (NotificationAccount) String() string   { return "host.NotificationAccount{…}" }
+func (NotificationAccount) GoString() string { return "host.NotificationAccount{…}" }
+
+// NotificationAccounts are all forts that the user is signed in to, from the store
+// alone. One that isn't in the list is signed out; an error says nothing.
+func (h *Host) NotificationAccounts(ctx context.Context) ([]NotificationAccount, error) {
+	sessions, err := h.db.OIDCSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []NotificationAccount{}
+	for i := range sessions {
+		s := &sessions[i]
+		if s.SessionToken == "" || s.ServerURL == "" {
+			continue
+		}
+		out = append(out, NotificationAccount{Fort: s.FortName, Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Main: s.FortName == h.Fort})
+	}
+	return out, nil
+}
+
+// RenewSession replaces a Sharkfin session that fort refused: see account.Account.
+func (h *Host) RenewSession(ctx context.Context, fort, refused string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, renewLimit)
+	defer cancel()
+	return h.account.RenewSession(ctx, fort, refused)
+}
+
+// renewLimit: a phone that was woken has only seconds.
+const renewLimit = 8 * time.Second
+
+func accountID(s *domain.OIDCSession) string {
+	var who struct{ ID, Username string }
+	json.Unmarshal([]byte(s.IdentityJSON), &who) // empty when unreadable
+	if who.ID != "" {
+		return who.ID
+	}
+	return who.Username
 }
 
 // ApplyFrame stores a frame of a stream that native code reads, and shows it in

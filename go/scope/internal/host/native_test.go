@@ -44,7 +44,7 @@ func TestNativeCommands(t *testing.T) {
 		t.Errorf("refusal: %v", got)
 	}
 	// Neither what native code didn't name, nor what it asks of Go itself.
-	for _, c := range []string{"android_sudo_answer", "sudo_approval_answer", "notification_auth", "bootstrap", "download_link"} {
+	for _, c := range []string{"android_sudo_answer", "sudo_approval_answer", "notification_auth", "notification_accounts", "renew_session", "bootstrap", "download_link"} {
 		a.call(403, c, nil)
 	}
 	if !strings.Contains(strings.Join(a.boot.Capabilities, " "), "android_state") {
@@ -87,6 +87,50 @@ func TestNotificationAuth(t *testing.T) {
 	a.call(200, "oidc_logout", map[string]string{"fort": "default"})
 	if auth, err := a.NotificationAuth(ctx, ""); auth != nil || err != nil {
 		t.Errorf("after the sign-out: %v %v", auth, err)
+	}
+}
+
+// TestNotificationAccounts: each fort has its own session, and renewing or ending
+// one leaves the other alone.
+func TestNotificationAccounts(t *testing.T) {
+	ctx, one, two := context.Background(), testfort.New(t), testfort.New(t)
+	a, _ := phone(t)
+	if all, err := a.NotificationAccounts(ctx); err != nil || len(all) != 0 {
+		t.Fatalf("signed out: %v %v", all, err)
+	}
+	a.signIn(one, "default")
+	a.signIn(two, "two")
+	all, err := a.NotificationAccounts(ctx)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("two forts: %v %v", all, err)
+	}
+	first, second := all[0], all[1]
+	if first.Fort != "default" || !first.Main || first.Server != one.URL+"/sf" || first.Account != "u" ||
+		second.Fort != "two" || second.Main || second.Server != two.URL+"/sf" || second.Session == "" {
+		t.Error("wrong accounts")
+	}
+	if s := fmt.Sprintf("%v %+v %#v", all, second, second); strings.Contains(s, second.Session) {
+		t.Error("printing it shows a token")
+	}
+
+	if again, err := a.RenewSession(ctx, "two", "an-older-one"); err != nil || again != second.Session {
+		t.Errorf("replaced a session that nobody refused: %v", err)
+	}
+	fresh, err := a.RenewSession(ctx, "two", second.Session)
+	if err != nil || fresh == "" || fresh == second.Session {
+		t.Fatalf("not renewed: %v", err)
+	}
+	all, _ = a.NotificationAccounts(ctx)
+	if all[0].Session != first.Session || all[1].Session != fresh {
+		t.Error("the renewed session isn't the stored one, or the other fort's changed")
+	}
+
+	a.call(200, "oidc_logout", map[string]string{"fort": "two"})
+	if all, _ = a.NotificationAccounts(ctx); len(all) != 1 || all[0].Session != first.Session {
+		t.Errorf("after signing out of one: %d", len(all))
+	}
+	if _, err := a.RenewSession(ctx, "two", fresh); err == nil {
+		t.Error("renewed a session after the sign-out")
 	}
 }
 

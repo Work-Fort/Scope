@@ -66,6 +66,8 @@ type Store interface {
 
 	// OIDCSession returns nil when the fort has none.
 	OIDCSession(ctx context.Context, fort string) (*OIDCSession, error)
+	// OIDCSessions are those of all forts, also the signed-out ones, by fort name.
+	OIDCSessions(ctx context.Context) ([]OIDCSession, error)
 	UpsertOIDCSession(ctx context.Context, s OIDCSession) error
 	DeleteOIDCSession(ctx context.Context, fort string) error
 
