@@ -6,6 +6,7 @@ module does not change them, and both open the same databases.
 | Package | What it does |
 |---|---|
 | `cmd/scope-server` | the web server; same `config.yaml`, flags and environment as the Rust one |
+| `cmd/scope-android` | the library of the Android app in [`android/`](../../android/README.md): `internal/native` over JNI |
 | `internal/native` | where the desktop and mobile apps come in; like `cmd/`, it chooses the providers behind the ports |
 | `internal/domain` | Scope's own types and the storage port; standard library only |
 | `internal/server` | the shell's files, `/api`, `/forts/{fort}/api`, `/ws/shell`, notification streams, metrics |

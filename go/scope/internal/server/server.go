@@ -42,6 +42,12 @@ type Options struct {
 	// App: this is an app's private host, which has the one user's stored sign-in
 	// and any fort they are signed in to.
 	App bool
+	// OwnStreams: native code reads the notification streams (Android's service,
+	// which outlives the page) and hands their frames to ApplyFrame.
+	OwnStreams bool
+	// ServicesChanged tells native code that the main fort's services changed; nil
+	// is fine. It is called on a goroutine of its own.
+	ServicesChanged func()
 	// Lookup finds a fort's configuration. Without it, that is the store's.
 	Lookup func(ctx context.Context, name string) (domain.Fort, error)
 	// List answers /api/forts.
@@ -151,6 +157,9 @@ func (s *Server) refresh(ctx context.Context, fort, token string) {
 	}
 	if changed && fort == s.Fort {
 		s.hub.services(d.Services())
+		if s.ServicesChanged != nil {
+			go s.ServicesChanged()
+		}
 	}
 }
 

@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.workfort.app
+
+import java.net.URI
+import java.net.URISyntaxException
+import java.net.URLDecoder
+
+/** Where a link of the page goes. Plain Kotlin, for unit tests. */
+object PageRules {
+    enum class Action {
+        /** The WebView loads it: the shell's own pages. */
+        Load,
+
+        /** A file of a service or of its storage. */
+        Download,
+
+        /** The system's browser or mail app. */
+        Leave,
+        Refuse,
+    }
+
+    private val SERVICE_FILE = Regex("^/forts/[^/]+/api/.+")
+
+    /** [origin] is the page's: `http://wf-….localhost:<port>`. */
+    fun navigation(origin: String, url: String): Action {
+        val uri = parse(url) ?: return Action.Refuse
+        if (isOwn(origin, uri)) {
+            return if (SERVICE_FILE.matches(uri.rawPath.orEmpty())) Action.Download else Action.Load
+        }
+        return leaving(url)
+    }
+
+    /** For a link out of the app. */
+    fun leaving(url: String): Action {
+        val uri = parse(url) ?: return Action.Refuse
+        return when {
+            isAttachment(uri) -> Action.Download
+            ExternalLinks.isOpenable(uri.scheme, uri.host) && !uri.host.orEmpty().endsWith(".localhost", ignoreCase = true) -> Action.Leave
+            else -> Action.Refuse
+        }
+    }
+
+    fun isWeb(url: String): Boolean =
+        parse(url)?.scheme?.lowercase() in setOf("http", "https") && leaving(url) != Action.Refuse
+
+    fun isOwn(origin: String, url: String): Boolean = parse(url)?.let { isOwn(origin, it) } ?: false
+
+    private fun isOwn(origin: String, uri: URI): Boolean =
+        uri.rawUserInfo == null && "${uri.scheme}://${uri.rawAuthority}" == origin
+
+    /** The part of an own address that Go gets: path and query. */
+    fun pathOf(url: String): String? = parse(url)?.let { it.rawPath + (it.rawQuery?.let { q -> "?$q" } ?: "") }
+
+    /** The storage's signed link to a file that is to be saved, and not shown. */
+    private fun isAttachment(uri: URI): Boolean = uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrEmpty() &&
+        disposition(uri)?.trim()?.startsWith("attachment", ignoreCase = true) == true
+
+    /** `Content-Disposition` that a signed S3 or R2 link asks its storage for. */
+    fun disposition(url: String): String? = parse(url)?.let(::disposition)
+
+    private fun disposition(uri: URI): String? = uri.rawQuery?.split('&')
+        ?.firstOrNull { it.substringBefore('=').equals("response-content-disposition", ignoreCase = true) }
+        ?.let {
+            try {
+                URLDecoder.decode(it.substringAfter('=', ""), "UTF-8")
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+
+    /** A name without folders or characters that a file system refuses. */
+    fun fileName(guess: String): String =
+        guess.substringAfterLast('/').substringAfterLast('\\')
+            .map { if (it < ' ' || it in "\"*:<>?|") '_' else it }.joinToString("")
+            .trim().trimStart('.').take(120).ifEmpty { "download" }
+
+    private fun parse(url: String): URI? = try {
+        URI(url.trim())
+    } catch (_: URISyntaxException) {
+        null
+    }
+}

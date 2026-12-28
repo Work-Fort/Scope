@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.workfort.app
+
+import android.content.Context
+import android.util.Log
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+/**
+ * Gives the notification service and [SudoApprovals] the user's tokens, straight from Go. In the
+ * Tauri app the shell's page carries them; here the page never sees one.
+ */
+object HostAuth {
+    private const val TAG = "HostAuth"
+
+    /** One at a time, so the newest tokens are the ones that stay. */
+    private val worker = Executors.newSingleThreadExecutor()
+
+    /** Asks Go for the current sign-in and passes on what changed. */
+    fun sync(context: Context) = later(context, refused = false)
+
+    /** A service refused the stored token: asks Go for another one. */
+    fun refresh(context: Context) = later(context, refused = true)
+
+    private fun later(context: Context, refused: Boolean) {
+        val app = context.applicationContext
+        worker.execute {
+            try {
+                val store = SecureSessionStore(app)
+                val args = JSONObject()
+                if (refused) args.put("refused", store.loadOidcToken().orEmpty())
+                apply(app, store, GoHost.request("notification_auth", args) as JSONObject?)
+            } catch (e: Exception) {
+                // Offline, or Go didn't start. What is stored stays.
+                Log.w(TAG, "no sign-in from Go: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun apply(app: Context, store: SecureSessionStore, auth: JSONObject?) {
+        val saved = store.load()
+        if (auth == null) {
+            if (saved == null) return
+            store.clearToken()
+            SharkfinNotificationService.stop(app)
+            SudoApprovals.authChanged(app)
+            return
+        }
+        val server = auth.getString("server_url").trim().trimEnd('/')
+        val session = auth.getString("session_token")
+        val fort = auth.getString("fort")
+        val sessionChanged = saved == null || saved.serverUrl != server || saved.sessionToken != session || saved.fortName != fort
+        if (sessionChanged) store.save(server, fort, session)
+
+        val token = auth.getString("oidc_token")
+        // Not known right now: keep the earlier ones.
+        val services = auth.optJSONArray("services")?.let { FortNotificationStreams.parseServices(it.toString()) }
+        val tokenChanged = store.loadOidcToken().orEmpty() != token
+        if (tokenChanged || (services != null && services != store.loadNotificationServices())) {
+            store.saveNotificationAuth(token, services?.let(FortNotificationStreams::servicesToJson))
+        } else if (!sessionChanged && SharkfinNotificationService.isRunning) {
+            return
+        }
+        if (sessionChanged || !SharkfinNotificationService.isRunning) {
+            SharkfinNotificationService.start(app)
+            MainActivity.askForNotifications()
+        }
+        SharkfinNotificationService.updateAuth(app)
+        SudoApprovals.authChanged(app)
+    }
+}

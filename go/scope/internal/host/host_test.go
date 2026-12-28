@@ -43,20 +43,24 @@ type app struct {
 	signed chan error
 }
 
-func launch(t *testing.T, db string) *app {
+func launch(t *testing.T, db string) *app { return launchWith(t, db, func(*Options) {}) }
+
+func launchWith(t *testing.T, db string, change func(*Options)) *app {
 	a := &app{t: t, signed: make(chan error, 1)}
 	st, err := store.Open(context.Background(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := Start(context.Background(), Options{Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}, Store: st, Identity: oidc.New(),
+	o := Options{Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}, Store: st, Identity: oidc.New(),
 		Ports: server.Ports{
 			Proxy:           proxy.New(proxy.DefaultLimits),
 			NewDiscovery:    func() server.Discovery { return discovery.New() },
 			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
 			CeremonyOrigins: wire.CeremonyOrigins,
 		},
-		SignedIn: func(_ string, err error) { a.signed <- err }, OpenURL: func(string) error { return nil }})
+		SignedIn: func(_ string, err error) { a.signed <- err }, OpenURL: func(string) error { return nil }}
+	change(&o)
+	h, err := Start(context.Background(), o)
 	if err != nil {
 		t.Fatal(err)
 	}

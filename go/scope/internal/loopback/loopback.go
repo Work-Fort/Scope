@@ -43,6 +43,9 @@ const (
 	TokenProtocol = "workfort-token."
 
 	invokePath = "/_host/invoke"
+	// maxInvoke takes the largest command: a service's 8 notification sounds of
+	// 256 KiB, in base64.
+	maxInvoke = 4 << 20
 )
 
 // csp runs only this server's scripts and lets nobody frame the page. Files and
@@ -274,7 +277,7 @@ func (s *Server) serveInvoke(w http.ResponseWriter, r *http.Request) {
 		Command string          `json:"command"`
 		Args    json.RawMessage `json:"args"`
 	}
-	if r.Method != http.MethodPost || json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&call) != nil {
+	if r.Method != http.MethodPost || json.NewDecoder(http.MaxBytesReader(w, r.Body, maxInvoke)).Decode(&call) != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}

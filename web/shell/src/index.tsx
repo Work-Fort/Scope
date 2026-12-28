@@ -14,10 +14,11 @@ import '@voidable/theme/skins/loft.css';
 import '@voidable/theme/skins/slab.css';
 import './global.css';
 import './access/access.css';
+import { loadAndroidHost } from './lib/android-host';
 import { startHost } from './lib/host';
 import { loadShellStorage } from './lib/shell-storage';
 
 // First of all: the host's requests need its token. Modules read the settings
 // as they load, so the shell itself is loaded after them.
 startHost();
-void loadShellStorage().then(() => import('./main'));
+void Promise.all([loadShellStorage(), loadAndroidHost()]).then(() => import('./main'));

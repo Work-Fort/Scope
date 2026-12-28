@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package native
+
+import (
+	"archive/zip"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
+)
+
+func apk(t *testing.T, files map[string]string) string {
+	name := filepath.Join(t.TempDir(), "base.apk")
+	f, err := os.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	z := zip.NewWriter(f)
+	for path, text := range files {
+		w, _ := z.Create(path)
+		io.WriteString(w, text)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func TestAndroid(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	t.Setenv("WORKFORT_CA_BUNDLE", "")
+	t.Setenv("TMPDIR", dir)
+	var asked []string
+	a := NewAndroid(func(method string, args []byte) ([]byte, error) {
+		asked = append(asked, method+" "+string(args))
+		return []byte(`{"seen":true}`), nil
+	})
+	c := AndroidConfig{Database: filepath.Join(dir, "scope.db"), Shell: "assets/shell", Temp: dir,
+		Package: apk(t, map[string]string{"assets/other/index.html": "no"})}
+	if err := a.Start(ctx, c); err == nil {
+		t.Fatal("started without a shell")
+	}
+	c.Package = apk(t, map[string]string{"assets/shell/index.html": "<p>shell", "assets/shell/assets/_a.js": "let a = 1",
+		"assets/sudo/sudo-approval.html": "sudo", "classes.dex": "code"})
+	for range 2 { // the activity and the service both ask for it
+		if err := a.Start(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer a.host.Close()
+
+	v, err := a.Call("bootstrap", []byte("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := v.(loopback.Bootstrap)
+	cookie := ""
+	send := func(method, path, body string, h map[string]string) (int, http.Header, string) {
+		t.Helper()
+		host := strings.TrimPrefix(b.Origin, "http://")
+		r, _ := http.NewRequest(method, "http://127.0.0.1"+host[strings.LastIndex(host, ":"):]+path, strings.NewReader(body))
+		r.Host = host
+		r.Header.Set("Cookie", cookie)
+		for k, v := range h {
+			r.Header.Set(k, v)
+		}
+		resp, err := http.DefaultTransport.RoundTrip(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, string(out)
+	}
+	status, h, body := send("GET", "/", "", map[string]string{loopback.BootHeader: b.Boot, "Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document"})
+	if status != 200 || body != "<p>shell" {
+		t.Fatalf("the shell: %d %q", status, body)
+	}
+	policy := h.Get("Content-Security-Policy")
+	for _, want := range []string{"'wasm-unsafe-eval'", "media-src 'self' https:"} {
+		if !strings.Contains(policy, want) {
+			t.Errorf("the page may not use %s: %s", want, policy)
+		}
+	}
+	cookie, _, _ = strings.Cut(h.Get("Set-Cookie"), ";")
+	script := map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "script"}
+	if status, h, body = send("GET", "/assets/_a.js", "", script); status != 200 || body != "let a = 1" || !strings.HasPrefix(h.Get("Content-Type"), "text/javascript") {
+		t.Errorf("a script: %d %q %q", status, body, h.Get("Content-Type"))
+	}
+	script["Range"] = "bytes=4-4"
+	if status, _, body = send("GET", "/assets/_a.js", "", script); status != 206 || body != "a" {
+		t.Errorf("a part of it: %d %q", status, body)
+	}
+	for _, path := range []string{"/../sudo/sudo-approval.html", "/../../classes.dex", "/assets"} {
+		if _, _, body = send("GET", path, "", script); body == "sudo" || body == "code" {
+			t.Errorf("%s left the shell's folder: %q", path, body)
+		}
+	}
+
+	page := map[string]string{"Origin": b.Origin, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty", loopback.TokenHeader: b.Token}
+	if status, _, body = send("POST", "/_host/invoke", `{"command":"android_state"}`, page); status != 200 || !strings.Contains(body, `"seen":true`) {
+		t.Errorf("a command: %d %q", status, body)
+	}
+	if status, _, body = send("POST", "/_host/invoke", `{"command":"open_external_url","args":{"url":"https://a.example/?x=1&y=2"}}`, page); status != 200 {
+		t.Errorf("a link: %d %q", status, body)
+	}
+	if last := asked[len(asked)-1]; !strings.HasPrefix(last, "open_url ") || !strings.Contains(last, "a.example") {
+		t.Errorf("Kotlin was asked: %q", last)
+	}
+
+	if !a.ApplyFrame("sharkfin", `{"id":"7","title":"hello"}`) || !a.MarkRead("sharkfin", 7) {
+		t.Error("a notification was not stored")
+	}
+	if v, err := a.Call("notification_auth", []byte("{}")); v != nil || err != nil {
+		t.Errorf("signed out: %v %v", v, err)
+	}
+	if _, err := a.Call("anything", []byte("{}")); err == nil {
+		t.Error("an unknown method was answered")
+	}
+}
+
+// TestAndroidCommands: every service's interface can use these.
+func TestAndroidCommands(t *testing.T) {
+	for _, c := range androidCommands {
+		if !strings.HasPrefix(c, "android_") {
+			t.Errorf("%s could be taken for one of Go's or of Kotlin's own", c)
+		}
+		for _, word := range []string{"answer", "approve", "sign", "token", "secret", "pin", "auth"} {
+			if strings.Contains(strings.TrimPrefix(c, "android_"), word) {
+				t.Errorf("%s: approvals and secrets stay in native windows", c)
+			}
+		}
+	}
+	if len(androidCommands) == 0 {
+		t.Error("no commands")
+	}
+}
+
+// TestHardwareKeys: as nothing_runs_until_a_service_is_connected in Rust.
+func TestHardwareKeys(t *testing.T) {
+	a := NewAndroid(nil)
+	if got := a.HardwareKeyStatus("req_1"); got != "none" {
+		t.Errorf("before: %s", got)
+	}
+	b, _ := json.Marshal(a.HardwareKeyReview("req_1"))
+	if string(b) != `{"error":"The service didn't answer: this fort has no hardware-key requests yet.","code":"service"}` {
+		t.Errorf("review: %s", b)
+	}
+	if got := a.HardwareKeyStatus("req_1"); got != "service" {
+		t.Errorf("after: %s", got)
+	}
+	for _, id := range []string{"", "a b", "../x", strings.Repeat("a", 65)} {
+		if got := a.HardwareKeyStatus(id); got != "rejected" {
+			t.Errorf("%q: %s", id, got)
+		}
+	}
+	for i := range 1000 {
+		a.HardwareKeyReview(strings.Repeat("r", 1+i%64) + "_")
+	}
+}

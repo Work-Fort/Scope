@@ -26,7 +26,9 @@ const (
 // shells and notification streams.
 func (s *Server) Run(ctx context.Context) {
 	defer s.users.close()
-	s.users.startLocal()
+	if !s.OwnStreams {
+		s.users.startLocal()
+	}
 	for {
 		every := localPoll
 		if f, err := s.Lookup(ctx, s.Fort); err == nil {
