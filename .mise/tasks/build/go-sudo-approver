@@ -26,5 +26,8 @@ done
 install -Dm644 packaging/sudo-approver/workfort-sudo-approver.service "$dir/usr/lib/systemd/system/workfort-sudo-approver.service"
 install -Dm644 packaging/sudo-approver/sudo-approver.example.toml "$dir/usr/share/doc/workfort/sudo-approver.example.toml"
 install -Dm644 docs/sudo-approver.md "$dir/usr/share/doc/workfort/sudo-approver.md"
+for file in LICENSE.md THIRD-PARTY-NOTICES.txt; do
+  install -Dm644 "$file" "$dir/usr/share/licenses/workfort/$file"
+done
 tar -C "$work" --owner=0 --group=0 -cJf "$out/$name.tar.xz" "$name"
 echo "Built $out/$name.tar.xz"

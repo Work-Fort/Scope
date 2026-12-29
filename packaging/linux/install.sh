@@ -11,6 +11,7 @@ for icon in share/icons/hicolor/*/apps/workfort.png; do
   install -Dm644 "$icon" "$to/$icon"
 done
 install -Dm644 LICENSE.md "$to/share/licenses/workfort/LICENSE.md"
+install -Dm644 THIRD-PARTY-NOTICES.txt "$to/share/licenses/workfort/THIRD-PARTY-NOTICES.txt"
 if [ -d "${DESTDIR:-}/etc/apparmor.d" ]; then
   install -m644 apparmor/workfort "${DESTDIR:-}/etc/apparmor.d/workfort"
   # An AppArmor before 4.0 doesn't know the rule, and has no such restriction.

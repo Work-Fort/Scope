@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import solid from '@solidjs/vite-plugin';
 import UnoCSS from 'unocss/vite';
@@ -14,12 +16,22 @@ const leaveOutGrammars = (): Plugin => ({
   load: (id) => (/\/(diff|html|toml|yaml)\.grammar\.js$/.test(id) ? 'export default null' : undefined),
 });
 
+/** The licenses of what the programs contain, at /THIRD-PARTY-NOTICES.txt: so every program with the shell has them. */
+const thirdPartyNotices = (): Plugin => ({
+  name: 'third-party-notices',
+  generateBundle() {
+    const source = readFileSync(fileURLToPath(new URL('../../THIRD-PARTY-NOTICES.txt', import.meta.url)));
+    this.emitFile({ type: 'asset', fileName: 'THIRD-PARTY-NOTICES.txt', source });
+  },
+});
+
 export default defineConfig({
   // Scope and shell library versions for Settings > About.
   define: buildInfoDefines(),
   plugins: [
     UnoCSS(),
     solid(),
+    thirdPartyNotices(),
     federation({
       name: 'shell',
       remotes: {},

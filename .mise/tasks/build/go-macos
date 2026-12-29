@@ -37,7 +37,7 @@ for name in "$@"; do
   bash .mise/tasks/check/go-channel "$app/Contents/MacOS/workfort" direct "$version"
   sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
   plutil -lint "$app/Contents/Info.plist"
-  cp packaging/icons/icon.icns "$app/Contents/Resources/"
+  cp packaging/icons/icon.icns THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
   # Notarizing asks for the hardened runtime. The app needs no exception from it: pages
   # run in WebKit's own processes.
   sign --options runtime "$app"

@@ -25,6 +25,6 @@ native() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1
 installer=$out/workfort-desktop-windows-x64-setup.exe
 # -D instead of /D: Git's shell on Windows takes /D for a path.
 "${MAKENSIS:-makensis}" -V2 -WX "-DVERSION=$version" "-DEXE=$(native "$exe")" "-DICON=$(native "$PWD/packaging/icons/icon.ico")" \
-  "-DOUT=$(native "$installer")" packaging/windows/installer.nsi
+  "-DNOTICES=$(native "$PWD/THIRD-PARTY-NOTICES.txt")" "-DOUT=$(native "$installer")" packaging/windows/installer.nsi
 rm -f "$exe"
 echo "Built $installer"

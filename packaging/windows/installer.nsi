@@ -3,7 +3,7 @@
 ; Installs the desktop app for the current user, in the place of the Tauri app's
 ; installer: same folder, uninstall entry, shortcut and app ID. So it updates that app,
 ; and that installer can also go back. Built by .mise/tasks/build/go-windows with
-; VERSION, EXE, ICON and OUT. /S installs silently.
+; VERSION, EXE, ICON, NOTICES and OUT. /S installs silently.
 Unicode true
 ManifestDPIAware true
 ManifestDPIAwareness PerMonitorV2
@@ -124,6 +124,7 @@ Section
     SetErrorLevel 2
     Abort "workfort.exe can't be replaced."
   ${EndIf}
+  File "/oname=THIRD-PARTY-NOTICES.txt" "${NOTICES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortcut "$SMPROGRAMS\WorkFort.lnk" "$INSTDIR\workfort.exe"
@@ -148,6 +149,7 @@ SectionEnd
 Section Uninstall
   !insertmacro EndRunning
   Delete "$INSTDIR\workfort.exe"
+  Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\WorkFort.lnk"

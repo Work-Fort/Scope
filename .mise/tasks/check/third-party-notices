@@ -1,0 +1,265 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+//MISE description="Fail when THIRD-PARTY-NOTICES.txt isn't up to date with what the Go programs and the web shell contain; --write updates it"
+//MISE wait_for=["web:test"]
+'use strict';
+
+// Every package ships THIRD-PARTY-NOTICES.txt (packaging/README.md). It has the license texts of
+// - the Go modules that a released program links, on any system, and Go itself;
+// - the npm packages with a module in the shell's build, workers included.
+// Nothing else: no build tools, no tests, no libraries of the Android app outside Go.
+//
+//   mise run check:third-party-notices            check
+//   mise run check:third-party-notices --write    write the file again, after a dependency changed
+
+const { execFileSync, execSync } = require('node:child_process');
+const fs = require('node:fs');
+const { createRequire } = require('node:module');
+const os = require('node:os');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '../../..');
+const FILE = path.join(ROOT, 'THIRD-PARTY-NOTICES.txt');
+const SHELL = path.join(ROOT, 'web/shell');
+const LICENSE_FILE = /^(un)?(licen[cs]e|copying|copyright|notice|patents|third[-_ ]?party)/i;
+
+/**
+ * npm packages without a license file. `license` is what package.json says; another value fails, for somebody
+ * to look again. `apache` adds the text of the Apache License; `headers` are files whose first comment is a notice.
+ */
+const NO_LICENSE_FILE = {
+  '@workfort/proto': { license: 'Apache-2.0', apache: true, headers: [] },
+  '@bufbuild/protobuf': {
+    license: '(Apache-2.0 AND BSD-3-Clause)',
+    apache: true,
+    headers: ['dist/esm/index.js', 'dist/esm/wire/varint.js'],
+  },
+};
+/** The Go module whose license file has the plain text of the Apache License. */
+const APACHE_TEXT = 'github.com/Work-Fort/Proto';
+
+/** As in .mise/tasks/build, android/app/build.gradle.kts and aur/PKGBUILD. */
+const PROGRAMS = [
+  ...['amd64', 'arm64'].flatMap((arch) => [
+    ['linux', arch, '1', 'desktop,embed_web,direct_download', './cmd/scope-desktop'],
+    ['darwin', arch, '1', 'desktop,embed_web,direct_download', './cmd/scope-desktop'],
+    ['linux', arch, '0', 'embed_web', './cmd/scope-server'],
+    ['linux', arch, '1', 'embed_web', './cmd/scope-server'],
+    ['linux', arch, '1', '', './cmd/workfort-sudo-approver', './cmd/workfort-sudo-approve'],
+  ]),
+  ['windows', 'amd64', '0', 'desktop,embed_web,direct_download', './cmd/scope-desktop'],
+  ...['amd64', 'arm64', 'arm'].map((arch) => ['android', arch, '1', 'sqlite_omit_load_extension', './cmd/scope-android']),
+];
+
+const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function licenseFiles(dir) {
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((f) => f.isFile() && LICENSE_FILE.test(f.name) && !/\.(go|[cm]?[jt]s)$/.test(f.name))
+    .map((f) => path.join(dir, f.name))
+    .sort(byName);
+}
+
+/** Name and version -> license files. */
+function goModules() {
+  const cwd = path.join(ROOT, 'go/scope');
+  const found = new Map();
+  for (const [GOOS, GOARCH, CGO_ENABLED, tags, ...programs] of PROGRAMS) {
+    // -e: the shell needn't be built into internal/webdist. Other errors show below.
+    const out = execFileSync('go', ['list', '-e', '-deps', '-tags', tags, '-json=ImportPath,Dir,Standard,Module,Error', ...programs], {
+      cwd,
+      env: { ...process.env, GOOS, GOARCH, CGO_ENABLED, GOFLAGS: '' },
+      encoding: 'utf8',
+      maxBuffer: 1 << 28,
+    });
+    for (const pkg of JSON.parse(`[${out.replace(/^}\n(?={)/gm, '},\n')}]`)) {
+      if (pkg.Error && !/no matching files found/.test(pkg.Error.Err)) throw new Error(`${pkg.ImportPath}: ${pkg.Error.Err}`);
+      if (pkg.Standard || !pkg.Module || pkg.Module.Main) continue;
+      const { Path, Version, Dir } = pkg.Module;
+      const files = found.get(`${Path} ${Version}`) ?? new Set();
+      found.set(`${Path} ${Version}`, files);
+      // A package can have a license of its own, in its folder or one above.
+      for (let dir = pkg.Dir; ; dir = path.dirname(dir)) {
+        for (const file of licenseFiles(dir)) files.add(file);
+        if (dir === Dir) break;
+      }
+    }
+  }
+  const goroot = execFileSync('go', ['env', 'GOROOT'], { cwd, encoding: 'utf8' }).trim();
+  // Without a version: any Go of the 1.26 series may build a release.
+  found.set('Go standard library and runtime', new Set(licenseFiles(goroot)));
+  return found;
+}
+
+/** The folder of the npm package that a module of the build is from, or undefined for the shell's own. */
+function packageDir(id, tools) {
+  const file = id.replace(/^\0/, '').replace(/\?.*$/, '');
+  // Code that the build tools add has no file.
+  if (/^rolldown\//.test(file)) return tools('rolldown');
+  if (/^vite\//.test(file)) return tools('vite');
+  if (/^virtual:mf/.test(file)) return tools('@module-federation/vite');
+  const inPackage = /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(file);
+  if (inPackage) return inPackage[1];
+  if (path.resolve(file).startsWith(SHELL + path.sep)) return undefined;
+  throw new Error(`the build has a module of unknown origin: ${JSON.stringify(id)}`);
+}
+
+async function npmPackages(go) {
+  const fromShell = createRequire(path.join(SHELL, 'package.json'));
+  const packageOf = (require, name) => {
+    let dir = path.dirname(require.resolve(name));
+    while (!fs.existsSync(path.join(dir, 'package.json')) || JSON.parse(fs.readFileSync(path.join(dir, 'package.json'))).name !== name) {
+      if (dir === path.dirname(dir)) throw new Error(`no package.json of ${name}`);
+      dir = path.dirname(dir);
+    }
+    return dir;
+  };
+  const viteDir = packageOf(fromShell, 'vite');
+  const tools = (name) => (name === 'rolldown' ? packageOf(createRequire(path.join(viteDir, 'package.json')), name) : packageOf(fromShell, name));
+
+  const vite = await import(require('node:url').pathToFileURL(path.join(viteDir, 'dist/node/index.js')).href);
+  const ids = new Set();
+  const grammars = new Set();
+  const collect = {
+    name: 'collect-modules',
+    generateBundle(_, bundle) {
+      for (const out of Object.values(bundle)) {
+        if (out.type !== 'chunk') continue;
+        for (const id of out.moduleIds) {
+          ids.add(id);
+          const grammar = /[\\/]([\w-]+)\.grammar\.js$/.exec(id)?.[1];
+          // vite.config.ts makes some of them `export default null`.
+          if (grammar && this.getModuleInfo(id).code?.trim() !== 'export default null') grammars.add(grammar);
+        }
+      }
+    },
+  };
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notices-'));
+  const cwd = process.cwd();
+  try {
+    process.chdir(SHELL);
+    process.env.NODE_ENV = 'production';
+    const { config } = await vite.loadConfigFromFile({ command: 'build', mode: 'production' });
+    const workerPlugins = config.worker?.plugins ?? (() => []);
+    await vite.build({
+      ...config,
+      configFile: false,
+      logLevel: 'error',
+      plugins: [...config.plugins, collect],
+      worker: { ...config.worker, plugins: () => [...workerPlugins(), collect] },
+      build: { ...config.build, outDir, emptyOutDir: true },
+    });
+  } finally {
+    process.chdir(cwd);
+    fs.rmSync(outDir, { recursive: true });
+  }
+
+  const found = new Map();
+  for (const id of ids) {
+    const dir = packageDir(id, tools);
+    if (!dir) continue;
+    const { name, version, license } = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    const files = licenseFiles(dir);
+    const known = NO_LICENSE_FILE[name];
+    if (!files.length && known?.license === license) {
+      if (known.apache) files.push(...[...go].find(([module]) => module.startsWith(`${APACHE_TEXT} `))[1]);
+      files.push(...known.headers.map((file) => path.join(dir, file)));
+    }
+    found.set(`${name} ${version}`, new Set(files));
+  }
+  // Else this looks in the wrong places.
+  for (const name of ['solid-js', '@voidable/highlight', '@shikijs/engine-javascript', 'vite']) {
+    if (![...found.keys()].some((k) => k.startsWith(`${name} `))) throw new Error(`${name} isn't in the build`);
+  }
+  if (!grammars.has('shellscript')) throw new Error('no grammars in the build');
+  return { npm: found, grammars };
+}
+
+function text(component, file, grammars) {
+  let s = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  // The build tools list what they themselves are made of. Only their own few lines are in the shell.
+  if (/^vite /.test(component)) s = s.replace(/^# Licenses of bundled dependencies\n[^]*/m, '');
+  if (/^@voidable\/highlight /.test(component) && /^third/i.test(path.basename(file))) {
+    // One section for each source of grammars; without those that the shell is built without.
+    s = s
+      .split(/^={20,}\n(?=Grammars:)/m)
+      .filter((section) => {
+        const names = /^Grammars:(.*)/.exec(section)?.[1].split(',');
+        return !names || names.some((name) => grammars.has(name.trim()));
+      })
+      .join(`${'='.repeat(72)}\n`);
+  }
+  if (/\.js$/.test(file)) {
+    const header = /^(?:\/\/.*\n)+/.exec(s)?.[0];
+    if (!header || !/copyright/i.test(header)) throw new Error(`${file} doesn't begin with a copyright notice any more`);
+    s = header.replace(/^\/\/ ?/gm, '');
+  }
+  return s.replace(/[ \t]+$/gm, '').replace(/^\n+|\n+$/g, '');
+}
+
+function render(go, npm, grammars) {
+  const texts = new Map();
+  const without = [...go, ...npm].filter(([, files]) => !files.size).map(([component]) => component);
+  if (without.length) throw new Error(`no license file: ${without.join(', ')}. Find the license, then teach this script about it`);
+  for (const [component, files] of [...go, ...npm]) {
+    for (const file of files) {
+      if (/^rolldown /.test(component) && /^third/i.test(path.basename(file))) continue; // as for vite in text()
+      const t = text(component, file, grammars);
+      if (!texts.has(t)) texts.set(t, new Set());
+      texts.get(t).add(component);
+    }
+  }
+  const list = (m) => [...m.keys()].sort(byName).map((c) => `  ${c}`).join('\n');
+  const line = '='.repeat(80);
+  const sections = [...texts]
+    .map(([t, users]) => [[...users].sort(byName).join('\n'), t])
+    .sort((a, b) => byName(a[0], b[0]) || byName(a[1], b[1]))
+    .map(([users, t]) => `${line}\n${users}\n${'-'.repeat(80)}\n\n${t}\n`);
+  return `THIRD-PARTY NOTICES OF THE WORKFORT APPLICATION
+
+The WorkFort application is licensed under the Apache License 2.0. Its programs
+also contain the software listed here, under the licenses that follow. Not every
+program contains all of it.
+
+In the programs:
+
+${list(go)}
+
+In the web interface:
+
+${list(npm)}
+
+${sections.join('\n')}`;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  if (args.some((a) => a !== '--write')) throw new Error('usage: third-party-notices [--write]');
+  if (!fs.existsSync(path.join(SHELL, 'node_modules'))) {
+    execSync('pnpm install --frozen-lockfile', { cwd: path.join(ROOT, 'web'), stdio: 'inherit' });
+  }
+  const go = goModules();
+  const { npm, grammars } = await npmPackages(go);
+  const want = render(go, npm, grammars);
+  const name = path.basename(FILE);
+  if (args.includes('--write')) {
+    fs.writeFileSync(FILE, want);
+    console.log(`wrote ${name}: ${go.size} Go modules, ${npm.size} npm packages`);
+    return;
+  }
+  const have = fs.existsSync(FILE) ? fs.readFileSync(FILE, 'utf8') : '';
+  if (have !== want) {
+    const lines = (s) => new Set(s.split('\n'));
+    const [a, b] = [lines(have), lines(want)];
+    for (const l of a) if (!b.has(l)) console.error(`- ${l}`);
+    for (const l of b) if (!a.has(l)) console.error(`+ ${l}`);
+    throw new Error(`${name} is out of date. Run: mise run check:third-party-notices --write`);
+  }
+  console.log(`ok: ${name} covers ${go.size} Go modules and ${npm.size} npm packages`);
+}
+
+main().catch((err) => {
+  console.error(err.message);
+  process.exit(1);
+});

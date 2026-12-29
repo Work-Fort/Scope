@@ -72,4 +72,5 @@ desktop installers are built and signed.
 
 ## License
 
-Apache License 2.0; see [`LICENSE.md`](LICENSE.md).
+Apache License 2.0; see [`LICENSE.md`](LICENSE.md). The licenses of the Go modules
+and npm packages in the programs are in [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt).

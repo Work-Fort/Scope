@@ -12,6 +12,11 @@ These are the packages that ship. `.github/workflows/go-packages.yml` builds the
 | `build:go-android-play` | any, with the Android SDK | `workfort-play.aab` for Google Play | no |
 | `aur/PKGBUILD` | Arch | the `workfort` package | no |
 
+Every package has `THIRD-PARTY-NOTICES.txt`, the licenses of the Go modules and npm packages inside: next to the program or in
+`share/licenses/workfort`, and in the shell (`/THIRD-PARTY-NOTICES.txt`), which is how the Android app and the server have it. A release also has it
+as `workfort-third-party-notices.txt`. After a dependency changed, run `mise run check:third-party-notices --write` and commit the file; CI fails if it is
+out of date. It doesn't cover the Android app's Java and Kotlin libraries.
+
 "Updates itself" is the build tag `direct_download`. Without it the app doesn't look for releases; it only offers a restart after its program file was replaced. `check:go-channel` checks a built program.
 
 The macOS app has no USB device bridge: no request for it, no setting and no tray entry. The tag `macos_device_bridge` builds it in, but its USB
