@@ -380,6 +380,13 @@ class RemoteApprovalTest {
     }
 
     @Test
+    fun theWindowsPolicyAllowsOnlyItsOwnScriptsAndWorkers() {
+        val policy = SudoPage.POLICY.split("; ")
+        for (rule in listOf("default-src 'none'", "script-src 'self'", "worker-src 'self'")) assertTrue(rule, rule in policy)
+        for (source in listOf("blob:", "https:", "unsafe-eval")) assertFalse(source, SudoPage.POLICY.contains(source))
+    }
+
+    @Test
     fun theStreamAsksForDismissalsWithoutDelay() {
         val url = NotificationProtocol.buildStreamUrl("wss://f/v1/notifications/subscribe", null, delaySec = null, dismiss = true)
         assertTrue(url.contains("dismiss=true"))

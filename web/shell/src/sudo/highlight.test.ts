@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import { paint, type Span } from './highlight';
-import { blocks } from './reveal';
-import { scriptLanguage, spansOf } from './spans';
+import { blocks, commandLine } from './reveal';
+import { commandSpans, scriptLanguage, spansOf } from './spans';
 
+const by = (executable: string) => ({ executable, argv: [executable] });
 const shown = (pieces: { text: string }[][]) => pieces.flat().map((p) => p.text).join('');
 
 describe('scriptLanguage', () => {
@@ -20,7 +21,30 @@ describe('scriptLanguage', () => {
       ['#!/usr/bin/awk -f\n', '/usr/bin/awk', null],
       ['echo no first line\n', '/opt/tool', null],
     ];
-    for (const [script, executable, language] of cases) expect(scriptLanguage(script, executable), script).toBe(language);
+    for (const [script, executable, language] of cases) expect(scriptLanguage(script, by(executable)), script).toBe(language);
+  });
+
+  it('goes by the file name and by what a wrapper runs when there is no #! line', () => {
+    const cases: [string[], string | null][] = [
+      ...Object.entries({
+        sh: 'sh', bash: 'bash', zsh: 'zsh', fish: 'fish', py: 'python', js: 'javascript', ts: 'typescript',
+        go: 'go', rs: 'rust', rb: 'ruby', php: null, yaml: null, txt: null,
+      }).map(([ending, language]): [string[], string | null] => [[`/srv/my tools/run.${ending}`], language]),
+      [['/usr/bin/node', '/srv/run'], 'javascript'],
+      [['/usr/bin/env', 'python3', '/srv/run'], 'python'],
+      [['/usr/bin/env', '-i', 'A=run.py', '/usr/bin/fish', '/srv/run.sh'], 'fish'],
+      [['/usr/bin/timeout', '30', '/srv/run.rb'], 'ruby'],
+      [['/usr/bin/env', 'VAR=1', '/opt/tool'], null],
+      [['/usr/bin/env'], null],
+      // Not a wrapper: its arguments say nothing about the script.
+      [['/opt/tool', '/srv/run.py'], null],
+    ];
+    for (const [argv, language] of cases) {
+      expect(scriptLanguage('echo\n', { executable: argv[0], argv }), argv.join(' ')).toBe(language);
+    }
+    // A link, called by another name than its file's.
+    expect(scriptLanguage('echo\n', { executable: '/srv/current', argv: ['/srv/run.sh'] })).toBe('sh');
+    expect(scriptLanguage('#!/bin/bash\n', by('/srv/run.py'))).toBe('bash');
   });
 });
 
@@ -37,12 +61,28 @@ describe('paint', () => {
   it('shows exactly what the plain text shows, in colours', async () => {
     for (const [language, script] of SCRIPTS) {
       const plain = blocks(script, 'text');
-      const spans = (await spansOf(script, language))!;
+      const spans = (await spansOf(script, by(language)))!;
       expect(spans.reduce((n, [length]) => n + length, 0)).toBe(script.length);
       const painted = paint(plain, spans)!;
       expect(painted.map((b) => shown([b]))).toEqual(plain.map((b) => shown([b])));
       expect(painted.flat().filter((p) => p.hidden)).toEqual(plain.flat().filter((p) => p.hidden));
       expect(new Set(painted.flat().map((p) => p.kind)).size, language).toBeGreaterThan(2);
+    }
+  });
+
+  it('shows exactly what the plain command shows, in colours', async () => {
+    const commands = [
+      ['/usr/bin/systemctl', 'restart', 'nginx', '--now'],
+      ['/usr/bin/bash', '-c', 'for f in *; do\n\techo "$f" # \u202enote\r\ndone', "it's", '', 'שלום'],
+      ['/usr/bin/echo', "never 'closed", '<<EOF\n<b>x</b>', '\u200b'.repeat(500), '#!/usr/bin/python3\n🙂'],
+    ];
+    for (const argv of commands) {
+      const text = commandLine(argv);
+      const plain = blocks(text, 'line');
+      const painted = paint(plain, (await commandSpans(text))!)!;
+      expect(painted.map((b) => shown([b]))).toEqual(plain.map((b) => shown([b])));
+      expect(painted.flat().filter((p) => p.hidden)).toEqual(plain.flat().filter((p) => p.hidden));
+      expect(painted.flat().some((p) => p.kind), text).toBe(true);
     }
   });
 
@@ -55,7 +95,7 @@ describe('paint', () => {
       ['python', 'if True: print("text") # note'],
     ];
     for (const [language, script] of cases) {
-      const pieces = paint(blocks(script, 'text'), (await spansOf(script, language))!)!.flat();
+      const pieces = paint(blocks(script, 'text'), (await spansOf(script, by(language)))!)!.flat();
       const of = (kind: string) => pieces.filter((p) => p.kind === kind).map((p) => p.text).join('|');
       expect(of('keyword'), language).toContain('if');
       expect(of('string'), language).toContain('text');
@@ -64,7 +104,7 @@ describe('paint', () => {
   });
 
   it('leaves a script of very many pieces plain', async () => {
-    expect(await spansOf('#!/bin/bash\n' + 'a;"b";\n'.repeat(14_000), '/usr/bin/bash')).toBeNull();
+    expect(await spansOf('#!/bin/bash\n' + 'a;"b";\n'.repeat(14_000), by('/usr/bin/bash'))).toBeNull();
   });
 
   it('refuses spans of another text', () => {
