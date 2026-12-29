@@ -24,9 +24,11 @@ import { matchesWords } from '../lib/hosted-services';
 import { oidcLogout } from '../lib/mobile';
 import { forgetPreferences } from '../lib/preferences';
 import { voidOn } from '../lib/void-events';
-import { fortName } from '../stores/services';
+import { fortName, isAdminSession } from '../stores/services';
 import { addToast } from '../stores/toasts';
 import { Button, Search } from '../access/parts';
+import { showsFortNotices } from '../lib/fort-notices';
+import FortNoticeSettings from './fort-notices';
 
 const nameOf = (f: FortInfo) => f.label ?? f.name;
 const why = (e: unknown) => {
@@ -37,7 +39,7 @@ const why = (e: unknown) => {
 /** Rows shown at first, and added by each "Show more". */
 const PAGE = 50;
 
-/** Settings > Forts: add one, and what this device has of each. */
+/** Settings > Forts: add one, what this device has of each, and an admin's settings of the open one. */
 const FortSettings: Component = () => {
   const [adding, setAdding] = createSignal(takeAddWanted());
   const [name, setName] = createSignal('');
@@ -245,6 +247,9 @@ const FortSettings: Component = () => {
         <div>
           <Button onPress={() => setLimit((n) => n + PAGE)}>Show more ({found().length - limit()} left)</Button>
         </div>
+      </Show>
+      <Show when={isAdminSession() && showsFortNotices() && fortName()}>
+        {(fort) => <FortNoticeSettings fort={fort()} />}
       </Show>
       <Portal>
         <void-dialog

@@ -422,6 +422,111 @@ void-nav-bar {
   min-inline-size: 0;
 }
 
+/* --- Settings > Forts: the open fort's updates and usage, and the same switches after the first account is made --- */
+.fort-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-lg);
+  --void-rows-rule-edge: none;
+}
+
+.fort-notices__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-sm);
+  min-inline-size: 0;
+}
+
+.fort-notices > h3 {
+  margin: 0;
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text);
+  overflow-wrap: anywhere;
+}
+
+.fort-notices__link {
+  align-self: flex-start;
+  padding: var(--void-space-xs) 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--void-text-sm);
+  color: var(--void-color-text);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.fort-report__lines {
+  margin: 0 0 var(--void-space-md);
+  font-size: var(--void-text-sm);
+}
+
+.fort-report__lines > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--void-space-sm);
+  padding-block: var(--void-space-xs);
+}
+
+.fort-report__lines dt {
+  color: var(--void-color-text-muted);
+}
+
+.fort-report__lines dd {
+  margin: 0;
+  color: var(--void-color-text);
+  overflow-wrap: anywhere;
+}
+
+.fort-notices__note {
+  margin: 0;
+  font-size: var(--void-text-sm);
+  color: var(--void-color-text-muted);
+}
+
+/* The page itself never scrolls. */
+.fort-notices-page {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+}
+
+.fort-notices-page > .fort-bar {
+  flex: none;
+  box-sizing: border-box;
+  inline-size: 100%;
+}
+
+.fort-notices--setup {
+  box-sizing: border-box;
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  padding: var(--void-space-lg) max(var(--void-space-lg), calc((100% - 38rem) / 2));
+}
+
+.fort-notices--setup > * {
+  flex: none;
+}
+
+.fort-notices--setup > h1 {
+  margin: 0;
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text);
+}
+
+.fort-notices--setup > p {
+  margin: 0;
+  font-size: var(--void-text-sm);
+  color: var(--void-color-text-secondary);
+}
+
+.fort-notices--setup > void-button {
+  align-self: flex-end;
+}
+
 /* --- Settings > Local WorkFort --- */
 .local-stack {
   display: flex;

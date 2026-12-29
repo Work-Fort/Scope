@@ -9,6 +9,7 @@ import { buildInfoDefines } from './build-info';
 /**
  * Grammars of @voidable/highlight that aren't under MIT, Apache-2.0 or BSD (its
  * THIRD-PARTY.txt): the app is built without them, and src/sudo/spans.ts never asks for them.
+ * A <void-code> in one of those languages stays plain.
  */
 const leaveOutGrammars = (): Plugin => ({
   name: 'leave-out-grammars',
@@ -32,6 +33,7 @@ export default defineConfig({
     UnoCSS(),
     solid(),
     thirdPartyNotices(),
+    leaveOutGrammars(),
     federation({
       name: 'shell',
       remotes: {},
@@ -58,7 +60,7 @@ export default defineConfig({
   },
   // The sudo window's highlighter (src/sudo/highlight-worker.ts) loads one language at a time.
   worker: { format: 'es', plugins: () => [leaveOutGrammars()] },
-  optimizeDeps: { include: ['@voidable/highlight/tokenize'] },
+  optimizeDeps: { include: ['@voidable/highlight', '@voidable/highlight/tokenize'] },
   clearScreen: false,
   server: {
     port: 5173,
