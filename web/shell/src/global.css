@@ -164,6 +164,8 @@ void-nav-bar {
   grid-area: nav;
   min-width: 0;
   max-width: 100%;
+  /* No browser zoom from the bar; text-zoom.ts steps the text size instead. */
+  touch-action: pan-x pan-y;
 }
 
 /* A long fort name gives way to the buttons. */

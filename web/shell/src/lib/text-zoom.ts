@@ -13,6 +13,9 @@ const DEADZONE_PX = 20;
 const STEP_PX = 28;
 const RESIDUAL_GUARD_MS = 400;
 
+/** The shell's top bar. A pinch that touches it must never zoom the viewport. */
+const TOP_BAR = '.shell-nav, void-nav-bar';
+
 function touchDistance(t1: Touch, t2: Touch): number {
   return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
 }
@@ -39,11 +42,18 @@ function pathFrom(target: EventTarget): EventTarget[] {
   return path;
 }
 
-/** Whether any element of an event path handles pinches itself, by its `touch-action`. */
+const isTopBar = (node: EventTarget): boolean => node instanceof Element && node.matches(TOP_BAR);
+
+/**
+ * Whether any element of an event path handles pinches itself, by its `touch-action`.
+ * The top bar's own `touch-action` only keeps the browser from zooming.
+ */
 function disablesPinchZoom(path: EventTarget[]): boolean {
   return path.some(
     (node) =>
-      node instanceof Element && !allowsPinchZoom(getComputedStyle(node).getPropertyValue('touch-action')),
+      node instanceof Element &&
+      !isTopBar(node) &&
+      !allowsPinchZoom(getComputedStyle(node).getPropertyValue('touch-action')),
   );
 }
 
@@ -55,6 +65,9 @@ function disablesPinchZoom(path: EventTarget[]): boolean {
  * Leaves the pinch alone when its events are already `defaultPrevented`, or when
  * either finger starts inside an element whose `touch-action` disables pinch zoom
  * (an image viewer or canvas with its own zoom).
+ *
+ * On the top bar the browser's own zoom is always prevented, also for pinches that
+ * don't step the text size, such as fingers that start close together.
  */
 export function installPinchTextZoom(): void {
   if (installed || typeof window === 'undefined') return;
@@ -71,11 +84,16 @@ export function installPinchTextZoom(): void {
   // the outermost shadow host, and `composedPath()` covers only the newest finger.
   const startPaths = new Map<number, EventTarget[]>();
 
-  const startedOnPinchTarget = (touch: Touch): boolean => {
+  const startPath = (touch: Touch): EventTarget[] => {
     const path = startPaths.get(touch.identifier);
     // Another path under this identifier is from an earlier touch whose end never got here.
-    return disablesPinchZoom(path?.includes(touch.target) ? path : pathFrom(touch.target));
+    return path?.includes(touch.target) ? path : pathFrom(touch.target);
   };
+  const startedOnPinchTarget = (touch: Touch): boolean => disablesPinchZoom(startPath(touch));
+
+  /** Two or more fingers of which one started on the top bar. One finger still taps and scrolls. */
+  const pinchesTopBar = (e: TouchEvent): boolean =>
+    e.touches.length >= 2 && Array.from(e.touches).some((touch) => startPath(touch).some(isTopBar));
 
   const clearResidualGuard = () => {
     blockResidualTouch = false;
@@ -113,10 +131,21 @@ export function installPinchTextZoom(): void {
     { passive: true },
   );
 
+  // After the listener above, which leaves prevented touches alone. WebKit may start
+  // to zoom before it hears about a prevented touchmove, so the touchstart is too.
+  window.addEventListener(
+    'touchstart',
+    (e: TouchEvent) => {
+      if (pinchesTopBar(e)) e.preventDefault();
+    },
+    { passive: false },
+  );
+
   window.addEventListener(
     'touchmove',
     (e: TouchEvent) => {
       if (e.defaultPrevented) return;
+      if (pinchesTopBar(e)) e.preventDefault();
 
       if (blockResidualTouch && e.touches.length === 1) {
         e.preventDefault();
@@ -183,4 +212,12 @@ export function installPinchTextZoom(): void {
 
   window.addEventListener('touchend', endPinch, { passive: true });
   window.addEventListener('touchcancel', endPinch, { passive: true });
+
+  // Safari's own pinch events, and the ctrl+wheel that a touchpad pinch becomes elsewhere.
+  const keepTopBarUnzoomed = (e: Event) => {
+    if ((e.type !== 'wheel' || (e as WheelEvent).ctrlKey) && e.composedPath().some(isTopBar)) e.preventDefault();
+  };
+  for (const type of ['gesturestart', 'gesturechange', 'wheel']) {
+    window.addEventListener(type, keepTopBarUnzoomed, { passive: false });
+  }
 }
