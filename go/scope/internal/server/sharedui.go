@@ -15,8 +15,8 @@ import (
 var sharedUIFile = regexp.MustCompile(`^/builds/[0-9a-f]{64}(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$`)
 
 // notDelivered is the header that says that the fort's own Pylon answered 404 for the
-// manifest: it has no shared UI. The shell shows its compiled copy for that alone. A 404
-// of Scope's, such as for a fort it can't look up, says nothing about a Pylon.
+// manifest: it has no shared UI, which the shell then says. A 404 of Scope's, such as
+// for a fort it can't look up, says nothing about a Pylon.
 const notDelivered = "X-Scope-Shared-Ui"
 
 // sharedUI serves /forts/{fort}/api/shared-ui{path}: the WorkFort UI that the fort's

@@ -5,6 +5,7 @@ import { version as themeVersion } from '@voidable/theme/version';
 import { compatibleSince, version as uiVersion } from '@voidable/ui/version';
 import cases from '../../../../testdata/proto/contract-tests/pylon_shared_ui_manifest.json';
 import { sharedUIManifest } from './shared-ui.fixture';
+import { loadForts, resetFortsForTests } from './forts';
 import { checkCompatible, checkLibrary, engine, forgetSharedUI, readManifest, selectInterface, sharedAccess, SharedUIError, type SharedUIProblem } from './shared-ui';
 
 const built = { ui: uiVersion, theme: themeVersion };
@@ -72,6 +73,7 @@ describe('loading', () => {
 
   beforeEach(() => {
     forgetSharedUI();
+    resetFortsForTests();
     [asked, ran, forts] = [[], [], {}];
     modules.clear();
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -130,16 +132,18 @@ describe('loading', () => {
     }
     expect(asked.filter((u) => u.endsWith('/manifest'))).toHaveLength(1);
   });
-  it('uses the compiled copy, and says so, only where the fort has none to deliver', async () => {
+  it('refuses a connected fort that has none to deliver, until it does', async () => {
     forts = { home: {} };
-    expect(await sharedAccess('home')).toEqual({ module: compiled, from: 'not-delivered' });
-    // Also after an upgrade: the page has one editor for as long as it lives.
+    expect(await problem()).toBe('not-delivered');
+    expect(files()).toEqual([]);
     forts.home = delivers(code('a'));
-    expect((await sharedAccess('home')).from).toBe('not-delivered');
+    const { module, from } = await sharedAccess('home');
+    expect(from).toBe('delivered');
+    expect(module.mount).not.toBe(compiled.mount);
   });
   it('takes only the 404 of the fort’s own Pylon for an older one, never Scope’s', async () => {
     forts = { older: {}, lost: { manifest: () => new Response('fort has no pylon', { status: 404 }) } };
-    expect((await sharedAccess('older')).from).toBe('not-delivered');
+    expect(await problem('older')).toBe('not-delivered');
     expect(await problem('lost')).toBe('unreachable');
     // Nothing was chosen for good: once Scope finds the fort, its own build is shown.
     forts.lost = delivers(code('a'));
@@ -152,10 +156,17 @@ describe('loading', () => {
     expect(await problem('home')).toBe('unreachable');
     expect(asked.filter((u) => u !== '/api/forts')).toEqual([]);
   });
-  it('uses the compiled copy for a listed fort without a Pylon, and asks nothing', async () => {
-    forts = { home: { pylon: undefined } };
-    expect(await sharedAccess('home')).toEqual({ module: compiled, from: 'not-delivered' });
+  it.each([undefined, '', ' '])('refuses a listed fort without a Pylon (%j), and asks it nothing', async (pylon) => {
+    forts = { home: { pylon } };
+    expect(await problem()).toBe('not-delivered');
     expect(asked).toEqual(['/api/forts']);
+  });
+  it('sees a Pylon that the fort got after the page had read its list', async () => {
+    forts = { home: { pylon: undefined } };
+    await loadForts();
+    expect(await problem()).toBe('not-delivered');
+    forts.home = delivers(code('a'));
+    expect((await sharedAccess('home')).from).toBe('delivered');
   });
   it.each<[string, SharedUIProblem, () => Fort]>([
     ['is newer than Scope’s Voidable', 'scope-too-old', () => delivers(code('a'), { built_with_voidable_ui: '999.0.0' })],

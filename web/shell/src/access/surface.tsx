@@ -12,7 +12,7 @@ export type AccessView = AccessProps extends infer P ? P extends unknown ? Omit<
 /** `view` is read once: another one is another surface. */
 export const AccessSurface: Component<{ view: AccessView }> = (props) => {
   const view = untrack(() => props.view);
-  const [state, setState] = createSignal<'loading' | 'shown' | 'compiled' | 'failed'>('loading');
+  const [state, setState] = createSignal<'loading' | 'shown' | 'failed'>('loading');
   const [problem, setProblem] = createSignal('');
   const [busy, setBusy] = createSignal(false, { ownedWrite: true }); // The UI also says so while it is unmounted.
   const [attempt, setAttempt] = createSignal(0);
@@ -24,7 +24,7 @@ export const AccessSurface: Component<{ view: AccessView }> = (props) => {
     let leaving = false;
     let unmount = () => {};
     setState('loading');
-    sharedAccess(view.fort).then(({ module, from }) => {
+    sharedAccess(view.fort).then(({ module }) => {
       if (left) return; // The page went on: nothing may appear in it now.
       unmount = () => { leaving = true; module.unmount(el); };
       // A draft outlives the page that it was made on, and the UI only finds it again once it has
@@ -35,7 +35,7 @@ export const AccessSurface: Component<{ view: AccessView }> = (props) => {
         if (!leaving) keepsWork(draft, now);
       };
       module.mount(el, { ...view, onBusyChange } as AccessProps);
-      setState(from === 'not-delivered' ? 'compiled' : 'shown');
+      setState('shown');
     }).catch((e) => {
       if (left) return;
       if (!(e instanceof SharedUIError)) console.error('The shared UI didn’t start', e);
@@ -54,9 +54,6 @@ export const AccessSurface: Component<{ view: AccessView }> = (props) => {
       <Show when={state() === 'failed'}>
         <Banner color="error">{problem()}</Banner>
         <div><Button onPress={() => setAttempt((n) => n + 1)}>Try again</Button></div>
-      </Show>
-      <Show when={state() === 'compiled'}>
-        <p class="quiet" data-void-type="caption">Your fort doesn’t deliver its own version of this page yet, so this is the one in the WorkFort application.</p>
       </Show>
       <div ref={el} />
     </div>
