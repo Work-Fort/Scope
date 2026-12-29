@@ -65,6 +65,10 @@ func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest stri
 		s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError {
 			return s.adminServices(w, r, fort, strings.TrimPrefix(rest, "admin"))
 		})
+	case rest == "admin/telemetry" || rest == "admin/update-notices":
+		if allow(w, r, "GET", "PATCH") {
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.adminSetting(w, r, fort, "/api/"+rest) })
+		}
 	default:
 		s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.service(w, r, fort, rest) })
 	}
@@ -291,9 +295,13 @@ func (s *Server) ceremonyOrigins(w http.ResponseWriter, r *http.Request, fort st
 // Sec-Fetch-Site; without it, the JSON type is what another origin can't send
 // without a CORS preflight, which Scope never grants.
 func fromOwnPage(h http.Header) bool {
-	t, _, _ := strings.Cut(h.Get("Content-Type"), ";")
-	return strings.EqualFold(strings.TrimSpace(t), "application/json") &&
+	return isJSON(h) &&
 		(len(h.Values("Sec-Fetch-Site")) == 0 || h.Get("Sec-Fetch-Site") == "same-origin")
+}
+
+func isJSON(h http.Header) bool {
+	t, _, _ := strings.Cut(h.Get("Content-Type"), ";")
+	return strings.EqualFold(strings.TrimSpace(t), "application/json")
 }
 
 // launchApp asks Pylon to open an app for the caller. The answer carries a
@@ -340,4 +348,27 @@ func (s *Server) adminServices(w http.ResponseWriter, r *http.Request, fort, res
 	}
 	httpx.Answer(w, resp)
 	return nil
+}
+
+// adminSetting passes on one of the fort's opt-in settings, usage telemetry or
+// update notices, which Pylon keeps and lets only operators read and change.
+func (s *Server) adminSetting(w http.ResponseWriter, r *http.Request, fort, path string) *domain.ProxyError {
+	var header http.Header
+	var body []byte
+	if r.Method == http.MethodPatch {
+		if !s.ownPage(r) {
+			foreign(w)
+			return nil
+		}
+		if !isJSON(r.Header) {
+			http.Error(w, "send application/json", http.StatusUnsupportedMediaType)
+			return nil
+		}
+		var ok bool
+		if body, ok = httpx.ReadBody(w, r); !ok {
+			return nil
+		}
+		header = http.Header{"Content-Type": {"application/json"}}
+	}
+	return s.pylon(w, r, fort, path, "", header, body)
 }
