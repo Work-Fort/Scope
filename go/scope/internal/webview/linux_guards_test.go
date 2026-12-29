@@ -119,7 +119,11 @@ func TestJournal(t *testing.T) {
 func webProcesses() (pids []string) {
 	all, _ := filepath.Glob("/proc/[0-9]*")
 	for _, dir := range all {
-		if pid := filepath.Base(dir); status(pid, "Name") == "WebKitWebProces" && ours(pid) && !strings.HasPrefix(status(pid, "State"), "Z") {
+		pid := filepath.Base(dir)
+		if status(pid, "Name") != "WebKitWebProces" || !ours(pid) { // the kernel cuts names
+			continue
+		}
+		if state := status(pid, "State"); state != "" && !strings.HasPrefix(state, "Z") { // neither gone nor a zombie
 			pids = append(pids, pid)
 		}
 	}

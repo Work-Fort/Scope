@@ -40,46 +40,74 @@ func status(pid, field string) string {
 // The process that runs the page's code is in WebKit's sandbox: namespaces of its
 // own, a system call filter, and none of the user's files.
 func TestSandbox(t *testing.T) {
+	// The windows of the tests before this one are closed, but their processes end later.
+	for deadline := time.Now().Add(10 * time.Second); len(webProcesses()) > 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("web processes %v of earlier tests still run", webProcesses())
+		}
+	}
 	home := t.TempDir()
 	secret := filepath.Join(home, "secret")
 	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	launch(t, filepath.Join(home, "scope.db"), nil)
-	found := 0
-	all, _ := filepath.Glob("/proc/[0-9]*")
-	for _, dir := range all {
-		pid := filepath.Base(dir)
-		if status(pid, "Name") != "WebKitWebProces" || !ours(pid) { // the kernel cuts names
-			continue
-		}
-		found++
-		if n := len(strings.Fields(status(pid, "NSpid"))); n < 2 {
-			t.Errorf("process %s has no PID namespace of its own", pid)
-		}
-		if got := status(pid, "Seccomp"); got != "2" {
-			t.Errorf("process %s: Seccomp %s, want 2 (a filter)", pid, got)
-		}
-		if got := status(pid, "NoNewPrivs"); got != "1" {
-			t.Errorf("process %s can gain privileges", pid)
-		}
-		for _, ns := range []string{"user", "mnt", "pid"} {
-			mine, _ := os.Readlink("/proc/self/ns/" + ns)
-			its, err := os.Readlink(dir + "/ns/" + ns)
-			if err != nil || its == mine {
-				t.Errorf("process %s: %s namespace %q (%v), ours is %q", pid, ns, its, err, mine)
+	// A process that ends loses its namespaces and its root before it is gone or a
+	// zombie. So look again: only one that lives on without a sandbox is a failure.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		found := 0
+		var problems []string
+		for _, pid := range webProcesses() {
+			if _, err := os.Stat("/proc/" + pid + "/root" + secret); err == nil {
+				t.Fatalf("process %s sees the user's files", pid) // no process may, at any time
+			}
+			if p := unsandboxed(pid); len(p) > 0 {
+				problems = append(problems, p...)
+			} else {
+				found++
 			}
 		}
-		if _, err := os.Stat(dir + "/root/usr"); err != nil {
-			t.Errorf("can't look into process %s: %v", pid, err)
+		if found > 0 && len(problems) == 0 {
+			return
 		}
-		if _, err := os.Stat(dir + "/root" + secret); err == nil {
-			t.Errorf("process %s sees the user's files", pid)
+		if time.Now().After(deadline) {
+			for _, p := range problems {
+				t.Error(p)
+			}
+			if found == 0 {
+				t.Error("no web process found in a sandbox")
+			}
+			return
 		}
 	}
-	if found == 0 {
-		t.Error("no web process found")
+}
+
+// unsandboxed is what process pid lacks of WebKit's sandbox, or what can't be read.
+func unsandboxed(pid string) (problems []string) {
+	problem := func(format string, args ...any) {
+		problems = append(problems, fmt.Sprintf("process %s: ", pid)+fmt.Sprintf(format, args...))
 	}
+	if n := len(strings.Fields(status(pid, "NSpid"))); n < 2 {
+		problem("no PID namespace of its own")
+	}
+	if got := status(pid, "Seccomp"); got != "2" {
+		problem("Seccomp %q, want 2 (a filter)", got)
+	}
+	if got := status(pid, "NoNewPrivs"); got != "1" {
+		problem("NoNewPrivs %q, want 1: it can gain privileges", got)
+	}
+	for _, ns := range []string{"user", "mnt", "pid"} {
+		mine, _ := os.Readlink("/proc/self/ns/" + ns)
+		its, err := os.Readlink("/proc/" + pid + "/ns/" + ns)
+		if err != nil || its == mine {
+			problem("%s namespace %q (%v), ours is %q", ns, its, err, mine)
+		}
+	}
+	// Last: that its root can be read shows that the look for the user's files meant something.
+	if _, err := os.Stat("/proc/" + pid + "/root/usr"); err != nil {
+		problem("can't look into it: %v", err)
+	}
+	return problems
 }
 
 // ours: pid descends from this process.
