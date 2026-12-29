@@ -168,13 +168,13 @@ export const StorageView: Component<StorageViewProps> = (props) => {
       <void-section>
         <void-section-head>
           <h2>By service</h2>
-          <p>Each file counts once, for the service that keeps it. To clean up, open the service and preview what would go. Nothing is deleted from this page.</p>
+          <p>Each file counts once, for the service that keeps it. Nothing is deleted from this page: a service that offers cleanup has it in its own app, with a preview first.</p>
         </void-section-head>
         <void-table stack="60rem" aria-label="Storage by service">
           <table>
             <thead><tr>
               <th data-stack="title">Service</th><th data-align="end">Live usage</th><th data-align="end">Estimated reclaimable</th>
-              <th data-align="end">Pending GC</th><th data-align="end">Locked backups</th><th>Counted</th><th data-stack="actions">Clean up</th>
+              <th data-align="end">Pending GC</th><th data-align="end">Locked backups</th><th>Counted</th><th data-stack="actions">App</th>
             </tr></thead>
             <tbody>
               <For each={props.answers}>
