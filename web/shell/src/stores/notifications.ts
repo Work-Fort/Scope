@@ -16,6 +16,7 @@ import {
   type NotificationsReadUpdate,
 } from './notification-read';
 import { shellStorage } from '../lib/shell-storage';
+import { withFort } from '../lib/forts';
 
 export interface ShellNotification {
   id: number;
@@ -201,13 +202,27 @@ export const notifications = (): ShellNotification[] => bell().list;
 export const criticalNotifications = (): ShellNotification[] => bell().critical;
 export const unreadCount = (): number => bell().unread;
 
+/** The fort whose notifications the bell has; null until the shell shows one. */
+let currentBellFort: string | null = null;
+export const bellFort = (): string | null => currentBellFort;
+
+/** Another fort's bell: nothing of the earlier one stays. */
+export function setBellFort(fort: string): void {
+  if (currentBellFort === fort) return;
+  const first = currentBellFort === null;
+  currentBellFort = fort;
+  if (first) return;
+  revision += 1;
+  setBell(emptyBellState());
+}
+
 /** Bumped by every local change, so a list requested before it is known to be out of date. */
 let revision = 0;
 /** "Mark read" requests the store may not have applied yet. */
 const pendingWrites = new Set<Promise<unknown>>();
 
 function postRead(path: string, init: RequestInit = {}): void {
-  const request: Promise<unknown> = fetch(path, { method: 'POST', ...init })
+  const request: Promise<unknown> = fetch(withFort(path, currentBellFort), { method: 'POST', ...init })
     .catch(() => {})
     .finally(() => pendingWrites.delete(request));
   pendingWrites.add(request);
@@ -276,9 +291,14 @@ async function load(): Promise<void> {
       reloadWanted = false;
       await Promise.all(pendingWrites);
       const requestedAt = revision;
-      const resp = await fetch('/api/notifications?limit=20', { cache: 'no-store' });
+      const fort = currentBellFort;
+      const resp = await fetch(withFort('/api/notifications?limit=20', fort), { cache: 'no-store' });
       if (!resp.ok) return;
       const data = await resp.json();
+      if (fort !== currentBellFort) {
+        reloadWanted = true;
+        continue;
+      }
       const disturbed = revision !== requestedAt || pendingWrites.size > 0;
       if (disturbed && reloads < MAX_RELOADS) {
         reloadWanted = true;

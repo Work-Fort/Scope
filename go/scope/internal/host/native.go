@@ -17,6 +17,8 @@ import (
 // itself. It holds tokens: never give it to the page, and never log it.
 type NotificationAuth struct {
 	Fort string `json:"fort"`
+	// Label is what the user calls the fort.
+	Label string `json:"label"`
 	// Account is the ID of the user at Sharkfin, or "" when it isn't known.
 	Account string `json:"account"`
 	// Server and Session are Sharkfin's.
@@ -34,29 +36,31 @@ func (NotificationAuth) GoString() string { return "host.NotificationAuth{…}" 
 // NotificationAuth returns nil when the user is signed out. refused is a token
 // that a service didn't take, or "": then it is replaced.
 func (h *Host) NotificationAuth(ctx context.Context, refused string) (*NotificationAuth, error) {
+	fort := h.Main() // once: the app can switch meanwhile
 	// An unreadable store is no sign-out.
-	if s, err := h.db.OIDCSession(ctx, h.Fort); err != nil || s == nil {
+	if s, err := h.db.OIDCSession(ctx, fort); err != nil || s == nil {
 		return nil, err
 	}
-	if _, err := h.account.Session(ctx, h.Fort, nil); err != nil {
+	if _, err := h.account.Session(ctx, fort, nil); err != nil {
 		return nil, nil
 	}
 	if refused != "" {
-		h.account.Refused(h.Fort, refused, nil)
+		h.account.Refused(fort, refused, nil)
 	}
-	token := h.account.Token(ctx, h.Fort, nil)
-	services := h.server.NotificationServices(ctx)
-	s, err := h.db.OIDCSession(ctx, h.Fort) // after all that took time
+	token := h.account.Token(ctx, fort, nil)
+	services := h.server.NotificationServices(ctx, fort)
+	s, err := h.db.OIDCSession(ctx, fort) // after all that took time
 	if err != nil || s == nil || s.SessionToken == "" {
 		return nil, err
 	}
-	return &NotificationAuth{Fort: h.Fort, Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Token: token, Services: services}, nil
+	return &NotificationAuth{Fort: fort, Label: h.Label(ctx, fort), Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Token: token, Services: services}, nil
 }
 
 // NotificationAccount is one fort that the user is signed in to. It holds a token:
 // see NotificationAuth.
 type NotificationAccount struct {
 	Fort    string `json:"fort"`
+	Label   string `json:"label"` // what the user calls it
 	Account string `json:"account"`
 	Server  string `json:"server_url"`
 	Session string `json:"session_token"`
@@ -74,13 +78,13 @@ func (h *Host) NotificationAccounts(ctx context.Context) ([]NotificationAccount,
 	if err != nil {
 		return nil, err
 	}
-	out := []NotificationAccount{}
+	out, main := []NotificationAccount{}, h.Main()
 	for i := range sessions {
 		s := &sessions[i]
 		if _, err := h.account.Session(ctx, s.FortName, nil); err != nil || s.ServerURL == "" {
 			continue // signed out, or expired: NotificationAuth sees it the same way
 		}
-		out = append(out, NotificationAccount{Fort: s.FortName, Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Main: s.FortName == h.Fort})
+		out = append(out, NotificationAccount{Fort: s.FortName, Label: h.Label(ctx, s.FortName), Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Main: s.FortName == main})
 	}
 	return out, nil
 }
@@ -104,15 +108,15 @@ func accountID(s *domain.OIDCSession) string {
 	return who.Username
 }
 
-// ApplyFrame stores a frame of a stream that native code reads, and shows it in
-// the bell. Frames of one stream must come in their order.
-func (h *Host) ApplyFrame(ctx context.Context, service string, frame []byte) {
-	h.server.ApplyFrame(ctx, service, frame)
+// ApplyFrame stores a frame of a stream of fort that native code reads, and shows it in
+// the bell. Frames of one stream must come in their order. "" is the main fort.
+func (h *Host) ApplyFrame(ctx context.Context, fort, service string, frame []byte) {
+	h.server.ApplyFrame(ctx, fort, service, frame)
 }
 
-// MarkSourceRead: the user handled the notification of service's message id.
-func (h *Host) MarkSourceRead(ctx context.Context, service string, id int64) error {
-	return h.server.MarkSourceRead(ctx, service, id)
+// MarkSourceRead: the user handled the notification of message id of fort's service.
+func (h *Host) MarkSourceRead(ctx context.Context, fort, service string, id int64) error {
+	return h.server.MarkSourceRead(ctx, fort, service, id)
 }
 
 // DownloadLink: see server.Server.

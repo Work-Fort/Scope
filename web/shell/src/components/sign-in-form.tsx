@@ -15,6 +15,7 @@ import {
   startFortLogin,
   startOidcLogin,
 } from '../lib/mobile';
+import { forts, loadForts } from '../lib/forts';
 import { voidOn } from '../lib/void-events';
 import { CloudAccountDeletionNote } from './cloud-account-deletion';
 
@@ -180,6 +181,11 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           setIssuerUrl(existing.issuer_url);
           setClientId(existing.client_id);
           setRedirectUri(existing.redirect_uri || defaultRedirect());
+        } else if (!disposed && isNativeApp()) {
+          // The address that the fort was added with.
+          const list = await loadForts().catch(() => forts());
+          const known = list.find((f) => f.name === props.fort)?.pylon;
+          if (known && !disposed && !fortUrl()) setFortUrl(known);
         }
       } catch {
         // Ignore initial load error; user can enter config cleanly.

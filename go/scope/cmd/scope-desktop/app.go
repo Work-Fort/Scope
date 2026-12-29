@@ -64,7 +64,10 @@ type app struct {
 	local     *local.Service
 	apps      *apps.Service
 	sudo      atomic.Pointer[sudoapproval.Service]
-	review    review
+	following follow
+	// bridgeFort is the fort of bridge.
+	bridgeFort bridgeFort
+	review     review
 
 	ready    atomic.Bool // the parts are there
 	window   atomic.Pointer[webview.Window]
@@ -122,7 +125,7 @@ func (a *app) start(launch *update.Launch) error {
 	}
 	a.desk = desktop.New(desktop.Options{ConfigDir: a.at.config, DataDir: a.at.data, LogFile: a.logFile, Args: os.Args[1:],
 		Window: mainWindow{a}, Emit: a.emit, Quit: webview.Quit, Bridge: tray,
-		Forts:       func() []string { return a.host.SignedInForts(a.ctx, a.host.Fort, stack.LocalFortID) },
+		Forts:       func() []string { names, _ := a.host.Labels(a.ctx); return names },
 		Restart:     func() error { return a.updates.Restart() },
 		CheckBinary: func() { a.updates.CheckBinary() },
 		OpenSudo:    func() { a.sudo.Load().Open() },
@@ -145,7 +148,7 @@ func (a *app) start(launch *update.Launch) error {
 	})
 	if hasDeviceBridge {
 		a.route(devicebridge.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
-			return a.bridge.Invoke(ctx, c, args)
+			return a.invokeBridge(ctx, c, args)
 		})
 	}
 	a.route(local.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
@@ -194,6 +197,7 @@ func (a *app) start(launch *update.Launch) error {
 			}
 			a.emit("workfort:signed-in", detail)
 		},
+		FortsChanged: a.fortsChanged,
 	})
 	if err != nil {
 		return err
@@ -204,7 +208,10 @@ func (a *app) start(launch *update.Launch) error {
 		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: netx.TLSConfig(), TLSHandshakeTimeout: 10 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true}})
 	if hasDeviceBridge {
-		a.bridge = devicebridge.New(devicebridge.Options{Nexus: h, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
+		a.bridgeFort.app = a
+		a.bridgeFort.load()
+		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
+			Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
 			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
 	}
 	if err := a.startLocal(paths); err != nil {
@@ -277,7 +284,7 @@ func (a *app) open() error {
 	if err := a.desk.StartTray(); err != nil {
 		slog.Warn("no tray icon; closing the window quits", "error", err)
 	}
-	o := webview.Options{Title: "WorkFort", Page: a.host.Bootstrap(), HourCycle: a.cycle, Hidden: a.desk.StartHidden(),
+	o := webview.Options{Title: a.title(), Page: a.host.Bootstrap(), HourCycle: a.cycle, Hidden: a.desk.StartHidden(),
 		MinWidth: desktop.MinWidth, MinHeight: desktop.MinHeight, Width: desktop.DefaultWidth, Height: desktop.DefaultHeight,
 		CloseRequested: func() bool { a.savePlace(); return a.desk.OnCloseRequested() },
 		Focused:        a.updates.CheckBinary, Moved: a.moved, Closed: webview.Quit}
@@ -302,9 +309,7 @@ func (a *app) open() error {
 		a.work.Go(func() { a.bridge.Run(a.ctx) })
 	}
 	a.work.Go(a.watchClock)
-	a.sudo.Store(sudoapproval.Start(a.ctx, sudoapproval.Options{Flow: a.host, OpenWindow: a.review.open, CloseWindow: a.review.close,
-		EmitMain: a.emit, EmitReview: a.review.emit, MainOpen: func() bool { return a.window.Load() != nil },
-		SetTray: func(s sudoapproval.Summary) { a.desk.SetSudo(int(s.Open), int(s.Notices)) }}))
+	a.startSudo()
 	return nil
 }
 
@@ -332,7 +337,9 @@ func (a *app) stop() {
 	}
 	a.window.Store(nil)
 	a.cancel()
+	a.following.Lock() // after a change of forts that is going on
 	a.sudo.Load().Close()
+	a.following.Unlock()
 	a.downloads.Close()
 	a.toasts.Close()
 	a.work.Wait()
@@ -388,9 +395,9 @@ func (a *app) announce(title, body string) {
 // nexus says whether there is something for the phones to connect to.
 func (a *app) nexus(ctx context.Context) devicebridge.ConnectionState {
 	switch {
-	case len(a.host.SignedInForts(ctx, a.host.Fort)) == 0:
+	case len(a.host.SignedInForts(ctx, a.bridgeFort.get())) == 0:
 		return devicebridge.NoSession
-	case !a.host.HasService(ctx, "nexus"):
+	case !a.host.HasService(ctx, a.bridgeFort.get(), "nexus"):
 		return devicebridge.NoNexus
 	}
 	return devicebridge.Connecting
@@ -480,7 +487,7 @@ func (p phones) TrayStatus() desktop.BridgeStatus {
 }
 
 func (p phones) SetEnabled(on bool) error {
-	_, err := p.a.bridge.SetEnabled(on)
+	_, err := p.a.shareWithShown(on)
 	return err
 }
 

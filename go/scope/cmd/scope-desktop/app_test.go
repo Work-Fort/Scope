@@ -96,6 +96,75 @@ func TestTheDeviceBridgeIsAllOrNothing(t *testing.T) {
 	}
 }
 
+// Phones stay shared with the fort that was shown when the user turned sharing on.
+func TestPhonesStayWithTheirFort(t *testing.T) {
+	if !hasDeviceBridge {
+		t.Skip("no device bridge here")
+	}
+	a := parts(t)
+	ctx := context.Background()
+	do := func(command, args string) any {
+		t.Helper()
+		got, err := a.answer(ctx, command, json.RawMessage(args))
+		if err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+		return got
+	}
+	shared := func(want string) {
+		t.Helper()
+		if s := do("get_device_bridge_status", "{}").(devicebridge.Status); s.Fort != want || s.FortName == "" {
+			t.Errorf("shared with %q (%q), want %q", s.Fort, s.FortName, want)
+		}
+	}
+	open := func(name string) {
+		t.Helper()
+		if err := a.host.SaveSignIn(ctx, name, "http://127.0.0.1:1", "http://127.0.0.1:2", "scope", "http://127.0.0.1:0/cb"); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.host.Show(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared("default")
+	do("set_device_bridge_enabled", `{"enabled":true}`)
+	open("team")
+	shared("default")
+	do("set_device_bridge_enabled", `{"enabled":false}`)
+	shared("default")
+	do("set_device_bridge_enabled", `{"enabled":true}`)
+	shared("team")
+	open("other")
+	shared("team")
+	b := bridgeFort{app: a}
+	if b.load(); b.get() != "team" {
+		t.Errorf("after a restart: %s", b.get())
+	}
+	// A later fort of the same name doesn't get the phones.
+	a.ready.Store(true)
+	defer a.ready.Store(false)
+	if err := a.host.ForgetSignIn(ctx, "team"); err != nil {
+		t.Fatal(err)
+	}
+	shared("default")
+	if do("get_device_bridge_status", "{}").(devicebridge.Status).Enabled {
+		t.Error("still shared")
+	}
+}
+
+func TestTitleNamesTheFort(t *testing.T) {
+	a := parts(t)
+	if got := a.title(); got != "WorkFort" {
+		t.Errorf("without a fort: %q", got)
+	}
+	if err := a.host.SaveSignIn(context.Background(), "default", "http://fort.example", "http://fort.example", "scope", "http://127.0.0.1:0/cb"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.title(); got != "fort.example - WorkFort" {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestLocalSignIn(t *testing.T) {
 	a := parts(t)
 	ctx := context.Background()

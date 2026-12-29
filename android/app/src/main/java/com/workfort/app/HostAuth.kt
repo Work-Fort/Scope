@@ -50,11 +50,16 @@ object HostAuth {
                 FortAccounts.SignedIn(
                     FortAccountKey(it.getString("fort"), it.optString("account")),
                     it.getString("server_url"), it.getString("session_token"), it.getBoolean("main"),
+                    it.optString("label"),
                 )
             },
         )
         val now = store.accounts.signedIn().map { it.key }.toSet()
         before.filter { it !in now }.forEach { FetchedTray.clear(app, it) }
+        for (fort in before.map { it.fort }.toSet() - now.map { it.fort }.toSet()) {
+            SharkfinNotificationService.clearFort(fort)
+            store.forgetFort(fort)
+        }
         StorePush.accountsChanged()
     }
 

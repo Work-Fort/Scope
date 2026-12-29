@@ -116,7 +116,7 @@ func TestAndroid(t *testing.T) {
 		t.Errorf("Kotlin was asked: %q", last)
 	}
 
-	if !a.ApplyFrame("sharkfin", `{"id":"7","title":"hello"}`) || !a.MarkRead("sharkfin", 7) {
+	if !a.ApplyFrame("", "sharkfin", `{"id":"7","title":"hello"}`) || !a.MarkRead("", "sharkfin", 7) {
 		t.Error("a notification was not stored")
 	}
 	if v, err := a.Call("notification_auth", []byte("{}")); v != nil || err != nil {

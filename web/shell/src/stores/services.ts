@@ -6,9 +6,10 @@ import { addBanner, removeBanner, banners } from './banners';
 import { addToast, dismissToast } from './toasts';
 import { clearServiceBadges, replaceServiceBadges, setServiceBadge } from './service-badges';
 import { setFortTheme } from './theme-knobs';
-import { addNotification, applyNotificationsRead, fetchNotifications, isUrgencySuppressed } from './notifications';
+import { addNotification, applyNotificationsRead, fetchNotifications, isUrgencySuppressed, setBellFort } from './notifications';
 import { alertNewNotification } from '../lib/desktop-bridge';
 import { playNotificationSound, registerSoundSources } from '../lib/notification-sounds';
+import { withFort } from '../lib/forts';
 import { registerPreferenceSources } from '../lib/preferences';
 import { installAndroidSoundModeSync, syncAndroidNotificationSounds } from '../lib/android-sounds';
 import {
@@ -286,7 +287,7 @@ function connectShellWs(fort: string): void {
   }
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${protocol}//${window.location.host}/ws/shell`;
+  const wsUrl = `${protocol}//${window.location.host}${withFort('/ws/shell', fort)}`;
 
   shellWs = new WebSocket(wsUrl);
 
@@ -379,6 +380,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
     clearServiceBadges();
   }
   activeFort = fort;
+  setBellFort(fort);
   if (info) setFortInfo(info);
   // After the reset above, the same fort keeps its info when none is given.
   const current = info ?? fortInfo();

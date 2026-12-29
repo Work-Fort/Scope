@@ -386,4 +386,23 @@ class RemoteApprovalTest {
         assertFalse(url.contains("delay="))
         assertFalse(NotificationProtocol.buildStreamUrl("wss://f/x", null).contains("dismiss"))
     }
+
+    @Test
+    fun aRequestStaysWithTheFortItCameFrom() {
+        val bytes = body()
+        val fake = FakeFlow(bytes, RemoteApproval.sha256Hex(bytes))
+        fun of(fort: String) = FlowApprovals(OkHttpClient.Builder().addInterceptor(fake).build(), "https://flow.example/", "tok", fort) {
+            Base64.getEncoder().encodeToString(it)
+        }
+        val requests = SudoRequests()
+        val home = of("default").waiting(requests).requests.single()
+        assertEquals("default", home.fort)
+        requests.sync(listOf(home), emptyList())
+        assertEquals("default", requests.answer(home.key, 0, approve = false)!!.fort)
+        // The same item at another fort is another request, and read again.
+        val team = of("team").waiting(requests).requests.single()
+        assertEquals("team", team.fort)
+        assertEquals(listOf(team), requests.sync(listOf(team), emptyList()).added)
+        assertEquals("team", requests.get(team.key)!!.fort)
+    }
 }

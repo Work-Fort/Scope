@@ -81,7 +81,7 @@ const Times: Component<{ item: SudoItem; now: number }> = (props) => (
   </>
 );
 
-const Review: Component<{ detail: SudoDetail; item: SudoItem; fromList: boolean; now: number; armed: boolean }> = (props) => {
+const Review: Component<{ fort?: string; detail: SudoDetail; item: SudoItem; fromList: boolean; now: number; armed: boolean }> = (props) => {
   const [error, setError] = createSignal('');
   const [colours, setColours] = createSignal<{ script: string; spans: Span[] } | null>(null);
   // The script can be read, and answered, before it has them.
@@ -111,6 +111,11 @@ const Review: Component<{ detail: SudoDetail; item: SudoItem; fromList: boolean;
           <span>
             On <Plain text={props.detail.host} />
           </span>
+          <Show when={props.detail.remote && props.fort}>
+            <span data-sudo-fort>
+              Fort <Plain text={props.fort!} />
+            </span>
+          </Show>
           <Show when={props.detail.remote}>
             {(remote) => (
               <span data-machine>
@@ -257,7 +262,7 @@ const List: Component<{ state: SudoState; now: number }> = (props) => {
                     <code>{short(r.command)}</code>
                     <span class="sudo-meta">
                       <span>{revealed(r.requester)}</span>
-                      <Show when={r.remote}><span>on {revealed(r.host)}</span></Show>
+                      <Show when={r.remote}><span>on {revealed(r.host)}{props.state.fort ? ` in ${revealed(props.state.fort!)}` : ''}</span></Show>
                       <Times item={r} now={props.now} />
                       <Show when={r.is_script}><void-badge>Script</void-badge></Show>
                       <Show when={r.remote?.flow_refusal}><void-badge color="warning">Answer again</void-badge></Show>
@@ -419,7 +424,7 @@ const SudoWindow: Component = () => {
                 </p>
               }
             >
-              <Review detail={detail()!} item={item()!} fromList={Boolean(fromList())} now={now()} armed={armed()} />
+              <Review fort={state()?.fort} detail={detail()!} item={item()!} fromList={Boolean(fromList())} now={now()} armed={armed()} />
             </Show>
           </Show>
         )}

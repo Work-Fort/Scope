@@ -99,7 +99,7 @@ test('the desktop app repeats the toast until the notification is read elsewhere
   const id = await h.sendCritical('#human-needed', 'now');
   const toasts = () => calls(page, 'show_desktop_notification');
   await expect.poll(async () => (await toasts()).length).toBe(1);
-  expect((await toasts())[0]).toMatchObject({ criticalId: id, route: '/chat?channel=A&seq=7' });
+  expect((await toasts())[0]).toMatchObject({ criticalId: id, route: '/forts/home/chat?channel=A&seq=7' });
 
   await page.clock.runFor(61_000);
   await expect.poll(async () => (await toasts()).length).toBe(2);

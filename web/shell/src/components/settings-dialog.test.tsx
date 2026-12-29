@@ -121,6 +121,7 @@ describe('SettingsDialog', () => {
     const triggers = [...tabs.querySelectorAll('void-tabs-trigger')].map((t) => [t.getAttribute('value'), t.textContent]);
     expect(triggers).toEqual([
       ['general', 'General'],
+      ['forts', 'Forts'],
       ['notifications', 'Notifications'],
       ['theme', 'Theme'],
       ['access', 'Access'],

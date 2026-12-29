@@ -64,15 +64,21 @@ type Server struct {
 	users   users
 	metrics metrics
 	wake    chan struct{}
+	// switched: the main fort is another one, so Run leaves the earlier one alone.
+	switched chan struct{}
 
 	mu    sync.Mutex
+	fort  string // see main
 	forts map[string]*fortState
 }
 
 type fortState struct {
 	Discovery
-	refreshing sync.Mutex
-	refreshed  time.Time
+	refreshing sync.Mutex // one request looks, the others wait for it
+
+	mu        sync.Mutex // never held while the fort is asked
+	refreshed time.Time
+	forgotten int // counts Forget: a look from before it doesn't count as one
 }
 
 func New(o Options) *Server {
@@ -85,11 +91,11 @@ func New(o Options) *Server {
 	if o.List == nil {
 		o.List = func(ctx context.Context) (any, error) { return o.Store.ListForts(ctx) }
 	}
-	s := &Server{Options: o, store: o.Store, hub: newHub(), wake: make(chan struct{}, 1),
+	s := &Server{Options: o, store: o.Store, fort: o.Fort, hub: newHub(), wake: make(chan struct{}, 1), switched: make(chan struct{}, 1),
 		forts: map[string]*fortState{}}
 	s.users.streams, s.users.connected = s.streams, map[domain.Owner]*user{}
 	if o.App {
-		s.users.addLocked(domain.Owner{}) // Run starts the streams
+		s.users.addLocked(domain.Owner{Fort: o.Fort}) // Run starts the streams
 	}
 	s.state(o.Fort)
 	s.checkStore(context.Background())
@@ -107,6 +113,66 @@ func (s *Server) state(fort string) *fortState {
 	return f
 }
 
+// main is the fort whose services, streams and shells the background work keeps. On
+// the web server it is always Options.Fort. A request or stream that uses it more
+// than once must ask once: an app can switch in between.
+func (s *Server) main() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fort
+}
+
+// Switch makes fort the main one of an app. The streams and shells of the earlier one
+// end, and with them its badge counts, so nothing of it reaches the page of the new one.
+func (s *Server) Switch(fort string) {
+	s.mu.Lock()
+	same := s.fort == fort
+	s.fort = fort
+	s.mu.Unlock()
+	if same || !s.App {
+		return
+	}
+	s.Renew()
+	select {
+	case s.switched <- struct{}{}:
+	default:
+	}
+	s.Wake()
+	if s.ServicesChanged != nil {
+		go s.ServicesChanged()
+	}
+}
+
+// Renew ends the shells, streams and badge counts of an app's user, and begins new ones:
+// of another fort, or of one that was signed out for good.
+func (s *Server) Renew() { s.users.switchLocal(domain.Owner{Fort: s.main()}, !s.OwnStreams) }
+
+// reachLimit is how long a fort may take to show that it is there.
+const reachLimit = 4 * time.Second
+
+// Reachable tells whether anything answers at a fort's address. It sends no token.
+func (s *Server) Reachable(ctx context.Context, fort string) bool {
+	f, err := s.Lookup(ctx, fort)
+	if err != nil {
+		return false
+	}
+	t := domain.ProxyTarget{Base: f.PylonURL(), Path: "/api/services"}
+	if t.Base == "" {
+		if len(f.Services) == 0 {
+			return false
+		}
+		t = domain.ProxyTarget{Base: strings.TrimRight(f.Services[0].URL, "/"), Path: "/ui/health"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, reachLimit)
+	defer cancel()
+	resp, perr := s.Proxy.Do(ctx, http.MethodGet, t, http.Header{"Accept": {"application/json"}}, nil)
+	if perr != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode < http.StatusInternalServerError
+}
+
 func (s *Server) discoveryErrors() (n uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -120,7 +186,7 @@ func (s *Server) discoveryErrors() (n uint64) {
 // keeps those of the main fort current. Only the private host has others: it
 // looks when asked, at most every 10 s.
 func (s *Server) services(ctx context.Context, fort string) []domain.TrackedService {
-	if fort == s.Fort {
+	if fort == s.main() {
 		found := s.state(fort).Services()
 		if len(found) > 0 || !s.App {
 			return found
@@ -134,9 +200,16 @@ func (s *Server) services(ctx context.Context, fort string) []domain.TrackedServ
 	f := s.state(fort)
 	f.refreshing.Lock()
 	defer f.refreshing.Unlock()
-	if time.Since(f.refreshed) >= 10*time.Second {
+	f.mu.Lock()
+	due, forgotten := time.Since(f.refreshed) >= 10*time.Second, f.forgotten
+	f.mu.Unlock()
+	if due {
 		s.refresh(ctx, fort, s.Auth.Background(ctx, fort))
-		f.refreshed = time.Now()
+		f.mu.Lock()
+		if f.forgotten == forgotten {
+			f.refreshed = time.Now()
+		}
+		f.mu.Unlock()
 	}
 	return f.Services()
 }
@@ -155,8 +228,8 @@ func (s *Server) refresh(ctx context.Context, fort, token string) {
 	case domain.DiscoveryExpired:
 		s.Auth.RejectBackground(fort, token)
 	}
-	if changed && fort == s.Fort {
-		s.hub.services(d.Services())
+	if changed && fort == s.main() {
+		s.hub.services(fort, d.Services())
 		if s.ServicesChanged != nil {
 			go s.ServicesChanged()
 		}
@@ -175,11 +248,12 @@ func (s *Server) Wake() {
 func (s *Server) Forget(fort string) {
 	f := s.state(fort)
 	f.Clear()
-	f.refreshing.Lock()
+	f.mu.Lock()
 	f.refreshed = time.Time{}
-	f.refreshing.Unlock()
-	if fort == s.Fort {
-		s.hub.services(nil)
+	f.forgotten++
+	f.mu.Unlock()
+	if fort == s.main() {
+		s.hub.services(fort, nil)
 	}
 	s.Wake()
 }
@@ -243,14 +317,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/session":
 		if allow(w, r, "GET") {
-			who, err := s.session(r.Context(), s.Fort, r.Header)
+			who, err := s.session(r.Context(), s.main(), r.Header)
 			writeSession(w, who, err)
 		}
 		return
 	case "/api/services":
 		if allow(w, r, "GET") {
-			who, _ := s.session(r.Context(), s.Fort, r.Header)
-			writeJSON(w, http.StatusOK, map[string]any{"services": domain.FilterForRole(s.services(r.Context(), s.Fort), who.Role)})
+			who, _ := s.session(r.Context(), s.main(), r.Header)
+			writeJSON(w, http.StatusOK, map[string]any{"services": domain.FilterForRole(s.services(r.Context(), s.main()), who.Role)})
 		}
 		return
 	case "/api/notifications":

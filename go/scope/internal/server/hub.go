@@ -10,7 +10,7 @@ import (
 )
 
 // hub passes live changes on: the server's has the fort's services
-// ([]domain.TrackedService), each user's has their domain.NotificationEvents and
+// (fortServices), each user's has their domain.NotificationEvents and
 // keeps their badge counts.
 type hub struct {
 	mu     sync.Mutex
@@ -54,7 +54,13 @@ func (h *hub) sendLocked(v any) {
 	}
 }
 
-func (h *hub) services(s []domain.TrackedService) { h.send(s) }
+// fortServices says whose services they are: the main fort of an app can change.
+type fortServices struct {
+	fort     string
+	services []domain.TrackedService
+}
+
+func (h *hub) services(fort string, s []domain.TrackedService) { h.send(fortServices{fort, s}) }
 
 // event passes a notification event on; a badge only when it changed.
 func (h *hub) event(e domain.NotificationEvent) {

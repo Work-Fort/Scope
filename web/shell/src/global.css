@@ -209,7 +209,7 @@ void-nav-bar {
    body. Wide enough for all the tabs, Local WorkFort included. */
 .settings::part(surface) {
   block-size: 44rem;
-  max-inline-size: 38rem;
+  max-inline-size: 40rem;
 }
 
 /* The scrollbar's room is kept on tabs that don't scroll, so the strip has one
@@ -760,7 +760,154 @@ void-nav-bar {
   align-items: center;
   justify-content: center;
   height: 100%;
+  flex-direction: column;
+  gap: var(--void-space-md);
+  padding: var(--void-space-md);
+  text-align: center;
+  color: var(--void-color-text-secondary);
 }
+
+/* --- Forts --- */
+
+/* The launcher's first row, and the bar above the pages in front of a fort. */
+.app-launcher__fort {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-sm);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--void-space-xs) var(--void-space-md);
+  border: 0;
+  border-bottom: 1px solid var(--void-color-border);
+  background: transparent;
+  color: var(--void-color-text);
+  font-family: inherit;
+  font-size: var(--void-text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.app-launcher__fort-kind { color: var(--void-color-text-secondary); }
+.app-launcher__fort-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--void-weight-semibold);
+}
+.app-launcher__fort svg { flex-shrink: 0; color: var(--void-color-text-secondary); }
+.app-launcher__fort:hover,
+.fort-list__back:hover,
+.fort-list__open:hover,
+.fort-list__retry:hover { background: var(--void-color-bg-hover); }
+.app-launcher__fort:focus-visible,
+.fort-list__back:focus-visible,
+.fort-list__open:focus-visible,
+.fort-list__retry:focus-visible {
+  outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color);
+  outline-offset: calc(-1 * var(--void-focus-ring-width));
+}
+
+.fort-list__header {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-xs);
+  padding: var(--void-space-xs);
+  border-bottom: 1px solid var(--void-color-border);
+}
+.fort-list__back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--void-radius-sm);
+  background: transparent;
+  color: var(--void-color-text);
+  cursor: pointer;
+}
+.fort-list__title { font-size: var(--void-text-sm); font-weight: var(--void-weight-semibold); }
+.fort-list__rows {
+  max-height: min(50vh, 336px);
+  margin: 0;
+  padding: var(--void-space-xs);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.fort-list__row { display: flex; align-items: center; border-radius: var(--void-radius-md); }
+.fort-list__row--current { background: var(--void-color-bg-active); }
+.fort-list__open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--void-space-sm);
+  min-width: 0;
+  min-height: 48px;
+  padding: var(--void-space-xs) var(--void-space-sm);
+  border: 0;
+  border-radius: var(--void-radius-md);
+  background: transparent;
+  color: var(--void-color-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fort-list__check { display: inline-flex; flex-shrink: 0; width: 16px; }
+.fort-list__text { display: flex; flex-direction: column; min-width: 0; }
+.fort-list__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-medium);
+}
+.fort-list__state { font-size: var(--void-text-xs); color: var(--void-color-text-secondary); }
+.fort-list__state--down,
+.fort-settings__down,
+.fort-settings__error { color: var(--void-color-error); }
+.fort-list__retry {
+  flex-shrink: 0;
+  min-height: 36px;
+  margin-right: var(--void-space-xs);
+  padding: 0 var(--void-space-sm);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-sm);
+  background: transparent;
+  color: var(--void-color-text);
+  font-family: inherit;
+  font-size: var(--void-text-xs);
+  cursor: pointer;
+}
+
+.fort-bar {
+  max-width: 26rem;
+  margin: var(--void-space-md) auto 0;
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md);
+  overflow: hidden;
+}
+.fort-bar > .app-launcher__fort { border-bottom: 0; }
+.fort-bar__down {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--void-space-sm);
+  padding: var(--void-space-sm) var(--void-space-md);
+  border-top: 1px solid var(--void-color-border);
+  color: var(--void-color-error);
+  font-size: var(--void-text-sm);
+}
+.fort-bar__down > span { min-width: 0; overflow-wrap: anywhere; }
+
+.fort-settings,
+.fort-settings__form { display: flex; flex-direction: column; gap: var(--void-space-md); }
+.fort-settings__form { width: 100%; }
+.fort-settings__note { margin: 0; color: var(--void-color-text-secondary); font-size: var(--void-text-sm); }
+.fort-settings__error { margin: 0; font-size: var(--void-text-sm); }
+.fort-settings__row { flex-wrap: wrap; gap: var(--void-space-sm); }
+.fort-settings__name { overflow-wrap: anywhere; }
 
 /* --- Notification bell --- */
 

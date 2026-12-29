@@ -283,4 +283,56 @@ class FortAccountsTest {
         disk.locked = false
         assertNotNull(accounts.get(mia))
     }
+
+    @Test
+    fun `changing the main fort keeps both forts' cursors and sign-ins`() {
+        val team = FortAccountKey("team", "mia")
+        startAt(9000)
+        val before = ticket()
+        fun sync(main: FortAccountKey) = accounts.sync(
+            listOf(mia, team).map { FortAccounts.SignedIn(it, "https://${it.fort}.example.com/sf", "session-${it.fort}", it == main, "The ${it.fort}") },
+        )
+        accounts.sync(listOf(FortAccounts.SignedIn(mia, "https://one.example.com/sf", "session-mia", true, "Home")))
+        assertEquals("Home", accounts.label("default"))
+        accounts.signIn(FortAccounts.SignedIn(team, "https://team.example.com/sf", "session-team", true, "Team"))
+        assertTrue(accounts.get(team)!!.main)
+        assertFalse(accounts.get(mia)!!.main)
+        // What the earlier fort's connection still sends counts for that fort alone.
+        assertEquals(Handling.NEW, stream(before, 9001))
+        assertEquals(9001L, ticket().cursor)
+        assertEquals(-1L, ticket(team).cursor)
+        sync(mia)
+        assertTrue(accounts.get(mia)!!.main)
+        assertFalse(accounts.get(team)!!.main)
+    }
+
+    @Test
+    fun `a fort's name follows a rename, stays without one, and is stored`() {
+        signIn(mia)
+        assertEquals("", accounts.label("default"))
+        fun named(label: String?) = accounts.signIn(FortAccounts.SignedIn(mia, "https://one.example.com/sf", "session-mia", true, label))
+        named("Home")
+        named(null)
+        assertEquals("Home", accounts.label("default"))
+        named("Office")
+        accounts = FortAccounts(disk)
+        assertEquals("Office", accounts.label("default"))
+        assertEquals("", accounts.label("team"))
+        // As stored by a version without names.
+        disk.text = disk.text!!.replace(Regex(",?\"label\":\"Office\""), "").replace("{,", "{")
+        accounts = FortAccounts(disk)
+        assertEquals("", accounts.label("default"))
+        assertNotNull(accounts.get(mia))
+    }
+
+    @Test
+    fun `signing out of one fort leaves the other one's state`() {
+        val team = FortAccountKey("team", "mia")
+        startAt(9000)
+        accounts.signIn(FortAccounts.SignedIn(team, "https://team.example.com/sf", "session-team", false, "Team"))
+        fetch(ticket(team), page(emptyList(), 50))
+        accounts.signOut(team)
+        assertNull(accounts.get(team))
+        assertEquals(9000L, ticket().cursor)
+    }
 }

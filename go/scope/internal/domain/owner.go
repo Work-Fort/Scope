@@ -9,7 +9,8 @@ import (
 
 // Owner is whose notifications, preferences and replay cursors a Store works on.
 //
-// The zero Owner is the machine's own single user (the desktop and mobile apps).
+// Without a UserID it is the machine's own single user (the desktop and mobile apps),
+// whose rows are kept per fort as well.
 // Rows from before owners existed are its, so the web server, which serves many
 // users, never shows them to anyone.
 type Owner struct{ UserID, Fort string }

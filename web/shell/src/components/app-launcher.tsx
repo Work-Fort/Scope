@@ -7,6 +7,8 @@ import { canOpen, findHosted, groupByProject, isHosted, loadProjectNames, matche
 import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
 import { GamepadIcon } from './app-icon';
 import ExternalLinkIcon from './external-link-icon';
+import FortList from './fort-list';
+import { fortLabel } from '../lib/forts';
 import { services } from '../stores/services';
 import { closeSidebar } from '../stores/theme';
 import { voidOn } from '../lib/void-events';
@@ -76,6 +78,14 @@ const AppLauncher: Component = () => {
   const location = useLocation();
   const params = useParams<{ fort: string }>();
   const [open, setOpen] = createSignal(false);
+  /** The list of forts is in place of the apps. */
+  const [showForts, setShowForts] = createSignal(false);
+  let fortRow: HTMLButtonElement | undefined;
+  const closeForts = () => {
+    setShowForts(false);
+    // Back where the user came from, once it is there again.
+    requestAnimationFrame(() => fortRow?.focus());
+  };
 
   const appServices = createMemo(() =>
     listApps().sort(
@@ -124,6 +134,7 @@ const AppLauncher: Component = () => {
 
   const handleClose = () => {
     setOpen(false);
+    setShowForts(false);
     setQuery('');
   };
 
@@ -212,6 +223,21 @@ const AppLauncher: Component = () => {
       </void-popover-trigger>
 
       <void-popover-content class="app-launcher">
+        <Show when={!showForts()} fallback={<FortList current={params.fort} onBack={closeForts} onDone={() => setOpen(false)} />}>
+        <button
+          type="button"
+          class="app-launcher__fort"
+          data-action="forts"
+          aria-label={`Fort: ${fortLabel(params.fort)}. Switch fort`}
+          ref={(el) => (fortRow = el)}
+          onClick={() => setShowForts(true)}
+        >
+          <span class="app-launcher__fort-kind">Fort</span>
+          <span class="app-launcher__fort-name" title={fortLabel(params.fort)}>{fortLabel(params.fort)}</span>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 3.5 10.5 8 6 12.5" />
+          </svg>
+        </button>
         <div class="app-launcher__header">
           <span class="app-launcher__title">{brandLabel()} Apps</span>
           <Show when={appServices().length > 0}>
@@ -357,6 +383,7 @@ const AppLauncher: Component = () => {
             </svg>
           </button>
         </div>
+        </Show>
       </void-popover-content>
     </void-popover>
   );

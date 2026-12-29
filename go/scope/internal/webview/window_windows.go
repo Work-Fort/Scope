@@ -165,6 +165,7 @@ var (
 	registerClass   = user32.NewProc("RegisterClassExW")
 	defWindowProc   = user32.NewProc("DefWindowProcW")
 	destroyWindow   = user32.NewProc("DestroyWindow")
+	setWindowText   = user32.NewProc("SetWindowTextW")
 	showWindow      = user32.NewProc("ShowWindow")
 	getClientRect   = user32.NewProc("GetClientRect")
 	getFocus        = user32.NewProc("GetFocus")
@@ -585,6 +586,10 @@ func (w *Window) show() {
 }
 
 func (w *Window) hide() { showWindow.Call(w.native.hwnd, swHide) }
+
+func (w *Window) setTitle(title string) {
+	setWindowText.Call(w.native.hwnd, uintptr(unsafe.Pointer(wide(title))))
+}
 
 func (w *Window) reload() {
 	if w.native.view != nil {

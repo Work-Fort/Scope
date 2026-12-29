@@ -153,17 +153,15 @@ object StorePush : PushWakes.Host {
     }
 
     override fun show(account: FortAccount, item: NotificationPage.Item<IncomingFrame.Message>): Boolean {
-        // The bell is the main fort's. Others have only the tray, which says whose it is.
-        if (account.main && !BellNative.apply(app, FortNotificationStreams.SHARKFIN, item.raw)) return false
+        // Also of a fort that isn't open: its bell has it when the user changes to that fort.
+        if (!BellNative.apply(account.key.fort, FortNotificationStreams.SHARKFIN, item.raw)) return false
         FetchedTray.show(app, account, item.frame)
         return true
     }
 
     override fun dismiss(account: FortAccount, item: NotificationPage.Item<IncomingFrame.Dismiss>) {
-        if (account.main) {
-            BellNative.apply(app, FortNotificationStreams.SHARKFIN, item.raw)
-            SharkfinNotificationService.dismissFetched(item.frame)
-        }
+        BellNative.apply(account.key.fort, FortNotificationStreams.SHARKFIN, item.raw)
+        SharkfinNotificationService.dismissFetched(account.key.fort, item.frame)
         FetchedTray.dismiss(app, account.key, item.frame)
     }
 

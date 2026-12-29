@@ -7,6 +7,7 @@ import {
   takePendingRoute,
 } from './host';
 import { clearFortLocation } from './last-location';
+import { takeCarriedRoute } from './forts';
 
 export { hostHas, isNativeApp };
 
@@ -264,6 +265,9 @@ export interface DeviceBridgeStatus {
   connection: DeviceBridgeConnection;
   error: string | null;
   devices: DeviceBridgeDevice[];
+  /** The fort that the phones are shared with, by its key and name. The app may show another one. */
+  fort?: string;
+  fort_name?: string;
   /** Address of the single-host TCP bridge, when it listens. */
   local_listen: string | null;
 }
@@ -1001,7 +1005,7 @@ let peekedRoute = '';
 
 function takeNativePendingRoute(): string {
   try {
-    return window.WorkFortAndroid?.consumePendingRoute() || takePendingRoute();
+    return window.WorkFortAndroid?.consumePendingRoute() || takePendingRoute() || takeCarriedRoute();
   } catch {
     return '';
   }

@@ -1,5 +1,6 @@
 import { createSyncSignal } from './sync-signal';
 import { consumePendingRoute } from './mobile';
+import { fortInRoute, requestFort, unsavedWork, routeInFort } from './forts';
 import { ceremonyInRoute, OPEN_CEREMONY_EVENT } from './ceremony-route';
 
 export interface DeepLinkTarget {
@@ -183,12 +184,6 @@ function chatSearchFor(target: DeepLinkTarget, currentSearch: string): string {
   return query ? `?${query}` : '';
 }
 
-/** Fort named by an explicit `/forts/<fort>/...` route prefix, if any. */
-function explicitFort(rawRoute: string): string | null {
-  const match = rawRoute.trim().match(/^\/?forts\/([^/?#]+)(?:[/?#]|$)/);
-  return match?.[1] || null;
-}
-
 /**
  * Opens a deep-link target.
  *
@@ -219,7 +214,7 @@ export function navigateDeepLink(
   currentSearch = '',
 ): void {
   const ceremonyId = ceremonyInRoute(rawRoute);
-  if (ceremonyId && (explicitFort(rawRoute) ?? fort) === fort) {
+  if (ceremonyId && (fortInRoute(rawRoute) ?? fort) === fort) {
     // Shown over the open page, which keeps its state.
     window.dispatchEvent(new CustomEvent(OPEN_CEREMONY_EVENT, { detail: { fort, id: ceremonyId } }));
     return;
@@ -229,7 +224,7 @@ export function navigateDeepLink(
     navigate(`/forts/${fort}${rawRoute.startsWith('/') ? rawRoute : `/${rawRoute}`}`);
     return;
   }
-  const targetFort = explicitFort(rawRoute) ?? fort;
+  const targetFort = fortInRoute(rawRoute) ?? fort;
   const sameService =
     targetFort === fort &&
     (currentPathname === `/forts/${fort}${target.serviceRoute}` ||
@@ -275,6 +270,7 @@ export const OPEN_ROUTE_EVENT = 'workfort:open-route';
  * mounted, so clicking the same notification twice still reaches chat. The
  * Android pending route is consumed, so a later shell reload (MFE auto-reload,
  * Force Refresh) does not replay it.
+ * A route of another fort opens that fort first (`forts.ts`).
  * Returns a cleanup function.
  */
 export function listenOpenRoute(
@@ -287,6 +283,8 @@ export function listenOpenRoute(
     // Handled here: Android must not replay it on a later shell reload.
     consumePendingRoute();
     const { fort, pathname, search } = context();
+    const other = fortInRoute(route);
+    if (other && other !== fort) return requestFort(other, route, unsavedWork());
     navigateDeepLink(route, fort, pathname, navigate, search);
   };
   window.addEventListener(OPEN_ROUTE_EVENT, handler);
@@ -334,6 +332,7 @@ export function openNotificationTarget(
 ): boolean {
   const route = notificationRoute(n);
   if (!route || !fort) return false;
-  navigateDeepLink(route, fort, currentPathname, navigate, currentSearch);
+  // The bell has this fort's notifications only, whatever their routes say.
+  navigateDeepLink(fortInRoute(route) ? routeInFort(route, fort) : route, fort, currentPathname, navigate, currentSearch);
   return true;
 }

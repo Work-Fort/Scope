@@ -72,42 +72,13 @@ func (h *Host) SignedInForts(ctx context.Context, among ...string) (out []string
 	return out
 }
 
-// HasService tells whether the main fort has a service.
-func (h *Host) HasService(ctx context.Context, name string) bool {
-	return h.server.HasService(ctx, name)
+// localFort is the name of the fort on this computer.
+const localFort = "local"
+
+// HasService tells whether a fort has a service.
+func (h *Host) HasService(ctx context.Context, fort, name string) bool {
+	return h.server.HasService(ctx, fort, name)
 }
 
 // RefreshServices looks for the main fort's services again, soon.
 func (h *Host) RefreshServices() { h.server.Wake() }
-
-// localFort is the name of the fort on this computer.
-const localFort = "local"
-
-// forts lists Local WorkFort next to the configured forts once the user set it up.
-func (h *Host) forts(ctx context.Context) (any, error) {
-	configured, err := h.db.ListForts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	type entry struct {
-		domain.Fort
-		Direct bool `json:"direct,omitempty"`
-	}
-	out := []entry{}
-	listed := map[string]bool{}
-	for _, f := range configured {
-		out = append(out, entry{Fort: f})
-		listed[f.Name] = true
-	}
-	if s, err := h.db.OIDCSession(ctx, localFort); err != nil || s == nil {
-		return out, err
-	}
-	for _, name := range []string{h.Fort, localFort} {
-		if f, err := h.account.Fort(ctx, name); err == nil && !listed[name] {
-			f.Local = true
-			out = append(out, entry{Fort: f, Direct: true})
-			listed[name] = true
-		}
-	}
-	return out, nil
-}

@@ -111,6 +111,12 @@ func (w *Window) show() { C.wf_show(w.native.c.window) }
 
 func (w *Window) hide() { C.gtk_widget_hide(w.native.c.window) }
 
+func (w *Window) setTitle(title string) {
+	c := C.CString(title)
+	defer C.free(unsafe.Pointer(c))
+	C.gtk_window_set_title((*C.GtkWindow)(unsafe.Pointer(w.native.c.window)), c)
+}
+
 func (w *Window) reload() { C.wf_reload(w.native.c.view) }
 
 // load is the reload after a crash, when there is no process to end.

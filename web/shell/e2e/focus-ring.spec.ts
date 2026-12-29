@@ -149,8 +149,8 @@ test('keyboard focus still shows the ring', async ({ page }) => {
   await expect(tab(page, 'general')).toBeFocused();
   await expectRing(page, tab(page, 'general'), 'first tab');
   await page.keyboard.press('ArrowRight');
-  await expect(tab(page, 'notifications')).toBeFocused();
-  await expectRing(page, tab(page, 'notifications'), 'next tab');
+  await expect(tab(page, 'forts')).toBeFocused();
+  await expectRing(page, tab(page, 'forts'), 'next tab');
   await shot(page, 'keyboard-tab');
 
   await page.keyboard.press('Escape');

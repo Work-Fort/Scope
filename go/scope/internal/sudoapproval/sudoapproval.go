@@ -63,6 +63,9 @@ type Options struct {
 	// Flow is the fort's services. nil: only this machine's requests, and no agent is
 	// woken.
 	Flow Port
+	// FortName is what the user calls the fort of Flow, for the requests that come
+	// through it. nil: not said.
+	FortName func() string
 	// OpenWindow opens the approval window or, with focus, brings it to the front.
 	// Without focus it must not take the keyboard: someone may be typing elsewhere.
 	// Call WindowClosed if it can't be opened.
@@ -120,6 +123,13 @@ func start(ctx context.Context, o Options) *Service {
 		s.do(func() { s.hub.listen(s.ctx, o.Flow) })
 	}
 	return s
+}
+
+func (s *Service) fortName() string {
+	if s.o.FortName == nil {
+		return ""
+	}
+	return s.o.FortName()
 }
 
 // do runs f on a goroutine that Close waits for.
@@ -204,7 +214,11 @@ func (s *Service) apply() {
 		case showRequest:
 			show(requestToast(e.frame, nil))
 		case showRemote:
-			show(requestToast(e.remote.frame(), e.remote))
+			t := requestToast(e.remote.frame(), e.remote)
+			if name := s.fortName(); name != "" {
+				t.Body += "\nFort: " + name
+			}
+			show(t)
 		case showSummary:
 			show(summaryToast(e.count))
 		case answerRemote:
@@ -308,7 +322,9 @@ func (s *Service) InvokeReview(_ context.Context, command string, args json.RawM
 	}
 	switch command {
 	case "sudo_approval_state":
-		return s.hub.snapshot(), nil
+		state := s.hub.snapshot()
+		state.Fort = s.fortName()
+		return state, nil
 	case "sudo_approval_show":
 		v := view{kind: viewList}
 		if a.ID != nil {

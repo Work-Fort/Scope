@@ -92,7 +92,7 @@ func (s *Server) fortSession(w http.ResponseWriter, r *http.Request, fort string
 	ctx := r.Context()
 	who, err := s.session(ctx, fort, r.Header)
 	// The first sign-in: background work was waiting for a token.
-	if err == nil && fort == s.Fort && s.Auth.Background(ctx, fort) == "" {
+	if err == nil && fort == s.main() && s.Auth.Background(ctx, fort) == "" {
 		if token := s.Auth.Token(ctx, fort, r.Header); token != "" {
 			s.refresh(ctx, fort, token)
 		}

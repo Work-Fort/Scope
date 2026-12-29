@@ -89,6 +89,7 @@ func newDesktop(t *testing.T) *desktop {
 		Notifier: func(report func(ToastEvent)) Notifier { d.report = report; return d.toasts },
 	})
 	d.o.Flow = d.flow
+	d.o.FortName = func() string { return "Team Fort" }
 	d.hub.settleAfter = 20 * time.Millisecond
 	me := uint32(os.Getuid())
 	d.do(func() {
@@ -461,8 +462,11 @@ func TestRemoteRequestIsShownFromItsBytesAndSigned(t *testing.T) {
 	}
 	toast := next(t, d.toasts.shown)
 	id := "flow:wi_1:" + sum
-	if toast.Key != key(id) || !strings.Contains(toast.Title, "server") {
+	if toast.Key != key(id) || !strings.Contains(toast.Title, "server") || !strings.HasSuffix(toast.Body, "\nFort: Team Fort") {
 		t.Fatalf("%+v", toast)
+	}
+	if page, _ := json.Marshal(d.must("state", "")); !strings.Contains(string(page), `"fort":"Team Fort"`) {
+		t.Fatalf("the window doesn't name the fort: %s", page)
 	}
 	if page, _ := json.Marshal(d.must("state", "")); strings.Contains(string(page), "HARMLESS") || !strings.Contains(string(page), "srv-1") {
 		t.Fatal(string(page))

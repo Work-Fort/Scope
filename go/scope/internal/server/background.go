@@ -29,13 +29,24 @@ func (s *Server) Run(ctx context.Context) {
 	if !s.OwnStreams {
 		s.users.startLocal()
 	}
+	var looks sync.WaitGroup
+	defer looks.Wait()
 	for {
 		every := localPoll
-		if f, err := s.Lookup(ctx, s.Fort); err == nil {
+		fort := s.main()
+		if f, err := s.Lookup(ctx, fort); err == nil {
 			if !f.Local {
 				every = remotePoll
 			}
-			s.refresh(ctx, s.Fort, s.Auth.Background(ctx, s.Fort))
+			done := make(chan struct{})
+			looks.Go(func() {
+				defer close(done)
+				s.refresh(ctx, fort, s.Auth.Background(ctx, fort))
+			})
+			select {
+			case <-done:
+			case <-s.switched: // the next one doesn't wait for a fort that is slow
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -68,9 +79,9 @@ func subscribeURL(svc domain.TrackedService) string {
 // wanted are the streams to keep open: service -> address. On the web server
 // those are of services that may get the user's token: what another one sends
 // isn't meant for this user.
-func (s *Server) wanted() map[string]string {
+func (s *Server) wanted(fort string) map[string]string {
 	out := map[string]string{}
-	for _, svc := range s.state(s.Fort).Services() {
+	for _, svc := range s.state(fort).Services() {
 		if u := subscribeURL(svc); u != "" && (s.App || svc.MayGetUserToken()) {
 			out[svc.Name] = u
 		}
@@ -90,7 +101,7 @@ func (s *Server) streams(ctx context.Context, u *user) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
-		wanted := s.wanted()
+		wanted := s.wanted(u.owner.Fort)
 		for name, st := range running {
 			if wanted[name] != st.url {
 				st.stop()
@@ -152,7 +163,8 @@ func (s *Server) follow(ctx context.Context, u *user, service, url string) {
 // streamToken is a token of the user's own sessions for a service's stream, with
 // the session it is of. Without one there is no stream: nobody else's will do.
 func (s *Server) streamToken(ctx context.Context, u *user, service, url string) (token string, session http.Header, ok bool) {
-	services := s.state(s.Fort).Services()
+	fort := u.owner.Fort
+	services := s.state(fort).Services()
 	i := slices.IndexFunc(services, func(svc domain.TrackedService) bool {
 		return svc.Name == service && subscribeURL(svc) == url // else it moved: the old address gets nothing
 	})
@@ -160,11 +172,11 @@ func (s *Server) streamToken(ctx context.Context, u *user, service, url string) 
 		return "", nil, false
 	}
 	if s.App {
-		return s.Auth.ServiceToken(ctx, s.Fort, services[i], nil), nil, true
+		return s.Auth.ServiceToken(ctx, fort, services[i], nil), nil, true
 	}
 	for _, cookie := range s.users.cookies(u) {
 		session = http.Header{"Cookie": {cookie}}
-		if token = s.Auth.ServiceToken(ctx, s.Fort, services[i], session); token != "" {
+		if token = s.Auth.ServiceToken(ctx, fort, services[i], session); token != "" {
 			return token, session, true
 		}
 	}
@@ -178,11 +190,11 @@ func (s *Server) stream(ctx context.Context, u *user, service, url string) {
 	if !ok || ctx.Err() != nil {
 		return
 	}
-	store := s.store.ForOwner(u.owner)
-	since, _ := store.NotificationCursor(ctx, s.Fort, service)
+	store, fort := s.store.ForOwner(u.owner), u.owner.Fort
+	since, _ := store.NotificationCursor(ctx, fort, service)
 	_, err := s.Notifications(store).Subscribe(ctx, service, url, domain.Subscription{Token: token, Since: since, Moved: func(cursor int64) {
 		// Also when ctx has ended: this is how coming back avoids a replay.
-		if err := store.UpdateNotificationCursor(context.WithoutCancel(ctx), s.Fort, service, cursor); err != nil {
+		if err := store.UpdateNotificationCursor(context.WithoutCancel(ctx), fort, service, cursor); err != nil {
 			slog.Warn("notification cursor not saved", "service", service, "error", err)
 		}
 	}}, func(e domain.NotificationEvent) {
@@ -195,7 +207,7 @@ func (s *Server) stream(ctx context.Context, u *user, service, url string) {
 	}
 	slog.Warn("notification stream failed", "service", service, "error", err)
 	if errors.Is(err, domain.ErrTokenRefused) && !s.App {
-		s.Auth.Refused(s.Fort, token, session)
+		s.Auth.Refused(fort, token, session)
 		s.users.check(u)
 	}
 }

@@ -41,6 +41,20 @@ type Store interface {
 	ActiveFort(ctx context.Context) (string, error)
 	SetActiveFort(ctx context.Context, name string) error
 
+	// AppForts are the forts that the user of an app added, named or opened, by name.
+	// They are kept apart from the configured ones, which a web server may share.
+	AppForts(ctx context.Context) ([]AppFort, error)
+	// SaveAppFort stores the label and the address; it leaves Active alone.
+	SaveAppFort(ctx context.Context, f AppFort) error
+	// ActivateAppFort makes name the one fort that the app shows.
+	ActivateAppFort(ctx context.Context, name string) error
+	// ForgetAppFort deletes the fort with the zero user's notifications,
+	// preferences and replay cursors of it, but not its sign-in.
+	ForgetAppFort(ctx context.Context, name string) error
+	// AdoptRows gives the zero user's rows that name no fort, from before apps had
+	// several, to fort.
+	AdoptRows(ctx context.Context, fort string) error
+
 	InsertNotification(ctx context.Context, n Notification) (int64, error)
 	// InsertNotificationIfNew stores nothing and reports false when the same
 	// upstream message is already there: services replay messages.

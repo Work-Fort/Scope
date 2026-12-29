@@ -30,6 +30,10 @@ data class StreamReconcilePlan(
 object FortNotificationStreams {
     const val SHARKFIN = "sharkfin"
 
+    /** The key of the fort that the app has from the start. */
+    const val DEFAULT_FORT = "default"
+
+    private val OWN_FORT = Regex("^/?forts/[^/?#]+")
     private val SERVICE_NAME_RE = Regex("^[A-Za-z0-9_-]{1,64}$")
 
     /**
@@ -136,13 +140,30 @@ object FortNotificationStreams {
     }
 
     /**
+     * [route] as one of [fort], for a link into the shell. A service knows its fort by a name
+     * of its own, or by none, so what the route says about it never counts.
+     */
+    fun inFort(fort: String, route: String): String {
+        val rest = route.replace(OWN_FORT, "")
+        return "/forts/$fort" + if (rest.isEmpty() || rest[0] in "/?#") rest else "/$rest"
+    }
+
+    /** Names a service of one fort, so that equal services of two forts are never mixed up. */
+    fun source(fort: String, service: String) = "$fort\n$service"
+
+    /**
      * Android notification id of a delivery. Sharkfin keeps its historic range
      * (`10_000 + id % 1_000_000`); other services get a disjoint range keyed by
      * service name so equal message ids of two services never replace each other.
+     * So does each [fort] but [DEFAULT_FORT], the only one that earlier versions had.
      * `null` when the frame has no id (the caller then picks a fresh one).
      */
-    fun notificationId(service: String, messageId: Long): Int? {
+    fun notificationId(service: String, messageId: Long, fort: String = DEFAULT_FORT): Int? {
         if (messageId <= 0L) return null
+        if (fort != DEFAULT_FORT) {
+            val mixed = source(fort, service.lowercase()).hashCode().toLong() * 1_000_003L + messageId
+            return Math.floorMod(mixed, 1_000_000_000L).toInt() + 3_000_000
+        }
         if (service.equals(SHARKFIN, ignoreCase = true)) {
             return (messageId % 1_000_000L).toInt() + 10_000
         }

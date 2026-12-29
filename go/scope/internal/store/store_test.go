@@ -165,12 +165,72 @@ func contract(t *testing.T, address string) {
 		check("notifications after reopening", len(must(db.ListNotifications(ctx, 50, nil))), 5)
 	}
 	ownersShareNothing(t, db)
+	appFortsContract(t, db)
 	ok(db.DeleteOIDCSession(ctx, "a"))
 	check("sign-in after its deletion", must(db.OIDCSession(ctx, "a")) == nil, true)
 }
 
 // ownersShareNothing: two users of a fort, one of them on another fort too, and
 // the zero Owner. As scope-core's owners_share_nothing.
+// appForts: the forts that the user of an app added, and what goes with them.
+func appFortsContract(t *testing.T, db domain.Store) {
+	t.Helper()
+	check := func(what string, got, want any) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", what, got, want)
+		}
+	}
+	ok := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("none", must(db.AppForts(ctx)), []domain.AppFort{})
+	served := len(must(db.ListForts(ctx)))
+	ok(db.SaveAppFort(ctx, domain.AppFort{Name: "team", Label: "Team", Pylon: "https://t"}))
+	ok(db.ActivateAppFort(ctx, "team"))
+	ok(db.ActivateAppFort(ctx, "home-x")) // one that the user didn't add
+	ok(db.ActivateAppFort(ctx, "team"))
+	ok(db.SaveAppFort(ctx, domain.AppFort{Name: "team", Label: "Team 2", Pylon: "https://t"}))
+	check("renamed, still the active one", must(db.AppForts(ctx)), []domain.AppFort{{Name: "home-x"}, {Name: "team", Label: "Team 2", Pylon: "https://t", Active: true}})
+	check("scope-server's forts", len(must(db.ListForts(ctx))), served)
+
+	n := domain.Notification{Service: "own", Title: "t", Urgency: domain.Active, CreatedAt: domain.Time{Time: time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)}, SourceID: ptr(int64(1))}
+	team, other, web := db.ForOwner(domain.Owner{Fort: "team"}), db.ForOwner(domain.Owner{Fort: "home-x"}), db.ForOwner(domain.Owner{UserID: "u9", Fort: "team"})
+	for _, s := range []domain.Store{team, other, web} {
+		_, isNew, err := s.InsertNotificationIfNew(ctx, n)
+		ok(err)
+		check("the same message at another fort is new", isNew, true)
+		ok(s.SetPreference(ctx, "own", domain.Mute))
+	}
+	ok(team.UpdateNotificationCursor(ctx, "team", "own", 4))
+	ok(other.UpdateNotificationCursor(ctx, "home-x", "own", 5))
+	ok(db.ForgetAppFort(ctx, "team"))
+	check("forgotten", must(db.AppForts(ctx)), []domain.AppFort{{Name: "home-x"}})
+	check("its notifications", must(team.UnreadCount(ctx)), int64(0))
+	check("its cursor", must(team.NotificationCursor(ctx, "team", "own")), int64(0))
+	if must(team.Preference(ctx, "own")) == domain.Mute {
+		t.Error("its level is still there")
+	}
+	for _, s := range []domain.Store{other, web} { // another fort, and a user of the web server
+		check("others' notifications", must(s.UnreadCount(ctx)), int64(1))
+		check("others' level", must(s.Preference(ctx, "own")), domain.Mute)
+	}
+	check("others' cursor", must(other.NotificationCursor(ctx, "home-x", "own")), int64(5))
+	ok(db.ForgetAppFort(ctx, "team")) // twice
+
+	// The rows of an app that had one fort become that fort's, once.
+	old := db.ForOwner(domain.Owner{})
+	before := must(old.UnreadCount(ctx))
+	ok(old.SetPreference(ctx, "adopted", domain.Mute))
+	ok(db.AdoptRows(ctx, "first"))
+	ok(db.AdoptRows(ctx, "home-x"))
+	check("adopted", []int64{must(old.UnreadCount(ctx)), must(db.ForOwner(domain.Owner{Fort: "first"}).UnreadCount(ctx)), must(other.UnreadCount(ctx))}, []int64{0, before, 1})
+	check("adopted level", must(db.ForOwner(domain.Owner{Fort: "first"}).Preference(ctx, "adopted")), domain.Mute)
+}
+
 func ownersShareNothing(t *testing.T, db domain.Store) {
 	t.Helper()
 	for _, x := range [][2]string{{"", "home"}, {" ", "home"}, {"u1", ""}} {

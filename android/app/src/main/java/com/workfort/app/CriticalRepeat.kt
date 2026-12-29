@@ -58,6 +58,9 @@ class CriticalRepeat<T>(intervalSeconds: Int) {
     /** One tray notification was tapped or swiped away. */
     fun dismissNotification(notifId: Int): List<Int> = remove { it.notifId == notifId }
 
+    /** Everything of the services that [gone] names. */
+    fun dismissServices(gone: (String) -> Boolean): List<Int> = remove { gone(it.service) }
+
     fun clear(): List<Int> = remove { true }
 
     private fun remove(match: (Entry<T>) -> Boolean): List<Int> {

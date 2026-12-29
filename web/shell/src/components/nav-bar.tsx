@@ -21,6 +21,7 @@ import NotificationBell from './notification-bell';
 import SettingsDialog, { type SettingsTab } from './settings-dialog';
 import { forceRefresh, hasUnsavedWork } from '../lib/force-refresh';
 import { voidOn } from '../lib/void-events';
+import LeaveFortDialog from './leave-fort-dialog';
 
 const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   const params = useParams<{ fort: string }>();
@@ -159,6 +160,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
             </void-button>
           </void-dialog-actions>
         </void-dialog>
+        <LeaveFortDialog fort={params.fort} />
       </Portal>
     </void-nav-bar>
   );
