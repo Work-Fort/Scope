@@ -191,6 +191,13 @@ function storageKey(fort: string, ns: string): string {
   return `${STORAGE_PREFIX}${encodeURIComponent(fort)}:${ns}`;
 }
 
+/** Deletes this device's copy of a removed fort's preferences. */
+export function forgetPreferences(fort: string): void {
+  const prefix = storageKey(fort, '');
+  for (const key of [...memory.keys()]) if (key.startsWith(prefix)) memory.delete(key);
+  for (const key of shellStorage.keys(prefix)) shellStorage.removeItem(key);
+}
+
 function readCache(fort: string, ns: string): Json {
   const key = storageKey(fort, ns);
   const cached = memory.get(key);

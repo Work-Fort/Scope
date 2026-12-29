@@ -25,6 +25,8 @@ type Nexus interface {
 
 type Options struct {
 	Nexus Nexus
+	// Fort is the fort of Nexus, and what the user calls it. Optional.
+	Fort func() (fort, name string)
 	// Ready returns NoSession or NoNexus while there is nothing to connect to,
 	// and anything else to connect. Optional: without it the status says Offline.
 	Ready func(ctx context.Context) ConnectionState
@@ -47,6 +49,7 @@ type Options struct {
 
 type Bridge struct {
 	nexus      Nexus
+	fort       func() (fort, name string)
 	ready      func(context.Context) ConnectionState
 	refresh    func(context.Context)
 	dir        string
@@ -74,12 +77,16 @@ func New(o Options) *Bridge {
 	if o.Listen == "" {
 		o.Listen = os.Getenv(ListenEnv)
 	}
+	if o.Fort == nil {
+		o.Fort = func() (string, string) { return "", "" }
+	}
 	b := &Bridge{
-		nexus: o.Nexus, ready: o.Ready, refresh: o.RefreshServices, dir: o.ConfigDir,
+		nexus: o.Nexus, fort: o.Fort, ready: o.Ready, refresh: o.RefreshServices, dir: o.ConfigDir,
 		listen: strings.TrimSpace(o.Listen), log: o.Log, transport: newExclusive(o.Transport),
 		timing: defaultTiming, minBackoff: minBackoff, cuts: make(chan cutRequest),
 	}
 	b.shared = newShared(readEnabled(o.ConfigDir), func(s Status) {
+		s.Fort, s.FortName = o.Fort()
 		if o.Emit != nil {
 			o.Emit(StatusEvent, s)
 		}
@@ -100,7 +107,11 @@ func (b *Bridge) Run(ctx context.Context) {
 	work.Wait()
 }
 
-func (b *Bridge) Status() Status { return b.shared.snapshot() }
+func (b *Bridge) Status() Status {
+	s := b.shared.snapshot()
+	s.Fort, s.FortName = b.fort()
+	return s
+}
 
 // LeaseOf is the current lease of a registered phone, or nil.
 func (b *Bridge) LeaseOf(deviceID string) *Lease {

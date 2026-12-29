@@ -123,6 +123,8 @@ export interface SudoJobOff {
 }
 
 export interface SudoState {
+  /** The fort that requests from other computers come from. */
+  fort?: string;
   connected: boolean;
   view: SudoView | null;
   requests: SudoItem[];

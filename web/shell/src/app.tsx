@@ -12,7 +12,8 @@ import {
 import type { JSX } from '@solidjs/web';
 import { createRouter, useLocation, useNavigate, useParams } from '@solidjs/router';
 import { services, startPolling, stopPolling, isLocalFort, isSetupMode, isAuthRequired, isSessionChecked, clearAuthRequired, clearSetupMode } from './stores/services';
-import { fetchForts, type ServiceInfo } from './lib/api';
+import type { ServiceInfo } from './lib/api';
+import { fortInRoute, fortLabel, forts, loadForts, openFort, showFort } from './lib/forts';
 import { consumePendingRoute, peekPendingRoute } from './lib/mobile';
 import { savedSubRoute, setLocationPersistenceEnabled } from './lib/last-location';
 import { listenOpenRoute, navigateDeepLink } from './lib/deep-link';
@@ -23,6 +24,8 @@ import { openCeremony, restoreCeremony, suspendCeremony } from './stores/ceremon
 import ServiceMount from './components/service-mount';
 import Unavailable from './components/unavailable';
 import HostedNotice from './components/hosted-notice';
+import FortBar from './components/fort-bar';
+import FortDown from './components/fort-down';
 import FortPicker from './components/fort-picker';
 import { FortLoading } from './components/cloud-account-deletion';
 import SetupForm from './components/setup-form';
@@ -82,18 +85,27 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
     navigateDeepLink(rawRoute, params.fort, location.pathname, navigate, location.search);
   };
 
-  // Fetches the fort list each time, so a sign-in that just created a direct
+  /** The app has no such fort (any more), or could not change to it. */
+  const [refused, setRefused] = createSignal('');
+  let disposed = false;
+
+  // Reads the fort list each time, so a sign-in that just created a direct
   // OIDC session (apps) picks up the fort's info (pylon, direct) and theme.
-  const pollFort = (fort: string) => {
-    fetchForts().then((forts) => {
-      const info = forts.find((f) => f.name === fort);
-      startPolling(fort, info);
-    }).catch(() => {
-      startPolling(fort);
-    });
+  const pollFort = async (fort: string) => {
+    const left = () => disposed || params.fort !== fort;
+    setRefused('');
+    try {
+      await showFort(fort);
+    } catch (e) {
+      if (!left()) setRefused(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const list = await loadForts().catch(() => forts());
+    if (!left()) startPolling(fort, list.find((f) => f.name === fort));
   };
 
-  createEffect(() => params.fort, (fort) => pollFort(fort));
+  createEffect(() => params.fort, (fort) => void pollFort(fort));
+  createEffect(() => fortLabel(params.fort), (name) => { document.title = `${name} - WorkFort`; });
 
   const shellReady = createMemo(
     () => isSessionChecked() && !isAuthRequired() && !isSetupMode() && services().length > 0,
@@ -112,6 +124,15 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
     restoreCeremony(params.fort);
   });
 
+  // A tapped notification of another fort: opened at once, as this one may never answer.
+  onSettled(() => {
+    const pending = peekPendingRoute();
+    const other = pending ? fortInRoute(pending) : null;
+    if (!other || other === params.fort) return;
+    consumePendingRoute();
+    openFort(other, pending);
+  });
+
   onSettled(() =>
     listenOpenRoute(
       () => ({ fort: params.fort, pathname: location.pathname, search: location.search }),
@@ -120,6 +141,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
   );
 
   onCleanup(() => {
+    disposed = true;
     setLocationPersistenceEnabled(false);
     suspendCeremony();
     stopPolling();
@@ -127,15 +149,31 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
 
   return (
     <FortShellContext value={{ setSidebarMount }}>
-      <Show when={!isSetupMode()} fallback={
-        <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); pollFort(params.fort); }} />
+      <Show when={!refused()} fallback={
+        <>
+          <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
+          <div class="shell-unavailable" data-fort-refused>
+            <p>This device can't open {fortLabel(params.fort)}. {refused()}</p>
+            <p>Choose another fort above.</p>
+          </div>
+        </>
       }>
-        <Show when={isSessionChecked()} fallback={<FortLoading />}>
-          <Show when={!isAuthRequired()} fallback={
-            <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); pollFort(params.fort); }} />
-          }>
-            <ShellLayout sidebar={sidebarMount()}>{props.children}</ShellLayout>
-            <CeremonyDialog fort={params.fort} />
+        <Show when={!isSetupMode()} fallback={
+          <>
+            <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
+            <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); void pollFort(params.fort); }} />
+          </>
+        }>
+          <Show when={isSessionChecked()} fallback={<><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading /></>}>
+            <Show when={!isAuthRequired()} fallback={
+              <>
+                <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
+                <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); void pollFort(params.fort); }} />
+              </>
+            }>
+              <ShellLayout sidebar={sidebarMount()}>{props.children}</ShellLayout>
+              <CeremonyDialog fort={params.fort} />
+            </Show>
           </Show>
         </Show>
       </Show>
@@ -173,7 +211,7 @@ const ServicePage: Component = () => {
         <Show
           when={services().length > 0}
           fallback={
-            <div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--void-color-text-secondary)">Loading…</div>
+            <FortDown fort={params.fort} otherwise="Loading…" />
           }
         >
           <Redirect href={`/forts/${params.fort}`} />
@@ -213,7 +251,7 @@ const WithArcade: Component<{ children: JSX.Element }> = (props) => {
   return (
     <Show when={arcadeService()} fallback={
       <Show when={services().length > 0} fallback={
-        <div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--void-color-text-secondary)">Loading…</div>
+        <FortDown fort={params.fort} otherwise="Loading…" />
       }>
         <Redirect href={`/forts/${params.fort}`} />
       </Show>
@@ -261,7 +299,7 @@ const FortIndex: Component = () => {
 
   return (
     <Show when={!pendingRoute}>
-      <Show when={target()} fallback={<div class="shell-unavailable">No services available.</div>}>
+      <Show when={target()} fallback={<FortDown fort={params.fort} otherwise="No services available." />}>
         {(route) => <Redirect href={route()} />}
       </Show>
     </Show>

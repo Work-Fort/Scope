@@ -41,7 +41,7 @@ func (s *Server) nativeTarget(ctx context.Context, fort, method, service, path s
 
 // Call asks a service of the main fort as the user, for native code. body is JSON.
 func (s *Server) Call(ctx context.Context, service, method, path string, body []byte) (status int, answer []byte, err error) {
-	return s.CallFort(ctx, s.Fort, service, method, path, body)
+	return s.CallFort(ctx, s.main(), service, method, path, body)
 }
 
 // CallFort is Call for any of the user's forts.
@@ -80,7 +80,12 @@ func (s *Server) call(ctx context.Context, fort, service, method, path string, b
 
 // Dial opens a WebSocket to a service of the main fort as the user, for native code.
 func (s *Server) Dial(ctx context.Context, service, path string) (*websocket.Conn, error) {
-	t, err := s.nativeTarget(ctx, s.Fort, http.MethodGet, service, path)
+	return s.DialFort(ctx, s.main(), service, path)
+}
+
+// DialFort is Dial for any of the user's forts.
+func (s *Server) DialFort(ctx context.Context, fort, service, path string) (*websocket.Conn, error) {
+	t, err := s.nativeTarget(ctx, fort, http.MethodGet, service, path)
 	if err != nil {
 		return nil, err
 	}
@@ -88,15 +93,15 @@ func (s *Server) Dial(ctx context.Context, service, path string) (*websocket.Con
 	var refused *websocket.CloseError
 	if errors.As(err, &refused) && refused.Code == 4000+http.StatusUnauthorized {
 		// Once more, if there is a newer token.
-		s.Auth.Refused(s.Fort, t.Bearer, nil)
-		if newer, terr := s.nativeTarget(ctx, s.Fort, http.MethodGet, service, path); terr == nil && newer.Bearer != t.Bearer {
+		s.Auth.Refused(fort, t.Bearer, nil)
+		if newer, terr := s.nativeTarget(ctx, fort, http.MethodGet, service, path); terr == nil && newer.Bearer != t.Bearer {
 			return s.Proxy.Dial(ctx, newer)
 		}
 	}
 	return c, err
 }
 
-// HasService tells native code whether the main fort has a service.
-func (s *Server) HasService(ctx context.Context, name string) bool {
-	return slices.ContainsFunc(s.services(ctx, s.Fort), func(svc domain.TrackedService) bool { return svc.Name == name && !svc.Hosted() })
+// HasService tells native code whether a fort has a service.
+func (s *Server) HasService(ctx context.Context, fort, name string) bool {
+	return slices.ContainsFunc(s.services(ctx, fort), func(svc domain.TrackedService) bool { return svc.Name == name && !svc.Hosted() })
 }

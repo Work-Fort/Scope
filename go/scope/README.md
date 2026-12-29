@@ -35,7 +35,7 @@ server asks the sign-in service whose session a request has before it reads anyt
 when it can't tell. Changes, `/ws/shell` and WebSockets to services must come from Scope's own origin (`403`): the request's `Host`, or
 `public_origin` in `config.yaml` behind a proxy that changes it. A user's notification streams run while they have a
 shell open, with the token of their own session only, and end with it. The apps' private host has one user, whom the
-loopback listener let in.
+loopback listener let in; what that user has is kept per fort, and `host` decides which fort is shown (`Switch`).
 
 `server`, `account` and `host` reach the outside through ports only: `domain.Store`, `internal/server/ports.go` and
 `account.IdentityProvider`. `cmd/scope-server` and `internal/native` put the adapters (`store`, `oidc`, `passport`,

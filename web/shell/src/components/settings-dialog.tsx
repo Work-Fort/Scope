@@ -31,12 +31,13 @@ import SudoDeviceSettings from './sudo-device-settings';
 import { CloudAccountSettings } from './cloud-account-deletion';
 import LocalStackSettings from './local-stack-settings';
 import { localStack } from '../stores/local-stack';
+import FortSettings from './fort-settings';
 import { AccessSettings } from '../access/pages';
 import { voidOn } from '../lib/void-events';
 
 const percent = (scale: number) => Math.round(scale * 100);
 
-export type SettingsTab = 'general' | 'notifications' | 'theme' | 'access' | 'local' | 'about';
+export type SettingsTab = 'general' | 'notifications' | 'theme' | 'forts' | 'access' | 'local' | 'about';
 
 /** Shell preferences. Every change applies and persists immediately. */
 const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab?: SettingsTab }> = (props) => {
@@ -107,6 +108,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
           >
             <void-tabs-list ref={trackTabStrip()}>
               <void-tabs-trigger value="general">General</void-tabs-trigger>
+              <void-tabs-trigger value="forts" data-settings-tab="forts">Forts</void-tabs-trigger>
               <void-tabs-trigger value="notifications">Notifications</void-tabs-trigger>
               <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
               <void-tabs-trigger value="access">Access</void-tabs-trigger>
@@ -172,6 +174,11 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                 <SudoDeviceSettings open={props.open} />
                 <CloudAccountSettings />
               </void-rows>
+            </void-tabs-content>
+            <void-tabs-content value="forts">
+              <Show when={tab() === 'forts' && props.open}>
+                <FortSettings />
+              </Show>
             </void-tabs-content>
             <void-tabs-content value="notifications">
               <Show when={tab() === 'notifications'}>

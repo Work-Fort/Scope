@@ -191,4 +191,27 @@ class FortNotificationStreamsTest {
         }
         assertEquals(flow, FortNotificationStreams.notificationId("flow", 42L))
     }
+
+    // --- Several forts ---
+
+    @Test
+    fun aRouteIsAlwaysOneOfTheFortThatSentIt() {
+        assertEquals("/forts/team/chat?channel=a", FortNotificationStreams.inFort("team", "/chat?channel=a"))
+        // Services name their fort as they like, or lead into another one.
+        assertEquals("/forts/team/flow/x", FortNotificationStreams.inFort("team", "/forts/other/flow/x"))
+        assertEquals("/forts/team", FortNotificationStreams.inFort("team", "/forts/other"))
+        assertEquals("/forts/team/fortsight", FortNotificationStreams.inFort("team", "fortsight"))
+    }
+
+    @Test
+    fun equalMessagesOfTwoFortsHaveTwoNotifications() {
+        for (service in listOf("sharkfin", "flow")) {
+            val ids = listOf("default", "team", "local").map { FortNotificationStreams.notificationId(service, 42L, it)!! }
+            assertEquals(3, ids.toSet().size)
+            assertTrue(ids.drop(1).all { it >= 3_000_000 })
+            // Those of the fort that earlier versions knew stay as they were.
+            assertEquals(FortNotificationStreams.notificationId(service, 42L), ids[0])
+        }
+        assertNull(FortNotificationStreams.notificationId("flow", 0L, "team"))
+    }
 }

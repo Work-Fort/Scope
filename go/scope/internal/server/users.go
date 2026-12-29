@@ -21,13 +21,15 @@ import (
 // all of it stops at once: every connection closes, and the streams. Another
 // session that is still good just connects again.
 //
-// The private host has one user, the zero Owner, as long as it runs.
+// The private host has one user, that of the main fort, until it switches to another.
 type user struct {
 	owner domain.Owner
 	hub   *hub
 	ctx   context.Context // ends with the user
 	end   context.CancelFunc
 	conns map[*conn]bool // guarded by users.mu
+	// streaming: its streams were started. Guarded by users.mu.
+	streaming bool
 }
 
 // conn is one open shell connection.
@@ -44,6 +46,7 @@ type users struct {
 	mu        sync.Mutex
 	connected map[domain.Owner]*user
 	closed    bool
+	running   bool           // startLocal was called
 	wg        sync.WaitGroup // the users' streams
 }
 
@@ -56,6 +59,7 @@ func (us *users) addLocked(o domain.Owner) *user {
 
 // start runs the user's streams until the user ends.
 func (us *users) startLocked(u *user) {
+	u.streaming = true
 	us.wg.Go(func() { us.streams(u.ctx, u) })
 }
 
@@ -63,13 +67,36 @@ func (us *users) startLocked(u *user) {
 func (us *users) startLocal() {
 	us.mu.Lock()
 	defer us.mu.Unlock()
-	if u := us.connected[domain.Owner{}]; u != nil && !us.closed {
+	for o, u := range us.connected {
+		if o.Local() && !us.closed && !u.streaming {
+			us.startLocked(u)
+		}
+	}
+	us.running = true
+}
+
+// switchLocal ends the private host's user of one fort, with their shells and
+// streams, and begins the one of another.
+func (us *users) switchLocal(o domain.Owner, stream bool) {
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	if us.closed {
+		return
+	}
+	for old, u := range us.connected {
+		if old.Local() {
+			u.end()
+			delete(us.connected, old)
+		}
+	}
+	if u := us.addLocked(o); stream && us.running {
 		us.startLocked(u)
 	}
 }
 
 // join registers a connection of o, and starts their streams if it is the first.
-// It returns nil when the server stops.
+// It returns nil when the server stops, and in an app for a fort that isn't the main
+// one any more.
 func (us *users) join(o domain.Owner, cookie string) (*user, *conn) {
 	us.mu.Lock()
 	defer us.mu.Unlock()
@@ -77,6 +104,9 @@ func (us *users) join(o domain.Owner, cookie string) (*user, *conn) {
 		return nil, nil
 	}
 	u := us.connected[o]
+	if u == nil && o.Local() {
+		return nil, nil
+	}
 	if u == nil {
 		u = us.addLocked(o)
 		us.startLocked(u)
@@ -192,7 +222,7 @@ func (us *users) close() {
 // ended takes the shells and streams that use it along.
 func (s *Server) session(ctx context.Context, fort string, h http.Header) (domain.Caller, error) {
 	c, err := s.Auth.Session(ctx, fort, h)
-	if errors.Is(err, domain.ErrSignedOut) && fort == s.Fort && !s.App {
+	if errors.Is(err, domain.ErrSignedOut) && fort == s.main() && !s.App {
 		s.endUser(nil, h.Get("Cookie"))
 	}
 	return c, err
@@ -211,11 +241,17 @@ func (s *Server) endUser(o *domain.Owner, cookie string) {
 // caller is the user whose data a request is about. Without one it has answered:
 // call it before anything of the request is read.
 func (s *Server) caller(w http.ResponseWriter, r *http.Request) (domain.Caller, bool) {
-	c, err := s.session(r.Context(), s.Fort, r.Header)
+	fort := s.main()
+	if s.App && r.URL.Query().Get("fort") != "" {
+		// The page says which fort it shows: what it reads or marks as read must be of
+		// that one, also while the app switches to another.
+		fort = r.URL.Query().Get("fort")
+	}
+	c, err := s.session(r.Context(), fort, r.Header)
 	if s.App {
 		// Its listener let the user of this machine in, whose data stays readable
 		// without a sign-in to the fort.
-		return domain.Caller{Role: c.Role}, true
+		return domain.Caller{Owner: domain.Owner{Fort: fort}, Role: c.Role}, true
 	}
 	if err == nil && c.Owner.Local() {
 		err = domain.ErrSignedOut // nobody's data is the web server's to give
@@ -245,7 +281,7 @@ func (s *Server) changer(w http.ResponseWriter, r *http.Request) (domain.Caller,
 // recheck asks whose session a connection has now, and returns their role. Unless
 // it is certainly still this user's, it ends the user.
 func (s *Server) recheck(u *user, c *conn) (role string, ok bool) {
-	who, err := s.Auth.Session(u.ctx, s.Fort, c.header())
+	who, err := s.Auth.Session(u.ctx, u.owner.Fort, c.header())
 	switch {
 	case u.ctx.Err() != nil:
 		return "", false
@@ -266,7 +302,7 @@ func (s *Server) recheck(u *user, c *conn) (role string, ok bool) {
 // change may have revoked sessions: check them.
 func (s *Server) authRequest(r *http.Request, fort, path string) (after func()) {
 	cookie := r.Header.Get("Cookie")
-	if s.App || fort != s.Fort || cookie == "" || r.Method == http.MethodGet || r.Method == http.MethodHead {
+	if s.App || fort != s.main() || cookie == "" || r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return func() {}
 	}
 	if !isSignOut(path) {

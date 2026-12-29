@@ -46,6 +46,8 @@ class FortAccount(
     val login: Long,
     val replay: ReplayState = ReplayState(),
     val routes: List<PushRoute> = emptyList(),
+    /** What the user calls the fort; "" when it isn't known. */
+    val label: String = "",
 ) {
     fun copy(
         serverUrl: String = this.serverUrl,
@@ -54,7 +56,8 @@ class FortAccount(
         login: Long = this.login,
         replay: ReplayState = this.replay,
         routes: List<PushRoute> = this.routes,
-    ) = FortAccount(key, serverUrl, sessionToken, main, login, replay, routes)
+        label: String = this.label,
+    ) = FortAccount(key, serverUrl, sessionToken, main, login, replay, routes, label)
 
     // No generated toString: it would print the token.
     override fun toString() = "FortAccount"
@@ -144,8 +147,14 @@ class FortAccounts(private val vault: Vault) {
         fun write(text: String)
     }
 
-    /** A sign-in as the Go core has it. */
-    class SignedIn(val key: FortAccountKey, val serverUrl: String, val sessionToken: String, val main: Boolean) {
+    /** A sign-in as the Go core has it. Without a [label] the known one stays. */
+    class SignedIn(
+        val key: FortAccountKey,
+        val serverUrl: String,
+        val sessionToken: String,
+        val main: Boolean,
+        val label: String? = null,
+    ) {
         override fun toString() = "SignedIn"
     }
 
@@ -205,6 +214,9 @@ class FortAccounts(private val vault: Vault) {
 
     fun get(key: FortAccountKey): FortAccount? = state().accounts[key]?.takeIf { it.sessionToken != null }
 
+    /** What the user calls [fort], or "" when that isn't known. */
+    fun label(fort: String): String = signedIn().firstOrNull { it.key.fort == fort }?.label.orEmpty()
+
     /**
      * [all] are the only accounts signed in now. The routes of every other one are gone when
      * this returns, whether or not anyone can be reached; [cleanups] has the rest.
@@ -240,7 +252,8 @@ class FortAccounts(private val vault: Vault) {
     private fun signIn(s: State, one: SignedIn, earlier: ReplayState?): State {
         val server = one.serverUrl.trim().trimEnd('/')
         val known = s.accounts[one.key]
-        if (known != null && known.serverUrl == server && known.sessionToken == one.sessionToken && known.main == one.main) return s
+        val label = one.label ?: known?.label.orEmpty()
+        if (known != null && known.serverUrl == server && known.sessionToken == one.sessionToken && known.main == one.main && known.label == label) return s
         var out = s
         // There is one main fort, and one user at a fort.
         for (other in s.accounts.values) {
@@ -265,7 +278,7 @@ class FortAccounts(private val vault: Vault) {
             known.sessionToken == null -> known.copy(sessionToken = one.sessionToken, main = one.main, login = out.logins + 1)
             else -> known.copy(sessionToken = one.sessionToken, main = one.main)
         }
-        return out.copy(accounts = out.accounts + (one.key to account), logins = maxOf(out.logins, account.login))
+        return out.copy(accounts = out.accounts + (one.key to account.copy(label = label)), logins = maxOf(out.logins, account.login))
     }
 
     private fun signOut(s: State, key: FortAccountKey): State {
@@ -483,7 +496,8 @@ class FortAccounts(private val vault: Vault) {
                     JSONObject().put("fort", a.key.fort).put("account", a.key.account).put("server_url", a.serverUrl)
                         .put("session_token", a.sessionToken).put("main", a.main).put("login", a.login)
                         .put("epoch", a.replay.epoch).put("cursor", a.replay.cursor)
-                        .put("held", JSONArray(a.replay.held.toList())).put("cutoffs", cutoffs).put("routes", routes),
+                        .put("held", JSONArray(a.replay.held.toList())).put("cutoffs", cutoffs).put("routes", routes)
+                        .put("label", a.label),
                 )
             }
             val cleanup = JSONArray()
@@ -528,6 +542,7 @@ class FortAccounts(private val vault: Vault) {
                     a.getJSONArray("routes").objects().map {
                         PushRoute(it.getString("id"), it.getLong("generation"), it.getLong("expires_at"), it.getString("sender_key_id"), it.getString("session"), it.getBoolean("confirmed"))
                     },
+                    a.optString("label"),
                 )
             }
             return State(

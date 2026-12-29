@@ -34,6 +34,8 @@ type Options struct {
 	Native      func(ctx context.Context, command string, args json.RawMessage) (any, error)
 	OwnStreams  bool
 	AuthChanged func()
+	// FortsChanged: see host.Options.
+	FortsChanged func()
 }
 
 // Start opens the database and runs the app's private backend until its Close.
@@ -51,6 +53,6 @@ func Start(ctx context.Context, o Options) (*host.Host, error) {
 			CeremonyOrigins: wire.CeremonyOrigins,
 		},
 		Fort: o.Fort, OpenURL: o.OpenURL, SignedIn: o.SignedIn, Secret: o.Secret,
-		Commands: o.Commands, Native: o.Native, OwnStreams: o.OwnStreams, AuthChanged: o.AuthChanged,
+		Commands: o.Commands, Native: o.Native, OwnStreams: o.OwnStreams, AuthChanged: o.AuthChanged, FortsChanged: o.FortsChanged,
 	})
 }

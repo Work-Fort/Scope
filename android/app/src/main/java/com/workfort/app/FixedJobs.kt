@@ -53,6 +53,10 @@ class FixedJobs {
         notSent.clear()
     }
 
+    /** Whether [item] is one of the jobs shown. */
+    @Synchronized
+    fun has(item: String): Boolean = items.any { it.item == item }
+
     /** Marks a job as being switched off. `false` when that is under way already. */
     @Synchronized
     fun start(item: String): Boolean {

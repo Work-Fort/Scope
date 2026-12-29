@@ -11,8 +11,11 @@ import {
 } from './mobile';
 import { watchCriticalAlerts } from './critical-alerts';
 import { notificationRoute, OPEN_ROUTE_EVENT } from './deep-link';
+import { fortLabel, forts, routeInFort } from './forts';
+import { hostHas } from './host';
 import { playNotificationSound, soundHandled, toastSilent } from './notification-sounds';
 import {
+  bellFort,
   fetchNotifications,
   isUrgencySuppressed,
   markNotificationRead,
@@ -39,7 +42,11 @@ export function forwardOpenRoute(route: unknown): void {
 function showNative(n: ShellNotification, route: string | null, silent: boolean): void {
   // The app raises the toast, so that its click can carry the route.
   const criticalId = n.urgency === 'critical' ? n.id : undefined;
-  void showDesktopNotification({ title: n.title, body: n.body, route, silent, criticalId }).catch(() => {
+  // It can outlive this fort's page: its click leads back there. Of several forts it says which.
+  const fort = bellFort();
+  const title = fort && forts().length > 1 ? `${fortLabel(fort)}: ${n.title}` : n.title;
+  const target = fort && route ? routeInFort(route, fort) : route;
+  void showDesktopNotification({ title, body: n.body, route: target, silent, criticalId }).catch(() => {
     // Ignore: the bell still has the notification.
   });
 }
@@ -89,7 +96,8 @@ export function installDesktopBridge(): void {
   installed = true;
 
   if (isAndroid()) {
-    void fetchNotifications();
+    // With several forts, once the page has told the app which one it shows.
+    if (!hostHas('switch_fort')) void fetchNotifications();
     watchCriticalAlerts({
       cleared: (gone) => {
         for (const n of gone) if (n.source_id !== undefined) dismissAndroidCritical(n.service, n.source_id);

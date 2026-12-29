@@ -58,7 +58,7 @@ export function unmount(el: HTMLElement) {
 
 | Prop | Value |
 |---|---|
-| `fort` | Name of the active fort |
+| `fort` | Key of the fort that is shown. The user may call it something else |
 | `apiBase` | `/forts/{fort}/api/{name}`: the base for all your HTTP and WebSocket requests (see [Proxy topology](#proxy-topology)) |
 | `connected` | Whether the service was reachable when the remote mounted |
 | `route` | Full path, query and hash to open, for example `/forts/home/chat?channel=scope` |

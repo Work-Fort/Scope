@@ -26,7 +26,7 @@ object FetchedTray {
     private fun tag(key: FortAccountKey) = "fetched:${key.fort}\n${key.account}"
 
     fun show(context: Context, account: FortAccount, msg: IncomingFrame.Message) {
-        if (account.main && SharkfinNotificationService.showFetched(msg)) return
+        if (account.main && SharkfinNotificationService.showFetched(account.key.fort, msg)) return
         val tier = NotificationProtocol.tier(msg)
         val critical = tier == NotificationTier.CRITICAL
         if (NotificationPreferencesStore(context).suppressionReasonNow(critical) != null) return
@@ -39,11 +39,10 @@ object FetchedTray {
 
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (account.main) {
-                action = Intent.ACTION_VIEW
-                data = Uri.parse("workfort://open?route=${Uri.encode(NotificationProtocol.buildDeepLinkRoute(msg))}")
-            }
-            // Of another fort only the app opens: the route would lead into the main one.
+            action = Intent.ACTION_VIEW
+            // The shell changes to that fort first.
+            val route = FortNotificationStreams.inFort(account.key.fort, NotificationProtocol.buildDeepLinkRoute(msg))
+            data = Uri.parse("workfort://open?route=${Uri.encode(route)}")
         }
         val id = FortNotificationStreams.notificationId(FortNotificationStreams.SHARKFIN, msg.id) ?: return
         val tag = tag(account.key)
@@ -76,7 +75,7 @@ object FetchedTray {
                     putString(EXTRA_CHANNEL_UUID, msg.channelUuid)
                 },
             )
-        if (!account.main) builder.setSubText(account.key.fort)
+        builder.setSubText(account.label.ifBlank { account.key.fort })
         if (!msg.body.isNullOrEmpty()) {
             builder.setContentText(msg.body).setStyle(NotificationCompat.BigTextStyle().bigText(msg.body))
         }

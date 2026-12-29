@@ -55,6 +55,12 @@ func (w *Window) show() { C.wf_show(w.native.window) }
 
 func (w *Window) hide() { C.wf_hide(w.native.window) }
 
+func (w *Window) setTitle(title string) {
+	c := C.CString(title)
+	defer C.free(unsafe.Pointer(c))
+	C.wf_set_title(w.native.window, c)
+}
+
 func (w *Window) reload() { C.wf_reload(w.native.window) }
 
 func (w *Window) status() Status { return statusOf(C.wf_status(w.native.window)) }

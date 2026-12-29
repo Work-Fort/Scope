@@ -168,14 +168,14 @@ func TestOwnStreams(t *testing.T) {
 		}
 	}
 	frame := []byte(`{"id":"800","channel":"ops","title":"Türe 🚪","urgency":"critical","sent_at":"2026-12-28T05:00:00Z"}`)
-	a.ApplyFrame(ctx, "sharkfin", frame)
+	a.ApplyFrame(ctx, "", "sharkfin", frame)
 	hear("notification", "Türe 🚪")
-	a.ApplyFrame(ctx, "sharkfin", frame) // a replay
-	a.ApplyFrame(ctx, "sharkfin", []byte(`not json`))
+	a.ApplyFrame(ctx, "", "sharkfin", frame) // a replay
+	a.ApplyFrame(ctx, "", "sharkfin", []byte(`not json`))
 	if s := a.want(200, "/api/notifications"); !strings.Contains(s, `"unread":1`) {
 		t.Errorf("the bell: %s", s)
 	}
-	if err := a.MarkSourceRead(ctx, "sharkfin", 800); err != nil {
+	if err := a.MarkSourceRead(ctx, "", "sharkfin", 800); err != nil {
 		t.Error(err)
 	}
 	hear("notifications_read", "read_ids")

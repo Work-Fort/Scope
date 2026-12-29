@@ -1,7 +1,8 @@
-import { createMemo, Errored, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
+import { createMemo, createSignal, onSettled, Errored, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import { fetchForts, checkFortServices, type FortInfo } from '../lib/api';
 import { getOidcSession, isNativeApp, isDesktopApp, localWizardStateGet, peekPendingRoute } from '../lib/mobile';
+import { loadForts } from '../lib/forts';
 import { LOCAL_FORT } from '../lib/local-onboarding';
 import { parsePersisted } from '../lib/onboarding/deps';
 import { getLastLocation } from '../lib/last-location';
@@ -71,7 +72,11 @@ const NoForts: Component<{ message: string }> = (props) => (
 const FortPicker: Component = () => {
   const navigate = useNavigate();
   const forts = createMemo(() => fetchForts());
-  const httpWarnings = createMemo(() => httpWarningsFor(forts()));
+  // Never waited for: one fort that doesn't answer must not hold up the others.
+  const [httpWarnings, setHttpWarnings] = createSignal<Record<string, boolean>>({});
+  onSettled(() => {
+    void loadForts().then((list) => (list.length > 1 ? httpWarningsFor(list).then(setHttpWarnings) : undefined)).catch(() => {});
+  });
   const wizard = createMemo(() => wizardNeeded(forts()));
   const restore = createMemo(() => {
     const names = forts().map((f) => f.name);
@@ -98,7 +103,7 @@ const FortPicker: Component = () => {
                       interactive
                       ref={voidOn('void-list-item', 'void-click', () => navigate(`/forts/${fort.name}`))}
                     >
-                      {fort.name}
+                      {fort.label ?? fort.name}
                       <Show when={httpWarnings()[fort.name]}>
                         <void-badge color="warning">HTTP</void-badge>
                       </Show>

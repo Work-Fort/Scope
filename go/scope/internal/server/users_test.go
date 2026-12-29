@@ -249,7 +249,7 @@ func TestServicesThatGetNoToken(t *testing.T) {
 	want := func(want map[string]string) {
 		t.Helper()
 		s.state("one").Discovery.(*discovery.Discovery).Set([]domain.TrackedService{svc})
-		if got := s.wanted(); !reflect.DeepEqual(got, want) {
+		if got := s.wanted(s.main()); !reflect.DeepEqual(got, want) {
 			t.Errorf("%+v: %v", svc, got)
 		}
 	}

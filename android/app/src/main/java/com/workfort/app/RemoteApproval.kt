@@ -46,6 +46,8 @@ data class RemoteRequest(
     val request: ApprovalRequest,
     /** Why the last answer didn't count, as Flow tells it. */
     val refusal: String?,
+    /** Whose Flow it came from; the answer goes there and nowhere else. */
+    val fort: String = "",
 ) {
     /** Names the exact bytes, so an answer never applies to others than those that were shown. */
     val key: String get() = "flow:$item:$sha256"
@@ -292,8 +294,8 @@ class SudoRequests {
 
     /** The same visit of an item to its gate, which needn't be read again. */
     @Synchronized
-    fun unchanged(item: String, digest: String, updatedAt: String): RemoteRequest? =
-        open.values.firstOrNull { it.item == item && it.digest == digest && it.updatedAt == updatedAt }
+    fun unchanged(item: String, digest: String, updatedAt: String, fort: String = ""): RemoteRequest? =
+        open.values.firstOrNull { it.fort == fort && it.item == item && it.digest == digest && it.updatedAt == updatedAt }
 
     /** Takes what waits now, oldest first, in place of what waited before. */
     @Synchronized

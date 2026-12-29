@@ -100,6 +100,9 @@ func (w *Window) Show() { w.do(w.show) }
 
 func (w *Window) Hide() { w.do(w.hide) }
 
+// SetTitle changes what the title bar and the list of windows say.
+func (w *Window) SetTitle(title string) { w.do(func() { w.setTitle(title) }) }
+
 // Reload loads the page again, without its help: it may hang.
 func (w *Window) Reload() { w.do(w.reload) }
 

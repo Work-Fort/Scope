@@ -9,6 +9,10 @@ export interface FortInfo {
    * `scope-server` pushes service changes, so polling stays at the local interval.
    */
   direct?: boolean;
+  /** What the user calls it (apps). `name` is its key in addresses. */
+  label?: string;
+  /** Whether the app has a session for it. */
+  signed_in?: boolean;
 }
 
 /**
