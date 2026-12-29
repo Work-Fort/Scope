@@ -7,8 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p e2e",
+    "test": "vitest run && vitest run --config verifier/vitest.config.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p e2e && tsc --noEmit -p verifier",
+    "mfe-verify": "node verifier/cli.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {

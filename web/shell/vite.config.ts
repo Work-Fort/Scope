@@ -4,7 +4,7 @@ import { defineConfig, type Plugin } from 'vite';
 import solid from '@solidjs/vite-plugin';
 import UnoCSS from 'unocss/vite';
 import { federation } from '@module-federation/vite';
-import { buildInfoDefines } from './build-info';
+import { buildInfoDefines, scopeVersion, shellLibraryVersions } from './build-info';
 
 /**
  * Grammars of @voidable/highlight that aren't under MIT, Apache-2.0 or BSD (its
@@ -25,6 +25,15 @@ const thirdPartyNotices = (): Plugin => ({
   },
 });
 
+/** What this build is made of, at /build-info.json: the microfrontend verifier (verifier/) reads the versions here. */
+const buildInfo = (): Plugin => ({
+  name: 'build-info',
+  generateBundle() {
+    const source = `${JSON.stringify({ scope_version: scopeVersion(), libraries: shellLibraryVersions() }, null, 2)}\n`;
+    this.emitFile({ type: 'asset', fileName: 'build-info.json', source });
+  },
+});
+
 export default defineConfig({
   // Scope and shell library versions for Settings > About.
   define: buildInfoDefines(),
@@ -32,6 +41,7 @@ export default defineConfig({
     UnoCSS(),
     solid(),
     thirdPartyNotices(),
+    buildInfo(),
     federation({
       name: 'shell',
       remotes: {},
