@@ -2,9 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeHost } from './host.fixture';
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn(() => Promise.resolve(null)) }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke }));
-
 const nativeOpen = XMLHttpRequest.prototype.open;
 // Every launch loads the modules again: the listeners of the ones before must go.
 const listeners: Array<[string, EventListenerOrEventListenerObject]> = [];
@@ -27,7 +24,6 @@ afterEach(() => {
   FakeHost.leave();
   XMLHttpRequest.prototype.open = nativeOpen;
   localStorage.clear();
-  delete window.__TAURI_INTERNALS__;
   delete window.__WORKFORT_HOUR_CYCLE__;
   delete document.documentElement.dataset.hourCycle;
   vi.useRealTimers();
@@ -162,9 +158,8 @@ describe('on a loopback host', () => {
 });
 
 describe('elsewhere', () => {
-  it.each([['the browser', undefined], ['Tauri', {}]])('uses localStorage in %s', async (_, internals) => {
+  it('uses localStorage in the browser', async () => {
     vi.resetModules();
-    window.__TAURI_INTERNALS__ = internals;
     localStorage.setItem('wf-theme', 'light');
     const { loadShellStorage, shellStorage } = await import('./shell-storage');
     await loadShellStorage();

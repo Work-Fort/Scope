@@ -2,7 +2,7 @@
 /**
  * The window for agents' `sudo` requests (Linux and Android). It has its own
  * page, not a route of the shell: the fort services' web interfaces run in the
- * shell and must never get to approve anything (`src-tauri/src/sudo_approval`,
+ * shell and must never get to approve anything (`go/scope/internal/sudoapproval`,
  * `SudoApprovalActivity.kt`).
  */
 import '@voidable/ui';
@@ -27,7 +27,7 @@ import { applyTheme } from '../stores/theme';
 import { installTheme } from '../stores/theme-knobs';
 import SudoWindow from './sudo-window';
 
-startHost(); // the Go desktop host: this window has a server and a token of its own
+startHost(); // on the desktop this window has a server and a token of its own
 installTheme(null);
 installTimeZone();
 // Android's window doesn't share the main one's storage.

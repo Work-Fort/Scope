@@ -2,7 +2,7 @@
 
 // Package domain holds Scope's own types, the storage port and what the
 // other ports pass. Their JSON is
-// what web/shell reads, so it must stay what crates/scope-core produces.
+// what web/shell reads.
 package domain
 
 import "strings"

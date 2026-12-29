@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Run clippy linter and format check"
+#MISE description="Check the format of Go code, and that no Rust comes back"
 set -euo pipefail
 
-cargo fmt --all -- --check
-cargo clippy --workspace -- -D warnings
+unformatted=$(gofmt -l go/scope go/demo-fort go/frontend)
+if [ -n "$unformatted" ]; then
+  printf 'not formatted with gofmt:\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+rust=$(git ls-files -- '*.rs' '*Cargo.toml' '*Cargo.lock')
+if [ -n "$rust" ]; then
+  printf 'Scope has no Rust code any more (go/scope/README.md):\n%s\n' "$rust" >&2
+  exit 1
+fi

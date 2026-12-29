@@ -1,6 +1,6 @@
 /**
  * The step logic of the Local WorkFort onboarding wizard (part 1). No DOM and no
- * Tauri here: everything outside goes through {@link WizardDeps}, so the unit
+ * app here: everything outside goes through {@link WizardDeps}, so the unit
  * tests drive it with fakes.
  *
  * Rules the code keeps (see `docs/design/onboarding-wizard/`):
@@ -80,7 +80,7 @@ export type Screen =
 export type Direction = 'forward' | 'backward';
 export type StackPhase = 'idle' | 'checking' | 'starting' | 'ready' | 'failed';
 
-/** Disk Local WorkFort needs (`DISK_WARN_BYTES` in `local/preflight.rs`). */
+/** Disk Local WorkFort needs (`go/scope/internal/local/stack/preflight.go`). */
 export const MIN_DISK_BYTES = 10 * 2 ** 30;
 
 /** The saved wizard state. Holds no secret: only where the person got to. */

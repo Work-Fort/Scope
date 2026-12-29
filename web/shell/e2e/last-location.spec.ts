@@ -8,7 +8,7 @@
 import { expect, test } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness, type Mode } from './harness';
 
-const MODES: Mode[] = ['web', 'tauri'];
+const MODES: Mode[] = ['web', 'desktop'];
 const STORAGE_KEY = 'wf-last-location-v1';
 
 for (const mode of MODES) {
@@ -70,7 +70,7 @@ for (const mode of MODES) {
       await expect(page.locator('.mock-chat .highlighted')).toHaveCount(0);
     });
 
-    if (mode === 'tauri') {
+    if (mode === 'desktop') {
       test('the crash-safe file restores the location when localStorage lost the write', async ({ page }) => {
         await page.goto(`${CHAT_PATH}?channel=B`);
         await h.waitForShell();

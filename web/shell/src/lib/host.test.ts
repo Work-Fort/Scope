@@ -2,21 +2,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeHost } from './host.fixture';
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke }));
-
 const nativeOpen = XMLHttpRequest.prototype.open;
 afterEach(() => {
   FakeHost.leave();
   XMLHttpRequest.prototype.open = nativeOpen;
-  delete window.__TAURI_INTERNALS__;
   vi.restoreAllMocks();
 });
 
 describe('loopback host', () => {
   let go: FakeHost;
   beforeEach(() => {
-    invoke.mockReset();
     go = new FakeHost();
   });
   const start = async (boot = {}) => {
@@ -33,7 +28,7 @@ describe('loopback host', () => {
     });
     expect(Object.isFrozen(window.__WORKFORT_HOST__)).toBe(true);
     expect(JSON.stringify(host.loopbackHost())).not.toContain('page-token');
-    expect([host.isTauri(), host.isNativeApp()]).toEqual([false, true]);
+    expect(host.isNativeApp()).toBe(true);
     expect([host.hostHas('open_external_url'), host.hostHas('sudo_approval_answer')]).toEqual([true, false]);
   });
 
@@ -92,18 +87,15 @@ describe('loopback host', () => {
     await expect(host.invokeHost('open_external_url')).rejects.toBe('the host is busy');
     go.fetch.mockResolvedValueOnce(new Response('refused', { status: 401 }));
     await expect(host.invokeHost('open_external_url')).rejects.toBe('The app refused this (401)');
-    expect(invoke).not.toHaveBeenCalled();
   });
 
-  it('leaves fetch and WebSocket to the host adapter: no Tauri shims', async () => {
+  it('leaves fetch and WebSocket to the host adapter', async () => {
     await start();
     const { fetch: hostFetch, WebSocket: HostWebSocket } = window;
     const mobile = await import('./mobile');
-    mobile.installTauriShims();
-    await mobile.tauriShimsReady();
+    mobile.installHostPage();
     expect(window.fetch).toBe(hostFetch);
     expect(window.WebSocket).toBe(HostWebSocket);
-    expect(window.__WORKFORT_MEDIA__).toBeUndefined();
     const bytes = new Uint8Array([0xff, 0xfe]);
     await window.fetch('/forts/a/api/upload', { method: 'POST', body: bytes });
     expect(go.requests[0].body).toBe(bytes);
@@ -111,10 +103,10 @@ describe('loopback host', () => {
 
   it('offers the provider sign-in of a host that has it', async () => {
     await start();
-    (await import('./mobile')).installTauriShims();
+    (await import('./mobile')).installHostPage();
     expect(window.__WORKFORT_PROVIDER_SIGNIN__).toBeUndefined();
     await start({ capabilities: ['start_provider_sign_in', 'cancel_provider_sign_in'] });
-    (await import('./mobile')).installTauriShims();
+    (await import('./mobile')).installHostPage();
     const signIn = window.__WORKFORT_PROVIDER_SIGNIN__!;
     delete window.__WORKFORT_PROVIDER_SIGNIN__;
     await signIn.start({ provider: 'openai-chatgpt', account: 'a' });
@@ -126,7 +118,7 @@ describe('loopback host', () => {
   it('opens links that leave the app in the system browser', async () => {
     await start({ platform: 'android' });
     const mobile = await import('./mobile');
-    expect([mobile.isAndroid(), mobile.isAndroidApp(), mobile.isTauriDesktop()]).toEqual([false, true, false]);
+    expect([mobile.isAndroid(), mobile.isAndroidApp(), mobile.isDesktopApp()]).toEqual([false, true, false]);
     mobile.openExternalUrl('https://one.example/');
     await mobile.openOidcUrl('https://two.example/');
     await vi.waitFor(() => expect(go.calls('open_external_url')).toEqual([
@@ -146,18 +138,18 @@ describe('loopback host', () => {
   it('gives the desktop shell its commands and events', async () => {
     await start({ capabilities: ['desktop_prefs_get', 'start_media_download', 'open_external_url'] });
     const mobile = await import('./mobile');
-    expect([mobile.isDesktopApp(), mobile.isTauriDesktop(), mobile.showsMediaDownloads()]).toEqual([true, false, true]);
+    expect([mobile.isDesktopApp(), mobile.showsMediaDownloads()]).toEqual([true, true]);
     await mobile.getDesktopPrefs();
     expect(go.calls('desktop_prefs_get')).toEqual([{}]);
 
     const seen: unknown[] = [];
-    const stop = await mobile.listenTauri('workfort://open-settings', (tab) => seen.push(tab));
+    const stop = await mobile.listenHost('workfort://open-settings', (tab) => seen.push(tab));
     window.dispatchEvent(new CustomEvent('workfort://open-settings', { detail: 'about' }));
     stop();
     window.dispatchEvent(new CustomEvent('workfort://open-settings', { detail: 'late' }));
     expect(seen).toEqual(['about']);
 
-    mobile.installTauriShims();
+    mobile.installHostPage();
     const link = document.body.appendChild(document.createElement('a'));
     link.href = '/forts/home/api/sharkfin/media/a?sig=1';
     link.download = '';
@@ -186,37 +178,12 @@ describe('loopback host', () => {
   });
 });
 
-describe('Tauri', () => {
-  it('stays on its IPC, with its shims', async () => {
-    vi.resetModules();
-    vi.stubGlobal('fetch', vi.fn());
-    vi.stubGlobal('WebSocket', class {});
-    window.__TAURI_INTERNALS__ = {};
-    invoke.mockReset().mockImplementation(async (cmd: string) =>
-      cmd === 'get_media_proxy' ? { port: 9, secret: 's' } : cmd === 'get_ws_proxy_port' ? 7 : 'answer');
-    const nativeFetch = window.fetch;
-    const host = await import('./host');
-    const mobile = await import('./mobile');
-    host.startHost();
-    expect([host.isTauri(), host.isNativeApp(), host.loopbackHost()]).toEqual([true, true, null]);
-    expect(host.hostHas('get_mobile_service_credentials')).toBe(true);
-    expect(window.fetch).toBe(nativeFetch);
-    await expect(mobile.getOidcSession('home')).resolves.toBe('answer');
-    expect(invoke).toHaveBeenCalledWith('get_oidc_session', { fort: 'home' });
-    mobile.installTauriShims();
-    await mobile.tauriShimsReady();
-    expect(window.fetch).not.toBe(nativeFetch);
-    expect(window.__WORKFORT_MEDIA__).toBeDefined();
-    delete window.__WORKFORT_MEDIA__;
-    delete window.__WORKFORT_PROVIDER_SIGNIN__;
-  });
-});
-
 describe('browser', () => {
   it('has no host', async () => {
     vi.resetModules();
     const host = await import('./host');
     host.startHost();
-    expect([host.isTauri(), host.isNativeApp(), host.hostHas('open_external_url')]).toEqual([false, false, false]);
+    expect([host.isNativeApp(), host.hostHas('open_external_url')]).toEqual([false, false]);
+    await expect(host.invokeHost('open_external_url')).rejects.toThrow('needs the WorkFort app');
   });
 });

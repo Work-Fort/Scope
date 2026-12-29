@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Local WorkFort stack & runtime updates (#scope#1356), in the desktop shell
- * with the Tauri IPC mocked: `get_local_stack_updates` reports outdated
+ * with the app's commands mocked: `get_local_stack_updates` reports outdated
  * containers; the shell shows a floating card, "Update containers" opens
  * Settings › Local WorkFort, asks before interrupting a running agent, and
  * shows per-step progress until the stack is current.
@@ -17,41 +17,32 @@ const STALE = stackUpdates();
 const CURRENT = upToDate();
 const WORKERS = [{ name: 'workfort-adjutant-wi_42', work_item: 'wi_42', image: 'ghcr.io/work-fort/adjutant-acp:v0.58.0' }];
 
-/** Answers the update manager's commands on top of the harness's IPC mock. */
+/** Answers the update manager's commands on top of the harness's app. */
 function mockStackUpdates(data: { stale: unknown; current: unknown; workers: unknown[] }): void {
   const w = window as any;
-  const internals = w.__TAURI_INTERNALS__;
-  const invoke = internals.invoke;
   w.__stackApplied = [] as boolean[];
   let state: any = data.stale;
   const progress = (step: string, status: string, message: string) =>
-    w.__tauriEmit('local://update-progress', { step, status, message });
-  internals.invoke = async (cmd: string, args: any) => {
-    switch (cmd) {
-      case 'get_local_stack_updates':
-        return state;
-      case 'apply_local_stack_updates': {
-        w.__stackApplied.push(Boolean(args.allowActiveWorkers));
-        progress('check', 'done', 'Updates found');
-        if (!args.allowActiveWorkers) {
-          progress('workers', 'waiting', '1 agent is running; confirm to update anyway, or wait');
-          return { status: 'needs_confirmation', updated: [], warnings: [], updates: { ...state, active_workers: data.workers } };
-        }
-        progress('workers', 'done', 'Updating although 1 agent is running');
-        progress('pull', 'done', 'Images downloaded');
-        progress('tools', 'done', 'Agent tools are current');
-        progress('recreate', 'running', 'Updating Hive');
-        await new Promise<void>((resolve) => (w.__finishStackUpdate = resolve));
-        progress('recreate', 'done', 'Combine updated');
-        progress('health', 'done', 'combine is healthy');
-        progress('prune', 'done', 'Removed 3 superseded image(s)');
-        progress('done', 'done', 'Local WorkFort is up to date');
-        state = data.current;
-        return { status: 'updated', updated: ['hive', 'flow', 'adjutant-acp'], warnings: [], updates: state };
-      }
-      default:
-        return invoke(cmd, args);
+    w.__host.emit('local://update-progress', { step, status, message });
+  w.__host.commands.get_local_stack_updates = () => state;
+  w.__host.commands.apply_local_stack_updates = async (args: any) => {
+    w.__stackApplied.push(Boolean(args.allowActiveWorkers));
+    progress('check', 'done', 'Updates found');
+    if (!args.allowActiveWorkers) {
+      progress('workers', 'waiting', '1 agent is running; confirm to update anyway, or wait');
+      return { status: 'needs_confirmation', updated: [], warnings: [], updates: { ...state, active_workers: data.workers } };
     }
+    progress('workers', 'done', 'Updating although 1 agent is running');
+    progress('pull', 'done', 'Images downloaded');
+    progress('tools', 'done', 'Agent tools are current');
+    progress('recreate', 'running', 'Updating Hive');
+    await new Promise<void>((resolve) => (w.__finishStackUpdate = resolve));
+    progress('recreate', 'done', 'Combine updated');
+    progress('health', 'done', 'combine is healthy');
+    progress('prune', 'done', 'Removed 3 superseded image(s)');
+    progress('done', 'done', 'Local WorkFort is up to date');
+    state = data.current;
+    return { status: 'updated', updated: ['hive', 'flow', 'adjutant-acp'], warnings: [], updates: state };
   };
 }
 
@@ -60,7 +51,7 @@ const card = (page: Page) => page.locator('.shell-banners > void-banner', { hasT
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark', setup?: () => Promise<void>): Promise<ShellHarness> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
   await page.clock.install();
-  const h = new ShellHarness(page, 'tauri');
+  const h = new ShellHarness(page, 'desktop');
   await h.install();
   await setup?.();
   await page.addInitScript(mockStackUpdates, { stale: STALE, current: CURRENT, workers: WORKERS });

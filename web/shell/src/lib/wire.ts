@@ -6,7 +6,7 @@
  * `false` booleans, empty strings and empty `repeated` fields are omitted, and
  * legacy peers may send `null` for "not set". Everything here decodes through
  * the generated schemas with `fromWireJson` and encodes with `toWireJson`, the
- * same contract scope-server uses in Rust (`scope-core` `infra::wire`) and Go,
+ * same contract scope-server uses in Go,
  * so the three layers agree on every field name.
  *
  * Scope's BFF keeps its own snake_case JSON towards the shell; the types below

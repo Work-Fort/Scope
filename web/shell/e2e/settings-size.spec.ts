@@ -37,23 +37,20 @@ async function openSettings(page: Page, mode: Mode, { scheme = 'dark', textScale
   );
   const h = new ShellHarness(page, mode);
   await h.install();
-  if (mode === 'tauri') {
+  if (mode === 'desktop') {
     // A Local WorkFort on this machine, which adds its tab.
     await page.addInitScript((updates) => {
-      const internals = (window as any).__TAURI_INTERNALS__;
-      const invoke = internals.invoke;
-      internals.invoke = async (cmd: string, args: unknown) =>
-        cmd === 'get_local_stack_updates' ? updates : invoke(cmd, args);
+      (window as any).__host.commands.get_local_stack_updates = () => updates;
     }, stackUpdates({ pending: false }));
   }
   await page.goto(CHAT_PATH);
   await h.waitForShell();
   // The shell asks for the Local WorkFort a few seconds after start.
-  if (mode === 'tauri') await page.clock.fastForward(9000);
+  if (mode === 'desktop') await page.clock.fastForward(9000);
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
   await page.locator('void-dropdown-menu-item[value="settings"]').click();
   await expect(tab(page, 'general')).toBeVisible();
-  if (mode === 'tauri') await expect(tab(page, 'local')).toHaveCount(1);
+  if (mode === 'desktop') await expect(tab(page, 'local')).toHaveCount(1);
   await settle(page);
 }
 
@@ -235,7 +232,7 @@ for (const viewport of [
 
 test('the desktop app with a Local WorkFort tab keeps the dialog in place', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await openSettings(page, 'tauri');
+  await openSettings(page, 'desktop');
   // All the tabs fit, so none slides sideways under the pointer either.
   expect(await strip(page).evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   await expectSteady(page, DESKTOP_TABS);
@@ -244,7 +241,7 @@ test('the desktop app with a Local WorkFort tab keeps the dialog in place', asyn
 
 test('a narrow window with more tabs than fit keeps the dialog in place', async ({ page }) => {
   await page.setViewportSize({ width: 480, height: 640 });
-  await openSettings(page, 'tauri');
+  await openSettings(page, 'desktop');
   expect(await strip(page).evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
   await expectInViewport(page);
   await expectSteady(page, DESKTOP_TABS);
@@ -263,7 +260,7 @@ for (const scheme of ['dark', 'light'] as const) {
   test(`screenshots (${scheme})`, async ({ page }) => {
     test.skip(!SHOTS, 'SETTINGS_SIZE_SHOTS not set');
     await page.setViewportSize({ width: 1280, height: 800 });
-    await openSettings(page, 'tauri', { scheme });
+    await openSettings(page, 'desktop', { scheme });
     const shot = (name: string) => page.screenshot({ path: `${SHOTS}/${name}-${scheme}.png` });
     for (const value of DESKTOP_TABS) {
       await show(page, value);

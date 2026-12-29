@@ -10,7 +10,7 @@ memory. It has:
 - Inter and JetBrains Mono, the first choice of Voidable's theme, so that screenshots look as designed
 - a warm pnpm store for `web/`
 
-It has no Rust, Go, Java or Android SDK: `MISE_ENABLE_TOOLS` limits mise to Node and pnpm, so `mise run` doesn't install
+It has no Go, Java or Android SDK: `MISE_ENABLE_TOOLS` limits mise to Node and pnpm, so `mise run` doesn't install
 them either. Desktop and Android builds stay in GitHub CI and their own Nexus jobs. The image is public: **no secrets**.
 
 ## Builds

@@ -14,7 +14,7 @@ const repeatInput = (page: Page) => page.locator('[data-critical-settings] void-
 const prefs = (page: Page) =>
   page.evaluate(() => JSON.parse(localStorage.getItem('wf-notification-prefs') ?? '{}'));
 const calls = (page: Page, cmd: string) =>
-  page.evaluate((c) => (window as any).__tauriCalls.filter((x: any) => x.cmd === c).map((x: any) => x.args), cmd);
+  page.evaluate((c) => (window as any).__host.calls.filter((x: any) => x.cmd === c).map((x: any) => x.args), cmd);
 
 async function openShell(page: Page, mode: Mode, scheme: 'light' | 'dark' = 'dark'): Promise<ShellHarness> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
@@ -89,7 +89,7 @@ test('Open goes to the message and ends the alert; more alerts wait their turn',
 });
 
 test('the desktop app repeats the toast until the notification is read elsewhere', async ({ page }) => {
-  const h = await openShell(page, 'tauri');
+  const h = await openShell(page, 'desktop');
   await openSettings(page);
   await expect(repeatInput(page)).toHaveJSProperty('value', 90);
   await repeatInput(page).getByRole('button').first().click();
@@ -105,7 +105,7 @@ test('the desktop app repeats the toast until the notification is read elsewhere
   await expect.poll(async () => (await toasts()).length).toBe(2);
 
   h.markReadElsewhere(id);
-  await page.evaluate((i) => (window as any).__tauriEmit('workfort://notifications-read', { read_ids: [i] }), id);
+  h.sendShellFrame({ type: 'notifications_read', data: { read_ids: [id] } });
   await expect(alerts(page)).toHaveCount(0);
   await expect.poll(() => calls(page, 'close_critical_notifications')).toEqual([{ ids: [id], noneLeft: true }]);
   await page.clock.runFor(200_000);
@@ -113,17 +113,15 @@ test('the desktop app repeats the toast until the notification is read elsewhere
 });
 
 test('closing the desktop toast dismisses the alert', async ({ page }) => {
-  const h = await openShell(page, 'tauri');
+  const h = await openShell(page, 'desktop');
   const id = await h.sendCritical('#human-needed', 'now');
   await expect(alerts(page)).toHaveCount(1);
-  await page.evaluate((i) => (window as any).__tauriEmit('workfort://critical-handled', i), id);
+  await page.evaluate((i) => (window as any).__host.emit('workfort://critical-handled', i), id);
   await expect(alerts(page)).toHaveCount(0);
   // It stays gone when the list is loaded again.
   await expect.poll(() => h.isReadOnServer(id)).toBe(true);
-  const reloaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/notifications');
-  await page.evaluate(() => (window as any).__tauriEmit('workfort://notifications-read', { read_ids: [] }));
-  await page.clock.runFor(5_000);
-  await reloaded;
+  await page.reload();
+  await h.waitForShell();
   await expect(alerts(page)).toHaveCount(0);
 });
 
@@ -155,7 +153,7 @@ test('Settings → Notifications: mute bypass and the repeat interval in steps o
 
 test('Android: the camera light setting, and dismissed alerts reach the service', async ({ page }) => {
   await page.addInitScript(installAndroidMock);
-  const h = await openShell(page, 'tauri');
+  const h = await openShell(page, 'desktop');
   await openSettings(page);
   await page.locator('void-switch[aria-label^="Flash the camera light"]').click();
   await expect
@@ -177,7 +175,7 @@ for (const scheme of ['dark', 'light'] as const) {
     const dir = process.env.SCREENSHOT_DIR;
     test.skip(!dir, 'SCREENSHOT_DIR is not set');
     await page.addInitScript(installAndroidMock);
-    const h = await openShell(page, 'tauri', scheme);
+    const h = await openShell(page, 'desktop', scheme);
     await openSettings(page);
     await page.locator('void-switch[aria-label="Allow critical alerts while muted"]').click();
     await page.screenshot({ path: `${dir}/critical-settings-${scheme}.png` });

@@ -17,8 +17,7 @@ import (
 	"sync"
 )
 
-// manifestJSON is a copy of src-tauri/local-stack.json (go:embed can't reach
-// it); a test compares the two.
+// manifestJSON names the images of Local WorkFort. mise run stack:pin pins them.
 //
 //go:embed local-stack.json
 var manifestJSON []byte

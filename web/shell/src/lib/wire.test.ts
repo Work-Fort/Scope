@@ -1,6 +1,6 @@
 // Wire round-trip tests for the shared `@workfort/proto` contracts. The
-// fixtures mirror scope-core's `infra::wire` tests (Rust) and
-// go/frontend's tests, so all three layers agree on every snake_case key.
+// fixtures mirror go/scope's `internal/wire` tests and go/frontend's tests, so all
+// three layers agree on every snake_case key.
 import { describe, expect, it } from 'vitest';
 import { create } from '@bufbuild/protobuf';
 import {

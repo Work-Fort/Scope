@@ -2,8 +2,7 @@
 
 // Package clock reads the system's clock format and time zone, for the shell in a
 // desktop WebView. The engines go by their own: WebKitGTK shows 12 hours to most, and
-// its time-zone rules can lag behind the system's. The answers are those of
-// src-tauri/src/hour_cycle.rs and time_zone.rs.
+// its time-zone rules can lag behind the system's.
 package clock
 
 import (

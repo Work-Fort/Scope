@@ -292,14 +292,3 @@ async function load(): Promise<void> {
     loading = null;
   }
 }
-
-const RESYNC_DELAY_MS = 100;
-let resyncTimer: ReturnType<typeof setTimeout> | null = null;
-
-/** Reload the list shortly; calls in quick succession share one reload. */
-export function scheduleNotificationsResync(): void {
-  resyncTimer ??= setTimeout(() => {
-    resyncTimer = null;
-    void fetchNotifications();
-  }, RESYNC_DELAY_MS);
-}

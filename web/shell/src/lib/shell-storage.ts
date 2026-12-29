@@ -2,7 +2,7 @@
 /**
  * Where the shell keeps its own settings. Use it instead of `localStorage`.
  *
- * In a browser and in Tauri this is `localStorage`. A loopback host has a new
+ * In a browser this is `localStorage`. An app's host has a new
  * origin at each launch, so `localStorage` would be empty every time: there the
  * settings are read from the host once, before the shell starts, and every
  * change is written to it at once. Not for secrets.

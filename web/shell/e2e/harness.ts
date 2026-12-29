@@ -3,14 +3,14 @@
  * Real-browser harness for the Scope shell: runs the real `App` from the Vite
  * dev server and stubs only the backend (`/api/*`, `/forts/<fort>/api/*`,
  * `/ws/shell`), the mock Chat micro-UI (a Module Federation remote entry) and,
- * in `tauri` mode, the Tauri IPC (`window.__TAURI_INTERNALS__`) so the desktop
- * bridge (`workfort://notification`, `workfort://notifications-read`,
- * `workfort://open-route`) runs for real.
+ * in `desktop` mode, the app around the page: its commands (`POST /_host/invoke`)
+ * and its events, so that the shell's side of both runs for real
+ * (`docs/frontend/host-bridge.md`).
  */
 import { readFileSync } from 'node:fs';
 import { expect, type Page, type WebSocketRoute } from '@playwright/test';
 
-export type Mode = 'web' | 'tauri';
+export type Mode = 'web' | 'desktop';
 
 export const FORT = 'home';
 export const CHAT_PATH = `/forts/${FORT}/chat`;
@@ -43,86 +43,67 @@ function installProbes(): void {
   });
 }
 
-/** Minimal Tauri v2 IPC: commands the shell calls at start, plus event listen/emit. */
-export function installTauriMock(): void {
+/**
+ * The loopback host, inside the page: sets `__WORKFORT_HOST__`, answers
+ * `POST /_host/invoke` below the shell, and sends events as the Go host does.
+ * `window.__host`:
+ * - `calls`: every command so far, `{ cmd, args }`.
+ * - `commands[name] = (args) => answer`: the commands of one spec; a thrown string is the app's refusal.
+ * - `emit(event, detail)` / `listening(event)`.
+ *
+ * The shell's settings stay in `localStorage` (no `get_shell_preferences`);
+ * `loopback-host.spec.ts` covers the ones that the host keeps.
+ */
+export function installHostMock(): void {
   const w = window as any;
-  let next = 1;
-  const callbacks = new Map<number, (data: unknown) => unknown>();
-  const listeners = new Map<string, { eventId: number; handler: number }[]>();
-  w.__tauriInvokes = [] as string[];
-  w.__tauriCalls = [] as { cmd: string; args: any }[];
-  w.__TAURI_INTERNALS__ = {
-    metadata: {
-      currentWindow: { label: 'main' },
-      currentWebview: { windowLabel: 'main', label: 'main' },
-    },
-    transformCallback(cb: (data: unknown) => unknown, once = false) {
-      const id = next++;
-      callbacks.set(id, (data) => {
-        if (once) callbacks.delete(id);
-        return cb(data);
-      });
-      return id;
-    },
-    unregisterCallback(id: number) {
-      callbacks.delete(id);
-    },
-    convertFileSrc: (path: string) => path,
-    async invoke(cmd: string, args: any) {
-      w.__tauriInvokes.push(cmd);
-      w.__tauriCalls.push({ cmd, args });
-      switch (cmd) {
-        case 'plugin:event|listen': {
-          const eventId = next++;
-          const list = listeners.get(args.event) ?? [];
-          list.push({ eventId, handler: args.handler });
-          listeners.set(args.event, list);
-          return eventId;
-        }
-        case 'plugin:event|unlisten': {
-          const list = listeners.get(args.event) ?? [];
-          listeners.set(args.event, list.filter((l) => l.eventId !== args.eventId));
-          return null;
-        }
-        case 'get_ws_proxy_port':
-          return 0;
-        case 'get_media_proxy':
-          return { port: 9, secret: 'test' };
-        case 'check_oidc_session':
-          return { authenticated: true, identity: { role: 'user' } };
-        // The shell sends writes through Rust: the stand-in server has to see them.
-        case 'proxy_http':
-          await w.__serverMarkRead(args.path);
-          return { status: 204, content_type: '', body: '' };
-        // Stand-in for the crash-safe `last-location.json`: kept apart from
-        // the shell's own `localStorage` key so specs can drop one of them.
-        case 'get_last_location': {
-          const raw = localStorage.getItem('__mock_last_location_file');
-          return raw ? JSON.parse(raw) : null;
-        }
-        case 'get_service_badges':
-          return JSON.parse(localStorage.getItem('__mock_service_badges') ?? '{}');
-        case 'set_last_location':
-          localStorage.setItem('__mock_last_location_file', JSON.stringify(args.location));
-          return null;
-        default:
-          // Commands of one spec only.
-          return w.__tauriCommands?.[cmd]?.(args) ?? null;
-      }
-    },
+  const host = (w.__host = {
+    calls: [] as { cmd: string; args: any }[],
+    commands: {
+      check_oidc_session: () => ({ authenticated: true, identity: { role: 'user' } }),
+      // Stand-in for the app's own file: kept apart from the shell's
+      // `localStorage` key so specs can drop one of them.
+      get_last_location: () => JSON.parse(localStorage.getItem('__mock_last_location_file') ?? 'null'),
+      set_last_location: ({ location }) => localStorage.setItem('__mock_last_location_file', JSON.stringify(location)),
+    } as Record<string, (args: any) => unknown>,
+    emit: (event: string, detail: unknown) => void window.dispatchEvent(new CustomEvent(event, { detail })),
+    listening: (event: string) => (listeners.get(event) ?? 0) > 0,
+  });
+
+  const listeners = new Map<string, number>();
+  const count = (event: string, by: number) => listeners.set(event, (listeners.get(event) ?? 0) + by);
+  const { addEventListener, removeEventListener } = window;
+  window.addEventListener = (...args: any[]) => {
+    count(args[0], 1);
+    return (addEventListener as any).apply(window, args);
   };
-  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-    unregisterListener(event: string, eventId: number) {
-      const list = listeners.get(event) ?? [];
-      listeners.set(event, list.filter((l) => l.eventId !== eventId));
-    },
+  window.removeEventListener = (...args: any[]) => {
+    count(args[0], -1);
+    return (removeEventListener as any).apply(window, args);
   };
-  w.__tauriEmit = (event: string, payload: unknown) => {
-    for (const l of listeners.get(event) ?? []) {
-      callbacks.get(l.handler)?.({ event, id: l.eventId, payload });
+
+  const network = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (input !== '/_host/invoke') return network(input, init);
+    const { command, args } = JSON.parse(String(init!.body));
+    host.calls.push({ cmd: command, args });
+    try {
+      return Response.json((await host.commands[command]?.(args)) ?? null);
+    } catch (e) {
+      return Response.json({ error: String(e) }, { status: 422 });
     }
   };
-  w.__tauriListening = (event: string) => (listeners.get(event) ?? []).length > 0;
+
+  w.__WORKFORT_HOST__ = {
+    version: 1,
+    transport: 'loopback',
+    platform: 'WorkFortAndroid' in w ? 'android' : 'desktop',
+    token: 'page-token-of-the-test',
+    // Those that the shell asks for before it uses them.
+    capabilities: [
+      'get_device_bridge_status', 'get_last_location', 'set_last_location', 'start_media_download',
+      'start_oidc_login', 'start_provider_sign_in',
+    ],
+  };
 }
 
 interface ServerNotification {
@@ -171,15 +152,12 @@ export class ShellHarness {
     readonly mode: Mode,
   ) {}
 
-  /** Installs probes, backend stubs and (tauri mode) the IPC mock. Call before `goto`. */
+  /** Installs probes, backend stubs and (desktop mode) the app. Call before `goto`. */
   async install(): Promise<void> {
     const { page } = this;
     await page.clock.install();
     await page.addInitScript(installProbes);
-    if (this.mode === 'tauri') {
-      await page.exposeFunction('__serverMarkRead', (path: string) => this.serverMarkRead(path));
-      await page.addInitScript(installTauriMock);
-    }
+    if (this.mode === 'desktop') await page.addInitScript(installHostMock);
 
     await page.routeWebSocket(/\/ws\/shell$/, (ws) => {
       this.sockets.push(ws);
@@ -243,20 +221,13 @@ export class ShellHarness {
     ];
   }
 
-  /** Waits until the shell shows its nav bar and opened `/ws/shell` (and, in tauri mode, its listeners). */
+  /** Waits until the shell shows its nav bar and opened `/ws/shell` (and, in desktop mode, listens to the app). */
   async waitForShell(): Promise<void> {
     await expect(this.page.locator('.notification-bell')).toBeVisible();
+    await expect.poll(() => this.sockets.length).toBeGreaterThan(0);
     const android = await this.page.evaluate(() => 'WorkFortAndroid' in window);
-    // Android gets its notifications from the service, not from `/ws/shell`.
-    if (!android) {
-      await expect.poll(() => this.sockets.length).toBeGreaterThan(0);
-    }
-    if (this.mode === 'tauri') {
-      for (const ev of ['workfort://notification', 'workfort://notifications-read', ...(android ? [] : ['workfort://open-route'])]) {
-        await expect
-          .poll(() => this.page.evaluate((e) => (window as any).__tauriListening(e), ev))
-          .toBe(true);
-      }
+    if (this.mode === 'desktop' && !android) {
+      await expect.poll(() => this.page.evaluate(() => (window as any).__host.listening('workfort://open-route'))).toBe(true);
     }
   }
 
@@ -267,8 +238,8 @@ export class ShellHarness {
 
   /** Opens `route` the way a clicked desktop toast / Android intent does. */
   async openRoute(route: string): Promise<void> {
-    if (this.mode === 'tauri') {
-      await this.page.evaluate((r) => (window as any).__tauriEmit('workfort://open-route', r), route);
+    if (this.mode === 'desktop') {
+      await this.page.evaluate((r) => (window as any).__host.emit('workfort://open-route', r), route);
     } else {
       await this.page.evaluate(
         (r) => window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: r })),
@@ -294,7 +265,7 @@ export class ShellHarness {
     ws.send(JSON.stringify(frame));
   }
 
-  /** Delivers one critical notification the way this mode receives them. */
+  /** Delivers one critical notification. */
   async sendCritical(title: string, body: string): Promise<number> {
     const n: ServerNotification = {
       id: this.nextId++,
@@ -307,15 +278,7 @@ export class ShellHarness {
       created_at: new Date().toISOString(),
     };
     this.notifications.push(n);
-    if (this.mode === 'tauri') {
-      await this.page.evaluate((p) => (window as any).__tauriEmit('workfort://notification', p), {
-        ...n,
-        source_id: n.id + 5000,
-        channel: 'A',
-      });
-    } else {
-      this.wsSend({ type: 'notification', data: n });
-    }
+    this.wsSend({ type: 'notification', data: { ...n, source_id: n.id + 5000, source_channel: 'A' } });
     return n.id;
   }
 
@@ -359,8 +322,7 @@ export class ShellHarness {
 
   /**
    * One burst of live traffic: new notifications for channels C and A, a
-   * read-receipt, a `services_changed` push (over `/ws/shell`, and in tauri mode
-   * also the desktop bridge events), then the 30 s service poll. Resolves once
+   * read-receipt, a `services_changed` push over `/ws/shell`, then the 30 s service poll. Resolves once
    * the bell shows the new unread count and the poll was answered.
    */
   async burst(rounds = 3): Promise<void> {
@@ -372,21 +334,8 @@ export class ShellHarness {
       const a = this.newNotification('A', 200 + r);
       this.wsSend({ type: 'notification', data: c });
       this.wsSend({ type: 'notification', data: a });
-      if (this.mode === 'tauri') {
-        const t = this.newNotification('C', 300 + r);
-        await this.page.evaluate(
-          (p) => (window as any).__tauriEmit('workfort://notification', p),
-          { ...t, channel: 'C' },
-        );
-      }
       c.read = true;
       this.wsSend({ type: 'notifications_read', data: { read_ids: [c.id] } });
-      if (this.mode === 'tauri') {
-        await this.page.evaluate(
-          (ids) => (window as any).__tauriEmit('workfort://notifications-read', { read_ids: ids }),
-          [c.id],
-        );
-      }
       this.nexusConnected = !this.nexusConnected;
       this.wsSend({ type: 'services_changed', data: this.serviceEntries() });
 
@@ -400,7 +349,7 @@ export class ShellHarness {
     }
     // The bell's dropdown list took the new notifications too (newest first).
     await expect.poll(() => items.allTextContents()).not.toEqual(firstTitles);
-    await expect(items.first()).toHaveText(this.mode === 'tauri' ? '#C' : '#A');
+    await expect(items.first()).toHaveText('#A');
     // Let pending resyncs, microtasks and animation frames run out.
     await this.page.clock.fastForward(1_000);
     await this.page.evaluate(

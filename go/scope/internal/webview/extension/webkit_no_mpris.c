@@ -29,7 +29,7 @@
 
 #include <stdlib.h>
 
-// Read by the D-Bus repro (src-tauri/csrc/repro).
+// Read by the D-Bus repro (../testdata/repro).
 #define WORKFORT_NO_SESSION_BUS "unix:path=/nonexistent/workfort-web-process-has-no-session-bus"
 
 __attribute__((visibility("default"))) const char workfort_no_session_bus_address[] = WORKFORT_NO_SESSION_BUS;

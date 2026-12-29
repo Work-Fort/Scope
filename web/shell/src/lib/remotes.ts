@@ -1,5 +1,4 @@
 import { init, registerRemotes, loadRemote } from '@module-federation/runtime';
-import { hourCycleReady } from './hour-cycle';
 import { timeZoneReady } from './time-zone';
 import type { ServiceInfo } from './api';
 import { uiRefusal } from './page-trust';
@@ -122,8 +121,8 @@ export async function loadServiceModule(
   if (refusedNames.has(serviceName)) {
     throw new Error(`The UI of "${serviceName}" may not run in this page`);
   }
-  // Remotes read the host hour cycle and time zone at mount; publish them first.
-  await Promise.all([hourCycleReady(), timeZoneReady()]);
+  // Remotes read the host time zone at mount; publish it first.
+  await timeZoneReady();
   const mod = await loadRemote<ServiceModule>(`${serviceName}/index`);
   if (!mod || !mod.mount || !mod.unmount || !mod.manifest) {
     throw new Error(

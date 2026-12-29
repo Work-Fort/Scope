@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const invoke = vi.fn();
-vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 
 import {
   LAST_LOCATION_STORAGE_KEY,
@@ -16,6 +15,9 @@ import {
   setLocationPersistenceEnabled,
   toShallowLocation,
 } from './last-location';
+import { enterNative, leaveNative } from './native.fixture';
+
+vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -24,7 +26,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete window.__TAURI_INTERNALS__;
+  leaveNative();
   window.history.replaceState(null, '', '/');
 });
 
@@ -88,8 +90,8 @@ describe('recordLocation', () => {
     expect(savedSubRoute('home')).toBe('/chat?channel=ops');
   });
 
-  it('writes the crash-safe file in the Tauri app', () => {
-    window.__TAURI_INTERNALS__ = {};
+  it('writes the crash-safe file in the desktop app', () => {
+    enterNative(invoke);
     invoke.mockResolvedValue(undefined);
     recordLocation('/forts/home/flow');
     return vi.waitFor(() =>
@@ -123,8 +125,8 @@ describe('hydrateLastLocation', () => {
     expect(savedSubRoute('home')).toBe('/hive');
   });
 
-  it('prefers the newer of the file and localStorage in Tauri', async () => {
-    window.__TAURI_INTERNALS__ = {};
+  it('prefers the newer of the file and localStorage in the desktop app', async () => {
+    enterNative(invoke);
     window.localStorage.setItem(
       LAST_LOCATION_STORAGE_KEY,
       JSON.stringify({ version: 1, lastFort: 'home', perFort: { home: '/hive' }, updatedAt: 1 }),
@@ -136,7 +138,7 @@ describe('hydrateLastLocation', () => {
   });
 
   it('survives a lost localStorage write (crash) through the file', async () => {
-    window.__TAURI_INTERNALS__ = {};
+    enterNative(invoke);
     invoke.mockResolvedValue({ version: 1, lastFort: 'home', perFort: { home: '/nexus#/vms' }, updatedAt: 5 });
     await hydrateLastLocation();
     expect(getLastLocation()?.lastFort).toBe('home');
@@ -144,7 +146,7 @@ describe('hydrateLastLocation', () => {
   });
 
   it('falls back to localStorage when the file read hangs', async () => {
-    window.__TAURI_INTERNALS__ = {};
+    enterNative(invoke);
     window.localStorage.setItem(
       LAST_LOCATION_STORAGE_KEY,
       JSON.stringify({ version: 1, lastFort: 'home', perFort: { home: '/hive' } }),

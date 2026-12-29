@@ -1,6 +1,6 @@
 import { render } from '@solidjs/web';
 import { installDesktopBridge } from './lib/desktop-bridge';
-import { installTauriShims, tauriShimsReady } from './lib/mobile';
+import { installHostPage } from './lib/mobile';
 import { installSeal } from './lib/seal';
 import { installHourCycle } from './lib/hour-cycle';
 import { installTheme } from './stores/theme-knobs';
@@ -23,7 +23,7 @@ import { installLocalAppBackend } from './lib/local-apps';
 import { hydrateLastLocation, installLocationPersistence } from './lib/last-location';
 import App from './app';
 
-installTauriShims();
+installHostPage();
 installSeal();
 installDesktopBridge();
 installHourCycle();
@@ -48,9 +48,8 @@ installLocationPersistence();
 
 if (import.meta.env.DEV) import('@voidable/ui/dev');
 
-// Render once the WebSocket proxy port is known so the first fort socket is
-// rewritten, and once the saved last location is loaded so startup opens it
-// directly (no flash of the first service).
-void Promise.all([tauriShimsReady(), hydrateLastLocation()]).then(() => {
+// Render once the saved last location is loaded, so startup opens it directly
+// (no flash of the first service).
+void hydrateLastLocation().then(() => {
   render(() => <App />, document.getElementById('app')!);
 });

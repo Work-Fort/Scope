@@ -3,7 +3,9 @@
 Scope Desktop forwards USB-attached Android phones (ADB) to the fort, so a VM
 or job in the cluster, or a container of a single-host WorkFort, can use the
 phone as if it were plugged in locally. The host needs no `adb` install and no
-libusb: the USB side is pure Rust (`nusb`, `src-tauri/src/device_bridge/usb_adb.rs`).
+libusb: the USB side is `go/scope/internal/devicebridge`. On macOS the
+bridge is not in the app: its USB side isn't written, and only the build tag
+`macos_device_bridge` includes the rest.
 
 ## How it works
 
@@ -15,7 +17,7 @@ libusb: the USB side is pure Rust (`nusb`, `src-tauri/src/device_bridge/usb_adb.
   ADB interface and relays the raw ADB bytes; the client's `CNXN` starts a
   fresh session without replugging. An open that takes over 4 seconds fails,
   and one whose stream Nexus closes is cancelled. Wire contract:
-  `src-tauri/src/device_bridge/tunnel.rs`.
+  `go/scope/internal/devicebridge/tunnel.go`.
 - **Single host (Docker / Podman):** set `WORKFORT_DEVICE_BRIDGE_LISTEN` to an
   address before starting Scope, e.g. the host gateway the containers see:
 
@@ -50,7 +52,7 @@ unset) or 7 days. It is a synced preference (`defaultLoanMinutes` in the `scope`
 namespace, `web/shell/src/lib/loan-duration.ts`). The window hands it to the tray
 (`set_default_loan_minutes`), which keeps a copy in `desktop-prefs.json`.
 
-The lease calls are in `src-tauri/src/device_bridge/lending.rs` (commands
+The lease calls are in `go/scope/internal/devicebridge/lending.go` (commands
 `lend_device`, `extend_device_loan`, `take_back_device`), for Settings and the
 tray alike. The new state comes back over the tunnel (`lease_updated`). The tray
 asks the window for a dialog, or to show an error, with
@@ -96,7 +98,7 @@ Settings > General > "Share USB phones with the fort", and the tray menu's
 "Turn Off Device Bridge", turn the bridge off at once: the WebSocket closes
 (Nexus revokes every lease), the local listener stops, and the USB interfaces
 are released. The choice is remembered (`device-bridge.json` in the app config
-directory); the bridge is on by default. Tauri commands:
+directory); the bridge is on by default. Commands:
 `get_device_bridge_status`, `set_device_bridge_enabled`; event:
 `workfort://device-bridge-status`.
 

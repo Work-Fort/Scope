@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppLaunchError, checkedLaunchUrl, launchApp, launchService } from './app-launch';
+import { enterNative, leaveNative } from './native.fixture';
+
+vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
 
 const DOMAIN = 'martianmoose.games';
 const PAGE = '/.well-known/workfort/app-launch/';
@@ -93,7 +96,7 @@ describe('launchApp', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
-    delete window.__TAURI_INTERNALS__;
+    leaveNative();
     delete window.WorkFortAndroid;
   });
 
@@ -165,7 +168,7 @@ describe('launchApp', () => {
 
   it.each([['desktop'], ['Android']])('hands the whole URL to the system browser once (%s)', async (platform) => {
     const invoke = vi.fn(async (_cmd: string, _args?: unknown) => undefined);
-    window.__TAURI_INTERNALS__ = { invoke } as typeof window.__TAURI_INTERNALS__;
+    enterNative(invoke);
     if (platform === 'Android') window.WorkFortAndroid = {} as typeof window.WorkFortAndroid;
     await launchApp('home', BUILD, 'x');
     expect(invoke).toHaveBeenCalledOnce();
@@ -197,7 +200,7 @@ describe('launchApp', () => {
       const invoke = vi.fn();
       const code = () => launchService('home', 'rte_1', 'Admin').then(() => 'started', (e) => e.code);
       expect(await code()).toBe('no_click');
-      window.__TAURI_INTERNALS__ = { invoke } as unknown as typeof window.__TAURI_INTERNALS__;
+      enterNative(invoke);
       expect(await code()).toBe('no_click');
       expect(log).toEqual([]);
       expect(invoke).not.toHaveBeenCalled();
@@ -205,7 +208,7 @@ describe('launchApp', () => {
 
     it.each([['desktop'], ['Android']])('uses the system browser, never a window of the app (%s)', async (platform) => {
       const invoke = vi.fn(async (_cmd: string, _args?: unknown) => undefined);
-      window.__TAURI_INTERNALS__ = { invoke } as unknown as typeof window.__TAURI_INTERNALS__;
+      enterNative(invoke);
       if (platform === 'Android') window.WorkFortAndroid = {} as typeof window.WorkFortAndroid;
       await launchService('home', 'rte_1', 'Admin');
       expect(invoke.mock.calls.map((c) => c.slice(0, 2))).toEqual([['open_external_url', { url: URL_OK }]]);

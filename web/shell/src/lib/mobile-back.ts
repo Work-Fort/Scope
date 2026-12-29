@@ -53,7 +53,7 @@ export interface ShellBack {
  * navigates while something is: any Voidable overlay (shell menus, popovers,
  * dialogs, and those of service UIs), then the mobile channel sidebar.
  *
- * - Tauri Android: tells `MainActivity` whether to intercept Back
+ * - Android: tells `MainActivity` whether to intercept Back
  *   (`WorkFortAndroid.setBackInterceptEnabled`) and handles the
  *   {@link ANDROID_BACK_EVENT} it then sends instead of `webView.goBack()`.
  * - Mobile browsers and installed web apps: a `CloseWatcher` closes the

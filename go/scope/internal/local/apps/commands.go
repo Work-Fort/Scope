@@ -2,9 +2,7 @@
 
 // Package apps runs what comes on top of the Local WorkFort stack, when the user
 // asks for it: catalog apps, the vendor CLIs, games in a browser, the onboarding
-// agent and the scan for model servers. It is the Go port of the Rust modules
-// apps, tools, browsers, games, onboarding, agents and llm_scan in
-// src-tauri/src/local, and shares their files, names and labels.
+// agent and the scan for model servers.
 package apps
 
 import (

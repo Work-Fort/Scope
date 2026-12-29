@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Run scope-server for development"
+#MISE description="Run the web server (scope-server) for development"
 set -euo pipefail
 
-cargo run -p scope-server
+# From the repository, whose web/shell/dist it serves.
+bin=$(mktemp -d)
+trap 'rm -rf "$bin"' EXIT
+(cd go/scope && go build -o "$bin/scope-server" ./cmd/scope-server)
+"$bin/scope-server" "$@"

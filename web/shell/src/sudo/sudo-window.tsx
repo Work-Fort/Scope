@@ -330,7 +330,7 @@ const Device: Component<{ device: SudoDevice }> = (props) => {
   );
 };
 
-/** The open requests, or one of them. What it shows is decided in Rust. */
+/** The open requests, or one of them. What it shows is decided in native code. */
 const SudoWindow: Component = () => {
   const [state, setState] = createSignal<SudoState | null>(null);
   const [detail, setDetail] = createSignal<SudoDetail | null>(null);

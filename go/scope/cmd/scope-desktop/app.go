@@ -60,7 +60,7 @@ type app struct {
 	toasts    *toast.Toasts
 	updates   *update.Updater
 	downloads *downloads.Downloads
-	bridge    *devicebridge.Bridge
+	bridge    *devicebridge.Bridge // nil without hasDeviceBridge
 	local     *local.Service
 	apps      *apps.Service
 	sudo      atomic.Pointer[sudoapproval.Service]
@@ -116,8 +116,12 @@ func (a *app) start(launch *update.Launch) error {
 				w.Attention(on)
 			}
 		}})
+	var tray desktop.Bridge // nil: the menu has no phones
+	if hasDeviceBridge {
+		tray = phones{a}
+	}
 	a.desk = desktop.New(desktop.Options{ConfigDir: a.at.config, DataDir: a.at.data, LogFile: a.logFile, Args: os.Args[1:],
-		Window: mainWindow{a}, Emit: a.emit, Quit: webview.Quit, Bridge: phones{a},
+		Window: mainWindow{a}, Emit: a.emit, Quit: webview.Quit, Bridge: tray,
 		Forts:       func() []string { return a.host.SignedInForts(a.ctx, a.host.Fort, stack.LocalFortID) },
 		Restart:     func() error { return a.updates.Restart() },
 		CheckBinary: func() { a.updates.CheckBinary() },
@@ -139,9 +143,11 @@ func (a *app) start(launch *update.Launch) error {
 	a.route(downloads.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 		return a.downloads.Invoke(ctx, c, args)
 	})
-	a.route(devicebridge.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
-		return a.bridge.Invoke(ctx, c, args)
-	})
+	if hasDeviceBridge {
+		a.route(devicebridge.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
+			return a.bridge.Invoke(ctx, c, args)
+		})
+	}
 	a.route(local.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 		return a.local.Invoke(ctx, c, args)
 	})
@@ -197,8 +203,10 @@ func (a *app) start(launch *update.Launch) error {
 	a.downloads = downloads.New(downloads.Options{Link: h.DownloadLink, Emit: a.emit, Announce: a.announce,
 		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: netx.TLSConfig(), TLSHandshakeTimeout: 10 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true}})
-	a.bridge = devicebridge.New(devicebridge.Options{Nexus: h, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
-		RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
+	if hasDeviceBridge {
+		a.bridge = devicebridge.New(devicebridge.Options{Nexus: h, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
+			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
+	}
 	if err := a.startLocal(paths); err != nil {
 		h.Close()
 		return err
@@ -290,7 +298,9 @@ func (a *app) open() error {
 
 	a.work.Go(func() { a.desk.Run(a.ctx) })
 	a.work.Go(func() { a.updates.Run(a.ctx) })
-	a.work.Go(func() { a.bridge.Run(a.ctx) })
+	if a.bridge != nil {
+		a.work.Go(func() { a.bridge.Run(a.ctx) })
+	}
 	a.work.Go(a.watchClock)
 	a.sudo.Store(sudoapproval.Start(a.ctx, sudoapproval.Options{Flow: a.host, OpenWindow: a.review.open, CloseWindow: a.review.close,
 		EmitMain: a.emit, EmitReview: a.review.emit, MainOpen: func() bool { return a.window.Load() != nil },

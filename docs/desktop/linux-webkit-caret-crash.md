@@ -67,8 +67,8 @@ on its own. Two parts report it now:
 
 | Part | Journal identifier | Reports |
 | --- | --- | --- |
-| `src-tauri/csrc/webkit_crash_report_extension.c`, in the web process | `workfort-web` | everything the web process writes to stderr, and a stack (module + offset) on SIGABRT. The core dump is still made. |
-| `src-tauri/src/webkit_crash.rs`, in the UI process | `workfort` | that the web process ended, why (crash, memory limit) and the WebKitGTK version; that it hangs or responds again; that automatic reloading stopped |
+| `go/scope/internal/webview/extension`, in the web process | `workfort-web` | everything the web process writes to stderr, and a stack (module + offset) on SIGABRT. The core dump is still made. |
+| `go/scope/internal/webview/crash_linux.go`, in the UI process | `workfort` | that the web process ended, why (crash, memory limit) and the WebKitGTK version; that it hangs or responds again; that automatic reloading stopped |
 
 ```sh
 journalctl --user -t workfort-web -t workfort
@@ -80,14 +80,14 @@ alone.
 
 ## Recovery
 
-After a crash or an exceeded memory limit `webkit_crash.rs` reloads the window,
+After a crash or an exceeded memory limit WorkFort reloads the window,
 at most 3 times within 60 seconds. After that the window stays blank until
 **Reload window** in the tray menu, which always starts a new web process and so
 also helps when the page no longer takes clicks.
 
 ## Reproduction
 
-`src-tauri/csrc/repro/run-webkit-caret-repro.sh` runs the cases above on a
+`go/scope/internal/webview/testdata/repro/run-webkit-caret-repro.sh` runs the cases above on a
 private X server and session bus, with and without an AT-SPI listener, and says
 whether the installed WebKitGTK has the bug. Without a listener nothing crashes.
 It uses a small WebKitGTK app, not the WorkFort binary.

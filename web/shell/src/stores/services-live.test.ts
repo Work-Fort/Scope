@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   checkSession: vi.fn(),
   fetchNotifications: vi.fn(() => Promise.resolve()),
-  tauri: false,
+  app: false,
 }));
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -18,10 +18,8 @@ vi.mock('./notifications', async (importOriginal) => ({
 }));
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
-  isTauri: () => mocks.tauri,
-  isNativeApp: () => mocks.tauri,
+  isNativeApp: () => mocks.app,
   isAndroid: () => false,
-  getServiceBadges: () => Promise.resolve({}),
   checkOidcSession: () => Promise.resolve({ authenticated: false }),
 }));
 
@@ -36,7 +34,7 @@ describe('live updates in the browser', () => {
     vi.useFakeTimers();
     sockets.length = 0;
     mocks.fetchNotifications.mockClear();
-    mocks.tauri = false;
+    mocks.app = false;
     vi.stubGlobal('WebSocket', class {
       onclose: (() => void) | null = null;
       constructor() { sockets.push(this); }
@@ -96,7 +94,7 @@ describe('live updates in the browser', () => {
   });
 
   it('start at once in the desktop app', async () => {
-    mocks.tauri = true;
+    mocks.app = true;
     mocks.checkSession.mockResolvedValue(signedOut);
     startPolling('home');
     expect(sockets).toHaveLength(1);

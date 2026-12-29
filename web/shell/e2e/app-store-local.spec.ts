@@ -2,11 +2,12 @@
 /**
  * App Store Phase B in a real browser: the desktop app's Local WorkFort fort
  * (`local`) installs catalog apps as local containers through the
- * `local_app_*` Tauri commands (stubbed here) and manages them on the
+ * `local_app_*` commands (stubbed here) and manages them on the
  * Installed tab, in both colour schemes.
  * Set `APP_STORE_SCREENSHOTS=<dir>` to save review screenshots.
  */
 import { expect, test, type Page } from '@playwright/test';
+import { installHostMock } from './harness';
 
 const FORT = 'local';
 const CATALOG = 'https://docs.workfort.dev/catalog.json';
@@ -44,13 +45,9 @@ const APP = {
   },
 };
 
-/** Tauri v2 IPC with the Local WorkFort app commands; state on `window.__local`. */
-function installTauriMock(): void {
+/** Answers the Local WorkFort app commands; state on `window.__local`. */
+function mockLocalApps(): void {
   const w = window as any;
-  let next = 1;
-  // The shell sends non-GET fort API calls through Rust's `proxy_http`.
-  const nativeFetch = window.fetch.bind(window);
-  const callbacks = new Map<number, (data: unknown) => unknown>();
   const status = (name: string, label: string, state: string, detail: string) => ({
     name,
     label,
@@ -65,65 +62,39 @@ function installTauriMock(): void {
     calls: [] as { cmd: string; args: unknown }[],
     apps: [status('beacon', 'Beacon', 'stopped', 'Exited (0) 3 minutes ago')],
   };
-  w.__TAURI_INTERNALS__ = {
-    metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
-    transformCallback(cb: (data: unknown) => unknown) {
-      const id = next++;
-      callbacks.set(id, cb);
-      return id;
-    },
-    unregisterCallback(id: number) {
-      callbacks.delete(id);
-    },
-    convertFileSrc: (path: string) => path,
-    async invoke(cmd: string, args: any) {
-      const local = w.__local;
-      if (cmd.startsWith('local_')) local.calls.push({ cmd, args });
-      switch (cmd) {
-        case 'plugin:event|listen':
-          return next++;
-        case 'get_ws_proxy_port':
-          return 0;
-        case 'get_media_proxy':
-          return { port: 9, secret: 'test' };
-        case 'check_oidc_session':
-          return { authenticated: true, identity: { role: 'admin' } };
-        case 'proxy_http': {
-          const res = await nativeFetch(args.path + (args.query ? `?${args.query}` : ''), {
-            method: args.method,
-            body: args.body,
-            headers: args.contentType ? { 'content-type': args.contentType } : {},
-          });
-          return { status: res.status, content_type: res.headers.get('content-type') ?? '', body: await res.text() };
-        }
-        case 'local_app_oidc_context':
-          return { issuer: 'http://127.0.0.1:16180', audience: 'workfort-local', jwksUrl: 'http://pylon:18000/.well-known/jwks.json' };
-        case 'local_pick_directory':
-          return '/home/kaz/Media/library';
-        case 'local_app_install': {
-          await new Promise((r) => setTimeout(r, 300));
-          local.apps = [...local.apps.filter((a: any) => a.name !== args.spec.name), status(args.spec.name, args.spec.label, 'running', 'Up 4 seconds')];
-          return { url: `http://workfort-app-${args.spec.name}:${args.spec.container.port}` };
-        }
-        case 'local_app_list':
-          return local.apps;
-        case 'local_app_stop':
-        case 'local_app_start':
-          local.apps = local.apps.map((a: any) =>
-            a.name === args.name ? { ...a, state: cmd === 'local_app_stop' ? 'stopped' : 'running' } : a,
-          );
-          return null;
-        case 'local_app_logs':
-          return '2026-12-18T13:40:02Z INFO example-app 0.1.0 starting\n2026-12-18T13:40:02Z INFO data dir /data\n2026-12-18T13:40:03Z INFO validating tokens for issuer http://127.0.0.1:16180\n2026-12-18T13:40:03Z INFO listening on :8080';
-        case 'local_app_uninstall':
-          local.apps = local.apps.filter((a: any) => a.name !== args.name);
-          return null;
-        default:
-          return null;
+  const answer = async (cmd: string, args: any) => {
+    const local = w.__local;
+    if (cmd.startsWith('local_')) local.calls.push({ cmd, args });
+    switch (cmd) {
+      case 'check_oidc_session':
+        return { authenticated: true, identity: { role: 'admin' } };
+      case 'local_app_oidc_context':
+        return { issuer: 'http://127.0.0.1:16180', audience: 'workfort-local', jwksUrl: 'http://pylon:18000/.well-known/jwks.json' };
+      case 'local_pick_directory':
+        return '/home/kaz/Media/library';
+      case 'local_app_install': {
+        await new Promise((r) => setTimeout(r, 300));
+        local.apps = [...local.apps.filter((a: any) => a.name !== args.spec.name), status(args.spec.name, args.spec.label, 'running', 'Up 4 seconds')];
+        return { url: `http://workfort-app-${args.spec.name}:${args.spec.container.port}` };
       }
-    },
+      case 'local_app_list':
+        return local.apps;
+      case 'local_app_stop':
+      case 'local_app_start':
+        local.apps = local.apps.map((a: any) =>
+          a.name === args.name ? { ...a, state: cmd === 'local_app_stop' ? 'stopped' : 'running' } : a,
+        );
+        return null;
+      case 'local_app_logs':
+        return '2026-12-18T13:40:02Z INFO example-app 0.1.0 starting\n2026-12-18T13:40:02Z INFO data dir /data\n2026-12-18T13:40:03Z INFO validating tokens for issuer http://127.0.0.1:16180\n2026-12-18T13:40:03Z INFO listening on :8080';
+      case 'local_app_uninstall':
+        local.apps = local.apps.filter((a: any) => a.name !== args.name);
+        return null;
+      default:
+        return null;
+    }
   };
-  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  w.__host.commands = new Proxy({}, { get: (_, cmd: string) => (args: any) => answer(cmd, args) });
 }
 
 interface Fort {
@@ -134,7 +105,8 @@ interface Fort {
 
 async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
-  await page.addInitScript(installTauriMock);
+  await page.addInitScript(installHostMock);
+  await page.addInitScript(mockLocalApps);
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
   await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true }] }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));

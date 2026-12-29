@@ -1,9 +1,0 @@
-[workspace]
-resolver = "2"
-members = [
-    "crates/hardware-key",
-    "crates/scope-core",
-    "crates/scope-server",
-    "crates/sudo-approver",
-    "src-tauri",
-]

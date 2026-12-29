@@ -5,14 +5,14 @@ import {
   dismissAppUpdate,
   getAppUpdateState,
   isDesktopApp,
-  listenTauri,
+  listenHost,
   type AppUpdateState,
 } from '../lib/mobile';
 import { addBanner, banners, removeBanner } from './banners';
 import { requestOpenSettings } from './settings-request';
 
 /**
- * Scope Desktop's update state (`app_update.rs`), kept in sync through
+ * Scope Desktop's update state, kept in sync through
  * `APP_UPDATE_EVENT`. `null` in the browser and on Android, which have no
  * update checker.
  */
@@ -46,7 +46,7 @@ function syncBanner(state: AppUpdateState | null): void {
   );
 }
 
-/** Applies a state from Rust (command result or event). */
+/** Applies a state from the app (command result or event). */
 export function applyState(state: AppUpdateState | null): void {
   setAppUpdate(state);
   syncBanner(state);
@@ -66,7 +66,7 @@ export function startAppUpdates(): () => void {
     },
     () => {},
   );
-  void listenTauri<AppUpdateState>(APP_UPDATE_EVENT, (state) => applyState(state)).then((fn) => {
+  void listenHost<AppUpdateState>(APP_UPDATE_EVENT, (state) => applyState(state)).then((fn) => {
     if (disposed) fn();
     else unlisten = fn;
   });
@@ -95,6 +95,6 @@ export async function dismissUpdate(): Promise<void> {
   try {
     applyState(await dismissAppUpdate(version));
   } catch {
-    // Keeps the card; the next state from Rust decides.
+    // Keeps the card; the next state from the app decides.
   }
 }

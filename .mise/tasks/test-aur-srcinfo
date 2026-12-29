@@ -4,8 +4,9 @@
 #MISE sources=["aur/PKGBUILD", "aur/srcinfo.sh", "aur/testdata/**"]
 set -euo pipefail
 
-# aur/testdata/v0.26.2.SRCINFO is the .SRCINFO makepkg --printsrcinfo
-# produced for the v0.26.2 AUR release. Apply the same PKGBUILD edits as the
+# aur/testdata/v0.26.2.SRCINFO is the .SRCINFO that makepkg --printsrcinfo made for
+# the v0.26.2 AUR release, with today's dependencies (aur/test-build.sh compares with
+# makepkg itself). Apply the same PKGBUILD edits as the
 # release workflow and expect byte-identical output.
 version=0.26.2
 sum=96b2a6cda5a1df0dcbfdf85faa9c384e67256c2f938d9a8d7bc036a93d3d8654

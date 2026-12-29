@@ -158,7 +158,7 @@ Pylon is **discovery and registry only**: it probes `/ui/health` and lists servi
 
 ```text
 Web:              remote -> scope-server (BFF)     -> service url
-Desktop/Android:  remote -> Tauri Rust proxy       -> service url
+Desktop/Android:  remote -> loopback host (Go)     -> service url
 Discovery:        Pylon  -> probe_url (or url)/ui/health
 ```
 
@@ -193,8 +193,7 @@ Do not call `navigator.credentials` inside a remote. Remotes run on Scope's orig
 | Host | Document origin |
 |---|---|
 | Web | Scope's own HTTPS origin |
-| Desktop (Linux, macOS) | `tauri://localhost` |
-| Desktop (Windows), Android | `http(s)://tauri.localhost` |
+| Desktop, Android | a loopback origin that changes at every launch |
 
 For an action that Flow tracks as a ceremony, use [`window.__WORKFORT_CEREMONY__`](./ceremony.md).
 
@@ -229,7 +228,7 @@ A service with `ui: false` is never mounted; the shell shows `<Unavailable>` for
 
 The shell remembers each fort's last shallow location (service and top-level
 view) and reopens it on the next launch, also after a crash
-(`web/shell/src/lib/last-location.ts`; `last-location.json` in the Tauri app).
+(`web/shell/src/lib/last-location.ts`; `last-location.json` in the desktop app).
 Micro-UIs take part without any host event or callback:
 
 1. **Keep the URL current with the standard History API.** Write your shallow
@@ -582,7 +581,7 @@ ping/pong frames). Scope pings every 60 s and drops the connection after
 
 ## Calls Scope makes
 
-Scope reads and writes bodies with the generated Proto types: `infra::wire` in Rust, `lib/wire.ts` in the shell. [`docs/service-calls.json`](../service-calls.json) lists every call and every BFF route with its types. CI (`mise run check:service-calls`) fails on a call that isn't listed.
+Scope reads and writes bodies with the generated Proto types: `internal/wire` in Go, `lib/wire.ts` in the shell. [`docs/service-calls.json`](../service-calls.json) lists every call and every BFF route with its types. CI (`mise run check:service-calls`) fails on a call that isn't listed.
 
 For a new call:
 

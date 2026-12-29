@@ -1,7 +1,7 @@
 /**
  * Which service UIs may run in the shell's own page. A Module Federation remote
  * runs with everything the page has: the user's session, every service's API
- * and, on desktop, the Tauri commands. So only the fort's own apps may: those
+ * and, on desktop, the app's commands. So only the fort's own apps may: those
  * Pylon's listing names without a project.
  *
  * Both facts come from Scope's backend, which takes them from Pylon's

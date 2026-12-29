@@ -4,21 +4,19 @@
 set -euo pipefail
 
 # Proto ships no Kotlin, so the Android parser is tested against JSON written from the
-# Proto types: Proto's own samples, from the release scope-core pins, plus the ones
+# Proto types: Proto's own samples, from the release go/scope pins, plus the ones
 # web/shell/src/lib/android-samples.test.ts writes with @workfort/proto.
-out=src-tauri/gen/android/app/src/test/resources/samples/common/v1
-manifest=$(cargo metadata --locked --format-version 1 |
-  node -pe 'JSON.parse(require("fs").readFileSync(0)).packages.find((p) => p.name === "workfort-proto").manifest_path')
-proto=$(git -C "$(dirname "$manifest")" rev-parse --show-toplevel)
+out=android/app/src/test/resources/samples/common/v1
+proto=$(cd go/scope && go mod download github.com/Work-Fort/Proto && go list -m -f '{{.Dir}}' github.com/Work-Fort/Proto)
 
 mkdir -p "$out"
 for name in notification notification_minimal notification_critical notification_dismissed; do
-  cp "$proto/samples/common/v1/$name.json" "$out/$name.json"
+  install -m644 "$proto/samples/common/v1/$name.json" "$out/$name.json"
 done
 
-# The samples that scope-core and web/shell decode.
+# The samples that go/scope and web/shell decode.
 for file in testdata/proto/*/v1/*.json; do
-  cp "$proto/samples/${file#testdata/proto/}" "$file"
+  install -m644 "$proto/samples/${file#testdata/proto/}" "$file"
 done
 
 cd web/shell

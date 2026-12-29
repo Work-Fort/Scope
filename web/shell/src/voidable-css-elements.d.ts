@@ -2,9 +2,6 @@ import type { JSX } from '@solidjs/web';
 
 declare module '@solidjs/web' {
   namespace JSX {
-    interface ExplicitAttributes {
-      'data-tauri-drag-region': string;
-    }
     interface IntrinsicElements {
       'void-brand': JSX.HTMLAttributes<HTMLElement>;
       'void-identity': JSX.HTMLAttributes<HTMLElement> & { size?: 'sm' | 'md' | 'lg' };

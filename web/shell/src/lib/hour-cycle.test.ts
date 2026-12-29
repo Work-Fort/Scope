@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { enterNative, leaveNative } from './native.fixture';
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
+
+
 
 const EVENT = 'workfort:hour-cycle';
 
@@ -36,8 +38,6 @@ function nativeChange(hourCycle: 'h12' | 'h23') {
 beforeEach(() => {
   seen = [];
   localStorage.clear();
-  invoke.mockReset();
-  window.__TAURI_INTERNALS__ = {};
   const add = window.addEventListener.bind(window);
   vi.spyOn(window, 'addEventListener').mockImplementation(
     (type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
@@ -51,71 +51,42 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   for (const [type, fn] of listeners.splice(0)) window.removeEventListener(type, fn);
-  delete window.__TAURI_INTERNALS__;
+  leaveNative();
   delete window.__WORKFORT_HOUR_CYCLE__;
   delete document.documentElement.dataset.hourCycle;
 });
 
+/** The app tells the page the system's clock format when it starts. */
+const systemClock = (hourCycle?: 'h12' | 'h23') => enterNative(() => null, { hourCycle });
+
 describe('system hour cycle', () => {
   it.each(['h23', 'h12'] as const)('publishes the OS value %s before remotes mount', async (os) => {
-    invoke.mockResolvedValue(os);
+    systemClock(os);
     const hc = await load();
-    hc.installHourCycle();
     listenAsRemote();
-    await hc.hourCycleReady();
-
-    expect(invoke).toHaveBeenCalledWith('get_system_hour_cycle');
+    hc.installHourCycle();
     expect(published()).toEqual([os, os]);
     expect(seen).toEqual([{ hourCycle: os, is24Hour: os === 'h23' }]);
   });
 
-  it.each([null, 'nonsense'])('publishes nothing when the OS value is %s', async (os) => {
-    invoke.mockResolvedValue(os);
+  it.each([['a host that does not know it', true], ['a browser', false]])('publishes nothing in %s', async (_, app) => {
+    if (app) systemClock();
     const hc = await load();
-    hc.installHourCycle();
     listenAsRemote();
-    await hc.hourCycleReady();
-
+    hc.installHourCycle();
     expect(published()).toEqual([undefined, undefined]);
     expect(seen).toEqual([]);
-  });
-
-  it('does not block remotes when detection fails or hangs', async () => {
-    invoke.mockRejectedValue(new Error('no such command'));
-    const failing = await load();
-    failing.installHourCycle();
-    await failing.hourCycleReady();
-    expect(published()).toEqual([undefined, undefined]);
-
-    vi.useFakeTimers();
-    invoke.mockReturnValue(new Promise(() => {}));
-    const hanging = await load();
-    hanging.installHourCycle();
-    const ready = vi.fn();
-    void hanging.hourCycleReady().then(ready);
-    await vi.advanceTimersByTimeAsync(500);
-    expect(ready).toHaveBeenCalled();
-  });
-
-  it('does not ask the OS in a browser', async () => {
-    delete window.__TAURI_INTERNALS__;
-    const hc = await load();
-    hc.installHourCycle();
-    await hc.hourCycleReady();
-    expect(invoke).not.toHaveBeenCalled();
-    expect(published()).toEqual([undefined, undefined]);
   });
 });
 
 describe('clock override', () => {
-  it('wins over the system value, including one that arrives later', async () => {
+  it('wins over the system value', async () => {
     localStorage.setItem('wf-clock', 'h23');
-    invoke.mockResolvedValue('h12');
+    systemClock('h12');
     const hc = await load();
     hc.installHourCycle();
     expect(published()).toEqual(['h23', 'h23']);
     listenAsRemote();
-    await hc.hourCycleReady();
 
     expect(hc.systemHourCycle()).toBe('h12');
     expect(published()).toEqual(['h23', 'h23']);
@@ -123,10 +94,9 @@ describe('clock override', () => {
   });
 
   it('dispatches on each effective change only, and "system" restores the OS value', async () => {
-    invoke.mockResolvedValue('h23');
+    systemClock('h23');
     const hc = await load();
     hc.installHourCycle();
-    await hc.hourCycleReady();
     listenAsRemote();
 
     hc.setClockPreference('h23'); // same effective value
@@ -152,10 +122,9 @@ describe('clock override', () => {
 
 describe('native (Android) change events', () => {
   it('reach remotes when following the system', async () => {
-    invoke.mockResolvedValue('h12');
+    systemClock('h12');
     const hc = await load();
     hc.installHourCycle();
-    await hc.hourCycleReady();
     listenAsRemote();
 
     nativeChange('h23');
@@ -165,10 +134,9 @@ describe('native (Android) change events', () => {
 
   it('are hidden from remotes while an override is set', async () => {
     localStorage.setItem('wf-clock', 'h12');
-    invoke.mockResolvedValue('h12');
+    systemClock('h12');
     const hc = await load();
     hc.installHourCycle();
-    await hc.hourCycleReady();
     listenAsRemote();
 
     nativeChange('h23');

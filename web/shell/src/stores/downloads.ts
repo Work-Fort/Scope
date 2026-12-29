@@ -4,7 +4,7 @@ import {
   cancelMediaDownload,
   dismissMediaDownload,
   listMediaDownloads,
-  listenTauri,
+  listenHost,
   retryMediaDownload,
   revealMediaDownload,
   showsMediaDownloads,
@@ -14,8 +14,8 @@ import {
 import { addToast } from './toasts';
 
 /**
- * The desktop or iOS app's running and recent downloads, newest first, as Rust
- * (`media_download/in_app.rs`) keeps them. Always empty in the browser and on
+ * The desktop app's running and recent downloads, newest first, as the app keeps
+ * them. Always empty in the browser and on
  * Android, which show downloads themselves.
  */
 const [downloads, setDownloads] = createSyncSignal<MediaDownload[]>([]);
@@ -23,7 +23,7 @@ export { downloads };
 
 let revision = -1;
 
-/** Takes a list from Rust, unless a newer one is here already. */
+/** Takes a list from the app, unless a newer one is here already. */
 export function applyDownloads(next: MediaDownloads | null): void {
   if (!next || next.revision <= revision) return;
   revision = next.revision;
@@ -41,7 +41,7 @@ export function startDownloads(): () => void {
   if (!showsMediaDownloads()) return () => {};
   let disposed = false;
   let unlisten: (() => void) | undefined;
-  void listenTauri<MediaDownloads>(MEDIA_DOWNLOAD_EVENT, (next) => {
+  void listenHost<MediaDownloads>(MEDIA_DOWNLOAD_EVENT, (next) => {
     if (!disposed) applyDownloads(next);
   })
     .then((fn) => {

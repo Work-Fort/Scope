@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Scope Desktop update notifications (#scope#1356), in the desktop shell with
- * the Tauri IPC mocked: the update checker (`app_update.rs`) reports a newer
+ * the app's commands mocked: the update checker reports a newer
  * release; the shell shows a floating update card, "View update" opens
  * Settings > About with the Linux `paru -S workfort` command and the release
  * notes, and closing the card dismisses that version.
@@ -29,31 +29,25 @@ const STATE = {
   last_error: null,
 };
 
-/** Answers the update checker's commands on top of the harness's IPC mock. */
+/** Answers the update checker's commands on top of the harness's app. */
 function mockUpdateChecker(state: typeof STATE): void {
   const w = window as any;
-  const internals = w.__TAURI_INTERNALS__;
-  const invoke = internals.invoke;
   w.__updateDismissed = [] as unknown[];
-  internals.invoke = async (cmd: string, args: any) => {
-    switch (cmd) {
-      case 'get_app_update_state':
-      case 'check_for_app_update':
-        return state;
-      case 'dismiss_app_update':
-        w.__updateDismissed.push(args.version);
-        return { ...state, dismissed: true, dismissed_version: args.version };
-      default:
-        return invoke(cmd, args);
-    }
-  };
+  Object.assign(w.__host.commands, {
+    get_app_update_state: () => state,
+    check_for_app_update: () => state,
+    dismiss_app_update: ({ version }: any) => {
+      w.__updateDismissed.push(version);
+      return { ...state, dismissed: true, dismissed_version: version };
+    },
+  });
 }
 
 const card = (page: Page) => page.locator('.shell-banners > void-banner');
 
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark'): Promise<ShellHarness> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
-  const h = new ShellHarness(page, 'tauri');
+  const h = new ShellHarness(page, 'desktop');
   await h.install();
   await page.addInitScript(mockUpdateChecker, STATE);
   await page.goto(CHAT_PATH);

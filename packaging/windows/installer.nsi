@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: Apache-2.0
 ;
-; Installs the Go desktop app for the current user, in the place of the Tauri app's
+; Installs the desktop app for the current user, in the place of the Tauri app's
 ; installer: same folder, uninstall entry, shortcut and app ID. So it updates that app,
 ; and that installer can also go back. Built by .mise/tasks/build/go-windows with
 ; VERSION, EXE, ICON and OUT. /S installs silently.

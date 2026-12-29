@@ -4,6 +4,9 @@ import { render } from '@solidjs/web';
 import AboutSettings, { diagnosticsText } from './about-settings';
 import { loadedRemoteInfo } from '../lib/remotes';
 import { handleShellWsMessage } from '../stores/services';
+import { enterNative, leaveNative } from '../lib/native.fixture';
+
+vi.mock('../lib/host', async (original) => (await import('../lib/native.fixture')).hostWithNative(original));
 
 vi.mock('../lib/version', () => ({
   SCOPE_VERSION: 'v0.33.0',
@@ -21,10 +24,10 @@ vi.mock('../lib/remotes', async (importOriginal) => ({
   loadedRemoteInfo: vi.fn(),
 }));
 
-const tauri = vi.hoisted(() => ({ getLogFile: vi.fn() }));
+const app = vi.hoisted(() => ({ getLogFile: vi.fn() }));
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
-  getLogFile: tauri.getLogFile,
+  getLogFile: app.getLogFile,
 }));
 
 vi.mock('../stores/services', async (importOriginal) => ({
@@ -56,7 +59,7 @@ describe('AboutSettings', () => {
 
   beforeEach(() => {
     vi.mocked(loadedRemoteInfo).mockReset();
-    tauri.getLogFile.mockReset().mockResolvedValue(null);
+    app.getLogFile.mockReset().mockResolvedValue(null);
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
   });
 
@@ -66,7 +69,7 @@ describe('AboutSettings', () => {
     setServices([]);
     document.body.innerHTML = '';
     delete (window as { WorkFortAndroid?: unknown }).WorkFortAndroid;
-    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    leaveNative();
     vi.unstubAllGlobals();
   });
 
@@ -82,7 +85,7 @@ describe('AboutSettings', () => {
   });
 
   it('names the desktop and Android runtimes', () => {
-    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    enterNative(async () => null);
     mount();
     expect(text('[data-about="runtime"]')).toBe('Desktop');
     dispose?.();
@@ -178,7 +181,7 @@ describe('AboutSettings', () => {
 
   it("shows the desktop app's log file and copies its path", async () => {
     const path = '/home/kim/.local/share/com.workfort.app/logs/workfort.log';
-    tauri.getLogFile.mockResolvedValue(path);
+    app.getLogFile.mockResolvedValue(path);
     const writeText = vi.fn((_text: string) => Promise.resolve());
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
     mount();

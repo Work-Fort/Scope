@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package store is Scope's database. It opens, migrates and writes the same
-// SQLite and Postgres databases as crates/scope-core, in either order.
+// Package store is Scope's database. It opens, migrates and writes the
+// SQLite and Postgres databases of every earlier version too.
 package store
 
 import (
@@ -23,13 +23,13 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
 
-// Copies of crates/scope-core/migrations; a test compares them.
+// Released versions made databases with these, so don't change one: add another.
 //
 //go:embed migrations
 var migrations embed.FS
 
 // shellPreferences is a table that only the Go apps use, so it is not among the
-// shared migrations. The Rust apps ignore it.
+// migrations.
 const shellPreferences = "CREATE TABLE IF NOT EXISTS shell_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
 
 // DB is a domain.Store. Its SQL is written once, with numbered parameters

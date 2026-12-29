@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Reads the fixed jobs of other machines from the fields of their items in Flow
- * (`crates/sudo-approver/src/flow.rs` names them). None of it is signed: it is
+ * (`go/scope/internal/sudoapprover/flow.go` names them). None of it is signed: it is
  * shown as the machine's last report. A job counts as off only when the machine
  * says so, never because an Off was sent.
  */

@@ -1,24 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-import groovy.json.JsonSlurper
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
 val repo: File = rootProject.file("..")
-/** The Tauri app, which still ships. Its Kotlin files are used from there, unchanged. */
-val tauriApp = File(repo, "src-tauri/gen/android/app")
 val shellDist = File(repo, "web/shell/dist")
 
 fun option(name: String): String? = providers.gradleProperty(name).orNull?.trim()?.takeIf { it.isNotEmpty() }
 
-// -PworkfortReplaces=true builds with the shipping app's ID and takes over its data. Otherwise this
-// app installs beside it.
+// -PworkfortReplaces=true builds with the ID of the app on Google Play, as every release does.
+// Otherwise this app installs beside it.
 val replaces = option("workfortReplaces") == "true"
 
-// -PworkfortStore=play drops the permissions Google Play restricts, as WORKFORT_STORE does for the
-// Tauri app. Unset builds the app people install themselves.
+// -PworkfortStore=play drops the permissions Google Play restricts. Unset builds the app people install themselves.
 val store = option("workfortStore").orEmpty()
 if (store !in listOf("", "play")) throw GradleException("workfortStore must be empty or play, not $store")
 
@@ -32,8 +27,8 @@ val knownAbis = mapOf(
 val abis = (option("workfortAbis") ?: "arm64-v8a,x86_64").split(",").map { it.trim() }
 abis.forEach { if (it !in knownAbis) throw GradleException("workfortAbis: $it is not one of ${knownAbis.keys}") }
 
-// As the Tauri CLI computes them.
-val appVersion = option("workfortVersion") ?: (JsonSlurper().parse(File(repo, "src-tauri/tauri.conf.json")) as Map<*, *>)["version"] as? String ?: "0.0.1"
+// Releases have always had this version code, so an update has a higher one.
+val appVersion = option("workfortVersion") ?: "0.1.0"
 val appVersionCode = appVersion.substringBefore('-').split(".").map { it.toInt() }
     .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
 
@@ -96,33 +91,12 @@ android {
         buildConfig = true
     }
     testOptions.unitTests.all {
-        // One of the shared tests reads a file of its project by a relative path.
-        it.workingDir = tauriApp
         it.systemProperty("workfort.android", projectDir.path)
         it.systemProperty("workfort.repo", repo.canonicalPath)
     }
 }
 
-// ---- What this app shares with the Tauri app ------------------------------------------------
-
-/** Not used here: the activity and the downloads, which belong to Tauri and to Rust. */
-val tauriOnly = listOf("MainActivity.kt", "generated/**", "MediaDownload*.kt", "Download*.kt")
-
-val sharedKotlin = tasks.register<Sync>("copySharedKotlin") {
-    from(File(tauriApp, "src/main/java")) { tauriOnly.forEach { exclude("**/$it") } }
-    into(layout.buildDirectory.dir("shared/java"))
-}
-val sharedTests = tasks.register<Sync>("copySharedTests") {
-    from(File(tauriApp, "src/test/java")) { exclude("**/Download*Test.kt") }
-    into(layout.buildDirectory.dir("shared/testJava"))
-}
-val sharedResources = tasks.register<Sync>("copySharedResources") {
-    from(File(tauriApp, "src/main/res")) {
-        // This app has its own, narrower ones.
-        exclude("layout/**", "xml/network_security_config.xml", "xml/file_paths.xml")
-    }
-    into(layout.buildDirectory.dir("shared/res"))
-}
+// ---- The shell ------------------------------------------------------------------------------
 
 // The shell, which Go serves out of the APK, and the page of SudoApprovalActivity, which
 // loads from the APK as well and never goes through Go.
@@ -182,17 +156,10 @@ if (store == "play") {
 android.sourceSets.getByName("main").java.srcDir(if (store == "play") "src/play/java" else "src/selfhosted/java")
 android.sourceSets {
     getByName("main") {
-        java.srcDir(layout.buildDirectory.dir("shared/java"))
-        res.srcDir(layout.buildDirectory.dir("shared/res"))
         assets.srcDir(layout.buildDirectory.dir("shared/assets"))
         jniLibs.srcDir(layout.buildDirectory.dir("go"))
     }
-    getByName("test") {
-        java.srcDir(layout.buildDirectory.dir("shared/testJava"))
-        resources.srcDir(File(tauriApp, "src/test/resources"))
-    }
 }
-tasks.named("preBuild") { dependsOn(sharedKotlin, sharedTests, sharedResources) }
 // Unit tests need neither the shell nor Go.
 tasks.configureEach {
     val readsAssets = name.startsWith("merge") && name.endsWith("Assets") || name.contains("lint", ignoreCase = true)

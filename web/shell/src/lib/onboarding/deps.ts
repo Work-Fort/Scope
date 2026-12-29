@@ -3,7 +3,7 @@ import { navigateDeepLink } from '../deep-link';
 import {
   createWorkFortProviderSignIn,
   LOCAL_BOOT_PROGRESS_EVENT,
-  listenTauri,
+  listenHost,
   localApplyNetworkConfig,
   localDownloadTools,
   localGetNetworkConfig,
@@ -76,6 +76,6 @@ export function createWizardDeps(nav: WizardNavigation): WizardDeps {
     seal: (params) => seal(params),
     signInChatGpt: (account) => chatGpt.start({ provider: 'openai-chatgpt', account }),
     cancelChatGpt: () => void chatGpt.cancel(),
-    onBootProgress: (handler) => listenTauri<LocalBootProgress>(LOCAL_BOOT_PROGRESS_EVENT, handler),
+    onBootProgress: (handler) => listenHost<LocalBootProgress>(LOCAL_BOOT_PROGRESS_EVENT, handler),
   };
 }

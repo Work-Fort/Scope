@@ -17,24 +17,6 @@ import (
 	"time"
 )
 
-// Until the Tauri app goes, the guard has two copies, and mise run test-atk-guard
-// tests that one.
-func TestTheATKGuardIsTauris(t *testing.T) {
-	for ours, theirs := range map[string]string{"atk_guard_linux.c": "atk_key_listener_guard.c", "atk_key_listener_guard.h": "atk_key_listener_guard.h"} {
-		got, err := os.ReadFile(ours)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want, err := os.ReadFile("../../../../src-tauri/csrc/" + theirs)
-		if os.IsNotExist(err) {
-			t.Skip("the Tauri app is gone")
-		}
-		if strings.TrimPrefix(string(got), "//go:build desktop\n\n") != string(want) {
-			t.Errorf("%s isn't %s", ours, theirs)
-		}
-	}
-}
-
 func TestVideoEnv(t *testing.T) {
 	env := func(pairs ...string) map[string]string {
 		return videoEnv(func(name string) (string, bool) {

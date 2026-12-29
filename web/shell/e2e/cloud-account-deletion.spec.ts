@@ -50,7 +50,7 @@ test('browser: the fort picker offers the page', async ({ page }, info) => {
 });
 
 test('desktop: Settings opens the page in the system browser', async ({ page }, info) => {
-  const shell = new ShellHarness(page, 'tauri');
+  const shell = new ShellHarness(page, 'desktop');
   await shell.install();
   await page.goto(CHAT_PATH);
   await shell.waitForShell();
@@ -61,7 +61,7 @@ test('desktop: Settings opens the page in the system browser', async ({ page }, 
   await page.screenshot({ path: info.outputPath('settings.png') });
   await link(page).click();
   const opened = () => page.evaluate(() =>
-    (window as any).__tauriCalls.filter((c: any) => /^open_/.test(c.cmd)).map((c: any) => [c.cmd, c.args]));
+    (window as any).__host.calls.filter((c: any) => /^open_/.test(c.cmd)).map((c: any) => [c.cmd, c.args]));
   await expect.poll(opened).toEqual([['open_external_url', { url: URL }]]);
 });
 

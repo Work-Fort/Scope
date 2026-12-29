@@ -1,27 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The desktop bell end to end in the webview: Tauri events and the local
+import { enterNative, leaveNative } from './native.fixture';
+
+vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
+
+// The apps' bell end to end in the page: `/ws/shell` frames and the
 // `/api/notifications*` endpoints in, badge count out. `FakeDesktop` stands in
-// for the Rust side: it changes its store first and then emits, as Rust does.
+// for the app: it changes its store first and then sends the frame, as the app does.
 
-type Handler = (e: { payload: unknown }) => void;
-const handlers = new Map<string, Handler>();
-/** Every Rust command the shell called. */
+/** A frame on `/ws/shell`. */
+let receive: (frame: unknown) => void = () => {};
+/** Every command the shell called. */
 const invoked: string[] = [];
-/** Held back by tests that need events before the listeners exist. */
-let listenGate: Promise<void> = Promise.resolve();
-
-/** The part of Tauri's injected IPC that `listen()` uses. */
-const tauriInternals = {
-  transformCallback: (handler: Handler) => handler,
-  invoke: async (cmd: string, args: { event: string; handler: Handler }) => {
-    invoked.push(cmd);
-    if (cmd !== 'plugin:event|listen') return null;
-    await listenGate;
-    handlers.set(args.event, args.handler);
-    return 1;
-  },
-};
 
 interface Row {
   id: number;
@@ -30,9 +20,8 @@ interface Row {
 
 class FakeDesktop {
   rows: Row[] = [];
-  /** Runs after a list response is built but before the webview gets it. */
+  /** Runs after a list response is built but before the page gets it. */
   beforeListArrives: (() => void) | null = null;
-  lists = 0;
 
   seed(count: number): void {
     for (let i = 0; i < count; i += 1) this.rows.push({ id: this.rows.length + 1, read: false });
@@ -47,10 +36,10 @@ class FakeDesktop {
     for (const r of this.rows) if (ids.includes(r.id)) r.read = true;
   }
   emitNotification(id: number): void {
-    handlers.get('workfort://notification')?.({ payload: this.toJson({ id, read: false }) });
+    receive({ type: 'notification', data: this.toJson({ id, read: false }) });
   }
   emitRead(ids: number[]): void {
-    handlers.get('workfort://notifications-read')?.({ payload: { read_ids: ids } });
+    receive({ type: 'notifications_read', data: { read_ids: ids } });
   }
   message(): void {
     this.emitNotification(this.store());
@@ -81,7 +70,6 @@ class FakeDesktop {
       }
       return new Response('{}');
     }
-    this.lists += 1;
     const body = JSON.stringify({
       notifications: [...this.rows].reverse().slice(0, 20).map(this.toJson),
       unread: this.unread(),
@@ -100,26 +88,29 @@ describe('desktop bell', () => {
 
   /** Loads fresh modules, as an app start does. */
   async function launch() {
-    handlers.clear();
     invoked.length = 0;
     vi.resetModules();
     const store = await import('../stores/notifications');
     (await import('./desktop-bridge')).installDesktopBridge();
-    // `listen` is imported lazily, which fake timers do not wait for.
-    await vi.dynamicImportSettled();
+    const { handleShellWsMessage } = await import('../stores/services');
+    receive = (frame) => handleShellWsMessage('home', frame);
+    // As the shell does when it connects `/ws/shell`.
+    void store.fetchNotifications();
     return store;
   }
 
   beforeEach(() => {
     vi.useFakeTimers();
-    listenGate = Promise.resolve();
     desktop = new FakeDesktop();
-    window.__TAURI_INTERNALS__ = tauriInternals;
+    enterNative((command) => {
+      invoked.push(command);
+      return null;
+    });
     vi.stubGlobal('fetch', vi.fn(desktop.fetch));
   });
 
   afterEach(() => {
-    delete window.__TAURI_INTERNALS__;
+    leaveNative();
     delete window.WorkFortAndroid;
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -142,20 +133,6 @@ describe('desktop bell', () => {
     ]);
   });
 
-  it('counts a dismiss emitted before the listeners exist', async () => {
-    desktop.seed(38);
-    let open = () => {};
-    listenGate = new Promise((r) => (open = r));
-    const bell = await launch();
-    // The shell's own first load finishes before the catch-up dismiss.
-    await bell.fetchNotifications();
-    expect(bell.unreadCount()).toBe(38);
-    desktop.dismiss(Array.from({ length: 27 }, (_, i) => i + 1));
-    open();
-    await settle();
-    expect(bell.unreadCount()).toBe(11);
-  });
-
   it('counts a dismiss that lands while the first list is loading', async () => {
     desktop.seed(38);
     desktop.beforeListArrives = () => desktop.dismiss(Array.from({ length: 27 }, (_, i) => i + 1));
@@ -168,15 +145,15 @@ describe('desktop bell', () => {
     desktop.seed(40);
     const bell = await launch();
     await settle();
-    // Stored, loaded, and only then announced; ids 41.. push 1..5 off the page.
-    for (let i = 0; i < 30; i += 1) desktop.store();
-    desktop.markRead([1, 2, 3, 4, 5]);
+    // Stored, loaded, and only then announced.
+    for (let i = 0; i < 15; i += 1) desktop.store();
+    desktop.markRead([51, 52, 53, 54, 55]);
     await bell.fetchNotifications();
-    expect(bell.unreadCount()).toBe(65);
-    for (let id = 41; id <= 70; id += 1) desktop.emitNotification(id);
-    desktop.emitRead([1, 2, 3, 4, 5]);
+    expect(bell.unreadCount()).toBe(50);
+    for (let id = 41; id <= 55; id += 1) desktop.emitNotification(id);
+    desktop.emitRead([51, 52, 53, 54, 55]);
     await settle();
-    expect(bell.unreadCount()).toBe(65);
+    expect(bell.unreadCount()).toBe(50);
   });
 
   it('a reconnect that catches up on reads and new messages stays exact', async () => {
@@ -222,16 +199,6 @@ describe('desktop bell', () => {
     expect(bell.unreadCount()).toBe(0);
   });
 
-  it('shares one reload between events in a burst', async () => {
-    const bell = await launch();
-    await settle();
-    const before = desktop.lists;
-    for (let i = 0; i < 25; i += 1) desktop.message();
-    await settle();
-    expect(bell.unreadCount()).toBe(25);
-    expect(desktop.lists - before).toBe(1);
-  });
-
   it('works on Android, where the service owns toasts and everything else', async () => {
     window.WorkFortAndroid = {} as typeof window.WorkFortAndroid;
     // Stored by the service while the app was closed.
@@ -247,7 +214,6 @@ describe('desktop bell', () => {
     await settle();
     expect(bell.unreadCount()).toBe(2);
 
-    expect([...handlers.keys()].sort()).toEqual(['workfort://notification', 'workfort://notifications-read']);
-    expect(new Set(invoked)).toEqual(new Set(['plugin:event|listen']));
+    expect(invoked).not.toContain('show_desktop_notification');
   });
 });

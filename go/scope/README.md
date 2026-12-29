@@ -1,15 +1,15 @@
 # Scope in Go
 
-The shared Go core and the `scope-server` web backend. The Rust crates and the Tauri app still ship; this
-module does not change them, and both open the same databases.
+The shared Go core of the desktop app, the Android app and the web server. It opens the databases that the Tauri app and the
+Rust server before it made.
 
 | Package | What it does |
 |---|---|
-| `cmd/scope-server` | the web server; same `config.yaml`, flags and environment as the Rust one |
+| `cmd/scope-server` | the web server; same `config.yaml`, flags and environment as the Rust one before it |
 | `cmd/scope-android` | the library of the Android app in [`android/`](../../android/README.md): `internal/native` over JNI |
-| `cmd/scope-desktop` | the desktop application, not shipping yet; needs `-tags desktop` |
+| `cmd/scope-desktop` | the desktop application; needs `-tags desktop` |
 | `internal/webview`, `internal/clock` | windows of the system's WebView, locked to one loopback server each; the system's clock format and time zone |
-| `internal/desktop` | tray, preferences, the window's place, single instance, log; `toast`: notifications; `update`: new releases and a replaced program; `tauri`: one instance together with the Tauri app |
+| `internal/desktop` | tray, preferences, the window's place, single instance, log; `toast`: notifications; `update`: new releases and a replaced program; `tauri`: one instance together with the Tauri app, for the time of an upgrade |
 | `internal/sudoapproval` | agents' `sudo` requests: the client of the root service's socket, and what the approval window may do |
 | `internal/hardwarekey` | approving, signing and unlocking with a hardware key ([`docs/hardware-key.md`](../../docs/hardware-key.md)): rules and protocols; `device`: the systems' ways to a key; `screen`: native screens |
 | `internal/local` | Local WorkFort: setup, start, stop, updates, keepers; `stack`: container engine, manifest, secrets; `apps`: App Store installs, games, tools |
@@ -28,7 +28,7 @@ module does not change them, and both open the same databases.
 | `internal/netx`, `internal/httpx` | clients for the adapters; answering callers, for the server and the proxy |
 | `internal/store`, `internal/config` | SQLite or Postgres storage; `config.yaml` |
 | `internal/host`, `internal/loopback` | the apps' private backend, reachable by their own WebView only |
-| `internal/blackbox`, `internal/testfort` | the contract, checked against the Go and the Rust server; a fort for tests |
+| `internal/blackbox`, `internal/testfort` | the contract, checked against the running server; a fort for tests |
 
 Notifications, preferences, replay cursors and `/ws/shell` belong to one signed-in user of the fort. The web
 server asks the sign-in service whose session a request has before it reads anything else: `401` without one, `503`
@@ -43,13 +43,14 @@ loopback listener let in.
 none imports another. `TestNothingGoesAroundThePorts` in `internal/boundaries` fails on an
 import that goes around a port; a new adapter or entry point has to be named there.
 
-Packages of these programs: [`packaging/`](../../packaging/README.md). What is left before they ship: `docs/plans/go-ga-parity-checklist.md`.
+Packages of these programs: [`packaging/`](../../packaging/README.md).
 
 | Build tag | Meaning |
 |---|---|
 | `desktop` | the window code of `cmd/scope-desktop` |
 | `embed_web` | the shell is inside; run `mise run build:go-web` first |
 | `direct_download` | the desktop app looks for releases itself; never for a package manager or a store |
+| `macos_device_bridge` | macOS: with the USB device bridge, which is off there otherwise |
 | `appstore` | macOS: no private WebKit selectors, no updates |
 
 The contract between the shell and an app is `docs/frontend/host-bridge.md`.
@@ -59,10 +60,8 @@ An app calls `native.Start`, then `Bootstrap` for every page it opens. It sends 
 `X-Workfort-Loopback` header and the `workfort-token.<token>` WebSocket subprotocol. Never put either in a URL,
 a log or a file.
 
-`mise run test-go-parity` compares container fingerprints and the database's upgrade with the Rust code.
-
-Run the tests with `mise run test-go-scope`. They compare with the Rust server when `cargo build -p scope-server`
-has built it, or `SCOPE_RUST_SERVER` names it.
+Run the tests with `mise run test-go-scope`. `internal/blackbox/testdata/answers.txt` has the server's answers;
+`UPDATE_ANSWERS=1` writes it again after a change that is meant.
 
 `mise run test-go-desktop` checks the isolation of the desktop windows, in real ones, and the desktop's parts. On Linux it needs WebKitGTK 4.1,
 `bwrap`, `xdg-dbus-proxy`, GStreamer's "good" plugins and Xvfb, and a system that lets a user make namespaces: WebKit's
@@ -70,14 +69,9 @@ sandbox is always on. See `docs/plans/go-desktop-host-lockdown.md`.
 
 ## Sudo approver (Linux)
 
-`cmd/workfort-sudo-approver` (the root service) and `cmd/workfort-sudo-approve` (its wrapper)
-are the Go port of `crates/sudo-approver`, in `internal/sudoapprover`. The Rust programs are
-still the ones that ship. Both speak the same socket protocol and read the same config, job
-files and state folder, so either can take the other's place. Build them with cgo: without it
-they can't see accounts from LDAP or SSSD, and refuse to look any up.
+`cmd/workfort-sudo-approver` (the root service) and `cmd/workfort-sudo-approve` (its wrapper) are in
+`internal/sudoapprover`; see [`docs/sudo-approver.md`](../../docs/sudo-approver.md). Build them with cgo
+(`mise run build:go-sudo-approver`): without it they can't see accounts from LDAP or SSSD, and refuse to look any up.
 
-- `mise run test-go-sudo-approver-interop` tests each service, wrapper and desktop client
-  with those of the other language.
-- `mise run test-go-sudo-approver-root` runs `crates/sudo-approver/tests/root.sh` on the Go
-  programs, alone and mixed with the Rust ones. It adds accounts and sudo rules: only for
-  throwaway machines, as in CI.
+`mise run test-go-sudo-approver-root` runs `packaging/sudo-approver/root-test.sh`. It adds accounts and sudo rules: only for
+throwaway machines, as in CI.

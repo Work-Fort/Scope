@@ -1,7 +1,6 @@
-# The Android app on the Go core
+# The Android app
 
-A thin Kotlin app around the shared Go core (`go/scope`), with no Tauri and no Rust. The Tauri app in
-`src-tauri/gen/android` still ships, and nothing here changes it. What was checked on a real phone, and how to run it
+A thin Kotlin app around the shared Go core (`go/scope`). What was checked on a real phone, and how to run it
 again: [the parity report](../docs/plans/go-android-parity-report.md).
 
 ```sh
@@ -9,24 +8,24 @@ mise run build:android-go     # the shell, then app-debug.apk and app-release(-u
 mise run test-android-go      # Kotlin unit tests, and Go's JNI library in this machine's Java
 ```
 
-The bundle for Google Play that takes the shipping app's place: `SCOPE_VERSION=vX.Y.Z mise run build:go-android-play`, with the upload
-key or `WORKFORT_TEST_KEY=1`. It isn't published yet ([checklist](../docs/plans/go-ga-parity-checklist.md)).
+The bundle for Google Play: `SCOPE_VERSION=vX.Y.Z mise run build:go-android-play`, with the upload
+key or `WORKFORT_TEST_KEY=1`. See [the Google Play document](../docs/android-play-store.md).
 
 All need `ANDROID_HOME` with `platforms;android-36`, `build-tools;35.0.0` and `ndk;27.0.12077973`.
 
 | Gradle property | Meaning |
 |---|---|
 | `-PworkfortAbis=arm64-v8a` | the processors to build for: `arm64-v8a`, `x86_64` (both are the default), `armeabi-v7a` |
-| `-PworkfortVersion=0.80.0` | the version; else the one in `src-tauri/tauri.conf.json` |
-| `-PworkfortReplaces=true` | the shipping app's ID, `app.workfort.android`: an update that takes over its data |
+| `-PworkfortVersion=0.80.0` | the version; else `0.1.0` |
+| `-PworkfortReplaces=true` | the published app's ID, `app.workfort.android` |
 | `-PworkfortStore=play` | leaves out the permissions Google Play restricts, and adds push through Firebase (`src/play`) |
 | `-PworkfortFirebaseAppId`, `ApiKey`, `ProjectId`, `SenderId` | the Firebase app of a Play build, from its `google-services.json`; as variables, `ORG_GRADLE_PROJECT_workfortFirebaseAppId` and so on. Without all four the build gets no push |
 
-Without `workfortReplaces` the app is "WorkFort Preview", `app.workfort.android.next`, beside the shipping one. With
+Without `workfortReplaces` the app is "WorkFort Preview", `app.workfort.android.next`, beside the published one. With
 both installed, Android asks which one opens a `workfort://` link, also after a sign-in.
 
 A release is signed with `WORKFORT_KEYSTORE`, `WORKFORT_KEYSTORE_PASSWORD`, `WORKFORT_KEY_ALIAS` and
-`WORKFORT_KEY_PASSWORD`, as [the tester build](../docs/android-tester-build.md) is. Without them it is unsigned.
+`WORKFORT_KEY_PASSWORD`. Without them it is unsigned.
 
 ## How it works
 
@@ -40,7 +39,7 @@ A release is signed with `WORKFORT_KEYSTORE`, `WORKFORT_KEYSTORE_PASSWORD`, `WOR
 - **Tokens stay native.** `HostAuth` takes them from Go for the notification service and for `sudo` requests, also when
   no page is open. The page never has one.
 - **Approvals stay native.** `SudoApprovalActivity` and `HardwareKeyActivity` are not exported, and the page can only ask
-  for their window. No service has hardware-key requests yet, so Go refuses each one, as Rust does.
+  for their window. No service has hardware-key requests yet, so Go refuses each one.
 - **Notifications:** `SharkfinNotificationService` has the connections and gives each frame to Go for the bell. Go opens
   none of its own here.
 - **Push**, in Google Play builds only: [below](#push-in-google-play-builds).
@@ -73,8 +72,7 @@ then asks that one fort for its notifications, with the user's own session. The 
 
 `PushWakesTest` has the proof that two forts on one phone stay apart, against stand-ins for the relay and the forts.
 
-## Shared Kotlin files
+## Names
 
-The build copies the Tauri app's Kotlin files, tests and resources out of `src-tauri/gen/android/app`, unchanged; see
-`tauriOnly` in `app/build.gradle.kts` for the few it leaves out. When the Tauri app goes, move them here. Classes that call
-native code keep working because the Go library has the Rust one's name and JNI functions.
+The Go library is `libworkfort_lib.so`, with the JNI functions of the Tauri app's Rust library: the Kotlin classes that call
+native code came from there.

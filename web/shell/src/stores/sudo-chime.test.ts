@@ -14,17 +14,16 @@ import { makeWav } from '../lib/wav.fixture';
 import { isUrgencySuppressed, setNotificationsMuted, setQuietHours } from './notifications';
 import { startSudoRequests } from './sudo-requests';
 
-const tauri = vi.hoisted(() => ({
+const app = vi.hoisted(() => ({
   invoke: vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => null),
   listeners: new Map<string, (payload: unknown) => void>(),
 }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }));
+vi.mock('../lib/host', async (original) => ({ ...(await original<object>()), invokeHost: app.invoke }));
 vi.mock('../lib/mobile', async (original) => ({
   ...(await original<object>()),
-  isTauriDesktop: () => true,
   isDesktopApp: () => true,
-  listenTauri: async (event: string, handler: (payload: unknown) => void) => {
-    tauri.listeners.set(event, handler);
+  listenHost: async (event: string, handler: (payload: unknown) => void) => {
+    app.listeners.set(event, handler);
     return () => {};
   },
 }));
@@ -68,9 +67,9 @@ afterEach(() => {
 /** A new request: whether its toast is to stay silent. */
 async function arrives(): Promise<boolean> {
   const id = ++last;
-  tauri.listeners.get('workfort://sudo-chime')!(id);
+  app.listeners.get('workfort://sudo-chime')!(id);
   return vi.waitFor(() => {
-    const call = tauri.invoke.mock.calls.find(([c, a]) => c === 'sudo_approval_chimed' && (a as any).id === id);
+    const call = app.invoke.mock.calls.find(([c, a]) => c === 'sudo_approval_chimed' && (a as any).id === id);
     expect(call).toBeDefined();
     return (call![1] as { handled: boolean }).handled;
   });
@@ -121,7 +120,7 @@ it('leaves the sound to the toast if the user chose that, or audio is blocked', 
 });
 
 it('changes of the open requests make no sound', async () => {
-  for (const open of [1, 2, 1]) tauri.listeners.get('workfort://sudo-approvals')!({ open, notices: 0 });
+  for (const open of [1, 2, 1]) app.listeners.get('workfort://sudo-approvals')!({ open, notices: 0 });
   await Promise.resolve();
   expect(started).toBe(0);
 });

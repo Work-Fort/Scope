@@ -1,8 +1,8 @@
-# Go apps: checklist before they replace Rust and Tauri
+# Go apps: checklist for replacing Rust and Tauri
 
-Flow item `wi_2cc2e5df` (slice 8 of 8), started 2026-12-28. **The Rust and Tauri apps still ship.** `src-tauri/` and `crates/` stay
-until all four platforms are signed off in #workfort-architecture. `crates/sudo-approver` stays after that too: it is the root
-service of both apps. The host API of `web/shell` ([host-bridge.md](../frontend/host-bridge.md)) stays version 1 until then.
+Flow item `wi_2cc2e5df` (slice 8 of 8), started 2026-12-28. **The change was made in `wi_0be21499`:** the Go packages ship, and
+the Rust and Tauri code is gone from this repository. The table below is the record from before it; `test-go-parity` and the
+`parity` job went with the Rust code. The checks by hand in part 2 are still open. Go back by installing the last Tauri release.
 
 "CI" below names a job of `ci.yml`, or of `go-packages.yml`, which `ci.yml` and each release run. A box is ticked only for something
 that was seen to pass, with the place where it did.
@@ -106,25 +106,19 @@ What already passed on the phone: [go-android-parity-report.md](./go-android-par
 | **Shell settings aren't carried over on the desktop** | The Tauri app keeps theme, sounds, clock format and the like in its WebView's storage, which the Go app can't read. They start at the defaults |
 | **No USB device bridge on macOS** | `devicebridge/usb_other.go` answers `ErrUnsupported`, and the status says that it isn't available. It needs IOKit through cgo |
 | No `.msi` for Windows | Only the per-user `-setup.exe` |
-| Nothing is signed or notarized | The signing steps of `release-cli.yml` don't cover the Go packages yet |
-| The tester APK isn't ported | `WORKFORT_VARIANT` exists for the Tauri app only |
 | A crashed page comes back by itself on Linux only | On macOS and Windows WorkFort has to be started again |
 | No download progress in the Windows taskbar and the macOS Dock | It shows in the app |
 | Smaller ones | [go-desktop-native.md](./go-desktop-native.md#differs-from-the-tauri-app) |
 
-## 4. To decide before the change
+## 4. Decided
 
-1. Are the lost shell settings and the missing macOS device bridge acceptable, or do they block that platform?
-2. What happens to `.msi` installations? The Go installer doesn't find or remove them.
-3. Does the Linux tarball ship? There is no Tauri one, so it would be new. An AppImage isn't built: AppArmor profiles go by
-   path, so an AppImage that lies anywhere can't start WebKit's sandbox on Ubuntu.
+1. The shell's settings start at their defaults on the desktop. macOS ships without the USB device bridge (build tag
+   `macos_device_bridge`).
+2. No `.msi` any more, and the Go installer doesn't look for one: there are no installations to move.
+3. The Linux tarball ships, with its AppArmor profile, beside the Arch package.
+4. The tester APK is retired.
 
-## 5. The change itself, after the sign-off
+## 5. Left for later
 
-1. Sign the macOS and Windows packages in `release-cli.yml`.
-2. Copy `aur/go/PKGBUILD` over `aur/PKGBUILD`, and point `android-play-publish.yml` to `build:go-android-play`.
-3. Attach the Go packages to the release **in place of** the Tauri ones, never beside them: installed apps offer the first
-   asset that fits, so candidates would reach every user. Until then they stay artifacts of the CI run.
-4. Move the Kotlin files that `android/` copies out of `src-tauri/gen/android`.
-5. Keep the last Tauri release installable for going back. Remove `src-tauri/` and the unused crates in a later change, but not
-   `crates/sudo-approver`. The branches `feat/wails-prototype` and `feat/wails-android-loopback` go then too, not before.
+- Remove `go/scope/internal/desktop/tauri` (one instance together with the Tauri app) once nobody upgrades from a Tauri release.
+- Write the USB side of the macOS bridge.

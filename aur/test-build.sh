@@ -5,15 +5,12 @@
 # package and check what it installs. Source is `git archive HEAD`, so commit
 # changes before running.
 #
-# The build runs with mise shims (and a mise Rust install) planted ahead of
-# /usr/bin and RUSTC/CARGO/RUSTC_WRAPPER pointing at them. The shims exit 99,
-# so the build fails if the PKGBUILD lets any of them run.
+# The build runs with mise shims (and a mise Go install) planted ahead of
+# /usr/bin. The shims exit 99, so the build fails if the PKGBUILD lets any of
+# them run.
 #
-# Optional host cache directories (created if missing):
-#   AUR_CARGO_CACHE  cargo registry/ and git/ (mounted into ~/.cargo)
+# Optional host cache directory (created if missing):
 #   AUR_PNPM_CACHE   pnpm content-addressable store
-#
-# AUR_PKGBUILD=aur/go/PKGBUILD builds the candidate with the Go programs instead.
 #
 # Usage: aur/test-build.sh
 set -euo pipefail
@@ -30,20 +27,13 @@ trap 'rm -rf "$work"' EXIT
 git archive --format=tar.gz --prefix="Scope-0.0.0/" -o "$work/v0.0.0.tar.gz" HEAD
 
 mkdir "$work/orig"
-pkgbuild="${AUR_PKGBUILD:-aur/PKGBUILD}"
-cp "$pkgbuild" aur/workfort.install aur/srcinfo.sh "$work/orig/"
-cp "$pkgbuild" aur/workfort.install "$work/"
+cp aur/PKGBUILD aur/workfort.install aur/srcinfo.sh "$work/orig/"
+cp aur/PKGBUILD aur/workfort.install "$work/"
 sed -i 's|^source=.*|source=("v${pkgver}.tar.gz")|' "$work/PKGBUILD"
 sed -i "s|^sha256sums=.*|sha256sums=('SKIP')|" "$work/PKGBUILD"
 grep -qx 'source=("v${pkgver}.tar.gz")' "$work/PKGBUILD"
 
 mounts=(-v "$work:/src:ro")
-if [ -n "${AUR_CARGO_CACHE:-}" ]; then
-  mkdir -p "$AUR_CARGO_CACHE/registry" "$AUR_CARGO_CACHE/git"
-  cargo_cache="$(realpath "$AUR_CARGO_CACHE")"
-  mounts+=(-v "$cargo_cache/registry:/home/builder/.cargo/registry"
-           -v "$cargo_cache/git:/home/builder/.cargo/git")
-fi
 if [ -n "${AUR_PNPM_CACHE:-}" ]; then
   mkdir -p "$AUR_PNPM_CACHE"
   pnpm_cache="$(realpath "$AUR_PNPM_CACHE")"
@@ -56,7 +46,7 @@ set -euo pipefail
 
 home=/home/builder
 caches=()
-for d in "$home/.cargo/registry" "$home/.cargo/git" "$home/.pnpm-store"; do
+for d in "$home/.pnpm-store"; do
   if mountpoint -q "$d"; then caches+=("$d"); fi
 done
 
@@ -95,9 +85,9 @@ echo 'srcinfo.sh matches makepkg'
 
 step 'Planting mise trap shims'
 shims="$home/.local/share/mise/shims"
-rustbin="$home/.local/share/mise/installs/rust/1.92.0/bin"
-mkdir -p "$shims" "$rustbin"
-for f in "$shims"/{rustc,cargo,go,node,pnpm,sccache} "$rustbin"/{rustc,cargo}; do
+gobin="$home/.local/share/mise/installs/go/1.25.0/bin"
+mkdir -p "$shims" "$gobin"
+for f in "$shims"/{go,node,pnpm} "$gobin"/{go,gofmt}; do
   printf '#!/bin/sh\necho "aur/test-build.sh: mise trap %s was invoked; PKGBUILD must use /usr/bin tools" >&2\nexit 99\n' "$f" > "$f"
   chmod 0755 "$f"
 done
@@ -108,10 +98,8 @@ install -d -o builder -g builder "$home/build"
 install -o builder -g builder -m 0644 /src/PKGBUILD /src/workfort.install /src/v0.0.0.tar.gz "$home/build/"
 cd "$home/build"
 as_builder \
-  PATH="$shims:$rustbin:$PATH" \
-  RUSTC="$shims/rustc" \
-  CARGO="$shims/cargo" \
-  RUSTC_WRAPPER="$shims/sccache" \
+  PATH="$shims:$gobin:$PATH" \
+  GOROOT="$home/.local/share/mise/installs/go/1.25.0" \
   npm_config_store_dir="$home/.pnpm-store" \
   PKGEXT='.pkg.tar' \
   makepkg --syncdeps --noconfirm
@@ -159,16 +147,20 @@ if command -v systemd-analyze >/dev/null; then
   check env XDG_RUNTIME_DIR="$runtime" \
     systemd-analyze verify --user /usr/lib/systemd/user/workfort.service
 fi
-if grep -q libayatana-appindicator /src/PKGBUILD; then
-  # The tray backend is loaded at run time (dlopen), so ldd does not catch it.
-  check test -e /usr/lib/libayatana-appindicator3.so.1
-else
-  # The Go programs: updated by pacman only, and with what WebKit's sandbox needs.
-  check test "$(/usr/bin/workfort -version)" = 'WorkFort v0.0.0 (updated by its package manager or store, with the shell)'
-  check test "$(/usr/bin/workfort-server --version)" = 'workfort-server v0.0.0'
-  check test -x /usr/bin/bwrap
-  check test -x /usr/bin/xdg-dbus-proxy
-fi
+# Updated by pacman only, and with what WebKit's sandbox needs.
+check test "$(/usr/bin/workfort -version)" = 'WorkFort v0.0.0 (updated by its package manager or store, with the shell)'
+check test "$(/usr/bin/workfort-server --version)" = 'workfort-server v0.0.0'
+check test -x /usr/bin/bwrap
+check test -x /usr/bin/xdg-dbus-proxy
+# With cgo: the sudo approval service must see the accounts of LDAP and SSSD.
+for bin in /usr/bin/workfort-sudo-approver /usr/bin/workfort-sudo-approve; do
+  if /usr/bin/go version -m "$bin" | grep -q $'\tCGO_ENABLED=1$' && ldd "$bin" | grep -q 'libc\.so'; then
+    echo "ok: $bin uses the system's accounts"
+  else
+    echo "$bin was built without cgo" >&2
+    fail=1
+  fi
+done
 check test -f /usr/share/licenses/workfort/LICENSE.md
 for size in 32 64 128 256 512; do
   check test -f "/usr/share/icons/hicolor/${size}x${size}/apps/workfort.png"

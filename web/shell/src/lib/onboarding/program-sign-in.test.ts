@@ -14,7 +14,7 @@ import {
 } from './providers';
 import { checkAnswer, loginAnswerPayload, reasonText, safeLink, SIGN_IN_POLL_MS } from './program-sign-in';
 import type { LocalStatus, LocalToolsRun, ProviderSignInResult } from '../mobile';
-import stack from '../../../../../src-tauri/local-stack.json';
+import stack from '../../../../../go/scope/internal/local/stack/local-stack.json';
 
 const GIB = 2 ** 30;
 const MIN = 60_000;

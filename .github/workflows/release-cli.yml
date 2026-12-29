@@ -15,12 +15,19 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: jdx/mise-action@v3
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
       # Hosted runners let everyone change programs in here, and the sudo
       # approval service rightly refuses to run a job on such a machine.
       - name: Let only root change the folders in PATH
         run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
-      - run: mise run test-server
+      - run: bash .mise/tasks/test-go-scope
+      - name: Test the sudo approval service as root with real accounts and sudo
+        env:
+          SUDO_APPROVER_THROWAWAY: "1"
+        run: bash .mise/tasks/test-go-sudo-approver-root
 
   aur-build:
     name: Build & verify AUR package
@@ -29,16 +36,11 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cache/aur-build/cargo
-            ~/.cache/aur-build/pnpm
-          key: aur-build-${{ hashFiles('Cargo.lock', 'web/pnpm-lock.yaml') }}
+          path: ~/.cache/aur-build/pnpm
+          key: aur-build-${{ hashFiles('web/pnpm-lock.yaml') }}
           restore-keys: aur-build-
       - name: makepkg build, install and check files
-        run: |
-          AUR_CARGO_CACHE="$HOME/.cache/aur-build/cargo" \
-          AUR_PNPM_CACHE="$HOME/.cache/aur-build/pnpm" \
-            ./aur/test-build.sh
+        run: AUR_PNPM_CACHE="$HOME/.cache/aur-build/pnpm" ./aur/test-build.sh
 
   tag:
     name: Create Version Tag
@@ -89,476 +91,53 @@ jobs:
         env:
           TAG: ${{ steps.tag_version.outputs.new_tag }}
 
-  build:
-    name: Build CLI (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    needs: tag
-    if: needs.tag.outputs.should_release == 'true'
-
-    strategy:
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-      fail-fast: false
-
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.tag.outputs.new_tag }}
-
-      - uses: jdx/mise-action@v3
-
-      - name: Build release binary
-        run: cargo build --release --package scope-server --package sudo-approver
-
-      - name: Compress and generate checksum
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          mkdir -p build
-          cp target/release/scope-server "build/workfort-linux-${ARCH}"
-          cd build
-          xz -z -9 "workfort-linux-${ARCH}"
-          sha256sum "workfort-linux-${ARCH}.xz" > "workfort-linux-${ARCH}.sha256"
-          # The optional sudo approval service, laid out as in the AUR package.
-          name="workfort-sudo-approver-linux-${ARCH}"
-          linux=../crates/sudo-approver/linux
-          for bin in workfort-sudo-approver workfort-sudo-approve; do
-            install -Dm755 "../target/release/${bin}" "${name}/usr/bin/${bin}"
-          done
-          install -Dm644 "${linux}/workfort-sudo-approver.service" \
-            "${name}/usr/lib/systemd/system/workfort-sudo-approver.service"
-          install -Dm644 "${linux}/sudo-approver.example.toml" \
-            "${name}/usr/share/doc/workfort/sudo-approver.example.toml"
-          install -Dm644 ../docs/sudo-approver.md \
-            "${name}/usr/share/doc/workfort/sudo-approver.md"
-          tar --owner=0 --group=0 -cJf "${name}.tar.xz" "${name}"
-          sha256sum "${name}.tar.xz" > "${name}.sha256"
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: cli-${{ matrix.arch }}-${{ needs.tag.outputs.new_tag }}
-          path: |
-            build/workfort-linux-${{ matrix.arch }}.xz
-            build/workfort-linux-${{ matrix.arch }}.sha256
-            build/workfort-sudo-approver-linux-${{ matrix.arch }}.tar.xz
-            build/workfort-sudo-approver-linux-${{ matrix.arch }}.sha256
-          retention-days: 7
-
-  build-desktop:
-    name: Build desktop (${{ matrix.name }})
-    runs-on: ${{ matrix.runner }}
-    needs: tag
-    if: needs.tag.outputs.should_release == 'true'
-    # SignPath signing requests can wait for a manual approval.
-    timeout-minutes: 180
-    # actions: read lets SignPath fetch the unsigned artifacts of this run
-    # with the job's GITHUB_TOKEN and verify where they were built.
-    permissions:
-      contents: read
-      actions: read
-
-    strategy:
-      matrix:
-        include:
-          # One macOS runner builds both architectures in sequence (Intel is
-          # cross-compiled on Apple Silicon), so the release only waits for a
-          # single scarce macOS runner.
-          - name: macos
-            runner: blacksmith-6vcpu-macos-15
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-            bundles: dmg
-          - name: windows-x64
-            runner: windows-latest
-            targets: x86_64-pc-windows-msvc
-            # Single target used by the Windows-only SignPath steps.
-            target: x86_64-pc-windows-msvc
-            bundles: nsis,msi
-      fail-fast: false
-
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.tag.outputs.new_tag }}
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.94.0"
-          targets: ${{ matrix.targets }}
-
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: web/package.json
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: Stamp release version
-        shell: bash
-        env:
-          TAG: ${{ needs.tag.outputs.new_tag }}
-        run: |
-          VERSION="${TAG#v}"
-          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
-          node -e '
-            const fs = require("fs");
-            const version = process.argv[1];
-            const conf = "src-tauri/tauri.conf.json";
-            const json = JSON.parse(fs.readFileSync(conf, "utf8"));
-            json.version = version;
-            fs.writeFileSync(conf, JSON.stringify(json, null, 2) + "\n");
-            // The first `version = ` line is the [package] version.
-            const cargo = "src-tauri/Cargo.toml";
-            fs.writeFileSync(
-              cargo,
-              fs.readFileSync(cargo, "utf8").replace(/^version = "[^"]*"/m, `version = "${version}"`),
-            );
-          ' "$VERSION"
-          grep -m1 '^version = ' src-tauri/Cargo.toml
-          grep '"version"' src-tauri/tauri.conf.json
-
-      - name: Install web dependencies
-        shell: bash
-        run: pnpm --dir web install --frozen-lockfile
-
-      # Signing is optional: each variable is only exported when its secret is
-      # set, so unsigned builds work and signed ones start once secrets exist.
-      - name: Configure macOS signing and notarization
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: |
-          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
-            {
-              echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE"
-              echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
-              echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
-            } >> "$GITHUB_ENV"
-            echo "macOS code signing: enabled"
-            if [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_PRIVATE_KEY" ]; then
-              key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
-              printf '%s' "$APPLE_API_PRIVATE_KEY" > "$key_path"
-              chmod 600 "$key_path"
-              {
-                echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
-                echo "APPLE_API_KEY=$APPLE_API_KEY"
-                echo "APPLE_API_KEY_PATH=$key_path"
-              } >> "$GITHUB_ENV"
-              echo "macOS notarization: enabled"
-            else
-              echo "macOS notarization: disabled (APPLE_API_* secrets not set)"
-            fi
-          else
-            echo "macOS code signing: disabled (unsigned build)"
-          fi
-
-      # Windows signing, first match wins: SignPath Foundation (SIGNPATH_*),
-      # a custom sign command, an Authenticode .pfx, else unsigned.
-      - name: Configure Windows signing
-        id: winsign
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-          WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
-          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
-        run: |
-          $windows = $null
-          if ($env:SIGNPATH_API_TOKEN -and $env:SIGNPATH_ORGANIZATION_ID) {
-            # The SignPath steps below build, sign and bundle instead.
-            "signpath=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Host "Windows code signing: enabled (SignPath Foundation)"
-          } elseif ($env:WINDOWS_SIGN_COMMAND) {
-            # Custom signer (e.g. Azure Trusted Signing, HSM); `%1` is the file.
-            $windows = @{ signCommand = $env:WINDOWS_SIGN_COMMAND }
-            Write-Host "Windows code signing: enabled (sign command)"
-          } elseif ($env:WINDOWS_CERTIFICATE) {
-            $pfx = Join-Path $env:RUNNER_TEMP "authenticode.pfx"
-            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-            $password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
-            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
-            Remove-Item $pfx
-            $timestamp = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
-            $windows = @{
-              certificateThumbprint = $cert.Thumbprint
-              digestAlgorithm = "sha256"
-              timestampUrl = $timestamp
-            }
-            Write-Host "Windows code signing: enabled (Authenticode certificate)"
-          } else {
-            Write-Host "Windows code signing: disabled (unsigned build)"
-          }
-          if ($windows) {
-            $config = Join-Path $env:RUNNER_TEMP "tauri.signing.json"
-            @{ bundle = @{ windows = $windows } } | ConvertTo-Json -Depth 5 | Set-Content -Path $config -Encoding utf8
-            "TAURI_SIGNING_CONFIG=$config" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
-
-      - name: Build desktop installers
-        if: steps.winsign.outputs.signpath != 'true'
-        shell: bash
-        env:
-          TARGETS: ${{ matrix.targets }}
-          BUNDLES: ${{ matrix.bundles }}
-        run: |
-          set -euo pipefail
-          IFS=',' read -ra targets <<< "$TARGETS"
-          for target in "${targets[@]}"; do
-            echo "::group::tauri build --target $target"
-            args=(build --target "$target" --bundles "$BUNDLES")
-            if [ -n "${TAURI_SIGNING_CONFIG:-}" ]; then
-              args+=(--config "$TAURI_SIGNING_CONFIG")
-            fi
-            node web/shell/node_modules/@tauri-apps/cli/tauri.js "${args[@]}"
-            echo "::endgroup::"
-          done
-
-      # SignPath Foundation (docs/desktop-macos-windows.md, CODE_SIGNING.md).
-      # The bundler stamps the bundle type into workfort.exe right before it
-      # packs each installer, which would break a signature made earlier. So:
-      # compile once, stamp one copy per installer type, have SignPath sign
-      # both copies, bundle each installer from its signed copy (the stamp is
-      # then already there and the bundler leaves the file alone), and finally
-      # have SignPath sign the installers.
-      - name: Build and stamp workfort.exe for SignPath
-        if: steps.winsign.outputs.signpath == 'true'
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          node web/shell/node_modules/@tauri-apps/cli/tauri.js build --target "$TARGET" --no-bundle
-          mkdir -p signpath/app
-          node -e '
-            const fs = require("fs");
-            const [src, outDir] = process.argv.slice(1);
-            const token = Buffer.from("__TAURI_BUNDLE_TYPE_VAR_UNK");
-            const data = fs.readFileSync(src);
-            // Same as the bundler: patch the first marker.
-            const at = data.indexOf(token);
-            if (at < 0) throw new Error(`no bundle type marker in ${src}`);
-            for (const [bundle, tag] of [["nsis", "NSS"], ["msi", "MSI"]]) {
-              const copy = Buffer.from(data);
-              copy.write(`__TAURI_BUNDLE_TYPE_VAR_${tag}`, at, "latin1");
-              fs.writeFileSync(`${outDir}/workfort-${bundle}.exe`, copy);
-            }
-          ' "target/${TARGET}/release/workfort.exe" signpath/app
-          ls -l signpath/app
-
-      - name: Upload unsigned workfort.exe for SignPath
-        id: signpath-app-unsigned
-        if: steps.winsign.outputs.signpath == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: signpath-app-unsigned-${{ matrix.name }}-${{ needs.tag.outputs.new_tag }}
-          path: signpath/app/*.exe
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Sign workfort.exe with SignPath
-        if: steps.winsign.outputs.signpath == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'workfort-desktop' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
-          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-          github-artifact-id: ${{ steps.signpath-app-unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signpath/app-signed
-
-      - name: Bundle installers from the signed workfort.exe
-        if: steps.winsign.outputs.signpath == 'true'
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          exe="target/${TARGET}/release/workfort.exe"
-          for bundle in nsis msi; do
-            cp "signpath/app-signed/workfort-${bundle}.exe" "$exe"
-            node web/shell/node_modules/@tauri-apps/cli/tauri.js bundle --target "$TARGET" --bundles "$bundle"
-          done
-          bundle="target/${TARGET}/release/bundle"
-          mkdir -p signpath/installers
-          cp "$bundle"/nsis/*-setup.exe "$bundle"/msi/*.msi signpath/installers/
-          ls -l signpath/installers
-
-      - name: Check workfort.exe is still validly signed
-        if: steps.winsign.outputs.signpath == 'true'
-        shell: pwsh
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          foreach ($bundle in "nsis", "msi") {
-            $sig = Get-AuthenticodeSignature "signpath/app-signed/workfort-$bundle.exe"
-            Write-Host "workfort-$bundle.exe: $($sig.Status) $($sig.SignerCertificate.Subject)"
-            if ($sig.Status -ne "Valid") { throw "workfort-$bundle.exe is not validly signed" }
-          }
-          # The bundler restores its input after each installer; it must not
-          # have touched the signed file.
-          $sig = Get-AuthenticodeSignature "target/$env:TARGET/release/workfort.exe"
-          if ($sig.Status -ne "Valid") { throw "the bundler changed the signed workfort.exe" }
-
-      - name: Upload unsigned installers for SignPath
-        id: signpath-installers-unsigned
-        if: steps.winsign.outputs.signpath == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: signpath-installers-unsigned-${{ matrix.name }}-${{ needs.tag.outputs.new_tag }}
-          path: signpath/installers/*
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Sign installers with SignPath
-        if: steps.winsign.outputs.signpath == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'workfort-desktop' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
-          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-          github-artifact-id: ${{ steps.signpath-installers-unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signpath/installers-signed
-
-      - name: Use the signed installers
-        if: steps.winsign.outputs.signpath == 'true'
-        shell: pwsh
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          $bundle = "target/$env:TARGET/release/bundle"
-          foreach ($file in Get-ChildItem "signpath/installers-signed" -File) {
-            $sig = Get-AuthenticodeSignature $file.FullName
-            Write-Host "$($file.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
-            if ($sig.Status -ne "Valid") { throw "$($file.Name) is not validly signed" }
-          }
-          Copy-Item "signpath/installers-signed/*-setup.exe" "$bundle/nsis/" -Force
-          Copy-Item "signpath/installers-signed/*.msi" "$bundle/msi/" -Force
-
-      - name: Collect installers and checksums
-        shell: bash
-        env:
-          TARGETS: ${{ matrix.targets }}
-        run: |
-          set -euo pipefail
-          mkdir -p build
-          pick() {
-            # pick <glob> <asset name>: exactly one built file per asset.
-            local matches=($1)
-            if [ "${#matches[@]}" -ne 1 ] || [ ! -f "${matches[0]}" ]; then
-              echo "expected one file for $1, got: ${matches[*]}" >&2
-              exit 1
-            fi
-            cp "${matches[0]}" "build/$2"
-          }
-          IFS=',' read -ra targets <<< "$TARGETS"
-          for target in "${targets[@]}"; do
-            bundle="target/${target}/release/bundle"
-            case "$target" in
-              aarch64-apple-darwin)
-                pick "$bundle/dmg/*.dmg" "workfort-desktop-macos-arm64.dmg"
-                ;;
-              x86_64-apple-darwin)
-                pick "$bundle/dmg/*.dmg" "workfort-desktop-macos-x64.dmg"
-                ;;
-              x86_64-pc-windows-msvc)
-                pick "$bundle/nsis/*-setup.exe" "workfort-desktop-windows-x64-setup.exe"
-                pick "$bundle/msi/*.msi" "workfort-desktop-windows-x64.msi"
-                ;;
-              *)
-                echo "no asset mapping for target $target" >&2
-                exit 1
-                ;;
-            esac
-          done
-          cd build
-          for f in workfort-desktop-*; do
-            if command -v sha256sum >/dev/null; then
-              sha256sum "$f" > "$f.sha256"
-            else
-              shasum -a 256 "$f" > "$f.sha256"
-            fi
-          done
-          ls -l
-
-      - name: Upload desktop artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-${{ matrix.name }}-${{ needs.tag.outputs.new_tag }}
-          path: build/workfort-desktop-*
-          retention-days: 7
-
-  # The Go programs' packages of this version, for trials. Nothing here waits for them
-  # and they aren't part of the release (go-packages.yml says why).
-  go-packages:
-    name: Go candidates
+  packages:
+    name: Packages
     needs: tag
     if: needs.tag.outputs.should_release == 'true'
     permissions:
       contents: read
+      actions: read # for SignPath
     uses: ./.github/workflows/go-packages.yml
     with:
       version: ${{ needs.tag.outputs.new_tag }}
+      sign: true
+    secrets: inherit
 
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [tag, build, build-desktop]
-    # A failed desktop build must not hold back the CLI release and AUR push:
-    # the release then ships without the missing installers.
-    if: >-
-      always() &&
-      needs.tag.outputs.should_release == 'true' &&
-      needs.build.result == 'success'
+    needs: [tag, packages]
+    # A failed desktop or Android build must not hold back the server's release and the
+    # AUR push: the release then ships without the missing installers.
+    if: always() && needs.tag.outputs.should_release == 'true'
 
     steps:
-      - name: Download CLI artifacts
+      - name: Download the packages
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
-          pattern: cli-*-${{ needs.tag.outputs.new_tag }}
+          pattern: release-*
           merge-multiple: true
 
-      - name: Download desktop artifacts
-        # No desktop artifacts when every desktop build failed.
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          path: release-artifacts
-          pattern: desktop-*-${{ needs.tag.outputs.new_tag }}
-          merge-multiple: true
-
-      - name: Report missing desktop installers
-        if: needs.build-desktop.result != 'success'
-        run: echo "::warning::build-desktop result is '${{ needs.build-desktop.result }}'; the release ships without some desktop installers."
+      - name: Check what is there
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          ls -l
+          for arch in amd64 arm64; do
+            for file in "workfort-linux-$arch.xz" "workfort-sudo-approver-linux-$arch.tar.xz"; do
+              [ -s "$file" ] || { echo "::error::no $file, so there is no release"; exit 1; }
+            done
+          done
+          for file in workfort-desktop-{linux-amd64.tar.xz,linux-arm64.tar.xz,macos-arm64.dmg,macos-x64.dmg,windows-x64-setup.exe}; do
+            [ -s "$file" ] || echo "::warning::The release ships without $file (packages: ${{ needs.packages.result }})."
+          done
 
       - name: Create checksums file
         run: |
           cd release-artifacts
-          cat *.sha256 > SHA256SUMS
-          rm *.sha256
+          sha256sum workfort-* > SHA256SUMS
 
       - name: Create release notes
         env:
@@ -601,7 +180,12 @@ jobs:
           sudo mv workfort-linux-arm64 /usr/local/bin/workfort-server
           \`\`\`
 
-          ### macOS (Apple Silicon / Intel)
+          ### Linux desktop app
+          On Arch Linux use the AUR package below. For other systems, such as
+          Ubuntu 24.04, unpack \`workfort-desktop-linux-amd64.tar.xz\` (or
+          \`-arm64\`) and run \`sudo ./install.sh\`; its README.md lists what it needs.
+
+          ### macOS 12 or later (Apple Silicon / Intel)
           Download \`workfort-desktop-macos-arm64.dmg\` (Apple Silicon) or
           \`workfort-desktop-macos-x64.dmg\` (Intel), open it and drag WorkFort
           to Applications. Builds made without a Developer ID are only
@@ -610,9 +194,7 @@ jobs:
 
           ### Windows (x64)
           \`workfort-desktop-windows-x64-setup.exe\` installs for the current
-          user only (no administrator rights needed);
-          \`workfort-desktop-windows-x64.msi\` is for managed (per-machine)
-          deployment. Signed builds carry a certificate from SignPath
+          user only (no administrator rights needed). Signed builds carry a certificate from SignPath
           Foundation (see CODE_SIGNING.md); unsigned builds show a
           SmartScreen prompt: choose "More info", then "Run anyway".
 
@@ -653,7 +235,7 @@ jobs:
     name: Publish to AUR
     runs-on: ubuntu-latest
     needs: [tag, release]
-    # always(): `release` may run after a failed desktop build (see above).
+    # always(): `release` may run after a failed package build (see above).
     if: always() && needs.tag.outputs.should_release == 'true' && needs.release.result == 'success'
 
     steps:
@@ -704,7 +286,7 @@ jobs:
     needs: [tag, release]
     # Off until the repository variable is set; one set only on the play-publish
     # environment doesn't count here (docs/android-play-store.md).
-    # always(): `release` may run after a failed desktop build (see above).
+    # always(): `release` may run after a failed package build (see above).
     if: >-
       always() &&
       needs.tag.outputs.should_release == 'true' &&

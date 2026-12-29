@@ -14,34 +14,28 @@ const setBackend = (page: Page, backend: Backend) =>
 
 const opened = (page: Page): Promise<string[]> =>
   page.evaluate(() =>
-    (window as any).__tauriCalls
+    (window as any).__host.calls
       .filter((c: any) => c.cmd === 'open_external_url')
       .map((c: any) => c.args.url),
   );
 
 test.beforeEach(async ({ page }) => {
-  await new ShellHarness(page, 'tauri').install();
+  await new ShellHarness(page, 'desktop').install();
   await page.addInitScript(() => {
     const w = window as any;
-    const invoke = w.__TAURI_INTERNALS__.invoke;
     let logins = 0;
     w.__signIn = {};
-    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-      const answer = await invoke(cmd, args);
-      switch (cmd) {
-        case 'check_oidc_session':
-          return { authenticated: false };
-        case 'start_fort_login':
-          if (w.__signIn.hang) return new Promise(() => {});
-          logins += 1;
-          return { status: 'ready', auth_url: `https://id.example.com/authorize?n=${logins}`, state: 's' };
-        case 'open_external_url':
-          if (w.__signIn.noBrowser) throw 'no browser';
-          return null;
-        default:
-          return answer;
-      }
-    };
+    Object.assign(w.__host.commands, {
+      check_oidc_session: () => ({ authenticated: false }),
+      start_fort_login: () => {
+        if (w.__signIn.hang) return new Promise(() => {});
+        logins += 1;
+        return { status: 'ready', auth_url: `https://id.example.com/authorize?n=${logins}`, state: 's' };
+      },
+      open_external_url: () => {
+        if (w.__signIn.noBrowser) throw 'no browser';
+      },
+    });
   });
   await page.goto(`/forts/${FORT}/status`);
   await page.locator('void-input[name="fort_url"] input').fill('fort.example.com');
@@ -73,7 +67,7 @@ test('a hung lookup can be cancelled and tried again', async ({ page }, info) =>
   await action(page, 'cancel-sign-in').click();
   await expect(signIn(page)).toHaveText('Sign In');
   await expect
-    .poll(() => page.evaluate(() => (window as any).__tauriInvokes))
+    .poll(() => page.evaluate(() => (window as any).__host.calls.map((c: any) => c.cmd)))
     .toContain('cancel_oidc_loopback');
 
   await setBackend(page, {});

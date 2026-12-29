@@ -10,7 +10,7 @@ import (
 	"image/png"
 )
 
-// Copies of src-tauri/icons/tray, whose generate.py draws them. macOS tints the
+// Copies of packaging/icons/tray, whose generate.py draws them. macOS tints the
 // template for its menu bar.
 var (
 	//go:embed icons/tray-64.png
