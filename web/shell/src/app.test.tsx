@@ -116,6 +116,7 @@ describe('startup restore helpers', () => {
     expect(isRestorableSubRoute('/hive/agents', routes)).toBe(true);
     expect(isRestorableSubRoute('/status', routes)).toBe(true);
     expect(isRestorableSubRoute('/apps', routes)).toBe(true);
+    expect(isRestorableSubRoute('/storage', routes)).toBe(true);
     expect(isRestorableSubRoute('/access/service/combine', routes)).toBe(true);
     expect(isRestorableSubRoute('/access/bundles?name=reader', routes)).toBe(true);
     expect(isRestorableSubRoute('/access/other', routes)).toBe(false);

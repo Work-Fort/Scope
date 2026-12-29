@@ -65,7 +65,7 @@ In the web interface:
   @voidable/theme 0.74.0
   @voidable/ui 0.74.0
   @workfort/proto 0.137.0
-  @workfort/proto 0.138.0
+  @workfort/proto 0.140.0
   @workfort/ui 0.68.1
   age-encryption 0.3.1
   lit 3.3.2
@@ -138,7 +138,7 @@ limitations under the License.
 ================================================================================
 @bufbuild/protobuf 2.17.0
 @workfort/proto 0.137.0
-@workfort/proto 0.138.0
+@workfort/proto 0.140.0
 github.com/Work-Fort/Proto v0.138.0
 --------------------------------------------------------------------------------
 

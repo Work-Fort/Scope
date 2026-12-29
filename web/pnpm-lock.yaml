@@ -35,8 +35,8 @@ importers:
         specifier: 0.74.0
         version: 0.74.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       '@workfort/proto':
-        specifier: ^0.138.0
-        version: 0.138.0
+        specifier: ^0.140.0
+        version: 0.140.0
       '@workfort/ui':
         specifier: 0.68.1
         version: 0.68.1(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.74.0)(@voidable/ui@0.74.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)
@@ -959,8 +959,8 @@ packages:
   '@workfort/proto@0.137.0':
     resolution: {integrity: sha512-enGV6578QmMuV/EZuuJo/KFMd4hYu0pxPKmFVHDGqW45HijU0JslJoawJnmgWwBmiuvXtSERM5tsdTc0E1iiwg==}
 
-  '@workfort/proto@0.138.0':
-    resolution: {integrity: sha512-YAgis4+8S6FFpcgRSCwNFX5V+RthqIHRE6SZqaljgjhKDQrmPEf6aGR/wAw9c9ujtE01m4gIKVCghiEFx7UvCA==}
+  '@workfort/proto@0.140.0':
+    resolution: {integrity: sha512-xgg+KwzuWSdMpwCopRbpyXiBSkUtMl/Bcsd137aL/ADsDFtcpcJ4xhuG+osmm116lUynMYb5hrbG9Yhlxuq7Ww==}
 
   '@workfort/ui@0.68.1':
     resolution: {integrity: sha512-yGnEmQmICt/set0VOME5XfYmfI8Yv4O1Baj8vl+eQNiZTIBICwaFhTSEJAaXOn8t5UgZu7ZqzAfp9fFyRYJLnA==}
@@ -2600,7 +2600,7 @@ snapshots:
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 
-  '@workfort/proto@0.138.0':
+  '@workfort/proto@0.140.0':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 

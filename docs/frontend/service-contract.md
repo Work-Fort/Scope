@@ -274,7 +274,7 @@ Rules:
   `/forts/<fort>/chat?channel=<channel>&seq=<seq>` and follows the same rule.
 - **Precedence on start:** an explicit `/forts/<fort>/…` URL, then a pending
   notification route (Android intent, desktop toast), then the saved location
-  (if its service is still enabled, or it is `/status`, `/apps`, or `/arcade` on
+  (if its service is still enabled, or it is `/status`, `/storage`, `/apps`, or `/arcade` on
   a fort that serves web bundles), then the
   first enabled service.
 - Signing out of a fort forgets its saved location.
