@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Colours for a script in Review. They only help reading: what is shown comes
+ * Colours for a script or a command in Review. They only help reading: what is shown comes
  * from `reveal.ts` alone, and all that gets here from the tokenizer is how many
  * characters are of which kind, never text.
  */
@@ -14,24 +14,36 @@ export interface PaintedPiece extends Piece {
   kind?: HighlightKind | null;
 }
 
-/** A script that takes longer stays plain. */
+/** What runs a script. */
+export interface Program {
+  executable: string;
+  argv: readonly string[];
+}
+
+/** A script with what runs it, or without `program` a command line. */
+export interface Code {
+  text: string;
+  program?: Program;
+}
+
+/** A text that takes longer stays plain. */
 export const HIGHLIGHT_MS = 10_000;
 
-/** A longer script stays plain: that many pieces at once would hold up the window. */
+/** A longer text stays plain: that many pieces at once would hold up the window. */
 const MAX_CHARS = 100_000;
 
 /**
- * Works out the spans of a script, in a worker: whatever an agent wrote to keep
+ * Works out the spans of a text, in a worker: whatever an agent wrote to keep
  * the tokenizer busy, Deny and Approve go on working. `done` isn't called when
- * the script stays plain. Returns a function that ends it.
+ * the text stays plain. Returns a function that ends it.
  */
-export function highlight(script: string, executable: string, done: (spans: Span[]) => void): () => void {
-  if (script.length > MAX_CHARS) return () => {};
+export function highlight(code: Code, done: (spans: Span[]) => void): () => void {
+  if (code.text.length > MAX_CHARS) return () => {};
   let worker: Worker;
   try {
     worker = new Worker(new URL('./highlight-worker.ts', import.meta.url), { type: 'module' });
   } catch (e) {
-    console.warn('script colours:', e);
+    console.warn('sudo colours:', e);
     return () => {};
   }
   const stop = () => {
@@ -45,9 +57,9 @@ export function highlight(script: string, executable: string, done: (spans: Span
   };
   worker.onerror = (e) => {
     stop();
-    console.warn('script colours:', e.message);
+    console.warn('sudo colours:', e.message);
   };
-  worker.postMessage({ script, executable });
+  worker.postMessage(code);
   return stop;
 }
 

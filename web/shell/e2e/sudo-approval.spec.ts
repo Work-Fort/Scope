@@ -5,6 +5,10 @@
  *
  * Set `SCREENSHOT_DIR` to also save the window in both themes.
  */
+import { readFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { extname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness, installHostMock } from './harness';
 
@@ -63,13 +67,13 @@ function installFakeApp({ requests, view }: { requests: any[]; view: any }): voi
   });
 }
 
-async function open(page: Page, requests: Fake[], view: unknown, scheme = 'dark'): Promise<void> {
+async function open(page: Page, requests: Fake[], view: unknown, scheme = 'dark', origin = ''): Promise<void> {
   await page.clock.install({ time: NOW });
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
   await page.addInitScript(installHostMock);
   await page.addInitScript(installFakeApp, { requests, view });
   await page.setViewportSize({ width: 680, height: 620 });
-  await page.goto('/sudo-approval.html');
+  await page.goto(`${origin}/sudo-approval.html`);
 }
 
 const review = (id: string, from_list = false) => ({ kind: 'review', id, from_list });
@@ -159,6 +163,7 @@ const SCRIPTS: Record<string, { script: string; executable: string }> = {
   python: { executable: '/usr/bin/env', script: '#!/usr/bin/env python3\n# Move the logs\nimport shutil\nif True:\n    shutil.move("/var/log/nginx", "/srv/logs")\n' },
 };
 const token = (page: Page, kind: string) => page.locator(`[data-script] .void-tok-${kind}`);
+const commandToken = (page: Page, kind: string) => page.getByRole('region', { name: 'Command' }).locator(`.void-tok-${kind}`);
 
 for (const [language, { script, executable }] of Object.entries(SCRIPTS)) {
   for (const scheme of ['dark', 'light']) {
@@ -200,6 +205,92 @@ for (const [language, { script, executable }] of Object.entries(SCRIPTS)) {
   }
 }
 
+test('a command has colours, which change nothing about what it shows', async ({ page }) => {
+  const code = 'if true; then\n\techo "<img src=x onerror=window.__pwned=1> \u202egnp\u200b שלום" # note\r\nfi';
+  await open(page, [request('a', { argv: ['/usr/bin/bash', '-c', code], executable: '/usr/bin/bash' })], review('a'));
+  await expect(commandToken(page, 'string').first()).toBeVisible();
+  const region = page.getByRole('region', { name: 'Command' });
+  expect(await region.evaluate((el) => el.textContent)).toBe(
+    "/usr/bin/bash -c 'if true; then⟨U+000A⟩\n⟨U+0009⟩echo \"<img src=x onerror=window.__pwned=1> ⟨U+202E⟩gnp⟨U+200B⟩ שלום\" # note⟨U+000D⟩⟨U+000A⟩\nfi'",
+  );
+  await expect(region.locator('mark')).toHaveText(['⟨U+000A⟩\n⟨U+0009⟩', '⟨U+202E⟩', '⟨U+200B⟩', '⟨U+000D⟩⟨U+000A⟩\n'], { useInnerText: false });
+  await expect(page.locator('.sudo-window img, .sudo-window b')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
+});
+
+/** A policy as its host's source has it: a string literal, or several joined with `+`. */
+function policyIn(file: string, name: string): string {
+  const source = readFileSync(join(import.meta.dirname, '../../..', file), 'utf8');
+  const literals = new RegExp(`const (?:val )?${name} = ((?:"[^"\\n]*"(?:\\s*\\+\\s*)?)+)`).exec(source)![1];
+  return [...literals.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join('');
+}
+const POLICIES = {
+  desktop: policyIn('go/scope/internal/loopback/loopback.go', 'approvalCSP'),
+  Android: policyIn('android/app/src/main/java/com/workfort/app/SudoApprovalActivity.kt', 'POLICY'),
+};
+const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+
+/** The window as it ships, under a host's policy and with the desktop's rule for what a request is for (`loopback.go`). */
+async function serveApproval(policy: string): Promise<{ origin: string; refused: string[]; workers: string[]; server: Server }> {
+  const refused: string[] = [];
+  const workers: string[] = [];
+  const server = createServer((req, res) => {
+    const path = new URL(req.url!, 'http://localhost').pathname;
+    const dest = String(req.headers['sec-fetch-dest']);
+    res.setHeader('Content-Security-Policy', policy);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const asset = /^\/assets\/[\w.-]+$/.test(path);
+    if (!['document', 'script', 'style', 'image', 'font'].includes(dest) && !(dest === 'worker' && asset)) {
+      refused.push(`${dest} ${path}`);
+      return void res.writeHead(403).end();
+    }
+    if (!asset && path !== '/sudo-approval.html' && path !== '/remoteEntry.js') return void res.writeHead(404).end();
+    if (dest === 'worker') workers.push(path);
+    res.setHeader('Content-Type', TYPES[extname(path)] ?? 'application/octet-stream');
+    res.end(readFileSync(join(process.env.PRODUCTION_SHELL_DIR!, path)));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  return { origin: `http://localhost:${(server.address() as AddressInfo).port}`, refused, workers, server };
+}
+
+for (const [host, policy] of Object.entries(POLICIES)) {
+  test(`scripts and commands have colours under the ${host} policy`, async ({ page }) => {
+    for (const rule of ["default-src 'none'", "script-src 'self'", "worker-src 'self'"]) expect(policy.split('; ')).toContain(rule);
+    const { origin, refused, workers, server } = await serveApproval(policy);
+    try {
+      const problems: string[] = [];
+      page.on('console', (m) => {
+        if (/Content.Security.Policy|sudo colours/i.test(m.text())) problems.push(m.text());
+      });
+      const body = 'if true; then\n  echo "text" # note\nfi\n';
+      const requests = [
+        request('shebang', { script: `#!/bin/bash\n${body}`, executable: '/opt/run', argv: ['/opt/run', 'two words'] }),
+        request('executable', { script: body, executable: '/usr/bin/bash', argv: ['/usr/bin/bash', 'two words'] }),
+        request('extension', { script: body, executable: '/srv/move-logs.sh', argv: ['/srv/move-logs.sh', 'two words'] }),
+        request('wrapper', { script: body, executable: '/usr/bin/env', argv: ['/usr/bin/env', 'bash', 'two words'] }),
+      ];
+      await open(page, requests, review('shebang'), 'dark', origin);
+      for (const { id, script } of requests) {
+        await page.evaluate((id) => {
+          const w = window as any;
+          w.__sudo.view = { kind: 'review', id, from_list: false };
+          w.__sudoChanged();
+        }, id);
+        await expect(page.getByRole('region', { name: 'Script' })).toHaveText(String(script), { useInnerText: false });
+        await expect(token(page, 'keyword').filter({ hasText: 'if' }).first(), id).toBeVisible();
+        await expect(token(page, 'comment').filter({ hasText: 'note' }), id).toHaveCount(1);
+        await expect(commandToken(page, 'string').filter({ hasText: 'two words' }).first(), id).toBeVisible();
+      }
+      expect(workers.length).toBeGreaterThan(0);
+      expect(refused).toEqual([]);
+      expect(problems).toEqual([]);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+}
+
 test('colours change nothing about what a hostile script shows', async ({ page }) => {
   const script = '#!/bin/bash\necho "<img src=x onerror=window.__pwned=1> \u202egnp\u200b\u200b שלום" # <b>שלום</b>\r\n';
   await open(page, [request('a', { script, executable: '/usr/bin/bash' })], review('a'));
@@ -239,12 +330,14 @@ test('right-to-left letters stay in the order in which they were written', async
 
 test('a script stays plain and can be answered when its language is unknown or the highlighter fails', async ({ page }) => {
   let refused = 0;
+  let refuse = true;
   await page.route(/highlight-worker/, (r) => {
+    if (!refuse) return r.continue();
     refused += 1;
-    return refused === 1 ? r.abort() : r.continue();
+    return r.abort();
   });
   const unknown = '#!/usr/bin/awk -f\nBEGIN { print "x" } # note\n';
-  await open(page, [request('a', { script: SCRIPTS.bash.script }), request('b', { script: unknown, executable: '/usr/bin/awk' })], review('a'));
+  await open(page, [request('a', { script: SCRIPTS.bash.script }), request('b', { script: unknown, executable: '/usr/bin/awk', argv: ['/usr/bin/awk', 'two words'] })], review('a'));
   const region = page.getByRole('region', { name: 'Script' });
   for (const [id, script] of [['a', SCRIPTS.bash.script], ['b', unknown]]) {
     await page.evaluate((id) => {
@@ -254,11 +347,17 @@ test('a script stays plain and can be answered when its language is unknown or t
     }, id);
     await expect.poll(() => region.evaluate((el) => el.textContent)).toBe(script);
     await page.clock.runFor(1_100);
-    await expect(page.locator('[data-script] [class^=void-tok-]')).toHaveCount(0);
+    if (id === 'a') {
+      // The script's worker and the command's.
+      await expect.poll(() => refused).toBe(2);
+      refuse = false;
+    } else {
+      await expect(commandToken(page, 'string').first()).toBeVisible();
+    }
+    await expect(page.locator(id === 'a' ? '[class^=void-tok-]' : '[data-script] [class^=void-tok-]')).toHaveCount(0);
     await approve(page).click();
   }
   expect(await answers(page)).toEqual([['a', true], ['b', true]]);
-  expect(refused).toBeGreaterThan(1);
 });
 
 const MIB = 1024 * 1024;
@@ -455,6 +554,7 @@ if (dir) {
         await expect(page.locator('h1')).toBeVisible();
         await page.clock.runFor(1_100);
         if (name.startsWith('script')) await expect(token(page, 'comment').first()).toBeVisible();
+        if ((view as any).kind === 'review') await expect(page.getByRole('region', { name: 'Command' }).locator('[class^=void-tok-]').first()).toBeVisible();
         if ((view as any).kind === 'review') await expect(approve(page)).toHaveJSProperty('disabled', false);
         await page.screenshot({ path: `${dir}/sudo-${name}-${scheme}.png` });
       });

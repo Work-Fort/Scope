@@ -17,7 +17,7 @@ import {
   type SudoItem,
   type SudoState,
 } from './api';
-import { highlight, paint, type PaintedPiece, type Span } from './highlight';
+import { highlight, paint, type Code, type PaintedPiece, type Span } from './highlight';
 import JobsView from './jobs-view';
 import { Plain } from './plain';
 import { age, blocks, commandLine, countdown, revealed, size, type RevealMode } from './reveal';
@@ -68,6 +68,18 @@ const Block: Component<{ text: string; mode: RevealMode; label: string; spans?: 
   );
 };
 
+/** The spans of a text once they are known: it can be read, and answered, before it has them. */
+function useSpans(code: () => Code | null): () => Span[] | null {
+  const [colours, setColours] = createSignal<{ text: string; spans: Span[] } | null>(null);
+  createEffect(code, (code) =>
+    code ? highlight(code, (spans) => setColours({ text: code.text, spans })) : undefined,
+  );
+  return () => {
+    const c = colours();
+    return c && c.text === code()?.text ? c.spans : null;
+  };
+}
+
 const Times: Component<{ item: SudoItem; now: number }> = (props) => (
   <>
     <Show when={props.item.created_at !== null}>
@@ -83,17 +95,13 @@ const Times: Component<{ item: SudoItem; now: number }> = (props) => (
 
 const Review: Component<{ fort?: string; detail: SudoDetail; item: SudoItem; fromList: boolean; now: number; armed: boolean }> = (props) => {
   const [error, setError] = createSignal('');
-  const [colours, setColours] = createSignal<{ script: string; spans: Span[] } | null>(null);
-  // The script can be read, and answered, before it has them.
-  createEffect(
-    () => ({ script: props.detail.script, executable: props.detail.executable }),
-    ({ script, executable }) =>
-      script === null ? undefined : highlight(script, executable, (spans) => setColours({ script, spans })),
-  );
-  const spans = () => {
-    const c = colours();
-    return c && c.script === props.detail.script ? c.spans : null;
-  };
+  const command = createMemo(() => commandLine(props.detail.argv));
+  const commandSpans = useSpans(() => ({ text: command() }));
+  const scriptSpans = useSpans(() => {
+    const { script, executable, argv } = props.detail;
+    // A copy: what the worker gets must be plain data.
+    return script === null ? null : { text: script, program: { executable, argv: [...argv] } };
+  });
   const place = () => (props.detail.remote ? props.detail.host : 'this computer');
   const expired = () => props.item.expires_at !== null && props.item.expires_at <= props.now;
   const answer = (approve: boolean) => {
@@ -146,7 +154,7 @@ const Review: Component<{ fort?: string; detail: SudoDetail; item: SudoItem; fro
         </Show>
         <section>
           <h2>Command</h2>
-          <Block text={commandLine(props.detail.argv)} mode="line" label="Command" />
+          <Block text={command()} mode="line" label="Command" spans={commandSpans()} />
           <dl class="sudo-facts">
             <dt>Program</dt>
             <dd data-program><Plain text={props.detail.executable} /></dd>
@@ -159,7 +167,7 @@ const Review: Component<{ fort?: string; detail: SudoDetail; item: SudoItem; fro
             <h2>
               Script <small>{size(props.detail.script!)}. This stored copy is what runs.</small>
             </h2>
-            <Block text={props.detail.script!} mode="text" label="Script" spans={spans()} />
+            <Block text={props.detail.script!} mode="text" label="Script" spans={scriptSpans()} />
           </section>
         </Show>
         <Show when={props.detail.details !== null}>

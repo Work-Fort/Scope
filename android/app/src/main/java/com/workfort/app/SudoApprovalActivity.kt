@@ -237,7 +237,7 @@ object SudoPage {
     /** Reserved by Google for pages inside an app; it never resolves. */
     const val HOST = "appassets.androidplatform.net"
 
-    const val POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+    const val POLICY = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " +
         "font-src 'self' data:; img-src 'self' data:; connect-src 'self'; base-uri 'none'; " +
         "form-action 'none'; frame-ancestors 'none'"
 

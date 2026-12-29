@@ -14,7 +14,7 @@ import (
 
 func approval(t *testing.T) client {
 	web := fstest.MapFS{"index.html": {Data: []byte("shell")}, "sudo-approval.html": {Data: []byte("review")},
-		"assets/a.js": {Data: []byte("let a")}, "secret.txt": {Data: []byte("no")}}
+		"assets/a.js": {Data: []byte("let a")}, "assets/worker.js": {Data: []byte("let w")}, "secret.txt": {Data: []byte("no")}}
 	s, err := StartApproval(ApprovalPage(web), func(_ context.Context, command string, _ json.RawMessage) (any, error) { return command, nil }, "answer")
 	if err != nil {
 		t.Fatal(err)
@@ -38,8 +38,44 @@ func TestApprovalPage(t *testing.T) {
 		}
 		policy := resp.Header.Get("Content-Security-Policy")
 		if !strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "https:") || strings.Contains(policy, "unsafe-eval") ||
-			!strings.Contains(policy, "script-src 'self';") {
+			strings.Contains(policy, "blob:") || !strings.Contains(policy, "script-src 'self';") || !strings.Contains(policy, "worker-src 'self';") {
 			t.Errorf("%s: policy %q", path, policy)
+		}
+	}
+}
+
+// Scripts are coloured in a worker. Only the approval page may start one, and only from
+// its own static files.
+func TestWorkers(t *testing.T) {
+	main, review := start(t), approval(t)
+	worker := func(c client, change ...string) map[string]string {
+		return c.good(append([]string{TokenHeader, "", "Origin", "", "Sec-Fetch-Dest", "worker"}, change...)...)
+	}
+	for name, r := range map[string]struct {
+		c            client
+		method, path string
+		h            map[string]string
+		want         int
+	}{
+		"the approval page's":        {review, "GET", "/assets/worker.js", worker(review), 200},
+		"its headers alone":          {review, "HEAD", "/assets/worker.js", worker(review), 200},
+		"the main page's":            {main, "GET", "/assets/worker.js", worker(main), 403},
+		"the main page's, token too": {main, "GET", "/assets/worker.js", main.good("Sec-Fetch-Dest", "worker"), 403},
+		"the page itself":            {review, "GET", "/", worker(review), 403},
+		"a command":                  {review, "GET", invokePath, worker(review), 403},
+		"a command sent":             {review, "POST", invokePath, review.good("Sec-Fetch-Dest", "worker"), 403},
+		"a command by a detour":      {review, "GET", "/assets/.." + invokePath, worker(review), 403},
+		"the old command path":       {review, "GET", "/_workfort/invoke", worker(review), 403},
+		"an API":                     {review, "GET", "/api/forts", worker(review), 403},
+		"another script":             {review, "GET", "/remoteEntry.js", worker(review), 403},
+		"a POST":                     {review, "POST", "/assets/worker.js", worker(review), 403},
+		"another site's":             {review, "GET", "/assets/worker.js", worker(review, "Sec-Fetch-Site", "cross-site"), 403},
+		"without the cookie":         {review, "GET", "/assets/worker.js", worker(review, "Cookie", ""), 401},
+		"a shared worker":            {review, "GET", "/assets/worker.js", worker(review, "Sec-Fetch-Dest", "sharedworker"), 403},
+		"a service worker":           {review, "GET", "/assets/worker.js", worker(review, "Sec-Fetch-Dest", "serviceworker"), 403},
+	} {
+		if resp := r.c.do(r.method, r.path, "", r.h); resp.StatusCode != r.want {
+			t.Errorf("%s: %d, want %d", name, resp.StatusCode, r.want)
 		}
 	}
 }
