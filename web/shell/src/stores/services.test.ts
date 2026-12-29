@@ -19,6 +19,7 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   isAndroid: () => true,
 }));
 
+import { notificationRoute } from '../lib/deep-link';
 import { banners, dismissBanner, isBannerDismissed } from './banners';
 import {
   handleShellWsMessage,
@@ -33,7 +34,7 @@ import { dismissToast, toasts } from './toasts';
 
 const notif = (id: number) => ({
   id,
-  service: 'sharkfin',
+  service: 'alpha',
   title: `#ops ${id}`,
   urgency: 'passive' as const,
   read: false,
@@ -79,6 +80,14 @@ describe('handleShellWsMessage', () => {
     handleShellWsMessage('home', { type: 'notifications_read', data: { read_ids: [10] } });
     expect(unreadCount()).toBe(base + 1);
     expect(notifications().find((n) => n.id === 12)?.read).toBe(false);
+  });
+
+  it('gives notification links the routes of the discovered services', () => {
+    const data = [{ name: 'alpha', label: 'Alpha', route: '/alpha-app', connected: true, ui: true }];
+    handleShellWsMessage('home', { type: 'services_changed', data });
+    expect(notificationRoute({ service: 'alpha' })).toBe('/alpha-app');
+    handleShellWsMessage('home', { type: 'services_changed', data: [] });
+    expect(notificationRoute({ service: 'alpha' })).toBeNull();
   });
 
   it('decodes services_changed entries as workfort.pylon.v1.ServiceEntry ProtoJSON', () => {

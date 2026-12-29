@@ -8,6 +8,7 @@ import { clearServiceBadges, replaceServiceBadges, setServiceBadge } from './ser
 import { setFortTheme } from './theme-knobs';
 import { addNotification, applyNotificationsRead, fetchNotifications, isUrgencySuppressed, setBellFort } from './notifications';
 import { alertNewNotification } from '../lib/desktop-bridge';
+import { registerLinkServices } from '../lib/deep-link';
 import { playNotificationSound, registerSoundSources } from '../lib/notification-sounds';
 import { withFort } from '../lib/forts';
 import { registerPreferenceSources } from '../lib/preferences';
@@ -84,6 +85,8 @@ registerSoundSources({
   services: () => serviceList(),
   suppressed: isUrgencySuppressed,
 });
+
+registerLinkServices(() => serviceList());
 
 // Android: keep the native per-app sound channels in step with the catalog.
 if (isAndroid()) {

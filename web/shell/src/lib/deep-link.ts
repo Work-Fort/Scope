@@ -303,23 +303,36 @@ export interface NotificationLinkFields {
   source_id?: number | string | null;
 }
 
-const CHAT_SERVICES = new Set(['sharkfin', 'chat']);
+/** What a notification link needs of a discovered service. */
+export interface LinkService {
+  name: string;
+  route?: string;
+}
+
+let linkServices: () => readonly LinkService[] = () => [];
+
+/** Wires notification links to the fort's discovered services (done by `stores/services.ts`). */
+export function registerLinkServices(services: () => readonly LinkService[]): void {
+  linkServices = services;
+}
 
 /**
- * Returns the route a notification opens, or null when it has none. For chat
- * (Sharkfin) notifications without a route, falls back to
- * `/chat?channel=<uuid-or-name>&message_id=<source_id>`.
+ * Returns the route a notification opens, or null when it has none. Without a
+ * route of its own it opens the route of the discovered service with exactly
+ * its `service` name, with `?channel=<uuid-or-name>&message_id=<source_id>`
+ * when it names a channel.
  */
 export function notificationRoute(n: NotificationLinkFields): string | null {
   const route = n.route?.trim();
   if (route) return route;
-  if (n.service && !CHAT_SERVICES.has(n.service.trim().toLowerCase())) return null;
+  const base = n.service ? linkServices().find((s) => s.name === n.service)?.route?.trim() : '';
+  if (!base) return null;
   const channel = n.source_channel_uuid?.trim() || n.source_channel?.trim();
-  if (!channel) return null;
+  if (!channel) return base;
   const params = new URLSearchParams({ channel });
   const messageId = n.source_id == null ? '' : String(n.source_id).trim();
   if (messageId) params.set('message_id', messageId);
-  return `/chat?${params.toString()}`;
+  return `${base}?${params.toString()}`;
 }
 
 /** Opens a notification's target; returns false when it has nothing to open. */

@@ -46,6 +46,9 @@ describe('SignInForm', () => {
     await settle();
     expect(document.querySelector('void-input[name="fort_url"]')).not.toBeNull();
     expect(document.querySelector('void-accordion')).not.toBeNull();
+    const server = document.querySelector('void-input[name="server_url"]')!;
+    expect(server.getAttribute('placeholder')).toBe('https://fort.example.com');
+    expect(server.closest('void-field')!.getAttribute('label')).toBe('Server URL');
     expect(login).not.toHaveBeenCalled();
   });
 

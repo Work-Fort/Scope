@@ -19,12 +19,12 @@ function mount(path: string) {
 describe('NotificationBell', () => {
   afterEach(() => clearPendingDeepLink());
 
-  it('opens the referenced Sharkfin message on click', async () => {
+  it('opens the referenced message on click', async () => {
     const fetchMock = vi.fn(() => Promise.resolve(new Response('{}')));
     vi.stubGlobal('fetch', fetchMock);
     addNotification({
       id: 2,
-      service: 'sharkfin',
+      service: 'chat',
       title: '#ops: alice',
       urgency: 'passive',
       route: '/chat?channel=ops&message_id=99',
@@ -76,7 +76,7 @@ describe('NotificationBell', () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
     addNotification({
       id: 3,
-      service: 'sharkfin',
+      service: 'chat',
       title: '#dev: bob',
       urgency: 'passive',
       route: '/chat?channel=dev&seq=7',

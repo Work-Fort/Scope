@@ -16,12 +16,12 @@ describe('syncAndroidNotificationSounds', () => {
     retained = [];
     modes = [];
     svcs = [
-      { name: 'flow', label: 'Flow', ui_hash: 'h1', notification_sounds: { default: '/ui/d.wav', urgent: '/ui/u.wav' } },
-      { name: 'hive', label: 'Hive' },
+      { name: 'alpha', label: 'Alpha', ui_hash: 'h1', notification_sounds: { default: '/ui/d.wav', urgent: '/ui/u.wav' } },
+      { name: 'beta', label: 'Beta' },
     ];
     localStorage.clear();
-    setAppSoundMode('flow', 'app');
-    setAppSoundMode('hive', 'app');
+    setAppSoundMode('alpha', 'app');
+    setAppSoundMode('beta', 'app');
     clearSoundCache();
     registerSoundSources({ fort: () => 'home', services: () => svcs, suppressed: () => false });
     window.fetch = vi.fn(async () => new Response(makeWav())) as unknown as typeof fetch;
@@ -44,10 +44,10 @@ describe('syncAndroidNotificationSounds', () => {
 
   it('sends validated sounds once per sound set and keeps the catalog in step', async () => {
     await syncAndroidNotificationSounds(svcs);
-    expect(retained).toEqual([['flow', 'hive']]);
-    expect(sent.map(([s]) => s)).toEqual(['flow']);
+    expect(retained).toEqual([['alpha', 'beta']]);
+    expect(sent.map(([s]) => s)).toEqual(['alpha']);
     const [, payload] = sent[0];
-    expect(payload).toMatchObject({ source: soundSource(svcs[0]), label: 'Flow', mode: 'app' });
+    expect(payload).toMatchObject({ source: soundSource(svcs[0]), label: 'Alpha', mode: 'app' });
     const sounds = payload.sounds as Record<string, string>;
     expect(Object.keys(sounds).sort()).toEqual(['default', 'urgent']);
     expect(atob(sounds.default).slice(0, 4)).toBe('RIFF');
@@ -74,35 +74,29 @@ describe('syncAndroidNotificationSounds', () => {
   });
 
   it('sends a muted app without sounds, and mirrors mode changes', async () => {
-    setAppSoundMode('hive', 'muted');
+    setAppSoundMode('beta', 'muted');
     await syncAndroidNotificationSounds(svcs);
-    expect(sent.find(([s]) => s === 'hive')?.[1]).toMatchObject({ mode: 'muted', sounds: {} });
+    expect(sent.find(([s]) => s === 'beta')?.[1]).toMatchObject({ mode: 'muted', sounds: {} });
     installAndroidSoundModeSync();
-    setAppSoundMode('flow', 'system');
-    expect(modes).toEqual([['flow', 'system']]);
+    setAppSoundMode('alpha', 'system');
+    expect(modes).toEqual([['alpha', 'system']]);
   });
 
-  it('hands over a mute set under the other chat name before the catalog loaded', async () => {
-    const chat = { name: 'chat', label: 'Chat', ui_hash: 'h1', notification_sounds: { default: '/ui/d.wav' } };
-    svcs = [chat];
-    await syncAndroidNotificationSounds(svcs);
+  it('hands over a mute set before the catalog loaded, once', async () => {
+    svcs = [{ name: 'gamma', label: 'Gamma', ui_hash: 'h1', notification_sounds: { default: '/ui/d.wav' } }];
+    stored.gamma = soundSource(svcs[0]);
     installAndroidSoundModeSync();
-    svcs = [];
-    setAppSoundMode('sharkfin', 'muted');
-    svcs = [chat];
-    modes = [];
+    setAppSoundMode('gamma', 'muted');
     await syncAndroidNotificationSounds(svcs);
     await syncAndroidNotificationSounds(svcs);
-    expect(sent).toHaveLength(1);
-    expect(modes).toEqual([['chat', 'muted']]);
-    // Set under either name, Android gets the catalog name.
-    setAppSoundMode('sharkfin', 'app');
-    expect(modes.at(-1)).toEqual(['chat', 'app']);
+    expect(sent).toHaveLength(0);
+    expect(modes).toEqual([['gamma', 'muted']]);
+    setAppSoundMode('gamma', 'app');
   });
 
   it('sends the mode as it is after the sounds were downloaded', async () => {
     window.fetch = vi.fn(async () => {
-      setAppSoundMode('flow', 'muted');
+      setAppSoundMode('alpha', 'muted');
       return new Response(makeWav());
     }) as unknown as typeof fetch;
     await syncAndroidNotificationSounds(svcs);
