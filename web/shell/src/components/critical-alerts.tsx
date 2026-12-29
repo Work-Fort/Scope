@@ -25,6 +25,8 @@ const CriticalAlerts: Component = () => {
             role="alert"
             data-critical-alert={n.id}
             close-on-right-click
+            close-on-swipe
+            close-on-two-finger-tap
             ref={voidOn('void-banner', 'void-close', () => markNotificationRead(n.id))}
           >
             <void-banner-title>

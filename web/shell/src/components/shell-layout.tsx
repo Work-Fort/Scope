@@ -104,6 +104,8 @@ const ShellLayout: Component<{
               class={{ 'shell-banner--no-title': !banner.details }}
               color={banner.variant}
               close-on-right-click
+              close-on-swipe
+              close-on-two-finger-tap
               ref={voidOn('void-banner', 'void-close', () => dismissBanner(banner.key))}
             >
               <Show when={banner.details}>
@@ -186,6 +188,8 @@ const ShellLayout: Component<{
               color={toast.variant}
               duration={toast.sticky ? 0 : toast.duration}
               close-on-right-click
+              close-on-swipe
+              close-on-two-finger-tap
               ref={voidOn('void-toast', 'void-close', () => dismissToast(toast.id))}
             >
               <void-toast-description>{toast.message}</void-toast-description>
