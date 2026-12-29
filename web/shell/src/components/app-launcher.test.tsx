@@ -79,6 +79,15 @@ describe('App launcher icons', () => {
     expect(icon.querySelectorAll('path')).toHaveLength(5);
   });
 
+  it('draws the rocket icon for a service that names it', () => {
+    setServices([{ ...service('mystery', 'Mystery'), icon: 'rocket' }]);
+    flush();
+    const icon = iconOf('Mystery');
+    expect(icon.getAttribute('data-icon')).toBe('rocket');
+    expect(icon.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(icon.querySelectorAll('path')).toHaveLength(4);
+  });
+
   it('shows the grid for keys it does not know, and never markup or a URL', () => {
     for (const icon of ['no-such-icon', 'constructor', '<svg onload=alert(1)>', 'https://evil.example/i.svg']) {
       setServices([{ ...service('mystery', 'Mystery'), icon }]);
