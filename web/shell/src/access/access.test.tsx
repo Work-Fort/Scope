@@ -85,7 +85,21 @@ describe('the adapter for apps', () => {
     expect(hasPendingWork()).toBe(true);
     busy(false);
     expect(hasPendingWork()).toBe(false);
+  });
+  it('also does so for a draft that outlives the page, until that is back and done', async () => {
+    const { module, busy } = fake();
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('the editor');
     busy(true);
+    unmount(el);
+    expect(el.childNodes).toHaveLength(0);
+    expect(hasPendingWork()).toBe(true);
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('the editor');
+    busy(true);
+    expect(hasPendingWork()).toBe(true);
+    busy(false);
     unmount(el);
     expect(hasPendingWork()).toBe(false);
   });

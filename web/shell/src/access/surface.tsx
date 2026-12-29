@@ -3,6 +3,7 @@
 import { createEffect, createSignal, onCleanup, Show, untrack, type Component } from 'solid-js';
 import type { AccessProps } from '@workfort/ui/access';
 import { sharedAccess, SharedUIError } from '../lib/shared-ui';
+import { keepsWork } from '../lib/updates';
 import { Banner, Button } from './parts';
 
 /** What to show, without the callback that is the surface's own. */
@@ -16,6 +17,7 @@ export const AccessSurface: Component<{ view: AccessView }> = (props) => {
   const [busy, setBusy] = createSignal(false, { ownedWrite: true }); // The UI also says so while it is unmounted.
   const [attempt, setAttempt] = createSignal(0);
   let el!: HTMLDivElement;
+  const draft = `access:${view.fort}/${'service' in view ? view.service : 'bundles'}`;
 
   createEffect(attempt, () => {
     let left = false;
@@ -23,7 +25,13 @@ export const AccessSurface: Component<{ view: AccessView }> = (props) => {
     setState('loading');
     sharedAccess(view.fort).then(({ module, from }) => {
       if (left) return; // The page went on: nothing may appear in it now.
-      unmount = () => module.unmount(el);
+      // A draft outlives the page that it was made on: from here on the UI says itself whether there is one.
+      keepsWork(draft, false);
+      unmount = () => {
+        const unsaved = untrack(busy);
+        module.unmount(el);
+        keepsWork(draft, unsaved);
+      };
       module.mount(el, { ...view, onBusyChange: setBusy } as AccessProps);
       setState(from === 'not-delivered' ? 'compiled' : 'shown');
     }).catch((e) => {

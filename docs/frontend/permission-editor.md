@@ -27,7 +27,7 @@ Before Scope fetches any code of a delivered build, the manifest has to follow e
 - **Interface:** one that both sides support (`SHELL_INTERFACE_VERSIONS`), and that the module accepts.
 - **Hash:** Scope compares the entry's bytes with `entry_integrity`, then loads it as a script with that `integrity`, so the browser checks what it runs.
 
-The build gets Scope's own Voidable through Module Federation and brings its own Solid. A page keeps the build that it loaded first, whatever Pylon is upgraded or rolled back to; another fort is another page. While there are unsaved changes or a save is running, the editor is marked `data-wf-busy`, so no update reloads the page.
+The build gets Scope's own Voidable through Module Federation and brings its own Solid. A page keeps the build that it loaded first, whatever Pylon is upgraded or rolled back to; another fort is another page. While there are unsaved changes or a save is running, the editor is marked `data-wf-busy`, so no update reloads the page. A draft that is kept after leaving the editor counts too (`keepsWork` in `src/lib/updates.ts`).
 
 `scope-server` and the apps pass on `/forts/{fort}/api/shared-ui/manifest` and `/forts/{fort}/api/shared-ui/builds/{build_id}/{path}` with the user's sign-in for that fort, and nothing else below `shared-ui`. They refuse redirects.
 
