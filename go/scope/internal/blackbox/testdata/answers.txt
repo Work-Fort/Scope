@@ -1,0 +1,32 @@
+GET /: 200 <!doctype html><title>shell</title> [text/html] location= upload=
+GET /index.html: 200 <!doctype html><title>shell</title> [text/html] location= upload=
+GET /assets/app.js: 200 export default 1 [text/javascript] location= upload=
+GET /chat/general: 404 <!doctype html><title>shell</title> [text/html] location= upload=
+HEAD /: 200  [text/html] location= upload=
+POST /: 405  [] location= upload=
+GET /api/forts: 200 [{"local":true,"name":"default","pylon":"FORT","services":[]}] [application/json] location= upload=
+POST /api/forts: 405  [] location= upload=
+GET /api/services: 200 {"services":[{"admin_only":false,"base_url":"FORT/sf","connected":true,"display":"nav","from_pylon":true,"label":"Sharkfin","name":"sharkfin","notification_path":"/api/v1/notifications/subscribe","route":"/chat","setup_mode":false,"ui":true,"ws_paths":[]},{"admin_only":true,"base_url":"FORT/sf","connected":true,"display":"nav","from_pylon":true,"label":"Admin","name":"admin-only","route":"/a","setup_mode":false,"ui":false,"ws_paths":[]}]} [application/json] location= upload=
+GET /forts/default/api/services: 200 {"conflicts":[],"fort":"default","passport_url":"FORT/passport","services":[{"admin_only":false,"base_url":"FORT/sf","connected":true,"display":"nav","from_pylon":true,"label":"Sharkfin","name":"sharkfin","notification_path":"/api/v1/notifications/subscribe","route":"/chat","setup_mode":false,"ui":true,"ws_paths":[]},{"admin_only":true,"base_url":"FORT/sf","connected":true,"display":"nav","from_pylon":true,"label":"Admin","name":"admin-only","route":"/a","setup_mode":false,"ui":false,"ws_paths":[]},{"admin_only":false,"base_url":"FORT/sf","connected":true,"display":"nav","from_pylon":true,"label":"Hosted","name":"hosted","project_id":"prj_1","route":"/h","setup_mode":false,"ui":false,"ws_paths":[]}]} [application/json] location= upload=
+GET /forts/default/api/session: 200 {"authenticated":true,"role":"admin"} [application/json] location= upload=
+GET /forts/default/api/ceremony-origins: 200 {"ceremony_origins":[{"id":"keys-0","origin":"https://one.example","revision":"7","rp_id":"one.example"}]} [application/json] location= upload=
+GET /forts/default/api/theme: 200 {"theme":"reef"} [application/json] location= upload=
+GET /api/notifications: 200 {"critical":[],"notifications":[],"unread":0} [application/json] location= upload=
+GET /api/notifications?limit=x: 400
+PUT /api/preferences/sharkfin: 200  [] location= upload=
+GET /api/preferences/sharkfin: 200 {"level":"mute","service":"sharkfin"} [application/json] location= upload=
+GET /api/preferences/none: 200 {"level":"allow_urgent","service":"none"} [application/json] location= upload=
+POST /api/notifications/read: 200  [] location= upload=
+POST /api/notifications/9/read: 200 {"read_ids":[]} [application/json] location= upload=
+POST /api/notifications/x/read: 400
+GET /forts/default/api/sharkfin/api/v1/messages?limit=2&q=a%2Fb: 200 GET /sf/api/v1/messages?limit=2&q=a%2Fb  [text/plain] location= upload=kept
+POST /forts/default/api/sharkfin/api/v1/messages: 201 POST /sf/api/v1/messages {"a":1} [text/plain] location= upload=kept
+PUT /forts/default/api/sharkfin/x: 200 PUT /sf/x 1 [text/plain] location= upload=kept
+PATCH /forts/default/api/sharkfin/x: 200 PATCH /sf/x 1 [text/plain] location= upload=kept
+DELETE /forts/default/api/sharkfin/x?y=1: 200 DELETE /sf/x?y=1  [text/plain] location= upload=kept
+GET /forts/default/api/auth/v1/token: 200 {"token":"sf-admin"} [application/json] location= upload=
+GET /forts/default/api/hosted/x: 502
+GET /forts/default/api/sharkfin/api/v1/moved: 302 <a href="https://storage.example/f?sig=1">Found</a>.\n\n [text/html] location=https://storage.example/f?sig=1 upload=
+DELETE /forts/default/api/admin/services: 405
+GET /forts/default/api/admin/services/..: 400
+GET /v1/health: 200 {"checks":{"store":{"status":"ok"}},"status":"ok","version":"0.1.0"} [application/json] location= upload=

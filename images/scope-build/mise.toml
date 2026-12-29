@@ -5,7 +5,7 @@
 
 [settings]
 # `mise run` installs every missing tool of the repository's mise.toml. This
-# keeps Rust, Go, Java and the Android SDK out.
+# keeps Go, Java and the Android SDK out.
 enable_tools = ["node", "npm:pnpm"]
 # A job's source is in a directory that mise can't know.
 trusted_config_paths = ["/"]

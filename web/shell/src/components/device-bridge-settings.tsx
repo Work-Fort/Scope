@@ -6,8 +6,9 @@ import {
   DEVICE_BRIDGE_REQUEST_EVENT,
   DEVICE_BRIDGE_STATUS_EVENT,
   getDeviceBridgeStatus,
+  hostHas,
   isDesktopApp,
-  listenTauri,
+  listenHost,
   setDeviceBridgeEnabled,
   setTrayLoanMinutes,
   takeBackDevice,
@@ -45,7 +46,8 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
  * Settings > General (desktop only): the device bridge kill-switch, the default
  * loan duration and the attached USB phones, each with who has it and until
  * when, Lend to…, Extend… and Take back, and under it the agents and teams that
- * may always use it. Hidden in the browser and Android. `open`: Settings is showing.
+ * may always use it. Hidden in the browser, on Android and in
+ * an app without the bridge. `open`: Settings is showing.
  */
 const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   const [status, setStatus] = createSignal<DeviceBridgeStatus | null>(null);
@@ -90,7 +92,8 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   }
 
   onSettled(() => {
-    if (!isDesktopApp()) return;
+    // The macOS app has no bridge yet, and doesn't offer its commands.
+    if (!isDesktopApp() || !hostHas('get_device_bridge_status')) return;
     let disposed = false;
     let inTray = '';
     const followLoanMinutes = (minutes: string) => {
@@ -105,8 +108,8 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
     followLoanMinutes(readLoanMinutes());
     const unlisten: Array<() => void> = [subscribeLoanMinutes(followLoanMinutes)];
     const keep = (fn: () => void) => void (disposed ? fn() : unlisten.push(fn));
-    void listenTauri<DeviceBridgeStatus>(DEVICE_BRIDGE_STATUS_EVENT, (s) => setStatus(s)).then(keep);
-    void listenTauri<DeviceBridgeRequest>(DEVICE_BRIDGE_REQUEST_EVENT, onRequest).then(keep);
+    void listenHost<DeviceBridgeStatus>(DEVICE_BRIDGE_STATUS_EVENT, (s) => setStatus(s)).then(keep);
+    void listenHost<DeviceBridgeRequest>(DEVICE_BRIDGE_REQUEST_EVENT, onRequest).then(keep);
     getDeviceBridgeStatus()
       .then((s) => {
         if (!disposed) setStatus(s);

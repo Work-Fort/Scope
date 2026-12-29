@@ -1,6 +1,6 @@
 import { createSyncSignal } from './sync-signal';
 import { loopbackHost } from './host';
-import { isAndroid, isTauri, syncAndroidHourCycle } from './mobile';
+import { syncAndroidHourCycle } from './mobile';
 import { shellStorage } from './shell-storage';
 
 /**
@@ -13,14 +13,13 @@ import { shellStorage } from './shell-storage';
  *   (`detail: { hourCycle, is24Hour }`) whenever it changes.
  *
  * Effective value = user override (Clock setting) if set, else the OS value
- * (Android bridge, loopback host or the desktop `get_system_hour_cycle` command).
+ * (Android bridge or the app's host).
  */
 export type HourCycle = 'h23' | 'h12';
 export type ClockPreference = 'system' | HourCycle;
 
 const CLOCK_KEY = 'wf-clock';
 const EVENT = 'workfort:hour-cycle';
-const DETECT_TIMEOUT_MS = 500;
 
 export const CLOCK_OPTIONS: ReadonlyArray<{ value: ClockPreference; label: string }> = [
   { value: 'system', label: 'System' },
@@ -79,13 +78,10 @@ export function setClockPreference(next: ClockPreference): void {
   apply();
 }
 
-let ready: Promise<void> = Promise.resolve();
 let installed = false;
 
 /**
  * Publishes the host hour cycle. Call once at startup, before remotes mount.
- * The override and Android value apply synchronously; the desktop OS value is
- * fetched asynchronously (await {@link hourCycleReady} before mounting).
  */
 export function installHourCycle(): void {
   if (installed || typeof window === 'undefined') return;
@@ -110,22 +106,4 @@ export function installHourCycle(): void {
   const native = syncAndroidHourCycle() ?? loopbackHost()?.hourCycle;
   if (native) setSystemHourCycle(native);
   apply();
-
-  if (isTauri() && !isAndroid()) {
-    const detect = import('@tauri-apps/api/core')
-      .then(({ invoke }) => invoke<HourCycle | null>('get_system_hour_cycle'))
-      .then((cycle) => {
-        if (cycle === 'h23' || cycle === 'h12') {
-          setSystemHourCycle(cycle);
-          apply();
-        }
-      })
-      .catch(() => {});
-    ready = Promise.race([detect, new Promise<void>((r) => setTimeout(r, DETECT_TIMEOUT_MS))]);
-  }
-}
-
-/** Resolves once the OS hour cycle is known (or detection timed out). */
-export function hourCycleReady(): Promise<void> {
-  return ready;
 }

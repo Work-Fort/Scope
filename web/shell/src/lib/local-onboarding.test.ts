@@ -1,21 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const invoke = vi.hoisted(() => vi.fn());
-vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+const invoke = vi.fn();
 
 import { clearPendingDeepLink, pendingDeepLink } from './deep-link';
 import { completeLocalOnboarding } from './local-onboarding';
+import { enterNative, leaveNative } from './native.fixture';
+
+vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
 
 const agent = { agent_id: 'local-worker-onboarding', created: true, status: 'waking' };
 
 describe('completeLocalOnboarding', () => {
   beforeEach(() => {
-    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    enterNative(invoke);
     invoke.mockReset().mockResolvedValue(agent);
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    leaveNative();
     clearPendingDeepLink();
   });
 
@@ -51,7 +53,7 @@ describe('completeLocalOnboarding', () => {
   });
 
   it('does nothing outside the desktop app', async () => {
-    vi.unstubAllGlobals();
+    leaveNative();
     const navigate = vi.fn();
     await expect(completeLocalOnboarding({ navigate, location: { pathname: '/' } })).resolves.toBeNull();
     expect(invoke).not.toHaveBeenCalled();

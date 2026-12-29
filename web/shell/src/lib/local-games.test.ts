@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launchApp, launchService } from './app-launch';
 import { BrowserUnfitError, canPlay, gamesError, refreshLocalGames, resetLocalGames } from './local-games';
+import { enterNative, leaveNative, type Native } from './native.fixture';
+
+vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
 
 const PORT = 16189;
 const CHECK_URL = `http://pylon-check-3f9a.localhost:${PORT}/.well-known/workfort/browser-check/`;
@@ -30,6 +33,7 @@ let routes: (query: string) => Response;
 let made: () => Response;
 let changed: () => Response;
 let checked: string;
+let native: Native;
 
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const play = (browser?: string, released = false) => launchApp('local', BUILD, 'Moose Dash', { browser, released, onCheck: () => log.push('checking') });
@@ -41,9 +45,6 @@ const run = async (browser?: string, released?: boolean) => {
   await vi.runAllTimersAsync();
   return done;
 };
-
-// `mobile.ts` loads this on demand, which fake timers don't wait for.
-beforeAll(async () => void (await import('@tauri-apps/api/core')));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -57,14 +58,12 @@ beforeEach(() => {
   routes = () => answer({ routes: [ROUTE] });
   made = () => answer({ route: ROUTE }, 201);
   changed = () => answer({ route: ROUTE });
-  window.__TAURI_INTERNALS__ = {
-    invoke: vi.fn(async (cmd: string, args: any) => {
+  native = enterNative(async (cmd: string, args: any) => {
       if (cmd === 'local_games') return games;
       if (cmd !== 'local_open_game') throw new Error(`unexpected ${cmd}`);
       checked = args.browser ?? 'default';
       log.push(`open ${args.url === CHECK_URL ? 'check' : args.url === GAME_URL ? 'game' : args.url} in ${checked}`);
-    }),
-  } as unknown as typeof window.__TAURI_INTERNALS__;
+  });
   vi.stubGlobal('open', vi.fn(() => { throw new Error('never in the app window'); }));
   let reads = 0;
   vi.stubGlobal(
@@ -95,7 +94,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  delete window.__TAURI_INTERNALS__;
+  leaveNative();
 });
 
 describe('games on Local WorkFort', () => {
@@ -239,12 +238,11 @@ describe('games on Local WorkFort', () => {
   });
 
   it('keeps the reason when Local WorkFort cannot answer', async () => {
-    const tauri = window.__TAURI_INTERNALS__ as unknown as { invoke: unknown };
-    const { invoke } = tauri;
-    tauri.invoke = async () => { throw 'config.json is damaged'; };
+    const { invoke } = native;
+    native.invoke = async () => { throw 'config.json is damaged'; };
     await expect(refreshLocalGames()).rejects.toBe('config.json is damaged');
     expect([canPlay('local'), gamesError()]).toEqual(['unknown', 'config.json is damaged']);
-    tauri.invoke = invoke;
+    native.invoke = invoke;
     await refreshLocalGames();
     expect([canPlay('local'), gamesError()]).toEqual(['yes', '']);
   });

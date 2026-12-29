@@ -12,18 +12,14 @@ import (
 )
 
 // TestUpgradeFromTauri opens a database as the Tauri app leaves it
-// (crates/scope-core/tests/go_upgrade.rs wrote it): the user is still signed in and
-// keeps notifications, levels and cursors. With SCOPE_GO_DB the result is left there
-// for the Rust test of the way back.
+// (its own code wrote testdata/tauri.db): the user is still signed in and keeps
+// notifications, levels and cursors.
 func TestUpgradeFromTauri(t *testing.T) {
 	old, err := os.ReadFile("testdata/tauri.db")
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := os.Getenv("SCOPE_GO_DB")
-	if path == "" {
-		path = filepath.Join(t.TempDir(), "scope.db")
-	}
+	path := filepath.Join(t.TempDir(), "scope.db")
 	if err := os.WriteFile(path, old, 0o600); err != nil {
 		t.Fatal(err)
 	}

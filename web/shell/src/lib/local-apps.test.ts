@@ -7,7 +7,7 @@ import type { CatalogApp } from './app-catalog';
 const app = exampleApp() as unknown as CatalogApp;
 
 describe('Local WorkFort app backend', () => {
-  it('calls the local_app_* commands with Tauri argument names', async () => {
+  it('calls the local_app_* commands with argument names of the app', async () => {
     const invoke = vi.fn(async (cmd: string) => (cmd === 'local_app_install' ? { url: 'http://workfort-app-example-app:8080' } : cmd === 'local_app_logs' ? 'log' : null));
     const b = createLocalAppBackend(invoke as never);
     const inputs = { env: { OIDC_ISSUER: 'http://127.0.0.1:16180', MEDIA_SIGNING_KEY: '' }, binds: { library: ' /srv/lib ' } };

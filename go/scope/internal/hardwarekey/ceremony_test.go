@@ -24,7 +24,7 @@ import (
 )
 
 // The acceptance matrix, with keys in software: every capability over every transport's
-// framing, through each way it can go wrong, as in crates/hardware-key/tests/ceremony.rs.
+// framing, through each way it can go wrong.
 // Real devices are a separate, manual check (docs/hardware-key.md).
 
 type what string
@@ -1013,7 +1013,7 @@ func TestUSBAnswersMayFillTheirLastPacket(t *testing.T) {
 }
 
 // TestTheDigestIsTheRustCratesDigest: the verifier and both apps have to agree. The
-// values come from crates/hardware-key.
+// values come from the Rust crate that was before it.
 func TestTheDigestIsTheRustCratesDigest(t *testing.T) {
 	t.Parallel()
 	odd := "a\"b\\c\n\r\t\b\f\x01\x7f<&>é\u2028🔑"

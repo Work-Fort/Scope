@@ -1,5 +1,5 @@
 {
-  "RT_GROUP_ICON": { "#1": { "0000": "../../src-tauri/icons/icon.ico" } },
+  "RT_GROUP_ICON": { "#1": { "0000": "../../packaging/icons/icon.ico" } },
   "RT_MANIFEST": {
     "#1": {
       "0409": {

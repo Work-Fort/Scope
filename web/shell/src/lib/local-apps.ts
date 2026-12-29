@@ -1,6 +1,6 @@
 /**
  * The desktop app's {@link AppLauncherBackend}: App Store Phase B on Local
- * WorkFort, through the `local_app_*` Tauri commands (`src-tauri/src/local/apps.rs`).
+ * WorkFort, through the `local_app_*` commands of the app (`go/scope/internal/local/apps`).
  */
 import type { CatalogApp } from './app-catalog';
 import {
@@ -15,9 +15,7 @@ import { isDesktopApp } from './mobile';
 
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
-const tauriInvoke: Invoke = invokeHost;
-
-/** Tauri rejects with the command's error string: make it an `Error`. */
+/** The host rejects with the command's error string: make it an `Error`. */
 function wrap(invoke: Invoke): Invoke {
   return async (cmd, args) => {
     try {
@@ -33,7 +31,7 @@ export function installSpec(app: CatalogApp) {
   return { name: app.name, label: app.label, version: app.version, container: app.container };
 }
 
-/** Only values the user filled in; empty secrets are generated or kept by Rust. */
+/** Only values the user filled in; empty secrets are generated or kept by the app. */
 export function installInputs(app: CatalogApp, inputs: DeployInputs) {
   const env: Record<string, string> = {};
   for (const e of app.container.env) {
@@ -48,7 +46,7 @@ export function installInputs(app: CatalogApp, inputs: DeployInputs) {
   return { env, binds };
 }
 
-export function createLocalAppBackend(invoke: Invoke = tauriInvoke): AppLauncherBackend {
+export function createLocalAppBackend(invoke: Invoke = invokeHost): AppLauncherBackend {
   const call = wrap(invoke);
   return {
     launch: (app, inputs) =>

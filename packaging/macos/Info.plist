@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key><string>en</string>
 	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<!-- As in the Tauri app: it has the same permissions, sign-ins and place in Applications. -->
+	<!-- The ID must stay: permissions, sign-ins and the place in Applications belong to it. -->
 	<key>CFBundleIdentifier</key><string>com.workfort.app</string>
 	<key>CFBundleName</key><string>WorkFort</string>
 	<key>CFBundleDisplayName</key><string>WorkFort</string>

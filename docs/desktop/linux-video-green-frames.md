@@ -4,7 +4,7 @@ Status: mitigated in the app (on by default), #scope#1025, #sharkfin#2112.
 
 ## Symptom
 
-In WorkFort Desktop on Linux (Tauri + WebKitGTK), H.264 MP4 attachments play
+In WorkFort Desktop on Linux (WebKitGTK), H.264 MP4 attachments play
 as a solid green picture while audio and the timeline run. Seen with 1080x1920
 portrait (#scope#1025) and, after the first fix, 1920x1080 landscape next to a
 portrait clip that rendered (#sharkfin#2112). The same files play in the
@@ -35,7 +35,7 @@ v0.46.0 and v0.49.1 still showed green.
 
 ## Fix (app side)
 
-`src-tauri/src/linux_video.rs`, run first in `run()` on Linux, sets these
+`go/scope/internal/webview/video_linux.go` sets these
 before the webview (and its web process, which inherits the environment)
 starts, so no GPU memory is left on the video path:
 
@@ -60,9 +60,7 @@ DMA-BUF renderer and GPU compositing.
 Cost: video is decoded and colour-converted on the CPU. A 1080p30 H.264 clip
 is a fraction of one core with `avdec_h264`; several players on a page add up.
 
-Other paths checked: the media proxy (`src-tauri/src/media_proxy.rs`) serves
-each Range request independently (a concurrent multi-range test covers it), and
-a truncated stream would stall rather than show green with a running timeline.
+Other paths checked: a truncated stream would stall rather than show green with a running timeline.
 The AUR package depends on `gst-plugins-base`, `gst-plugins-good` (`qtdemux`)
 and `gst-libav` (`avdec_h264`), which is all the software path needs.
 
@@ -77,10 +75,5 @@ and `gst-libav` (`avdec_h264`), which is all the software path needs.
 
 ## Checking a clip
 
-The unit tests decode a synthetic stream in three concurrent pipelines with
-the app's environment and fail on a solid green frame or a plugged hardware
-decoder. To run the same check on a real clip (keep it out of the repo):
-
-```sh
-WORKFORT_GREEN_TEST_CLIP=/tmp/clip.mp4 cargo test --lib linux_video -- --nocapture
-```
+`go/scope/internal/webview/linux_guards_test.go` checks the environment above. The decoding of a clip isn't tested any
+more: play one in WorkFort, once as it is and once with `WORKFORT_LINUX_HW_VIDEO=1`.

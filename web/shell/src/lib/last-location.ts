@@ -4,8 +4,8 @@
  * next launch opens there instead of the first service.
  *
  * - Stored in the shell's settings (`shell-storage.ts`, `wf-last-location-v1`) on every platform, and in
- *   the Tauri app also in a crash-safe file (`last-location.json`, written with
- *   an atomic rename by `src-tauri/src/last_location.rs`): WebKitGTK hard exits
+ *   the desktop app also in a crash-safe file (`last-location.json`, written with
+ *   an atomic rename): WebKitGTK hard exits
  *   and Android process kills can drop `localStorage` writes.
  * - Only shallow state is kept: one-shot jump parameters (`seq`, `message_id`,
  *   `messageId`, `install`) are stripped, so a restart never replays a jump to
@@ -116,7 +116,7 @@ export function savedSubRoute(fort: string): string | null {
 }
 
 /**
- * Loads the saved location before the app renders. In the Tauri app the
+ * Loads the saved location before the app renders. In the desktop app the
  * crash-safe file is read too (with a short timeout); the newer value wins.
  */
 export async function hydrateLastLocation(timeoutMs = 1500): Promise<void> {
@@ -141,7 +141,7 @@ function store(next: LastLocation | null): void {
     if (next) shellStorage.setItem(LAST_LOCATION_STORAGE_KEY, JSON.stringify(next));
     else shellStorage.removeItem(LAST_LOCATION_STORAGE_KEY);
   } catch {
-    // Storage full or disabled: the Tauri file still has it.
+    // Storage full or disabled: the app's file still has it.
   }
   if (hostHas('set_last_location')) {
     const value = next ?? { version: 1, lastFort: '', perFort: {}, updatedAt: Date.now() };

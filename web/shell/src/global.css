@@ -1181,13 +1181,6 @@ void-nav-bar {
   white-space: nowrap;
 }
 
-/* Undecorated Tauri desktop window: the top bar is the drag handle
-   (see lib/drag-region.ts). Don't select text while dragging. */
-[data-tauri-drag-region] {
-  -webkit-user-select: none;
-  user-select: none;
-}
-
 /* --- Settings > Theme --- */
 .theme-settings {
   display: flex;

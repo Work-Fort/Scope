@@ -19,30 +19,35 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '../../..');
 const INVENTORY = 'docs/service-calls.json';
-const SOURCES = ['crates', 'src-tauri/src', 'src-tauri/gen/android/app/src/main', 'web/shell/src'];
-const SKIP_DIR = new Set(['node_modules', 'target', 'dist', 'build', 'design']);
-const SKIP_FILE = /(^|\/)(tests?|.*_tests)\.rs$|\.(test|fixture)\.tsx?$|(^|\/)test-[^/]*\.tsx?$|\.d\.ts$/;
+const SOURCES = ['go/scope/internal', 'go/scope/cmd', 'android/app/src/main', 'web/shell/src'];
+const SKIP_DIR = new Set(['node_modules', 'dist', 'build', 'design', 'testdata', 'testfort']);
+const SKIP_FILE = /_test\.go$|\.(test|fixture)\.tsx?$|(^|\/)test-[^/]*\.tsx?$|\.d\.ts$/;
 
 // What makes a request, or names the endpoint for a helper that does.
 // In TypeScript the helpers have their own pattern: `call` and `read` are common names.
 const TS_HELPERS =
   /(?<![\w.])(?:safeFetch|refetch|request|call|read|ask|askPylon|getJson|fetchList|fetchEntity|postRead|send)(?:<[^()]*?>)?\((?!\))/g;
+const GO_HELPERS = [
+  /\.(?:call|ask|get|read|do|send)\((?=ctx,|http\.Method)/g,
+  /(?<![\w.])(?:call|send)\((?=ctx,)/g,
+  /\.(?:pylon|ask)\((?=w, r, fort,)/g,
+];
 /** Files where a helper's name means something else, such as a command of the desktop app. */
 const NO_HELPERS = new Set([
+  'go/scope/internal/devicebridge/tunnel.go', // frames for the open connection
+  'go/scope/internal/local/stack/client.go', // the container engine's API
+  'go/scope/internal/sudoapproval/notifier_linux.go', // D-Bus
   'web/shell/src/access/bundle-save.ts',
   'web/shell/src/components/theme-settings.tsx',
   'web/shell/src/lib/local-apps.ts',
 ]);
 const PATTERNS = {
-  rs: [
-    /\.send\((?=\))/g,
-    /\bconnect_async\w*\(/g,
-    /\b(?:request_with_bearer|proxy_with_refresh)\(/g,
-    /\bhive\s*\.\s*(?:get|post|put|send)\(/g,
-    /\bself\.call\(/g,
-    /(?<![\w.])send\(/g,
-    /\breqwest::get\(/g,
-    /\.route\(/g,
+  go: [
+    /\.Do\((?!func\b)/g, // sync.Once's takes a func
+    /\.RoundTrip\(/g,
+    /\.DialContext\(/g,
+    /\.(?:Call|CallFort|Dial)\((?=ctx,|dialing,)/g,
+    ...GO_HELPERS,
   ],
   ts: [
     /(?<![\w.])(?:window\.|globalThis\.)?fetch\(/g,
@@ -53,16 +58,20 @@ const PATTERNS = {
   kt: [/\bnewWebSocket\(/g, /\bnewCall\(/g, /\bopenConnection\(/g],
 };
 
+/** Where the BFF routes, and how: `case "/x"`, a prefix that is cut off, or a pattern of a ServeMux. */
+const ROUTER = /internal\/server\/(server|fort|metrics)\.go$/;
+const ROUTES = /(?:\bcase |\brest == |\bCutPrefix\((?:p|rest), |\bsegment\(p, |\bHandleFunc\()"([^"\n]*\/[^"\n]*|services|session|theme|ceremony-origins)"/g;
+
 /** Blanks comments, and strings too for `code`, keeping every offset. */
 function mask(text, lang) {
   const blank = (s) => s.replace(/[^\n]/g, ' ');
   const token =
-    lang === 'rs'
-      ? /\/\/[^\n]*|\/\*[\s\S]*?\*\/|r(#+)"[\s\S]*?"\1|r"[^"]*"|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])'/g
+    lang === 'go'
+      ? /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`]*`/g
       : /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g;
   return {
     source: text.replace(token, (t) => (t.startsWith('//') || t.startsWith('/*') ? blank(t) : t)),
-    code: text.replace(token, (t) => (t[0] === '`' ? t : blank(t))),
+    code: text.replace(token, (t) => (t[0] === '`' && lang !== 'go' ? t : blank(t))),
   };
 }
 
@@ -88,31 +97,38 @@ function around(before, lang) {
   const names =
     lang === 'ts'
       ? /^(?:export )?(?:async )?(?:const|function|class) (\w+)|\bfunction (\w+)/gm
-      : /\bfun? (\w+)|\bfn (\w+)/g;
+      : lang === 'go'
+        ? /^func (?:\([^)]*\) )?(\w+)/gm
+        : /\bfun (\w+)/g;
   const last = [...before.matchAll(names)].at(-1);
   return last ? (last[1] ?? last[2]) : '';
 }
 
 /** The calls in one file, as stable text without line numbers. */
 function callsIn(file, text) {
-  const lang = file.endsWith('.rs') ? 'rs' : file.endsWith('.kt') ? 'kt' : 'ts';
-  if (lang === 'rs') text = text.replace(/#\[cfg\(test\)\]\s*mod \w+ \{[\s\S]*$/, '');
+  const lang = file.endsWith('.go') ? 'go' : file.endsWith('.kt') ? 'kt' : 'ts';
   const { source, code } = mask(text, lang);
   const found = [];
+  if (lang === 'go' && ROUTER.test(file)) {
+    for (const m of source.matchAll(ROUTES)) {
+      found.push({ file, call: `route "${m[1]}"`, line: source.slice(0, m.index).split('\n').length });
+    }
+  }
   for (const pattern of PATTERNS[lang]) {
-    if (pattern === TS_HELPERS && NO_HELPERS.has(file)) continue;
+    if ((pattern === TS_HELPERS || GO_HELPERS.includes(pattern)) && NO_HELPERS.has(file)) continue;
     for (const m of code.matchAll(pattern)) {
       const before = code.slice(0, m.index);
       // A definition, not a call.
-      if (/\b(?:fn|function)\s+$/.test(before)) continue;
+      if (/\b(?:func|function)\s+$/.test(before)) continue;
       const open = m.index + m[0].length - 1;
       // Without the options, so that a new header or timeout is no new call.
       const inner = args(source, code, open)
         .filter((a) => a && !a.startsWith('{'))
         .slice(0, 3)
         .map((a) => (a.length > 90 ? `${a.slice(0, 90)}…` : a));
+      if (inner[1] === '"unix"') continue; // a socket of this machine
       const name = m[0].slice(0, -1).replace(/\s+/g, '');
-      const call = name === '.route' ? `route ${inner[0]}` : `${around(before, lang)}: ${name}(${inner.join(', ')})`;
+      const call = `${around(before, lang)}: ${name}(${inner.join(', ')})`;
       found.push({ file, call, line: before.split('\n').length });
     }
   }
@@ -126,7 +142,7 @@ function sources(root) {
       const rel = `${dir}/${e.name}`;
       if (e.isDirectory()) {
         if (!SKIP_DIR.has(e.name)) walk(rel);
-      } else if (/\.(rs|tsx?|kt)$/.test(e.name) && !SKIP_FILE.test(rel)) out.push(rel);
+      } else if (/\.(go|tsx?|kt)$/.test(e.name) && !SKIP_FILE.test(rel)) out.push(rel);
     }
   };
   SOURCES.forEach(walk);
@@ -178,11 +194,14 @@ function problems(found, inventory, read) {
 function selfTest() {
   const assert = require('node:assert/strict');
   const ts = 'const a = 1;\n// fetch(ignored)\nasync function load() {\n  return fetch(`/forts/${f}/api/flow/v1/x`, {\n    method: "POST" });\n}\n';
-  const rs = 'async fn go() {\n  client.get(url).send().await;\n}\nfn app() { r.route(\n  "/api/x",\n  get(h)) }\n#[cfg(test)]\nmod tests { fn t() { c.send() } }\n';
+  const go =
+    'package x\n\nfunc (c *C) load(ctx context.Context) {\n\t// c.http.Do(ignored)\n\tonce.Do(func() {})\n\tc.http.Do(req)\n\tc.call(ctx, http.MethodGet, "/v1/x", nil)\n' +
+    '\td.DialContext(ctx, "unix", path)\n}\n\nfunc call(ctx context.Context) {}\n\nfunc route() {\n\tswitch p {\n\tcase "/api/x":\n\t}\n}\n';
   const inTs = callsIn('a.ts', ts);
   assert.deepEqual(inTs.map((c) => c.call), ['load: fetch(`/forts/${f}/api/flow/v1/x`)']);
-  const inRs = callsIn('a.rs', rs);
-  assert.deepEqual(inRs.map((c) => c.call), ['go: .send()', 'route "/api/x"']);
+  const calls = ['load: .Do(req)', 'load: .call(ctx, http.MethodGet, "/v1/x")'];
+  assert.deepEqual(callsIn('a.go', go).map((c) => c.call), calls);
+  assert.deepEqual(callsIn('internal/server/fort.go', go).map((c) => c.call), [...calls, 'route "/api/x"']);
   const read = () => 'use FooResponse;';
   const { file, call } = inTs[0];
   const run = (calls, gaps = {}) => problems(inTs, { calls, gaps }, read);

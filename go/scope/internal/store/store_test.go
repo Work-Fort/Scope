@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,28 +25,6 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
-}
-
-// TestMigrationsAreTheRustOnes: both implementations open the same databases.
-func TestMigrationsAreTheRustOnes(t *testing.T) {
-	const rust = "../../../../crates/scope-core/migrations"
-	if _, err := os.Stat(rust); err != nil {
-		t.Skip("not in the Scope repository")
-	}
-	files := func(f fs.FS) map[string]string {
-		out := map[string]string{}
-		fs.WalkDir(f, ".", func(p string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				out[p] = string(must(fs.ReadFile(f, p)))
-			}
-			return err
-		})
-		return out
-	}
-	ours, theirs := files(must(fs.Sub(migrations, "migrations"))), files(os.DirFS(rust))
-	if len(ours) == 0 || !reflect.DeepEqual(ours, theirs) {
-		t.Errorf("%d files here, %d in %s, or their text differs: copy them again", len(ours), len(theirs), rust)
-	}
 }
 
 func TestSQLite(t *testing.T) {

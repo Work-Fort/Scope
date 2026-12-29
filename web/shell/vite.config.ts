@@ -4,9 +4,6 @@ import UnoCSS from 'unocss/vite';
 import { federation } from '@module-federation/vite';
 import { buildInfoDefines } from './build-info';
 
-// https://v2.tauri.app/start/frontend/vite/
-const host = process.env.TAURI_DEV_HOST;
-
 /**
  * Grammars of @voidable/highlight that aren't under MIT, Apache-2.0 or BSD (its
  * THIRD-PARTY.txt): the app is built without them, and src/sudo/spans.ts never asks for them.
@@ -50,17 +47,9 @@ export default defineConfig({
   // The sudo window's highlighter (src/sudo/highlight-worker.ts) loads one language at a time.
   worker: { format: 'es', plugins: () => [leaveOutGrammars()] },
   optimizeDeps: { include: ['@voidable/highlight/tokenize'] },
-  // Vite options tailored for Tauri development
   clearScreen: false,
   server: {
-    // Listen on all interfaces for Tauri mobile dev
-    host: host || false,
     port: 5173,
     strictPort: true,
-    hmr: host ? { protocol: 'ws', host } : undefined,
-    watch: {
-      // Tell Vite to ignore watching `src-tauri`
-      ignored: ['**/src-tauri/**'],
-    },
   },
 });

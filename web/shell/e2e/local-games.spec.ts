@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Playing Arcade games on Local WorkFort, in the desktop shell with the Tauri
- * IPC and Pylon mocked: the browser check before the first game, what the
+ * Playing Arcade games on Local WorkFort, in the desktop shell with the app's
+ * commands and Pylon mocked: the browser check before the first game, what the
  * player reads when a browser fails, and versions that can't open games. Set
  * `ARCADE_SHOTS=<dir>` to save review screenshots.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { answerPromoted } from '../src/lib/arcade.fixture';
-import { installTauriMock } from './harness';
+import { installHostMock } from './harness';
 
 const SHOTS = process.env.ARCADE_SHOTS;
 const API = '/forts/local/api';
@@ -29,25 +29,14 @@ interface Games {
 /** Answers `local_games` and records what opens where. */
 function mockGames(games: unknown): void {
   const w = window as any;
-  const invoke = w.__TAURI_INTERNALS__.invoke;
   w.__opened = [] as string[][];
-  w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-    if (cmd === 'local_games') {
+  Object.assign(w.__host.commands, {
+    local_games: () => {
       if (typeof games === 'string') throw games;
       return games;
-    }
-    if (cmd === 'local_open_game') return void w.__opened.push([args.url, args.browser]);
-    // Rust sends everything but reads: XHR passes the fetch shim by.
-    if (cmd === 'proxy_http') {
-      return new Promise((resolve) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open(args.method, args.path);
-        xhr.onload = () => resolve({ status: xhr.status, content_type: 'application/json', body: xhr.responseText });
-        xhr.send(args.body);
-      });
-    }
-    return invoke(cmd, args);
-  };
+    },
+    local_open_game: ({ url, browser }: any) => void w.__opened.push([url, browser]),
+  });
 }
 
 const opened = (page: Page) => page.evaluate(() => (window as any).__opened as string[][]);
@@ -56,7 +45,7 @@ const opened = (page: Page) => page.evaluate(() => (window as any).__opened as s
 async function openArcade(page: Page, theme: string, games: Games | string, verdict: (browser: string) => object) {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
-  await page.addInitScript(installTauriMock);
+  await page.addInitScript(installHostMock);
   const answer = typeof games === 'string' ? games : { ...games, port: games.ready ? PORT : null, listen_port: 17000 };
   await page.addInitScript(mockGames, answer);
   await page.routeWebSocket(/\/ws\/shell$/, () => {});

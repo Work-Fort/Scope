@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package sudoapprover is the root service for sudo requests that an admin approves at the
-// machine (Linux only), and the wrapper that agent accounts ask it with. It is the Go port
-// of crates/sudo-approver: the socket protocol, the config, the job files and everything
-// in the state folder are the same, so either can take over from the other.
+// machine (Linux only), and the wrapper that agent accounts ask it with. The
+// socket protocol, the config, the job files and everything in the state folder are those of
+// the Rust service that it replaced, so an update keeps devices, jobs and open requests.
 //
 // What the security rests on:
 //   - The caller is whoever the kernel says is at the other end of the socket

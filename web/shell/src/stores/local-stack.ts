@@ -4,7 +4,7 @@ import {
   applyLocalStackUpdates,
   getLocalStackUpdates,
   isDesktopApp,
-  listenTauri,
+  listenHost,
   type LocalStackComponent,
   type LocalStackProgress,
   type LocalStackUpdates,
@@ -16,7 +16,7 @@ import { addToast } from './toasts';
 import { shellStorage } from '../lib/shell-storage';
 
 /**
- * Local WorkFort stack & runtime updates (#scope#1356): what Rust's
+ * Local WorkFort stack & runtime updates (#scope#1356): what the app's
  * `get_local_stack_updates` reports, the floating "updates are ready" card,
  * and the 1-click "Update containers" run with its per-step progress.
  * Desktop only; `updates` stays `null` in the browser and on Android.
@@ -173,7 +173,7 @@ function syncBanner(u: LocalStackUpdates | null, applying: boolean): void {
   );
 }
 
-/** Applies a report from Rust. */
+/** Applies a report from the app. */
 export function applyUpdatesState(u: LocalStackUpdates | null): void {
   patch({ updates: u });
   // No card while a run is going or its question is open.
@@ -246,14 +246,14 @@ export function cancelConfirm(): void {
 
 /**
  * Desktop only: checks shortly after start and follows update progress.
- * Rust answers without touching any engine when Local WorkFort isn't set up.
+ * The app answers without touching any engine when Local WorkFort isn't set up.
  */
 export function startLocalStackUpdates(delayMs = STARTUP_CHECK_DELAY_MS): () => void {
   if (!isDesktopApp()) return () => {};
   let disposed = false;
   let unlisten: (() => void) | undefined;
   const timer = setTimeout(() => void refresh(), delayMs);
-  void listenTauri<LocalStackProgress>(LOCAL_UPDATE_PROGRESS_EVENT, recordProgress).then((fn) => {
+  void listenHost<LocalStackProgress>(LOCAL_UPDATE_PROGRESS_EVENT, recordProgress).then((fn) => {
     if (disposed) fn();
     else unlisten = fn;
   });

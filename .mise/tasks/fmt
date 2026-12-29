@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Format Rust code"
+#MISE description="Format Go code"
 set -euo pipefail
 
-cargo fmt --all
+gofmt -w go/scope go/demo-fort go/frontend

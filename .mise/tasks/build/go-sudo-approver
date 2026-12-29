@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the sudo approval service and its wrapper for this Linux machine; with a folder as argument only the programs go there, else a tarball to dist/go (packaging/README.md)"
+set -euo pipefail
+
+[ "$(uname -s)" = Linux ] || { echo "the sudo approval service is for Linux only" >&2; exit 1; }
+source packaging/version.sh
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+bins=${1:-$work/bin}
+mkdir -p "$bins"
+bins=$(realpath "$bins")
+# cgo is a must: without it the service can't look up accounts from LDAP or SSSD, and refuses
+# to look any up. So no cross-compiling, no static program and no tag osusergo.
+(cd go/scope && CGO_ENABLED=1 GOFLAGS='' go build -trimpath -buildmode=pie -ldflags "-s -w" -o "$bins/" \
+  ./cmd/workfort-sudo-approver ./cmd/workfort-sudo-approve)
+bash .mise/tasks/check/go-sudo-approver "$bins/workfort-sudo-approver" "$bins/workfort-sudo-approve"
+[ $# -eq 0 ] || exit 0
+
+# Laid out as in the Arch package.
+name=workfort-sudo-approver-linux-$(go env GOARCH)
+dir=$work/$name
+for bin in workfort-sudo-approver workfort-sudo-approve; do
+  install -Dm755 "$bins/$bin" "$dir/usr/bin/$bin"
+done
+install -Dm644 packaging/sudo-approver/workfort-sudo-approver.service "$dir/usr/lib/systemd/system/workfort-sudo-approver.service"
+install -Dm644 packaging/sudo-approver/sudo-approver.example.toml "$dir/usr/share/doc/workfort/sudo-approver.example.toml"
+install -Dm644 docs/sudo-approver.md "$dir/usr/share/doc/workfort/sudo-approver.md"
+tar -C "$work" --owner=0 --group=0 -cJf "$out/$name.tar.xz" "$name"
+echo "Built $out/$name.tar.xz"

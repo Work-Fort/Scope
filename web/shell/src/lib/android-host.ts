@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * `window.WorkFortAndroid` on a loopback host: what the Android app's Kotlin side
- * offers the shell, over the host's commands. The Tauri app injects an object of
- * the same shape as a JavaScript interface; this one has no native object behind
- * it, so the host checks every call (`docs/frontend/host-bridge.md`).
+ * offers the shell, over the host's commands. It has no native object behind it, so the host checks
+ * every call (`docs/frontend/host-bridge.md`).
  *
  * The shell reads it synchronously. So the phone's state is loaded once before
  * the shell starts, and Android sends every later change as an event.
  *
- * Tokens stay native: the calls that hand them over in the Tauri app do nothing.
+ * Tokens stay native: the calls that would hand them over do nothing.
  */
 import { hostHas, invokeHost, loopbackHost } from './host';
 import type { AndroidSoundBridge } from './android-sounds';

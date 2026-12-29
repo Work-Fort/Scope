@@ -53,36 +53,6 @@ jobs:
       - name: Reject a call or BFF route without a Proto type
         run: node .mise/tasks/check/service-calls
 
-  sudo-approver:
-    name: Sudo approval service
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.94.0"
-          components: clippy
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: sudo-approver-${{ hashFiles('Cargo.lock') }}
-          restore-keys: sudo-approver-
-      - name: clippy
-        run: cargo clippy --locked -p sudo-approver --all-targets -- -D warnings
-      # Hosted runners let everyone change programs in here, and the service
-      # rightly refuses to run a job on such a machine.
-      - name: Let only root change the folders in PATH
-        run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
-      - name: cargo test
-        run: cargo test --locked -p sudo-approver
-      - name: Test it as root with real accounts and sudo
-        env:
-          SUDO_APPROVER_THROWAWAY: "1"
-        run: bash .mise/tasks/test-sudo-approver-root
-
   go-sudo-approver:
     name: Go sudo approval service
     runs-on: ubuntu-latest
@@ -93,23 +63,11 @@ jobs:
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.94.0"
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: go-sudo-approver-${{ hashFiles('Cargo.lock') }}
-          restore-keys: go-sudo-approver-
-      # As in the job sudo-approver.
+      # Hosted runners let everyone change programs in here, and the service
+      # rightly refuses to run a job on such a machine.
       - name: Let only root change the folders in PATH
         run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
-      - name: Test it with the Rust service and wrapper
-        run: bash .mise/tasks/test-go-sudo-approver-interop
-      - name: Test it as root with real accounts and sudo, alone and mixed with the Rust programs
+      - name: Test it as root with real accounts and sudo
         env:
           SUDO_APPROVER_THROWAWAY: "1"
         run: bash .mise/tasks/test-go-sudo-approver-root
@@ -138,111 +96,29 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cache/aur-build/cargo
-            ~/.cache/aur-build/pnpm
-          key: aur-build-${{ hashFiles('Cargo.lock', 'web/pnpm-lock.yaml') }}
+          path: ~/.cache/aur-build/pnpm
+          key: aur-build-${{ hashFiles('web/pnpm-lock.yaml') }}
           restore-keys: aur-build-
       - name: makepkg build, install and check files
-        run: |
-          AUR_CARGO_CACHE="$HOME/.cache/aur-build/cargo" \
-          AUR_PNPM_CACHE="$HOME/.cache/aur-build/pnpm" \
-            ./aur/test-build.sh
-
-  desktop-check:
-    name: Desktop check (${{ matrix.name }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # One macOS runner covers both architectures: tests run natively on
-          # Apple Silicon and Intel macOS is cross-compiled (check only), so
-          # the job only waits for a single scarce macOS runner.
-          - name: macos
-            runner: blacksmith-6vcpu-macos-15
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-            test_target: aarch64-apple-darwin
-            check_target: x86_64-apple-darwin
-          - name: windows
-            runner: windows-latest
-            targets: x86_64-pc-windows-msvc
-            test_target: x86_64-pc-windows-msvc
-            check_target: ""
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.94.0"
-          targets: ${{ matrix.targets }}
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: web/package.json
-      - uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: desktop-check-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: desktop-check-${{ matrix.name }}-
-      # `tauri::generate_context!` embeds web/shell/dist.
-      - name: Build web shell
-        shell: bash
-        run: |
-          pnpm --dir web install --frozen-lockfile
-          pnpm --dir web/shell build
-      - name: cargo test (src-tauri and hardware-key, ${{ matrix.test_target }})
-        shell: bash
-        run: cargo test --locked -p workfort -p hardware-key --target "${{ matrix.test_target }}"
-      - name: cargo check --tests (src-tauri, ${{ matrix.check_target }})
-        if: matrix.check_target != ''
-        shell: bash
-        run: cargo check --locked --tests -p workfort --target "${{ matrix.check_target }}"
+        run: AUR_PNPM_CACHE="$HOME/.cache/aur-build/pnpm" ./aur/test-build.sh
 
   container-engines:
     name: Container engine tests (Docker and Podman)
     runs-on: ubuntu-latest
-    env:
-      ENGINE_TESTS: cargo test --locked -p workfort --lib -- --ignored --nocapture --test-threads=1 local::bollard_engine::tests::real_engine_
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/setup-go@v5
         with:
-          toolchain: "1.94.0"
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: container-engines-${{ hashFiles('Cargo.lock') }}
-          restore-keys: container-engines-
-      - name: Install the desktop app's build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
-          # `tauri::generate_context!` embeds web/shell/dist, which these tests don't use.
-          mkdir -p web/shell/dist
-          echo '<!doctype html>' > web/shell/dist/index.html
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
       - name: Docker
         run: |
           docker version
-          WORKFORT_TEST_ENGINE=unix:///var/run/docker.sock $ENGINE_TESTS
+          bash .mise/tasks/test-local-engine docker
       - name: Rootless Podman
         run: |
           podman version
-          socket="$RUNNER_TEMP/podman.sock"
-          podman system service --time=0 "unix://$socket" &
-          trap 'kill %1' EXIT
-          for _ in $(seq 50); do [ -S "$socket" ] && break; sleep 0.2; done
-          WORKFORT_TEST_ENGINE="unix://$socket" $ENGINE_TESTS
+          bash .mise/tasks/test-local-engine podman
 
   go-scope:
     name: Go core and web server
@@ -253,25 +129,10 @@ jobs:
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.94.0"
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: go-scope-${{ hashFiles('Cargo.lock') }}
-          restore-keys: go-scope-
-      - name: Build the Rust scope-server to compare with
-        run: cargo build --locked -p scope-server
-      # As in the job sudo-approver.
+      # As in the job go-sudo-approver.
       - name: Let only root change the folders in PATH
         run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
       - name: go vet and go test -race
-        env:
-          SCOPE_RUST_SERVER: ${{ github.workspace }}/target/debug/scope-server
         run: bash .mise/tasks/test-go-scope
       - name: Demo fort for the store pictures
         run: bash .mise/tasks/test-demo-fort
@@ -306,6 +167,9 @@ jobs:
       - name: Isolation tests in real windows
         shell: bash
         run: ${{ runner.os == 'Linux' && 'dbus-run-session --' || '' }} bash .mise/tasks/test-go-desktop -v
+      - name: ATK key-listener guard
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bash .mise/tasks/test-atk-guard
       - name: Build the application
         shell: bash
         working-directory: go/scope
@@ -342,6 +206,9 @@ jobs:
 
   go-packages:
     name: Go packages
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/go-packages.yml
 
   web-shell:

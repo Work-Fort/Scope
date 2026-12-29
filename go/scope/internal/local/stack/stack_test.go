@@ -3,7 +3,6 @@
 package stack
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,16 +15,6 @@ import (
 )
 
 func ptr[T any](v T) *T { return &v }
-
-func TestTheManifestIsTheOneOfTheRustApp(t *testing.T) {
-	want, err := os.ReadFile("../../../../../src-tauri/local-stack.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(want, manifestJSON) {
-		t.Fatal("copy src-tauri/local-stack.json to go/scope/internal/local/stack/local-stack.json")
-	}
-}
 
 func manifest(t *testing.T) *Manifest {
 	t.Helper()

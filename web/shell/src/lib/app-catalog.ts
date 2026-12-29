@@ -157,7 +157,7 @@ function optVersion(o: Obj, key: string, path: string): string | undefined {
 /**
  * True for an OCI image pinned to a version tag, a digest, or both
  * (`repo:tag@sha256:…`). `:latest` needs a digest. Same rules as
- * `validate_image` in src-tauri/src/local/apps.rs.
+ * `validate_image` in go/scope/internal/local/apps.
  */
 export function isPinnedImage(image: string): boolean {
   if (/\s/.test(image)) return false;

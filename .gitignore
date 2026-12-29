@@ -1,5 +1,4 @@
 /build/
-/target/
 third_party/
 .superpowers/
 node_modules/
@@ -7,7 +6,6 @@ node_modules/
 /.mcp.json
 /*.png
 /screenshots/
-crates/scope-core/sqlite::memory:*
 .claude/worktrees/
 .nexus/
 .sharkfin/

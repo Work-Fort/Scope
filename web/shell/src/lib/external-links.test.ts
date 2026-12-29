@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { installExternalLinkHandler, installFileLinkHandler, linkLeavingApp } from './mobile';
 
-const app = { href: 'http://tauri.localhost/forts/default/chat', protocol: 'http:', host: 'tauri.localhost' };
+const app = { href: 'http://app.localhost/forts/default/chat', protocol: 'http:', host: 'app.localhost' };
 const media = 'http://127.0.0.1:4567/forts/default/api/sharkfin/media/att_1?exp=1&disp=attachment&sig=a';
 
 describe('linkLeavingApp', () => {
@@ -9,9 +9,9 @@ describe('linkLeavingApp', () => {
     for (const href of [
       '/forts/default/chat',
       '#top',
-      'http://tauri.localhost/x?y=1',
+      'http://app.localhost/x?y=1',
       'about:blank',
-      'blob:http://tauri.localhost/2b5a7f9e',
+      'blob:http://app.localhost/2b5a7f9e',
       'javascript:void(0)',
       'http://[bad',
     ]) {
@@ -19,13 +19,13 @@ describe('linkLeavingApp', () => {
     }
   });
 
-  it('reports everything else for Rust to decide', () => {
+  it('reports everything else for the app to decide', () => {
     for (const href of [
       'https://example.com/a?b=1',
       'http://example.com/',
       'mailto:someone@example.com',
-      'https://tauri.localhost/x',
-      'http://tauri.localhost:8080/',
+      'https://app.localhost/x',
+      'http://app.localhost:8080/',
       media,
       'file:///etc/passwd',
       'data:text/html,x',
@@ -76,7 +76,7 @@ describe('installExternalLinkHandler', () => {
     return followed;
   }
 
-  it('hands clicked external links to Rust, with or without a new window', () => {
+  it('hands clicked external links to the app, with or without a new window', () => {
     expect(click('https://example.com/a', '_blank')).toBe(false);
     expect(click('https://example.com/b')).toBe(false);
     expect(click('mailto:a@example.com')).toBe(false);
@@ -93,7 +93,7 @@ describe('installExternalLinkHandler', () => {
     ]);
   });
 
-  it('hands media files and blocked schemes to Rust too, never to the WebView', () => {
+  it('hands media files and blocked schemes to the app too, never to the WebView', () => {
     expect(click(media, '_blank')).toBe(false);
     expect(click('file:///etc/passwd')).toBe(false);
     expect(open.mock.calls).toEqual([[media], ['file:///etc/passwd']]);

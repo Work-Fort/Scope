@@ -46,9 +46,9 @@ async function start(boot = {}, answers: Record<string, unknown> = {}) {
 const say = (name: string, detail: unknown) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
 describe('the Android app on a loopback host', () => {
-  it('has the bridge of the Tauri app, filled before the shell starts', async () => {
+  it('has its bridge, filled before the shell starts', async () => {
     const mobile = await start();
-    expect([mobile.isAndroid(), mobile.isTauriDesktop(), mobile.isTauriIos()]).toEqual([true, false, false]);
+    expect([mobile.isAndroid(), mobile.isDesktopApp()]).toEqual([true, false]);
     expect(mobile.getMobileServiceStatus()).toMatchObject({ running: true, connected: true });
     expect(mobile.syncAndroidHourCycle()).toBe('h23');
     expect([mobile.consumePendingRoute(), mobile.consumePendingRoute()]).toEqual(['/forts/a/chat', '']);

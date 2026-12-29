@@ -23,8 +23,8 @@ the listener that is running. GTK frees its list node and the snooper's
 
 ## Fix (app side)
 
-`src-tauri/csrc/atk_key_listener_guard.c`, installed from `run()` on Linux
-before the Tauri builder (after `gtk_init_check`):
+`go/scope/internal/webview/atk_guard_linux.c`, installed on Linux before the first
+window (after `gtk_init_check`):
 
 - wraps the `AtkUtilClass` `add_key_event_listener` /
   `remove_key_event_listener` vfuncs that GTK installs;
@@ -52,7 +52,7 @@ tools keep working.
   listener, and themselves from inside a nested dispatch. Without the guard the
   same program segfaults under `MALLOC_PERTURB_=165` and valgrind reports an
   invalid read.
-- `src-tauri/csrc/repro/run-repro.sh [trials] [seconds]`: end to end with a
+- `go/scope/internal/webview/testdata/repro/run-repro.sh [trials] [seconds]`: end to end with a
   private D-Bus session, at-spi bus launcher + registryd, `xdotool` key spam and
   a loop of short-lived AT-SPI clients (`atspi_flap.c`: event listener plus a
   synchronous keystroke listener, exits without deregistering), all under

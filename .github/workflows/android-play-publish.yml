@@ -64,7 +64,7 @@ jobs:
           RELEASE_STATUS: ${{ inputs.release_status || 'completed' }}
           RELEASE_NAME: ${{ inputs.release_name }}
         run: |
-          # Same version rule and versionCode as .mise/tasks/build/android-play.
+          # Same version rule and versionCode as .mise/tasks/build/go-android-play.
           if ! [[ $TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
             echo "::error::Run this on a release tag or set the tag input (vX.Y.Z, minor and patch below 1000)."
             exit 1
@@ -155,7 +155,7 @@ jobs:
       - name: Install the Android SDK packages
         run: |
           printf 'y\n%.0s' {1..50} | mise exec -- sdkmanager --sdk_root="$ANDROID_HOME" \
-            "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" > /dev/null
+            "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;27.0.12077973" > /dev/null
           test -d "$NDK_HOME"
           # The runner points these at its own, newer NDK.
           for name in ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT; do
@@ -179,7 +179,17 @@ jobs:
           WORKFORT_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
           WORKFORT_KEY_ALIAS: ${{ vars.UPLOAD_KEY_ALIAS }}
           WORKFORT_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
-        run: mise run build:android-play
+          # Which Firebase app wakes the app up. Not secret: every copy of the app shows them.
+          ORG_GRADLE_PROJECT_workfortFirebaseAppId: ${{ vars.FIREBASE_APP_ID }}
+          ORG_GRADLE_PROJECT_workfortFirebaseApiKey: ${{ vars.FIREBASE_API_KEY }}
+          ORG_GRADLE_PROJECT_workfortFirebaseProjectId: ${{ vars.FIREBASE_PROJECT_ID }}
+          ORG_GRADLE_PROJECT_workfortFirebaseSenderId: ${{ vars.FIREBASE_SENDER_ID }}
+        run: |
+          for name in AppId ApiKey ProjectId SenderId; do
+            value=ORG_GRADLE_PROJECT_workfortFirebase$name
+            [ -n "${!value}" ] || echo "::warning::$value is not set, so this version gets no push (docs/android-play-store.md)."
+          done
+          mise run build:go-android-play
 
       - name: Delete the upload keystore
         if: always()
@@ -187,21 +197,20 @@ jobs:
           keystore="$RUNNER_TEMP/upload.jks"
           [ ! -e "$keystore" ] || shred -u "$keystore" || rm -f "$keystore"
 
-      # After the build, which generates the Gradle files these need.
       - name: Android unit tests
-        run: mise run test-android-unit
+        run: mise run test-android-go
 
       - name: Create the checksums file
-        working-directory: build
+        working-directory: dist/go
         run: sha256sum workfort-play.aab workfort-play-mapping.txt | tee workfort-play-SHA256SUMS.txt
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-play-${{ needs.decide.outputs.tag }}
           path: |
-            build/workfort-play.aab
-            build/workfort-play-mapping.txt
-            build/workfort-play-SHA256SUMS.txt
+            dist/go/workfort-play.aab
+            dist/go/workfort-play-mapping.txt
+            dist/go/workfort-play-SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
 
@@ -221,7 +230,7 @@ jobs:
         with:
           serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
           packageName: app.workfort.android
-          releaseFile: build/workfort-play.aab
+          releaseFile: dist/go/workfort-play.aab
           track: internal
           status: ${{ needs.decide.outputs.release_status }}
           releaseName: ${{ needs.decide.outputs.release_name }}
@@ -242,5 +251,5 @@ jobs:
             echo "$found" >&2
             exit 1
           fi
-          gh release upload "$TAG" --clobber build/workfort-play.aab \
-            build/workfort-play-mapping.txt build/workfort-play-SHA256SUMS.txt
+          gh release upload "$TAG" --clobber dist/go/workfort-play.aab \
+            dist/go/workfort-play-mapping.txt dist/go/workfort-play-SHA256SUMS.txt

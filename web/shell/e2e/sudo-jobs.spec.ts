@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { installTauriMock } from './harness';
+import { installHostMock } from './harness';
 
 const NOW = Date.UTC(2026, 11, 25, 9, 0, 0);
 const at = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -35,7 +35,7 @@ function job(item: string, machine_id: string, job_name: string, over: object = 
   };
 }
 
-/** What Rust or Kotlin does, as far as the page can tell. */
+/** What the app does, as far as the page can tell. */
 function installFake({ items, android }: { items: FakeJob[]; android: boolean }): void {
   const w = window as any;
   const jobs = { loaded: true, items, failed: null, sending: [] as string[], not_sent: {} };
@@ -46,7 +46,7 @@ function installFake({ items, android }: { items: FakeJob[]; android: boolean })
   w.__offs = [];
   w.__loads = 0;
   w.__sudoChanged = () =>
-    android ? w.dispatchEvent(new Event('workfort:sudo-approvals')) : w.__tauriEmit('workfort://sudo-approvals', { open: 0, notices: 0 });
+    android ? w.dispatchEvent(new Event('workfort:sudo-approvals')) : w.__host.emit('workfort://sudo-approvals', { open: 0, notices: 0 });
   const show = (kind: string) => {
     s.view = { kind };
     setTimeout(w.__sudoChanged);
@@ -63,7 +63,7 @@ function installFake({ items, android }: { items: FakeJob[]; android: boolean })
     },
   };
   if (!android) {
-    w.__tauriCommands = commands;
+    Object.assign(w.__host.commands, commands);
     return;
   }
   w.WorkFortSudo = {
@@ -74,7 +74,7 @@ function installFake({ items, android }: { items: FakeJob[]; android: boolean })
 async function open(page: Page, items: FakeJob[], { android = false, scheme = 'dark' } = {}): Promise<void> {
   await page.clock.install({ time: NOW });
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
-  if (!android) await page.addInitScript(installTauriMock);
+  if (!android) await page.addInitScript(installHostMock);
   await page.addInitScript(installFake, { items, android });
   await page.setViewportSize(android ? { width: 390, height: 740 } : { width: 680, height: 620 });
   await page.goto(`/sudo-approval.html?theme=${scheme}`);

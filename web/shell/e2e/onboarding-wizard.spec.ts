@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The Local WorkFort onboarding wizard in a real browser, with the
- * Tauri commands, Flow and Hive replaced by fakes: every provider by
+ * app's commands, Flow and Hive replaced by fakes: every provider by
  * subscription and by API key, a found local
  * server, the proxy path, resume, and "already has a fort, no wizard".
  * Set `ONBOARDING_SCREENSHOTS=<dir>` to also save a screenshot of every screen.
  */
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import { installHostMock } from './harness';
 
 const SHOTS = process.env.ONBOARDING_SCREENSHOTS;
 const KEY = 'sk-e2e-SECRET-9f3a1c';
@@ -23,7 +24,7 @@ interface Mock {
 }
 
 interface Options {
-  mode?: 'tauri' | 'web';
+  mode?: 'desktop' | 'web';
   forts?: string[];
   /** How many times `local_init` fails with a connection error first. */
   initFailures?: number;
@@ -34,13 +35,9 @@ interface Options {
   hive?: HiveFake;
 }
 
-/** Tauri v2 IPC with the Local WorkFort commands the wizard calls; everything on `window.__wz`. */
-function installTauriMock(opts: { initFailures: number; engine: boolean; servers: unknown[]; keepers: boolean; kinds: string[] }): void {
+/** Answers the Local WorkFort commands the wizard calls; everything on `window.__wz`. */
+function mockLocalWorkFort(opts: { initFailures: number; engine: boolean; servers: unknown[]; keepers: boolean; kinds: string[] }): void {
   const w = window as any;
-  const nativeFetch = window.fetch.bind(window);
-  let next = 1;
-  const callbacks = new Map<number, (data: unknown) => unknown>();
-  const listeners = new Map<string, { eventId: number; handler: number }[]>();
   const saved = localStorage.getItem('__wz_state');
   const wz = (w.__wz = {
     calls: [] as { cmd: string; args: unknown }[],
@@ -64,125 +61,86 @@ function installTauriMock(opts: { initFailures: number; engine: boolean; servers
       ? null
       : 'No Docker or Podman was found. Install Docker Desktop, OrbStack, Colima or Podman Desktop, start it, and run the check again.',
   });
-  w.__TAURI_INTERNALS__ = {
-    metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
-    transformCallback(cb: (data: unknown) => unknown) {
-      const id = next++;
-      callbacks.set(id, cb);
-      return id;
-    },
-    unregisterCallback(id: number) {
-      callbacks.delete(id);
-    },
-    convertFileSrc: (path: string) => path,
-    async invoke(cmd: string, args: any) {
-      if (cmd.startsWith('local_')) wz.calls.push({ cmd, args });
-      switch (cmd) {
-        case 'plugin:event|listen': {
-          const eventId = next++;
-          const list = listeners.get(args.event) ?? [];
-          list.push({ eventId, handler: args.handler });
-          listeners.set(args.event, list);
-          return eventId;
+  const answer = async (cmd: string, args: any) => {
+    if (cmd.startsWith('local_')) wz.calls.push({ cmd, args });
+    switch (cmd) {
+      case 'check_oidc_session':
+        return { authenticated: true, identity: { role: 'admin' } };
+      case 'get_oidc_session':
+        return null;
+      case 'local_wizard_state_get':
+        return wz.state;
+      case 'local_wizard_state_set':
+        wz.state = args.state;
+        localStorage.setItem('__wz_state', JSON.stringify(args.state));
+        return null;
+      case 'local_preflight':
+        return report();
+      case 'local_init': {
+        w.__host.emit('local://boot-progress', { step: 'pull', status: 'running', message: 'Pulling images' });
+        if (wz.initFailures > 0) {
+          wz.initFailures -= 1;
+          throw 'pulling image: Get "https://ghcr.io/v2/": x509: certificate signed by unknown authority';
         }
-        case 'plugin:event|unlisten':
-          return null;
-        case 'get_ws_proxy_port':
-          return 0;
-        case 'get_media_proxy':
-          return { port: 9, secret: 'test' };
-        case 'check_oidc_session':
-          return { authenticated: true, identity: { role: 'admin' } };
-        case 'get_oidc_session':
-          return null;
-        case 'proxy_http': {
-          const res = await nativeFetch(args.path + (args.query ? `?${args.query}` : ''), {
-            method: args.method,
-            body: args.body,
-            headers: args.contentType ? { 'content-type': args.contentType } : {},
-          });
-          return { status: res.status, content_type: res.headers.get('content-type') ?? '', body: await res.text() };
-        }
-        case 'local_wizard_state_get':
-          return wz.state;
-        case 'local_wizard_state_set':
-          wz.state = args.state;
-          localStorage.setItem('__wz_state', JSON.stringify(args.state));
-          return null;
-        case 'local_preflight':
-          return report();
-        case 'local_init': {
-          for (const l of listeners.get('local://boot-progress') ?? []) {
-            callbacks.get(l.handler)?.({
-              event: 'local://boot-progress',
-              id: l.eventId,
-              payload: { step: 'pull', status: 'running', message: 'Pulling images' },
-            });
-          }
-          if (wz.initFailures > 0) {
-            wz.initFailures -= 1;
-            throw 'pulling image: Get "https://ghcr.io/v2/": x509: certificate signed by unknown authority';
-          }
-          wz.initialized = true;
-          localStorage.setItem('__wz_initialized', '1');
-          return { id: 'local' };
-        }
-        case 'local_start':
-          return { initialized: true, port_base: 16180, pylon_url: 'http://127.0.0.1:16180', services: [] };
-        case 'local_status':
-          return {
-            initialized: wz.initialized,
-            port_base: 16180,
-            pylon_url: null,
-            services: [],
-            keepers: opts.keepers
-              ? ['auth-keeper', 'login-keeper'].map((name) => ({ name, enabled: true, has_key: true, state: 'running', kinds: name === 'login-keeper' ? opts.kinds : [] }))
-              : [],
-          };
-        case 'local_download_tools': {
-          const byKind: Record<string, string[]> = { claude: ['claude', 'claude-agent-acp'], github_copilot: ['copilot'] };
-          const names = byKind[args.kind] ?? ['agy'];
-          return {
-            exit_code: 0,
-            outcome: {
-              ok: true,
-              interrupted: false,
-              network_problem: false,
-              tools: names.map((name) => ({ name, state: 'ok', ok: true })),
-            },
-          };
-        }
-        case 'start_provider_sign_in':
-          wz.calls.push({ cmd, args });
-          // The person is in the browser until the test ends it.
-          return new Promise((resolve) => {
-            w.__wzBrowser = resolve;
-          });
-        case 'cancel_provider_sign_in':
-          wz.calls.push({ cmd, args });
-          w.__wzBrowser?.({ status: 'cancelled' });
-          return null;
-        case 'local_scan_llm_servers':
-          return wz.servers;
-        case 'local_get_network_config':
-          return {
-            http_proxy: null,
-            https_proxy: null,
-            has_credentials: false,
-            no_proxy: null,
-            extra_ca_pem: null,
-            extra_ca_count: 0,
-          };
-        case 'local_apply_network_config':
-          return { config: { ...args.config, has_credentials: !!args.config.proxy_username, extra_ca_count: 0 }, pushed: [] };
-        case 'local_bootstrap_onboarding_agent':
-          return { agent_id: 'local-worker-onboarding', created: true, status: 'waking' };
-        default:
-          return null;
+        wz.initialized = true;
+        localStorage.setItem('__wz_initialized', '1');
+        return { id: 'local' };
       }
-    },
+      case 'local_start':
+        return { initialized: true, port_base: 16180, pylon_url: 'http://127.0.0.1:16180', services: [] };
+      case 'local_status':
+        return {
+          initialized: wz.initialized,
+          port_base: 16180,
+          pylon_url: null,
+          services: [],
+          keepers: opts.keepers
+            ? ['auth-keeper', 'login-keeper'].map((name) => ({ name, enabled: true, has_key: true, state: 'running', kinds: name === 'login-keeper' ? opts.kinds : [] }))
+            : [],
+        };
+      case 'local_download_tools': {
+        const byKind: Record<string, string[]> = { claude: ['claude', 'claude-agent-acp'], github_copilot: ['copilot'] };
+        const names = byKind[args.kind] ?? ['agy'];
+        return {
+          exit_code: 0,
+          outcome: {
+            ok: true,
+            interrupted: false,
+            network_problem: false,
+            tools: names.map((name) => ({ name, state: 'ok', ok: true })),
+          },
+        };
+      }
+      case 'start_provider_sign_in':
+        wz.calls.push({ cmd, args });
+        // The person is in the browser until the test ends it.
+        return new Promise((resolve) => {
+          w.__wzBrowser = resolve;
+        });
+      case 'cancel_provider_sign_in':
+        wz.calls.push({ cmd, args });
+        w.__wzBrowser?.({ status: 'cancelled' });
+        return null;
+      case 'local_scan_llm_servers':
+        return wz.servers;
+      case 'local_get_network_config':
+        return {
+          http_proxy: null,
+          https_proxy: null,
+          has_credentials: false,
+          no_proxy: null,
+          extra_ca_pem: null,
+          extra_ca_count: 0,
+        };
+      case 'local_apply_network_config':
+        return { config: { ...args.config, has_credentials: !!args.config.proxy_username, extra_ca_count: 0 }, pushed: [] };
+      case 'local_bootstrap_onboarding_agent':
+        return { agent_id: 'local-worker-onboarding', created: true, status: 'waking' };
+      default:
+        return null;
+    }
   };
-  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  w.__host.commands = new Proxy({}, { get: (_, cmd: string) => (args: any) => answer(cmd, args) });
 }
 
 const HIVE = '/forts/local/api/hive';
@@ -214,7 +172,7 @@ interface HiveFake {
 }
 
 /** What the login keeper of this release serves, as `local_status` passes it on. */
-const SHIPPED_KINDS: string[] = JSON.parse(readFileSync(new URL('../../../src-tauri/local-stack.json', import.meta.url), 'utf8'))
+const SHIPPED_KINDS: string[] = JSON.parse(readFileSync(new URL('../../../go/scope/internal/local/stack/local-stack.json', import.meta.url), 'utf8'))
   .keepers['login-keeper'].kinds;
 
 const newHive = (): HiveFake => ({
@@ -309,10 +267,11 @@ interface Flow {
 }
 
 async function setup(page: Page, flow: Flow, opts: Options = {}) {
-  const mode = opts.mode ?? 'tauri';
+  const mode = opts.mode ?? 'desktop';
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), opts.theme ?? 'dark');
-  if (mode === 'tauri') {
-    await page.addInitScript(installTauriMock, {
+  if (mode === 'desktop') {
+    await page.addInitScript(installHostMock);
+    await page.addInitScript(mockLocalWorkFort, {
       initFailures: opts.initFailures ?? 0,
       engine: opts.engine ?? true,
       servers: opts.servers ?? [],
@@ -564,15 +523,17 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     await screenIs(page, 'ready');
     await page.evaluate(() => {
       const w = window as any;
-      const invoke = w.__TAURI_INTERNALS__.invoke;
+      const { commands } = w.__host;
       let failed = false;
-      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-        if (cmd === 'local_bootstrap_onboarding_agent' && !failed) {
-          failed = true;
-          throw 'hive is not answering';
-        }
-        return invoke(cmd, args);
-      };
+      w.__host.commands = new Proxy({}, {
+        get: (_, cmd: string) => (args: any) => {
+          if (cmd === 'local_bootstrap_onboarding_agent' && !failed) {
+            failed = true;
+            throw 'hive is not answering';
+          }
+          return commands[cmd](args);
+        },
+      });
     });
     await page.locator('[data-wizard-open]').click();
     await expect(page.locator('[data-wizard-open-error]')).toContainText('hive is not answering');

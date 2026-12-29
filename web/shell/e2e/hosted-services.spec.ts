@@ -247,10 +247,9 @@ test('scripts without a click launch nothing', async ({ page, context }) => {
 
 for (const platform of ['desktop', 'Android'] as const) {
   test(`the ${platform} app hands a hosted service to the system browser`, async ({ page, context }) => {
-    const h = new ShellHarness(page, 'tauri');
-    await h.install();
+    const h = new ShellHarness(page, 'desktop');
     h.serviceEntries = () => [CHAT, OPENABLE];
-    await page.addInitScript(([url, domain, android]) => {
+    await page.addInitScript((android) => {
       const w = window as any;
       if (android) {
         w.WorkFortAndroid = {
@@ -258,24 +257,18 @@ for (const platform of ['desktop', 'Android'] as const) {
           setSystemBarTheme() {}, setBackInterceptEnabled() {}, consumePendingCallbackUrl: () => '', consumePendingRoute: () => '',
         };
       }
-      const { invoke } = w.__TAURI_INTERNALS__;
-      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-        if (cmd === 'proxy_http' && args.path.endsWith('/api/apps/launch')) {
-          w.__tauriCalls.push({ cmd, args });
-          return { status: 200, content_type: 'application/json', body: JSON.stringify({ launch_url: url, app_domain: domain }) };
-        }
-        return invoke(cmd, args);
-      };
-    }, [`${LAUNCH_PAGE}#ticket`, DOMAIN, platform === 'Android'] as const);
+    }, platform === 'Android');
+    await h.install();
+    const pylon = await stubLaunch(page);
     await page.goto(CHAT_PATH);
     await h.waitForShell();
     await page.locator('.app-launcher__trigger').click();
     const row = page.locator('.app-launcher__row[data-service="rt_1"]');
     await expect(row).toHaveAttribute('aria-label', 'Admin, opens in your browser');
     await row.click();
-    const calls = (cmd: string) => page.evaluate((c) => (window as any).__tauriCalls.filter((x: any) => x.cmd === c).map((x: any) => x.args), cmd);
-    await expect.poll(() => calls('open_external_url')).toEqual([{ url: `${LAUNCH_PAGE}#ticket` }]);
-    expect(await calls('proxy_http')).toHaveLength(1);
+    const calls = (cmd: string) => page.evaluate((c) => (window as any).__host.calls.filter((x: any) => x.cmd === c).map((x: any) => x.args), cmd);
+    await expect.poll(() => calls('open_external_url')).toEqual([{ url: `${LAUNCH_PAGE}#ticket-1` }]);
+    expect(pylon.launches).toHaveLength(1);
     expect(context.pages()).toHaveLength(1);
     await expect(page).toHaveURL(new RegExp(`${CHAT_PATH}$`));
   });

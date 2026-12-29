@@ -14,11 +14,9 @@ import { installAndroidSoundModeSync, syncAndroidNotificationSounds } from '../l
 import {
   checkOidcSession,
   getMobileServiceCredentials,
-  getServiceBadges,
   isAndroid,
   isNativeApp,
   isDesktopApp,
-  isTauri,
   startAndroidNotifications,
   setAndroidNotificationAuth,
   installAndroidNotificationAuthRefresh,
@@ -258,11 +256,10 @@ export function handleShellWsMessage(fort: string, msg: any): void {
     }
     case 'notification':
       addNotification(msg.data);
-      // Desktop plays from its Tauri notification event (desktop-bridge.ts), and
       // Android's notification service plays by itself.
-      if (isDesktopApp() && !isTauri()) {
+      if (isDesktopApp()) {
         alertNewNotification(msg.data);
-      } else if (!isTauri() && !isAndroid() && typeof msg.data?.service === 'string') {
+      } else if (!isAndroid() && typeof msg.data?.service === 'string') {
         void playNotificationSound({
           service: msg.data.service,
           sound: msg.data.sound,
@@ -336,8 +333,6 @@ async function reconnectShellWs(fort: string): Promise<void> {
 function startLiveUpdates(fort: string): void {
   if (activeFort !== fort) return;
   fetchNotifications().catch(() => {});
-  // The Tauri app on Android gets them from its own service, through Tauri's events.
-  if (isAndroid() && isTauri()) return;
   if (wsReconnectTimer) {
     clearTimeout(wsReconnectTimer);
     wsReconnectTimer = null;
@@ -382,14 +377,6 @@ export function startPolling(fort: string, info?: FortInfo): void {
     setSessionChecked(false);
     setSessionRole(null);
     clearServiceBadges();
-    // Desktop: Rust keeps the counts of its streams; reload them for this fort.
-    if (isTauri() && !isAndroid()) {
-      void getServiceBadges()
-        .then((all) => {
-          if (activeFort === fort && all) replaceServiceBadges(all);
-        })
-        .catch(() => {});
-    }
   }
   activeFort = fort;
   if (info) setFortInfo(info);
@@ -397,7 +384,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
   const current = info ?? fortInfo();
   const pylon = !!current?.pylon;
   // Pylon forts poll slowly as `/ws/shell` pushes their service changes; a
-  // direct fort (Tauri OIDC session) has no such push and keeps the fast poll.
+  // direct fort (OIDC session) has no such push and keeps the fast poll.
   const pollInterval = current?.pylon && !current.direct ? PYLON_POLL_INTERVAL : LOCAL_POLL_INTERVAL;
 
   if (pylon) loadFortTheme(fort);

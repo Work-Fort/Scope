@@ -6,6 +6,9 @@ import {
 } from '@workfort/proto';
 import { ceremonyInRoute } from './ceremony-route';
 import { CeremonyRefusal, ceremonyUrl, decodeHandoff, errorText, getCeremony, hostsOf, launchCeremony } from './ceremony';
+import { enterNative, leaveNative } from './native.fixture';
+
+vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
 
 const pin = { ceremonyOriginId: 'keys', ceremonyRegistrationRevision: 7n };
 const request = (over: object = {}) => create(CeremonyRequestSchema, {
@@ -30,7 +33,7 @@ const code = (run: () => unknown) => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  delete (window as any).__TAURI_INTERNALS__;
+  leaveNative();
   delete (window as any).WorkFortAndroid;
 });
 
@@ -126,7 +129,7 @@ describe('launchCeremony', () => {
     return calls;
   };
   const android = () => {
-    (window as any).__TAURI_INTERNALS__ = { invoke: vi.fn(async () => null) };
+    enterNative(async () => null);
     const openCustomTab = vi.fn();
     (window as any).WorkFortAndroid = { openCustomTab };
     return openCustomTab;
@@ -147,7 +150,7 @@ describe('launchCeremony', () => {
 
   it('opens the system browser from the desktop app', async () => {
     const invoke = vi.fn(async (_cmd: string, _args: unknown) => null);
-    (window as any).__TAURI_INTERNALS__ = { invoke };
+    enterNative(invoke);
     answers();
     await launchCeremony('home', 'cer_1', () => shared);
     expect(invoke.mock.calls[0]!.slice(0, 2)).toEqual([

@@ -2,7 +2,7 @@
 /**
  * Who a shared phone can be lent to: the fort's agents (Hive), each with its VM
  * (Nexus), and the running jobs (Nexus). The loan itself is made by the desktop
- * app (`device_bridge/lending.rs`), which the tray menu uses too.
+ * app (`devicebridge/lending.go`), which the tray menu uses too.
  */
 import { create, type DescMessage, type MessageShape } from '@bufbuild/protobuf';
 import {
@@ -13,7 +13,7 @@ import { lendDevice, type DeviceBridgeDevice, type DeviceBridgeLease } from './m
 import { formatHostDate, isSameHostDay } from './time-zone';
 import { decodeEach, decodeWire, listEntries } from './wire';
 
-/** The device bridge connects to this fort's Nexus (`FORT` in `device_bridge/tunnel.rs`). */
+/** The device bridge connects to this fort's Nexus (`devicebridge/tunnel.go`). */
 export const BRIDGE_FORT = 'default';
 export const HIVE = `/forts/${BRIDGE_FORT}/api/hive/v1`;
 const NEXUS = `/forts/${BRIDGE_FORT}/api/nexus/v1`;
@@ -308,7 +308,7 @@ export function loanEnd(lease: DeviceBridgeLease): Date | undefined {
   return end && !Number.isNaN(end.getTime()) ? end : undefined;
 }
 
-/** The end after adding `minutes`, as `extended_end` in `device_bridge/lending.rs` works it out. */
+/** The end after adding `minutes`, as `devicebridge/lending.go` works it out. */
 export function extendedEnd(lease: DeviceBridgeLease, minutes: number, now = Date.now()): Date {
   const from = Math.max(loanEnd(lease)?.getTime() ?? now, now);
   return new Date(Math.min(from + minutes * 60_000, now + MAX_LOAN_MS));

@@ -83,8 +83,8 @@ Enter where the demo fort runs: an agent mentions Maya, which notifies like a di
 or the status bar stays empty.
 
 **Recording of a download:** in Chat, `#general`, download `spring-catalog-photos.zip` (46 MB) and leave the app. Android's
-own DownloadManager saves it. The app on the Go core has no foreground service for downloads and doesn't declare the
-`dataSync` type, so Play Console asks about `remoteMessaging` only. The app that ships now, on Tauri, declares both.
+own DownloadManager saves it. The app has no foreground service for downloads and doesn't declare the
+`dataSync` type, so Play Console asks about `remoteMessaging` only.
 
 ## What this doesn't show
 

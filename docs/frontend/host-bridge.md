@@ -1,14 +1,11 @@
 # Host bridge (`window.__WORKFORT_HOST__`)
 
-How the shell works with the app that hosts it. The same build of the shell runs in three places:
+How the shell works with the app that hosts it. The same build of the shell runs in two places:
 
 | Where | How the shell knows | HTTP and WebSockets | Native commands |
 |---|---|---|---|
 | Loopback host: the Go core (`go/scope/internal/host`) under a thin native app | `window.__WORKFORT_HOST__` is set | real, on the page's own origin | `POST /_host/invoke` |
-| Tauri app | `window.__TAURI_INTERNALS__` is set | through the shims in `mobile.ts` | Tauri IPC |
-| Browser (`scope-server`) | neither | real | none |
-
-A loopback host takes precedence over Tauri. In Tauri and in the browser nothing changed.
+| Browser (`scope-server`) | it isn't | real | none |
 
 This page is the contract between the shell and a loopback host, **version 1**. It is for whoever writes a host. Service UIs need none of it: they use `fetch`, `WebSocket` and the `__WORKFORT_*` globals in the [service contract](./service-contract.md) as before.
 
@@ -72,14 +69,14 @@ The desktop host (`go/scope/cmd/scope-desktop`) adds this one:
 |---|---|---|
 | `get_host_time_zone` | | the system's UTC offsets, as `web/shell/src/lib/time-zone.ts` reads them, or `null` |
 
-and the Tauri app's desktop commands, by the same names, arguments and results. Each part of the host lists its own:
+and the desktop commands. Each part of the host lists its own:
 
 | Part of `go/scope/internal` | Commands |
 |---|---|
 | `desktop` | `desktop_prefs_get`, `desktop_prefs_set`, `set_default_loan_minutes`, `get_log_file`, `get_last_location`, `set_last_location` |
 | `desktop/toast` | `show_desktop_notification`, `close_critical_notifications` |
 | `desktop/update` | `get_app_update_state`, `check_for_app_update`, `dismiss_app_update`, `get_binary_updated`, `restart_workfort` |
-| `downloads` | `start_media_download` (new), `list_media_downloads`, `cancel_media_download`, `retry_media_download`, `dismiss_media_download`, `reveal_media_download` |
+| `downloads` | `start_media_download`, `list_media_downloads`, `cancel_media_download`, `retry_media_download`, `dismiss_media_download`, `reveal_media_download` |
 | `devicebridge` | `get_device_bridge_status`, `set_device_bridge_enabled`, `lend_device`, `extend_device_loan`, `take_back_device` |
 | `local`, `local/apps` | `local_*`, `get_local_stack_updates`, `apply_local_stack_updates` |
 | `sudoapproval` | `sudo_approval_summary`, `sudo_approval_open`, `sudo_approval_can_sign`, `sudo_approval_open_device`, `sudo_approval_open_jobs`, `sudo_approval_chimed` |
@@ -91,7 +88,7 @@ the service for the signed link and saves the file from the storage itself. The 
 The commands that show and answer `sudo` requests aren't among them. They belong to the approval window, which has a server,
 cookie, token and policy of its own (`loopback.StartApproval`), and get `403` here.
 
-The Android app (`android/`) has more. They are for `web/shell/src/lib/android-host.ts` only, which makes the shell's `window.WorkFortAndroid` of them, with the same shape as in the Tauri app. There is no JavaScript interface behind it.
+The Android app (`android/`) has more. They are for `web/shell/src/lib/android-host.ts` only, which makes the shell's `window.WorkFortAndroid` of them. There is no JavaScript interface behind it.
 
 | Command | Arguments | Result |
 |---|---|---|
@@ -121,7 +118,7 @@ Native code dispatches these on `window` as a `CustomEvent`:
 | `workfort:signed-in` | `{ fort, error? }` | a sign-in that the host completed by itself ended (`Options.SignedIn`). `error` is a sentence |
 | `workfort:open-route` | the route | the user clicked a notification |
 | `workfort:hour-cycle` | `{ hourCycle, is24Hour }` | the system's clock format changed |
-| `workfort://…`, `local://…` | as in the Tauri app | Desktop: the events of the parts above, such as `workfort://open-route`, `workfort://media-download`, `workfort://device-bridge-status` and `local://boot-progress` |
+| `workfort://…`, `local://…` | depends on the event | Desktop: the events of the parts above, such as `workfort://open-route`, `workfort://media-download`, `workfort://device-bridge-status` and `local://boot-progress` |
 | `workfort:android-state` | `{ status, notificationPreferences, sudo, is24Hour, soundSources }` | Android: the app came back to the front, or a permission changed |
 | `workfort:sudo-approvals` | `{ open, notices }` | Android: the number of open `sudo` requests changed |
 | `workfort:android-back` | | Android: Back was pressed while `android_back_intercept` is on |
@@ -134,7 +131,7 @@ A loopback host has a new origin at every launch, so `localStorage` starts empty
 - It sends every change at once with `set_shell_preferences`. One request runs at a time. A failed one is tried again, and what is left is sent when the page goes away.
 - Keys and values are opaque text to the host. It takes keys up to 512 bytes and values up to 256 KiB, and stores all changes of a request or none. The Go core keeps them in its database (`shell_preferences`).
 
-This covers the colour scheme, theme, menu side, text zoom, clock format, sounds, notification schedule, last location, catalog address, an open ceremony's ID, and the local copy of `__WORKFORT_PREFERENCES__`. In Tauri and in the browser the same settings stay in `localStorage`.
+This covers the colour scheme, theme, menu side, text zoom, clock format, sounds, notification schedule, last location, catalog address, an open ceremony's ID, and the local copy of `__WORKFORT_PREFERENCES__`. In the browser the same settings stay in `localStorage`.
 
 In the shell's code, use `shellStorage` (`web/shell/src/lib/shell-storage.ts`), not `localStorage`. Service UIs should keep settings with [`__WORKFORT_PREFERENCES__`](./service-contract.md): on a loopback host, what they put in `localStorage` is gone after a restart.
 
@@ -148,11 +145,11 @@ In the shell's code, use `shellStorage` (`web/shell/src/lib/shell-storage.ts`), 
 
 ## Not covered yet
 
-The Go desktop app has the commands of the Tauri one, but no device bridge on macOS ([checklist](../plans/go-ga-parity-checklist.md)). The shell hides what isn't in `capabilities`; `window.__WORKFORT_PROVIDER_SIGNIN__` exists only with `start_provider_sign_in`. No service has hardware-key requests yet, so each one is refused on the desktop and on Android, as in the Tauri app.
+The macOS app has no device bridge, and leaves its commands out of `capabilities` ([checklist](../plans/go-ga-parity-checklist.md)). The shell hides what isn't in `capabilities`; `window.__WORKFORT_PROVIDER_SIGNIN__` exists only with `start_provider_sign_in`. No service has hardware-key requests yet, so each one is refused on the desktop and on Android.
 
 ## Changing it
 
-Version 1 is meant to stay as it is while the hosts are compared. New commands, events and optional fields may be added without a new version: the shell checks `capabilities` and ignores fields it doesn't know. Anything else needs a new `version`.
+New commands, events and optional fields may be added without a new version: the shell checks `capabilities` and ignores fields it doesn't know. Anything else needs a new `version`.
 
 - Shell: `web/shell/src/lib/host.ts`, `web/shell/src/lib/shell-storage.ts`
 - Host: `go/scope/internal/host`, `go/scope/internal/loopback`

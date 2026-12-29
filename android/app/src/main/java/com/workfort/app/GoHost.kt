@@ -23,7 +23,7 @@ object GoHost {
     /** `BellNative` and `HardwareKeyNative` load it by this name, too. */
     private const val LIBRARY = "workfort_lib"
 
-    /** Same file as the Tauri app's. */
+    /** The same file as in every released version: it has the sign-ins. */
     private const val DATABASE = "scope.db"
 
     private val starter = Executors.newSingleThreadExecutor()

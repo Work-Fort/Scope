@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The desktop app's window for agents' `sudo` requests: the list, Review, and
- * the note about them in the main window. Rust's side of it is a stand-in.
+ * the note about them in the main window. The app's side of it is a stand-in.
  *
  * Set `SCREENSHOT_DIR` to also save the window in both themes.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { CHAT_PATH, ShellHarness, installTauriMock } from './harness';
+import { CHAT_PATH, ShellHarness, installHostMock } from './harness';
 
 const NOW = Date.UTC(2026, 11, 25, 9, 0, 0);
 const EVENT = 'workfort://sudo-approvals';
@@ -37,14 +37,14 @@ const request = (id: string, over: Partial<Fake> = {}): Fake => ({
   ...over,
 });
 
-/** What `state.rs` does, as far as the page can tell. */
-function installFakeRust({ requests, view }: { requests: any[]; view: any }): void {
+/** What the app does, as far as the page can tell. */
+function installFakeApp({ requests, view }: { requests: any[]; view: any }): void {
   const w = window as any;
   const s = (w.__sudo = { connected: true, view, requests, notices: [] as any[] });
-  const changed = () => w.__tauriEmit('workfort://sudo-approvals', { open: s.requests.length, notices: s.notices.length });
+  const changed = () => w.__host.emit('workfort://sudo-approvals', { open: s.requests.length, notices: s.notices.length });
   w.__sudoAnswers = [];
   w.__sudoChanged = changed;
-  w.__tauriCommands = {
+  Object.assign(w.__host.commands, {
     sudo_approval_state: () => structuredClone(s),
     sudo_approval_request: ({ id }: any) => structuredClone(s.requests.find((r) => r.id === id) ?? null),
     sudo_approval_show: ({ id }: any) => {
@@ -60,14 +60,14 @@ function installFakeRust({ requests, view }: { requests: any[]; view: any }): vo
       s.notices = s.notices.filter((n) => n.id !== id);
       changed();
     },
-  };
+  });
 }
 
 async function open(page: Page, requests: Fake[], view: unknown, scheme = 'dark'): Promise<void> {
   await page.clock.install({ time: NOW });
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
-  await page.addInitScript(installTauriMock);
-  await page.addInitScript(installFakeRust, { requests, view });
+  await page.addInitScript(installHostMock);
+  await page.addInitScript(installFakeApp, { requests, view });
   await page.setViewportSize({ width: 680, height: 620 });
   await page.goto('/sudo-approval.html');
 }
@@ -303,26 +303,26 @@ test('an agent that could not be told is listed until dismissed', async ({ page 
 });
 
 test('the main window says how many are waiting and opens the list', async ({ page }) => {
-  const h = new ShellHarness(page, 'tauri');
+  const h = new ShellHarness(page, 'desktop');
   await h.install();
   await page.goto(CHAT_PATH);
   await h.waitForShell();
   const banner = page.locator('.shell-banners void-banner');
-  await expect.poll(() => page.evaluate((e) => (window as any).__tauriListening(e), EVENT)).toBe(true);
-  await page.evaluate((e) => (window as any).__tauriEmit(e, { open: 2, notices: 0 }), EVENT);
+  await expect.poll(() => page.evaluate((e) => (window as any).__host.listening(e), EVENT)).toBe(true);
+  await page.evaluate((e) => (window as any).__host.emit(e, { open: 2, notices: 0 }), EVENT);
   await expect(banner).toContainText('2 sudo requests are waiting');
   await banner.getByRole('button', { name: 'Show' }).click();
   await expect
-    .poll(() => page.evaluate(() => (window as any).__tauriInvokes.includes('sudo_approval_open')))
+    .poll(() => page.evaluate(() => (window as any).__host.calls.some((c: any) => c.cmd === 'sudo_approval_open')))
     .toBe(true);
 
   // Closed: fewer requests don't bring it back, one more does.
   await banner.getByRole('button', { name: 'Dismiss' }).click();
-  await page.evaluate((e) => (window as any).__tauriEmit(e, { open: 1, notices: 0 }), EVENT);
+  await page.evaluate((e) => (window as any).__host.emit(e, { open: 1, notices: 0 }), EVENT);
   await expect(banner).toHaveCount(0);
-  await page.evaluate((e) => (window as any).__tauriEmit(e, { open: 2, notices: 0 }), EVENT);
+  await page.evaluate((e) => (window as any).__host.emit(e, { open: 2, notices: 0 }), EVENT);
   await expect(banner).toHaveCount(1);
-  await page.evaluate((e) => (window as any).__tauriEmit(e, { open: 0, notices: 0 }), EVENT);
+  await page.evaluate((e) => (window as any).__host.emit(e, { open: 0, notices: 0 }), EVENT);
   await expect(banner).toHaveCount(0);
 });
 
@@ -360,7 +360,7 @@ test('the list shows this device’s key and requests that can’t be shown', as
     const w = window as any;
     w.__sudo.device = device;
     w.__sudo.broken = [{ id: 'wi_9', why: 'the attached request isn’t the one to be approved' }];
-    w.__tauriCommands.sudo_approval_show_device = () => {
+    w.__host.commands.sudo_approval_show_device = () => {
       w.__sudo.view = { kind: 'device' };
       w.__sudoChanged();
     };
@@ -504,11 +504,11 @@ if (dir) {
   for (const scheme of ['dark', 'light']) {
     test(`screenshot settings ${scheme}`, async ({ page }) => {
       await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
-      const h = new ShellHarness(page, 'tauri');
+      const h = new ShellHarness(page, 'desktop');
       await h.install();
       await page.addInitScript(() => {
         const w = window as any;
-        w.__tauriCommands = { ...w.__tauriCommands, sudo_approval_can_sign: () => true };
+        w.__host.commands.sudo_approval_can_sign = () => true;
       });
       await page.goto(CHAT_PATH);
       await h.waitForShell();

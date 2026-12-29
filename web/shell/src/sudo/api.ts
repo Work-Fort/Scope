@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * What answers the approval window: on Linux the commands of
- * `src-tauri/src/sudo_approval/window.rs`, or of `go/scope/internal/sudoapproval`
- * in the Go desktop host, on Android `SudoApprovalBridge.kt`,
+ * `go/scope/internal/sudoapproval`, on Android `SudoApprovalBridge.kt`,
  * which knows the same commands by the same names.
  */
-import { invoke as invokeTauri } from '@tauri-apps/api/core';
-import { invokeHost, loopbackHost } from '../lib/host';
-import { listenTauri } from '../lib/mobile';
+import { invokeHost } from '../lib/host';
+import { listenHost } from '../lib/mobile';
 
 /** A new request is here, and its toast waits for the sound. Only on the desktop: Android's has its own. */
 export const SUDO_CHIME_EVENT = 'workfort://sudo-chime';
@@ -27,8 +25,7 @@ declare global {
 
 async function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   const android = window.WorkFortSudo;
-  // Not through invokeHost in Tauri: it loads Tauri's API first, and an answer must not wait for that.
-  if (!android) return loopbackHost() ? invokeHost<T>(command, args) : invokeTauri<T>(command, args);
+  if (!android) return invokeHost<T>(command, args);
   const answer = JSON.parse(android.call(command, JSON.stringify(args))) as { ok?: T; error?: string };
   if (answer.error !== undefined) throw answer.error;
   return (answer.ok ?? null) as T;
@@ -36,7 +33,7 @@ async function invoke<T>(command: string, args: Record<string, unknown> = {}): P
 
 /** Calls `changed` whenever the requests did. Resolves to a function that ends it. */
 export async function onSudoChanged(changed: () => void): Promise<() => void> {
-  if (!window.WorkFortSudo) return listenTauri(SUDO_CHANGED_EVENT, changed);
+  if (!window.WorkFortSudo) return listenHost(SUDO_CHANGED_EVENT, changed);
   window.addEventListener(ANDROID_SUDO_CHANGED_EVENT, changed);
   return () => window.removeEventListener(ANDROID_SUDO_CHANGED_EVENT, changed);
 }
@@ -147,7 +144,7 @@ export const openSudoJobs = () => invoke<void>('sudo_approval_open_jobs');
 /** Answers {@link SUDO_CHIME_EVENT}. `handled`: the toast stays silent. */
 export const sudoChimed = (id: number, handled: boolean) => invoke<void>('sudo_approval_chimed', { id, handled });
 
-// Only for the approval window: Rust refuses these from any other.
+// Only for the approval window: the app refuses these from any other.
 export const sudoState = () => invoke<SudoState>('sudo_approval_state');
 export const sudoRequest = (id: string) => invoke<SudoDetail | null>('sudo_approval_request', { id });
 export const showSudoRequest = (id: string | null) => invoke<void>('sudo_approval_show', { id });

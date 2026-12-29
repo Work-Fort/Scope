@@ -2,13 +2,11 @@
 
 Approving, signing a CA certificate, and unlocking a secret with a YubiKey, without leaving the app. **Nothing uses this
 yet:** no service hands out such requests, so the app refuses every one (`NotConnected` in
-`src-tauri/src/hardware_key/mod.rs`). Connecting a service needs a reviewed contract first (`BindingSource`).
+`go/scope/internal/hardwarekey`). Connecting a service needs a reviewed contract first (`BindingSource`).
 
 | Part | What it does |
 |---|---|
-| `crates/hardware-key` | All rules and protocols. Knows no app shell, web view or phone API. |
-| `src-tauri/src/hardware_key/` | The screens for Linux (GTK), macOS (AppKit) and Windows (Win32), the Android bridge (JNI), and the two commands for web content. |
-| `go/scope/internal/hardwarekey/` | The same rules, protocols and desktop screens in Go, for the desktop app on the Go core, which doesn't ship yet. `device` reaches the keys, `screen` has the screens. |
+| `go/scope/internal/hardwarekey/` | All rules and protocols. `device` reaches the keys; `screen` has the screens for Linux (GTK), macOS (AppKit) and Windows (Win32). |
 | `HardwareKeyActivity.kt`, `HardwareKeyLinks.kt` | The Android screen, and moving bytes over NFC and USB. |
 
 ## Rules
@@ -22,7 +20,7 @@ yet:** no service hands out such requests, so the app refuses every one (`NotCon
 - **The key is never asked twice for one request.** A note is on disk before it is asked. If the answer gets lost, the
   request stays "outcome unknown" until its service says what became of it. After that, only a new request helps.
 - **The three operations don't replace each other**, and none falls back to a browser.
-- **No PIN, key, or decrypted data** in logs, on disk, in errors or in web content. Rust and Kotlin buffers are
+- **No PIN, key, or decrypted data** in logs, on disk, in errors or in web content. Kotlin buffers are
   overwritten after use. Copies that the systems make (the text fields of GTK, AppKit, Windows and Android, Android's NFC
   and USB stack) are beyond the app's control.
 
@@ -78,39 +76,21 @@ refused.
 
 ## What has been checked
 
-**No physical key has been used yet.** The automated tests run every case below with keys in software, over the same
-framing that the transports use (`crates/hardware-key/tests/ceremony.rs`): the normal case, wrong key, second key,
-cancelling, wrong and blocked PIN, no touch, removal before and after the key is asked, lost answer, stale or changed
-request, restart, unsuitable key, and two unlocks within the time of one cached touch.
-
-The Linux screens were looked at with synthetic content (`shows_a_synthetic_request` in `dialog_linux.rs`), and so were
-the Windows ones, but under Wine, without Windows' own look, title bar and scaling (`shows_synthetic_requests` in
-`flow.rs`). **Nobody has looked at the macOS and Android screens yet.** The same test shows the macOS ones on a Mac;
-Android needs a source of test requests. That `webauthn.dll` takes the RP ID and the signed data was not tried either.
-
-The same tests also passed as Windows programs under Wine.
+**No physical key has been used yet.** The automated tests (`go/scope/internal/hardwarekey`) run every case below with keys in
+software, over the same framing that the transports use: the normal case, wrong key, second key, cancelling, wrong and blocked
+PIN, no touch, removal before and after the key is asked, lost answer, stale or changed request, restart, unsuitable key, and
+two unlocks within the time of one cached touch. `mise run test-go-desktop` opens the real windows, reads them, types a PIN
+and clicks. With `SCREENSHOTS=folder` it also saves pictures of them, except on Windows.
 
 | Platform | Built here | Screen | Transports in code | Physical key |
 |---|---|---|---|---|
-| Linux | Yes | Native (GTK) | USB: PC/SC, FIDO over `hidraw` | **GAP** |
-| Android | Yes | Native (Activity) | NFC; USB: CCID, FIDO over HID | **GAP**; also needs a source of test requests |
-| macOS | Type-checked with clippy; CI runs the tests | Native (AppKit). **GAP:** nobody has looked at it | USB: PC/SC, FIDO over IOKit | **GAP** |
-| Windows | Type-checked with clippy; CI runs the tests | Native (Win32), looked at under Wine only | USB: PC/SC, FIDO through `webauthn.dll` | **GAP** |
+| Linux | Yes | GTK, looked at with synthetic content | USB: PC/SC, FIDO over `hidraw` | **GAP** |
+| Android | Yes | Native (Activity). **GAP:** nobody has looked at it | NFC; USB: CCID, FIDO over HID | **GAP**; also needs a source of test requests |
+| macOS | **GAP:** only CI compiles it | AppKit. **GAP:** nobody has looked at it | USB: PC/SC, FIDO over IOKit | **GAP** |
+| Windows | Compiled and vetted; only CI runs it | Win32. **GAP:** nobody has looked at it | USB: PC/SC, FIDO through `webauthn.dll` | **GAP** |
 | iOS | **GAP**: there is no iOS app | **GAP** | **GAP** | **GAP** |
 
 Of the systems' own WebAuthn services only `webauthn.dll` is used, not `androidx.credentials` or `ASAuthorization`.
-
-### The Go port
-
-Its tests (`go/scope/internal/hardwarekey`) run the same cases with keys in software, and compare the digest of a request
-with the Rust crate's. **No physical key was used here either.** `mise run test-go-desktop` opens the real windows, reads
-them, types a PIN and clicks. With `SCREENSHOTS=folder` it also saves pictures of them, except on Windows.
-
-| Platform | Built here | Screen | Transports in code |
-|---|---|---|---|
-| Linux | Yes | GTK, looked at with synthetic content | USB: PC/SC, FIDO over `hidraw` |
-| macOS | **GAP:** only CI compiles it | AppKit. **GAP:** nobody has looked at it | USB: PC/SC, FIDO over IOKit |
-| Windows | Compiled and vetted; only CI runs it | Win32. **GAP:** nobody has looked at it | USB: PC/SC, FIDO through `webauthn.dll` |
 
 Go can't overwrite every copy of a secret: text, and buffers inside the `age` library, stay until their memory is reused.
 
@@ -128,16 +108,11 @@ ykman piv keys generate -a ECCP256 --pin-policy ONCE --touch-policy ALWAYS 82 un
   fido2-cred -M -o credential /dev/hidrawN
 fido2-cred -V -i credential    # prints the credential ID, then the public key: save that as approve.pem
 
-cargo run -p hardware-key --example device_check -- sign sign.pem SERIAL 83
-cargo run -p hardware-key --example device_check -- unlock unlock.pem SERIAL 82
-# On a test key whose slot 82 was made with --touch-policy CACHED. Without the last word it has to be refused.
-cargo run -p hardware-key --example device_check -- unlock unlock.pem SERIAL 82 cached
-cargo run -p hardware-key --example device_check -- approve approve.pem CREDENTIAL_ID
 ```
 
-`device_check` also runs on macOS and Windows, with the same arguments. Make the credential on Linux, or on macOS with the
-path that `fido2-token -L` prints. On Windows, use an account without administrator rights, because `approve` has to work
-there; `sign` and `unlock` show the PIN while it is typed.
+**GAP:** the program that ran the three operations against such a key (`device_check`) was part of the Rust crate and went with
+it. It has to be written again on `go/scope/internal/hardwarekey` first. On Windows, use an account without administrator
+rights, because approving has to work there.
 
 Record each operation with: the right key; the other test key; a wrong PIN (once); no touch; unplugging before the touch
 and while it blinks; `pcscd` stopped. This checks the core and the system's transports, not the app's screen. Checking the
@@ -145,7 +120,5 @@ screens and Android needs requests from a test service, which the reviewed contr
 
 ## Dependencies
 
-New ones, all under Apache-2.0, MIT or BSD terms: `aes`, `cbc`, `ciborium`, `hkdf`, `hmac`, `p256`, `p384`, `x509-cert`,
-`age-core`, `pcsc` (macOS and Windows), `core-foundation` and the
-`objc2` crates (macOS), and `windows-sys` (Windows). The last three were in the app already, through Tauri. On Linux the app loads `libpcsclite` (BSD) at run time if it is there;
-without it, only PIV requests are refused.
+The Go modules are in `go/scope/go.mod`. On Linux the app loads `libpcsclite` (BSD) at run time if it is there; without it, only
+PIV requests are refused.

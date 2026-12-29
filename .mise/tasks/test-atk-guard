@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #MISE description="Linux: test the GTK3 ATK key-listener guard (needs gtk3/atk dev libs and a display or Xvfb)"
-#MISE sources=["src-tauri/csrc/**/*.c", "src-tauri/csrc/**/*.h"]
+#MISE sources=["go/scope/internal/webview/atk_*", "go/scope/internal/webview/testdata/atk_guard_test.c"]
 set -euo pipefail
 
 if [ "$(uname -s)" != Linux ] || ! pkg-config --exists gtk+-3.0 atk 2>/dev/null; then
@@ -11,10 +11,10 @@ fi
 
 out="$(mktemp -d)"
 trap 'rm -rf "$out"; [ -n "${xvfb:-}" ] && kill "$xvfb" 2>/dev/null || true' EXIT
-csrc=src-tauri/csrc
+csrc=go/scope/internal/webview
 # shellcheck disable=SC2046
 gcc -O1 -g -Wall -Wextra -Werror -o "$out/atk_guard_test" \
-  "$csrc/tests/atk_guard_test.c" "$csrc/atk_key_listener_guard.c" \
+  "$csrc/testdata/atk_guard_test.c" "$csrc/atk_guard_linux.c" \
   $(pkg-config --cflags --libs gtk+-3.0 atk)
 
 if [ -z "${DISPLAY:-}" ]; then

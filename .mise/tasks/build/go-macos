@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Package the Go desktop app for macOS as WorkFort.app in a .dmg, signed ad hoc; arguments are processors (default: arm64 x64)"
+#MISE description="Package the desktop app for macOS as WorkFort.app in a .dmg; signed and notarized when the APPLE_* variables are set (docs/desktop-macos-windows.md), else signed ad hoc; arguments are processors (default: arm64 x64)"
 set -euo pipefail
 
 source packaging/version.sh
@@ -9,6 +9,25 @@ bash .mise/tasks/build/go-web
 export MACOSX_DEPLOYMENT_TARGET=12.0
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+# Apple Silicon runs no program without a signature. An ad hoc one names nobody.
+# macOS's own bash is 3.2, which has no empty arrays with set -u: hence the functions.
+sign() {
+  if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$@"
+  else
+    codesign --force --sign - "$@"
+  fi
+}
+notarize() { # <what to send> <what gets the ticket>
+  [ -n "${APPLE_SIGNING_IDENTITY:-}" ] && [ -n "${APPLE_API_KEY_PATH:-}" ] || return 0
+  xcrun notarytool submit "$1" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" \
+    --wait --timeout 45m
+  # Fails when Apple refused it: there is no ticket then.
+  xcrun stapler staple "$2"
+  xcrun stapler validate "$2"
+}
+
 for name in "$@"; do
   case $name in arm64) arch=arm64 clang=arm64 ;; x64) arch=amd64 clang=x86_64 ;; *) echo "arm64 or x64, not $name" >&2; exit 2 ;; esac
   app=$work/$name/WorkFort.app
@@ -18,14 +37,19 @@ for name in "$@"; do
   bash .mise/tasks/check/go-channel "$app/Contents/MacOS/workfort" direct "$version"
   sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
   plutil -lint "$app/Contents/Info.plist"
-  cp src-tauri/icons/icon.icns "$app/Contents/Resources/"
-  # Apple Silicon runs no program without a signature. This one names nobody:
-  # signing and notarizing for a release come later.
-  codesign --force --sign - "$app"
+  cp packaging/icons/icon.icns "$app/Contents/Resources/"
+  # Notarizing asks for the hardened runtime. The app needs no exception from it: pages
+  # run in WebKit's own processes.
+  sign --options runtime "$app"
   codesign --verify --strict --verbose=2 "$app"
+  # The app gets a ticket of its own, so that it starts offline once it left the disk image.
+  ditto -c -k --keepParent "$app" "$work/$name.zip"
+  notarize "$work/$name.zip" "$app"
   ln -s /Applications "$work/$name/Applications"
   dmg=$out/workfort-desktop-macos-$name.dmg
   hdiutil create -quiet -volname WorkFort -srcfolder "$work/$name" -format UDZO -ov "$dmg"
+  sign "$dmg"
+  notarize "$dmg" "$dmg"
   hdiutil verify -quiet "$dmg"
   echo "Built $dmg"
 done

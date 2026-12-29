@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package hardwarekey uses a hardware key inside the WorkFort application. See
-// docs/hardware-key.md. It is the Go version of crates/hardware-key.
+// docs/hardware-key.md.
 //
 // It knows no app shell, web view or phone API. A shell gives it three things: a
 // [BindingSource] that fetches the authenticated request, a transport that moves

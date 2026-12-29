@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import SignInForm from './sign-in-form';
-import * as variant from '../lib/app-variant';
 import * as mobile from '../lib/mobile';
+import { enterNative, leaveNative } from '../lib/native.fixture';
+
+vi.mock('../lib/host', async (original) => (await import('../lib/native.fixture')).hostWithNative(original));
 
 const FORT = 'https://fort.example.com';
 
@@ -13,7 +15,7 @@ describe('SignInForm', () => {
   let cancel: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    enterNative(async () => null);
     vi.spyOn(mobile, 'getOidcSession').mockResolvedValue(null);
     cancel = vi.spyOn(mobile, 'cancelOidcLoopback').mockResolvedValue(undefined);
     login = vi
@@ -29,6 +31,7 @@ describe('SignInForm', () => {
     window.sessionStorage.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    leaveNative();
   });
 
   const start = () => {
@@ -38,22 +41,12 @@ describe('SignInForm', () => {
   };
   const settle = () => new Promise((r) => setTimeout(r, 20));
 
-  it('asks for the address in the normal build and waits for the user', async () => {
+  it('asks for the address and waits for the user', async () => {
     start();
     await settle();
     expect(document.querySelector('void-input[name="fort_url"]')).not.toBeNull();
     expect(document.querySelector('void-accordion')).not.toBeNull();
     expect(login).not.toHaveBeenCalled();
-  });
-
-  it('opens the login of the built-in fort at once, without other choices', async () => {
-    vi.spyOn(variant, 'builtInFortUrl').mockReturnValue(FORT);
-    start();
-    await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith('https://id.example.com/authorize'));
-    expect(login).toHaveBeenCalledTimes(1);
-    expect(login.mock.calls[0][0]).toMatchObject({ fort: 'default', fortUrl: FORT, allowInsecureHttp: false });
-    expect(document.querySelector('void-input[name="fort_url"]')).toBeNull();
-    expect(document.querySelector('void-accordion')).toBeNull();
   });
 
   it('follows a sign-in that the host completed by itself', async () => {
@@ -73,48 +66,48 @@ describe('SignInForm', () => {
     expect(done).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for the button after signing out', async () => {
-    vi.spyOn(variant, 'builtInFortUrl').mockReturnValue(FORT);
-    variant.markSignedOut();
-    start();
-    await settle();
-    expect(login).not.toHaveBeenCalled();
-    document.querySelector('void-button')!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
-    await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(1));
-  });
-
   describe('trying again', () => {
     const AUTH = 'https://id.example.com/authorize';
-    const main = () => document.querySelector('void-button')!;
+    const main = () => document.querySelector('void-button[type="submit"]')!;
     const action = (name: string) => document.querySelector(`[data-action="${name}"]`);
     const click = (el: Element | null) =>
       el!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    const submit = () => main().closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     const idle = () => vi.waitFor(() => expect(main().textContent).toBe('Sign In'));
 
-    beforeEach(() => {
-      vi.spyOn(variant, 'builtInFortUrl').mockReturnValue(FORT);
-    });
+    /** Shows the form, enters the fort's address and presses Sign In. */
+    const signIn = async () => {
+      start();
+      await settle();
+      const input = document.querySelector('void-input[name="fort_url"]') as HTMLElement & { value: string };
+      input.value = FORT;
+      for (const type of ['void-input', 'void-change', 'input']) {
+        input.dispatchEvent(new CustomEvent(type, { bubbles: true, detail: { value: FORT } }));
+      }
+      await settle();
+      submit();
+    };
 
     it('opens the browser again on a second sign-in after an abandoned one', async () => {
-      start();
+      await signIn();
       await vi.waitFor(() => expect(openUrl).toHaveBeenCalledTimes(1));
       await vi.waitFor(() => expect(action('reopen-browser')).not.toBeNull());
       login.mockResolvedValue({ status: 'ready', auth_url: `${AUTH}?2`, state: 's2' });
-      click(main());
+      submit();
       await vi.waitFor(() => expect(openUrl).toHaveBeenLastCalledWith(`${AUTH}?2`));
       await idle();
     });
 
     it('is ready again even when the browser launch never answers', async () => {
       openUrl.mockReturnValue(new Promise(() => {}));
-      start();
+      await signIn();
       await vi.waitFor(() => expect(action('reopen-browser')).not.toBeNull());
       await idle();
     });
 
     it('shows a failed browser launch and opens the same page again', async () => {
       openUrl.mockRejectedValueOnce('no browser');
-      start();
+      await signIn();
       await vi.waitFor(() => expect(document.body.textContent).toContain('Could not open your browser (no browser)'));
       await idle();
       click(action('reopen-browser'));
@@ -126,7 +119,7 @@ describe('SignInForm', () => {
     it('copies the sign-in link', async () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
-      start();
+      await signIn();
       await vi.waitFor(() => expect(action('copy-sign-in-link')).not.toBeNull());
       click(action('copy-sign-in-link'));
       await vi.waitFor(() => expect(document.body.textContent).toContain('Copied'));
@@ -134,7 +127,7 @@ describe('SignInForm', () => {
     });
 
     it('cancels a waiting sign-in', async () => {
-      start();
+      await signIn();
       await vi.waitFor(() => expect(action('reopen-browser')).not.toBeNull());
       click(action('cancel-sign-in'));
       await vi.waitFor(() => expect(action('reopen-browser')).toBeNull());
@@ -145,14 +138,14 @@ describe('SignInForm', () => {
     it('cancels a hung lookup and ignores its late answer', async () => {
       let answer!: (r: mobile.StartFortLoginResponse) => void;
       login.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-      start();
+      await signIn();
       await vi.waitFor(() => expect(main().textContent).toBe('Connecting...'));
       click(action('cancel-sign-in'));
       await idle();
       expect(cancel).toHaveBeenCalledTimes(1);
 
       login.mockResolvedValue({ status: 'ready', auth_url: `${AUTH}?2`, state: 's2' });
-      click(main());
+      submit();
       await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith(`${AUTH}?2`));
       answer({ status: 'ready', auth_url: `${AUTH}?late`, state: 's' });
       await settle();

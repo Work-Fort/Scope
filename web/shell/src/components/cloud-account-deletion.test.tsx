@@ -7,6 +7,9 @@ import { resetLastLocationForTests } from '../lib/last-location';
 import { CloudAccountDeletionLink } from './cloud-account-deletion';
 import SettingsDialog from './settings-dialog';
 import SetupForm from './setup-form';
+import { enterNative, leaveNative } from '../lib/native.fixture';
+
+vi.mock('../lib/host', async (original) => (await import('../lib/native.fixture')).hostWithNative(original));
 
 // Written out: the test must notice when the constant changes.
 const URL = 'https://workfort.app/account/delete';
@@ -125,7 +128,7 @@ describe('Delete WorkFort Cloud account', () => {
   });
 
   it('opens the system browser from the apps, once', () => {
-    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    enterNative(async () => null);
     const open = vi.spyOn(mobile, 'openExternalUrl').mockImplementation(() => {});
     // Installed before the shell renders, as in main.tsx.
     const other = vi.fn();

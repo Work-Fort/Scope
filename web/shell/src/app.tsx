@@ -83,7 +83,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
   };
 
   // Fetches the fort list each time, so a sign-in that just created a direct
-  // OIDC session (Tauri) picks up the fort's info (pylon, direct) and theme.
+  // OIDC session (apps) picks up the fort's info (pylon, direct) and theme.
   const pollFort = (fort: string) => {
     fetchForts().then((forts) => {
       const info = forts.find((f) => f.name === fort);

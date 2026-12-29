@@ -15,7 +15,6 @@ import {
   startFortLogin,
   startOidcLogin,
 } from '../lib/mobile';
-import { builtInFortUrl, consumeSignedOut } from '../lib/app-variant';
 import { voidOn } from '../lib/void-events';
 import { CloudAccountDeletionNote } from './cloud-account-deletion';
 
@@ -31,10 +30,7 @@ function defaultRedirect(): string {
 }
 
 const SignInForm: Component<SignInFormProps> = (props) => {
-  // The tester build signs in to one fort: no address field, no other methods.
-  const builtInFort = builtInFortUrl();
-
-  // Primary Fort URL discovery state (Tauri / mobile)
+  // Primary Fort URL discovery state (apps)
   const [fortUrl, setFortUrl] = createSignal('');
   const [httpFallback, setHttpFallback] = createSignal<{
     httpUrl: string;
@@ -42,7 +38,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     reason: string;
   } | null>(null);
 
-  // Manual OIDC + PKCE fallback state (Tauri / mobile)
+  // Manual OIDC + PKCE fallback state (apps)
   const [serverUrl, setServerUrl] = createSignal('');
   const [issuerUrl, setIssuerUrl] = createSignal('');
   const [clientId, setClientId] = createSignal('');
@@ -155,7 +151,6 @@ const SignInForm: Component<SignInFormProps> = (props) => {
 
   onSettled(() => {
     if (!isNativeApp()) return;
-    const signedOut = consumeSignedOut();
     let disposed = false;
     const onCallbackEvent = (ev: Event) => {
       const detail = (ev as CustomEvent<string>).detail;
@@ -197,7 +192,6 @@ const SignInForm: Component<SignInFormProps> = (props) => {
       }
       if (disposed) return;
       window.addEventListener('workfort:oidc-callback', onCallbackEvent);
-      if (builtInFort && !pending && !signedOut) await submitFortLogin(builtInFort, false);
     })();
 
     return () => {
@@ -342,41 +336,28 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           </form>
         }
       >
-        <Show
-          when={!builtInFort}
-          fallback={
-            <void-button
-              variant="filled"
-              prop:disabled={loading()}
-              ref={voidOn('void-button', 'void-click', () => void submitFortLogin(builtInFort!, false))}
-            >
-              {loading() ? 'Connecting...' : 'Sign In'}
-            </void-button>
-          }
-        >
-          <form onSubmit={handleFortStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
-            <void-field label="Fort Address" helper="Enter a hostname or URL. HTTPS is tried first automatically." required>
-              <void-input
-                type="text"
-                inputmode="url"
-                autocapitalize="none"
-                autocomplete="url"
-                spellcheck="false"
-                name="fort_url"
-                placeholder="fort.example.com"
-                required
-                prop:value={fortUrl()}
-                ref={voidOn('void-input', 'void-input', (e) => {
-                  setFortUrl(e.detail.value);
-                  setHttpFallback(null);
-                })}
-              />
-            </void-field>
-            <void-button variant="filled" type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
-              {loading() ? 'Connecting...' : 'Sign In'}
-            </void-button>
-          </form>
-        </Show>
+        <form onSubmit={handleFortStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
+          <void-field label="Fort Address" helper="Enter a hostname or URL. HTTPS is tried first automatically." required>
+            <void-input
+              type="text"
+              inputmode="url"
+              autocapitalize="none"
+              autocomplete="url"
+              spellcheck="false"
+              name="fort_url"
+              placeholder="fort.example.com"
+              required
+              prop:value={fortUrl()}
+              ref={voidOn('void-input', 'void-input', (e) => {
+                setFortUrl(e.detail.value);
+                setHttpFallback(null);
+              })}
+            />
+          </void-field>
+          <void-button variant="filled" type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
+            {loading() ? 'Connecting...' : 'Sign In'}
+          </void-button>
+        </form>
 
         <Show when={httpFallback()}>
           {(fb) => (
@@ -475,7 +456,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           </div>
         </Show>
 
-        <Show when={!builtInFort && hostHas('start_oidc_login')}>
+        <Show when={hostHas('start_oidc_login')}>
           <div style="margin-top: var(--void-space-xl);">
             <void-accordion>
               <void-accordion-item>

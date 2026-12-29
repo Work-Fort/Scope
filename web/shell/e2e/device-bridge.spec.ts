@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Settings > General in the desktop shell, with the Tauri IPC and the fort's
+ * Settings > General in the desktop shell, with the app's commands and the fort's
  * Hive and Nexus mocked: each shared phone has its own row, says who has it,
  * and can be lent, extended and taken back. Under it are the agents and teams
  * that may always use it.
@@ -60,7 +60,7 @@ const startedAgo = (now: number, minutes: number) => new Date(now - minutes * 60
 /** Plays the desktop app: lease commands change the status and announce it, as Nexus does over the tunnel. */
 function mockDeviceBridge({ status, mayWake }: { status: typeof STATUS; mayWake: boolean }): void {
   const w = window as any;
-  const invoke = w.__TAURI_INTERNALS__.invoke;
+  const { fetch } = window;
   const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
   (status.devices[0] as any).lease.expires_at = inHours(1);
   w.__leaseCalls = [];
@@ -68,49 +68,44 @@ function mockDeviceBridge({ status, mayWake }: { status: typeof STATUS; mayWake:
   const change = (deviceId: string, lease: (old: any) => unknown) => {
     const devices = status.devices.map((d: any) => (d.device_id === deviceId ? { ...d, lease: lease(d.lease) } : d));
     status = { ...status, devices };
-    w.__tauriEmit('workfort://device-bridge-status', status);
+    w.__host.emit('workfort://device-bridge-status', status);
     return null;
   };
-  w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-    if (/^(lend_device|extend_device_loan|take_back_device)$/.test(cmd)) w.__leaseCalls.push({ cmd, ...args });
-    switch (cmd) {
-      case 'get_device_bridge_status':
-        return status;
-      // Requests with a body go through Rust.
-      case 'proxy_http':
-        if (args.path.endsWith('/hive/v1/authz/check')) {
-          return { status: 200, content_type: 'application/json', body: JSON.stringify({ allowed: mayWake, reason: 'policy' }) };
-        }
-        if (/\/hive\/v1\/me\/devices\/adb\/[^/]+\/grants$/.test(args.path)) {
-          const grants = args.method === 'DELETE' ? [] : JSON.parse(args.body).grants;
-          w.__grantCalls.push({ method: args.method, path: args.path, grants });
-          return args.method === 'DELETE'
-            ? { status: 204, content_type: '', body: '' }
-            : { status: 200, content_type: 'application/json', body: JSON.stringify({ kind: 'adb', serial: 'A', grants }) };
-        }
-        if (args.path.endsWith('/hive/v1/agents/agent-360/wake')) {
-          w.__leaseCalls.push({ cmd: 'wake', path: args.path });
-          return { status: 202, content_type: 'application/json', body: JSON.stringify({ status: 'waking', nexus_vm_id: 'vm-new' }) };
-        }
-        return invoke(cmd, args);
-      case 'lend_device':
-        return change(args.deviceId, () => ({
-          lease_id: 'l2', lessee: 'hive', lent_by: 'kazw', expires_at: inHours(args.seconds / 3600),
-          ...(args.vmId ? { vm_id: args.vmId } : { job_id: args.jobId }),
-        }));
-      case 'extend_device_loan':
-        return change(args.deviceId, (old) => ({ ...old, expires_at: inHours(2) }));
-      case 'take_back_device':
-        return change(args.deviceId, () => null);
-      default:
-        return invoke(cmd, args);
+  // The fort's side of what the page writes.
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname;
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (method === 'GET') return fetch(input, init);
+    if (path.endsWith('/hive/v1/authz/check')) return Response.json({ allowed: mayWake, reason: 'policy' });
+    if (/\/hive\/v1\/me\/devices\/adb\/[^/]+\/grants$/.test(path)) {
+      const grants = method === 'DELETE' ? [] : JSON.parse(String(init!.body)).grants;
+      w.__grantCalls.push({ method, path, grants });
+      return method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({ kind: 'adb', serial: 'A', grants });
     }
+    if (path.endsWith('/hive/v1/agents/agent-360/wake')) {
+      w.__leaseCalls.push({ cmd: 'wake', path });
+      return Response.json({ status: 'waking', nexus_vm_id: 'vm-new' }, { status: 202 });
+    }
+    return fetch(input, init);
   };
+  const lease = (cmd: string, run: (args: any) => unknown) => (args: any) => {
+    w.__leaseCalls.push({ cmd, ...args });
+    return run(args);
+  };
+  Object.assign(w.__host.commands, {
+    get_device_bridge_status: () => status,
+    lend_device: lease('lend_device', (args) => change(args.deviceId, () => ({
+      lease_id: 'l2', lessee: 'hive', lent_by: 'kazw', expires_at: inHours(args.seconds / 3600),
+      ...(args.vmId ? { vm_id: args.vmId } : { job_id: args.jobId }),
+    }))),
+    extend_device_loan: lease('extend_device_loan', (args) => change(args.deviceId, (old) => ({ ...old, expires_at: inHours(2) }))),
+    take_back_device: lease('take_back_device', (args) => change(args.deviceId, () => null)),
+  });
 }
 
 async function openSettings(page: Page, scheme: 'light' | 'dark', mayWake = true): Promise<void> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
-  const h = new ShellHarness(page, 'tauri');
+  const h = new ShellHarness(page, 'desktop');
   await h.install();
   const json: Record<string, (now: number) => unknown> = {
     '/hive/v1/agents': () => AGENTS,
@@ -204,7 +199,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await openSettings(page, scheme);
     await page.keyboard.press('Escape');
     await expect(row(page, 'C')).toBeHidden();
-    await page.evaluate(() => (window as any).__tauriEmit('workfort://device-bridge-request', { action: 'lend', local_id: 'usb:C' }));
+    await page.evaluate(() => (window as any).__host.emit('workfort://device-bridge-request', { action: 'lend', local_id: 'usb:C' }));
     const dialog = lendDialog(page, 'Lend Galaxy S24');
     await dialog.getByRole('radio', { name: 'A running job' }).click();
     await expect(dialog.locator('[data-lend-count]')).toHaveText('2 running jobs');
@@ -230,7 +225,7 @@ test('a sleeping agent that the user may not wake can’t be picked', async ({ p
   await shot(page, 'lend-5-asleep-dark');
 });
 
-// The app's default and smallest window heights (`tauri.conf.json`).
+// The app's default and smallest window heights.
 for (const height of [768, 600]) {
   test.describe(`window ${height}px high`, () => {
     test.use({ viewport: { width: 1024, height } });

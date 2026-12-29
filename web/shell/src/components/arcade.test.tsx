@@ -7,6 +7,9 @@ import { ARCADE_PAGE_SIZE, WEB_BUNDLE_CAPABILITY } from '../lib/arcade';
 import { answerPromoted, GAMES } from '../lib/arcade.fixture';
 import { resetLocalGames } from '../lib/local-games';
 import { handleShellWsMessage } from '../stores/services';
+import { enterNative, leaveNative } from '../lib/native.fixture';
+
+vi.mock('../lib/host', async (original) => (await import('../lib/native.fixture')).hostWithNative(original));
 
 const combine = (extra: Record<string, unknown> = {}) => ({
   name: 'combine',
@@ -359,17 +362,15 @@ describe('Play on Local WorkFort', () => {
   beforeEach(() => {
     resetLocalGames();
     broken = false;
-    window.__TAURI_INTERNALS__ = {
-      invoke: vi.fn(async (cmd: string) => {
+    enterNative(async (cmd: string) => {
         if (cmd !== 'local_games') return null;
         if (broken) throw 'config.json is damaged';
         return { ready, port: ready ? 16189 : null, browsers: [], default_browser: null };
-      }),
-    } as unknown as typeof window.__TAURI_INTERNALS__;
+    });
     handleShellWsMessage('local', { type: 'services_changed', data: [combine()] });
   });
   afterEach(() => {
-    delete window.__TAURI_INTERNALS__;
+    leaveNative();
   });
 
   it.each([[true], [false]])('shows Play only when the versions can open games (%s)', async (can) => {

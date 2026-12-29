@@ -9,23 +9,23 @@ enter in Play Console. The public name is always "the WorkFort application" (sho
 git checkout v1.2.3      # a release tag
 export WORKFORT_KEYSTORE=/path/to/upload.jks
 export WORKFORT_KEYSTORE_PASSWORD=... WORKFORT_KEY_ALIAS=... WORKFORT_KEY_PASSWORD=...
-mise run build:android-play
+mise run build:go-android-play
 ```
 
 It writes:
 
-- `build/workfort-play.aab`: the bundle to upload.
-- `build/workfort-play-mapping.txt`: R8's mapping, to turn stack traces back into
+- `dist/go/workfort-play.aab`: the bundle to upload.
+- `dist/go/workfort-play-mapping.txt`: R8's mapping, to turn stack traces back into
   readable ones. The bundle contains it too, so Play Console finds it by itself. Keep
   a copy with each release.
 
-The tools are the same as for the [tester build](android-tester-build.md). Keep the
+It needs JDK 21, Go and the Android SDK with the parts that [`android/`](../android/README.md) names. Keep the
 keystore out of the repository.
 
 | Variable | Effect |
 |---|---|
 | `SCOPE_VERSION=1.2.3` | Builds that version when no release tag is checked out |
-| `ANDROID_TARGETS="aarch64"` | Only these targets, for a faster trial. The default is `aarch64 armv7 x86_64` |
+| `WORKFORT_ABIS=arm64-v8a` | Only these processors, for a faster trial. The default is `arm64-v8a,armeabi-v7a,x86_64` |
 
 ### Version code
 
@@ -45,7 +45,7 @@ The build ends with `mise run check:android-bundle <file.aab>`, which fails unle
 - keeps the app's data out of Android backups and device transfers
 - contains the R8 mapping
 - supports 16 KB memory pages: `LOAD` and `RELRO` segments of every 64-bit library,
-  and the zip alignment Play uses for the APKs it makes (`src-tauri/build.rs` sets the
+  and the zip alignment Play uses for the APKs it makes (the build sets the
   linker flags, which NDK 27 doesn't do by itself)
 
 ### Signing key
@@ -128,8 +128,8 @@ input only helps where its rules allow the branch.
 
 ## Permissions
 
-`WORKFORT_STORE=play`, set by the build task, merges
-[`src/play/AndroidManifest.xml`](../src-tauri/gen/android/app/src/play/AndroidManifest.xml)
+`-PworkfortStore=play`, set by the build task, merges
+[`src/play/AndroidManifest.xml`](../android/app/src/play/AndroidManifest.xml)
 over the normal manifest. Other builds keep both permissions.
 
 | Permission | Why Play builds leave it out | What the app does instead |
@@ -143,9 +143,7 @@ until the user makes the exemption in the settings.
 
 ## Push
 
-The Play build of the Go app (`build:go-android-play`) has Firebase Cloud Messaging; no other build has. The
-bundle that `build:android-play` makes from the Tauri app has none either: until the Go app replaces
-it, leave the push parts out of the answers below.
+The Play build (`build:go-android-play`) has Firebase Cloud Messaging; no other build has.
 
 `https://push.workfort.app`, the push relay that Kazatronics runs, sends the pushes. A push only
 wakes the app, which then reads the notifications from the user's own fort. It has a random
@@ -238,7 +236,7 @@ permission, a library or a new kind of data.
   Compare with [what Firebase says about its SDKs](https://firebase.google.com/docs/android/play-data-disclosure).
 
 - **Android backup:** off. `allowBackup="false"` stops Google backups, and
-  [`data_extraction_rules.xml`](../src-tauri/gen/android/app/src/main/res/xml/data_extraction_rules.xml)
+  [`data_extraction_rules.xml`](../android/app/src/main/res/xml/data_extraction_rules.xml)
   also stops transfers to a new phone on Android 12 and later, so the tokens stay on the
   device. On a new phone, users sign in again.
 

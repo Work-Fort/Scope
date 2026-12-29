@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { isAndroid, isDesktopApp, listenTauri } from '../lib/mobile';
+import { isAndroid, isDesktopApp, listenHost } from '../lib/mobile';
 import {
   ANDROID_SUDO_CHANGED_EVENT,
   canSignSudo,
@@ -83,8 +83,8 @@ export function startSudoRequests(): void {
     return read();
   }
   if (!isDesktopApp()) return;
-  void listenTauri<number>(SUDO_CHIME_EVENT, (id) => void chime(id).catch(() => {})).catch(() => {});
-  void listenTauri<SudoSummary>(SUDO_CHANGED_EVENT, applySudoSummary)
+  void listenHost<number>(SUDO_CHIME_EVENT, (id) => void chime(id).catch(() => {})).catch(() => {});
+  void listenHost<SudoSummary>(SUDO_CHANGED_EVENT, applySudoSummary)
     .then(() => sudoSummary())
     .then((s) => s && applySudoSummary(s))
     .catch(() => {});

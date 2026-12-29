@@ -11,12 +11,11 @@ const desktop = vi.hoisted(() => ({
 
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
-  isTauriDesktop: () => desktop.isDesktop,
   isDesktopApp: () => desktop.isDesktop,
   getAppUpdateState: desktop.getAppUpdateState,
   checkForAppUpdate: desktop.checkForAppUpdate,
   dismissAppUpdate: desktop.dismissAppUpdate,
-  listenTauri: async (event: string, handler: (payload: unknown) => void) => {
+  listenHost: async (event: string, handler: (payload: unknown) => void) => {
     desktop.listeners.set(event, handler);
     return () => desktop.listeners.delete(event);
   },
@@ -94,7 +93,7 @@ describe('app update store', () => {
     expect(opened).toHaveBeenCalledWith('about');
   });
 
-  it('closing the card dismisses that version in Rust', async () => {
+  it('closing the card dismisses that version in the app', async () => {
     desktop.dismissAppUpdate.mockResolvedValue(updateState({ dismissed: true, dismissed_version: 'v0.46.0' }));
     stop = store.startAppUpdates();
     await settle();

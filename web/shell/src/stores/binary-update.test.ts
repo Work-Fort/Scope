@@ -9,11 +9,10 @@ const desktop = vi.hoisted(() => ({
 
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
-  isTauriDesktop: () => desktop.isDesktop,
   isDesktopApp: () => desktop.isDesktop,
   getBinaryUpdated: desktop.getBinaryUpdated,
   restartWorkfort: desktop.restartWorkfort,
-  listenTauri: async (event: string, handler: (payload: unknown) => void) => {
+  listenHost: async (event: string, handler: (payload: unknown) => void) => {
     desktop.listeners.set(event, handler);
     return () => desktop.listeners.delete(event);
   },

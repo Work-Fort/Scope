@@ -110,7 +110,7 @@ export function blocks(text: string, mode: RevealMode): Piece[][] {
   return out;
 }
 
-/** The command quoted for a shell, as `one_line` in `crates/sudo-approver` does. */
+/** The command quoted for a shell, as `go/scope/internal/sudoapprover` does. */
 export function commandLine(argv: readonly string[]): string {
   return argv
     .map((a) => (/^[A-Za-z0-9_\-./:=@%+,]+$/.test(a) ? a : `'${a.replaceAll("'", "'\\''")}'`))

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package sudoapproval approves agents' `sudo` commands at the machine (Linux): the
-// desktop side of the root service in crates/sudo-approver. See docs/sudo-approver.md.
+// desktop side of the root service in internal/sudoapprover. See docs/sudo-approver.md.
 //
 // The service decides everything; who may approve is up to it. Here the rules are about
 // not approving by accident or by trickery:

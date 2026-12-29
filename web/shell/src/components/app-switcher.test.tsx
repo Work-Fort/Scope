@@ -4,9 +4,6 @@ import { renderAtRoute } from '../test-router';
 import NavBar from './nav-bar';
 import { handleShellWsMessage } from '../stores/services';
 
-// As on Tauri desktop, where the empty bar drags the window.
-vi.mock('../lib/drag-region', () => ({ dragRegion: '' }));
-
 const service = (name: string, label: string, extra: Record<string, unknown> = {}) => ({
   name,
   label,
@@ -52,18 +49,6 @@ describe('App switching from the top bar', () => {
     const bar = document.querySelector('void-nav-bar')!;
     expect(bar.querySelector('void-nav-links')).toBeNull();
     expect(bar.querySelectorAll('a')).toHaveLength(0);
-  });
-
-  it('keeps the empty bar area a window drag region', () => {
-    for (const selector of ['void-nav-bar', 'void-brand', 'void-spacer']) {
-      expect(document.querySelector(selector)!.hasAttribute('data-tauri-drag-region')).toBe(true);
-    }
-    // Tauri drags only from the pressed element itself: a press on the dots or
-    // the name must open the menu.
-    const launcher = document.querySelector('[aria-label="Open app launcher"]')!;
-    for (const el of [launcher, ...launcher.querySelectorAll('*')]) {
-      expect(el.hasAttribute('data-tauri-drag-region')).toBe(false);
-    }
   });
 
   it('lists every enabled UI service in the launcher and marks the current one', () => {

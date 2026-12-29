@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { enterNative, leaveNative } from './native.fixture';
+
+vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
 
 const invoke = vi.fn();
 
 const params = { provider: 'openai-chatgpt', account: 'my account' };
 
-/** Loads a fresh copy of the shims, as on a page load. */
-async function installShims() {
+/** Loads the page again. */
+async function install() {
   vi.resetModules();
-  (await import('./mobile')).installTauriShims();
+  (await import('./mobile')).installHostPage();
   return window.__WORKFORT_PROVIDER_SIGNIN__;
 }
 
@@ -15,28 +18,28 @@ describe('window.__WORKFORT_PROVIDER_SIGNIN__', () => {
   const { fetch, WebSocket, open } = window;
 
   beforeEach(() => {
-    invoke.mockReset().mockResolvedValue({ port: 4567, secret: 's3cret' });
+    invoke.mockReset().mockResolvedValue(null);
     window.history.replaceState(null, '', '/forts/my%20fort/hive/accounts');
   });
 
   afterEach(() => {
     Object.assign(window, { fetch, WebSocket, open });
     delete window.__WORKFORT_PROVIDER_SIGNIN__;
-    delete window.__TAURI_INTERNALS__;
+    leaveNative();
     delete window.WorkFortAndroid;
     vi.restoreAllMocks();
   });
 
   it('is missing in a browser and on Android', async () => {
-    expect(await installShims()).toBeUndefined();
-    window.__TAURI_INTERNALS__ = { invoke };
+    expect(await install()).toBeUndefined();
+    enterNative(invoke, { capabilities: ['open_external_url'] });
     window.WorkFortAndroid = {} as typeof window.WorkFortAndroid;
-    expect(await installShims()).toBeUndefined();
+    expect(await install()).toBeUndefined();
   });
 
-  it('passes the fort and the account to Rust and returns the status', async () => {
-    window.__TAURI_INTERNALS__ = { invoke };
-    const signin = (await installShims())!;
+  it('passes the fort and the account to the app and returns the status', async () => {
+    enterNative(invoke);
+    const signin = (await install())!;
     expect(signin.providers).toEqual(['openai-chatgpt']);
 
     const failed = { status: 'failed', reason: 'because' };
@@ -52,8 +55,8 @@ describe('window.__WORKFORT_PROVIDER_SIGNIN__', () => {
   });
 
   it('never rejects', async () => {
-    window.__TAURI_INTERNALS__ = { invoke };
-    const signin = (await installShims())!;
+    enterNative(invoke);
+    const signin = (await install())!;
     vi.spyOn(console, 'error').mockImplementation(() => {});
     invoke.mockRejectedValue(new Error('no such command'));
     expect((await signin.start(params)).status).toBe('failed');

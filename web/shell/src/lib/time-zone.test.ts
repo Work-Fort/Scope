@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { enterNative, leaveNative } from './native.fixture';
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
+
+
+const invoke = vi.fn();
 
 const EVENT = 'workfort:time-zone';
 
@@ -79,7 +82,7 @@ async function refocus() {
 beforeEach(() => {
   seen = [];
   invoke.mockReset();
-  window.__TAURI_INTERNALS__ = {};
+  enterNative(invoke);
   // Fake only the hourly re-check, so no interval outlives its test.
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const add = window.addEventListener.bind(window);
@@ -96,7 +99,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   for (const [type, fn] of listeners.splice(0)) window.removeEventListener(type, fn);
-  delete window.__TAURI_INTERNALS__;
+  leaveNative();
   delete window.WorkFortAndroid;
   delete window.__WORKFORT_TIME_ZONE__;
   delete window.__WORKFORT_TIME_ZONE_OFFSETS__;
@@ -201,12 +204,12 @@ describe('installTimeZone', () => {
   });
 
   it('does nothing in a browser or on Android', async () => {
-    delete window.__TAURI_INTERNALS__;
+    leaveNative();
     const browser = await load();
     browser.installTimeZone();
     await browser.timeZoneReady();
 
-    window.__TAURI_INTERNALS__ = {};
+    enterNative(invoke);
     window.WorkFortAndroid = {} as typeof window.WorkFortAndroid;
     const android = await load();
     android.installTimeZone();
@@ -248,10 +251,11 @@ describe('host dates', () => {
   });
 
   it('asks a loopback host that has the command, and no other', async () => {
+    vi.doUnmock('./host'); // the real one, with its HTTP
+    leaveNative();
     const answer = host('Etc/GMT+6', SYSTEM);
     const fetch = vi.fn(async () => new Response(JSON.stringify(answer)));
     vi.stubGlobal('fetch', fetch);
-    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     webview(OLD_RULES);
     const launch = async (capabilities: string[]) => {
       vi.resetModules();

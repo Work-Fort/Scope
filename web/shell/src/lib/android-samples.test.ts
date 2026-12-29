@@ -5,12 +5,12 @@
 import { create, type DescMessage, type MessageInitShape } from '@bufbuild/protobuf';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
-import notification from '../../../../src-tauri/gen/android/app/src/test/resources/samples/common/v1/notification.json';
-import dismissed from '../../../../src-tauri/gen/android/app/src/test/resources/samples/common/v1/notification_dismissed.json';
-import minimal from '../../../../src-tauri/gen/android/app/src/test/resources/samples/common/v1/notification_minimal.json';
+import notification from '../../../../android/app/src/test/resources/samples/common/v1/notification.json';
+import dismissed from '../../../../android/app/src/test/resources/samples/common/v1/notification_dismissed.json';
+import minimal from '../../../../android/app/src/test/resources/samples/common/v1/notification_minimal.json';
 import { fromWireJson, NotificationDismissedSchema, NotificationSchema, toWireJson } from './wire';
 
-const dir = '../../../../src-tauri/gen/android/app/src/test/resources/samples/common/v1';
+const dir = '../../../../android/app/src/test/resources/samples/common/v1';
 
 function sample<S extends DescMessage>(schema: S, init: MessageInitShape<S>): string {
   return `${JSON.stringify(toWireJson(schema, create(schema, init)))}\n`;

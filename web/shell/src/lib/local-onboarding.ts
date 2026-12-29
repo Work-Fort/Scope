@@ -5,7 +5,7 @@
 import { navigateDeepLink, type DeepLinkNavigate } from './deep-link';
 import { localBootstrapOnboardingAgent, type LocalAgentProfile, type LocalOnboardingAgent } from './mobile';
 
-/** Fort ID of Local WorkFort (`LOCAL_FORT_ID` in `local/state.rs`). */
+/** Fort ID of Local WorkFort (`stack.LocalFortID` in Go). */
 export const LOCAL_FORT = 'local';
 
 /** Where local onboarding ends. */

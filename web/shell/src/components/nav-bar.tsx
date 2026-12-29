@@ -8,7 +8,7 @@ import {
   DESKTOP_OPEN_SETTINGS_EVENT,
   isNativeApp,
   isDesktopApp,
-  listenTauri,
+  listenHost,
   oidcLogout,
   stopAndroidNotifications,
 } from '../lib/mobile';
@@ -19,7 +19,6 @@ import AppLauncher from './app-launcher';
 import DownloadIndicator from './download-indicator';
 import NotificationBell from './notification-bell';
 import SettingsDialog, { type SettingsTab } from './settings-dialog';
-import { dragRegion } from '../lib/drag-region';
 import { forceRefresh, hasUnsavedWork } from '../lib/force-refresh';
 import { voidOn } from '../lib/void-events';
 
@@ -37,13 +36,13 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   // "View update" on the update card opens Settings > About.
   onSettled(() => onOpenSettingsRequest((tab) => openSettings(tab)));
 
-  // The tray menu's "Open Settings…" (desktop; Rust shows the window first),
+  // The tray menu's "Open Settings…" (desktop; the app shows the window first),
   // and its "Update available…" item (payload "about").
   onSettled(() => {
     if (!isDesktopApp()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    void listenTauri<string | null>(DESKTOP_OPEN_SETTINGS_EVENT, (tab) =>
+    void listenHost<string | null>(DESKTOP_OPEN_SETTINGS_EVENT, (tab) =>
       openSettings(tab === 'about' ? 'about' : 'general'),
     ).then((fn) => {
       if (disposed) fn();
@@ -120,16 +119,16 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         </svg>
       </void-button>
     </Show>,
-    <void-brand data-tauri-drag-region={dragRegion}>
+    <void-brand>
       <AppLauncher />
     </void-brand>,
-    <void-spacer data-tauri-drag-region={dragRegion} />,
+    <void-spacer />,
     <DownloadIndicator />,
     <NotificationBell />,
   ];
 
   return (
-    <void-nav-bar class="shell-nav" data-tauri-drag-region={dragRegion}>
+    <void-nav-bar class="shell-nav">
       {handedness() === 'left' ? [menu, ...bar] : [...bar, menu]}
 
       <SettingsDialog open={settingsOpen()} initialTab={settingsTab()} onClose={() => setSettingsOpen(false)} />

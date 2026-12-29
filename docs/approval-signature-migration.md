@@ -103,9 +103,9 @@ Digests that belong to others are out of scope: image digests in job inputs, com
 | Part | Role in version 1 |
 |---|---|
 | `remote_approval.proto`, `remote_job.proto`, `sudo_approval.proto` (Proto) | The messages, the meaning of `algorithm` and `key_id`, and samples for every language |
-| `crates/sudo-approver` | Makes requests, signs for desktops, verifies, keeps everything on disk |
+| `go/scope/internal/sudoapprover` | Makes requests, signs for desktops, verifies, keeps everything on disk |
 | The Go port of that service (in review) | The same bytes and the same files, tested against the Rust service |
-| `src-tauri/src/sudo_approval`, `go/scope/internal/sudoapproval` | The desktop clients |
+| `go/scope/internal/sudoapproval` | The desktop clients |
 | `RemoteApproval.kt`, `FixedJobs.kt`, `SudoDeviceKey.kt`, `FlowApprovals.kt` | The Android client |
 | `web/shell/src/sudo` | Shows requests, jobs and the device's key |
 | Flow | Carries the request as an attachment and the signature as it is. **It never verifies a signature.** |

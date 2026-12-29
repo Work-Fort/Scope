@@ -46,7 +46,7 @@ test('seals in the browser and the result decrypts', async ({ page }) => {
 
   if (process.env.SEAL_GO === '1') {
     const go = spawnSync('go', ['run', '.', identity], {
-      cwd: new URL('../../../src-tauri/testdata/age-decrypt', import.meta.url).pathname,
+      cwd: new URL('../../../testdata/age-decrypt', import.meta.url).pathname,
       input: sealed,
       encoding: 'utf8',
     });

@@ -58,7 +58,7 @@ export async function refreshLocalGames(): Promise<LocalGames> {
     setGamesError('');
     return now;
   } catch (e) {
-    // Tauri rejects with the command's error string.
+    // The host rejects with the command's error string.
     setGamesError((e instanceof Error ? e.message : String(e)) || 'Unknown error');
     throw e;
   }
@@ -252,7 +252,7 @@ function decoded(read: () => BrowserCheck | undefined): BrowserCheck {
 const running = (c: BrowserCheck) =>
   c.state === BrowserCheckState.PENDING || c.state === BrowserCheckState.RUNNING;
 
-/** Opens `url` in `browser`, or in the default one. Rust checks the address. */
+/** Opens `url` in `browser`, or in the default one. The app checks the address. */
 export async function openGameUrl(url: string, browser: LocalBrowser | undefined): Promise<void> {
   await localOpenGame(url, browser?.id).catch(() => {
     throw new AppLaunchError('browser_failed');

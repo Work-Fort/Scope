@@ -5,6 +5,7 @@ import type { DeviceBridgeDevice, DeviceBridgeRequest, DeviceBridgeStatus } from
 
 const desktop = vi.hoisted(() => ({
   isDesktop: true,
+  hasBridge: true,
   status: null as DeviceBridgeStatus | null,
   getDeviceBridgeStatus: vi.fn(),
   setDeviceBridgeEnabled: vi.fn(),
@@ -17,14 +18,14 @@ const desktop = vi.hoisted(() => ({
 
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
-  isTauriDesktop: () => desktop.isDesktop,
   isDesktopApp: () => desktop.isDesktop,
+  hostHas: () => desktop.hasBridge,
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
   setDeviceBridgeEnabled: desktop.setDeviceBridgeEnabled,
   takeBackDevice: desktop.takeBackDevice,
   extendDeviceLoan: desktop.extendDeviceLoan,
   setTrayLoanMinutes: desktop.setTrayLoanMinutes,
-  listenTauri: async (event: string, handler: never) => {
+  listenHost: async (event: string, handler: never) => {
     if (event === 'workfort://device-bridge-request') desktop.requests.push(handler);
     else desktop.listeners.push(handler);
     return () => {};
@@ -121,6 +122,7 @@ describe('DeviceBridgeSettings', () => {
     installPreferencesBridge();
     desktop.setTrayLoanMinutes.mockReset().mockResolvedValue(undefined);
     desktop.isDesktop = true;
+    desktop.hasBridge = true;
     desktop.listeners = [];
     desktop.requests = [];
     desktop.takeBackDevice.mockReset().mockResolvedValue(undefined);
@@ -140,6 +142,17 @@ describe('DeviceBridgeSettings', () => {
     dispose?.();
     dispose = undefined;
     document.body.innerHTML = '';
+  });
+
+  it('is absent in an app without the bridge, and asks it nothing', async () => {
+    desktop.hasBridge = false;
+    await mount();
+    expect(document.body.textContent).toBe('');
+    expect(toggle()).toBeNull();
+    for (const command of [desktop.getDeviceBridgeStatus, desktop.setTrayLoanMinutes, desktop.setDeviceBridgeEnabled]) {
+      expect(command).not.toHaveBeenCalled();
+    }
+    expect([...desktop.listeners, ...desktop.requests]).toEqual([]);
   });
 
   it('is absent outside the desktop app', async () => {

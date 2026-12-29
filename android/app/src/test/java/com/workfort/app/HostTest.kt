@@ -59,13 +59,9 @@ class HostTest {
 
     @Test
     fun `the page gets no JavaScript interface`() {
-        for ((file, text) in sources) {
-            assertFalse(file, "addJavascriptInterface" in text || "@JavascriptInterface" in text || "addWebMessageListener" in text)
-        }
-        // The shared ones: only the window for sudo requests, for its own page out of the APK.
-        val shared = File(System.getProperty("workfort.repo")!!, "src-tauri/gen/android/app/src/main/java/com/workfort/app")
-            .listFiles()!!.filter { "addJavascriptInterface" in it.readText() }.map { it.name }.toSet()
-        assertEquals(setOf("MainActivity.kt", "SudoApprovalActivity.kt"), shared)
+        // Only the window for sudo requests has one, for its own page out of the APK.
+        val adds = sources.filterValues { "addJavascriptInterface" in it || "addWebMessageListener" in it }.keys
+        assertEquals(setOf("SudoApprovalActivity.kt"), adds)
     }
 
     @Test

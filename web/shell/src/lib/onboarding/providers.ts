@@ -36,7 +36,7 @@ export const GOOGLE_DEFAULT_MODEL = 'gemini-helium';
 export interface ProgramTools {
   /** The `kind` of `local_download_tools`. */
   kind: 'antigravity' | 'claude' | 'github_copilot';
-  /** What that download has to bring (`tools_for_kind` in `local/tools.rs`). */
+  /** What that download has to bring (`go/scope/internal/local/apps/tools.go`). */
   names: readonly string[];
 }
 

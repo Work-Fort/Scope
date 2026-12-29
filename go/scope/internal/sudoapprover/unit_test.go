@@ -47,7 +47,7 @@ func TestRequiredSettingsAndUnknownOnesFail(t *testing.T) {
 	if c.ExpiresAfterSeconds != 0 || !c.LocalApproval {
 		t.Errorf("%+v", c)
 	}
-	example, err := os.ReadFile("../../../../crates/sudo-approver/linux/sudo-approver.example.toml")
+	example, err := os.ReadFile("../../../../packaging/sudo-approver/sudo-approver.example.toml")
 	check(t, err)
 	if _, err := ParseConfig(string(example)); err == nil {
 		t.Error("the example has usable defaults")

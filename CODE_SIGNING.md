@@ -9,15 +9,15 @@ from this repository ([Work-Fort/Scope](https://github.com/Work-Fort/Scope)).
 ## Signed artifacts
 
 Only these files are signed, and only when they are built by the
-[`release-cli.yml`](.github/workflows/release-cli.yml) workflow on a
+[`release-cli.yml`](.github/workflows/release-cli.yml) workflow (through
+[`go-packages.yml`](.github/workflows/go-packages.yml)) on a
 GitHub-hosted `windows-latest` runner, from a commit on the protected
 `master` branch for the release tag that run creates:
 
 | File | What it is |
 |---|---|
-| `workfort.exe` | the WorkFort desktop app (Windows x64), inside both installers |
+| `workfort.exe` | the WorkFort desktop app (Windows x64), inside the installer |
 | `workfort-desktop-windows-x64-setup.exe` | NSIS installer (per-user install) |
-| `workfort-desktop-windows-x64.msi` | MSI installer (per-machine / managed deployment) |
 
 The signed files are published on the
 [GitHub Releases](https://github.com/Work-Fort/Scope/releases) page, and their

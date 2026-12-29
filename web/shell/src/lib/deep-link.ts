@@ -50,7 +50,7 @@ export function parseDeepLink(rawRoute: string): DeepLinkTarget | null {
 
   let parsed: URL;
   try {
-    parsed = new URL(normalized, 'http://tauri.localhost');
+    parsed = new URL(normalized, 'http://app.localhost');
   } catch {
     return null;
   }

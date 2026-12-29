@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check that built sudo approval programs look accounts up through the system (cgo): <program>..."
+set -euo pipefail
+
+for program in "$@"; do
+  settings=$(go version -m "$program")
+  grep -q $'^\tbuild\tCGO_ENABLED=1$' <<<"$settings" || { echo "$program was built without cgo" >&2; exit 1; }
+  tags=$(sed -n 's/^\tbuild\t-tags=//p' <<<"$settings")
+  case ",$tags," in
+    *,osusergo,* | *,netgo,*) echo "$program doesn't use the system's lookup (tags $tags)" >&2; exit 1 ;;
+  esac
+  # A static program has no NSS modules, whatever its settings say.
+  dynamic=$(LC_ALL=C readelf -d "$program")
+  grep -q 'NEEDED.*libc\.' <<<"$dynamic" || { echo "$program isn't linked with the system's C library" >&2; exit 1; }
+  echo "ok: $program"
+done

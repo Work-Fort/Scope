@@ -9,7 +9,7 @@
 import { expect, test } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness, type Mode, type Snapshot } from './harness';
 
-const MODES: Mode[] = ['web', 'tauri'];
+const MODES: Mode[] = ['web', 'desktop'];
 
 /** Fields that must not change while live traffic arrives. */
 function stable(s: Snapshot) {

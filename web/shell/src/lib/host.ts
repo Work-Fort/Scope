@@ -6,8 +6,6 @@
  * - Loopback host (the Go core): native code sets `window.__WORKFORT_HOST__`
  *   before the page's scripts run. HTTP and WebSockets are real, on the page's
  *   own origin; commands go to `POST /_host/invoke`.
- * - Tauri: commands go through Tauri's IPC. `installTauriShims` (`mobile.ts`)
- *   routes HTTP and WebSockets.
  * - Browser: no host.
  *
  * Nothing here approves, signs or reads a secret, and no command for that may
@@ -73,7 +71,7 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 
 /**
  * Takes over from native code. Call it before anything else in the page makes a
- * request. Does nothing in Tauri and in the browser.
+ * request. Does nothing in the browser.
  */
 export function startHost(): void {
   if (loopback || typeof window === 'undefined' || window.__WORKFORT_HOST__ === undefined) return;
@@ -138,27 +136,18 @@ function authorizeRequests(token: string): void {
 /** The loopback host the shell runs in, if it does. */
 export const loopbackHost = (): Readonly<Loopback> | null => loopback;
 
-/** True in the Tauri app. Its commands, shims and events exist only there. */
-export function isTauri(): boolean {
-  return !loopback && typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
-}
-
 /**
- * True in every WorkFort app, whatever hosts it: native code keeps the sign-in,
- * and links open in the system's browser. False in a browser.
+ * True in every WorkFort app: native code keeps the sign-in, and links open in
+ * the system's browser. False in a browser.
  */
-export const isNativeApp = (): boolean => Boolean(loopback) || isTauri();
+export const isNativeApp = (): boolean => Boolean(loopback);
 
-/** Whether the app answers `command`. Tauri answers all that the shell knows. */
-export const hostHas = (command: string): boolean =>
-  loopback ? loopback.info.capabilities.includes(command) : isTauri();
+/** Whether the app answers `command`. */
+export const hostHas = (command: string): boolean => loopback?.info.capabilities.includes(command) ?? false;
 
 /** Runs a command of the app. Rejects with a sentence, or with an error when there is no app. */
 export async function invokeHost<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (!loopback) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<T>(command, args);
-  }
+  if (!loopback) throw new Error('This needs the WorkFort app');
   const body = JSON.stringify({ command, args: args ?? {} });
   const res = await window.fetch(INVOKE_PATH, {
     method: 'POST',

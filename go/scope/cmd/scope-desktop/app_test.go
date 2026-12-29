@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
+	"github.com/Work-Fort/Scope/go/scope/internal/devicebridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/sudoapproval"
 )
 
@@ -63,7 +64,7 @@ func TestCommandsReachTheirParts(t *testing.T) {
 	can := a.host.Bootstrap().Capabilities
 	for command, args := range map[string]string{
 		"get_host_time_zone": "{}", "desktop_prefs_get": "{}", "get_app_update_state": "{}", "get_binary_updated": "{}",
-		"list_media_downloads": "{}", "get_device_bridge_status": "{}", "local_quit_policy_get": "{}", "local_app_list": "{}",
+		"list_media_downloads": "{}", "local_quit_policy_get": "{}", "local_app_list": "{}",
 		"get_last_location": "{}", "hardware_key_status": `{"requestId":"req_1"}`,
 	} {
 		if !slices.Contains(can, command) {
@@ -74,10 +75,24 @@ func TestCommandsReachTheirParts(t *testing.T) {
 		}
 	}
 	for _, command := range []string{"local_pick_directory", "start_media_download", "show_desktop_notification", "restart_workfort",
-		"local_init", "local_app_install", "take_back_device", "set_default_loan_minutes", "get_shell_preferences", "hardware_key_open"} {
+		"local_init", "local_app_install", "set_default_loan_minutes", "get_shell_preferences", "hardware_key_open"} {
 		if !slices.Contains(can, command) {
 			t.Errorf("%s isn't offered", command)
 		}
+	}
+}
+
+// Without the bridge, the page isn't offered any of its commands, and so doesn't show it.
+func TestTheDeviceBridgeIsAllOrNothing(t *testing.T) {
+	a := parts(t)
+	for _, command := range devicebridge.Commands {
+		if got := slices.Contains(a.host.Bootstrap().Capabilities, command); got != hasDeviceBridge {
+			t.Errorf("%s offered: %t, want %t", command, got, hasDeviceBridge)
+		}
+	}
+	_, err := a.answer(context.Background(), "get_device_bridge_status", json.RawMessage("{}"))
+	if (err == nil) != hasDeviceBridge || (a.bridge != nil) != hasDeviceBridge {
+		t.Errorf("answered: %v, bridge %v", err, a.bridge)
 	}
 }
 

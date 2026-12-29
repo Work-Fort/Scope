@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Per-app open-action badges on the 9-dot app launcher, fed by the services'
- * `{"type":"badge","count":N}` notification frames: on the web through the
- * `service_badges` / `service_badge` shell WS frames, on desktop through
- * `get_service_badges` + the `workfort://service-badge` event. Independent of
+ * `{"type":"badge","count":N}` notification frames, through the shell WS frames
+ * `service_badges` / `service_badge`, in a browser and in the app. Independent of
  * the bell's read state.
  *
  * Set `SCREENSHOT_DIR` to also save the trigger and the opened launcher in
@@ -57,19 +56,16 @@ for (const scheme of ['light', 'dark'] as const) {
   });
 }
 
-test('desktop: hydrates from get_service_badges and follows workfort://service-badge', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('__mock_service_badges', JSON.stringify({ flow: 2 })));
-  const h = new ShellHarness(page, 'tauri');
+test('desktop: takes the same frames', async ({ page }) => {
+  const h = new ShellHarness(page, 'desktop');
   await h.install();
   h.serviceEntries = () => SERVICES;
   await page.goto(CHAT_PATH);
   await h.waitForShell();
+  h.sendShellFrame({ type: 'service_badges', data: { flow: 2 } });
 
   await expect(trigger(page)).toHaveAttribute('aria-label', 'Open app launcher, 2 open actions');
-  await expect
-    .poll(() => page.evaluate(() => (window as any).__tauriListening('workfort://service-badge')))
-    .toBe(true);
-  await page.evaluate(() => (window as any).__tauriEmit('workfort://service-badge', { service: 'flow', count: 120 }));
+  h.sendShellFrame({ type: 'service_badge', data: { service: 'flow', count: 120 } });
   await trigger(page).click();
   await expect(flowTile(page).locator('.app-launcher__badge')).toHaveText('99+');
 });

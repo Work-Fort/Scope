@@ -2,7 +2,7 @@ import {
   BINARY_UPDATED_EVENT,
   getBinaryUpdated,
   isDesktopApp,
-  listenTauri,
+  listenHost,
   restartWorkfort,
 } from '../lib/mobile';
 import { addBanner, removeBanner } from './banners';
@@ -35,15 +35,15 @@ function apply(updated: boolean): void {
 }
 
 /**
- * Desktop only: offers a restart after an upgrade replaced the running binary
- * (`binary_update.rs`). Returns a function that stops listening.
+ * Desktop only: offers a restart after an upgrade replaced the running binary.
+ * Returns a function that stops listening.
  */
 export function startBinaryUpdates(): () => void {
   if (!isDesktopApp()) return () => {};
   let disposed = false;
   let heard = false;
   let unlisten: (() => void) | undefined;
-  void listenTauri<boolean>(BINARY_UPDATED_EVENT, (updated) => {
+  void listenHost<boolean>(BINARY_UPDATED_EVENT, (updated) => {
     heard = true;
     apply(updated);
   }).then((fn) => {

@@ -114,7 +114,7 @@ describe('fort theme', () => {
   });
 });
 
-describe('direct forts (Tauri OIDC session)', () => {
+describe('direct forts (OIDC session)', () => {
   const direct = { ...pylon('home'), local: true, direct: true };
   let setIntervalSpy: ReturnType<typeof vi.spyOn>;
 

@@ -1,6 +1,0 @@
-{
-  "private": true,
-  "scripts": {
-    "tauri": "./web/shell/node_modules/.bin/tauri"
-  }
-}

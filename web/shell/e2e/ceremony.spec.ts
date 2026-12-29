@@ -181,7 +181,7 @@ test('finds the same request again after the app was ended', async ({ page }) =>
 });
 
 test('desktop: a link back opens the request without leaving the page, and proves nothing', async ({ page }) => {
-  const fort = new Fort(page, 'tauri');
+  const fort = new Fort(page, 'desktop');
   await fort.open();
   await expect(page.locator('.mock-chat')).toBeVisible();
   await fort.openRoute('/ceremonies/cer_1');
@@ -189,7 +189,7 @@ test('desktop: a link back opens the request without leaving the page, and prove
   expect(new URL(page.url()).pathname).toBe(CHAT_PATH);
   await go(page).click();
   await expect.poll(() => page.evaluate(() =>
-    (window as any).__tauriCalls.find((c: any) => c.cmd === 'open_external_url')?.args.url)).toBe(PAGE);
+    (window as any).__host.calls.find((c: any) => c.cmd === 'open_external_url')?.args.url)).toBe(PAGE);
 
   fort.down = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));

@@ -1,34 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The restart banner after an upgrade on disk (`binary_update.rs`), in the
- * desktop shell with the Tauri IPC mocked.
+ * The restart banner after an upgrade on disk, in the
+ * desktop shell with the app's commands mocked.
  *
  * Set `SCREENSHOT_DIR` to also save the banner in both colour schemes.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
 
-/** Answers `binary_update.rs`'s commands on top of the harness's IPC mock. */
+/** Answers the commands for a replaced binary on top of the harness's app. */
 function mockBinaryUpdate(): void {
   const w = window as any;
-  const internals = w.__TAURI_INTERNALS__;
-  const invoke = internals.invoke;
   w.__restarts = 0;
-  internals.invoke = async (cmd: string, args: any) => {
-    if (cmd === 'get_binary_updated') return true;
-    if (cmd === 'restart_workfort') {
-      w.__restarts += 1;
-      return null;
-    }
-    return invoke(cmd, args);
-  };
+  Object.assign(w.__host.commands, {
+    get_binary_updated: () => true,
+    restart_workfort: () => void (w.__restarts += 1),
+  });
 }
 
 const card = (page: Page) => page.locator('.shell-banners > void-banner');
 
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark'): Promise<void> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
-  const h = new ShellHarness(page, 'tauri');
+  const h = new ShellHarness(page, 'desktop');
   await h.install();
   await page.addInitScript(mockBinaryUpdate);
   await page.goto(CHAT_PATH);

@@ -539,7 +539,7 @@ same version had none.
 `/run/workfort-sudo-approver/approver.sock` carries one JSON object per line. With admins it speaks the
 `workfort.scope.v1` types of [Work-Fort/Proto](https://github.com/Work-Fort/Proto)
 (`proto/workfort/scope/v1/sudo_approval.proto`), and with the wrapper the messages in
-`crates/sudo-approver/src/protocol.rs`.
+`go/scope/internal/sudoapprover`.
 
 - `device_key` comes first after connecting: the public key with which this machine signs for the connected admin.
 - `sign` has the bytes of another machine's request and a decision, and is answered with `signed` or an `error`. The
@@ -558,9 +558,9 @@ before it runs the command, and the messages would stay the same.
 
 ## Tests
 
-`cargo test -p sudo-approver` needs no root: it uses made-up accounts and a stand-in for `sudo` and for Flow.
+`go test ./internal/sudoapprover` in `go/scope` needs no root: it uses made-up accounts and a stand-in for `sudo` and for Flow.
 Those for jobs that ask every time can't run as root.
 The job tests fail where others can write to a folder in `PATH`, such as `/usr/local/bin` on GitHub's runners, because
 the service refuses to run jobs there.
-`mise run test-sudo-approver-root` uses real ones. It adds accounts and `sudo` rules, so run it on a throwaway machine
+`mise run test-go-sudo-approver-root` uses real ones. It adds accounts and `sudo` rules, so run it on a throwaway machine
 only.
