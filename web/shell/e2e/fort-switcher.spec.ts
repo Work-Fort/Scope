@@ -38,7 +38,9 @@ const openList = async (page: Page) => {
   await page.locator('.app-launcher [data-action="forts"]').click();
 };
 
-for (const [size, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 760 }]] as const) {
+const SIZES = [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 760 }]] as const;
+
+for (const [size, viewport] of SIZES) {
   test(`lists the forts in the menu and opens one (${size})`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const shell = await start(page);
@@ -189,3 +191,49 @@ test('in a browser, Settings says where forts are managed', async ({ page }) => 
   await expect(page.locator('[data-forts-note]')).toBeVisible();
   await expect(page.locator('.fort-settings').getByRole('button', { name: 'Remove' })).toHaveCount(0);
 });
+
+/** One picture per view, theme and size, for a review by eye. */
+for (const theme of ['dark', 'light'] as const) {
+  for (const [size, viewport] of SIZES) {
+    test(`pictures (${theme}, ${size})`, async ({ page }, info) => {
+      const shoot = async (view: string) => {
+        // Dialogs and popovers fade in, on the page's own clock.
+        await page.clock.runFor(1_000);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), view).toBe(true);
+        await page.screenshot({ path: info.outputPath(`${view}-${size}-${theme}.png`), animations: 'disabled' });
+      };
+      await page.setViewportSize(viewport);
+      await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+      const shell = await start(page);
+      await page.goto(CHAT_PATH);
+      await shell.waitForShell();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+
+      await page.locator('.app-launcher__trigger').click();
+      await expect(page.locator('.app-launcher [data-action="forts"]')).toContainText('Home');
+      await shoot('1-launcher');
+      await page.locator('.app-launcher [data-action="forts"]').click();
+      await expect(page.locator('.fort-list__row[data-fort="acme"]')).toContainText('Connected');
+      await expect(page.locator('.fort-list__row[data-fort="down"]')).toContainText("Can't connect");
+      await shoot('2-fort-list');
+
+      await page.locator('[data-action="manage-forts"]').click();
+      const settings = page.locator('.fort-settings');
+      await expect(settings.locator('[data-fort="down"]')).toContainText("Can't connect");
+      await shoot('3-settings');
+      await settings.getByRole('button', { name: 'Add fort' }).click();
+      await expect(settings.locator('input[name="fort_address"]')).toBeVisible();
+      await shoot('4-settings-add');
+      await settings.locator('[data-form="add-fort"]').getByRole('button', { name: 'Cancel' }).click();
+      await settings.getByRole('button', { name: 'Remove Acme' }).click();
+      await expect(page.locator('[data-dialog="remove-fort"]')).toContainText('signs out of the fort and deletes');
+      await shoot('5-settings-remove');
+
+      await page.goto('/forts/down');
+      await expect(page.locator('.fort-bar')).toContainText('Old lab');
+      await page.clock.runFor(6_000);
+      await expect(page.locator('[data-fort-down]')).toContainText("Can't connect to Old lab");
+      await shoot('6-unreachable');
+    });
+  }
+}

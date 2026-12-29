@@ -323,8 +323,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/services":
 		if allow(w, r, "GET") {
-			who, _ := s.session(r.Context(), s.main(), r.Header)
-			writeJSON(w, http.StatusOK, map[string]any{"services": domain.FilterForRole(s.services(r.Context(), s.main()), who.Role)})
+			fort := s.main()
+			who, _ := s.session(r.Context(), fort, r.Header)
+			writeJSON(w, http.StatusOK, map[string]any{"services": domain.FilterForRole(s.services(r.Context(), fort), who.Role)})
 		}
 		return
 	case "/api/notifications":
