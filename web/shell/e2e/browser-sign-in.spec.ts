@@ -106,7 +106,7 @@ test('a fort that does not answer can be asked again', async ({ page }) => {
 for (const colorScheme of ['dark', 'light'] as const) {
   for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844 }]] as const) {
     test(`fits: ${device}, ${colorScheme}`, async ({ page }, info) => {
-      await page.emulateMedia({ colorScheme });
+      await page.addInitScript((t) => localStorage.setItem('wf-theme', t), colorScheme);
       await page.setViewportSize(viewport);
       await open(page, { oidc: true, password: true }, `${CHAT_PATH}?sign_in_error=expired`);
       await expect(signIn(page)).toBeVisible();

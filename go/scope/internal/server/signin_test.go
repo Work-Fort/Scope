@@ -194,7 +194,7 @@ func TestCallbackIsStrict(t *testing.T) {
 		t.Errorf("another attempt's code: %s", to)
 	}
 	for name, claims := range map[string]map[string]any{
-		"nonce": {"nonce": "x"}, "issuer": {"iss": "https://other.example"}, "audience": {"aud": "other"}, "expiry": {"sub": ""},
+		"nonce": {"nonce": "x"}, "issuer": {"iss": "https://other.example"}, "audience": {"aud": "other"}, "subject": {"sub": ""},
 	} {
 		f.Set(func() { f.Claims = claims })
 		if to := b.callback(b.start("/forts/one/chat")); to != "/forts/one/chat?sign_in_error=failed" {

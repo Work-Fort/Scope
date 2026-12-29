@@ -403,7 +403,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 >
                   {loading() ? 'Signing in...' : 'Sign In'}
                 </void-button>
-                <p style="font-size: var(--void-text-sm); color: var(--void-color-text-secondary);">
+                <p style="margin: 0; font-size: var(--void-text-sm); color: var(--void-color-text-secondary);">
                   You continue on your Fort's sign-in page, with a passkey or any other method it offers.
                 </p>
               </div>
