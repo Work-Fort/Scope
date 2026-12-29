@@ -17,10 +17,10 @@ There is one source with two builds. `web/shell/src/lib/shared-ui.ts` chooses, i
 |---|---|
 | **Embedded:** its stack runs inside Scope (`embedded` in `/api/forts`, from `embedded: true` in the server's `config.yaml`) | The npm package `@workfort/ui`, compiled into Scope. Nothing is asked of `/api/shared-ui`. |
 | **Connected:** every other fort, also one in containers on the same computer | The build that the fort's Pylon delivers |
-| Connected, and its Pylon itself answers `404` to `GET /api/shared-ui/manifest` (an older Pylon), or `/api/forts` lists it without a Pylon | The compiled copy, and the page says so |
+| Connected, and its Pylon itself answers `404` to `GET /api/shared-ui/manifest` (an older Pylon), or `/api/forts` lists it without a Pylon | None: the page says "This Fort does not provide Access settings." |
 | Not in `/api/forts`, or Scope can't look it up | None: the page shows an error |
 
-Any other problem is an error with a **Try again** button. It never leads to the compiled copy, and the rest of Scope goes on working.
+Every problem is an error with a **Try again** button. A connected fort never gets the compiled copy, and the rest of Scope goes on working.
 
 Before Scope fetches any code of a delivered build, the manifest has to follow every rule in Proto's `workfort/pylon/v1/shared_ui.proto`:
 

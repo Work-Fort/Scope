@@ -28,7 +28,7 @@ const release = (mark: string, over: Record<string, unknown> = {}): Build => {
   return { manifest: sharedUIManifest(marked, built, over), code: marked };
 };
 /** `lost`: Scope can't look it up when it is asked for the shared UI. */
-interface Fort { embedded?: boolean; lost?: boolean; build?: Build }
+interface Fort { embedded?: boolean; lost?: boolean; pylon?: null; build?: Build }
 
 /** The backend. `forts` can be changed at any time, as when Pylon is upgraded. Returns the shared UI's requests. */
 async function serve(page: Page, forts: Record<string, Fort>, theme = 'dark'): Promise<string[]> {
@@ -45,7 +45,7 @@ async function serve(page: Page, forts: Record<string, Fort>, theme = 'dark'): P
   }, theme);
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
   await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({
-    json: Object.entries(forts).map(([name, f]) => ({ name, local: true, pylon: 'https://pylon.example', embedded: f.embedded })),
+    json: Object.entries(forts).map(([name, f]) => ({ name, local: true, pylon: f.pylon === null ? undefined : 'https://pylon.example', embedded: f.embedded })),
   }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
   await page.route((u) => /^\/forts\/\w+\/api\//.test(u.pathname), (route) => {
@@ -88,7 +88,6 @@ for (const theme of ['dark', 'light'] as const) {
     const asked = await serve(page, { home: { build: one } }, theme);
     await page.goto(EDITOR('home'));
     await opened(page);
-    await expect(page.getByText('doesn’t deliver its own version')).toHaveCount(0);
     expect(await builds(page)).toEqual(['one']); // Run once, though it is both a script and an import.
     expect(asked[0]).toBe('home shared-ui/manifest');
     expect(buildIds(asked)).toEqual([one.manifest.build_id]);
@@ -195,13 +194,25 @@ test('the browser itself refuses a script with another hash', async ({ page }) =
   expect(await builds(page)).toEqual([]);
 });
 
-test('a fort without a build gets the copy in Scope, which the page says', async ({ page }) => {
-  await serve(page, { home: {} });
-  await page.goto(EDITOR('home'));
-  await opened(page);
-  await expect(page.getByText('Your fort doesn’t deliver its own version of this page yet')).toBeVisible();
-  await shot(page, 'not-delivered');
-});
+for (const [name, fort, manifests] of [['build', {}, 1], ['Pylon', { pylon: null }, 0]] as const) {
+  test(`a connected fort without a ${name} says so, and gets no copy from Scope`, async ({ page }) => {
+    const forts: Record<string, Fort> = { home: fort };
+    const asked = await serve(page, forts);
+    await page.goto(EDITOR('home'));
+    await expect(page.getByText('This Fort does not provide Access settings.', { exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(people(page)).toHaveCount(0);
+    expect(asked).toHaveLength(manifests);
+    await shot(page, `not-delivered-${name}`);
+    // The rest of Scope works, Settings too.
+    await page.getByRole('link', { name: 'Access' }).click();
+    await expect(page.locator('[data-access-service="combine"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    forts.home = { build: release('good') };
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await opened(page);
+    expect(await builds(page)).toEqual(['good']);
+  });
+}
 
 test('a fort that Scope can’t look up gets an error, not the copy in Scope', async ({ page }) => {
   const forts: Record<string, Fort> = { home: { lost: true } };
@@ -209,7 +220,6 @@ test('a fort that Scope can’t look up gets an error, not the copy in Scope', a
   await page.goto(EDITOR('home'));
   await expect(page.getByText('can’t be reached right now')).toBeVisible({ timeout: 20_000 });
   await expect(people(page)).toHaveCount(0);
-  await expect(page.getByText('doesn’t deliver its own version')).toHaveCount(0);
   forts.home = { build: release('good') };
   await page.getByRole('button', { name: 'Try again' }).click();
   await opened(page);

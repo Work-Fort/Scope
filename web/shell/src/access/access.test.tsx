@@ -167,11 +167,11 @@ describe('the adapter for apps', () => {
 });
 
 describe('the compiled copy', () => {
-  const fort = (embedded: boolean, { listed = true, older = true } = {}) => {
+  const fort = (embedded: boolean, { listed = true, older = true, pylon = 'https://pylon.example' as string | null } = {}) => {
     const calls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       calls.push(input);
-      if (input === '/api/forts') return Response.json(listed ? [{ name: FORT, local: true, pylon: 'https://pylon.example', embedded }] : []);
+      if (input === '/api/forts') return Response.json(listed ? [{ name: FORT, local: true, pylon: pylon ?? undefined, embedded }] : []);
       if (input === `/forts/${FORT}/api/shared-ui/manifest` && older) return new Response('', { status: 404, headers: { 'x-scope-shared-ui': 'not-delivered' } });
       if (input === `/forts/${FORT}/api/services`) return Response.json({ services: [serviceEntry] });
       if (input === `${BASE}/validate`) return Response.json({ report: { valid: true } });
@@ -185,15 +185,11 @@ describe('the compiled copy', () => {
     mount(el, { fort: FORT, service: 'combine' });
     await says('Can use');
     expect(calls.filter((c) => c.includes('shared-ui'))).toEqual([]);
-    expect(el.textContent).not.toContain('doesn’t deliver');
-  });
-  it('is named as such in a connected fort that has no bundle', async () => {
-    fort(false);
-    mount(el, { fort: FORT, service: 'combine' });
-    await says('Can use');
-    expect(el.textContent).toContain('Your fort doesn’t deliver its own version of this page yet');
+    expect(el.querySelector('void-banner')).toBeNull();
   });
   it.each([
+    ['a connected fort has no bundle', {}, 'This Fort does not provide Access settings.'],
+    ['a connected fort has no Pylon', { pylon: null }, 'This Fort does not provide Access settings.'],
     ['Scope can’t look the fort up', { older: false }, 'can’t be reached right now'],
     ['Scope doesn’t know the fort', { listed: false }, 'doesn’t know this fort'],
   ])('is not shown when %s', async (_, how, text) => {
@@ -201,7 +197,8 @@ describe('the compiled copy', () => {
     const calls = fort(false, how);
     mount(el, { fort: FORT, service: 'combine' });
     await says(text);
-    expect(el.textContent).not.toContain('doesn’t deliver');
+    expect([...el.querySelectorAll('void-button')].map((b) => b.textContent)).toEqual(['Try again']);
+    expect(el.querySelector('.access-editor')).toBeNull();
     expect(calls).not.toContain(`/forts/${FORT}/api/services`); // No editor started.
   });
 });
