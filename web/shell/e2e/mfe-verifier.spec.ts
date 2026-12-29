@@ -163,6 +163,72 @@ test('every fault is found, also when the app hides it from scripts in its page'
   expect(report.findings.find((f) => f.code === 'horizontal_overflow')?.selector).toContain('.wide');
 });
 
+/** Loads the chunk `late.js` only in the document that the link opens. */
+const ON_LINK = {
+  ...FIXTURES,
+  'remoteEntry.js': entry(`${GOOD}
+    if (performance.getEntriesByType('navigation')[0].name.includes('verifier=deep-link')) import(props.apiBase + '/ui/assets/late.js');
+  `),
+};
+/** For each try, how many copies of the two packages each state had, as the evidence says. */
+function copies({ report, outDir }: Awaited<ReturnType<typeof run>>) {
+  const log = report.evidence.find((e) => e.id === 'desktop-light/shared_packages/log.json')!;
+  const tries = JSON.parse(readFileSync(join(outDir, log.object!.key), 'utf8')) as {
+    measured: { states: { state: string; packages: Record<string, { loaded: unknown[] }> }[] };
+  }[];
+  return tries.map((t) => t.measured.states.map((s) => [s.state, ...Object.values(s.packages).map((p) => p.loaded.length)]));
+}
+const everyState = (changed: Record<string, number[]> = {}) =>
+  ['mounted', 'used', 'after-dark', 'back', 'from-notification', 'from-link'].map((s) => [s, ...(changed[s] ?? [1, 1])]);
+
+test('second copies that only the document of the deep link loads are found', async ({}, info) => {
+  const late = await run(info, 'late-link', {
+    ...ON_LINK,
+    'assets/late.js': `
+      customElements.get('void-copy') || customElements.define('void-copy', class extends HTMLElement {});
+      const style = document.createElement('style');
+      style.textContent = ':root { --void-stone-50: #fafafa }';
+      document.head.append(style);
+    `,
+  });
+  expect(VerificationOutcome[late.report.outcome]).toBe('FAILED');
+  expect(failures(late.report, 'shared_packages')).toEqual(['duplicate_shared_package']);
+  expect(count(late.report, 'shared_packages', VerificationCaseStatus.FAILED)).toBe(4);
+  expect(late.report.sharedPackages.map((p) => p.loaded.length)).toEqual([2, 2]);
+  const states = everyState({ 'from-link': [2, 2] });
+  expect(copies(late)).toEqual([states, states]);
+});
+
+test('a second copy that is there only after the theme switch is found', async ({}, info) => {
+  const late = await run(info, 'late-theme', {
+    ...FIXTURES,
+    // The unmount takes it away again.
+    'remoteEntry.js': entry(
+      `${GOOD}
+      el.watch = new MutationObserver(() => {
+        const style = document.createElement('style');
+        style.textContent = ':root { --void-stone-50: #fafafa }';
+        el.append(style);
+      });
+      el.watch.observe(document.documentElement, { attributeFilter: ['data-theme'] });`,
+      'el.watch.disconnect(); el.replaceChildren();',
+    ),
+  });
+  expect(VerificationOutcome[late.report.outcome]).toBe('FAILED');
+  expect(count(late.report, 'shared_packages', VerificationCaseStatus.FAILED)).toBe(4);
+  expect(late.report.sharedPackages.map((p) => p.loaded.length)).toEqual([1, 2]);
+  const states = everyState({ 'after-dark': [1, 2] });
+  expect(copies(late)).toEqual([states, states]);
+});
+
+test('a new document with a late chunk of the app itself has no second copy', async ({}, info) => {
+  const clean = await run(info, 'late-clean', { ...ON_LINK, 'assets/late.js': 'document.documentElement.dataset.late = "yes";' });
+  expect(clean.lines).toEqual([]);
+  expect(VerificationOutcome[clean.report.outcome]).toBe('PASSED');
+  expect(clean.report.sharedPackages.map((p) => p.loaded.length)).toEqual([1, 1]);
+  expect(copies(clean)).toEqual([everyState()]);
+});
+
 test('a blank app fails', async ({}, info) => {
   const { report } = await run(info, 'blank', { 'remoteEntry.js': entry(`el.innerHTML = '<div style="height:300px"><p></p></div>';`) });
   expect(VerificationOutcome[report.outcome]).toBe('FAILED');

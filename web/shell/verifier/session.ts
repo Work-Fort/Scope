@@ -6,7 +6,7 @@ import { FORT, HOME, ORIGIN, serveFort, Traffic, type Subject } from './fort.ts'
 import type { Journey, Target } from './journeys.ts';
 import { decodePng, summary } from './png.ts';
 import { Probe, type ContentState } from './probe.ts';
-import { definesVoidable, federated, type PackageUse, type ShellBuild } from './shared.ts';
+import { combine, definesVoidable, federated, type PackageSample, type PackageUse, type ShellBuild } from './shared.ts';
 import { SHARED_PACKAGES, type Check, type Profile } from './suite.ts';
 
 export interface Problem {
@@ -54,8 +54,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export class Session {
   readonly traffic = new Traffic();
   readonly errors: Problem[] = [];
-  /** Scripts that registered Voidable's elements, by whose files they are. */
+  /** The shared packages in each state in which the app was mounted. */
+  readonly samples: PackageSample[] = [];
+  /** Scripts of this document that registered Voidable's elements, by whose files they are. */
   readonly voidable = { shell: new Set<string>(), app: new Set<string>() };
+  /** Scripts of this document that were gone before they could be read. */
+  private readonly unread = new Set<string>();
   private readonly parsing = new Set<Promise<void>>();
   private readonly input: SessionInput;
   readonly profile: Profile;
@@ -116,8 +120,8 @@ export class Session {
         .then(({ scriptSource }) => {
           if (definesVoidable(scriptSource)) this.voidable[ours ? 'shell' : 'app'].add(path || 'a script made in the page');
         })
-        // Playwright's own scripts may be gone already.
-        .catch(() => undefined)
+        // Playwright's own scripts, which have no address, may be gone already.
+        .catch(() => void (path && this.unread.add(path)))
         .finally(() => this.parsing.delete(read));
       this.parsing.add(read);
     });
@@ -135,7 +139,10 @@ export class Session {
     return `${ORIGIN}/forts/${FORT}${route}`;
   }
 
+  /** Loads a new document. What the one before had loaded says nothing about this one. */
   async goto(route: string): Promise<void> {
+    await Promise.all(this.parsing);
+    for (const scripts of [this.voidable.shell, this.voidable.app, this.unread]) scripts.clear();
     await this.page.goto(this.url(route), { timeout: LOAD_MS });
   }
 
@@ -195,14 +202,26 @@ export class Session {
     return { problems, state, shot: { name, png }, ...seen };
   }
 
+  /** `appears` for the suite: each state in which it expects the app is also one to measure the shared packages in. */
+  async mounted(name: string): ReturnType<Session['appears']> {
+    const seen = await this.appears(name);
+    await this.sample(name, seen.problems.length === 0);
+    return seen;
+  }
+
+  async sample(state: string, shown = true): Promise<void> {
+    const packages = await this.packages();
+    this.samples.push({ state, complete: shown && this.unread.size === 0, packages });
+  }
+
   /** Opens an app from the 9-dot menu, as a user does. */
   async launch(name: string): Promise<void> {
     await this.page.locator('.app-launcher__trigger').click();
     await this.page.locator(`.app-launcher__tile[data-service="${name}"]`).click();
   }
 
-  /** The shared packages on the page. One that the shell always loads and that isn't seen wasn't measured, so it is left out. */
-  async packages(): Promise<Record<string, PackageUse>> {
+  /** The shared packages on the page as it is now. One that the shell always loads and that isn't seen wasn't measured, so it is left out. */
+  private async packages(): Promise<Record<string, PackageUse>> {
     await Promise.all(this.parsing);
     const { build, subject, shell } = this.input;
     const ui = federated(subject.files, '@voidable/ui');
@@ -229,7 +248,6 @@ export async function runSuite(input: SessionInput, profile: Profile): Promise<S
   const { app } = input.subject;
   const s = await Session.open(input, profile);
   const checks: SessionResult['checks'] = {};
-  let packages: SessionResult['packages'] = {};
   let stopped: string | undefined;
   const abort = () => void s.close();
   input.signal.addEventListener('abort', abort, { once: true });
@@ -238,7 +256,7 @@ export async function runSuite(input: SessionInput, profile: Profile): Promise<S
     const before = await s.waitForHome();
 
     await s.launch(app.name);
-    const mount = await s.appears('mounted');
+    const mount = await s.mounted('mounted');
     checks.mount = { ...judged(mount.problems, { state: mount.state, varied: mount.varied }, [mount.shot]), route: app.route };
     if (mount.problems.length > 0) throw new Error(`the app didn't mount: ${mount.problems[0]!.message}`);
 
@@ -258,18 +276,8 @@ export async function runSuite(input: SessionInput, profile: Profile): Promise<S
 
     checks.overlay_stacking = await overlays(s);
     checks.keyboard_focus = await keyboard(s);
-    // Voidable's own elements are measured while the app is on the page.
-    packages = await s.packages();
-    checks.shared_packages = judged(
-      Object.entries(packages)
-        .filter(([, use]) => use.loaded.length > 1)
-        .map(([name, use]) => ({
-          code: 'duplicate_shared_package',
-          message: `The page loaded ${use.loaded.length} copies of ${name}: ${use.loaded.map((c) => `${c.version} from the ${c.provider} (${c.from.join(', ')})`).join('; ')}`,
-        })),
-      packages,
-    );
-    if (Object.keys(packages).length < SHARED_PACKAGES.length) checks.shared_packages.status = 'inconclusive';
+    // The menu and the focus may have made the app load more.
+    await s.sample('used');
     checks.live_theme_switch = await themeSwitch(s, mount.luminance);
 
     const errorsBefore = s.errors.length;
@@ -290,7 +298,7 @@ export async function runSuite(input: SessionInput, profile: Profile): Promise<S
     );
 
     await s.launch(app.name);
-    const back = await s.appears('back');
+    const back = await s.mounted('back');
     checks.navigate_away_and_back = { ...judged(back.problems, { state: back.state, varied: back.varied }, [back.shot]), route: app.route };
 
     checks.deep_link = await deepLink(s, app.route);
@@ -315,6 +323,18 @@ export async function runSuite(input: SessionInput, profile: Profile): Promise<S
       { missing_files: [...missingFiles], without_fixture: open, answered: [...answered], files: [...appFiles] },
     );
     if (open.length > 0 && missingFiles.size === 0) checks.network_errors.status = 'inconclusive';
+  }
+  // A second copy in any state is a fault. That there was none takes all of the states.
+  const { packages, duplicates, measured } = combine(s.samples, SHARED_PACKAGES);
+  if (duplicates.length > 0 || !stopped) {
+    checks.shared_packages = judged(
+      duplicates.map(({ name, state, loaded }) => ({
+        code: 'duplicate_shared_package',
+        message: `The page loaded ${loaded.length} copies of ${name} (state "${state}"): ${loaded.map((c) => `${c.version} from the ${c.provider} (${c.from.join(', ')})`).join('; ')}`,
+      })),
+      { states: s.samples },
+    );
+    if (duplicates.length === 0 && !measured) checks.shared_packages.status = 'inconclusive';
   }
   return { checks, packages, ...(stopped ? { stopped } : {}) };
 }
@@ -384,7 +404,7 @@ async function themeSwitch(s: Session, before: number): Promise<CheckResult> {
   if (!ok) throw new Error("the shell's Settings didn't change the colour scheme");
   await page.keyboard.press('Escape');
   await page.locator('void-segmented-control[aria-label="Colour scheme"]').waitFor({ state: 'hidden' });
-  const after = await s.appears(`after-${next}`);
+  const after = await s.mounted(`after-${next}`);
   const text = await s.probe.unreadable();
   const problems = [...after.problems];
   const change = after.luminance - before;
@@ -406,9 +426,9 @@ async function deepLink(s: Session, route: string): Promise<CheckResult> {
   await s.launch(HOME.name);
   await s.waitForHome();
   await s.page.evaluate((r) => window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: r })), target);
-  const opened = await s.appears('from-notification');
+  const opened = await s.mounted('from-notification');
   await s.goto(target);
-  const direct = await s.appears('from-link');
+  const direct = await s.mounted('from-link');
   return {
     ...judged(
       [

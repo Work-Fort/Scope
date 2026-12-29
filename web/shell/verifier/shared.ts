@@ -14,6 +14,41 @@ export interface PackageUse {
   loaded: Copy[];
 }
 
+/** What one mounted state of the app had on its page. */
+export interface PackageSample {
+  state: string;
+  /** Whether the app showed, and every script with an address could be read. */
+  complete: boolean;
+  packages: Record<string, PackageUse>;
+}
+
+/**
+ * What the samples of one try say together. A second copy in any state counts, also if
+ * it was gone in the next one. A copy that several states or documents show is one copy.
+ * `measured` is false if a state lacks a package that the shell always loads.
+ */
+export function combine(samples: readonly PackageSample[], names: readonly string[]) {
+  const packages: Record<string, PackageUse> = {};
+  const duplicates: { name: string; state: string; loaded: Copy[] }[] = [];
+  for (const name of names) {
+    const copies = new Map<string, Copy>();
+    let requested: string | undefined;
+    for (const { state, packages: found } of samples) {
+      const use = found[name];
+      if (!use) continue;
+      requested ??= use.requested;
+      if (use.loaded.length > 1 && !duplicates.some((d) => d.name === name)) duplicates.push({ name, state, loaded: use.loaded });
+      for (const c of use.loaded) {
+        const key = `${c.provider} ${c.version}`;
+        copies.set(key, { ...c, from: [...new Set([...(copies.get(key)?.from ?? []), ...c.from])] });
+      }
+    }
+    if (copies.size > 0) packages[name] = { ...(requested ? { requested } : {}), loaded: [...copies.values()] };
+  }
+  const measured = samples.length > 0 && samples.every((s) => s.complete && names.every((n) => s.packages[n]));
+  return { packages, duplicates, measured };
+}
+
 /** Versions of the shell's libraries, from its own build. */
 export interface ShellBuild {
   scope_version: string;

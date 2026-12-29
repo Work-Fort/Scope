@@ -6,7 +6,7 @@ import { isDigest } from './digest.ts';
 import { readDeclaration } from './journeys.ts';
 import { decodePng, difference, summary } from './png.ts';
 import type { CheckResult } from './session.ts';
-import { definesVoidable, federated, satisfies } from './shared.ts';
+import { combine, definesVoidable, federated, satisfies, type PackageSample } from './shared.ts';
 import { judge } from './verify.ts';
 
 const files = (entries: Record<string, unknown>) =>
@@ -78,6 +78,37 @@ describe('shared packages', () => {
     ['0.73.0', '^0.72.2', false], ['1.4.0', '^1.2.3', true], ['0.73.0', '0.73.0', true],
     ['0.73.0', '>=0.70.0', true], ['0.73.0', '*', true], ['0.73.0', '1.x || 2.x', undefined],
   ])('%s in %s: %s', (version, range, ok) => expect(satisfies(version, range)).toBe(ok));
+});
+
+describe('shared packages over the states of a try', () => {
+  const names = ['ui', 'theme'];
+  const shell = (from: string) => ({ version: '1.0.0', provider: 'shell' as const, from: [from] });
+  const app = { version: '0.9.0', provider: 'app' as const, from: ['/late.css'] };
+  const clean = (state: string): PackageSample => ({
+    state, complete: true, packages: { ui: { requested: '^1.0.0', loaded: [shell('/ui.js')] }, theme: { loaded: [shell('/theme.css')] } },
+  });
+  const late: PackageSample = { ...clean('link'), packages: { ...clean('').packages, theme: { loaded: [shell('/theme.css'), app] } } };
+
+  it('counts what a reload loads again as one copy', () => {
+    const { packages, duplicates, measured } = combine([clean('mounted'), clean('link')], names);
+    expect([duplicates, measured]).toEqual([[], true]);
+    expect(packages).toEqual(clean('').packages);
+  });
+  it.each([
+    ['only the last state', [clean('mounted'), late]],
+    ['a state after which it was gone', [clean('mounted'), late, clean('back')]],
+  ])('keeps a second copy of %s', (_, samples) => {
+    const { packages, duplicates } = combine(samples, names);
+    expect(duplicates).toEqual([{ name: 'theme', state: 'link', loaded: [shell('/theme.css'), app] }]);
+    expect([packages.ui!.loaded.length, packages.theme!.loaded.length]).toEqual([1, 2]);
+  });
+  it.each([
+    ['no state', []],
+    ['a state that could not be read', [clean('mounted'), { ...clean('link'), complete: false }]],
+    ['a state without a package of the shell', [clean('mounted'), { ...clean('link'), packages: { ui: clean('').packages.ui! } }]],
+  ])('has not measured with %s', (_, samples) => {
+    expect(combine(samples, names)).toMatchObject({ duplicates: [], measured: false });
+  });
 });
 
 /** A PNG of RGB pixels, each line with the filter `filter`; the pixels must fit it. */

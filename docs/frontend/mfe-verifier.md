@@ -46,7 +46,7 @@ Every check runs at 1440 × 900 and at 390 × 844, each starting in light and in
 | `deep_link` | The app doesn't open from a notification or from a link |
 | `console_errors` | An error in the console, or one that nobody caught |
 | `network_errors` | The app asks for a file of its own that it doesn't have |
-| `shared_packages` | The page has a second copy of `@voidable/ui` or `@voidable/theme` |
+| `shared_packages` | The page has a second copy of `@voidable/ui` or `@voidable/theme` in any state in which the app shows: after it opens, after use, after the theme switch, after the way back, from a notification and from a link. If a state can't be measured, the check is inconclusive |
 
 If anything isn't a pass, that profile runs a second time. Only a fault that shows both times is a failure; one that shows once is inconclusive.
 
