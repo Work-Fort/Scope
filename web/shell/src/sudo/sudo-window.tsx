@@ -28,6 +28,9 @@ import { age, blocks, commandLine, countdown, revealed, size, type RevealMode } 
  */
 export const ARM_MS = 1_000;
 
+/** How long a Copy button says what came of a click. */
+const COPY_NOTE_MS = 2_000;
+
 /** Longest command shown in the list; Review shows all of it. */
 const LIST_COMMAND = 200;
 
@@ -65,6 +68,45 @@ const Block: Component<{ text: string; mode: RevealMode; label: string; spans?: 
         </For>
       </Show>
     </div>
+  );
+};
+
+/** Copies `text` as it is, not as `Block` shows it: hidden characters stay hidden characters. */
+const CopyButton: Component<{ what: 'command' | 'script'; text: string }> = (props) => {
+  const [result, setResult] = createSignal<'Copied' | 'Copy failed' | null>(null);
+  let latest = 0;
+  let reset: ReturnType<typeof setTimeout> | undefined;
+  const copy = async () => {
+    const mine = ++latest;
+    let next: 'Copied' | 'Copy failed' = 'Copied';
+    try {
+      await navigator.clipboard.writeText(props.text);
+    } catch {
+      next = 'Copy failed';
+    }
+    // Another click came after this one, or the request is no longer shown.
+    if (mine !== latest) return;
+    clearTimeout(reset);
+    setResult(next);
+    reset = setTimeout(() => setResult(null), COPY_NOTE_MS);
+  };
+  onCleanup(() => {
+    latest += 1;
+    clearTimeout(reset);
+  });
+  return (
+    <Show when={props.text}>
+      <void-button
+        size="sm"
+        variant="ghost"
+        data-copy={props.what}
+        // Only while idle: it would hide the result from screen readers.
+        aria-label={result() ? undefined : `Copy ${props.what}`}
+        ref={voidOn('void-button', 'void-click', () => void copy())}
+      >
+        {result() ?? 'Copy'}
+      </void-button>
+    </Show>
   );
 };
 
@@ -153,7 +195,10 @@ const Review: Component<{ fort?: string; detail: SudoDetail; item: SudoItem; fro
           </section>
         </Show>
         <section>
-          <h2>Command</h2>
+          <div class="sudo-heading">
+            <h2>Command</h2>
+            <CopyButton what="command" text={command()} />
+          </div>
           <Block text={command()} mode="line" label="Command" spans={commandSpans()} />
           <dl class="sudo-facts">
             <dt>Program</dt>
@@ -164,9 +209,12 @@ const Review: Component<{ fort?: string; detail: SudoDetail; item: SudoItem; fro
         </section>
         <Show when={props.detail.script !== null}>
           <section data-script>
-            <h2>
-              Script <small>{size(props.detail.script!)}. This stored copy is what runs.</small>
-            </h2>
+            <div class="sudo-heading">
+              <h2>
+                Script <small>{size(props.detail.script!)}. This stored copy is what runs.</small>
+              </h2>
+              <CopyButton what="script" text={props.detail.script!} />
+            </div>
             <Block text={props.detail.script!} mode="text" label="Script" spans={scriptSpans()} />
           </section>
         </Show>
