@@ -209,7 +209,7 @@ void-nav-bar {
    body. Wide enough for all the tabs, Local WorkFort included. */
 .settings::part(surface) {
   block-size: 44rem;
-  max-inline-size: 40rem;
+  max-inline-size: 44rem;
 }
 
 /* The scrollbar's room is kept on tabs that don't scroll, so the strip has one
