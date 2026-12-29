@@ -552,11 +552,11 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 <void-accordion-trigger>Direct server / manual OIDC config</void-accordion-trigger>
                 <void-accordion-content>
                   <form onSubmit={handleOidcStart} style="display: flex; flex-direction: column; gap: var(--void-space-md); padding-top: var(--void-space-sm);">
-                    <void-field label="Sharkfin Server URL" required>
+                    <void-field label="Server URL" required>
                       <void-input
                         type="url"
                         name="server_url"
-                        placeholder="https://chat.example.com"
+                        placeholder="https://fort.example.com"
                         required
                         prop:value={serverUrl()}
                         ref={voidOn('void-input', 'void-input', (e) => setServerUrl(e.detail.value))}

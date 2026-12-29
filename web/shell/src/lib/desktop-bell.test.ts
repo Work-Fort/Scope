@@ -51,7 +51,7 @@ class FakeDesktop {
 
   private toJson = (r: Row) => ({
     ...r,
-    service: 'sharkfin',
+    service: 'chat',
     title: `#ops ${r.id}`,
     urgency: 'passive',
     created_at: '2026-12-15T10:00:00Z',

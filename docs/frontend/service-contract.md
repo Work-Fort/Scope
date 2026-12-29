@@ -410,7 +410,7 @@ and Settings stay the same switch:
   from `setMuted` (yours included). It does not call `cb` with the current
   value: read `isMuted` first. Call the returned function when you unmount.
 - Pass your own service name. The mute is strictly per app: it never changes
-  another app. `sharkfin` and `chat` name the same app and share one setting.
+  another app. The name must be exactly the one your service is discovered under.
 - Muting silences the sound; notifications still appear.
 - The global mute and quiet hours are separate: `isMuted` does not include
   them. Read `window.__WORKFORT_NOTIFICATIONS_MUTED__` for those.

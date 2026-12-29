@@ -22,12 +22,12 @@ const svc = (over: Partial<ServiceInfo>): ServiceInfo => ({
 describe('notifyingApps / shownMode', () => {
   it('lists enabled apps that stream notifications or declare sounds, by label', () => {
     const list = [
-      svc({ name: 'sharkfin', label: 'Sharkfin', notification_path: '/notifications/subscribe' }),
-      svc({ name: 'flow', label: 'Flow', notification_sounds: { default: '/ui/d.wav' } }),
-      svc({ name: 'hive', label: 'Hive' }),
+      svc({ name: 'gamma', label: 'Gamma', notification_path: '/notifications/subscribe' }),
+      svc({ name: 'alpha', label: 'Alpha', notification_sounds: { default: '/ui/d.wav' } }),
+      svc({ name: 'beta', label: 'Beta' }),
       svc({ name: 'off', label: 'Off', enabled: false, notification_path: '/n' }),
     ];
-    expect(notifyingApps(list).map((s) => s.name)).toEqual(['flow', 'sharkfin']);
+    expect(notifyingApps(list).map((s) => s.name)).toEqual(['alpha', 'gamma']);
   });
 
   it('shows the system sound for apps without their own', () => {
@@ -49,14 +49,14 @@ describe('NotificationSoundSettings', () => {
 
   beforeEach(() => {
     localStorage.clear();
-    setAppSoundMode('flow', 'app');
-    setAppSoundMode('sharkfin', 'app');
+    setAppSoundMode('alpha', 'app');
+    setAppSoundMode('gamma', 'app');
     clearSoundCache();
     handleShellWsMessage('home', {
       type: 'services_changed',
       data: [
-        { name: 'flow', label: 'Flow', connected: true, ui: true, notification_sounds: { default: '/ui/d.wav' } },
-        { name: 'sharkfin', label: 'Sharkfin', connected: true, ui: true, notification_path: '/notifications/subscribe' },
+        { name: 'alpha', label: 'Alpha', connected: true, ui: true, notification_sounds: { default: '/ui/d.wav' } },
+        { name: 'gamma', label: 'Gamma', connected: true, ui: true, notification_path: '/notifications/subscribe' },
       ],
     });
     const root = document.createElement('div');
@@ -77,34 +77,34 @@ describe('NotificationSoundSettings', () => {
     document.querySelector(`void-button[aria-label="Preview ${label} sound"]`) as Control;
 
   it('uses a segmented control with App sound / System default / Muted per app', () => {
-    const flow = control('Flow');
-    expect(flow.value).toBe('app');
-    expect([...flow.children].map((c) => [c.getAttribute('value'), c.textContent?.trim()])).toEqual([
+    const alpha = control('Alpha');
+    expect(alpha.value).toBe('app');
+    expect([...alpha.children].map((c) => [c.getAttribute('value'), c.textContent?.trim()])).toEqual([
       ['app', 'App sound'],
       ['system', 'System default'],
       ['muted', 'Muted'],
     ]);
-    // Sharkfin declares no sound: it shows the system sound and App sound is unavailable.
-    const sharkfin = control('Sharkfin');
-    expect(sharkfin.value).toBe('system');
-    expect((sharkfin.children[0] as Control).disabled).toBe(true);
-    expect(previewButton('Sharkfin').disabled).toBe(true);
-    expect(previewButton('Flow').disabled).toBe(false);
+    // Gamma declares no sound: it shows the system sound and App sound is unavailable.
+    const gamma = control('Gamma');
+    expect(gamma.value).toBe('system');
+    expect((gamma.children[0] as Control).disabled).toBe(true);
+    expect(previewButton('Gamma').disabled).toBe(true);
+    expect(previewButton('Alpha').disabled).toBe(false);
   });
 
   it('persists a change immediately', () => {
-    const flow = control('Flow');
-    flow.value = 'muted';
-    flow.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value: 'muted' } }));
+    const alpha = control('Alpha');
+    alpha.value = 'muted';
+    alpha.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value: 'muted' } }));
     flush();
-    expect(appSoundMode('flow')).toBe('muted');
-    expect(JSON.parse(localStorage.getItem('wf-notification-sounds')!)).toEqual({ flow: 'muted' });
-    expect(previewButton('Flow').disabled).toBe(true);
+    expect(appSoundMode('alpha')).toBe('muted');
+    expect(JSON.parse(localStorage.getItem('wf-notification-sounds')!)).toEqual({ alpha: 'muted' });
+    expect(previewButton('Alpha').disabled).toBe(true);
   });
 
   it('warns when the preview cannot play', async () => {
     window.fetch = vi.fn(async () => new Response('', { status: 404 })) as unknown as typeof fetch;
-    previewButton('Flow').dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
-    await vi.waitFor(() => expect(toasts().some((t) => t.message.includes('Flow'))).toBe(true));
+    previewButton('Alpha').dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    await vi.waitFor(() => expect(toasts().some((t) => t.message.includes('Alpha'))).toBe(true));
   });
 });

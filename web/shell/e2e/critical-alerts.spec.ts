@@ -165,7 +165,7 @@ test('Android: the camera light setting, and dismissed alerts reach the service'
   await alerts(page).getByRole('button', { name: 'Dismiss' }).click();
   await expect
     .poll(() => page.evaluate(() => (window as any).__androidDismissed))
-    .toEqual([['sharkfin', String(id + 5000)]]);
+    .toEqual([['chat', String(id + 5000)]]);
   // The service repeats on Android, not the shell.
   expect(await calls(page, 'show_desktop_notification')).toEqual([]);
 });

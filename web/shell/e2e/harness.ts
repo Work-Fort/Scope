@@ -271,7 +271,7 @@ export class ShellHarness {
   async sendCritical(title: string, body: string): Promise<number> {
     const n: ServerNotification = {
       id: this.nextId++,
-      service: 'sharkfin',
+      service: 'chat',
       title,
       body,
       urgency: 'critical',
@@ -306,7 +306,7 @@ export class ShellHarness {
   private newNotification(channel: string, seq: number): ServerNotification {
     const n: ServerNotification = {
       id: this.nextId++,
-      service: 'sharkfin',
+      service: 'chat',
       title: `#${channel}`,
       body: `message ${seq} in ${channel}`,
       urgency: 'active',
