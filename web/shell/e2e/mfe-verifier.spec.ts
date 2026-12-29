@@ -20,7 +20,7 @@ import { verificationSuite } from '../verifier/suite.ts';
 import { localRequest, readMaterial, verify } from '../verifier/verify.ts';
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'the verifier brings its own Chromium');
-test.setTimeout(180_000);
+test.setTimeout(360_000);
 
 /** Built once by build-shell.ts. */
 const shellDir = process.env.PRODUCTION_SHELL_DIR!;

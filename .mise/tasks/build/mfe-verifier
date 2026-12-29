@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Package the microfrontend verifier with a production build of the shell: dist/mfe-verifier/ (docs/frontend/mfe-verifier.md)"
+set -euo pipefail
+
+(cd web && pnpm install --frozen-lockfile && pnpm --filter @workfort/shell build)
+
+out=dist/mfe-verifier
+name=workfort-mfe-verifier
+root="$out/$name"
+rm -rf "$out"
+mkdir -p "$root/verifier" "$root/node_modules/@playwright" "$root/node_modules/@bufbuild" "$root/node_modules/@voidable" "$root/node_modules/@workfort"
+
+cp -R web/shell/dist "$root/shell"
+for file in web/shell/verifier/*.ts; do
+  case "$file" in *.test.ts | *.config.ts) ;; *) cp "$file" "$root/verifier/" ;; esac
+done
+
+# What it needs to run, as the lockfile has it. The browser isn't in here: it has to be the
+# one of this Playwright version (node node_modules/playwright/cli.js install chromium).
+modules=web/shell/node_modules
+for package in @bufbuild/protobuf @playwright/test @voidable/ui @workfort/proto; do
+  cp -RL "$modules/$package" "$root/node_modules/$package"
+done
+test_dir=$(cd "$modules/@playwright/test" && pwd -P)
+playwright=$(cd "$test_dir/../../playwright" && pwd -P)
+cp -RL "$playwright" "$root/node_modules/playwright"
+cp -RL "$playwright/../playwright-core" "$root/node_modules/playwright-core"
+find "$root/node_modules" -mindepth 2 -name node_modules -type d -prune -exec rm -rf {} +
+
+version=$(node -p 'JSON.parse(fs.readFileSync("web/shell/dist/build-info.json")).scope_version')
+printf '{\n  "name": "%s",\n  "version": "%s",\n  "private": true,\n  "type": "module"\n}\n' "$name" "${version#v}" > "$root/package.json"
+cp LICENSE.md docs/frontend/mfe-verifier.md "$root/"
+
+# From the package itself, so that a file it lacks shows here.
+(cd "$root" && node verifier/cli.ts suite) > "$out/$name-suite.json"
+cmp "$out/$name-suite.json" <(cd web/shell && node verifier/cli.ts suite)
+cp "$out/$name-suite.json" "$root/suite.json"
+tar -C "$out" -cJf "$out/$name.tar.xz" "$name"
+ls -l "$out"

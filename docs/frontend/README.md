@@ -14,4 +14,5 @@
 7. [Hardware-Key Ceremonies](./ceremony.md) — Having a person confirm an action with a hardware key
 8. [Permission Editor](./permission-editor.md) — The Access page, and embedding the editor in your app
 9. [Host Bridge](./host-bridge.md) — How the shell works with the app that hosts it
-10. [Dev Workflow](./dev-workflow.md) — Running in development, troubleshooting
+10. [Microfrontend Verifier](./mfe-verifier.md) — Checking an app's build in the shipped shell before publishing it
+11. [Dev Workflow](./dev-workflow.md) — Running in development, troubleshooting

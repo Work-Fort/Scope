@@ -51,7 +51,7 @@ export const caseId = (profile: Profile, check: string): string => `${profile.id
 /** The digest of the verifier's own code, without its tests: a change of any check changes it. */
 export function suiteDigest(): string {
   const dir = fileURLToPath(new URL('.', import.meta.url));
-  const files = readdirSync(dir).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'));
+  const files = readdirSync(dir).filter((f) => f.endsWith('.ts') && !/\.(test|config)\.ts$/.test(f));
   return fileSetDigest(files.map((f) => [f, readFileSync(dir + f)] as const));
 }
 
