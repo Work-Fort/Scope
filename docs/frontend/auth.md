@@ -1,6 +1,6 @@
 # Authentication — Service Frontend Developer Guide
 
-The shell signs the user in to each fort with OIDC. A service frontend (remote) never signs anyone in and never handles tokens.
+The shell signs the user in to each fort with OIDC, in the apps and in the browser. A service frontend (remote) never signs anyone in and never handles tokens.
 
 ## Calling your service
 

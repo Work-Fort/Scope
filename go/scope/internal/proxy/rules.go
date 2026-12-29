@@ -5,6 +5,7 @@ package proxy
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
@@ -13,7 +14,7 @@ import (
 
 // sessionCookie is the one cookie the sign-in service gets. The provider's other
 // cookie holds origin information that makes it reject the request.
-const sessionCookie = "better-auth.session_token="
+const sessionCookie = domain.PasswordCookie + "="
 
 var hopByHop = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
 	"Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
@@ -30,6 +31,19 @@ func dropHop(h http.Header) {
 	}
 	for _, name := range hopByHop {
 		h.Del(name)
+	}
+}
+
+// dropReserved removes the Set-Cookie headers that would replace one of Scope's own
+// cookies. A browser stores "=name=value" without a name and sends it as name=value.
+func dropReserved(h http.Header) {
+	keep := slices.DeleteFunc(h.Values("Set-Cookie"), func(line string) bool {
+		pair, _, _ := strings.Cut(line, ";")
+		name, _, _ := strings.Cut(strings.TrimLeft(pair, "= \t"), "=")
+		return domain.ReservedCookie(strings.TrimSpace(name))
+	})
+	if h.Del("Set-Cookie"); len(keep) > 0 {
+		h["Set-Cookie"] = keep
 	}
 }
 

@@ -44,8 +44,10 @@ type PKCE struct{ Verifier, Challenge, State, Nonce string }
 
 // Provider is the part of the OpenID configuration Scope uses.
 type Provider struct {
+	Issuer                string `json:"issuer"`
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
+	RevocationEndpoint    string `json:"revocation_endpoint"`
 }
 
 // try calls f with the ID token and, after a 401, with the access token.
@@ -193,9 +195,9 @@ func fortAddress(raw string) (string, error) {
 }
 
 // discoverFort reads a fort's sign-in configuration from Pylon's
-// GET /api/discovery, and the provider's endpoints.
-func (c *Client) discoverFort(ctx context.Context, fortURL, redirect string) (Config, Provider, error) {
-	fail := func(err error) (Config, Provider, error) { return Config{}, Provider{}, err }
+// GET /api/discovery. IssuerURL is as Pylon has it: check it before it is used.
+func (c *Client) discoverFort(ctx context.Context, fortURL, redirect string) (Config, error) {
+	fail := func(err error) (Config, error) { return Config{}, err }
 	_, body, err := c.call(ctx, http.MethodGet, fortURL+"/api/discovery", "", nil)
 	if err != nil {
 		return fail(fmt.Errorf("fort discovery failed: %w", err))
@@ -204,12 +206,10 @@ func (c *Client) discoverFort(ctx context.Context, fortURL, redirect string) (Co
 	if err != nil {
 		return fail(fmt.Errorf("invalid fort discovery JSON: %w", err))
 	}
-	cfg := Config{ServerURL: fortURL, ClientID: strings.TrimSpace(d.Oidc.ClientId), RedirectURI: redirect, Scopes: d.Oidc.Scopes}
-	if cfg.ClientID == "" || strings.TrimSpace(d.Oidc.IssuerUrl) == "" {
+	cfg := Config{ServerURL: fortURL, IssuerURL: strings.TrimSpace(d.Oidc.IssuerUrl), ClientID: strings.TrimSpace(d.Oidc.ClientId),
+		RedirectURI: redirect, Scopes: d.Oidc.Scopes}
+	if cfg.ClientID == "" || cfg.IssuerURL == "" {
 		return fail(errors.New("fort discovery missing required oidc.issuer_url or oidc.client_id"))
-	}
-	if cfg.IssuerURL, err = CheckEndpoint(d.Oidc.IssuerUrl); err != nil {
-		return fail(fmt.Errorf("issuer_url: %w", err))
 	}
 	if len(cfg.Scopes) == 0 {
 		cfg.Scopes = defaultScopes
@@ -217,8 +217,7 @@ func (c *Client) discoverFort(ctx context.Context, fortURL, redirect string) (Co
 	if !slices.Contains(cfg.Scopes, "offline_access") {
 		cfg.Scopes = append(slices.Clone(cfg.Scopes), "offline_access")
 	}
-	p, err := c.discoverProvider(ctx, cfg.IssuerURL)
-	return cfg, p, err
+	return cfg, nil
 }
 
 // discoverProvider reads the issuer's OpenID configuration.
@@ -236,6 +235,9 @@ func (c *Client) discoverProvider(ctx context.Context, issuer string) (Provider,
 		if _, err := CheckEndpoint(e); err != nil {
 			return p, fmt.Errorf("OIDC endpoint: %w", err)
 		}
+	}
+	if _, err := CheckEndpoint(p.RevocationEndpoint); err != nil {
+		p.RevocationEndpoint = "" // optional
 	}
 	return p, nil
 }
@@ -270,17 +272,30 @@ func (c *Client) Begin(ctx context.Context, fortURL, redirect string) (domain.Lo
 	if err != nil {
 		return domain.Login{}, fmt.Errorf("fort address: %w", err)
 	}
-	cfg, p, err := c.discoverFort(ctx, base, redirect)
+	cfg, err := c.discoverFort(ctx, base, redirect)
 	if err != nil {
 		return domain.Login{}, err
 	}
+	if cfg.IssuerURL, err = CheckEndpoint(cfg.IssuerURL); err != nil {
+		return domain.Login{}, fmt.Errorf("issuer_url: %w", err)
+	}
+	p, err := c.discoverProvider(ctx, cfg.IssuerURL)
+	if err != nil {
+		return domain.Login{}, err
+	}
+	return newLogin(cfg, p)
+}
+
+// newLogin begins an attempt at p.
+func newLogin(cfg Config, p Provider) (domain.Login, error) {
 	pkce := NewPKCE()
 	authURL, err := AuthorizationURL(p, cfg, pkce)
 	if err != nil {
 		return domain.Login{}, err
 	}
 	return domain.Login{ServerURL: cfg.ServerURL, IssuerURL: cfg.IssuerURL, ClientID: cfg.ClientID, RedirectURI: cfg.RedirectURI,
-		AuthURL: authURL, TokenEndpoint: p.TokenEndpoint, State: pkce.State, Verifier: pkce.Verifier}, nil
+		AuthURL: authURL, TokenEndpoint: p.TokenEndpoint, State: pkce.State, Verifier: pkce.Verifier,
+		Issuer: p.Issuer, Nonce: pkce.Nonce, RevocationEndpoint: p.RevocationEndpoint}, nil
 }
 
 // Code returns the code of l's callback.
@@ -308,6 +323,10 @@ func (c *Client) Refresh(ctx context.Context, issuer, clientID, refreshToken, se
 	if err != nil {
 		return t, false, err
 	}
+	return c.refresh(ctx, p, clientID, refreshToken, secret)
+}
+
+func (c *Client) refresh(ctx context.Context, p Provider, clientID, refreshToken, secret string) (t domain.Tokens, refused bool, err error) {
 	t, status, err := c.tokens(ctx, p.TokenEndpoint, secret, url.Values{
 		"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {refreshToken},
 	})

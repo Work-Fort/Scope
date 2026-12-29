@@ -28,7 +28,7 @@ test('browser: a fort that is down still offers the page, in a new tab', async (
     return route.fulfill({ contentType: 'text/html', body: '<title>Delete account</title>' });
   });
   await page.goto(`/forts/${FORT}/status`);
-  await expect(page.locator('void-input[name="email"]')).toBeVisible();
+  await expect(page.locator('[data-action="retry-methods"]')).toBeVisible();
   await expectLink(page);
   await page.screenshot({ path: info.outputPath('sign-in.png') });
 

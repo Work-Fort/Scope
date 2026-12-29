@@ -15,13 +15,26 @@ import (
 // users, never shows them to anyone.
 type Owner struct{ UserID, Fort string }
 
-// UserOwner is the signed-in user of a fort. It is false without a user ID or a
-// fort: that would name the zero Owner, or nobody.
+// oidcUser begins the user ID of everyone who signed in with OpenID Connect.
+const oidcUser = "oidc:"
+
+// UserOwner is the signed-in user of a fort, as its own sign-in service names them. It
+// is false without a user ID or a fort: that would name the zero Owner, or nobody. It is
+// also false for an ID that only OIDCOwner may make.
 func UserOwner(userID, fort string) (Owner, bool) {
-	if strings.TrimSpace(userID) == "" || fort == "" {
+	if strings.TrimSpace(userID) == "" || fort == "" || strings.HasPrefix(userID, oidcUser) {
 		return Owner{}, false
 	}
 	return Owner{userID, fort}, true
+}
+
+// OIDCOwner is the user that issuer calls subject, which is unique there only. An issuer
+// has no fragment, so the first # ends it.
+func OIDCOwner(issuer, subject, fort string) (Owner, bool) {
+	if issuer == "" || strings.Contains(issuer, "#") || strings.TrimSpace(subject) == "" || fort == "" {
+		return Owner{}, false
+	}
+	return Owner{oidcUser + issuer + "#" + subject, fort}, true
 }
 
 // Local is true for the zero Owner.

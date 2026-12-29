@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -65,4 +66,35 @@ type SessionVerifier interface {
 	Session(ctx context.Context, signIn, cookie string) (userID, role string, err error)
 	// Token exchanges the cookie for the user's token.
 	Token(ctx context.Context, signIn, cookie string) (string, error)
+	// SignOut ends the cookie's session. An error means that it may go on.
+	SignOut(ctx context.Context, signIn, cookie string) error
+}
+
+// IdentityProvider signs browsers in to a fort with OpenID Connect. Its errors never
+// hold a code or token.
+type IdentityProvider interface {
+	// Offered tells whether the fort at fortURL names a provider.
+	Offered(ctx context.Context, fortURL string) (bool, error)
+	// BeginBrowser prepares a sign-in with PKCE whose callback comes to redirect.
+	BeginBrowser(ctx context.Context, fortURL, redirect string) (domain.Login, error)
+	// Exchange turns l's code into tokens. secret is "": this is a public client.
+	Exchange(ctx context.Context, l domain.Login, code, secret string) (domain.Tokens, error)
+	// Subject is whose ID token this is, once it is from l's provider, for l's client
+	// and current; with nonce also of this very attempt.
+	Subject(l domain.Login, idToken string, nonce bool) (string, error)
+	// RefreshBrowser gets new tokens from l's issuer, and sends the refresh token to no
+	// other. refused: it is no good any more.
+	RefreshBrowser(ctx context.Context, l domain.Login, refreshToken string) (t domain.Tokens, refused bool, err error)
+	// Revoke ends a refresh token at the provider, if that can.
+	Revoke(ctx context.Context, l domain.Login, refreshToken string) error
+	// ExpiresWithin is false for a token that doesn't say.
+	ExpiresWithin(token string, d time.Duration) bool
+
+	// Services lists the fort's services for the tokens' user.
+	Services(ctx context.Context, fortURL string, t domain.Tokens) ([]domain.TrackedService, error)
+	// NewSession exchanges the tokens for a revocable Sharkfin session.
+	NewSession(ctx context.Context, serverURL string, t domain.Tokens) (domain.SharkfinSession, error)
+	// CheckSession: valid is false only when Sharkfin said so; else it's an error.
+	CheckSession(ctx context.Context, serverURL, token string) (s domain.SharkfinSession, valid bool, err error)
+	RevokeSession(ctx context.Context, serverURL, token string) error
 }

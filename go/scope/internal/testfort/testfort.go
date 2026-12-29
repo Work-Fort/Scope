@@ -8,11 +8,15 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +36,9 @@ const Cookie = "better-auth.session_token="
 
 type Fort struct {
 	*httptest.Server
+	// Provider is the OIDC provider on https, once Secure was called.
+	Provider  *httptest.Server
+	issuer    string
 	mu        sync.Mutex
 	codes     map[string]url.Values
 	sessions  map[string]bool // tokens that the services take
@@ -44,6 +51,14 @@ type Fort struct {
 	Exchanges int
 	// TokenLife is the lifetime of the OIDC tokens it gives out.
 	TokenLife time.Duration
+	// Claims go into every ID token, over the right ones.
+	Claims map[string]any
+	// Revoked are the refresh tokens that were ended at the provider.
+	Revoked []string
+	// AuthCookies are the Set-Cookie lines of the sign-in service, instead of its own.
+	AuthCookies []string
+	// PasswordSignIns are the requests to sign in with a password.
+	PasswordSignIns []Seen
 
 	down, noTokens bool // of the sign-in service
 }
@@ -53,9 +68,10 @@ type stream struct {
 	frames        chan string
 }
 
-func jwt(name string, life time.Duration) string {
+func jwt(claims map[string]any, life time.Duration) string {
+	claims["exp"] = time.Now().Add(life).Unix()
 	part := func(v any) string { b, _ := json.Marshal(v); return base64.RawURLEncoding.EncodeToString(b) }
-	return part(map[string]string{"alg": "none"}) + "." + part(map[string]any{"sub": name, "exp": time.Now().Add(life).Unix()}) + ".x"
+	return part(map[string]string{"alg": "none"}) + "." + part(claims) + ".x"
 }
 
 func send(w http.ResponseWriter, v any) {
@@ -70,7 +86,7 @@ func New(t *testing.T) *Fort {
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	mux.HandleFunc("GET /api/discovery", func(w http.ResponseWriter, r *http.Request) {
 		send(w, map[string]any{"fort": "test", "oidc": map[string]any{
-			"issuer_url": f.URL, "client_id": "scope-app", "scopes": []string{"openid", "profile"}}})
+			"issuer_url": f.issuerURL(), "client_id": "scope-app", "scopes": []string{"openid", "profile"}}})
 	})
 	mux.HandleFunc("GET /api/services", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -91,7 +107,9 @@ func New(t *testing.T) *Fort {
 		send(w, map[string]any{"theme": "reef"})
 	})
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		send(w, map[string]any{"issuer": f.URL, "authorization_endpoint": f.URL + "/authorize", "token_endpoint": f.URL + "/token"})
+		at := f.issuerURL()
+		send(w, map[string]any{"issuer": at, "authorization_endpoint": at + "/authorize", "token_endpoint": at + "/token",
+			"revocation_endpoint": at + "/revoke"})
 	})
 	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -102,13 +120,19 @@ func New(t *testing.T) *Fort {
 		f.mu.Unlock()
 		http.Redirect(w, r, q.Get("redirect_uri")+"?"+url.Values{"code": {code}, "state": {q.Get("state")}}.Encode(), http.StatusFound)
 	})
+	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.Revoked = append(f.Revoked, r.FormValue("token"))
+		delete(f.refresh, r.FormValue("token"))
+	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.Exchanges++
 		f.next++
-		ok := false
+		ok, nonce := false, ""
 		if r.Form.Get("grant_type") == "refresh_token" {
 			ok = f.refresh[r.Form.Get("refresh_token")]
 			delete(f.refresh, r.Form.Get("refresh_token"))
@@ -116,6 +140,7 @@ func New(t *testing.T) *Fort {
 			asked, known := f.codes[r.Form.Get("code")]
 			delete(f.codes, r.Form.Get("code"))
 			sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+			nonce = asked.Get("nonce")
 			ok = known && asked.Get("code_challenge_method") == "S256" &&
 				asked.Get("code_challenge") == base64.RawURLEncoding.EncodeToString(sum[:]) &&
 				asked.Get("redirect_uri") == r.Form.Get("redirect_uri") && asked.Get("client_id") == r.Form.Get("client_id")
@@ -124,7 +149,12 @@ func New(t *testing.T) *Fort {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
 		}
-		id, refresh := jwt(fmt.Sprint("id-", f.next), f.TokenLife), fmt.Sprint("refresh-", f.next)
+		claims := map[string]any{"iss": f.issuer, "aud": "scope-app", "sub": "tester", "jti": fmt.Sprint("id-", f.next)}
+		if nonce != "" {
+			claims["nonce"] = nonce
+		}
+		maps.Copy(claims, f.Claims)
+		id, refresh := jwt(claims, f.TokenLife), fmt.Sprint("refresh-", f.next)
 		f.sessions[id], f.refresh[refresh] = true, true
 		send(w, map[string]any{"id_token": id, "access_token": "access-jwt", "refresh_token": refresh, "token_type": "Bearer"})
 	})
@@ -166,7 +196,45 @@ func New(t *testing.T) *Fort {
 		}
 		send(w, map[string]any{"session": map[string]any{"id": "s"}, "user": map[string]any{"id": "user-" + user(name), "role": role}})
 	})
+	mux.HandleFunc("POST /passport/v1/sign-in/email", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Email string }
+		json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.PasswordSignIns = append(f.PasswordSignIns, Seen{Method: r.Method, Path: r.URL.RequestURI(), Bearer: r.Header.Get("Authorization"), Cookie: r.Header.Get("Cookie")})
+		cookies := f.AuthCookies
+		f.mu.Unlock()
+		name, _, _ := strings.Cut(body.Email, "@")
+		if name == "" {
+			http.Error(w, "wrong password", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Add("Set-Cookie", "__Host-workfort_session=planted; Path=/; Secure")
+		if cookies == nil {
+			cookies = []string{f.SignIn(name) + "; Path=/; HttpOnly; SameSite=Lax"}
+		}
+		for _, c := range cookies {
+			w.Header().Add("Set-Cookie", c)
+		}
+		send(w, map[string]any{"user": map[string]any{"id": "user-" + user(name)}})
+	})
+	// Any other route may set cookies too.
+	mux.HandleFunc("/passport/v1/update-user", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		cookies := f.AuthCookies
+		f.mu.Unlock()
+		for _, c := range cookies {
+			w.Header().Add("Set-Cookie", c)
+		}
+		send(w, map[string]any{"status": true})
+	})
 	mux.HandleFunc("POST /passport/v1/sign-out", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		down := f.down
+		f.mu.Unlock()
+		if down {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
 		f.EndSession(valid(r))
 		send(w, map[string]any{"success": true})
 	})
@@ -281,8 +349,30 @@ func New(t *testing.T) *Fort {
 		}
 	})
 	f.Server = httptest.NewServer(mux)
+	f.issuer = f.URL
 	t.Cleanup(func() { f.CloseClientConnections(); f.Close() })
 	return f
+}
+
+// Secure moves the OIDC provider to https, which browser sign-in insists on. Clients
+// built after it, and programs started after it, trust its certificate.
+func (f *Fort) Secure(t *testing.T) {
+	f.Provider = httptest.NewTLSServer(f.Config.Handler)
+	t.Cleanup(func() { f.Provider.CloseClientConnections(); f.Provider.Close() })
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.Provider.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WORKFORT_CA_BUNDLE", ca)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issuer = f.Provider.URL
+}
+
+func (f *Fort) issuerURL() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.issuer
 }
 
 func (f *Fort) authed(w http.ResponseWriter, r *http.Request, body string) bool {
@@ -335,6 +425,13 @@ func (f *Fort) Revoke() {
 	clear(f.sessions)
 	clear(f.cookies)
 	clear(f.refresh)
+}
+
+// Set changes f while it is in use.
+func (f *Fort) Set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
 }
 
 // SetOrigins changes what is registered for hardware-key ceremonies.
@@ -419,4 +516,11 @@ func (f *Fort) Exchanged() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.Exchanges
+}
+
+// SignedIn tells whether a Passport session goes on.
+func (f *Fort) SignedIn(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cookies[name]
 }
