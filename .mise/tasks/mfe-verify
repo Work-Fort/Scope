@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Verify an app's UI build in this checkout's production shell: --bundle DIR --manifest FILE --out DIR (docs/frontend/mfe-verifier.md)"
+set -euo pipefail
+
+root=$PWD
+(cd web && pnpm install --frozen-lockfile && pnpm --filter @workfort/shell build) >&2
+(cd web/shell && pnpm exec playwright install chromium) >&2
+# Paths in the arguments are those of the caller.
+cd "${MISE_ORIGINAL_CWD:-$root}"
+exec node "$root/web/shell/verifier/cli.ts" run --shell "$root/web/shell/dist" "$@"

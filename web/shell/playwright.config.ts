@@ -10,6 +10,7 @@ const serve = `pnpm exec vite ${BUILT ? 'preview ' : ''}--port ${PORT} --strictP
 // app; the specs stub the backend and the service micro-UIs.
 export default defineConfig({
   testDir: './e2e',
+  globalSetup: './e2e/build-shell.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   // No retries: a stability test that passes on retry hides real churn.

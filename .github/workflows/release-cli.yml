@@ -130,7 +130,7 @@ jobs:
               [ -s "$file" ] || { echo "::error::no $file, so there is no release"; exit 1; }
             done
           done
-          for file in workfort-desktop-{linux-amd64.tar.xz,linux-arm64.tar.xz,macos-arm64.dmg,macos-x64.dmg,windows-x64-setup.exe}; do
+          for file in workfort-mfe-verifier.tar.xz workfort-mfe-verifier-suite.json workfort-desktop-{linux-amd64.tar.xz,linux-arm64.tar.xz,macos-arm64.dmg,macos-x64.dmg,windows-x64-setup.exe}; do
             [ -s "$file" ] || echo "::warning::The release ships without $file (packages: ${{ needs.packages.result }})."
           done
 
@@ -227,6 +227,7 @@ jobs:
             release-artifacts/workfort-linux-arm64.xz
             release-artifacts/workfort-sudo-approver-linux-*.tar.xz
             release-artifacts/workfort-desktop-*
+            release-artifacts/workfort-mfe-verifier*
             release-artifacts/workfort-third-party-notices.txt
             release-artifacts/SHA256SUMS
         env:

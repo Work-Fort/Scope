@@ -25,6 +25,33 @@ env:
   SCOPE_VERSION: ${{ inputs.version || 'v0.99.0' }}
 
 jobs:
+  mfe-verifier:
+    name: Microfrontend verifier
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.version }}
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Package it with the shell
+        run: bash .mise/tasks/build/mfe-verifier
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-mfe-verifier
+          path: |
+            dist/mfe-verifier/workfort-mfe-verifier.tar.xz
+            dist/mfe-verifier/workfort-mfe-verifier-suite.json
+          if-no-files-found: error
+          retention-days: 14
+
   linux:
     name: Linux (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}

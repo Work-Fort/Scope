@@ -15,4 +15,5 @@
 8. [Permission Editor](./permission-editor.md) — The Access page, and embedding the editor in your app
 9. [Storage](./storage.md) — Reporting what a service stores, for the Storage page
 10. [Host Bridge](./host-bridge.md) — How the shell works with the app that hosts it
-11. [Dev Workflow](./dev-workflow.md) — Running in development, troubleshooting
+11. [Microfrontend Verifier](./mfe-verifier.md) — Checking an app's build in the shipped shell before publishing it
+12. [Dev Workflow](./dev-workflow.md) — Running in development, troubleshooting
