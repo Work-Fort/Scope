@@ -81,6 +81,15 @@ class SharkfinNotificationService : Service() {
     private val postedLock = Any()
     private val postedNotifications = ArrayDeque<PostedNotification>()
 
+    private val serviceStatus = ServiceStatus(object : ServiceStatus.Host {
+        override fun canPost() = canPostNotifications()
+
+        override fun post(status: String) {
+            NotificationManagerCompat.from(this@SharkfinNotificationService)
+                .notify(NOTIF_ID_SERVICE, buildServiceNotification(status))
+        }
+    })
+
     /** Guards [criticals], and posting and cancelling its notifications, so a reminder never revives a dismissed one. */
     private val criticalLock = Any()
     private lateinit var criticals: CriticalRepeat<Notification>
@@ -127,7 +136,7 @@ class SharkfinNotificationService : Service() {
         ServiceCompat.startForeground(
             this,
             NOTIF_ID_SERVICE,
-            buildServiceNotification("Connecting to notifications…"),
+            buildServiceNotification(serviceStatus.latest),
             fgType,
         )
 
@@ -155,9 +164,7 @@ class SharkfinNotificationService : Service() {
                     criticals.setInterval(prefsStore.load().criticalRepeatSeconds, SystemClock.elapsedRealtime())
                     scheduleCriticalCheck()
                 }
-                if (isConnected) {
-                    updateServiceNotification(connectedStatusText())
-                }
+                serviceStatus.refresh(if (isConnected) connectedStatusText() else null)
                 return START_STICKY
             }
             ACTION_UPDATE_AUTH -> {
@@ -822,10 +829,7 @@ class SharkfinNotificationService : Service() {
             else -> "Connected"
         }
 
-    private fun updateServiceNotification(status: String) {
-        if (!canPostNotifications()) return
-        NotificationManagerCompat.from(this).notify(NOTIF_ID_SERVICE, buildServiceNotification(status))
-    }
+    private fun updateServiceNotification(status: String) = serviceStatus.update(status)
 
     private fun postIncomingNotification(streamService: String, msg: IncomingFrame.Message) {
         if (!canPostNotifications()) return
@@ -985,11 +989,7 @@ class SharkfinNotificationService : Service() {
         NotificationManagerCompat.from(this).notify(NOTIF_ID_EXPIRED, notif)
     }
 
-    private fun canPostNotifications(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-    }
+    private fun canPostNotifications(): Boolean = canPostNotifications(this)
 
     companion object {
         private const val TAG = "SharkfinNotifService"
@@ -1144,6 +1144,13 @@ class SharkfinNotificationService : Service() {
             context.startService(intent)
         }
 
+        fun canPostNotifications(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+
+        /** Preferences or the notification permission changed: shows the current status again. */
         fun refreshStatus(context: Context) {
             if (!isRunning) return
             val intent = Intent(context, SharkfinNotificationService::class.java).apply {
