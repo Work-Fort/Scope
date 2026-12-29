@@ -12,8 +12,9 @@ const shot = async (page: Page, name: string) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${test.info().project.name}-${name}.png`, fullPage: true });
 };
 
-async function start(page: Page, { role = 'admin', setup = false, scheme = 'dark' } = {}) {
+async function start(page: Page, { role = 'admin', setup = false, scheme = 'dark', others = [] as Record<string, unknown>[] } = {}) {
   const h = new ShellHarness(page, 'web');
+  h.otherForts = others;
   const pylon = new FakeNotices();
   await page.addInitScript((theme) => localStorage.setItem('wf-theme', theme), scheme);
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -117,6 +118,9 @@ for (const scheme of ['dark', 'light']) {
     await openForts(page);
     await expect(usage(page)).toBeVisible();
     expect(await checked(page)).toEqual([true, true]);
+    // One fort: its name isn't repeated, and its row has one line below the name.
+    await expect(page.locator('[data-fort-notice-settings] h3')).toHaveText('Updates & usage');
+    await expect(page.locator(`[data-fort="${FORT}"] [data-void-type="caption"]`)).toHaveText(['Connected']);
     await shot(page, `settings-on-${scheme}`);
     const body = page.locator('void-dialog.settings void-dialog-body');
     expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
@@ -139,17 +143,42 @@ for (const scheme of ['dark', 'light']) {
 
 test('fits a narrow window', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
-  const { h, pylon } = await start(page);
-  pylon.telemetry = TELEMETRY_SENT;
+  const { h, pylon } = await start(page, { others: [{ name: 'acme', label: 'Acme', local: false }] });
+  pylon.telemetry = { settings: { ...TELEMETRY_SENT.settings, preview: { ...TELEMETRY_SENT.settings.preview, added: 'long '.repeat(20) } } };
   await h.waitForShell();
   await openForts(page);
   await expect(usage(page)).toBeVisible();
   const body = page.locator('void-dialog.settings void-dialog-body');
   expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  await expect(page.locator('[data-fort-notice-settings] h3')).toHaveText(/^Updates & usage · \S/);
   await usage(page).scrollIntoViewIfNeeded();
   await shot(page, 'settings-narrow');
   await openReport(page, 'preview');
   await shot(page, 'what-gets-sent-narrow');
+  await page.getByRole('button', { name: 'Show me the data' }).click();
+  await expect(page.locator('void-code pre span[class]').first()).toBeVisible();
+  // The long line scrolls in the code box: neither the dialog nor the page gets wider.
+  const wider = (selector: string) => page.locator(selector).evaluate((el) => el.scrollWidth - el.clientWidth);
+  const pre = page.locator('[data-report="preview"] pre');
+  expect(await wider('[data-report="preview"] pre')).toBeGreaterThan(0);
+  await pre.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+  expect(await pre.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  expect(await wider('[data-report="preview"] void-dialog-body')).toBeLessThanOrEqual(0);
+  expect(await wider('html')).toBeLessThanOrEqual(0);
+  // The theme's font for code, in every part of it.
+  const fonts = await page.locator('[data-report="preview"] void-code').evaluate((el) => {
+    const probe = document.createElement('span');
+    probe.style.fontFamily = 'var(--void-font-mono)';
+    el.append(probe);
+    const mono = getComputedStyle(probe).fontFamily;
+    probe.remove();
+    return { mono, used: [...new Set([...el.querySelectorAll('pre, code, code *')].map((n) => getComputedStyle(n).fontFamily))] };
+  });
+  expect(fonts.mono).toContain('monospace');
+  expect(fonts.used).toEqual([fonts.mono]);
+  await pre.evaluate((el) => { el.scrollLeft = 0; });
+  await pre.scrollIntoViewIfNeeded();
+  await shot(page, 'what-gets-sent-data-narrow');
 });
 
 test('shows nothing to someone who is not an admin', async ({ page }) => {

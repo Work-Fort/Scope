@@ -13,7 +13,7 @@ import {
   CONSENT_VERSION, NotOffered, explainReport, getTelemetry, getUpdateNotices, setTelemetry, setUpdateNotices,
   type Destination, type Report, type Telemetry, type UpdateNotices,
 } from '../lib/fort-notices';
-import { fortLabel } from '../lib/forts';
+import { fortLabel, forts } from '../lib/forts';
 import { openExternalUrl } from '../lib/mobile';
 import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
@@ -332,7 +332,7 @@ const FortNoticeSettings: Component<{ fort: string }> = (props) => {
   return (
     <Show when={notices.offered()}>
       <section class="fort-notices" data-fort-notice-settings>
-        <h3>{fortLabel(props.fort)}</h3>
+        <h3>{forts().length > 1 ? `Updates & usage · ${fortLabel(props.fort)}` : 'Updates & usage'}</h3>
         <Updates setting={notices.updates} />
         <Usage setting={notices.usage} />
       </section>

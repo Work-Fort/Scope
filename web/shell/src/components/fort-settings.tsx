@@ -180,13 +180,11 @@ const FortSettings: Component = () => {
                       {nameOf(f())}
                       <Show when={f().name === shown()}> <void-badge>Open now</void-badge></Show>
                     </span>
-                    <span data-void-type="caption">{f().pylon ?? 'On this server'}</span>
-                    <span
-                      data-void-type="caption"
-                      data-fort-state
-                      class={{ 'fort-settings__down': fortState(f().name) === 'unreachable' }}
-                    >
-                      {FORT_STATE_TEXT[fortState(f().name)]}
+                    <span data-void-type="caption">
+                      <Show when={f().pylon}>{(address) => <>{address()} · </>}</Show>
+                      <span data-fort-state class={{ 'fort-settings__down': fortState(f().name) === 'unreachable' }}>
+                        {FORT_STATE_TEXT[fortState(f().name)]}
+                      </span>
                     </span>
                   </void-row-text>
                 }

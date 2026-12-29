@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import FortNoticeSettings, { FortNoticeSetup } from './fort-notices';
+import { loadForts } from '../lib/forts';
 import { explainReport, showsFortNotices } from '../lib/fort-notices';
 import { FakeNotices, NOTICES_OFF, NOTICES_ON, TELEMETRY_OFF, TELEMETRY_ON, TELEMETRY_SENT } from '../lib/fort-notices.fixture';
 import usageOff from '../../../../testdata/proto/pylon/v1/patch_telemetry_settings_request_off.json';
@@ -254,6 +255,22 @@ describe('fort notices', () => {
     mount(Settings);
     await vi.waitFor(() => expect(toggle('updates')).not.toBeNull());
     expect(toggle('usage')).toBeNull();
+  });
+
+  it('names the fort in the heading only when there are several', async () => {
+    let list = [{ name: 'my fort', label: 'Home', local: false }];
+    const heading = () => document.querySelector('[data-fort-notice-settings] h3')!.textContent;
+    refuse = (_, path) => (path === '/api/forts' ? Response.json(list) : undefined);
+    await loadForts();
+    mount(Settings);
+    await ready();
+    expect(heading()).toBe('Updates & usage');
+    list = [...list, { name: 'acme', label: 'Acme', local: false }];
+    await loadForts();
+    flush();
+    expect(heading()).toBe('Updates & usage · Home');
+    list = [];
+    await loadForts();
   });
 
   it('asks in the setup with both off, and Continue changes nothing', async () => {
