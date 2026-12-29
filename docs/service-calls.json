@@ -271,6 +271,7 @@
     {"file": "web/shell/src/projects/api.ts", "call": "dropImportSource: request('DELETE', `${combine(fort)}/import-sources/${enc(importRef)}`)", "none": "DELETE sends no body, and its answer isn't read."},
     {"file": "web/shell/src/projects/api.ts", "call": "createGrant: send(CreateForgeGrantResponseSchema, `${combine(fort)}/forge-grants`, CreateForgeGrantRequestSchema)", "types": ["CreateForgeGrantRequest", "CreateForgeGrantResponse"]},
     {"file": "web/shell/src/projects/api.ts", "call": "revokeGrant: request('POST', `${combine(fort)}/forge-grants/${enc(grantId)}/revoke`, wireObject(RevokeForgeGrantRequestSchema, body))", "types": ["RevokeForgeGrantRequest"]},
+    {"file": "web/shell/src/storage/api.ts", "call": "getUsage: fetch(`/forts/${encodeURIComponent(fort)}/api/${encodeURIComponent(service)}/v1/storage/usage?${…)", "types": ["StorageUsage"]},
     {"file": "web/shell/src/stores/notifications.ts", "call": "postRead: fetch(withFort(path, currentBellFort))", "none": "Helper: its callers are listed on their own."},
     {"file": "web/shell/src/stores/notifications.ts", "call": "markAllRead: postRead('/api/notifications/read')", "gap": "scope-bff"},
     {"file": "web/shell/src/stores/notifications.ts", "call": "markNotificationRead: postRead(`/api/notifications/${encodeURIComponent(String(id))}/read`)", "gap": "scope-bff"},
