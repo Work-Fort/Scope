@@ -115,10 +115,10 @@ test.describe('mobile sidebar', () => {
 
   test('banner stays above the open sidebar overlay', async ({ page }) => {
     await page.addInitScript(() => {
-      (globalThis as any).__mockChatSidebar = true;
+      (globalThis as any).__syntheticRemoteSidebar = true;
     });
     await openShell(page, 'dark', `${CHAT_PATH}?channel=A`);
-    await expect(page.locator('.mock-chat-sidebar')).toBeAttached();
+    await expect(page.locator('.synthetic-remote-sidebar')).toBeAttached();
     await page.locator('.shell-sidebar-toggle').click();
     await expect(page.locator('aside.shell-sidebar')).toHaveClass(/shell-sidebar--open/);
     // Wait for the slide-in to end, so the sidebar covers the top-left corner.

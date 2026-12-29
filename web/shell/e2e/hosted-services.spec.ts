@@ -107,7 +107,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
     const { h, scripts } = await openService(page, CHAT_PATH, [CHAT, HOSTED_ADMIN]);
     // The fort's own app loads, so a hosted script would have been seen.
-    await expect(page.locator('.mock-chat')).toBeVisible();
+    await expect(page.locator('.synthetic-remote')).toBeVisible();
     expect(scripts).toEqual([CHAT_ENTRY]);
 
     await page.locator('.app-launcher__trigger').click();
@@ -117,7 +117,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(notice).toContainText('Admin is unavailable');
     await expect(notice).toContainText("This service isn't available in WorkFort yet.");
     await expect(notice).not.toContainText('Scope');
-    await expect(page.locator('.mock-chat')).toHaveCount(0);
+    await expect(page.locator('.synthetic-remote')).toHaveCount(0);
     await shot(page, `hosted-refused-${scheme}`);
 
     // Nor after the next poll.
@@ -140,7 +140,7 @@ test('a project-hosted UI is not loaded from its URL either, nor from a push', a
 
 test("a hosted service can't take over the route or name of the fort's own app", async ({ page }) => {
   const { scripts } = await openService(page, CHAT_PATH, [{ ...HOSTED_ADMIN, route: '/chat' }, { ...HOSTED_ADMIN, name: 'chat', route: '/chat' }, CHAT]);
-  await expect(page.locator('.mock-chat')).toBeVisible();
+  await expect(page.locator('.synthetic-remote')).toBeVisible();
   expect(scripts).toEqual([CHAT_ENTRY]);
 });
 
@@ -151,7 +151,7 @@ test("a remote fort loads only what Pylon's list names", async ({ page }) => {
   await expect(page.locator('.shell-unavailable')).toContainText("isn't in your fort's app catalog, so WorkFort can't open it.");
   expect(scripts).toEqual([]);
   h.sendShellFrame({ type: 'services_changed', fort_wide: true, data: [CHAT] });
-  await expect(page.locator('.mock-chat')).toBeVisible();
+  await expect(page.locator('.synthetic-remote')).toBeVisible();
   expect(scripts).toEqual([CHAT_ENTRY]);
 });
 

@@ -2,7 +2,7 @@
 /**
  * Real-browser harness for the Scope shell: runs the real `App` from the Vite
  * dev server and stubs only the backend (`/api/*`, `/forts/<fort>/api/*`,
- * `/ws/shell`), the mock Chat micro-UI (a Module Federation remote entry) and,
+ * `/ws/shell`), the synthetic micro-UI (a Module Federation remote entry) and,
  * in `desktop` mode, the app around the page: its commands (`POST /_host/invoke`)
  * and its events, so that the shell's side of both runs for real
  * (`docs/frontend/host-bridge.md`).
@@ -15,7 +15,7 @@ export type Mode = 'web' | 'desktop';
 export const FORT = 'home';
 export const CHAT_PATH = `/forts/${FORT}/chat`;
 
-const CHAT_REMOTE_ENTRY = readFileSync(new URL('./fixtures/chat-remote-entry.js', import.meta.url), 'utf8');
+const SYNTHETIC_REMOTE_ENTRY = readFileSync(new URL('./fixtures/synthetic-remote-entry.js', import.meta.url), 'utf8');
 
 /** Counts history writes and shell deep-link events from the first script on the page. */
 function installProbes(): void {
@@ -127,7 +127,7 @@ export interface Snapshot {
   highlights: number;
   activeChannel: string | null;
   containerConnected: boolean;
-  sameChatRoot: boolean;
+  sameRemoteRoot: boolean;
   scrollTop: number;
   windowScrollY: number;
   focus: string;
@@ -203,7 +203,7 @@ export class ShellHarness {
             return route.fulfill({ status: 204 });
           case '/chat/ui/remoteEntry.js':
             return route.fulfill({
-              body: CHAT_REMOTE_ENTRY,
+              body: SYNTHETIC_REMOTE_ENTRY,
               contentType: 'text/javascript',
               headers: { 'cache-control': 'no-store' },
             });
@@ -231,9 +231,9 @@ export class ShellHarness {
     }
   }
 
-  /** Waits until the mock chat is mounted and shows `channel`. */
-  async waitForChat(channel: string): Promise<void> {
-    await expect(this.page.locator('.mock-chat')).toHaveAttribute('data-channel', channel);
+  /** Waits until the synthetic remote is mounted and shows `channel`. */
+  async waitForRemote(channel: string): Promise<void> {
+    await expect(this.page.locator('.synthetic-remote')).toHaveAttribute('data-channel', channel);
   }
 
   /** Opens `route` the way a clicked desktop toast / Android intent does. */
@@ -360,11 +360,11 @@ export class ShellHarness {
   async snapshot(): Promise<Snapshot> {
     return this.page.evaluate(() => {
       const w = window as any;
-      const S = w.__chatMock ?? {};
-      const root = document.querySelector<HTMLElement>('.mock-chat');
-      w.__chatRoot ??= root;
-      const list = root?.querySelector<HTMLElement>('.mock-chat__messages');
-      const ta = root?.querySelector<HTMLTextAreaElement>('.mock-chat__composer');
+      const S = w.__syntheticRemote ?? {};
+      const root = document.querySelector<HTMLElement>('.synthetic-remote');
+      w.__remoteRoot ??= root;
+      const list = root?.querySelector<HTMLElement>('.synthetic-remote__messages');
+      const ta = root?.querySelector<HTMLTextAreaElement>('.synthetic-remote__composer');
       const host = root?.querySelector('mock-shadow-composer');
       const si = host?.shadowRoot?.querySelector<HTMLInputElement>('input') ?? null;
       let focus = document.activeElement?.tagName.toLowerCase() ?? 'none';
@@ -380,7 +380,7 @@ export class ShellHarness {
         highlights: S.highlights?.length ?? 0,
         activeChannel: S.activeChannel ?? null,
         containerConnected: Boolean(S.container?.isConnected),
-        sameChatRoot: root !== null && root === w.__chatRoot,
+        sameRemoteRoot: root !== null && root === w.__remoteRoot,
         scrollTop: list?.scrollTop ?? -1,
         windowScrollY: window.scrollY,
         focus,
@@ -393,16 +393,16 @@ export class ShellHarness {
     });
   }
 
-  /** Switches the mock chat to `channel`, scrolls its list up and types a draft with a mid-text caret. */
+  /** Switches the synthetic remote to `channel`, scrolls its list up and types a draft with a mid-text caret. */
   async prepareComposer(channel: string): Promise<void> {
     const { page } = this;
-    await page.locator(`.mock-chat button[data-channel="${channel}"]`).click();
-    await this.waitForChat(channel);
-    await page.locator('.mock-chat__messages').evaluate((el) => {
+    await page.locator(`.synthetic-remote button[data-channel="${channel}"]`).click();
+    await this.waitForRemote(channel);
+    await page.locator('.synthetic-remote__messages').evaluate((el) => {
       el.scrollTop = 1200;
     });
-    await expect.poll(() => page.locator('.mock-chat__messages').evaluate((el) => el.scrollTop)).toBe(1200);
-    const composer = page.locator('.mock-chat__composer');
+    await expect.poll(() => page.locator('.synthetic-remote__messages').evaluate((el) => el.scrollTop)).toBe(1200);
+    const composer = page.locator('.synthetic-remote__composer');
     await composer.fill('');
     await composer.click();
     await page.keyboard.type('hello brave new world');

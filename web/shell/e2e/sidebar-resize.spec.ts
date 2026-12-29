@@ -10,14 +10,14 @@ import { CHAT_PATH, ShellHarness } from './harness';
 async function open(page: Page, scheme: 'light' | 'dark' = 'light') {
   await page.emulateMedia({ colorScheme: scheme });
   await page.addInitScript((t) => {
-    (globalThis as any).__mockChatSidebar = true;
+    (globalThis as any).__syntheticRemoteSidebar = true;
     localStorage.setItem('wf-theme', t);
   }, scheme);
   const h = new ShellHarness(page, 'web');
   await h.install();
   await page.goto(`${CHAT_PATH}?channel=A`);
   await h.waitForShell();
-  await expect(page.locator('.mock-chat-sidebar')).toBeAttached();
+  await expect(page.locator('.synthetic-remote-sidebar')).toBeAttached();
 }
 
 const sidebar = (page: Page) => page.locator('void-sidebar.shell-sidebar-frame');

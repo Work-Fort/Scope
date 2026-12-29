@@ -24,7 +24,7 @@ function stable(s: Snapshot) {
     highlights,
     activeChannel: s.activeChannel,
     containerConnected: s.containerConnected,
-    sameChatRoot: s.sameChatRoot,
+    sameRemoteRoot: s.sameRemoteRoot,
     scrollTop: s.scrollTop,
     windowScrollY: s.windowScrollY,
     focus: s.focus,
@@ -48,7 +48,7 @@ async function expectStableThroughBursts(h: ShellHarness, focus: 'composer' | 's
 
   const after = await h.snapshot();
   expect(stable(after)).toEqual(stable(before));
-  await expect(h.page.locator('.mock-chat .highlighted')).toHaveCount(0);
+  await expect(h.page.locator('.synthetic-remote .highlighted')).toHaveCount(0);
 }
 
 for (const mode of MODES) {
@@ -65,8 +65,8 @@ for (const mode of MODES) {
       await h.waitForShell();
 
       await h.openRoute('/chat?channel=A&seq=95');
-      await h.waitForChat('A');
-      await expect(page.locator('.mock-chat #msg-95')).toHaveClass(/highlighted/);
+      await h.waitForRemote('A');
+      await expect(page.locator('.synthetic-remote #msg-95')).toHaveClass(/highlighted/);
       // Only the shallow channel is in the URL, never the one-shot seq.
       await expect.poll(() => page.evaluate(() => window.location.pathname + window.location.search)).toBe(`${CHAT_PATH}?channel=A`);
 
@@ -88,8 +88,8 @@ for (const mode of MODES) {
     test('A: direct URL /chat?channel=A&seq=95 is consumed once, then live traffic causes no churn', async ({ page }) => {
       await page.goto(`${CHAT_PATH}?channel=A&seq=95`);
       await h.waitForShell();
-      await h.waitForChat('A');
-      await expect(page.locator('.mock-chat #msg-95')).toHaveClass(/highlighted/);
+      await h.waitForRemote('A');
+      await expect(page.locator('.synthetic-remote #msg-95')).toHaveClass(/highlighted/);
       await expect.poll(() => page.evaluate(() => window.location.search)).toBe('?channel=A');
       expect(await page.evaluate(() => window.location.pathname)).toBe(CHAT_PATH);
 
@@ -108,8 +108,8 @@ for (const mode of MODES) {
     test('A: direct permalink /chat/c/A/95 is delivered once and leaves only the channel in the URL', async ({ page }) => {
       await page.goto(`${CHAT_PATH}/c/A/95`);
       await h.waitForShell();
-      await h.waitForChat('A');
-      await expect(page.locator('.mock-chat #msg-95')).toHaveClass(/highlighted/);
+      await h.waitForRemote('A');
+      await expect(page.locator('.synthetic-remote #msg-95')).toHaveClass(/highlighted/);
       await expect.poll(() => page.evaluate(() => window.location.pathname + window.location.search)).toBe(`${CHAT_PATH}?channel=A`);
 
       await h.prepareComposer('B');
@@ -119,7 +119,7 @@ for (const mode of MODES) {
     test('B: stale ?channel=A&seq=95 written by replaceState is not replayed by live traffic', async ({ page }) => {
       await page.goto(CHAT_PATH);
       await h.waitForShell();
-      await h.waitForChat('general');
+      await h.waitForRemote('general');
       await h.prepareComposer('B');
 
       await page.evaluate((path) => history.replaceState(history.state, '', `${path}?channel=A&seq=95`), CHAT_PATH);
@@ -135,13 +135,13 @@ for (const mode of MODES) {
     test('B: open-route while window.location has stale replaceState params still cleans the URL', async ({ page }) => {
       await page.goto(CHAT_PATH);
       await h.waitForShell();
-      await h.waitForChat('general');
+      await h.waitForRemote('general');
       await h.prepareComposer('B');
 
       await page.evaluate((path) => history.replaceState(history.state, '', `${path}?channel=A&seq=95`), CHAT_PATH);
       await h.openRoute('/chat?channel=C&seq=7');
-      await h.waitForChat('C');
-      await expect(page.locator('.mock-chat #msg-7')).toHaveClass(/highlighted/);
+      await h.waitForRemote('C');
+      await expect(page.locator('.synthetic-remote #msg-7')).toHaveClass(/highlighted/);
       await expect.poll(() => page.evaluate(() => window.location.pathname + window.location.search)).toBe(`${CHAT_PATH}?channel=C`);
 
       const s = await h.snapshot();

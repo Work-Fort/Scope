@@ -10,7 +10,7 @@ import { CHAT_PATH, ShellHarness } from './harness';
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: false });
 
 function installSidebarFixture(): void {
-  (globalThis as any).__mockChatSidebar = true;
+  (globalThis as any).__syntheticRemoteSidebar = true;
 }
 
 /** The parts of `window.WorkFortAndroid` the shell calls unconditionally, plus Back interception. */
@@ -41,8 +41,8 @@ async function openShell(page: Page, h: ShellHarness, android = false): Promise<
   // The Android app gets notifications natively and opens no /ws/shell.
   if (android) await expect(page.locator('.notification-bell')).toBeVisible();
   else await h.waitForShell();
-  await h.waitForChat('A');
-  await expect(page.locator('.mock-chat-sidebar')).toBeAttached();
+  await h.waitForRemote('A');
+  await expect(page.locator('.synthetic-remote-sidebar')).toBeAttached();
 }
 
 async function openSidebar(page: Page): Promise<void> {
