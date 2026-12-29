@@ -710,6 +710,8 @@ if (dir) {
       test(`screenshot ${name} ${scheme}`, async ({ page }) => {
         if (name === 'script') requests[0].script = script.replace('ln -s /srv/logs/', 'ln -s /srv/logs/\u200b');
         await open(page, requests, view, scheme);
+        // All of both heredocs.
+        if (name === 'script-heredocs') await page.setViewportSize({ width: 680, height: 780 });
         await expect(page.locator('h1')).toBeVisible();
         await page.clock.runFor(1_100);
         if (name.startsWith('script')) await expect(token(page, 'comment').first()).toBeVisible();
