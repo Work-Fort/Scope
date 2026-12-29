@@ -50,16 +50,6 @@ declare global {
   }
 }
 
-/** Owners of prefixes on services that don't declare them yet. */
-const PREFIX_SERVICES: Readonly<Record<string, string>> = Object.freeze({
-  wi_: 'flow',
-  doc_: 'hive',
-  stp_: 'flow',
-  trn_: 'flow',
-  ins_: 'flow',
-  mi_: 'hive',
-});
-
 /** Maximum IDs per `POST /v1/refs` request. */
 export const REFS_BATCH_SIZE = 100;
 
@@ -73,11 +63,8 @@ function prefixOwners(list: readonly ServiceInfo[]): Map<string, string | null> 
     const owner = owners.get(prefix);
     owners.set(prefix, owner === undefined || owner === service ? service : null);
   };
-  const fortWide = list.filter((s) => !s.project_id);
-  for (const [prefix, service] of Object.entries(PREFIX_SERVICES)) {
-    if (fortWide.some((s) => s.name === service)) claim(prefix, service);
-  }
-  for (const s of fortWide) {
+  for (const s of list) {
+    if (s.project_id) continue;
     for (const prefix of sanitizeEntityPrefixes(s.entity_prefixes)) claim(prefix, s.name);
   }
   return owners;
@@ -87,8 +74,7 @@ let advertised: readonly string[] = Object.freeze([]);
 
 /** The active fort's prefixes; the same array while they stay the same. */
 function entityPrefixes(): readonly string[] {
-  const owners = prefixOwners(services());
-  const next = [...new Set([...Object.keys(PREFIX_SERVICES), ...owners.keys()])].filter((p) => owners.get(p) !== null);
+  const next = [...prefixOwners(services())].filter(([, owner]) => owner !== null).map(([prefix]) => prefix);
   if (next.join() !== advertised.join()) advertised = Object.freeze(next);
   return advertised;
 }
