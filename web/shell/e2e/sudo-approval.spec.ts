@@ -554,6 +554,7 @@ if (dir) {
         await expect(page.locator('h1')).toBeVisible();
         await page.clock.runFor(1_100);
         if (name.startsWith('script')) await expect(token(page, 'comment').first()).toBeVisible();
+        if ((view as any).kind === 'review') await expect(page.getByRole('region', { name: 'Command' }).locator('[class^=void-tok-]').first()).toBeVisible();
         if ((view as any).kind === 'review') await expect(approve(page)).toHaveJSProperty('disabled', false);
         await page.screenshot({ path: `${dir}/sudo-${name}-${scheme}.png` });
       });
