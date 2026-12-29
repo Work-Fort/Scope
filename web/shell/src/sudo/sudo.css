@@ -17,6 +17,23 @@
   font-weight: var(--void-weight-semibold, 600);
 }
 
+.sudo-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--void-space-2, 0.5rem);
+  margin-bottom: var(--void-space-2, 0.5rem);
+}
+
+.sudo-window .sudo-heading h2 {
+  min-width: 0;
+  margin: 0;
+}
+
+.sudo-heading void-button {
+  flex-shrink: 0;
+}
+
 .sudo-window h2 small,
 .sudo-meta,
 .sudo-muted,

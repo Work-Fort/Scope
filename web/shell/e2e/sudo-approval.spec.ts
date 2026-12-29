@@ -157,6 +157,98 @@ test('what an agent wrote is plain text with its hidden characters shown', async
   expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
 });
 
+/** The clipboard as a stand-in: what was written to it, and whether it refuses. */
+async function fakeClipboard(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.__copied = [];
+    w.__refuseCopy = false;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          if (w.__refuseCopy) throw new DOMException('refused', 'NotAllowedError');
+          // Held back until the test lets it go.
+          if (w.__holdCopy) await new Promise((done) => (w.__releaseCopy = done));
+          w.__copied.push(text);
+        },
+      },
+    });
+  });
+}
+const copyButton = (page: Page, what: string) => page.locator(`[data-copy=${what}]`);
+const copied = (page: Page) => page.evaluate(() => (window as any).__copied);
+const HIDDEN_SCRIPT = '#!/bin/bash\n\techo "\u202egnp\u200b\u200b שלום"\u0007 # <b>x</b>\r\n\n';
+
+test('Copy takes the exact command and the script as it is stored, hidden characters included', async ({ page }) => {
+  await fakeClipboard(page);
+  await open(page, [request('a', { argv: ['/usr/bin/bash', '-c', "echo 'two  words'\n\u200b"], script: HIDDEN_SCRIPT, details: 'plan' })], review('a'));
+  const command = "/usr/bin/bash -c 'echo '\\''two  words'\\''\n\u200b'";
+  // The window shows them written out; the clipboard must not get that.
+  await expect(page.getByRole('region', { name: 'Script' })).toContainText('⟨U+202E⟩gnp⟨U+200B⟩⟨U+200B⟩');
+  await expect(page.locator('[data-copy]')).toHaveCount(2);
+  const expected: string[] = [];
+  for (const [what, text] of [['command', command], ['script', HIDDEN_SCRIPT]]) {
+    const button = copyButton(page, what);
+    await expect(button).toHaveText('Copy');
+    await expect(page.getByRole('button', { name: `Copy ${what}`, exact: true })).toHaveCount(1);
+    await button.click();
+    await expect(button).toHaveText('Copied');
+    await expect(page.getByRole('button', { name: 'Copied', exact: true })).toHaveCount(1);
+    expected.push(text);
+    expect(await copied(page)).toEqual(expected);
+    await page.clock.runFor(2_100);
+    await expect(button).toHaveText('Copy');
+    await expect(button).toHaveAttribute('aria-label', `Copy ${what}`);
+  }
+  expect(await answers(page)).toEqual([]);
+});
+
+test('Copy says when it failed, and can be tried again', async ({ page }) => {
+  await fakeClipboard(page);
+  await open(page, [request('a', { script: HIDDEN_SCRIPT })], review('a'));
+  for (const what of ['command', 'script']) {
+    await page.evaluate(() => void ((window as any).__refuseCopy = true));
+    await copyButton(page, what).click();
+    await expect(copyButton(page, what)).toHaveText('Copy failed');
+    await page.clock.runFor(2_100);
+    await expect(copyButton(page, what)).toHaveText('Copy');
+    await page.evaluate(() => void ((window as any).__refuseCopy = false));
+    await copyButton(page, what).click();
+    await expect(copyButton(page, what)).toHaveText('Copied');
+  }
+  expect(await copied(page)).toEqual(['/usr/bin/systemctl restart nginx', HIDDEN_SCRIPT]);
+});
+
+test('what Copy said does not carry over to another request', async ({ page }) => {
+  const show = (id: string) =>
+    page.evaluate((id) => {
+      const w = window as any;
+      w.__sudo.view = { kind: 'review', id, from_list: false };
+      w.__sudoChanged();
+    }, id);
+  await fakeClipboard(page);
+  // The same command and script: only the request differs.
+  await open(page, ['a', 'b'].map((id) => request(id, { requester: `agent-${id}`, script: HIDDEN_SCRIPT })), review('a'));
+  await copyButton(page, 'command').click();
+  await expect(copyButton(page, 'command')).toHaveText('Copied');
+  await page.evaluate(() => void ((window as any).__holdCopy = true));
+  await copyButton(page, 'script').click();
+  await show('b');
+  await expect(page.locator('h1')).toContainText('agent-b');
+  await expect(copyButton(page, 'command')).toHaveText('Copy');
+  // The first request's copy ends only now.
+  await page.evaluate(() => (window as any).__releaseCopy());
+  await expect.poll(() => copied(page)).toHaveLength(2);
+  await expect(copyButton(page, 'script')).toHaveText('Copy');
+});
+
+test('an empty text has no Copy button', async ({ page }) => {
+  await open(page, [request('a', { argv: [], script: '' })], review('a'));
+  await expect(page.locator('[data-script]')).toContainText('(empty)');
+  await expect(page.locator('[data-copy]')).toHaveCount(0);
+});
+
 const SCRIPTS: Record<string, { script: string; executable: string }> = {
   bash: { executable: '/usr/bin/bash', script: '#!/bin/bash\nset -euo pipefail\n# Move the logs\nif [ -d /srv/logs ]; then\n  rsync -a "/var/log/nginx/" /srv/logs/\nfi\n' },
   fish: { executable: '/usr/bin/fish', script: '#!/usr/bin/fish\n# Move the logs\nif test -d /srv/logs\n  rsync -a "/var/log/nginx/" /srv/logs/\nend\n' },
@@ -570,6 +662,7 @@ if (dir) {
   const software = { ...DEVICE, hardware: false };
   const views: Record<string, { requests: Fake[]; view: unknown; device: object; broken: object[] }> = {
     review: { requests: [asked], view: review(asked.id, true), device: DEVICE, broken: [] },
+    script: { requests: [remote({ argv: ['/usr/bin/bash', '/var/lib/workfort-sudo-approver/requests/5c1d/script'], executable: '/usr/bin/bash', script, is_script: true })], view: review(asked.id, true), device: DEVICE, broken: [] },
     list: { requests: listed, view: { kind: 'list' }, device: DEVICE, broken },
     device: { requests: [], view: { kind: 'device' }, device: DEVICE, broken: [] },
     'device-software-key': { requests: [], view: { kind: 'device' }, device: software, broken: [] },
@@ -586,6 +679,7 @@ if (dir) {
         await expect(page.locator('h1')).toBeVisible();
         await expect(page.locator('[data-broken]')).toHaveCount(broken.length);
         await expect(page.locator('[data-fingerprint]')).toHaveCount(name.startsWith('device') ? 1 : 0);
+        if (name === 'script') await expect(token(page, 'comment').first()).toBeVisible();
         await page.clock.runFor(1_100);
         await page.screenshot({ path: `${dir}/sudo-${where}-${name}-${scheme}.png` });
       };
