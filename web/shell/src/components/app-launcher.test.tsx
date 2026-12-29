@@ -44,7 +44,7 @@ describe('App launcher icons', () => {
 
   it('gives Combine its git-branch icon instead of the generic grid', () => {
     const icon = iconOf('Combine');
-    expect(icon.getAttribute('data-icon')).toBe('combine');
+    expect(icon.getAttribute('data-icon')).toBe('git-branch');
     expect(icon.querySelectorAll('circle')).toHaveLength(2);
     expect(icon.querySelector('path')).not.toBeNull();
     expect(icon.querySelector('rect')).toBeNull();
@@ -52,8 +52,30 @@ describe('App launcher icons', () => {
 
   it('falls back to the four-square grid for unknown services', () => {
     const icon = iconOf('Mystery');
-    expect(icon.hasAttribute('data-icon')).toBe(false);
+    expect(icon.getAttribute('data-icon')).toBe('generic');
     expect(icon.querySelectorAll('rect')).toHaveLength(4);
+  });
+
+  it('shows the icon a service names, whatever its name', () => {
+    setServices([
+      { ...service('combine', 'Combine'), icon: 'gauge' },
+      { ...service('mystery', 'Mystery'), icon: 'workflow' },
+    ]);
+    flush();
+    expect(iconOf('Combine').getAttribute('data-icon')).toBe('gauge');
+    expect(iconOf('Mystery').getAttribute('data-icon')).toBe('workflow');
+  });
+
+  it('shows the grid for keys it does not know, and never markup or a URL', () => {
+    for (const icon of ['no-such-icon', 'constructor', '<svg onload=alert(1)>', 'https://evil.example/i.svg']) {
+      setServices([{ ...service('mystery', 'Mystery'), icon }]);
+      flush();
+      expect(iconOf('Mystery').getAttribute('data-icon')).toBe('generic');
+    }
+    // A known service with a newer key than Scope's doesn't get a guessed icon.
+    setServices([{ ...service('combine', 'Combine'), icon: 'no-such-icon' }]);
+    flush();
+    expect(iconOf('Combine').getAttribute('data-icon')).toBe('generic');
   });
 });
 

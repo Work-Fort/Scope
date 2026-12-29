@@ -111,7 +111,11 @@ func fromEntry(e *pylonv1.ServiceEntry) domain.TrackedService {
 		Version: e.Version, UIHash: e.UiHash, CommandsPath: e.CommandsPath,
 		NotificationSounds: domain.SanitizeSounds(e.NotificationSounds),
 		Capabilities:       e.Capabilities, CapabilityBasePaths: e.CapabilityBasePaths,
+		Icon:      domain.SanitizeIcon(e.Icon),
 		ProjectID: e.ProjectId, FromPylon: true,
+	}
+	if !s.Hosted() {
+		s.EntityPrefixes = domain.SanitizeEntityPrefixes(e.EntityPrefixes)
 	}
 	if e.ProjectId != nil && strings.TrimSpace(e.GetRouteId()) != "" {
 		s.RouteID = e.RouteId
@@ -133,6 +137,8 @@ func ServiceFromManifest(body []byte, baseURL string, ui bool) (domain.TrackedSe
 		Version: m.Version, UIHash: m.UiHash, CommandsPath: m.CommandsPath,
 		NotificationSounds: domain.SanitizeSounds(m.NotificationSounds),
 		Capabilities:       m.Capabilities, CapabilityBasePaths: m.CapabilityBasePaths,
+		EntityPrefixes: domain.SanitizeEntityPrefixes(m.EntityPrefixes),
+		Icon:           domain.SanitizeIcon(m.Icon),
 	}, nil
 }
 

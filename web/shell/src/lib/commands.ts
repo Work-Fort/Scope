@@ -24,8 +24,18 @@ import {
 } from './entities';
 import { fortName, services, subscribeServices } from '../stores/services';
 import {
+  COMPLETIONS_MAX_ITEMS,
+  COMPLETIONS_QUERY_MAX_BYTES,
+  parseCompletions,
+  parseSummary,
+  type SlashCommandCompletion,
+  type SlashCommandSummary,
+  type UiPrefix,
+} from './command-answers';
+import {
   ENDPOINT_MAX_BYTES,
   MANIFEST_MAX_BYTES,
+  byteLength,
   isSafeCommandsPath,
   isSafeServicePath,
   joinUnder,
@@ -72,13 +82,7 @@ export interface SlashCommandDescriptor {
   hasCompletions?: boolean;
 }
 
-export interface SlashCommandCompletion {
-  id: string;
-  label: string;
-  subtitle?: string;
-  badge?: string;
-  tone?: string;
-}
+export type { SlashCommandCompletion, SlashCommandSummary };
 
 export interface SlashCommandContext {
   fort?: string;
@@ -100,7 +104,15 @@ export type SlashCommandResult =
       shareable?: boolean;
     }
   | ArmoryResult
-  | { ok: true; kind: 'markdown'; title?: string; body: string; shareable?: boolean }
+  | {
+      ok: true;
+      kind: 'markdown';
+      title?: string;
+      body: string;
+      /** The same output as meters, already validated. Renderers without them show `body`. */
+      summary?: SlashCommandSummary;
+      shareable?: boolean;
+    }
   | { ok: true; kind: 'navigate'; route: string; shareable?: boolean }
   | { ok: false; code: SlashCommandErrorCode; message: string };
 
@@ -1016,6 +1028,9 @@ function serviceRoutePrefix(fort: string, s: ServiceInfo): string | null {
   return `/forts/${enc(fort)}${route.replace(/\/$/, '')}`;
 }
 
+/** Where routes a service answers with may lead. */
+const uiPrefixOf = (fort: string, s: ServiceInfo): UiPrefix => (s.ui === true ? serviceRoutePrefix(fort, s) : undefined);
+
 function endpointFailure(status: number, label: string): Failure {
   if (status === 401 || status === 403) return fail('forbidden', `You do not have access to ${label}.`);
   if (status === 404) return fail('not_found', `${label} has nothing for that command.`);
@@ -1045,8 +1060,15 @@ async function runMarkdownEndpoint(
   }
   if (!res.ok) return endpointFailure(res.status, label);
   let answer: SlashCommandAnswer;
+  let rawSummary: unknown;
   try {
-    answer = decodeWire(SlashCommandAnswerSchema, await readLimitedJson(res, ENDPOINT_MAX_BYTES));
+    const raw = await readLimitedJson(res, ENDPOINT_MAX_BYTES);
+    // The summary is decoded on its own, so a bad one doesn't cost the body.
+    if (isObject(raw)) {
+      rawSummary = raw.summary;
+      delete raw.summary;
+    }
+    answer = decodeWire(SlashCommandAnswerSchema, raw);
   } catch {
     if (signal?.aborted) throw abortError(signal);
     return fail('failed', `${label} returned an invalid response.`);
@@ -1062,7 +1084,60 @@ async function runMarkdownEndpoint(
   const resTitle = answer.title.length <= 120 ? answer.title.trim() || undefined : undefined;
   const finalTitle = resTitle ?? title;
   if (finalTitle) out.title = finalTitle;
+  const summary = parseSummary(rawSummary, uiPrefixOf(fort, s));
+  if (summary) out.summary = summary;
   return out;
+}
+
+/** What answers of a service depend on, besides the user. */
+const discoveryKey = (fort: string, s: ServiceInfo): string => JSON.stringify([manifestKey(fort, s), s.route, s.ui]);
+
+/**
+ * Asks a command's `completions_endpoint`. Nothing is kept: every call asks as
+ * the current user. In the active fort the request is dropped when the fort or
+ * the service changes meanwhile. Rejects only when `signal` aborts.
+ */
+async function requestCompletions(
+  endpoint: string,
+  query: string,
+  limit: number,
+  fort: string,
+  s: ServiceInfo,
+  signal: AbortSignal | undefined,
+): Promise<{ ok: true; items: SlashCommandCompletion[] } | Failure> {
+  const label = s.label || s.name;
+  if (byteLength(query) > COMPLETIONS_QUERY_MAX_BYTES) return fail('invalid', `That is too long to look up in ${label}.`);
+  const path = joinUnder(`/forts/${enc(fort)}/api/${enc(s.name)}`, endpoint);
+  if (!path) return fail('failed', `${label} request failed.`);
+  const url = `${path}?${new URLSearchParams({ q: query, limit: String(limit) })}`;
+
+  throwIfAborted(signal);
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const key = discoveryKey(fort, s);
+  const unsubscribe =
+    fort === fortName()
+      ? subscribeServices(() => {
+          const now = fort === fortName() ? connected(services(), s.name) : undefined;
+          if (!now || discoveryKey(fort, now) !== key) controller.abort();
+        })
+      : undefined;
+  try {
+    const res = await window.fetch(url, { signal: controller.signal, headers: { accept: 'application/json' } });
+    const failure = res.ok ? undefined : endpointFailure(res.status, label);
+    const raw = failure ? undefined : await readLimitedJson(res, ENDPOINT_MAX_BYTES);
+    // An answer that was already there when the request was dropped is dropped too.
+    if (controller.signal.aborted) throw abortError(controller.signal);
+    return failure ?? { ok: true, items: parseCompletions(raw, limit, uiPrefixOf(fort, s)) };
+  } catch {
+    throwIfAborted(signal);
+    if (controller.signal.aborted) return fail('unavailable', `${label} changed in the meantime. Try again.`);
+    return fail('failed', `${label} request failed or returned an invalid response.`);
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    unsubscribe?.();
+  }
 }
 
 /** A command declared in a service manifest. */
@@ -1071,8 +1146,9 @@ function manifestDef(svc: ServiceInfo, cmd: ManifestCommand): CommandDef {
     name: cmd.name,
     description: cmd.description,
     service: svc.name,
-    hasCompletions: false,
+    hasCompletions: !!cmd.completionsEndpoint,
   };
+  const endpoint = cmd.completionsEndpoint;
   if (cmd.usage) descriptor.usage = cmd.usage;
   if (cmd.aliases.length) descriptor.aliases = [...cmd.aliases];
   if (cmd.argPlaceholder) descriptor.argPlaceholder = cmd.argPlaceholder;
@@ -1082,12 +1158,27 @@ function manifestDef(svc: ServiceInfo, cmd: ManifestCommand): CommandDef {
       const s = connected(list, svc.name);
       return !!s && (cmd.action.kind !== 'navigate' || s.ui === true);
     },
+    complete: endpoint
+      ? async (query, fort, signal) => {
+          const found = await requestCompletions(endpoint, query.trim(), COMPLETIONS_MAX_ITEMS, fort, svc, signal);
+          return found.ok ? found.items : [];
+        }
+      : undefined,
     async execute(args, fort, list, signal) {
-      const arg = args.trim();
+      let arg = args.trim();
       if (cmd.requiresArg && !arg) return fail('invalid', `Usage: ${usageOf(cmd)}`);
       const s = connected(list, svc.name) ?? svc;
       const action = cmd.action;
       if (action.kind === 'navigate') {
+        if (endpoint && arg) {
+          // The service says what the argument means; without an answer nothing opens.
+          const found = await requestCompletions(endpoint, arg, 1, fort, s, signal);
+          if (!found.ok) return found;
+          const [item] = found.items;
+          if (!item) return fail('not_found', `Nothing in ${s.label || s.name} matches "${arg}".`);
+          if (item.route) return go(item.route);
+          arg = item.id;
+        }
         let path: string | null;
         if (!action.route.includes('{arg}')) path = action.route;
         else if (arg) path = substituteArg(action.route, arg);
@@ -1170,7 +1261,7 @@ function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
       const entry = byService.get(s.name);
       if (!entry || entry.status !== 'ready' || !advertisesManifest(s) || entry.key !== manifestKey(fort, s)) continue;
       for (const cmd of entry.commands) {
-        // A built-in the service also declares stays the built-in (it has completions).
+        // A built-in the service also declares stays the built-in while Scope still has it.
         if (builtinKeys.has(`${s.name}:${cmd.name}`)) continue;
         const def = manifestDef(s, cmd);
         if (def.available(list)) declared.push(def);

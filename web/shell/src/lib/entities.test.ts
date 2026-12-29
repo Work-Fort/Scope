@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   fort: 'home',
-  services: [] as Array<{ name: string; connected: boolean; enabled: boolean; ui?: boolean }>,
+  services: [] as Array<{
+    name: string; connected: boolean; enabled: boolean; ui?: boolean; project_id?: string; entity_prefixes?: string[];
+  }>,
 }));
 
 vi.mock('../stores/services', () => ({
@@ -256,6 +258,102 @@ describe('resolveEntities', () => {
     state.fort = '';
     expect(await resolveEntities(['wi_1'])).toEqual({});
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('declared entity prefixes', () => {
+  const declares = (name: string, entity_prefixes: string[], extra: object = {}) => ({ ...svc(name), entity_prefixes, ...extra });
+  const prefixes = () => {
+    installEntityBridge();
+    return window.__WORKFORT_ENTITIES__!.prefixes;
+  };
+  const refs = (name: string) => `/forts/home/api/${name}/v1/refs`;
+
+  beforeEach(() => {
+    for (const name of ['beacon', 'relay', 'flow', 'hive']) routes[refs(name)] = echo(name);
+  });
+
+  it('asks the service that declares a prefix, next to services that declare none', async () => {
+    state.services = [svc('flow'), declares('beacon', ['zz_', 'y2_'])];
+    const out = await resolveEntities(['zz_1', 'y2_a_b', 'wi_1', 'qq_1', 'zz_']);
+    expect(Object.fromEntries(Object.entries(out).map(([id, e]) => [id, e.kind]))).toEqual({ zz_1: 'beacon', y2_a_b: 'beacon', wi_1: 'flow' });
+    expect(prefixes()).toEqual(['wi_', 'doc_', 'stp_', 'trn_', 'ins_', 'mi_', 'zz_', 'y2_']);
+    expect(prefixes()).toBe(prefixes());
+  });
+
+  it('lets a service declare the prefixes Scope already knows it by', async () => {
+    state.services = [declares('flow', ['wi_', 'stp_'])];
+    expect(Object.keys(await resolveEntities(['wi_1', 'stp_1', 'trn_1']))).toEqual(['wi_1', 'stp_1', 'trn_1']);
+  });
+
+  it.each([
+    ['both connected', {}],
+    ['one disconnected', { connected: false }],
+    ['one disconnected and without a UI', { connected: false, enabled: false, ui: false }],
+  ])('asks nobody about a prefix two services claim (%s)', async (_label, extra) => {
+    for (const services of [
+      [declares('beacon', ['zz_', 'y2_']), declares('relay', ['zz_'], extra)],
+      [declares('relay', ['zz_'], extra), declares('beacon', ['zz_', 'y2_'])],
+    ]) {
+      state.services = services;
+      expect(Object.keys(await resolveEntities(['zz_1', 'y2_1']))).toEqual(['y2_1']);
+      expect(prefixes()).not.toContain('zz_');
+      expect(prefixes()).toContain('y2_');
+    }
+  });
+
+  it('stays closed when three services claim a prefix', async () => {
+    state.services = ['beacon', 'relay', 'third'].map((name) => declares(name, ['zz_']));
+    expect(await resolveEntities(['zz_1'])).toEqual({});
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("gives another service's claim on a known prefix no precedence", async () => {
+    state.services = [svc('flow', false), declares('beacon', ['wi_'])];
+    expect(await resolveEntities(['wi_1'])).toEqual({});
+    expect(prefixes()).not.toContain('wi_');
+    // Without that service in the fort there is only one claim.
+    state.services = [declares('beacon', ['wi_'])];
+    expect((await resolveEntities(['wi_1'])).wi_1.kind).toBe('beacon');
+  });
+
+  it('ignores what project-hosted services claim, also as a collision', async () => {
+    const hosted = declares('hosted', ['zz_', 'hh_'], { project_id: 'prj_1' });
+    state.services = [hosted, declares('beacon', ['zz_']), { ...svc('flow'), project_id: 'prj_1' }];
+    expect(Object.keys(await resolveEntities(['zz_1', 'hh_1', 'wi_1']))).toEqual(['zz_1']);
+    expect(prefixes()).not.toContain('hh_');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores malformed prefixes', async () => {
+    state.services = [declares('beacon', ['ZZ_', 'zz', 'a_b_', '_', ''])];
+    expect(await resolveEntities(['ZZ_1', 'zz1', 'a_b_1', '_1'])).toEqual({});
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('follows discovery changes and the active fort', async () => {
+    state.services = [declares('beacon', ['zz_'])];
+    expect((await resolveEntities(['zz_1'])).zz_1.kind).toBe('beacon');
+    state.services = [declares('relay', ['zz_'])];
+    expect((await resolveEntities(['zz_1'])).zz_1.kind).toBe('relay');
+    state.services = [];
+    expect(await resolveEntities(['zz_1'])).toEqual({});
+    expect(prefixes()).not.toContain('zz_');
+  });
+
+  it('drops answers when the owner or the fort changed meanwhile', async () => {
+    const before = [svc('flow'), declares('beacon', ['zz_'])];
+    const during = (change: () => void) => {
+      state.fort = 'home';
+      state.services = before;
+      routes[refs('beacon')] = (url, init) => {
+        change();
+        return echo('beacon')(url, init);
+      };
+      return resolveEntities(['zz_1', 'wi_1']);
+    };
+    expect(Object.keys(await during(() => { state.services = [...before, declares('relay', ['zz_'])]; }))).toEqual(['wi_1']);
+    expect(await during(() => { state.fort = 'other'; })).toEqual({});
   });
 });
 

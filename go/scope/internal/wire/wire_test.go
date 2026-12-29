@@ -4,7 +4,9 @@ package wire
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -25,6 +27,42 @@ func TestCeremonyOrigins(t *testing.T) {
 		if _, err := CeremonyOrigins([]byte(bad)); err == nil {
 			t.Errorf("%s was accepted", bad)
 		}
+	}
+}
+
+func TestServiceMetadata(t *testing.T) {
+	var many, first []string
+	for i := range 40 {
+		many = append(many, fmt.Sprintf("p%d_", i))
+	}
+	first = many[:32]
+	list, _ := json.Marshal(many)
+	o, err := ParseObject([]byte(`{"services":[
+		{"name":"a","icon":"git-branch","entity_prefixes":["zz_","ZZ_","zz","a_b_","_","zz_","y2_"]},
+		{"name":"many","icon":"<svg/>","entity_prefixes":` + string(list) + `},
+		{"name":"hosted","project_id":"p","icon":"gauge","entity_prefixes":["zz_"]},
+		{"name":"old"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Services(o)
+	if err != nil || len(s) != 4 {
+		t.Fatalf("%+v, %v", s, err)
+	}
+	for i, want := range []struct {
+		icon     string
+		prefixes []string
+	}{{"git-branch", []string{"zz_", "y2_"}}, {"", first}, {"gauge", nil}, {"", nil}} {
+		if s[i].Icon != want.icon || !reflect.DeepEqual(s[i].EntityPrefixes, want.prefixes) {
+			t.Errorf("%s: %q, %v", s[i].Name, s[i].Icon, s[i].EntityPrefixes)
+		}
+	}
+	if b, _ := json.Marshal(s[3]); strings.Contains(string(b), "icon") || strings.Contains(string(b), "entity_prefixes") {
+		t.Errorf("an older service gets new fields: %s", b)
+	}
+	probed, err := ServiceFromManifest([]byte(`{"name":"a","icon":"https://x.example/i.svg","entity_prefixes":["zz_","no"]}`), "http://a", true)
+	if err != nil || probed.Icon != "" || !reflect.DeepEqual(probed.EntityPrefixes, []string{"zz_"}) {
+		t.Errorf("%+v, %v", probed, err)
 	}
 }
 

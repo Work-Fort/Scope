@@ -59,6 +59,11 @@ type TrackedService struct {
 	NotificationSounds  map[string]string `json:"notification_sounds,omitempty"`
 	Capabilities        []string          `json:"capabilities,omitempty"`
 	CapabilityBasePaths map[string]string `json:"capability_base_paths,omitempty"`
+	// EntityPrefixes are the entity ID prefixes the service resolves ("wi_");
+	// never set for a hosted service.
+	EntityPrefixes []string `json:"entity_prefixes,omitempty"`
+	// Icon is a symbolic key, never markup or a URL.
+	Icon string `json:"icon,omitempty"`
 	// ProjectID is the Hive project of a hosted service; nil for a fort-wide one.
 	// Pylon lists a hosted service only for callers who can access its project,
 	// so a list with one belongs to that caller.
