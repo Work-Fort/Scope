@@ -6,9 +6,8 @@ import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { services } from '../stores/services';
 import { requestOpenSettings } from '../stores/settings-request';
 import { policyBase, servesPolicy } from './api';
-import { Bundles, type PolicyService } from './bundles';
-import { PermissionEditor } from './editor';
 import { Button } from './parts';
+import { AccessSurface } from './surface';
 
 const hasHive = () => services().some((s) => s.enabled && s.name === 'hive');
 
@@ -95,15 +94,15 @@ export const ServiceAccessPage: Component = () => {
   const name = createMemo(() => decodeURIComponent(params.service));
   const service = createMemo(() => services().find((s) => s.name === name() && servesPolicy(s)));
   const label = createMemo(() => service()?.label ?? name());
-  const base = createMemo(() => policyBase(params.fort, service()));
+  const shown = createMemo(() => (policyBase(params.fort, service()) ? name() : null));
   return (
     <Page trail={label()} title={`Access to ${label()}`}>
-      <Show when={base()} keyed fallback={<Waiting />}>
-        {(url) => (
-          <PermissionEditor
-            fort={params.fort} base={url} label={label()}
-            onOpenBundle={hasHive() ? (bundle) => navigate(`/forts/${params.fort}/access/bundles?name=${encodeURIComponent(bundle)}`) : undefined}
-          />
+      <Show when={shown()} keyed fallback={<Waiting />}>
+        {(service) => (
+          <AccessSurface view={{
+            fort: params.fort, service,
+            onOpenBundle: hasHive() ? (bundle) => navigate(`/forts/${params.fort}/access/bundles?name=${encodeURIComponent(bundle)}`) : undefined,
+          }} />
         )}
       </Show>
     </Page>
@@ -114,14 +113,11 @@ export const ServiceAccessPage: Component = () => {
 export const BundlesPage: Component = () => {
   const params = useParams<{ fort: string }>();
   const location = useLocation();
-  const list = createMemo(() => services().filter(servesPolicy).flatMap((s): PolicyService[] => {
-    const base = policyBase(params.fort, s);
-    return base ? [{ name: s.name, label: s.label, base }] : [];
-  }));
+  const ready = createMemo(() => services().length > 0);
   return (
     <Page trail="Bundles" title="Bundles" about="Access that works the same in every service. Kept in Hive.">
-      <Show when={services().length} fallback={<p class="quiet">Loading…</p>}>
-        <Bundles fort={params.fort} services={list()} initial={new URLSearchParams(location.search).get('name') ?? undefined} />
+      <Show when={ready()} fallback={<p class="quiet">Loading…</p>}>
+        <AccessSurface view={{ fort: params.fort, view: 'bundles', bundle: new URLSearchParams(location.search).get('name') ?? undefined }} />
       </Show>
     </Page>
   );

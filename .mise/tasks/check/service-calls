@@ -30,14 +30,13 @@ const TS_HELPERS =
 const GO_HELPERS = [
   /\.(?:call|ask|get|read|do|send)\((?=ctx,|http\.Method)/g,
   /(?<![\w.])(?:call|send)\((?=ctx,)/g,
-  /\.(?:pylon|ask)\((?=w, r, fort,)/g,
+  /\.(?:pylon|ask|askFor)\((?=w, r, fort,)/g,
 ];
 /** Files where a helper's name means something else, such as a command of the desktop app. */
 const NO_HELPERS = new Set([
   'go/scope/internal/devicebridge/tunnel.go', // frames for the open connection
   'go/scope/internal/local/stack/client.go', // the container engine's API
   'go/scope/internal/sudoapproval/notifier_linux.go', // D-Bus
-  'web/shell/src/access/bundle-save.ts',
   'web/shell/src/components/theme-settings.tsx',
   'web/shell/src/lib/local-apps.ts',
 ]);
@@ -60,7 +59,7 @@ const PATTERNS = {
 
 /** Where the BFF routes, and how: `case "/x"`, a prefix that is cut off, or a pattern of a ServeMux. */
 const ROUTER = /internal\/server\/(server|fort|metrics|signin)\.go$/;
-const ROUTES = /(?:\bcase |\brest == |\bCutPrefix\((?:p|rest), |\bsegment\(p, |\bHandleFunc\()"([^"\n]*\/[^"\n]*|services|session|theme|ceremony-origins|sign-in|sign-out)"/g;
+const ROUTES = /(?:\bcase |\brest == |\bCutPrefix\((?:p|rest), |\bsegment\(p, |\bHandleFunc\()"([^"\n]*\/[^"\n]*|services|session|theme|shared-ui|ceremony-origins|sign-in|sign-out)"/g;
 
 /** Blanks comments, and strings too for `code`, keeping every offset. */
 function mask(text, lang) {

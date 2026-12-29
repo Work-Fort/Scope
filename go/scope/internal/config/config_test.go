@@ -22,13 +22,14 @@ func TestLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("listen: 0.0.0.0:1\npublic_origin: https://scope.example\nunknown: 1\nforts:\n  b:\n    local: false\n    pylon: https://p/\n    passport_url: ' https://id/ '\n  a:\n    services:\n      - url: http://s\n")
+	write("listen: 0.0.0.0:1\npublic_origin: https://scope.example\nunknown: 1\nforts:\n  b:\n    local: false\n    pylon: https://p/\n    passport_url: ' https://id/ '\n  a:\n    embedded: true\n    services:\n      - url: http://s\n")
 	c, err = Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := c.DomainForts()
-	if len(f) != 2 || f[0].Name != "a" || !f[0].Local || f[0].Services[0].URL != "http://s" || f[1].Local || f[1].PylonURL() != "https://p" {
+	if len(f) != 2 || f[0].Name != "a" || !f[0].Local || f[0].Services[0].URL != "http://s" || f[1].Local || f[1].PylonURL() != "https://p" ||
+		!f[0].Embedded || f[1].Embedded {
 		t.Errorf("forts: %+v", f)
 	}
 	if u := c.PassportURLs(); len(u) != 1 || u["b"] != "https://id" || c.Listen != "0.0.0.0:1" || c.PublicOrigin != "https://scope.example" {

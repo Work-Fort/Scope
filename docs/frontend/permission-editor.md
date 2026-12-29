@@ -1,6 +1,6 @@
 # Permission editor and Access page
 
-One editor shows who can do what in every service that serves `workfort.policy.v1` (Proto `docs/policy-v1.md`). The design is in [`docs/design/permission-editor`](../design/permission-editor/README.md); the code is in `web/shell/src/access`.
+One editor shows who can do what in every service that serves `workfort.policy.v1` (Proto `docs/policy-v1.md`). The design is in [`docs/design/permission-editor`](../design/permission-editor/README.md). The editor itself is `@workfort/ui`, whose source is in Pylon (`web/shared-ui`); `web/shell/src/access` has the pages around it.
 
 | Where | What |
 |---|---|
@@ -8,6 +8,29 @@ One editor shows who can do what in every service that serves `workfort.policy.v
 | `/forts/{fort}/access/service/{name}` | The editor for one service |
 | `/forts/{fort}/access/bundles?name={bundle}` | Hive's bundles: who has them, and what they allow in every service |
 | `shell/permission-editor` | The same editor, for an app to embed |
+
+## Which build of the editor a fort gets
+
+There is one source with two builds. `web/shell/src/lib/shared-ui.ts` chooses, in the same way for the pages and for apps that embed the editor:
+
+| Fort | Editor |
+|---|---|
+| **Embedded:** its stack runs inside Scope (`embedded` in `/api/forts`, from `embedded: true` in the server's `config.yaml`) | The npm package `@workfort/ui`, compiled into Scope. Nothing is asked of `/api/shared-ui`. |
+| **Connected:** every other fort, also one in containers on the same computer | The build that the fort's Pylon delivers |
+| Connected, and its Pylon itself answers `404` to `GET /api/shared-ui/manifest` (an older Pylon), or `/api/forts` lists it without a Pylon | The compiled copy, and the page says so |
+| Not in `/api/forts`, or Scope can't look it up | None: the page shows an error |
+
+Any other problem is an error with a **Try again** button. It never leads to the compiled copy, and the rest of Scope goes on working.
+
+Before Scope fetches any code of a delivered build, the manifest has to follow every rule in Proto's `workfort/pylon/v1/shared_ui.proto`:
+
+- **Voidable:** `compatibleSince <= built_with <= version`, for `@voidable/ui` and `@voidable/theme` each. A version that is missing, malformed or `0.0.0` is refused.
+- **Interface:** one that both sides support (`SHELL_INTERFACE_VERSIONS`), and that the module accepts.
+- **Hash:** Scope compares the entry's bytes with `entry_integrity`, then loads it as a script with that `integrity`, so the browser checks what it runs.
+
+The build gets Scope's own Voidable through Module Federation and brings its own Solid. A page keeps the build that it loaded first, whatever Pylon is upgraded or rolled back to; another fort is another page. While there are unsaved changes or a save is running, the editor is marked `data-wf-busy`, so no update reloads the page. A draft that is kept after leaving the editor counts too (`keepsWork` in `src/lib/updates.ts`).
+
+`scope-server` and the apps pass on `/forts/{fort}/api/shared-ui/manifest` and `/forts/{fort}/api/shared-ui/builds/{build_id}/{path}` with the user's sign-in for that fort, and nothing else below `shared-ui`. They refuse redirects. A `404` for the manifest that comes from Pylon gets the header `X-Scope-Shared-UI: not-delivered`; Scope's own `404`s never have it, and the shell takes them as errors.
 
 ## What a service has to do
 
@@ -56,11 +79,11 @@ For an older service, the `validate` request that the editor sends when it opens
 
 For Hive's bundles, the page reads the bundle that is shown from `/v1/policy/bundles/{name}`, which answers `can_replace` for the caller (Hive v0.99.0). Without `can_replace: true` the bundle is read-only and the page says why. Hive leaves a false value out, so a missing one means false, from an older Hive too. The page can't create bundles.
 
-Hive takes one change at a time, and a bundle only as a whole. So saving first reads what Hive has now and puts only the user's own changes on top (`src/access/bundle-changes.ts`). When an update fails, the ones before it stay saved, and only those that hadn't run stay unsaved. Each update names the revision it is based on (`If-Match`), so Hive refuses it when someone else saved in between.
+Hive takes one change at a time, and a bundle only as a whole. So saving first reads what Hive has now and puts only the user's own changes on top. When an update fails, the ones before it stay saved, and only those that hadn't run stay unsaved. Each update names the revision it is based on (`If-Match`), so Hive refuses it when someone else saved in between.
 
 ## How answers are worked out
 
-`src/access/model.ts` works out who has what from the policy, the bundles and the teams, so that it covers unsaved changes and can say which layer gave each capability. It doesn't call `eval`, and doesn't know about administrators built into a service. The service always has the last word.
+The editor (`src/access/model.ts` in `@workfort/ui`) works out who has what from the policy, the bundles and the teams, so that it covers unsaved changes and can say which layer gave each capability. It doesn't call `eval`, and doesn't know about administrators built into a service. The service always has the last word.
 
 - A scope whose every value is `*` counts as none. It is shown as "Everywhere (unscoped)", also before saving.
 - An `explicit_only` capability comes only from a rule that names it, never from a wildcard or a bundle. The bundle page doesn't offer these; one that a bundle names anyway is shown as giving nothing.
@@ -80,8 +103,10 @@ editor.mount(el, { fort: props.fort, service: 'combine' }); // `fort` from your 
 editor.unmount(el);
 ```
 
-`service` is the name in your `/ui/health` manifest. The editor finds the base path itself.
+`service` is the name in your `/ui/health` manifest. The editor finds the base path itself. `mount` returns at once and loads the fort's build after that; unmounting or mounting again cancels it.
 
 ## Tests
+
+The editor's own tests are in Pylon. Here, `src/lib/shared-ui.test.ts` runs Proto's cases for the manifest and tests the choice of a build, `src/access/access.test.tsx` the adapter, `e2e/access.spec.ts` the compiled copy, and `e2e/shared-ui.spec.ts` a delivered build in a browser, also with the shell as it ships (`SHELL_BUILT=1`).
 
 `src/access/fixture.ts` has 960 people, 240 agents and 60 teams; every screen is tested with them. Version 122 in its history adds a group of all 1,200, for a long difference. Set `ACCESS_SHOTS=<dir>` when running `e2e/access.spec.ts` to save screenshots.

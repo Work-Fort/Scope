@@ -24,6 +24,10 @@ forts:
     # Optional: the sign-in service (Passport). Without it, scope-server uses the
     # `passport_url` Pylon names. A fort without Pylon needs it to sign in.
     passport_url: "https://passport.acme.workfort.dev"
+    # Optional, default false: the fort's stack runs inside Scope itself, so shared
+    # pages such as Access are the ones in Scope. Not for a stack in containers, also
+    # not on this computer: that one has a Pylon of its own, which delivers them.
+    embedded: false
 ```
 
 Which credentials scope-server sends where:

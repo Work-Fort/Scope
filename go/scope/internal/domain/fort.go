@@ -13,8 +13,13 @@ const SharkfinService = "sharkfin"
 
 // Fort is one configured fort.
 type Fort struct {
-	Name     string          `json:"name"`
-	Local    bool            `json:"local"`
+	Name  string `json:"name"`
+	Local bool   `json:"local"`
+	// Embedded: the fort's stack runs inside Scope itself, so the shell shows the
+	// shared UI that is compiled into it. Any other fort is a connected one, whose
+	// Pylon delivers that UI: also one in containers on this computer. It is only
+	// ever set outright, never worked out from Local, Pylon or an address.
+	Embedded bool            `json:"embedded,omitempty"`
 	Pylon    *string         `json:"pylon,omitempty"`
 	Services []ServiceConfig `json:"services"`
 }

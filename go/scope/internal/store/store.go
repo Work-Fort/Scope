@@ -156,6 +156,7 @@ func (s *DB) migrateSQLite(ctx context.Context) error {
 	for _, c := range [][3]string{
 		{"oidc_sessions", "pylon_url", "TEXT"}, {"oidc_sessions", "oidc_token", "TEXT"}, {"oidc_sessions", "oidc_refresh_token", "TEXT"},
 		{"notifications", "source_id", "INTEGER"}, {"notifications", "source_channel", "TEXT"}, {"notifications", "source_channel_uuid", "TEXT"},
+		{"forts", "embedded", "BOOLEAN NOT NULL DEFAULT 0"},
 	} {
 		var n int
 		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('"+c[0]+"') WHERE name = '"+c[1]+"'").Scan(&n); err != nil {
@@ -289,10 +290,10 @@ func (s *DB) forts(ctx context.Context, where string, args ...any) ([]domain.For
 	forts := []domain.Fort{}
 	err := s.query(ctx, func(r *sql.Rows) error {
 		f := domain.Fort{Services: []domain.ServiceConfig{}}
-		err := r.Scan(&f.Name, &f.Local, &f.Pylon)
+		err := r.Scan(&f.Name, &f.Local, &f.Pylon, &f.Embedded)
 		forts = append(forts, f)
 		return err
-	}, "SELECT name, local, pylon FROM forts"+where, args...)
+	}, "SELECT name, local, pylon, embedded FROM forts"+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -323,8 +324,9 @@ func (s *DB) GetFort(ctx context.Context, name string) (domain.Fort, error) {
 
 func (s *DB) UpsertFort(ctx context.Context, f domain.Fort) error {
 	return dbErr(s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, s.sql(`INSERT INTO forts (name, local, pylon) VALUES (?1, ?2, ?3)
-			ON CONFLICT (name) DO UPDATE SET local = excluded.local, pylon = excluded.pylon`), f.Name, f.Local, f.Pylon); err != nil {
+		if _, err := tx.ExecContext(ctx, s.sql(`INSERT INTO forts (name, local, pylon, embedded) VALUES (?1, ?2, ?3, ?4)
+			ON CONFLICT (name) DO UPDATE SET local = excluded.local, pylon = excluded.pylon, embedded = excluded.embedded`),
+			f.Name, f.Local, f.Pylon, f.Embedded); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, s.sql("DELETE FROM fort_services WHERE fort_name = ?1"), f.Name); err != nil {
