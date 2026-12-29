@@ -50,6 +50,13 @@ func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest stri
 		if allow(w, r, "GET") {
 			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.ceremonyOrigins(w, r, fort) })
 		}
+	case rest == "shared-ui" || strings.HasPrefix(rest, "shared-ui/"):
+		// Before the services: none of them can ever answer for the shared UI.
+		if allow(w, r, "GET") {
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError {
+				return s.sharedUI(w, r, fort, strings.TrimPrefix(rest, "shared-ui"))
+			})
+		}
 	case rest == "apps/launch":
 		if allow(w, r, "POST") {
 			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.launchApp(w, r, fort) })
@@ -207,9 +214,14 @@ func (s *Server) fortWS(w http.ResponseWriter, r *http.Request, fort, rest strin
 	s.Proxy.WebSocket(w, r, t, name)
 }
 
-// ask sends a request to the fort's Pylon with the caller's token. It has
-// answered itself when resp is nil.
+// ask is askFor for one of Pylon's JSON answers.
 func (s *Server) ask(w http.ResponseWriter, r *http.Request, fort, path, query string, h http.Header, body []byte) (*http.Response, *domain.ProxyError) {
+	return s.askFor(w, r, fort, "application/json", path, query, h, body)
+}
+
+// askFor sends a request to the fort's Pylon with the caller's token. It has
+// answered itself when resp is nil.
+func (s *Server) askFor(w http.ResponseWriter, r *http.Request, fort, accept, path, query string, h http.Header, body []byte) (*http.Response, *domain.ProxyError) {
 	ctx := r.Context()
 	f, err := s.Lookup(ctx, fort)
 	if err != nil || f.PylonURL() == "" {
@@ -219,7 +231,7 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request, fort, path, query s
 	if h == nil {
 		h = http.Header{}
 	}
-	h.Set("Accept", "application/json")
+	h.Set("Accept", accept)
 	token := s.Auth.Token(ctx, fort, r.Header)
 	method := r.Method
 	if method == http.MethodHead {

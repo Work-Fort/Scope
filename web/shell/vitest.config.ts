@@ -21,6 +21,8 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['src/test-setup.ts'],
+    // Resolved for browsers, as here: Node alone would give it Solid's server build.
+    server: { deps: { inline: [/@workfort\/ui/] } },
   },
   resolve: {
     conditions: ['development', 'browser'],

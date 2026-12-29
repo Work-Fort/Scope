@@ -18,6 +18,10 @@ done
 for file in testdata/proto/*/v1/*.json; do
   install -m644 "$proto/samples/${file#testdata/proto/}" "$file"
 done
+# Its cases for rules that go beyond a type.
+for file in testdata/proto/contract-tests/*.json; do
+  install -m644 "$proto/${file#testdata/proto/}" "$file"
+done
 
 cd web/shell
 pnpm exec vitest run src/lib/android-samples.test.ts --update

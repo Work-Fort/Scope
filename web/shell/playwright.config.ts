@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { defineConfig, devices } from '@playwright/test';
 
-const PORT = 5174;
+/** `SHELL_BUILT=1`: the shell as it ships, not the dev server's. Module Federation differs between the two. */
+const BUILT = process.env.SHELL_BUILT === '1';
+const PORT = BUILT ? 5175 : 5174;
+const serve = `pnpm exec vite ${BUILT ? 'preview ' : ''}--port ${PORT} --strictPort`;
 
 // Real-browser tests of the shell (`e2e/`): the Vite dev server runs the real
 // app; the specs stub the backend and the service micro-UIs.
@@ -19,7 +22,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: `pnpm exec vite --port ${PORT} --strictPort`,
+    command: BUILT ? `pnpm exec vite build && ${serve}` : serve,
     url: `http://localhost:${PORT}/`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

@@ -14,7 +14,7 @@ async function stub(page: Page, theme: 'dark' | 'light' = 'dark', flow: object =
   const writes: string[] = [];
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
-  await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true }] }));
+  await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true, embedded: true }] }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
   await page.route((u) => u.pathname.startsWith(`/forts/${FORT}/api/`), (route) => {
     const url = new URL(route.request().url());
