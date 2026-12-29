@@ -48,13 +48,14 @@ import java.util.concurrent.atomic.AtomicInteger
 class SharkfinNotificationService : Service() {
     private data class PostedNotification(
         val notifId: Int,
+        val fort: String,
         val service: String,
         val channel: String,
         val messageId: Long,
     )
 
     /** One notification WebSocket: Sharkfin's (session token) or another service's (OIDC token). */
-    private inner class Stream(val service: String, var endpointUrl: String?) {
+    private inner class Stream(val fort: String, val service: String, var endpointUrl: String?) {
         val isSharkfin: Boolean get() = endpointUrl == null
         @Volatile var webSocket: WebSocket? = null
         /** Belongs to [webSocket]. */
@@ -169,6 +170,7 @@ class SharkfinNotificationService : Service() {
             }
             ACTION_UPDATE_AUTH -> {
                 if (stoppedByAuthFailure) return START_STICKY
+                leaveOtherForts()
                 reconcileServiceStreams()
                 // A fresh OIDC token: retry the streams that were rejected right away.
                 for (stream in streams.values.toList()) {
@@ -183,8 +185,9 @@ class SharkfinNotificationService : Service() {
             else -> {
                 stoppedByAuthFailure = false
                 lastError = null
+                leaveOtherForts()
                 val sharkfin = streams.getOrPut(FortNotificationStreams.SHARKFIN) {
-                    Stream(FortNotificationStreams.SHARKFIN, null)
+                    Stream(sessionStore.mainFort(), FortNotificationStreams.SHARKFIN, null)
                 }
                 connectIfNeeded(sharkfin, forceReconnect = true)
                 reconcileServiceStreams()
@@ -250,6 +253,14 @@ class SharkfinNotificationService : Service() {
         publishStreamStatus()
     }
 
+    /** The shell shows another fort now. What the earlier one still sends is never the new one's. */
+    private fun leaveOtherForts() {
+        val fort = sessionStore.mainFort()
+        if (streams.values.all { it.fort == fort }) return
+        isConnected = false
+        closeAllStreams("another fort")
+    }
+
     /**
      * Opens, keeps or closes the non-Sharkfin streams so there is exactly one per
      * discovered service advertising a `notification_path` (see [FortNotificationStreams]).
@@ -257,6 +268,8 @@ class SharkfinNotificationService : Service() {
     private fun reconcileServiceStreams() {
         if (stoppedByAuthFailure) return
         val session = sessionStore.load() ?: return
+        // Those of an earlier fort are closed first ([leaveOtherForts]).
+        if (streams.values.any { it.fort != session.fortName }) return
         val wanted = FortNotificationStreams.wantedStreams(
             sessionStore.loadNotificationServices(),
             session.serverUrl,
@@ -269,7 +282,7 @@ class SharkfinNotificationService : Service() {
             streams.remove(name)?.let { closeStream(it, "service removed") }
         }
         for ((name, url) in plan.start) {
-            val stream = Stream(name, url)
+            val stream = Stream(session.fortName, name, url)
             streams[name] = stream
             connectIfNeeded(stream, forceReconnect = true)
         }
@@ -283,6 +296,11 @@ class SharkfinNotificationService : Service() {
         if (stoppedByAuthFailure || stream.closed) return
         if (sessionStore.load() == null) {
             stopForegroundServiceCleanly()
+            return
+        }
+        if (sessionStore.mainFort() != stream.fort) {
+            // The service is told to start with the new fort right after its sign-in is stored.
+            leaveOtherForts()
             return
         }
 
@@ -301,7 +319,8 @@ class SharkfinNotificationService : Service() {
         if (stream.isSharkfin) {
             val ticket = sessionStore.sharkfinTicket()
             stream.ticket = ticket
-            if (ticket == null) {
+            if (ticket == null || ticket.key.fort != stream.fort) {
+                stream.ticket = null
                 scheduleReconnect(stream, statusText = "Reconnecting…")
                 return
             }
@@ -313,6 +332,7 @@ class SharkfinNotificationService : Service() {
             )
         } else {
             val token = sessionStore.loadOidcToken()
+            if (sessionStore.mainFort() != stream.fort) return leaveOtherForts() // it may be the other one's token
             if (token == null) {
                 stream.awaitingAuth = true
                 requestAuthRefresh(stream.service)
@@ -320,7 +340,7 @@ class SharkfinNotificationService : Service() {
                 return
             }
             bearer = token
-            lastId = sessionStore.getServiceCursor(stream.service)
+            lastId = sessionStore.getServiceCursor(stream.fort, stream.service)
             val isFlow = stream.service == SudoApprovals.FLOW
             wsUrl = NotificationProtocol.buildStreamUrl(
                 endpointUrl = stream.endpointUrl.orEmpty(),
@@ -347,7 +367,7 @@ class SharkfinNotificationService : Service() {
         if (stream.isSharkfin) updateServiceNotification("Connecting…")
 
         val ticket = stream.ticket
-        val cursorHold = ReplayCursorHold(ticket?.held ?: sessionStore.getHeldCriticals(stream.service))
+        val cursorHold = ReplayCursorHold(ticket?.held ?: sessionStore.getHeldCriticals(stream.fort, stream.service))
         stream.cursorHold = cursorHold
         // A frame wasn't handled, so no later one may move the cursor past it.
         var broken = false
@@ -393,14 +413,14 @@ class SharkfinNotificationService : Service() {
                             replaceStale(stream, webSocket)
                             return
                         }
-                        BellNative.apply(this@SharkfinNotificationService, stream.service, text)
-                        cancelNotificationsForChannel(stream.service, frame.channel, frame.upToId)
+                        BellNative.apply(stream.fort, stream.service, text)
+                        cancelNotificationsForChannel(stream.fort, stream.service, frame.channel, frame.upToId)
                         // Shown while this service didn't run.
                         if (ticket != null) FetchedTray.dismiss(this@SharkfinNotificationService, ticket.key, frame)
                         if (stream.service == SudoApprovals.FLOW) {
                             // Again after the look at Flow: one that waited for an earlier look may be posted by then.
                             SudoApprovals.sync(this@SharkfinNotificationService) {
-                                cancelNotificationsForChannel(stream.service, frame.channel, frame.upToId)
+                                cancelNotificationsForChannel(stream.fort, stream.service, frame.channel, frame.upToId)
                             }
                         }
                     }
@@ -440,6 +460,8 @@ class SharkfinNotificationService : Service() {
                     stream.connected = false
                     if (stream.isSharkfin) isConnected = false
                     publishStreamStatus()
+                    // Not the sign-in that is stored now.
+                    if (sessionStore.mainFort() != stream.fort) return@post leaveOtherForts()
                     if (stream.isSharkfin && code == 401) {
                         handleSharkfinSessionExpired()
                         return@post
@@ -476,8 +498,8 @@ class SharkfinNotificationService : Service() {
             sessionStore.accounts.fromStream(ticket, frame, critical) {
                 // Before the cursor moves, so a kill in between replays the message instead of
                 // losing it; and before suppression, which only silences the tray.
-                BellNative.apply(this, stream.service, text)
-                postUnlessSuppressed(stream.service, frame, critical)
+                BellNative.apply(stream.fort, stream.service, text)
+                postUnlessSuppressed(stream.fort, stream.service, frame, critical)
             }
         } catch (e: IOException) {
             Log.w(TAG, "Cursor not stored: ${e.message}")
@@ -512,7 +534,7 @@ class SharkfinNotificationService : Service() {
     ) {
         val critical = NotificationProtocol.tier(frame) == NotificationTier.CRITICAL
         if (frame.id > 0L) {
-            val prevId = sessionStore.getServiceCursor(stream.service)
+            val prevId = sessionStore.getServiceCursor(stream.fort, stream.service)
             if (frame.id <= prevId) {
                 Log.d(TAG, "Skipping duplicate notification ${stream.service} id=${frame.id} <= $prevId")
                 return
@@ -526,11 +548,11 @@ class SharkfinNotificationService : Service() {
         }
         // Before the cursor moves, so a kill in between replays the message instead of
         // losing it; and before suppression, which only silences the tray.
-        BellNative.apply(this, stream.service, text)
+        BellNative.apply(stream.fort, stream.service, text)
         if (frame.id > 0L) {
             if (critical) {
                 cursorHold.hold(frame.id, SystemClock.elapsedRealtime())
-                sessionStore.saveHeldCriticals(stream.service, cursorHold.ids)
+                sessionStore.saveHeldCriticals(stream.fort, stream.service, cursorHold.ids)
             } else {
                 advanceCursor(stream, cursorHold, frame.id)
             }
@@ -538,21 +560,21 @@ class SharkfinNotificationService : Service() {
         if (stream.service == SudoApprovals.FLOW) {
             // A sudo request is read, checked and shown by itself, not as Flow's notification.
             SudoApprovals.sync(this) {
-                if (!SudoApprovals.shows(frame.channel)) postUnlessSuppressed(stream.service, frame, critical)
+                if (!SudoApprovals.shows(frame.channel)) postUnlessSuppressed(stream.fort, stream.service, frame, critical)
             }
         } else {
-            postUnlessSuppressed(stream.service, frame, critical)
+            postUnlessSuppressed(stream.fort, stream.service, frame, critical)
         }
     }
 
-    private fun postUnlessSuppressed(service: String, frame: IncomingFrame.Message, critical: Boolean) {
+    private fun postUnlessSuppressed(fort: String, service: String, frame: IncomingFrame.Message, critical: Boolean) {
         val suppressionReason = prefsStore.suppressionReasonNow(critical)
         if (suppressionReason != null) {
             Log.i(TAG, "Suppressed notification $service id=${frame.id} channel=${frame.channel ?: "-"} reason=$suppressionReason")
             return
         }
         Log.i(TAG, "Notification received $service id=${frame.id} channel=${frame.channel ?: "-"} urgency=${frame.urgency}")
-        postIncomingNotification(service, frame)
+        postIncomingNotification(fort, service, frame)
     }
 
     private fun advanceCursor(stream: Stream, cursorHold: ReplayCursorHold, id: Long) {
@@ -565,9 +587,9 @@ class SharkfinNotificationService : Service() {
             }
             return
         }
-        sessionStore.updateServiceCursor(stream.service, id)
+        sessionStore.updateServiceCursor(stream.fort, stream.service, id)
         cursorHold.release(id)
-        sessionStore.saveHeldCriticals(stream.service, cursorHold.ids)
+        sessionStore.saveHeldCriticals(stream.fort, stream.service, cursorHold.ids)
     }
 
     private fun handleSharkfinSessionExpired() {
@@ -624,7 +646,7 @@ class SharkfinNotificationService : Service() {
         wakeLock.acquire(5_000L)
         try {
             if (streams.isEmpty()) {
-                streams[FortNotificationStreams.SHARKFIN] = Stream(FortNotificationStreams.SHARKFIN, null)
+                streams[FortNotificationStreams.SHARKFIN] = Stream(sessionStore.mainFort(), FortNotificationStreams.SHARKFIN, null)
                 reconcileServiceStreams()
             }
             for (stream in streams.values.toList()) {
@@ -696,7 +718,7 @@ class SharkfinNotificationService : Service() {
         synchronized(criticalLock) {
             for (posted in active.sortedBy { it.postTime }) {
                 val ref = CriticalRef.from(posted.notification.extras) ?: continue
-                trackCritical(ref.copy(notifId = posted.id), posted.notification)
+                trackCritical(ref.copy(notifId = posted.id, fort = ref.fort.ifEmpty { sessionStore.mainFort() }), posted.notification)
             }
         }
     }
@@ -704,7 +726,7 @@ class SharkfinNotificationService : Service() {
     /** Call with [criticalLock] held. */
     private fun trackCritical(ref: CriticalRef, notification: Notification) {
         criticals.add(
-            CriticalRepeat.Entry(ref.notifId, ref.service, ref.channel, ref.messageId, notification),
+            CriticalRepeat.Entry(ref.notifId, FortNotificationStreams.source(ref.fort, ref.service), ref.channel, ref.messageId, notification),
             SystemClock.elapsedRealtime(),
         )
         scheduleCriticalCheck()
@@ -831,7 +853,7 @@ class SharkfinNotificationService : Service() {
 
     private fun updateServiceNotification(status: String) = serviceStatus.update(status)
 
-    private fun postIncomingNotification(streamService: String, msg: IncomingFrame.Message) {
+    private fun postIncomingNotification(fort: String, streamService: String, msg: IncomingFrame.Message) {
         if (!canPostNotifications()) return
         val tier = NotificationProtocol.tier(msg)
         val critical = tier == NotificationTier.CRITICAL
@@ -847,10 +869,10 @@ class SharkfinNotificationService : Service() {
                 NotificationTier.ACTIVE -> CHANNEL_URGENT
                 NotificationTier.PASSIVE -> CHANNEL_PASSIVE
             }
-        val route = FortNotificationStreams.routeFor(streamService, msg)
-        val notifId = FortNotificationStreams.notificationId(streamService, msg.id)
+        val route = FortNotificationStreams.inFort(fort, FortNotificationStreams.routeFor(streamService, msg))
+        val notifId = FortNotificationStreams.notificationId(streamService, msg.id, fort)
             ?: notificationIdGen.incrementAndGet()
-        val ref = if (critical) CriticalRef(notifId, streamService, msg.id, msg.channel) else null
+        val ref = if (critical) CriticalRef(notifId, streamService, msg.id, msg.channel, fort) else null
         val openIntent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             data = Uri.parse("workfort://open?route=${Uri.encode(route)}")
@@ -879,6 +901,8 @@ class SharkfinNotificationService : Service() {
                 },
             )
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+
+        sessionStore.fortLabel(fort).ifEmpty { null }?.let { builder.setSubText(it) }
 
         // Per-app cooldown: a burst from one app alerts once. Critical ones always alert.
         val now = SystemClock.elapsedRealtime()
@@ -929,23 +953,23 @@ class SharkfinNotificationService : Service() {
         }
 
         if (!msg.channel.isNullOrEmpty() && msg.id > 0L) {
-            recordPostedNotification(notifId, streamService, msg.channel, msg.id)
+            recordPostedNotification(notifId, fort, streamService, msg.channel, msg.id)
         }
         NotificationManagerCompat.from(this).notify(notifId, builder.build())
     }
 
-    private fun recordPostedNotification(notifId: Int, service: String, channel: String, messageId: Long) {
+    private fun recordPostedNotification(notifId: Int, fort: String, service: String, channel: String, messageId: Long) {
         synchronized(postedLock) {
             postedNotifications.removeAll { it.notifId == notifId }
-            postedNotifications.addLast(PostedNotification(notifId, service, channel, messageId))
+            postedNotifications.addLast(PostedNotification(notifId, fort, service, channel, messageId))
             while (postedNotifications.size > MAX_TRACKED_NOTIFICATIONS) {
                 postedNotifications.removeFirst()
             }
         }
     }
 
-    private fun cancelNotificationsForChannel(service: String, channel: String, upToId: Long) {
-        val criticalCount = cancelCriticals { it.dismissChannel(service, channel, upToId) }
+    private fun cancelNotificationsForChannel(fort: String, service: String, channel: String, upToId: Long) {
+        val criticalCount = cancelCriticals { it.dismissChannel(FortNotificationStreams.source(fort, service), channel, upToId) }
         if (criticalCount > 0) {
             Log.i(TAG, "Dismissed $criticalCount critical notification(s) for $service channel=$channel up_to_id=$upToId")
         }
@@ -954,7 +978,7 @@ class SharkfinNotificationService : Service() {
             val iter = postedNotifications.iterator()
             while (iter.hasNext()) {
                 val entry = iter.next()
-                if (entry.service == service && entry.channel == channel && entry.messageId <= upToId) {
+                if (entry.fort == fort && entry.service == service && entry.channel == channel && entry.messageId <= upToId) {
                     toCancel.add(entry.notifId)
                     iter.remove()
                 }
@@ -966,6 +990,16 @@ class SharkfinNotificationService : Service() {
             nm.cancel(id)
         }
         Log.i(TAG, "Dismissed ${toCancel.size} notification(s) for $service channel=$channel up_to_id=$upToId")
+    }
+
+    /** Nothing of a fort stays in the tray after its sign-out. */
+    private fun takeAway(fort: String) {
+        cancelCriticals { it.dismissServices { source -> source.startsWith(FortNotificationStreams.source(fort, "")) } }
+        val gone = synchronized(postedLock) {
+            postedNotifications.filter { it.fort == fort }.also { postedNotifications.removeAll(it) }
+        }
+        val nm = NotificationManagerCompat.from(this)
+        gone.forEach { nm.cancel(it.notifId) }
     }
 
     private fun postSessionExpiredNotification() {
@@ -1081,9 +1115,10 @@ class SharkfinNotificationService : Service() {
          * Shows a notification that was fetched from the main fort after a wake, like one from
          * the stream. `false` when the service doesn't run.
          */
-        fun showFetched(frame: IncomingFrame.Message): Boolean {
+        fun showFetched(fort: String, frame: IncomingFrame.Message): Boolean {
             val service = instance ?: return false
             service.postUnlessSuppressed(
+                fort,
                 FortNotificationStreams.SHARKFIN,
                 frame,
                 critical = NotificationProtocol.tier(frame) == NotificationTier.CRITICAL,
@@ -1091,9 +1126,14 @@ class SharkfinNotificationService : Service() {
             return true
         }
 
-        /** What the main fort said was read elsewhere, also learnt after a wake. */
-        fun dismissFetched(frame: IncomingFrame.Dismiss) {
-            instance?.cancelNotificationsForChannel(FortNotificationStreams.SHARKFIN, frame.channel, frame.upToId)
+        /** What [fort] said was read elsewhere, also learnt after a wake. */
+        fun dismissFetched(fort: String, frame: IncomingFrame.Dismiss) {
+            instance?.cancelNotificationsForChannel(fort, FortNotificationStreams.SHARKFIN, frame.channel, frame.upToId)
+        }
+
+        /** The user signed out of [fort] or removed it. */
+        fun clearFort(fort: String) {
+            instance?.takeAway(fort)
         }
 
         /** The user tapped or swiped away the critical notification [notifId]. */
@@ -1103,10 +1143,11 @@ class SharkfinNotificationService : Service() {
 
         /** The critical notification of [service]'s message [messageId] was read in the shell. */
         fun dismissCritical(context: Context, service: String, messageId: Long) {
-            val dismissed = instance?.cancelCriticals { it.dismissMessage(service, messageId) } ?: 0
+            val fort = SecureSessionStore(context).mainFort()
+            val dismissed = instance?.cancelCriticals { it.dismissMessage(FortNotificationStreams.source(fort, service), messageId) } ?: 0
             if (dismissed == 0) {
                 // Not tracked (the service is not running): it may still be in the tray.
-                FortNotificationStreams.notificationId(service, messageId)
+                FortNotificationStreams.notificationId(service, messageId, fort)
                     ?.let { NotificationManagerCompat.from(context).cancel(it) }
             }
         }

@@ -42,25 +42,71 @@ class SecureSessionStore(context: Context) {
 
     val accounts: FortAccounts = accounts(prefs)
 
+    init {
+        if (!prefs.contains(KEY_BY_FORT)) splitByFort()
+    }
+
+    /** Earlier versions knew one fort: what they stored is that one's. In one step, or not at all. */
+    private fun splitByFort() = synchronized(Companion) {
+        if (prefs.contains(KEY_BY_FORT)) return@synchronized
+        val fort = mainFort()
+        val all = prefs.all
+        val editor = prefs.edit().putBoolean(KEY_BY_FORT, true)
+        for ((from, to) in ServiceReplayKeys.moves(fort, all.keys)) {
+            when (all[from]) {
+                is Long -> editor.putLong(to, prefs.getLong(from, 0L))
+                is Set<*> -> editor.putStringSet(to, prefs.getStringSet(from, null))
+            }
+            editor.remove(from)
+        }
+        prefs.getString(KEY_SERVICES, null)?.let { editor.putString(servicesKey(fort), it).remove(KEY_SERVICES) }
+        prefs.getString(KEY_SERVER_URL, null)?.let { editor.putString(KEY_REPLAY_SERVER_PREFIX + fort, it) }
+        editor.apply()
+    }
+
+    /** The fort that the shell shows, as far as this phone's services know, signed in or not. */
+    fun mainFort(): String = prefs.getString(KEY_FORT_NAME, null) ?: FortNotificationStreams.DEFAULT_FORT
+
+    /** What the user calls [fort], or "" when that isn't known now. */
+    fun fortLabel(fort: String): String = try {
+        accounts.label(fort)
+    } catch (_: IOException) {
+        ""
+    }
+
+    /** Nothing of [fort] stays, and nothing of another fort goes. */
+    fun forgetFort(fort: String) {
+        val editor = prefs.edit().remove(servicesKey(fort)).remove(KEY_REPLAY_SERVER_PREFIX + fort)
+        ServiceReplayKeys.of(fort, prefs.all.keys).forEach { editor.remove(it) }
+        editor.apply()
+    }
+
+    private fun servicesKey(fort: String) = "$KEY_SERVICES.$fort"
+
     fun save(serverUrl: String, fortName: String, sessionToken: String, account: String = "") {
         val cleanUrl = serverUrl.trim().trimEnd('/')
         val existing = load()
-        val earlier = if (existing != null && existing.serverUrl == cleanUrl) earlierReplay() else null
+        val earlier = if (existing != null && existing.serverUrl == cleanUrl && existing.fortName == fortName) earlierReplay() else null
 
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         val encrypted = cipher.doFinal(sessionToken.toByteArray(Charsets.UTF_8))
 
         val editor = prefs.edit()
-        if (existing == null || existing.serverUrl != cleanUrl) {
-            // Another fort: its services' replay cursors do not apply.
-            prefs.all.keys.filter {
-                it.startsWith(KEY_SERVICE_CURSOR_PREFIX) || it.startsWith(KEY_HELD_CRITICALS_PREFIX)
-            }.forEach { editor.remove(it) }
+        val replayServer = prefs.getString(KEY_REPLAY_SERVER_PREFIX + fortName, null)
+        if (replayServer != null && replayServer != cleanUrl) {
+            // Another server under the same name: its services' replay cursors do not apply.
+            ServiceReplayKeys.of(fortName, prefs.all.keys).forEach { editor.remove(it) }
+            editor.remove(servicesKey(fortName))
+        }
+        if (mainFort() != fortName || prefs.getString(KEY_SERVER_URL, null) != cleanUrl) {
+            // In the same step: no service of this fort may ever get the other one's token.
+            editor.remove(KEY_OIDC_ENC).remove(KEY_OIDC_IV)
         }
         editor
             .putString(KEY_SERVER_URL, cleanUrl)
             .putString(KEY_FORT_NAME, fortName)
+            .putString(KEY_REPLAY_SERVER_PREFIX + fortName, cleanUrl)
             .putString(KEY_TOKEN_ENC, Base64.encodeToString(encrypted, Base64.NO_WRAP))
             .putString(KEY_TOKEN_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString(KEY_ACCOUNT, account)
@@ -76,7 +122,7 @@ class SecureSessionStore(context: Context) {
     private fun signInMain(s: SavedMobileSession, earlier: ReplayState?) {
         accounts.signIn(FortAccounts.SignedIn(s.key, s.serverUrl, s.sessionToken, main = true), earlier)
         if (prefs.contains(KEY_LAST_ID)) {
-            prefs.edit().remove(KEY_LAST_ID).remove(KEY_HELD_CRITICALS_PREFIX + FortNotificationStreams.SHARKFIN).apply()
+            prefs.edit().remove(KEY_LAST_ID).remove(ServiceReplayKeys.EARLIER_SHARKFIN_HELD).apply()
         }
     }
 
@@ -84,7 +130,7 @@ class SecureSessionStore(context: Context) {
     private fun earlierReplay(): ReplayState? {
         val cursor = prefs.getLong(KEY_LAST_ID, 0L)
         if (cursor <= 0L) return null
-        return ReplayState(cursor = cursor, held = getHeldCriticals(FortNotificationStreams.SHARKFIN))
+        return ReplayState(cursor = cursor, held = idsIn(ServiceReplayKeys.EARLIER_SHARKFIN_HELD))
     }
 
     /** What a connection to the main fort's Sharkfin starts with, or `null` when signed out or not readable now. */
@@ -124,7 +170,9 @@ class SecureSessionStore(context: Context) {
     fun getLastNotificationId(): Long = (sharkfinTicket()?.cursor ?: 0L).coerceAtLeast(0L)
 
     fun clearToken() {
-        prefs.edit()
+        val editor = prefs.edit()
+        ServiceReplayKeys.of(mainFort(), prefs.all.keys).forEach { editor.remove(it) }
+        editor
             .remove(KEY_TOKEN_ENC)
             .remove(KEY_TOKEN_IV)
             .remove(KEY_OIDC_ENC)
@@ -157,7 +205,7 @@ class SecureSessionStore(context: Context) {
                 .putString(KEY_OIDC_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
         }
         if (servicesJson != null) {
-            editor.putString(KEY_SERVICES, servicesJson)
+            editor.putString(servicesKey(mainFort()), servicesJson)
         }
         editor.apply()
     }
@@ -179,15 +227,15 @@ class SecureSessionStore(context: Context) {
     }
 
     fun loadNotificationServices(): List<NotificationServiceEndpoint> =
-        FortNotificationStreams.parseServices(prefs.getString(KEY_SERVICES, null))
+        FortNotificationStreams.parseServices(prefs.getString(servicesKey(mainFort()), null))
 
-    /** Replay cursor of a non-Sharkfin service's notification stream. */
-    fun getServiceCursor(service: String): Long = prefs.getLong(KEY_SERVICE_CURSOR_PREFIX + service, 0L)
+    /** Replay cursor of the notification stream of a non-Sharkfin service of [fort]. */
+    fun getServiceCursor(fort: String, service: String): Long = prefs.getLong(ServiceReplayKeys.cursor(fort, service), 0L)
 
-    fun updateServiceCursor(service: String, id: Long): Long {
-        if (id <= 0L) return getServiceCursor(service)
+    fun updateServiceCursor(fort: String, service: String, id: Long): Long {
+        if (id <= 0L) return getServiceCursor(fort, service)
         synchronized(this) {
-            val key = KEY_SERVICE_CURSOR_PREFIX + service
+            val key = ServiceReplayKeys.cursor(fort, service)
             val current = prefs.getLong(key, 0L)
             if (id > current) {
                 prefs.edit().putLong(key, id).apply()
@@ -198,11 +246,13 @@ class SecureSessionStore(context: Context) {
     }
 
     /** Critical notifications of [service] already handled, but above its cursor ([ReplayCursorHold]). */
-    fun getHeldCriticals(service: String): Set<Long> =
-        prefs.getStringSet(KEY_HELD_CRITICALS_PREFIX + service, null).orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
+    fun getHeldCriticals(fort: String, service: String): Set<Long> = idsIn(ServiceReplayKeys.held(fort, service))
 
-    fun saveHeldCriticals(service: String, ids: Set<Long>) {
-        val key = KEY_HELD_CRITICALS_PREFIX + service
+    private fun idsIn(key: String): Set<Long> =
+        prefs.getStringSet(key, null).orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
+
+    fun saveHeldCriticals(fort: String, service: String, ids: Set<Long>) {
+        val key = ServiceReplayKeys.held(fort, service)
         if (ids.isEmpty()) {
             if (prefs.contains(key)) prefs.edit().remove(key).apply()
         } else {
@@ -292,7 +342,11 @@ class SecureSessionStore(context: Context) {
         private const val KEY_OIDC_ENC = "oidc_token_enc"
         private const val KEY_OIDC_IV = "oidc_token_iv"
         private const val KEY_SERVICES = "notification_services"
-        private const val KEY_SERVICE_CURSOR_PREFIX = "service_cursor."
-        private const val KEY_HELD_CRITICALS_PREFIX = "held_criticals."
+
+        /** With the fort: the Sharkfin URL that its [ServiceReplayKeys] are for. */
+        private const val KEY_REPLAY_SERVER_PREFIX = "replay_server."
+
+        /** [splitByFort] is done. */
+        private const val KEY_BY_FORT = "by_fort"
     }
 }

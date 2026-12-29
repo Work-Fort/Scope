@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -308,6 +309,10 @@ func TestStatusJSON(t *testing.T) {
 	s := newShared(true, nil)
 	got, _ := json.Marshal(s.snapshot())
 	if want := `{"enabled":true,"connection":"connecting","error":null,"devices":[],"local_listen":null}`; string(got) != want {
+		t.Errorf("got %s", got)
+	}
+	b := New(Options{ConfigDir: t.TempDir(), Fort: func() (string, string) { return "team", "Team Fort" }})
+	if got, _ = json.Marshal(b.Status()); !strings.HasPrefix(string(got), `{"fort":"team","fort_name":"Team Fort",`) {
 		t.Errorf("got %s", got)
 	}
 	got, _ = json.Marshal(deviceRow("ci", true))

@@ -16,6 +16,7 @@ import {
   type DeviceBridgeRequest,
   type DeviceBridgeStatus,
 } from '../lib/mobile';
+import { fortName } from '../stores/services';
 import { requestOpenSettings } from '../stores/settings-request';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
@@ -26,17 +27,18 @@ import { ExtendDialog, LendDialog, reason } from './lend-dialog';
 export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
   if (!s.enabled) return 'Off. USB phones stay on this computer only.';
   const local = s.local_listen ? ` Local containers: adb connect ${s.local_listen}.` : '';
+  const other = s.fort_name ? ` (${s.fort_name})` : '';
   switch (s.connection) {
     case 'connected':
-      return `Sharing USB phones with the fort's VMs and jobs.${local}`;
+      return `Sharing USB phones with the fort's VMs and jobs${other}.${local}`;
     case 'connecting':
-      return `Connecting to the fort…${local}`;
+      return `Connecting to the fort${other}…${local}`;
     case 'no_session':
       return `Sign in to a fort to share USB phones.${local}`;
     case 'no_nexus':
-      return `This fort has no Nexus, so phones cannot be shared with VMs.${local}`;
+      return `${s.fort_name || 'This fort'} has no Nexus, so phones cannot be shared with VMs.${local}`;
     case 'offline':
-      return `Cannot reach the fort${s.error ? ` (${s.error})` : ''}; retrying.${local}`;
+      return `Cannot reach the fort${other}${s.error ? ` (${s.error})` : ''}; retrying.${local}`;
     default:
       return local.trim();
   }
@@ -59,11 +61,14 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   const [named, setNamed] = createSignal(0);
   const phone = (localId: string | undefined) => status()?.devices.find((d) => d.local_id === localId);
 
+  /** The phones are shared with another fort than the open one, whose agents and access rules these would be. */
+  const elsewhere = () => Boolean(status()?.fort && fortName() && status()!.fort !== fortName());
+
   // Nexus names the owner of the VM that has a phone; Hive knows the agent.
   // Once per loan, and only while somebody looks.
   const askedFor = new Set<string>();
   createEffect(
-    () => (props.open ? (status()?.devices ?? []).flatMap((d) => (d.lease && !knowsHolder(d.lease) ? [d.lease.lease_id] : [])) : []),
+    () => (props.open && !elsewhere() ? (status()?.devices ?? []).flatMap((d) => (d.lease && !knowsHolder(d.lease) ? [d.lease.lease_id] : [])) : []),
     (loans) => {
       const unknown = loans.filter((id) => !askedFor.has(id));
       if (!unknown.length) return;
@@ -74,6 +79,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
 
   function onRequest(request: DeviceBridgeRequest) {
     if (request.action === 'failed') return void addToast('error', request.message);
+    if (elsewhere()) return void addToast('error', `Open ${status()!.fort_name || status()!.fort} to lend this phone. It is shared with that fort.`);
     requestOpenSettings('general');
     // Once Settings shows: the dialog opened last is the one on top.
     setTimeout(() => setDialog({ kind: request.action, localId: request.local_id }), 0);
@@ -173,6 +179,14 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
                 onChange={(minutes) => void changeLoanMinutes(minutes)}
               />
             </void-row>
+            <Show when={elsewhere()}>
+              <void-row data-device-bridge-elsewhere>
+                <void-row-text>
+                  <span>Phones are shared with {s().fort_name || s().fort}</span>
+                  <span data-void-type="caption">Open that fort to lend them. To share them with this fort instead, turn sharing off and on again.</span>
+                </void-row-text>
+              </void-row>
+            </Show>
             <For each={s().devices} keyed={(d: DeviceBridgeDevice) => d.local_id}>
               {(d) => (
                 <>
@@ -192,7 +206,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
                         )}
                       </Show>
                     </void-row-text>
-                    <Show when={d().device_id}>
+                    <Show when={d().device_id && !elsewhere()}>
                       <void-actions>
                         <Show
                           when={d().lease}
@@ -226,7 +240,9 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
                       </void-actions>
                     </Show>
                   </void-row>
-                  <DeviceAccessRow device={d()} active={!!props.open} signedIn={s().connection !== 'no_session'} />
+                  <Show when={!elsewhere()}>
+                    <DeviceAccessRow device={d()} active={!!props.open} signedIn={s().connection !== 'no_session'} />
+                  </Show>
                 </>
               )}
             </For>

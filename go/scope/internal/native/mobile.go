@@ -83,6 +83,8 @@ func (a *Android) Start(ctx context.Context, c AndroidConfig) error {
 			return err
 		},
 		AuthChanged: func() { a.App("auth_changed", []byte("{}")) },
+		// Notifications carry the names of the forts.
+		FortsChanged: func() { go a.App("auth_changed", []byte("{}")) },
 	})
 	if err != nil {
 		return err
@@ -160,18 +162,19 @@ func (a *Android) Call(method string, args []byte) (any, error) {
 }
 
 // ApplyFrame and MarkRead are BellNative's.
-func (a *Android) ApplyFrame(service, frame string) bool {
+// fort is the one whose stream or message it is; "" is the one that the app shows.
+func (a *Android) ApplyFrame(fort, service, frame string) bool {
 	h, err := a.running()
 	if err != nil {
 		return false
 	}
-	h.ApplyFrame(context.Background(), service, []byte(frame))
+	h.ApplyFrame(context.Background(), fort, service, []byte(frame))
 	return true
 }
 
-func (a *Android) MarkRead(service string, id int64) bool {
+func (a *Android) MarkRead(fort, service string, id int64) bool {
 	h, err := a.running()
-	return err == nil && h.MarkSourceRead(context.Background(), service, id) == nil
+	return err == nil && h.MarkSourceRead(context.Background(), fort, service, id) == nil
 }
 
 // packageFS is a folder of a ZIP file. Its files can seek, as net/http needs.

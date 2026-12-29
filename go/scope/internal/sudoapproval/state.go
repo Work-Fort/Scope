@@ -137,6 +137,8 @@ type detail struct {
 }
 
 type snapshot struct {
+	// Fort is what the user calls the fort that remote requests come through, or "".
+	Fort      string   `json:"fort,omitempty"`
 	Connected bool     `json:"connected"`
 	View      view     `json:"view"`
 	Requests  []item   `json:"requests"`

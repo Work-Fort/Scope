@@ -269,6 +269,12 @@ void wf_pick_folder(const char *title) {
 	}
 }
 
+void wf_set_title(void *window, const char *title) {
+	@autoreleasepool {
+		((__bridge WFWindow *)window).window.title = [NSString stringWithUTF8String:title] ?: @"WorkFort";
+	}
+}
+
 void wf_reload(void *window) {
 	@autoreleasepool {
 		[((__bridge WFWindow *)window).view reload];

@@ -60,6 +60,10 @@ object SudoApprovals {
     @Volatile private var retries = 0
     @Volatile private var lastRefreshMs = 0L
 
+    /** Whose [requests] and [jobs] these are; "" before the first look. Written by [worker]. */
+    @Volatile private var fort = ""
+    @Volatile private var fortLabel = ""
+
     /** Whether the last look at Flow succeeded. */
     @Volatile var connected = false
         private set
@@ -79,6 +83,7 @@ object SudoApprovals {
     fun snapshot(view: SudoView, device: JSONObject?): JSONObject =
         requests.snapshot(view, connected, device)
             .put("jobs", if (view == SudoView.Jobs) jobs.toJson() else JSONObject.NULL)
+            .apply { if (fortLabel.isNotEmpty()) put("fort", fortLabel) }
 
     fun detail(key: String): JSONObject? = requests.detail(key)
 
@@ -135,19 +140,48 @@ object SudoApprovals {
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun flow(app: Context): FlowApprovals? {
+    /** The Flow of [of], while the app shows that fort: never another one's, and never with another one's token. */
+    private fun flow(app: Context, of: String): FlowApprovals? {
         val store = SecureSessionStore(app)
+        if (store.mainFort() != of) throw OtherFort()
         if (store.load() == null) return null
-        val service = store.loadNotificationServices().firstOrNull { it.name == FLOW } ?: return null
-        val token = store.loadOidcToken() ?: throw FlowStatus(401)
-        return FlowApprovals(client, service.baseUrl, token) { Base64.encodeToString(it, Base64.NO_WRAP) }
+        val service = store.loadNotificationServices().firstOrNull { it.name == FLOW }
+        val token = store.loadOidcToken()
+        // Again: the user may have changed forts between these.
+        if (store.mainFort() != of) throw OtherFort()
+        if (service == null) return null
+        if (token == null) throw FlowStatus(401)
+        return FlowApprovals(client, service.baseUrl, token, of) { Base64.encodeToString(it, Base64.NO_WRAP) }
+    }
+
+    /** The fort that the app shows now. What another one asked is no longer offered here. On [worker] only. */
+    private fun atFort(app: Context): String {
+        val store = SecureSessionStore(app)
+        val now = store.mainFort()
+        fortLabel = store.fortLabel(now)
+        if (now != fort) {
+            val moved = fort.isNotEmpty()
+            requests.clear()
+            jobs.clear()
+            fort = now
+            if (moved) {
+                connected = false
+                lastCompleteMs = 0L
+                retries = 0
+                lastRefreshMs = 0L
+                post(app, alert = false)
+                changed()
+            }
+        }
+        return now
     }
 
     private fun look(app: Context) {
+        val of = atFort(app)
         val before = connected
         var complete = false
         val change = try {
-            val flow = flow(app)
+            val flow = flow(app, of)
             if (flow == null) {
                 complete = true
                 connected = false
@@ -219,16 +253,16 @@ object SudoApprovals {
     }
 
     private fun decide(app: Context, remote: RemoteRequest, approve: Boolean, signed: SignedDecision) =
-        withFlow(app) { it.decide(remote, approve, signed) }
+        withFlow(app, remote.fort) { it.decide(remote, approve, signed) }
 
     /** Calls Flow, and once more with a new token if the old one has run out. */
-    private fun withFlow(app: Context, call: (FlowApprovals) -> Unit) {
+    private fun withFlow(app: Context, of: String, call: (FlowApprovals) -> Unit) {
         val old = SecureSessionStore(app).loadOidcToken()
         try {
-            call(flow(app) ?: throw FlowStatus(401))
+            call(flow(app, of) ?: throw FlowStatus(401))
         } catch (e: FlowStatus) {
             if (e.status != 401 || !newToken(app, old)) throw e
-            call(flow(app) ?: throw e)
+            call(flow(app, of) ?: throw e)
         }
     }
 
@@ -245,7 +279,7 @@ object SudoApprovals {
 
     private fun readJobs(app: Context) {
         try {
-            withFlow(app) { it.readJobs(jobs) }
+            withFlow(app, atFort(app)) { it.readJobs(jobs) }
         } catch (e: Exception) {
             Log.i(TAG, "No fixed jobs from Flow: ${(e as? FlowStatus)?.message ?: e.javaClass.simpleName}")
             jobs.notFound(FixedJobs.explain(e))
@@ -255,18 +289,19 @@ object SudoApprovals {
     /** Signs that [job] is switched off and leaves that in Flow for its machine. */
     fun switchOff(context: Context, job: JobOff) {
         val app = context.applicationContext
-        if (!jobs.start(job.item)) return
+        val of = fort // before the job is looked up: a change of forts clears the jobs first
+        if (!jobs.has(job.item) || !jobs.start(job.item)) return
         changed()
         run(app) {
             var why: String? = null
             try {
                 val signed = SudoDeviceKey.sign(app, FixedJobs.statement(job))
-                withFlow(app) { it.switchOff(job.item, signed) }
+                withFlow(app, of) { it.switchOff(job.item, signed) }
                 // Before the button comes back, so that the page knows that the machine has yet to answer.
                 readJobs(app)
             } catch (e: Exception) {
                 Log.w(TAG, "${job.item} isn't switched off: ${(e as? FlowStatus)?.message ?: e.javaClass.simpleName}")
-                why = signing(e) ?: FixedJobs.explain(e)
+                why = elsewhere(e) ?: signing(e) ?: FixedJobs.explain(e)
             } finally {
                 jobs.end(job.item, why)
                 changed()
@@ -289,7 +324,10 @@ object SudoApprovals {
         }
     }
 
-    private fun explain(e: Exception): String = signing(e) ?: FlowApprovals.explain(e)
+    private fun explain(e: Exception): String = elsewhere(e) ?: signing(e) ?: FlowApprovals.explain(e)
+
+    private fun elsewhere(e: Exception): String? =
+        if (e is OtherFort) "This belongs to another fort. Open that fort, then try again." else null
 
     /** Why the phone's key didn't sign, if that is what went wrong. */
     private fun signing(e: Exception): String? = when (e) {
@@ -339,6 +377,7 @@ object SudoApprovals {
             )
             // Muted or quiet hours: it is there, without a sound.
             .setSilent(!alert || NotificationPreferencesStore(app).suppressionReasonNow() != null)
+        if (fortLabel.isNotEmpty()) builder.setSubText(fortLabel)
         val remote = open.singleOrNull()
         if (remote == null) {
             val list = open(app, SudoView.List)

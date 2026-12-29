@@ -32,6 +32,11 @@ var migrations embed.FS
 // migrations.
 const shellPreferences = "CREATE TABLE IF NOT EXISTS shell_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
 
+// appForts is another one: scope-server takes its fort from the table forts, so
+// what the user of an app adds must not be in there.
+const appForts = `CREATE TABLE IF NOT EXISTS app_forts (name TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '',
+	pylon TEXT NOT NULL DEFAULT '', active BOOLEAN NOT NULL DEFAULT FALSE)`
+
 // DB is a domain.Store. Its SQL is written once, with numbered parameters
 // (?1), which Postgres spells $1.
 type DB struct {
@@ -59,8 +64,10 @@ func Open(ctx context.Context, address string) (*DB, error) {
 		}
 		err = s.migrateSQLite(ctx)
 	}
-	if err == nil {
-		_, err = s.db.ExecContext(ctx, shellPreferences)
+	for _, table := range []string{shellPreferences, appForts} {
+		if err == nil {
+			_, err = s.db.ExecContext(ctx, table)
+		}
 	}
 	if err != nil {
 		s.db.Close()
@@ -355,6 +362,64 @@ func (s *DB) SetActiveFort(ctx context.Context, name string) error {
 	}
 	_, err := s.exec(ctx, "UPDATE forts SET active = (name = ?1)", name)
 	return err
+}
+
+func (s *DB) AppForts(ctx context.Context) ([]domain.AppFort, error) {
+	out := []domain.AppFort{}
+	err := s.query(ctx, func(r *sql.Rows) error {
+		var f domain.AppFort
+		err := r.Scan(&f.Name, &f.Label, &f.Pylon, &f.Active)
+		out = append(out, f)
+		return err
+	}, "SELECT name, label, pylon, active FROM app_forts ORDER BY name")
+	return out, err
+}
+
+func (s *DB) SaveAppFort(ctx context.Context, f domain.AppFort) error {
+	_, err := s.exec(ctx, `INSERT INTO app_forts (name, label, pylon) VALUES (?1, ?2, ?3)
+		ON CONFLICT (name) DO UPDATE SET label = excluded.label, pylon = excluded.pylon`, f.Name, f.Label, f.Pylon)
+	return err
+}
+
+func (s *DB) ActivateAppFort(ctx context.Context, name string) error {
+	return dbErr(s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, s.sql("INSERT INTO app_forts (name) VALUES (?1) ON CONFLICT (name) DO NOTHING"), name); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, s.sql("UPDATE app_forts SET active = (name = ?1)"), name)
+		return err
+	}))
+}
+
+func (s *DB) ForgetAppFort(ctx context.Context, name string) error {
+	return dbErr(s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			"DELETE FROM app_forts WHERE name = ?1",
+			"DELETE FROM notifications WHERE user_id = '' AND fort = ?1",
+			"DELETE FROM preferences WHERE user_id = '' AND fort = ?1",
+			"DELETE FROM notification_cursors WHERE user_id = '' AND fort_name = ?1",
+		} {
+			if _, err := tx.ExecContext(ctx, s.sql(q), name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+}
+
+func (s *DB) AdoptRows(ctx context.Context, fort string) error {
+	return dbErr(s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			"UPDATE notifications SET fort = ?1 WHERE user_id = '' AND fort = ''",
+			"DELETE FROM preferences WHERE user_id = '' AND fort = '' AND service IN (SELECT service FROM preferences WHERE user_id = '' AND fort = ?1)",
+			"UPDATE preferences SET fort = ?1 WHERE user_id = '' AND fort = ''",
+		} {
+			if _, err := tx.ExecContext(ctx, s.sql(q), fort); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 }
 
 func (s *DB) time(t domain.Time) any {

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/account"
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
@@ -28,8 +29,12 @@ type Options struct {
 	Store    domain.Store
 	Identity account.IdentityProvider
 	Ports    server.Ports
-	// Fort is the one the shell shows; "": the active one, or "default".
+	// Fort is the one the shell shows first; "": the one it showed last, or "default".
+	// See Main.
 	Fort string
+	// FortsChanged tells native code that the app shows another fort, or that forts were
+	// added, renamed or removed; nil is fine. It must not wait for the page.
+	FortsChanged func()
 	// OpenURL opens an http(s) address in the system's browser.
 	OpenURL func(url string) error
 	// SignedIn tells native code that a sign-in from the browser ended; nil is fine.
@@ -59,6 +64,11 @@ type Host struct {
 	ctx     context.Context
 	stop    context.CancelFunc
 	done    chan struct{}
+
+	editing   sync.Mutex // the list of forts; before switching
+	switching sync.Mutex // one switch at a time
+	mu        sync.Mutex
+	main      string
 }
 
 // commands are all that the page can ask of native code.
@@ -76,15 +86,17 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 	db := o.Store
 	var err error
 	if o.Fort == "" {
-		if o.Fort, err = db.ActiveFort(ctx); err != nil {
+		if o.Fort, err = lastFort(ctx, db); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
-	if o.Fort == "" {
-		o.Fort = "default"
+	// Those of before there was more than one fort were of this one.
+	if err := db.AdoptRows(ctx, o.Fort); err != nil {
+		db.Close()
+		return nil, err
 	}
-	h := &Host{Options: o, db: db, account: account.New(db, o.Identity), done: make(chan struct{})}
+	h := &Host{Options: o, main: o.Fort, db: db, account: account.New(db, o.Identity), done: make(chan struct{})}
 	if o.Secret != nil {
 		h.account.Secret = o.Secret
 	}
@@ -95,14 +107,33 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 		if o.AuthChanged != nil {
 			go o.AuthChanged()
 		}
+		h.fortsChanged() // a fort without a name goes by its address, known since the sign-in
 	}
-	if h.page, err = loopback.Start(h.server, h.invoke, slices.Concat(commands, o.Commands)...); err != nil {
+	if h.page, err = loopback.Start(h.server, h.invoke, slices.Concat(commands, fortCommands, o.Commands)...); err != nil {
 		db.Close()
 		return nil, err
 	}
 	h.ctx, h.stop = context.WithCancel(context.WithoutCancel(ctx))
 	go func() { h.server.Run(h.ctx); close(h.done) }()
 	return h, nil
+}
+
+// lastFort is the fort that the app showed last.
+func lastFort(ctx context.Context, db domain.Store) (string, error) {
+	added, err := db.AppForts(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, f := range added {
+		if f.Active {
+			return f.Name, nil
+		}
+	}
+	fort, err := db.ActiveFort(ctx)
+	if fort == "" {
+		fort = firstFort
+	}
+	return fort, err
 }
 
 // Bootstrap is what native code needs to open the page, once.
@@ -121,7 +152,19 @@ func (h *Host) Close() error {
 func (h *Host) fort(ctx context.Context, name string) (domain.Fort, error) {
 	f, err := h.account.Fort(ctx, name)
 	if errors.Is(err, domain.ErrNotFound) {
-		return h.db.GetFort(ctx, name)
+		f, err = h.db.GetFort(ctx, name)
+	}
+	if !errors.Is(err, domain.ErrNotFound) {
+		return f, err
+	}
+	added, lerr := h.db.AppForts(ctx)
+	if lerr != nil {
+		return domain.Fort{}, lerr
+	}
+	for _, x := range added {
+		if x.Name == name && x.Pylon != "" {
+			return appFort(x), nil
+		}
 	}
 	return f, err
 }
@@ -174,6 +217,7 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 		Redirect string `json:"redirectUri"`
 		Callback string `json:"callbackUrl"`
 		URL      string `json:"url"`
+		Name     string `json:"name"`
 		// Changes of the shell's preferences; null deletes one.
 		Changes map[string]*string `json:"changes"`
 	}
@@ -181,9 +225,21 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 		return nil, errors.New("invalid arguments")
 	}
 	if a.Fort == "" {
-		a.Fort = h.Fort
+		a.Fort = h.Main()
 	}
 	switch command {
+	case "switch_fort":
+		return nil, h.switchFort(ctx, a.Fort)
+	case "add_fort":
+		fort, err := h.addFort(ctx, a.Name, a.URL)
+		return map[string]string{"fort": fort}, err
+	case "rename_fort":
+		return nil, h.renameFort(ctx, a.Fort, a.Name)
+	case "remove_fort":
+		fort, err := h.removeFort(ctx, a.Fort)
+		return map[string]string{"fort": fort}, err
+	case "check_fort":
+		return map[string]bool{"reachable": h.server.Reachable(ctx, a.Fort)}, nil
 	case "get_oidc_session":
 		s, err := h.db.OIDCSession(ctx, a.Fort)
 		return viewOf(s), err

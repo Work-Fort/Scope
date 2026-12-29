@@ -339,7 +339,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "open" -> {
-                CriticalRef.from(intent.extras)?.let { CriticalDismissReceiver.handled(this, it) }
+                CriticalRef.from(intent.extras)?.let { CriticalDismissReceiver.handled(it) }
                 val route = data.getQueryParameter("route") ?: return
                 if (synchronized(pendingLock) { if (!listens) pendingRoute = route; listens }) {
                     dispatch("workfort:open-route", route)

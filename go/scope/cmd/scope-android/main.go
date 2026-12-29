@@ -153,16 +153,16 @@ func Java_com_workfort_app_GoHost_ask(env *C.JNIEnv, cls C.jclass, method C.jstr
 	return answer(env, v, err)
 }
 
-// The database is the host's; its path is the one the host was started with.
+// fort is the one whose stream it is; "" is the one that the app shows.
 //
 //export Java_com_workfort_app_BellNative_applyFrame
-func Java_com_workfort_app_BellNative_applyFrame(env *C.JNIEnv, cls C.jclass, db, service, frame C.jstring) C.jboolean {
-	return boolean(app.ApplyFrame(text(env, service), text(env, frame)))
+func Java_com_workfort_app_BellNative_applyFrame(env *C.JNIEnv, cls C.jclass, fort, service, frame C.jstring) C.jboolean {
+	return boolean(app.ApplyFrame(text(env, fort), text(env, service), text(env, frame)))
 }
 
 //export Java_com_workfort_app_BellNative_markRead
-func Java_com_workfort_app_BellNative_markRead(env *C.JNIEnv, cls C.jclass, db, service C.jstring, id C.jlong) C.jboolean {
-	return boolean(app.MarkRead(text(env, service), int64(id)))
+func Java_com_workfort_app_BellNative_markRead(env *C.JNIEnv, cls C.jclass, fort, service C.jstring, id C.jlong) C.jboolean {
+	return boolean(app.MarkRead(text(env, fort), text(env, service), int64(id)))
 }
 
 //export Java_com_workfort_app_HardwareKeyNative_status

@@ -98,7 +98,13 @@ Settings > General > "Share USB phones with the fort", and the tray menu's
 "Turn Off Device Bridge", turn the bridge off at once: the WebSocket closes
 (Nexus revokes every lease), the local listener stops, and the USB interfaces
 are released. The choice is remembered (`device-bridge.json` in the app config
-directory); the bridge is on by default. Commands:
+directory); the bridge is on by default.
+
+With more than one fort, the phones are shared with the fort that was shown when
+sharing was turned on (`device-bridge-fort` in the same directory; at first
+`default`). Opening another fort changes nothing about that: turn sharing off and
+on there to move it, which cuts every connection to the earlier fort first.
+Removing the fort turns sharing off. Commands:
 `get_device_bridge_status`, `set_device_bridge_enabled`; event:
 `workfort://device-bridge-status`.
 

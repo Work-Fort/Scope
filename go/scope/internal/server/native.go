@@ -23,11 +23,11 @@ type NotificationService struct {
 	Path string `json:"notification_path"`
 }
 
-// NotificationServices are the main fort's services whose streams take the user's
+// NotificationServices are the fort's services whose streams take the user's
 // OIDC token. Sharkfin isn't one: it has a session of its own. nil: the services
 // aren't known, for example without a network.
-func (s *Server) NotificationServices(ctx context.Context) []NotificationService {
-	all := s.services(ctx, s.Fort)
+func (s *Server) NotificationServices(ctx context.Context, fort string) []NotificationService {
+	all := s.services(ctx, fort)
 	if len(all) == 0 {
 		return nil
 	}
@@ -40,19 +40,29 @@ func (s *Server) NotificationServices(ctx context.Context) []NotificationService
 	return out
 }
 
-// ApplyFrame stores a frame of service's stream and tells the open shell.
-func (s *Server) ApplyFrame(ctx context.Context, service string, frame []byte) {
-	if e := s.Notifications(s.store.ForOwner(domain.Owner{})).ApplyFrame(ctx, service, frame); e != nil {
-		s.users.event(domain.Owner{}, *e)
+// localOwner is the user of an app at fort; "" is the main one.
+func (s *Server) localOwner(fort string) domain.Owner {
+	if fort == "" {
+		fort = s.main()
+	}
+	return domain.Owner{Fort: fort}
+}
+
+// ApplyFrame stores a frame of the stream of fort's service and tells the open shell.
+func (s *Server) ApplyFrame(ctx context.Context, fort, service string, frame []byte) {
+	owner := s.localOwner(fort)
+	if e := s.Notifications(s.store.ForOwner(owner)).ApplyFrame(ctx, service, frame); e != nil {
+		s.users.event(owner, *e)
 	}
 }
 
 // MarkSourceRead marks the notification of service's message id read, and tells
 // the open shell.
-func (s *Server) MarkSourceRead(ctx context.Context, service string, id int64) error {
-	ids, err := s.store.ForOwner(domain.Owner{}).MarkSourceRead(ctx, service, id)
+func (s *Server) MarkSourceRead(ctx context.Context, fort, service string, id int64) error {
+	owner := s.localOwner(fort)
+	ids, err := s.store.ForOwner(owner).MarkSourceRead(ctx, service, id)
 	if err == nil && len(ids) > 0 {
-		s.users.event(domain.Owner{}, domain.NotificationEvent{Read: &domain.NotificationsRead{ReadIDs: ids}})
+		s.users.event(owner, domain.NotificationEvent{Read: &domain.NotificationsRead{ReadIDs: ids}})
 	}
 	return err
 }

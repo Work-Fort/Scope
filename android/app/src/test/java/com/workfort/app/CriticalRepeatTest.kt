@@ -84,4 +84,15 @@ class CriticalRepeatTest {
         r.add(entry(1, 10), 0)
         assertEquals(listOf(1), r.clear())
     }
+
+    @Test
+    fun dismissServicesTakesOneFortsOnly() {
+        val repeat = CriticalRepeat<String>(60)
+        fun entry(id: Int, fort: String) = CriticalRepeat.Entry(id, FortNotificationStreams.source(fort, "flow"), "c", 7L, "n$id")
+        repeat.add(entry(1, "default"), 0L)
+        repeat.add(entry(2, "team"), 0L)
+        repeat.add(entry(3, "team-2"), 0L)
+        assertEquals(listOf(2), repeat.dismissServices { it.startsWith(FortNotificationStreams.source("team", "")) })
+        assertEquals(listOf(1), repeat.dismissChannel(FortNotificationStreams.source("default", "flow"), "c", 9L))
+    }
 }

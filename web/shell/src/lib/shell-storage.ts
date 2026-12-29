@@ -89,6 +89,11 @@ export const shellStorage = {
     if (values) change(key, value);
     else localStorage?.setItem(key, value);
   },
+  /** The keys that start with `prefix`. */
+  keys(prefix: string): string[] {
+    const all = values ? [...values.keys()] : typeof localStorage === 'undefined' ? [] : Object.keys(localStorage ?? {});
+    return all.filter((key) => key.startsWith(prefix));
+  },
   removeItem(key: string): void {
     if (values) change(key, null);
     else localStorage?.removeItem(key);

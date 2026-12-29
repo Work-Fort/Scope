@@ -36,6 +36,11 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 		foreign(w)
 		return
 	}
+	fort := who.Owner.Fort
+	if s.App && fort != s.main() {
+		http.Error(w, "the app shows another fort", http.StatusConflict)
+		return
+	}
 	ws, err := httpx.Upgrade(w, r)
 	if err != nil {
 		return
@@ -81,7 +86,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 		}
 		return send(shellFrame{Type: "services_changed", Data: all, FortWide: true})
 	}
-	if !services(s.services(u.ctx, s.Fort)) {
+	if !services(s.services(u.ctx, fort)) {
 		return
 	}
 	badges := u.hub.badgeCounts()
@@ -122,8 +127,8 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 		case <-c.check:
 			role, sent = s.recheck(u, c)
 		case v, ok := <-changes:
-			all, _ := v.([]domain.TrackedService)
-			sent = ok && services(all)
+			all, _ := v.(fortServices)
+			sent = ok && (all.fort != fort || services(all.services))
 		case v, ok := <-events:
 			e, _ := v.(domain.NotificationEvent)
 			switch {

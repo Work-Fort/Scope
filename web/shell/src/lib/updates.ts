@@ -46,11 +46,11 @@ export function isElementVisible(el: Element): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
-/** Yields `root` and every open shadow root reachable from it, depth-first. */
-function* openRoots(root: Document | ShadowRoot): Generator<Document | ShadowRoot> {
+/** Yields `root` and every open shadow root reachable from it, depth-first, but none below `except`. */
+function* openRoots(root: Document | ShadowRoot, except?: Element): Generator<Document | ShadowRoot> {
   yield root;
   for (const el of root.querySelectorAll('*')) {
-    if (el.shadowRoot) yield* openRoots(el.shadowRoot);
+    if (el.shadowRoot && !except?.contains(el)) yield* openRoots(el.shadowRoot, except);
   }
 }
 
@@ -60,6 +60,8 @@ const OPEN_DIALOG_SELECTOR = 'void-dialog[open], void-drawer[open], dialog[open]
 export interface PendingWorkOptions {
   /** Also count an open dialog or drawer (`void-dialog`, `void-drawer`, `dialog`). */
   dialogs?: boolean;
+  /** Leaves out what is in here, such as the search field of the menu that asks. */
+  except?: Element;
 }
 
 /**
@@ -70,9 +72,10 @@ export interface PendingWorkOptions {
  */
 export function hasPendingWork(doc: Document = document, options: PendingWorkOptions = {}): boolean {
   const selector = options.dialogs ? `${BUSY_SELECTOR}, ${OPEN_DIALOG_SELECTOR}` : BUSY_SELECTOR;
-  for (const root of openRoots(doc)) {
+  for (const root of openRoots(doc, options.except)) {
     if (root.querySelector(selector)) return true;
     for (const el of root.querySelectorAll('textarea, input')) {
+      if (options.except?.contains(el)) continue;
       if (isTextControl(el) && isElementVisible(el) && el.value.trim().length > 0) return true;
     }
   }

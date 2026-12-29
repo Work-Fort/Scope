@@ -13,6 +13,9 @@ import java.io.IOException
 /** Flow answered, but not with success. */
 class FlowStatus(val status: Int) : IOException("Flow answered $status")
 
+/** The app shows another fort than the one that this is for. */
+class OtherFort : IOException("another fort is open")
+
 /** A signature over a decision, as Flow passes it on (`workfort.flow.v1.ApprovalSignature`). */
 class SignedDecision(
     val keyId: String,
@@ -28,6 +31,8 @@ class FlowApprovals(
     private val client: OkHttpClient,
     baseUrl: String,
     private val token: String,
+    /** Whose Flow this is. */
+    private val fort: String = "",
     private val base64: (ByteArray) -> String,
 ) {
     private val base = baseUrl.trim().trimEnd('/')
@@ -49,7 +54,7 @@ class FlowApprovals(
             val item = row.optString("id")
             val subject = row.optJSONObject("subject") ?: JSONObject()
             val updatedAt = row.optString("updated_at")
-            val same = known.unchanged(item, subject.optString("digest"), updatedAt)
+            val same = known.unchanged(item, subject.optString("digest"), updatedAt, fort)
             if (same != null) {
                 requests += same
                 continue
@@ -99,7 +104,7 @@ class FlowApprovals(
         val bytes = get(url, signedIn = false)
         val request = RemoteApproval.read(bytes, hash)
         val fields = json { JSONObject(text(get("/v1/items/$item"))) }
-        return RemoteRequest(item, subject.optString("digest"), updatedAt, hash, request, RemoteApproval.refusal(fields))
+        return RemoteRequest(item, subject.optString("digest"), updatedAt, hash, request, RemoteApproval.refusal(fields), fort)
     }
 
     /** A bare array, or in its wrapper. */

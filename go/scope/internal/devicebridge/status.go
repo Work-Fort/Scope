@@ -74,6 +74,10 @@ const (
 // Status is what get_device_bridge_status and StatusEvent carry. Values handed
 // out are never changed afterwards.
 type Status struct {
+	// Fort is the one that the phones are shared with, and FortName what the user calls
+	// it. The app may show another one.
+	Fort       string          `json:"fort,omitempty"`
+	FortName   string          `json:"fort_name,omitempty"`
 	Enabled    bool            `json:"enabled"`
 	Connection ConnectionState `json:"connection"`
 	Error      *string         `json:"error"`

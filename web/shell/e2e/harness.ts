@@ -146,6 +146,8 @@ export class ShellHarness {
   servicePolls = 0;
   /** The fort as `/api/forts` lists it. */
   fort: Record<string, unknown> = { name: FORT, local: true };
+  /** More forts in that list; the page opens none of their services. */
+  otherForts: Record<string, unknown>[] = [];
 
   constructor(
     readonly page: Page,
@@ -159,13 +161,13 @@ export class ShellHarness {
     await page.addInitScript(installProbes);
     if (this.mode === 'desktop') await page.addInitScript(installHostMock);
 
-    await page.routeWebSocket(/\/ws\/shell$/, (ws) => {
+    await page.routeWebSocket(/\/ws\/shell(\?.*)?$/, (ws) => {
       this.sockets.push(ws);
     });
 
     await page.route(
       (url) => url.pathname === '/api/forts',
-      (route) => route.fulfill({ json: [this.fort] }),
+      (route) => route.fulfill({ json: [this.fort, ...this.otherForts] }),
     );
     await page.route(
       (url) => url.pathname === '/api/notifications',

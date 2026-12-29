@@ -62,6 +62,11 @@ POST /_host/invoke
 | `open_external_url` | `url` (http or https) | `null` |
 | `get_shell_preferences` | | `{ preferences: { [key]: string } }` |
 | `set_shell_preferences` | `changes: { [key]: string \| null }` | `null` |
+| `switch_fort` | `fort` | `null`; makes it the fort that the app shows (see [Forts](#forts)) |
+| `add_fort` | `url`: a host name or an http(s) URL; `name`: what the user calls it, or `""` | `{ fort }`, the key of the new fort. It isn't opened, and it is asked nothing |
+| `rename_fort` | `fort`, `name` (`""`: its address again) | `null` |
+| `remove_fort` | `fort` | `{ fort }`, the fort that the app shows then. It signs out, and deletes the fort's sign-in, notifications, levels and stream positions on this device. Not for `local` |
+| `check_fort` | `fort` | `{ reachable }`: whether anything answers at its address, after 4 seconds at most. It sends no token |
 
 The desktop host (`go/scope/cmd/scope-desktop`) adds this one:
 
@@ -107,6 +112,20 @@ The Android app (`android/`) has more. They are for `web/shell/src/lib/android-h
 | `android_back_intercept` | `enabled` | `null` |
 
 Without `start_oidc_login` in `capabilities`, the sign-in page has no manual form.
+
+## Forts
+
+An app can have several forts and shows one at a time. In a browser there is one, that of the server's configuration, and none of this applies.
+
+- **Key and name.** A fort has a key, which is in every address and never changes, and a name (`label`) that the user can change. Show the name; without one of the user's it is the fort's address, or "Local WorkFort".
+- **`GET /api/forts`** lists them by name: `name` (the key), `label`, `signed_in`, `direct` (signed in by the app itself), `pylon` and `local`. It asks no fort anything, so it answers when one is down.
+- **One is shown.** `switch_fort` says which. The page calls it before it asks for anything of that fort, and opens another fort with a new document, never within the page: the service UIs, drafts and badges of the earlier one end with it. The host then ends the earlier fort's `/ws/shell` and notification streams. It doesn't wait for a fort, so one that is down can be opened and left. The host opens the same fort at the next launch.
+- **`?fort=<key>`.** Requests without a fort in their path (`/api/notifications…`, `/api/preferences…`, `/ws/shell`) take it, so that a page can't read or change what is another fort's while the app switches. Without it they are for the fort that is shown. `/ws/shell` answers `409` for any other fort.
+- **`/forts/<key>/api/…` and `/forts/<key>/ws/…`** work for every fort that the user is signed in to. Each gets its own tokens only.
+
+The desktop reads the notification streams of the fort that is shown. Android's native code gets those of the others with push messages, and stores them with their fort (`BellNative.applyFrame`).
+
+`sudo` requests are answered through the fort they came from. Phones stay shared with the fort that was shown when the user turned sharing on; the status has it as `fort` and `fort_name`.
 
 ## Events
 
@@ -155,4 +174,4 @@ New commands, events and optional fields may be added without a new version: the
 - Host: `go/scope/internal/host`, `go/scope/internal/loopback`
 - Desktop: `go/scope/cmd/scope-desktop`, `go/scope/internal/webview`, `go/scope/internal/clock`; how it is locked down: `docs/plans/go-desktop-host-lockdown.md`
 - Android: `android/`, `go/scope/internal/native/mobile.go`, `web/shell/src/lib/android-host.ts`
-- Tests: `host.test.ts`, `android-host.test.ts`, `shell-storage.test.ts`, `e2e/loopback-host.spec.ts`, and `go/scope/internal/host/host_test.go`
+- Tests: `host.test.ts`, `android-host.test.ts`, `shell-storage.test.ts`, `e2e/loopback-host.spec.ts`, and `go/scope/internal/host/host_test.go`, `forts_test.go`

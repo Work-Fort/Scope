@@ -19,6 +19,14 @@ type Fort struct {
 	Services []ServiceConfig `json:"services"`
 }
 
+// AppFort is what the desktop and mobile apps keep of a fort besides its sign-in.
+type AppFort struct {
+	Name   string // the key in addresses and in the store; it never changes
+	Label  string // what the user calls it, or ""
+	Pylon  string // the address it was added with, or ""
+	Active bool   // the one that the app shows
+}
+
 // PylonURL is the fort's Pylon address without a trailing slash, or "".
 func (f Fort) PylonURL() string {
 	if f.Pylon == nil {
