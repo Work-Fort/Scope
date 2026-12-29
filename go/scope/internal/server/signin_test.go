@@ -546,8 +546,58 @@ func TestSignInsDoNotMix(t *testing.T) {
 			if len(f.Revoked) != 1 {
 				t.Errorf("revoked: %q", f.Revoked)
 			}
+			if len(f.PasswordSignIns) != 2 {
+				t.Errorf("%d password sign-ins", len(f.PasswordSignIns))
+			}
+			for _, r := range f.PasswordSignIns {
+				if r.Bearer != "" || r.Cookie != "" {
+					t.Errorf("the sign-in came with earlier credentials: %+v", r)
+				}
+			}
 		})
 	})
+	t.Run("so does one under the cookie's HTTPS name", func(t *testing.T) {
+		f, a, _, b := both(t)
+		f.Set(func() { f.AuthCookies = []string{"__Secure-better-auth.session_token=carol; Path=/; Secure; HttpOnly"} })
+		if w := b.do("POST", "/forts/one/api/auth/v1/sign-in/email", own, `{"email":"carol@example.com"}`); w.Code != 200 || len(a.browsers) != 0 {
+			t.Errorf("sign-in: %d, %d sessions left", w.Code, len(a.browsers))
+		}
+		if got := b.header(); got != "__Secure-better-auth.session_token=carol" {
+			t.Errorf("Alice's cookie is left: %s", got)
+		}
+	})
+	const signIn, other = "/v1/sign-in/email", "/v1/update-user"
+	for _, x := range []struct{ name, method, path, origin, cookie string }{
+		{"another route sets a session cookie", "POST", other, own, "better-auth.session_token=alice"},
+		{"another route sets one under the HTTPS name", "POST", other, own, "__Secure-better-auth.session_token=alice"},
+		{"another route is read", "GET", other, "", "better-auth.session_token=alice"},
+		{"a name that ends the same", "POST", signIn, own, "x-better-auth.session_token=alice"},
+		{"an unknown prefix", "POST", signIn, own, "__Host-better-auth.session_token=alice"},
+		{"an empty cookie", "POST", signIn, own, "better-auth.session_token="},
+		{"an expired cookie", "POST", signIn, own, "better-auth.session_token=alice; Expires=Thu, 01 Jan 1970 00:00:00 GMT"},
+		{"another site's page", "POST", signIn, "https://two.example", "better-auth.session_token=alice"},
+	} {
+		t.Run("no switch: "+x.name, func(t *testing.T) {
+			f, a, _, b := both(t)
+			f.Set(func() { f.AuthCookies = []string{x.cookie + "; Path=/; Secure; HttpOnly"} })
+			want := 200
+			if x.origin != "" && x.origin != own {
+				want = 403
+			}
+			if w := b.do(x.method, "/forts/one/api/auth"+x.path, x.origin, `{"email":"alice@example.com"}`); w.Code != want {
+				t.Errorf("answer: %d, want %d", w.Code, want)
+			}
+			b.plant(f, "alice") // whatever the answer did to it
+			c, err := a.Session(ctx, "one", http.Header{"Cookie": {b.header()}})
+			if err != nil || !strings.HasPrefix(c.Owner.UserID, "oidc:") || len(a.browsers) != 1 {
+				t.Errorf("Bob's session is gone: %+v, %v", c.Owner, err)
+			}
+			a.mu.Lock()
+			clear(a.browsers)
+			a.mu.Unlock()
+			nobody(t, a, b)
+		})
+	}
 }
 
 // TestSignOutSaysWhatFailed: here the session is over at once, also when the provider

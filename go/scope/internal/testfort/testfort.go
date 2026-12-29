@@ -55,6 +55,10 @@ type Fort struct {
 	Claims map[string]any
 	// Revoked are the refresh tokens that were ended at the provider.
 	Revoked []string
+	// AuthCookies are the Set-Cookie lines of the sign-in service, instead of its own.
+	AuthCookies []string
+	// PasswordSignIns are the requests to sign in with a password.
+	PasswordSignIns []Seen
 
 	down, noTokens bool // of the sign-in service
 }
@@ -195,14 +199,33 @@ func New(t *testing.T) *Fort {
 	mux.HandleFunc("POST /passport/v1/sign-in/email", func(w http.ResponseWriter, r *http.Request) {
 		var body struct{ Email string }
 		json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.PasswordSignIns = append(f.PasswordSignIns, Seen{Method: r.Method, Path: r.URL.RequestURI(), Bearer: r.Header.Get("Authorization"), Cookie: r.Header.Get("Cookie")})
+		cookies := f.AuthCookies
+		f.mu.Unlock()
 		name, _, _ := strings.Cut(body.Email, "@")
 		if name == "" {
 			http.Error(w, "wrong password", http.StatusUnauthorized)
 			return
 		}
 		w.Header().Add("Set-Cookie", "__Host-workfort_session=planted; Path=/; Secure")
-		w.Header().Add("Set-Cookie", f.SignIn(name)+"; Path=/; HttpOnly; SameSite=Lax")
+		if cookies == nil {
+			cookies = []string{f.SignIn(name) + "; Path=/; HttpOnly; SameSite=Lax"}
+		}
+		for _, c := range cookies {
+			w.Header().Add("Set-Cookie", c)
+		}
 		send(w, map[string]any{"user": map[string]any{"id": "user-" + user(name)}})
+	})
+	// Any other route may set cookies too.
+	mux.HandleFunc("/passport/v1/update-user", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		cookies := f.AuthCookies
+		f.mu.Unlock()
+		for _, c := range cookies {
+			w.Header().Add("Set-Cookie", c)
+		}
+		send(w, map[string]any{"status": true})
 	})
 	mux.HandleFunc("POST /passport/v1/sign-out", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

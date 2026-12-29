@@ -54,7 +54,9 @@ the one they belong to. Email and password at the fort's own sign-in service rem
   prefix, so that a sibling subdomain can't set them. No backend gets them or can set them, the sign-in service included.
 - **One login per browser:** signing in with OpenID Connect ends an earlier email and password login. The session cookie
   outlives its session (400 days): while a browser has it, a password login doesn't count, so none comes back when the
-  session ends. Only a new sign-in with email and password, or signing out, removes it.
+  session ends. Only a new sign-in with email and password, or signing out, removes it. Such a sign-in is a `POST` to the
+  sign-in service's `/v1/sign-in/email` from Scope's own page, answered with `better-auth.session_token` (or the same with
+  `__Secure-`). It goes out without the earlier login's cookies and token. No other answer of that service changes the login.
 - **The attempt** counts once and for 10 minutes, in the browser that began it. State, nonce, PKCE and the ID token's
   issuer, audience and expiry must fit; one for several audiences must name Scope's client as `azp`. Its signature isn't
   checked, as it comes from the token endpoint over TLS: never treat a token from a browser this way. The page to return to is a path on the same origin, else `/`.

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,6 +225,10 @@ func isPasswordCookie(name string) bool {
 	return strings.HasPrefix(name, "better-auth.")
 }
 
+func clearPassword(w http.ResponseWriter, name string) {
+	http.SetCookie(w, &http.Cookie{Name: name, Path: "/", MaxAge: -1, Secure: strings.HasPrefix(name, "__"), HttpOnly: true, SameSite: http.SameSiteLaxMode})
+}
+
 // endPassword ends the browser's session with the fort's own sign-in service, if it has
 // one, with the user's shells and streams, and takes its cookies away. An error means that
 // the service didn't confirm it.
@@ -233,7 +238,7 @@ func (s *Server) endPassword(w http.ResponseWriter, r *http.Request) error {
 	for _, c := range r.Cookies() {
 		if isPasswordCookie(c.Name) {
 			had = true
-			http.SetCookie(w, &http.Cookie{Name: c.Name, Path: "/", MaxAge: -1, Secure: strings.HasPrefix(c.Name, "__"), HttpOnly: true, SameSite: http.SameSiteLaxMode})
+			clearPassword(w, c.Name)
 		}
 	}
 	if !had {
@@ -255,42 +260,68 @@ func (s *Server) endPassword(w http.ResponseWriter, r *http.Request) error {
 	return a.verifier.SignOut(ctx, signIn, theirs.Get("Cookie"))
 }
 
-// passwordSwitch notices that the fort's own sign-in service signed a browser in that was
-// signed in with OpenID Connect before: from then on that login counts.
+// passwordSignIn is the one route of the fort's own sign-in service that signs a browser in
+// with a password.
+const passwordSignIn = "/v1/sign-in/email"
+
+// isPasswordSession is true for the exact names that the fort's own sign-in service gives
+// its session cookie: the second one over HTTPS.
+func isPasswordSession(name string) bool {
+	return name == domain.PasswordCookie || name == "__Secure-"+domain.PasswordCookie
+}
+
+// passwordSwitch waits for the answer to a password sign-in. If that signs the browser in,
+// the new login counts from then on, and nothing of an earlier one is left.
 type passwordSwitch struct {
 	http.ResponseWriter
-	switched func()
+	switched func(set []*http.Cookie)
 }
 
 func (p *passwordSwitch) Unwrap() http.ResponseWriter { return p.ResponseWriter }
 
 func (p *passwordSwitch) WriteHeader(status int) {
 	if status/100 == 2 && p.switched != nil {
-		for _, c := range (&http.Response{Header: p.Header()}).Cookies() {
-			if strings.HasSuffix(c.Name, domain.PasswordCookie) && c.Value != "" && c.MaxAge >= 0 {
-				p.switched()
-				p.switched = nil
-				break
-			}
+		set := (&http.Response{Header: p.Header()}).Cookies()
+		if slices.ContainsFunc(set, func(c *http.Cookie) bool {
+			return isPasswordSession(c.Name) && c.Value != "" && c.MaxAge >= 0 && (c.Expires.IsZero() || c.Expires.After(time.Now()))
+		}) {
+			p.switched(set)
+			p.switched = nil
 		}
 	}
 	p.ResponseWriter.WriteHeader(status)
 }
 
-// signInRequest prepares a request to the fort's own sign-in service. From a browser that
-// signed in with OpenID Connect that service doesn't get to see an earlier login of its
-// own, so a session in its answer is a new one.
-func (s *Server) signInRequest(w http.ResponseWriter, r *http.Request, fort string) (http.ResponseWriter, *http.Request) {
-	if s.Browser == nil || fort != s.Browser.fort || !s.Browser.marked(r.Header) {
+// signInRequest prepares a request to the fort's own sign-in service. Only a password
+// sign-in from our own page can change whose login counts. It goes out without any earlier
+// credentials, so a session in its answer is a new one. On any other route a browser that
+// signed in with OpenID Connect keeps that login, whatever cookies the answer sets, and the
+// service doesn't get to see an earlier login of its own.
+func (s *Server) signInRequest(w http.ResponseWriter, r *http.Request, fort string, t *domain.ProxyTarget) (http.ResponseWriter, *http.Request) {
+	if s.Browser == nil || fort != s.Browser.fort {
+		return w, r
+	}
+	signIn := r.Method == http.MethodPost && t.Path == passwordSignIn && s.ownPage(r)
+	if !signIn && !s.Browser.marked(r.Header) {
 		return w, r
 	}
 	bare := r.Clone(r.Context())
 	bare.Header.Del("Cookie")
-	return &passwordSwitch{w, func() {
+	if !signIn {
+		return w, bare
+	}
+	t.Bearer = "" // outgoing would put the earlier login's back on
+	return &passwordSwitch{w, func(set []*http.Cookie) {
 		if err := s.endBrowser(r); err != nil {
 			slog.Warn("the browser's earlier login may go on elsewhere", "error", err)
 		}
 		clearCookie(w, sessionName, r.Header)
+		// An earlier password login may be under the other name.
+		for _, c := range r.Cookies() {
+			if isPasswordCookie(c.Name) && !slices.ContainsFunc(set, func(n *http.Cookie) bool { return n.Name == c.Name }) {
+				clearPassword(w, c.Name)
+			}
+		}
 	}}, bare
 }
 

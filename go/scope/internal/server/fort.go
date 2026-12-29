@@ -163,7 +163,7 @@ func (s *Server) service(w http.ResponseWriter, r *http.Request, fort, rest stri
 	to, sent := w, r
 	if name == authService {
 		defer s.authRequest(r, fort, t.Path)()
-		to, sent = s.signInRequest(w, r, fort)
+		to, sent = s.signInRequest(w, r, fort, &t)
 	}
 	err := s.Proxy.Forward(to, sent, t)
 	if rec, ok := w.(*recorder); ok && rec.status == http.StatusUnauthorized {
