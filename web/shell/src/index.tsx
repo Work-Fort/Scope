@@ -14,6 +14,7 @@ import '@voidable/theme/skins/loft.css';
 import '@voidable/theme/skins/slab.css';
 import './global.css';
 import './access/access.css';
+import './storage/storage.css';
 import { loadAndroidHost } from './lib/android-host';
 import { startHost } from './lib/host';
 import { loadShellStorage } from './lib/shell-storage';
