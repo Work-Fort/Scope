@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-/** `GET /v1/storage/usage` of the services that store objects, through Scope's proxy. */
+/** `GET /v1/storage/usage` of the Fort's services, through Scope's proxy. */
 import { StorageUsageSchema, type StorageUsage } from '@workfort/proto';
 import type { ServiceInfo } from '../lib/api';
 import { decodeWire } from '../lib/wire';
-import { STORAGE_OWNERS, validUsage, type Answer, type NoAnswer } from './model';
+import { validUsage, type Answer, type NoAnswer } from './model';
 
 export const BUCKETS_PAGE = 10;
 const TIMEOUT_MS = 15_000;
@@ -50,16 +50,19 @@ export async function getUsage(fort: string, service: string, pageToken = ''): P
   }
 }
 
-/** Asks every storage owner once. A service that gives no answer is still in the list, with why. */
+/** The Fort's own services. A project's hosted service has no part in the Fort's storage. */
+export const fortWide = (services: readonly ServiceInfo[]) => services.filter((s) => !s.project_id);
+
+/**
+ * Asks each of the Fort's services once: discovery doesn't say which of them store
+ * objects. One that gives no answer is still in the list, with why.
+ */
 export function loadUsage(fort: string, services: readonly ServiceInfo[]): Promise<Answer[]> {
-  return Promise.all(STORAGE_OWNERS.map(async (owner): Promise<Answer> => {
-    // A project's hosted service can't answer for one of the Fort's own.
-    const listed = services.find((s) => s.name === owner.name && !s.project_id);
-    const answer = { service: owner.name, label: listed?.label || owner.label };
-    if (!listed) return { ...answer, failure: 'not_listed' };
-    if (!listed.connected) return { ...answer, failure: 'unreachable' };
+  return Promise.all(fortWide(services).map(async (s): Promise<Answer> => {
+    const answer = { service: s.name, label: s.label || s.name };
+    if (!s.connected) return { ...answer, failure: 'unreachable' };
     try {
-      return { ...answer, usage: await getUsage(fort, owner.name) };
+      return { ...answer, usage: await getUsage(fort, s.name) };
     } catch (e) {
       return { ...answer, failure: (e as UsageError).failure };
     }

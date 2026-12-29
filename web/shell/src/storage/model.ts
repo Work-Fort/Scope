@@ -11,26 +11,8 @@ import { humanBytes } from '../lib/download-format';
 /** Counts older than this are treated as stale, whatever the service says. */
 export const STALE_AFTER_MS = 24 * 60 * 60_000;
 
-export interface StorageOwner {
-  /** Name of the service, as in its manifest. */
-  name: string;
-  /** Used while the Fort doesn't list the service. */
-  label: string;
-  stores: string;
-}
-
-/** The services that own stored objects. Each object belongs to one of them. */
-export const STORAGE_OWNERS: readonly StorageOwner[] = [
-  { name: 'sharkfin', label: 'Chat', stores: 'Chat attachments' },
-  { name: 'factory', label: 'Factory', stores: 'Container images' },
-  { name: 'nexus', label: 'Nexus', stores: 'Job artifacts and drives' },
-  { name: 'flow', label: 'Flow', stores: 'Work item attachments' },
-  { name: 'combine', label: 'Combine', stores: 'Repositories and web bundles' },
-  { name: 'starport', label: 'Starport', stores: 'App databases and snapshots' },
-];
-
 /** Why a service gave no usable answer. */
-export type NoAnswer = 'not_listed' | 'unreachable' | 'not_served' | 'refused' | 'invalid';
+export type NoAnswer = 'unreachable' | 'not_served' | 'refused' | 'invalid';
 export interface Answer {
   service: string;
   label: string;
@@ -65,9 +47,8 @@ export const asOf = (u: StorageUsage): number => timestampMs(u.asOf!);
 const isStale = (u: StorageUsage, now: number) => now - asOf(u) > STALE_AFTER_MS;
 
 const FAILURES: Record<NoAnswer, string> = {
-  not_listed: 'isn’t among the Fort’s services that you can see',
   unreachable: 'can’t be reached',
-  not_served: 'doesn’t report its storage yet',
+  not_served: 'doesn’t report its storage',
   refused: 'didn’t let you read its storage',
   invalid: 'sent an answer that can’t be used',
 };

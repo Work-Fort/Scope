@@ -13,33 +13,33 @@ export const totals = (live: bigint, reclaimable = 0n, pendingGc = 0n, backup = 
   liveBytes: live, estimatedReclaimableBytes: reclaimable, pendingGcBytes: pendingGc, lockedBackupBytes: backup,
 });
 
-const channels = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({
-  kind: 'channel', id: `ch_${from + i}`, name: i + from === 0 ? 'design-reviews' : `channel-${from + i}`, liveBytes: 4n * GB - BigInt(from + i) * 100_000_000n,
+const folders = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({
+  kind: 'folder', id: `fo_${from + i}`, name: i + from === 0 ? 'design-reviews' : `folder-${from + i}`, liveBytes: 4n * GB - BigInt(from + i) * 100_000_000n,
 }));
 
 /** Every owner answers in full: 34 GB live. */
 export const complete = (): Record<string, JsonValue> => ({
-  sharkfin: report('sharkfin', { fortTotals: totals(14n * GB, 5n * GB, 300_000_000n, 20n * GB), visibleLiveBytes: 11n * GB, buckets: channels(0, 10), nextPageToken: 'page-2' }),
-  factory: report('factory', {
+  files: report('files', { fortTotals: totals(14n * GB, 5n * GB, 300_000_000n, 20n * GB), visibleLiveBytes: 11n * GB, buckets: folders(0, 10), nextPageToken: 'page-2' }),
+  images: report('images', {
     fortTotals: totals(12n * GB, 7n * GB, 1_200_000_000n, 0n),
     buckets: [{ kind: 'repo', id: 'repo_1', name: 'acme/storefront', liveBytes: 8n * GB, estimatedReclaimableBytes: 5n * GB }, { kind: 'repo', id: 'repo_2', liveBytes: 6n * GB }],
   }),
-  nexus: report('nexus', { fortTotals: totals(5n * GB, 2n * GB) }),
-  flow: report('flow', { fortTotals: totals(1n * GB) }),
-  combine: report('combine', { fortTotals: totals(2n * GB) }),
-  starport: report('starport', { fortTotals: totals(0n) }),
+  jobs: report('jobs', { fortTotals: totals(5n * GB, 2n * GB) }),
+  notes: report('notes', { fortTotals: totals(1n * GB) }),
+  code: report('code', { fortTotals: totals(2n * GB) }),
+  apps: report('apps', { fortTotals: totals(0n) }),
 });
-export const secondPage = () => report('sharkfin', { fortTotals: totals(14n * GB, 5n * GB, 300_000_000n, 20n * GB), buckets: channels(9, 4) });
+export const secondPage = () => report('files', { fortTotals: totals(14n * GB, 5n * GB, 300_000_000n, 20n * GB), buckets: folders(9, 4) });
 
-/** Nexus is down, Flow is still counting, Combine has no route, Starport isn't in the Fort. */
+/** Jobs is down, Notes is still counting, Code and Apps don't have the route. */
 export const partial = (): Record<string, JsonValue> => {
-  const { sharkfin, factory } = complete();
-  return { sharkfin, factory, flow: report('flow', { incomplete: true, incompleteReason: StorageIncompleteReason.COUNTING }) };
+  const { files, images } = complete();
+  return { files, images, notes: report('notes', { incomplete: true, incompleteReason: StorageIncompleteReason.COUNTING }) };
 };
 
-const LABELS: Record<string, string> = { sharkfin: 'Chat', factory: 'Factory', nexus: 'Nexus', flow: 'Flow', combine: 'Combine', starport: 'Starport' };
+const LABELS: Record<string, string> = { files: 'Files', images: 'Images', jobs: 'Jobs', notes: 'Notes', code: 'Code', apps: 'Apps' };
 export const entry = (name: string, over: object = {}) => ({
-  name, label: LABELS[name] ?? name, route: name === 'sharkfin' ? '/chat' : `/${name}`, connected: true, ui: name !== 'starport', display: 'nav', ...over,
+  name, label: LABELS[name] ?? name, route: `/${name}`, connected: true, ui: name !== 'apps', display: 'nav', ...over,
 });
 export const allEntries = () => Object.keys(LABELS).map((n) => entry(n));
-export const partialEntries = () => ['sharkfin', 'factory', 'flow', 'combine'].map((n) => entry(n)).concat(entry('nexus', { connected: false }));
+export const partialEntries = () => ['files', 'images', 'notes', 'code', 'apps'].map((n) => entry(n)).concat(entry('jobs', { connected: false }));

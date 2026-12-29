@@ -34,9 +34,9 @@ describe('Proto’s cases (contract-tests/storage_usage.json)', () => {
 
 describe('sums', () => {
   it('treat old counts as stale, but keep them', () => {
-    const at = (age: number) => addUp([answerOf('flow', report('flow', { fortTotals: totals(GB) }, NOW - age))], 'liveBytes', NOW);
+    const at = (age: number) => addUp([answerOf('notes', report('notes', { fortTotals: totals(GB) }, NOW - age))], 'liveBytes', NOW);
     expect(at(STALE_AFTER_MS)).toEqual({ bytes: GB, missing: [] });
-    expect(at(STALE_AFTER_MS + 1)).toMatchObject({ bytes: GB, missing: [{ service: 'flow', why: 'has only old counts' }] });
+    expect(at(STALE_AFTER_MS + 1)).toMatchObject({ bytes: GB, missing: [{ service: 'notes', why: 'has only old counts' }] });
   });
   it('show an unknown count as unknown, and only a known 0 as 0', () => {
     expect(bytesText(undefined)).toBe('Unknown');

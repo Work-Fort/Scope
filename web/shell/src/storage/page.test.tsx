@@ -51,7 +51,7 @@ describe('the Storage page', () => {
     expect(figure('backups')).toContain('20 GB');
     expect(root.querySelector('[data-incomplete], [data-incomplete-badge], [data-quota], void-progress')).toBeNull();
     expect(root.querySelector('[data-allowance]')!.textContent).toBe('No storage allowance is configured for this Fort.');
-    expect(row('starport').textContent).toContain('0 B');
+    expect(row('apps').textContent).toContain('0 B');
   });
 
   it('names what is missing instead of counting it as 0', async () => {
@@ -61,54 +61,55 @@ describe('the Storage page', () => {
     await until(() => expect(root.querySelector('[data-incomplete-badge]')).not.toBeNull());
     const gaps = Object.fromEntries([...root.querySelectorAll<HTMLElement>('[data-gap]')].map((e) => [e.dataset.gap, e.textContent]));
     expect(gaps).toEqual({
-      nexus: 'Nexus can’t be reached.',
-      flow: 'Flow is still counting.',
-      combine: 'Combine doesn’t report its storage yet.',
-      starport: 'Starport isn’t among the Fort’s services that you can see.',
+      jobs: 'Jobs can’t be reached.',
+      notes: 'Notes is still counting.',
     });
+    expect(root.querySelector('[data-silent]')!.textContent).toBe('Code and Apps don’t report storage. Anything stored there isn’t counted.');
     expect(figure('live')).toContain('26 GB known');
-    for (const name of ['nexus', 'flow', 'combine', 'starport']) {
+    for (const name of ['code', 'apps']) expect(row(name)).toBeNull();
+    for (const name of ['jobs', 'notes']) {
       expect(row(name).textContent).toContain('Unknown');
       expect(row(name).textContent).not.toContain('0 B');
     }
-    expect(calls.some((c) => c.startsWith('nexus') || c.startsWith('starport'))).toBe(false);
+    expect(calls.some((c) => c.startsWith('jobs'))).toBe(false);
   });
 
   it('never replaces a total that is withheld with what the viewer can see', async () => {
-    answers.sharkfin = report('sharkfin', { fortTotalsWithheld: true, visibleLiveBytes: 3n * GB, buckets: [{ kind: 'channel', id: 'c', name: 'mine', liveBytes: 3n * GB }] });
+    answers.files = report('files', { fortTotalsWithheld: true, visibleLiveBytes: 3n * GB, buckets: [{ kind: 'folder', id: 'c', name: 'mine', liveBytes: 3n * GB }] });
     setServices(allEntries());
     open();
     await until(() => expect(figure('live')).toContain('20 GB known'));
-    expect(root.querySelector('[data-gap="sharkfin"]')!.textContent).toBe('Chat doesn’t show you its total.');
-    expect(root.querySelector('[data-buckets="sharkfin"]')!.textContent).toContain('what you can see uses 3.0 GB');
+    expect(root.querySelector('[data-gap="files"]')!.textContent).toBe('Files doesn’t show you its total.');
+    expect(root.querySelector('[data-buckets="files"]')!.textContent).toContain('what you can see uses 3.0 GB');
   });
 
-  it('doesn’t take a project’s service for one of the Fort’s', async () => {
-    setServices([entry('flow'), entry('factory', { project_id: 'prj_1' })]);
+  it('leaves projects’ services out', async () => {
+    setServices([entry('notes'), entry('images', { project_id: 'prj_1' })]);
     open();
-    await until(() => expect(root.querySelector('[data-gap="factory"]')).not.toBeNull());
-    expect(calls.map((c) => c.split('?')[0])).toEqual(['flow']);
+    await until(() => expect(row('notes')).not.toBeNull());
+    expect(row('images')).toBeNull();
+    expect(calls.map((c) => c.split('?')[0])).toEqual(['notes']);
   });
 
   it('adds the next page of entries once each, without changing the total', async () => {
     setServices(allEntries());
     open();
-    await until(() => expect(root.querySelectorAll('[data-buckets="sharkfin"] tbody tr')).toHaveLength(10));
-    press('Show more of Chat');
+    await until(() => expect(root.querySelectorAll('[data-buckets="files"] tbody tr')).toHaveLength(10));
+    press('Show more of Files');
     // The second page repeats one entry of the first.
-    await until(() => expect(root.querySelectorAll('[data-buckets="sharkfin"] tbody tr')).toHaveLength(13));
+    await until(() => expect(root.querySelectorAll('[data-buckets="files"] tbody tr')).toHaveLength(13));
     expect(calls.at(-1)).toContain('page_token=page-2');
-    expect(root.querySelector('[aria-label="Show more of Chat"]')).toBeNull();
+    expect(root.querySelector('[aria-label="Show more of Files"]')).toBeNull();
     expect(figure('live')).toContain('34 GB');
   });
 
   it('opens a service’s own start, and offers nothing for one without an app', async () => {
     setServices(allEntries());
     const history = open();
-    await until(() => expect(row('sharkfin')).not.toBeNull());
-    expect(row('starport').querySelector('void-button')).toBeNull();
-    press('Open Chat');
-    await until(() => expect(history.get()).toBe('/forts/home/chat'));
+    await until(() => expect(row('files')).not.toBeNull());
+    expect(row('apps').querySelector('void-button')).toBeNull();
+    press('Open Files');
+    await until(() => expect(history.get()).toBe('/forts/home/files'));
     expect(vi.mocked(fetch).mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
   });
 });
@@ -134,8 +135,8 @@ describe('the allowance', () => {
     expect(root.querySelector('[data-allowance]')!.textContent).toContain('The real share may differ.');
   });
   it('gives no share when no live usage is known', async () => {
-    answers = { flow: report('flow', { incomplete: true }) };
-    expect(show(await load([entry('flow')]), 10n * GB)).toBeNull();
+    answers = { notes: report('notes', { incomplete: true }) };
+    expect(show(await load([entry('notes')]), 10n * GB)).toBeNull();
     expect(root.querySelector('void-progress')).toBeNull();
     expect(root.querySelector('[data-metric="live"]')!.textContent).toContain('Unknown');
   });

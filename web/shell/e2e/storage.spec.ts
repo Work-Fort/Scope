@@ -54,7 +54,7 @@ for (const theme of ['dark', 'light']) {
       await expect(page.locator('[data-metric="live"]')).toContainText('34 GB');
       await expect(page.locator('[data-allowance]')).toHaveText('No storage allowance is configured for this Fort.');
       await expect(page.locator('[data-incomplete], [data-quota]')).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Open Factory' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Open Images' })).toBeVisible();
       expect(await noSideways(page)).toBe(true);
       await shot(page, `complete-${theme}-${name}`);
       expect(writes).toEqual([]);
@@ -66,10 +66,11 @@ for (const theme of ['dark', 'light']) {
       await page.goto(PATH);
       await expect(page.locator('[data-incomplete-badge]')).toBeVisible();
       await expect(page.locator('[data-gap]')).toHaveText([
-        /Nexus can’t be reached/, /Flow is still counting/, /Combine doesn’t report/, /Starport isn’t among/,
+        /Notes is still counting/, /Jobs can’t be reached/,
       ]);
-      await expect(page.locator('[data-storage-service="nexus"]')).toContainText('Unknown');
-      await expect(page.locator('.storage-page')).not.toContainText(/\b0 B\b.*Nexus/);
+      await expect(page.locator('[data-silent]')).toContainText('Code and Apps don’t report storage.');
+      await expect(page.locator('[data-storage-service="jobs"]')).toContainText('Unknown');
+      await expect(page.locator('.storage-page')).not.toContainText(/\b0 B\b.*Jobs/);
       expect(await noSideways(page)).toBe(true);
       await shot(page, `incomplete-${theme}-${name}`);
     });
@@ -103,10 +104,10 @@ test('from the launcher to a service, with more entries on request', async ({ pa
   await page.getByRole('button', { name: /Open app launcher/ }).click();
   await page.locator('[data-action="storage"]').click();
   await expect(page).toHaveURL(new RegExp(`${PATH}$`));
-  const rows = page.locator('[data-buckets="sharkfin"] tbody tr');
+  const rows = page.locator('[data-buckets="files"] tbody tr');
   await expect(rows).toHaveCount(10);
-  await page.getByRole('button', { name: 'Show more of Chat' }).click();
+  await page.getByRole('button', { name: 'Show more of Files' }).click();
   await expect(rows).toHaveCount(13);
-  await page.getByRole('button', { name: 'Open Factory' }).click();
-  await expect(page).toHaveURL(new RegExp(`/forts/${FORT}/factory$`));
+  await page.getByRole('button', { name: 'Open Images' }).click();
+  await expect(page).toHaveURL(new RegExp(`/forts/${FORT}/images$`));
 });

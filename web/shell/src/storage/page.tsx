@@ -5,11 +5,13 @@ import { useNavigate, useParams } from '@solidjs/router';
 import type { StorageBucket } from '@workfort/proto';
 import { Button } from '../access/parts';
 import { services } from '../stores/services';
-import { getUsage, loadUsage, UsageError } from './api';
-import { addUp, asOf, bucketKey, bytesText, countOf, gap, quota, STORAGE_OWNERS, type Answer, type Metric, type Sum } from './model';
+import { fortWide, getUsage, loadUsage, UsageError } from './api';
+import { addUp, asOf, bucketKey, bytesText, countOf, gap, quota, type Answer, type Metric, type Sum } from './model';
 
 const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-const names = (sum: Sum) => sum.missing.map((m) => m.label).join(', ');
+/** The services by name while they are few; the notice above names them all. */
+const names = (sum: Sum) => (sum.missing.length > 4 ? `${sum.missing.length} services` : sum.missing.map((m) => m.label).join(', '));
+const list = new Intl.ListFormat('en', { type: 'conjunction' });
 
 const Figure: Component<{ metric: string; label: string; about: string; sum: Sum }> = (props) => (
   <void-figure data-metric={props.metric}>
@@ -115,6 +117,10 @@ export const StorageView: Component<StorageViewProps> = (props) => {
   const pending = sum('pendingGcBytes');
   const backups = sum('lockedBackupBytes');
   const partial = () => live().missing.length > 0;
+  // Discovery doesn't say who stores objects, so these may have nothing to report. They still aren't known to have none.
+  const silent = createMemo(() => props.answers.filter((a) => a.failure === 'not_served'));
+  const reporting = createMemo(() => props.answers.filter((a) => a.failure !== 'not_served'));
+  const gaps = () => live().missing.filter((m) => !silent().some((a) => a.service === m.service));
   const use = createMemo(() => quota(live().bytes, props.allowanceBytes));
   const share = () => `${partial() ? 'Known live usage' : 'Live usage'} is ${use()!.percent}% of the allowance of ${bytesText(use()!.allowance)}.`;
   const allowanceText = () => {
@@ -137,7 +143,12 @@ export const StorageView: Component<StorageViewProps> = (props) => {
           <void-alert-title>The Fort’s total is incomplete</void-alert-title>
           <void-alert-description>
             <ul class="storage-gaps">
-              <For each={live().missing}>{(m) => <li data-gap={m.service}><strong>{m.label}</strong> {m.why}.</li>}</For>
+              <For each={gaps()}>{(m) => <li data-gap={m.service}><strong>{m.label}</strong> {m.why}.</li>}</For>
+              <Show when={silent().length > 0}>
+                <li data-silent>
+                  <strong>{list.format(silent().map((a) => a.label))}</strong> {silent().length === 1 ? 'doesn’t' : 'don’t'} report storage. Anything stored there isn’t counted.
+                </li>
+              </Show>
             </ul>
           </void-alert-description>
         </void-alert>
@@ -170,6 +181,7 @@ export const StorageView: Component<StorageViewProps> = (props) => {
           <h2>By service</h2>
           <p>Each file counts once, for the service that keeps it. Nothing is deleted from this page: a service that offers cleanup has it in its own app, with a preview first.</p>
         </void-section-head>
+        <Show when={reporting().length > 0} fallback={<void-empty bordered size="sm"><h3>No service reports its storage yet</h3></void-empty>}>
         <void-table stack="60rem" aria-label="Storage by service">
           <table>
             <thead><tr>
@@ -177,7 +189,7 @@ export const StorageView: Component<StorageViewProps> = (props) => {
               <th data-align="end">Pending GC</th><th data-align="end">Locked backups</th><th>Counted</th><th data-stack="actions">App</th>
             </tr></thead>
             <tbody>
-              <For each={props.answers}>
+              <For each={reporting()}>
                 {(a) => {
                   const cell = (metric: Metric) => <td data-align="end">{bytesText(countOf(a, metric))}</td>;
                   const why = () => gap(a, 'liveBytes', props.now);
@@ -185,10 +197,7 @@ export const StorageView: Component<StorageViewProps> = (props) => {
                   return (
                     <tr data-storage-service={a.service}>
                       <td>
-                        <void-row-text>
-                          <span>{a.label}</span>
-                          <span data-void-type="caption">{STORAGE_OWNERS.find((o) => o.name === a.service)?.stores}</span>
-                        </void-row-text>
+                        {a.label}
                       </td>
                       {cell('liveBytes')}{cell('estimatedReclaimableBytes')}{cell('pendingGcBytes')}{cell('lockedBackupBytes')}
                       <td>
@@ -209,6 +218,7 @@ export const StorageView: Component<StorageViewProps> = (props) => {
             </tbody>
           </table>
         </void-table>
+        </Show>
       </void-section>
 
       <For each={props.answers.filter((a) => a.usage?.buckets.length)}>
@@ -235,10 +245,10 @@ export const StoragePage: Component = () => {
     setFound({ fort, answers, now: Date.now() });
     setBusy(false);
   };
-  // A string, so that the regular service poll only loads again when an owner came or went.
+  // A string, so that the regular service poll only loads again when a service came or went.
   const owners = createMemo(() => (services().length === 0 ? '' : JSON.stringify([
     params.fort,
-    ...STORAGE_OWNERS.map((o) => services().some((s) => s.name === o.name && !s.project_id && s.connected)),
+    ...fortWide(services()).map((s) => [s.name, s.connected]),
   ])));
   createEffect(owners, (key) => { if (key) void load(untrack(() => params.fort)); });
 
@@ -254,7 +264,7 @@ export const StoragePage: Component = () => {
       <void-page>
         <void-page-head flush>
           <h1>Storage</h1>
-          <p>What this Fort stores, by the service that keeps it.</p>
+          <p>What this Fort stores, in the services that you can see.</p>
           <void-actions>
             <Button size="sm" disabled={busy() || !current()} onPress={() => void load(params.fort)}>{busy() ? 'Loading…' : 'Refresh'}</Button>
           </void-actions>
