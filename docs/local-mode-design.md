@@ -146,15 +146,15 @@ approved mock-ups are in `docs/design/onboarding-wizard/` (`node docs/design/onb
 screens built from the real code are in `docs/design/onboarding-wizard/screenshots/app/`.
 
 **When it shows.** At `/`, only in the desktop app, when the user has no fort (the fort list is empty and the
-built-in `default` fort has no sign-in). Also, after "Start Local WorkFort", while the only fort is `local` and its
-setup is not finished, so a closed app resumes. Never on Android, in a browser, or when a fort exists. "Connect to a
-team fort…" opens today's way of adding a fort (`/forts/default`). A saved state `done` always wins: a finished
+built-in `default` fort has no sign-in). Also, after the container setup started, while the only fort is `local` and its
+setup is not finished, so a closed app resumes. Never on Android, in a browser, or when a fort exists. "Sign in to
+an Existing Fort" opens today's way of adding a fort (`/forts/default`). A saved state `done` always wins: a finished
 setup never comes back, whatever the fort list says. The desktop app's `/api/forts` lists the `local` fort whenever it
 has a stored session, next to `default` (`direct_forts` in `src-tauri/src/lib.rs`), so after setup a restart opens the
 last place in the local fort; with an unfinished setup it resumes the wizard.
 
 **Nothing runs before the click.** Opening the app reads the saved wizard state and does no port, socket or service
-scan. "Start Local WorkFort" starts, in the background and while the person is already on the provider screen:
+scan. "Run Locally" (or "Secure Start", when there is a choice) starts, in the background and while the person is already on the provider screen:
 `local_preflight` (a missing engine, too little disk (under 10 GB), an unsupported CPU or no free port block stop here
 with one screen and "Try again"), then `local_init` (or `local_start` when already initialized), then the sign-in of
 the local user (Pylon logs them in without a prompt). Boot progress arrives as `local://boot-progress` events. Scanning
@@ -162,7 +162,9 @@ for local model servers (`local_scan_llm_servers`) only runs when "Scan for loca
 
 | Screen | What it does |
 |---|---|
-| `welcome` | Emblem, "Start Local WorkFort", quiet "Connect to a team fort…". |
+| `welcome` | Emblem, "Run Locally", "New or Existing Fort". |
+| `local-choice` | Only when the app can also run without containers (`startQuickLocal` in the wizard's dependencies; no build has it yet). **Secure Start** is the container setup. **Quick Start** first asks, in a dialog, whether to use Secure Start instead. Without `startQuickLocal`, "Run Locally" starts the container setup directly. |
+| `fort-choice` | **Create a WorkFort Cloud Fort** opens `https://workfort.app` in the browser, a fixed address with nothing added; only the desktop app offers it, because of the mobile stores' rules. **Sign in to an Existing Fort** opens `/forts/default`. |
 | `provider` | One row per provider in `lib/onboarding/providers.ts` (OpenAI, Antigravity, Claude, GitHub Copilot, local or compatible model), then quiet "Skip for now". A row opens its next screen at once (#workfort-product#232, approved #workfort-product#246). GitHub Copilot has no API key, so its row opens `connect-copilot` directly, and it shows only when `kinds` of the login keeper in `local-stack.json` lists `github-copilot`. |
 | `connect-method` | For OpenAI, Antigravity and Claude: "How do you want to connect?" with **Subscription** (sign in with the ChatGPT, Google or Claude account) and **API key**. Subscription is offered only while its keeper is on and has its key: the auth keeper for ChatGPT, the login keeper for the other two. Without it the row opens `connect-key` directly. Local skips the question. |
 | `connect-chatgpt` | The ChatGPT subscription. Nothing is downloaded: "Continue with ChatGPT" creates the Hive account (`openai-chatgpt`), and the app signs in through the browser ([provider sign-in](frontend/provider-sign-in.md)). |

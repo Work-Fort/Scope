@@ -92,6 +92,9 @@ html[data-theme='light'] .wizard {
 .wizard__muted { color: var(--void-color-text-secondary); }
 .wizard__emblem { width: 6rem; height: 6rem; margin-bottom: var(--void-space-2); }
 .wizard__screen--center > void-button { margin-top: var(--void-space-3); }
+.wizard__start { display: flex; flex-direction: column; gap: var(--void-space-3); margin-top: var(--void-space-3); }
+.wizard__heading { display: flex; flex-direction: column; gap: var(--void-space-2); }
+.wizard__label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--void-space-2); }
 .wizard__quiet {
   color: var(--void-color-text-tertiary);
   font-size: var(--void-text-sm);
@@ -137,3 +140,6 @@ form.wizard__screen > void-button { align-self: stretch; }
 .wizard__link { color: var(--void-color-text-link, var(--void-color-accent, currentColor)); overflow-wrap: anywhere; }
 .wizard__code { font-family: var(--void-font-mono, monospace); font-size: var(--void-text-lg, 1.25rem); letter-spacing: 0.08em; }
 .wizard__select { overflow-wrap: anywhere; user-select: all; font-family: var(--void-font-mono, monospace); }
+
+/* The two answers rarely fit side by side in the small dialog: always stacked, the main one on top. */
+.wizard void-dialog-actions { flex-direction: column; align-items: stretch; }

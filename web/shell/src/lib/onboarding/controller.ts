@@ -4,7 +4,7 @@
  * tests drive it with fakes.
  *
  * Rules the code keeps (see `docs/design/onboarding-wizard/`):
- * - Nothing runs before "Start Local WorkFort"; scanning for local servers only
+ * - Nothing runs before "Run Locally" or "Secure Start"; scanning for local servers only
  *   runs when {@link WizardController.scan} is called (a click).
  * - A key lives in memory only, in {@link WizardController.pending}, until
  *   Flow has it. It is never part of {@link WizardState}, the saved wizard
@@ -61,6 +61,8 @@ import {
 
 export type Screen =
   | 'welcome'
+  | 'local-choice'
+  | 'fort-choice'
   | 'provider'
   | 'connect-method'
   | 'connect-key'
@@ -86,7 +88,7 @@ export const MIN_DISK_BYTES = 10 * 2 ** 30;
 /** The saved wizard state. Holds no secret: only where the person got to. */
 export interface PersistedWizardState {
   version: 1;
-  /** "Start Local WorkFort" was clicked. */
+  /** The container setup was started ("Run Locally" or "Secure Start"). */
   started: boolean;
   providerSaved: boolean;
   skipped: boolean;
@@ -126,6 +128,10 @@ export interface WizardDeps {
   openNewProject(): void;
   /** Today's way of adding a fort. */
   openTeamFort(): void;
+  /** Starts WorkFort without containers. Absent while this app cannot do that: "Run Locally" then offers no choice. */
+  startQuickLocal?: () => void;
+  /** Opens the page that creates a WorkFort Cloud Fort. Absent where a store forbids offering accounts. */
+  openCloudCreate?: () => void;
   /** `local_status`: which keepers this install has. */
   localStatus(): Promise<LocalStatus>;
   /** `local_download_tools` for `antigravity`, `claude` or `github_copilot`. */
@@ -163,6 +169,8 @@ export interface WizardState {
   screen: Screen;
   direction: Direction;
   canGoBack: boolean;
+  /** `fort-choice` offers a new WorkFort Cloud Fort. */
+  cloudCreate: boolean;
   stack: StackPhase;
   /** 0 to 100. */
   progress: number;
@@ -228,6 +236,8 @@ function message(err: unknown): string {
 }
 
 const FAILURE_SCREENS: readonly Screen[] = ['fix-engine', 'fix-network'];
+/** The screens before the setup: how and where to run WorkFort. */
+const CHOICE_SCREENS: readonly Screen[] = ['welcome', 'local-choice', 'fort-choice'];
 
 export class WizardController {
   private s: WizardState = {
@@ -236,6 +246,7 @@ export class WizardController {
     screen: 'welcome',
     direction: 'forward',
     canGoBack: false,
+    cloudCreate: false,
     stack: 'idle',
     progress: 0,
     detail: '',
@@ -278,7 +289,9 @@ export class WizardController {
   /** The connection of a subscription that is under way. */
   private program: ProgramRun | null = null;
 
-  constructor(private readonly deps: WizardDeps) {}
+  constructor(private readonly deps: WizardDeps) {
+    this.s.cloudCreate = !!deps.openCloudCreate;
+  }
 
   get state(): WizardState {
     return this.s;
@@ -383,9 +396,15 @@ export class WizardController {
     void this.boot();
   }
 
-  /** "Start Local WorkFort": the first thing that runs. */
+  /** "Run Locally": asks how, but only when there is a choice. */
+  runLocally(): void {
+    if (this.deps.startQuickLocal) this.go('local-choice');
+    else this.startLocal();
+  }
+
+  /** "Secure Start", in containers: the first thing that runs. */
   startLocal(): void {
-    if (this.s.screen !== 'welcome' && this.started) return;
+    if (!CHOICE_SCREENS.includes(this.s.screen) && this.started) return;
     this.go('provider');
     if (this.started) return;
     this.started = true;
@@ -394,6 +413,22 @@ export class WizardController {
     void this.boot();
   }
 
+  /** "Continue with Quick Start", without containers. */
+  startQuick(): void {
+    this.deps.startQuickLocal?.();
+  }
+
+  /** "New or Existing Fort". */
+  chooseFort(): void {
+    this.go('fort-choice');
+  }
+
+  /** "Create a WorkFort Cloud Fort". */
+  createCloudFort(): void {
+    this.deps.openCloudCreate?.();
+  }
+
+  /** "Sign in to an Existing Fort". */
   teamFort(): void {
     this.deps.openTeamFort();
   }
@@ -459,7 +494,7 @@ export class WizardController {
     if (this.disposed) return;
     const screen: Screen = f.blocker ? 'fix-engine' : 'fix-network';
     if (!FAILURE_SCREENS.includes(this.s.screen) && this.s.screen !== 'proxy') {
-      this.resumeScreen = ['starting', 'ready', 'welcome'].includes(this.s.screen) ? 'provider' : this.s.screen;
+      this.resumeScreen = ['starting', 'ready', ...CHOICE_SCREENS].includes(this.s.screen) ? 'provider' : this.s.screen;
     }
     this.deferred = null;
     this.set({
@@ -1347,7 +1382,7 @@ export class WizardController {
   private snapshot(): PersistedWizardState {
     const screen = this.s.screen;
     const step: PersistedWizardState['step'] =
-      screen === 'welcome' ? 'welcome' : screen === 'ready' ? 'ready' : 'provider';
+      CHOICE_SCREENS.includes(screen) ? 'welcome' : screen === 'ready' ? 'ready' : 'provider';
     return {
       version: 1,
       started: this.started,

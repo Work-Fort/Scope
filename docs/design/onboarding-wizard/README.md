@@ -2,6 +2,10 @@
 
 Static mock-ups for Kaz to approve the look. No app code, fake data, no network requests.
 
+The first screens have changed since: the app now has "Run Locally" and "New or Existing Fort" on `welcome`, and the
+screens `local-choice` and `fort-choice` (see [local mode](../../local-mode-design.md#ui)). The mock-ups still show the
+old `welcome`.
+
 ## See it move
 
 Needs `pnpm install` once in `web/shell` (for `@voidable/ui`, `@voidable/theme` and Playwright). From the repo root:
