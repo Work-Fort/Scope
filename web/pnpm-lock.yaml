@@ -26,20 +26,20 @@ importers:
         specifier: ^2.0.5
         version: 2.0.5(solid-js@2.0.5)
       '@voidable/highlight':
-        specifier: 0.75.0
-        version: 0.75.0(@voidable/ui@0.75.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)
+        specifier: 0.75.1
+        version: 0.75.1(@voidable/ui@0.75.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)
       '@voidable/theme':
-        specifier: 0.75.0
-        version: 0.75.0
+        specifier: 0.75.1
+        version: 0.75.1
       '@voidable/ui':
-        specifier: 0.75.0
-        version: 0.75.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
+        specifier: 0.75.1
+        version: 0.75.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       '@workfort/proto':
         specifier: ^0.140.0
         version: 0.140.0
       '@workfort/ui':
         specifier: 0.68.1
-        version: 0.68.1(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.75.0)(@voidable/ui@0.75.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)
+        version: 0.68.1(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.75.1)(@voidable/ui@0.75.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)
       age-encryption:
         specifier: 0.3.1
         version: 0.3.1
@@ -891,17 +891,17 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@voidable/highlight@0.75.0':
-    resolution: {integrity: sha512-BZHbPf2/Dj/kUQgY/4Ssxjo/P1b/1InYlH4cjeDSr1cKUnTulpNzUL7Sy0tVDNuNdA6uxO4w3xOOuvlu+BxdQw==}
+  '@voidable/highlight@0.75.1':
+    resolution: {integrity: sha512-Rvpu13MCWAF4Xuc7ozIvxvB8a8cCBlqsTSw9F8zgXTm/LXOxhFUt12F4lRbkXt4wDxClVS/XgRiSfdn6EPeOdg==}
     peerDependencies:
-      '@voidable/ui': 0.75.0
+      '@voidable/ui': 0.75.1
       lit: ^3.3.0
 
-  '@voidable/theme@0.75.0':
-    resolution: {integrity: sha512-cinU3AhXTpcNmAUqOqfbq1QtWfbjyugeCWTLz9xPh6/eQgMh9LtfyBNMrOTWvyYr8nD/XtRdqzTMuixjhC7Ztg==}
+  '@voidable/theme@0.75.1':
+    resolution: {integrity: sha512-ADp367oVDGtaJv5BCkHL4Hl4ttwjht9y6cYN413ChH614Z4xSFhWFZ2AdMwa4WxV82fqxmWzi4rOPGwB0LNGdg==}
 
-  '@voidable/ui@0.75.0':
-    resolution: {integrity: sha512-fkDJCVBeHoJNcG2cbtMSvHYqUd9GG6KjynZyIxc3+hPTt1d5tsjn4kYuqnr/NT+y5N1SMjhJdCo7HueKAN3k0Q==}
+  '@voidable/ui@0.75.1':
+    resolution: {integrity: sha512-p/f78eroI9K2uLdZTXDucD91ct0Yv87DS5bEGlE+1TqtRad8Om7LsTaxC8/0a0CyW59FyRHuFVMYuMEFAwNt6w==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/forms': '>=19'
@@ -2515,16 +2515,16 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@voidable/highlight@0.75.0(@voidable/ui@0.75.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)':
+  '@voidable/highlight@0.75.1(@voidable/ui@0.75.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)':
     dependencies:
       '@shikijs/engine-javascript': 4.8.2
       '@shikijs/vscode-textmate': 10.1.0
-      '@voidable/ui': 0.75.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
+      '@voidable/ui': 0.75.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       lit: 3.3.2
 
-  '@voidable/theme@0.75.0': {}
+  '@voidable/theme@0.75.1': {}
 
-  '@voidable/ui@0.75.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))':
+  '@voidable/ui@0.75.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))':
     dependencies:
       lit: 3.3.2
     optionalDependencies:
@@ -2604,12 +2604,12 @@ snapshots:
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 
-  '@workfort/ui@0.68.1(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.75.0)(@voidable/ui@0.75.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)':
+  '@workfort/ui@0.68.1(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.75.1)(@voidable/ui@0.75.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
       '@solidjs/web': 2.0.5(solid-js@2.0.5)
-      '@voidable/theme': 0.75.0
-      '@voidable/ui': 0.75.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
+      '@voidable/theme': 0.75.1
+      '@voidable/ui': 0.75.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       '@workfort/proto': 0.137.0
       lit: 3.3.2
       solid-js: 2.0.5
