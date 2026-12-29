@@ -13,6 +13,7 @@ const navigate = vi.fn();
 const deps = () => createWizardDeps({ navigate, location: () => ({ pathname: '/', search: '?token=SECRET' }) });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   host.desktop = true;
   vi.clearAllMocks();
 });
@@ -32,5 +33,30 @@ describe('the first choices in the app', () => {
     expect(deps().startQuickLocal).toBeUndefined();
     deps().openTeamFort();
     expect(navigate).toHaveBeenCalledWith('/forts/default');
+  });
+});
+
+describe('setting up a project', () => {
+  const answer = (services: unknown[]) =>
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ fort: 'local', services, conflicts: [] })));
+  const flow = { name: 'flow', label: 'Flow', route: '/work', ui: true, connected: true };
+
+  it('opens Flow at the route the local fort gives it', async () => {
+    answer([{ ...flow, name: 'hive', route: '/hive' }, flow]);
+    await deps().openNewProject();
+    expect(fetch).toHaveBeenCalledWith('/forts/local/api/services');
+    expect(navigate.mock.calls).toEqual([['/forts/local/work']]);
+  });
+
+  it('opens the fort when Flow has no page', async () => {
+    answer([{ ...flow, ui: false }]);
+    await deps().openNewProject();
+    expect(navigate.mock.calls).toEqual([['/forts/local']]);
+  });
+
+  it("opens the fort when its services can't be read", async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 502 })));
+    await deps().openNewProject();
+    expect(navigate.mock.calls).toEqual([['/forts/local']]);
   });
 });

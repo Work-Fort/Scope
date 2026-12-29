@@ -174,7 +174,7 @@ function build(
     completeOnboarding: async () => {},
     openFort: () => {},
     openGeneral: () => {},
-    openNewProject: () => {},
+    openNewProject: async () => {},
     openTeamFort: () => {},
     localStatus: typeof status === 'function' ? status : async () => status,
     downloadTools: async (kind) => (w.calls.push(`download:${kind}`), tools({}, { claude: ['claude', 'claude-agent-acp'], antigravity: ['agy'], github_copilot: ['copilot'] }[kind])),

@@ -62,9 +62,6 @@ const AppLauncher: Component = () => {
     return `Open app launcher, ${total} open ${total === 1 ? 'action' : 'actions'}`;
   };
 
-  // Flow carries out the setup of a project, and Hive holds it.
-  const canSetUpProjects = () => ['flow', 'hive'].every((name) => services().some((s) => s.enabled && s.name === name));
-
   const isActive = (svc: ServiceInfo) => isAppPath(svc, location.pathname);
 
   const handleOpen = () => {
@@ -102,11 +99,6 @@ const AppLauncher: Component = () => {
     if (!location.pathname.endsWith('/apps')) {
       navigate(`/forts/${params.fort}/apps`);
     }
-  };
-
-  const handleNewProject = () => {
-    onFlush(() => setOpen(false));
-    if (!location.pathname.endsWith('/projects/new')) navigate(`/forts/${params.fort}/projects/new`);
   };
 
   const handleStatusClick = () => {
@@ -278,14 +270,6 @@ const AppLauncher: Component = () => {
         </Show>
 
         <div class="app-launcher__footer">
-          <Show when={canSetUpProjects()}>
-            <button type="button" class="app-launcher__footer-btn" onClick={handleNewProject} data-action="new-project">
-              <span>New project</span>
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="6 3.5 10.5 8 6 12.5" />
-              </svg>
-            </button>
-          </Show>
           <button
             type="button"
             class="app-launcher__footer-btn"

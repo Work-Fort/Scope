@@ -203,7 +203,7 @@ func TestReleaseParity(t *testing.T) {
 		// A notification that drops in may be in the way for a moment.
 		d.wait(t, name+" in the menu", 40*time.Second, func() bool {
 			all := d.screen()
-			if n, ok := find(all, named(`(Online )?`+name+`(,.*)?`)); ok && strings.Contains(text(all), "New project") {
+			if n, ok := find(all, named(`(Online )?`+name+`(,.*)?`)); ok && strings.Contains(text(all), "Service status") {
 				d.tapNode(n)
 				return true
 			}
