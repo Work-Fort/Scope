@@ -45,8 +45,8 @@ describe('App launcher icons', () => {
   it('gives Combine its git-branch icon instead of the generic grid', () => {
     const icon = iconOf('Combine');
     expect(icon.getAttribute('data-icon')).toBe('git-branch');
-    expect(icon.querySelectorAll('circle')).toHaveLength(2);
-    expect(icon.querySelector('path')).not.toBeNull();
+    expect(icon.querySelectorAll('circle')).toHaveLength(3);
+    expect(icon.querySelectorAll('path')).toHaveLength(2);
     expect(icon.querySelector('rect')).toBeNull();
   });
 
@@ -64,6 +64,15 @@ describe('App launcher icons', () => {
     flush();
     expect(iconOf('Combine').getAttribute('data-icon')).toBe('gauge');
     expect(iconOf('Mystery').getAttribute('data-icon')).toBe('workflow');
+  });
+
+  it('draws the package icon for a service that names it', () => {
+    setServices([{ ...service('mystery', 'Mystery'), icon: 'package' }]);
+    flush();
+    const icon = iconOf('Mystery');
+    expect(icon.getAttribute('data-icon')).toBe('package');
+    expect(icon.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(icon.querySelectorAll('path')).toHaveLength(5);
   });
 
   it('shows the grid for keys it does not know, and never markup or a URL', () => {

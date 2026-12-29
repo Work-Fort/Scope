@@ -125,7 +125,7 @@ Do not return `503` for a healthy API-only service: Pylon's prober rejects it an
 | `icon` | A symbolic key, never markup or a URL | The service's icon in the 9-dot menu |
 
 - Only fort-wide services may claim a prefix. When two claim the same one, Scope asks neither, also while one of them is disconnected.
-- Icon keys Scope knows: `gauge`, `git-branch`, `hexagon`, `message-circle`, `network`, `server`, `shield`, `workflow`. Any other key shows the generic grid.
+- Icon keys Scope knows: `gauge`, `git-branch`, `hexagon`, `message-circle`, `network`, `package`, `server`, `shield`, `workflow`. Any other key shows the generic grid.
 
 ### Slash commands
 

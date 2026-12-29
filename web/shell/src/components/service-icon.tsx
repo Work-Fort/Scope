@@ -11,10 +11,11 @@ const ICONS: Readonly<Record<string, () => JSX.Element>> = {
     <line x1="13.1" y1="12.9" x2="16" y2="10" />,
   ],
   'git-branch': () => [
-    <line x1="6" y1="3" x2="6" y2="15" />,
-    <circle cx="18" cy="6" r="3" />,
-    <circle cx="6" cy="18" r="3" />,
-    <path d="M18 9a9 9 0 0 1-9 9" />,
+    <circle cx="7" cy="18" r="2" />,
+    <circle cx="7" cy="6" r="2" />,
+    <circle cx="17" cy="6" r="2" />,
+    <path d="M7 8v8" />,
+    <path d="M7 12h8a2 2 0 0 0 2 -2v-2" />,
   ],
   hexagon: () => [
     <polygon points="12 2.5 20 7 20 17 12 21.5 4 17 4 7" />,
@@ -30,6 +31,13 @@ const ICONS: Readonly<Record<string, () => JSX.Element>> = {
     <line x1="10.7" y1="7.2" x2="6.8" y2="15.8" />,
     <line x1="13.3" y1="7.2" x2="17.2" y2="15.8" />,
     <line x1="8" y1="18" x2="16" y2="18" />,
+  ],
+  package: () => [
+    <path d="M12 3l8 4.5l0 9l-8 4.5l-8 -4.5l0 -9l8 -4.5" />,
+    <path d="M12 12l8 -4.5" />,
+    <path d="M12 12l0 9" />,
+    <path d="M12 12l-8 -4.5" />,
+    <path d="M16 5.25l-8 4.5" />,
   ],
   server: () => [
     <rect x="3" y="4" width="18" height="7" rx="1.5" />,
