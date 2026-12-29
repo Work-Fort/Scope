@@ -177,6 +177,21 @@ func CheckEndpoint(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
+// fortAddress takes what a user enters for a fort: a host name, which means https, or a
+// URL that CheckEndpoint accepts.
+func fortAddress(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("not a valid address")
+	}
+	u.Host = strings.ToLower(u.Host)
+	return CheckEndpoint(u.String())
+}
+
 // discoverFort reads a fort's sign-in configuration from Pylon's
 // GET /api/discovery, and the provider's endpoints.
 func (c *Client) discoverFort(ctx context.Context, fortURL, redirect string) (Config, Provider, error) {
@@ -251,7 +266,7 @@ func (c *Client) tokens(ctx context.Context, endpoint, secret string, form url.V
 
 // Begin looks a fort up and prepares a sign-in to it.
 func (c *Client) Begin(ctx context.Context, fortURL, redirect string) (domain.Login, error) {
-	base, err := CheckEndpoint(fortURL)
+	base, err := fortAddress(fortURL)
 	if err != nil {
 		return domain.Login{}, fmt.Errorf("fort address: %w", err)
 	}
