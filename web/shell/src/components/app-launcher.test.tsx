@@ -22,10 +22,10 @@ describe('App launcher icons', () => {
 
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
-    setServices([service('combine', 'Combine'), service('mystery', 'Mystery')]);
+    setServices([{ ...service('beacon', 'Beacon'), icon: 'git-branch' }, service('mystery', 'Mystery')]);
     const root = document.createElement('div');
     document.body.append(root);
-    ({ dispose } = renderAtRoute('/forts/home/combine', () => <AppLauncher />, root));
+    ({ dispose } = renderAtRoute('/forts/home/beacon', () => <AppLauncher />, root));
   });
 
   afterEach(() => {
@@ -42,27 +42,32 @@ describe('App launcher icons', () => {
     return tile.querySelector('.app-launcher__icon > svg')!;
   };
 
-  it('gives Combine its git-branch icon instead of the generic grid', () => {
-    const icon = iconOf('Combine');
+  it('draws the icon a service names instead of the generic grid', () => {
+    const icon = iconOf('Beacon');
     expect(icon.getAttribute('data-icon')).toBe('git-branch');
     expect(icon.querySelectorAll('circle')).toHaveLength(2);
     expect(icon.querySelector('path')).not.toBeNull();
     expect(icon.querySelector('rect')).toBeNull();
   });
 
-  it('falls back to the four-square grid for unknown services', () => {
+  it('falls back to the four-square grid for services that name none, whatever their name', () => {
     const icon = iconOf('Mystery');
     expect(icon.getAttribute('data-icon')).toBe('generic');
     expect(icon.querySelectorAll('rect')).toHaveLength(4);
+    // Names Scope once guessed an icon from.
+    const once = ['chat', 'sharkfin', 'nexus', 'agents', 'hive', 'combine', 'auth', 'passport'];
+    setServices(once.map((name) => service(name, name)));
+    flush();
+    for (const name of once) expect(iconOf(name).getAttribute('data-icon')).toBe('generic');
   });
 
   it('shows the icon a service names, whatever its name', () => {
     setServices([
-      { ...service('combine', 'Combine'), icon: 'gauge' },
+      { ...service('beacon', 'Beacon'), icon: 'gauge' },
       { ...service('mystery', 'Mystery'), icon: 'workflow' },
     ]);
     flush();
-    expect(iconOf('Combine').getAttribute('data-icon')).toBe('gauge');
+    expect(iconOf('Beacon').getAttribute('data-icon')).toBe('gauge');
     expect(iconOf('Mystery').getAttribute('data-icon')).toBe('workflow');
   });
 
@@ -72,10 +77,6 @@ describe('App launcher icons', () => {
       flush();
       expect(iconOf('Mystery').getAttribute('data-icon')).toBe('generic');
     }
-    // A known service with a newer key than Scope's doesn't get a guessed icon.
-    setServices([{ ...service('combine', 'Combine'), icon: 'no-such-icon' }]);
-    flush();
-    expect(iconOf('Combine').getAttribute('data-icon')).toBe('generic');
   });
 });
 

@@ -45,21 +45,9 @@ const ICONS: Readonly<Record<string, () => JSX.Element>> = {
   ],
 };
 
-/** The icon of a service that names none, by its name: until every service declares its own. */
-function iconByName(svc: Pick<ServiceInfo, 'name' | 'route'>): string | undefined {
-  const name = `${svc.name} ${svc.route}`.toLowerCase();
-  const has = (...words: string[]) => words.some((word) => name.includes(word));
-  if (has('chat', 'sharkfin')) return 'message-circle';
-  if (has('nexus', 'agent')) return 'network';
-  if (has('hive')) return 'hexagon';
-  if (has('combine')) return 'git-branch';
-  if (has('auth', 'passport')) return 'shield';
-  return undefined;
-}
-
-/** A service's icon in the launcher; the generic grid for a key Scope doesn't know. */
-const ServiceIcon: Component<{ service: Pick<ServiceInfo, 'name' | 'route' | 'icon'> }> = (props) => {
-  const key = () => props.service.icon ?? iconByName(props.service) ?? '';
+/** A service's icon in the launcher; the generic grid without a key that Scope knows. */
+const ServiceIcon: Component<{ service: Pick<ServiceInfo, 'icon'> }> = (props) => {
+  const key = () => props.service.icon ?? '';
   return <>{Object.hasOwn(ICONS, key()) ? (
     <svg
       width="20"

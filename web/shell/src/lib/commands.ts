@@ -1,18 +1,4 @@
-import type { DescMessage } from '@bufbuild/protobuf';
-import {
-  AgentRecordSchema,
-  JobSchema,
-  ListPoolsResponseSchema,
-  MilestoneSchema,
-  PullRequestSchema,
-  QuotaPoolSchema,
-  QuotaWindowSchema,
-  SlashCommandAnswerSchema,
-  VmSchema,
-  WorkItemRowSchema,
-  type SlashCommandAnswer,
-  type WorkItemRow,
-} from '@workfort/proto';
+import { SlashCommandAnswerSchema, type SlashCommandAnswer } from '@workfort/proto';
 import type { ServiceInfo } from './api';
 import {
   abortError,
@@ -20,7 +6,6 @@ import {
   entityRoute,
   fortServices,
   navigateEntity,
-  resolveEntities,
 } from './entities';
 import { fortName, services, subscribeServices } from '../stores/services';
 import {
@@ -52,7 +37,7 @@ import {
   type ParsedCatalog,
 } from './app-catalog';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from './version';
-import { decodeEach, decodeWire, listEntries, wireObject } from './wire';
+import { decodeWire } from './wire';
 
 /**
  * Host slash-command bridge exposed to service remotes as `window.__WORKFORT_COMMANDS__`.
@@ -60,17 +45,17 @@ import { decodeEach, decodeWire, listEntries, wireObject } from './wire';
  * Remotes with a composer (Sharkfin) list, complete and run WorkFort slash
  * commands through Scope. Scope owns the registry and gates each command on
  * its owning service being connected in the fort; results are typed so the
- * caller renders them (quota card, markdown, navigation).
+ * caller renders them (markdown, navigation).
  *
- * Besides the built-in commands, services can declare their own in a
- * manifest (`commands_path`, see `command-manifests.ts`). Every service
+ * Scope itself only has its core commands (`/help`, `/armory`). Services
+ * declare theirs in a manifest (`commands_path`, see `command-manifests.ts`). Every service
  * command is invocable as `/<service>:<name>`; the bare `/<name>` only when no
  * core command and no other service claims it.
  *
  * Installed at startup, before remotes mount, on desktop, Android and the web.
  */
 export interface SlashCommandDescriptor {
-  /** What to invoke: a bare name (`quotas`) or `<service>:<name>` when the bare name collides. */
+  /** What to invoke: a bare name (`status`) or `<service>:<name>` when the bare name collides. */
   name: string;
   description: string;
   usage?: string;
@@ -93,16 +78,6 @@ export interface SlashCommandContext {
 export type SlashCommandErrorCode = 'unavailable' | 'forbidden' | 'invalid' | 'not_found' | 'failed';
 
 export type SlashCommandResult =
-  | {
-      ok: true;
-      kind: 'quotas';
-      title: string;
-      route?: string;
-      fetchedAt: string;
-      data: unknown;
-      markdown?: string;
-      shareable?: boolean;
-    }
   | ArmoryResult
   | {
       ok: true;
@@ -171,8 +146,6 @@ type Failure = Extract<SlashCommandResult, { ok: false }>;
 
 interface CommandDef {
   descriptor: SlashCommandDescriptor;
-  /** Whether the command is listed for the fort's services. */
-  available(list: ServiceInfo[]): boolean;
   complete?(query: string, fort: string, signal: AbortSignal | undefined): Promise<SlashCommandCompletion[]>;
   execute(args: string, fort: string, list: ServiceInfo[], signal: AbortSignal | undefined): Promise<SlashCommandResult>;
 }
@@ -187,557 +160,19 @@ function resolveFort(fort: unknown): string {
   return (typeof fort === 'string' ? fort.trim() : '') || activeFort();
 }
 
-function apiBase(fort: string, service: string): string {
-  return `/forts/${encodeURIComponent(fort)}/api/${encodeURIComponent(service)}/v1`;
-}
-
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw abortError(signal);
 }
 
-function httpFailure(status: number, label: string): Failure {
-  if (status === 401 || status === 403) return fail('forbidden', `You do not have access to ${label}.`);
-  if (status === 502 || status === 503 || status === 504) return fail('unavailable', `${label} is unavailable right now.`);
-  return fail('failed', `${label} request failed (HTTP ${status}).`);
-}
-
-/** GETs JSON; returns the body or a typed failure. Rethrows only aborts. */
-async function getJson(
-  url: string,
-  label: string,
-  signal: AbortSignal | undefined,
-): Promise<{ ok: true; body: unknown } | Failure> {
-  let res: Response;
-  try {
-    res = await window.fetch(url, { signal });
-  } catch (err) {
-    if (signal?.aborted) throw abortError(signal);
-    return fail('failed', `${label} request failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (!res.ok) return httpFailure(res.status, label);
-  try {
-    return { ok: true, body: await res.json() };
-  } catch {
-    if (signal?.aborted) throw abortError(signal);
-    return fail('failed', `${label} returned an invalid response.`);
-  }
-}
-
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
-
-const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
-
-/**
- * A time in Unix milliseconds as ISO 8601 UTC. 0 and anything before it is
- * "no time": idle Supply Depot windows report `resetsAt: 0`, which is not 1970.
- */
-function isoUtc(value: bigint | undefined): string | undefined {
-  if (value === undefined || value <= 0n) return undefined;
-  const time = new Date(Number(value));
-  return Number.isNaN(time.getTime()) ? undefined : time.toISOString();
-}
-
-// --- /quotas -------------------------------------------------------------
-
-function formatPercent(value: number | undefined): string | undefined {
-  if (value === undefined || !Number.isFinite(value)) return undefined;
-  return `${Math.round(value * 10) / 10}%`;
-}
-
-/** Plain markdown summary of a Supply Depot `/v1/pools` response, readable in CLI/MCP. */
-export function quotasMarkdown(data: unknown): string {
-  const lines = ['**Subscription quotas**'];
-  const raw = isObject(data) && Array.isArray(data.pools) ? data.pools.filter(isObject) : [];
-  if (raw.length === 0) {
-    lines.push('', 'No subscription pools are configured.');
-    return lines.join('\n');
-  }
-  for (const entry of raw) {
-    // The windows are decoded on their own, so a bad one doesn't hide the pool.
-    const { windows: rawWindows, ...rest } = entry;
-    const [pool] = decodeEach(QuotaPoolSchema, [rest]);
-    if (!pool) continue;
-    const provider = pool.provider || pool.id || 'pool';
-    let head = `- **${provider}**${pool.account && pool.account !== provider ? ` (${pool.account})` : ''}`;
-    if (pool.stale) head += ' — _stale data_';
-    lines.push(head);
-    const windows = decodeEach(QuotaWindowSchema, rawWindows);
-    if (windows.length === 0) {
-      lines.push('  - no quota windows reported');
-      continue;
-    }
-    for (const win of windows) {
-      const parts = [formatPercent(win.percent) ?? '—', win.active ? win.paceStatus || 'unknown pace' : 'idle'];
-      const resets = isoUtc(win.resetsAt);
-      if (resets) parts.push(`resets ${resets}`);
-      lines.push(`  - ${win.shortLabel || win.label || win.window || 'window'}: ${parts.join(' · ')}`);
-    }
-  }
-  return lines.join('\n');
-}
-
-/** When Supply Depot answered; the pools themselves are decoded one by one. */
-function poolsReadAt(data: unknown): string | undefined {
-  try {
-    return isObject(data) ? isoUtc(decodeWire(ListPoolsResponseSchema, { at: data.at }).at) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Supply Depot, or `allot`, its name on Forts not yet upgraded to v0.5.0. */
-const quotaService = (list: ServiceInfo[]): ServiceInfo | undefined =>
-  connected(list, 'supply-depot') ?? connected(list, 'allot');
-
-const quotas: CommandDef = {
-  descriptor: {
-    name: 'quotas',
-    description: 'Show subscription pool quotas and pacing',
-    usage: '/quotas [--share]',
-    service: 'supply-depot',
-  },
-  // The command works without the service's UI, so only connectivity gates it.
-  available: (list) => !!quotaService(list),
-  async execute(_args, fort, list, signal) {
-    const svc = quotaService(list);
-    const res = await getJson(`${apiBase(fort, svc?.name ?? 'supply-depot')}/pools`, 'Supply Depot', signal);
-    if (!res.ok) return res;
-    const data = res.body;
-    const result: SlashCommandResult = {
-      ok: true,
-      kind: 'quotas',
-      title: 'Subscription quotas',
-      fetchedAt: poolsReadAt(data) ?? new Date().toISOString(),
-      data,
-      markdown: quotasMarkdown(data),
-      shareable: true,
-    };
-    if (svc?.ui === true) {
-      const route = entityRoute(svc.route || '/quotas', fort);
-      if (route) result.route = route;
-    }
-    return result;
-  },
-};
-
-// --- /workitem -------------------------------------------------------------
-
-const WORK_ITEM_ID = /^wi_[A-Za-z0-9_-]+$/;
-const ROUTE_CACHE_LIMIT = 200;
-const routeCache = new Map<string, string>();
-
-function cacheRoute(key: string, route: string): void {
-  routeCache.delete(key);
-  routeCache.set(key, route);
-  while (routeCache.size > ROUTE_CACHE_LIMIT) {
-    const oldest = routeCache.keys().next().value;
-    if (oldest === undefined) break;
-    routeCache.delete(oldest);
-  }
-}
-
-const itemsOf = (body: unknown): WorkItemRow[] =>
-  decodeEach(WorkItemRowSchema, listEntries(body, 'items')).filter((item) => item.id);
-
-const itemRoute = (item: WorkItemRow, fort: string): string | null =>
-  entityRoute(item.url || `/flow/work-items/${encodeURIComponent(item.id)}`, fort);
-
-function itemsUrl(fort: string, query: string, limit: number): string {
-  return `${apiBase(fort, 'flow')}/items?q=${encodeURIComponent(query)}&limit=${limit}`;
-}
 
 function go(route: string): SlashCommandResult {
   navigateEntity(route);
   return { ok: true, kind: 'navigate', route, shareable: false };
 }
 
-const workitem: CommandDef = {
-  descriptor: {
-    name: 'workitem',
-    aliases: ['wi'],
-    description: 'Jump to a Flow work item',
-    usage: '/workitem <id or query>',
-    argPlaceholder: 'wi_… or title',
-    hasCompletions: true,
-    service: 'flow',
-  },
-  available: (list) => connected(list, 'flow')?.ui === true,
-  async complete(query, fort, signal) {
-    const res = await getJson(itemsUrl(fort, query.trim(), 15), 'Flow', signal);
-    if (!res.ok) return [];
-    const out: SlashCommandCompletion[] = [];
-    for (const item of itemsOf(res.body)) {
-      const id = item.id;
-      const completion: SlashCommandCompletion = {
-        id,
-        label: item.title || id,
-        subtitle: item.instanceName ? `${id} · ${item.instanceName}` : id,
-      };
-      if (item.status) completion.badge = item.status;
-      if (item.tone) completion.tone = item.tone;
-      out.push(completion);
-      const route = itemRoute(item, fort);
-      if (route) cacheRoute(`workitem:${fort}:${id}`, route);
-    }
-    return out;
-  },
-  async execute(args, fort, _list, signal) {
-    const query = args.trim();
-    if (!query) return fail('invalid', 'Usage: /workitem <id or query>');
-
-    const cached = routeCache.get(`workitem:${fort}:${query}`);
-    if (cached) return go(cached);
-
-    if (WORK_ITEM_ID.test(query)) {
-      const found = (await resolveEntities([query], { fort, signal }))[query];
-      throwIfAborted(signal);
-      if (!found) return fail('not_found', `Work item ${query} was not found.`);
-      return go(found.route);
-    }
-
-    const res = await getJson(itemsUrl(fort, query, 1), 'Flow', signal);
-    if (!res.ok) return res;
-    const [item] = itemsOf(res.body);
-    const route = item ? itemRoute(item, fort) : null;
-    if (!route) return fail('not_found', `No work item matches "${query}".`);
-    return go(route);
-  },
-};
-
-// --- Constellation portals ----------------------------------------------
-
-type Item = Record<string, unknown>;
-
-/** Object entries of `body`: the array itself, or the first array under one of `keys`. */
-function listOf(body: unknown, ...keys: string[]): Item[] {
-  let raw: unknown[] = [];
-  if (Array.isArray(body)) raw = body;
-  else if (isObject(body)) {
-    for (const key of keys) {
-      if (Array.isArray(body[key])) {
-        raw = body[key] as unknown[];
-        break;
-      }
-    }
-  }
-  return raw.filter(isObject);
-}
-
-/** `body` itself, or the object under one of `keys` (single-entity GETs). */
-function entityOf(body: unknown, ...keys: string[]): Item | undefined {
-  if (!isObject(body)) return undefined;
-  for (const key of keys) if (isObject(body[key])) return body[key] as Item;
-  return body;
-}
-
-/** Searchable text of a field: strings, numbers, arrays and `{k: v}` maps (labels, tags). */
-function fieldText(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  if (Array.isArray(value)) return value.map(fieldText).join(' ');
-  if (isObject(value)) return Object.entries(value).map(([k, v]) => `${k}=${fieldText(v)}`).join(' ');
-  return '';
-}
-
-const PORTAL_LIMIT = 15;
-
-/** A service portal: completes entities of a service and navigates to them. */
-interface PortalSpec {
-  descriptor: SlashCommandDescriptor;
-  /** Lists candidates; `query` is passed for server-side search. */
-  fetchItems(fort: string, query: string, limit: number, signal: AbortSignal | undefined): Promise<{ ok: true; items: Item[] } | Failure>;
-  /** Fields matched client-side; omit when the server already searched. */
-  fields?(item: Item): unknown[];
-  /** Stable key of an item (what completions return as `id`). */
-  key(item: Item): string | undefined;
-  completion(item: Item, key: string): SlashCommandCompletion;
-  /** Service-relative route, or a full route, of an item. */
-  route(item: Item, key: string): string;
-  /** Direct lookup for an exact reference; returns a full route or null to fall back to search. */
-  direct?(query: string, fort: string, signal: AbortSignal | undefined): Promise<string | null>;
-}
-
-const cacheKey = (cmd: string, fort: string, id: string) => `${cmd}:${fort}:${id}`;
-
-function matching(spec: PortalSpec, items: Item[], query: string): { item: Item; key: string }[] {
-  const q = query.toLowerCase();
-  const out: { item: Item; key: string }[] = [];
-  for (const item of items) {
-    const key = spec.key(item);
-    if (!key) continue;
-    if (q && spec.fields && !spec.fields(item).some((f) => fieldText(f).toLowerCase().includes(q))) continue;
-    out.push({ item, key });
-  }
-  return out;
-}
-
-function withOptional(c: SlashCommandCompletion, extra: { subtitle?: unknown; badge?: unknown; tone?: unknown }): SlashCommandCompletion {
-  const subtitle = str(extra.subtitle);
-  if (subtitle) c.subtitle = subtitle;
-  const badge = str(extra.badge);
-  if (badge) c.badge = badge;
-  const tone = str(extra.tone);
-  if (tone) c.tone = tone;
-  return c;
-}
-
-function portal(spec: PortalSpec): CommandDef {
-  const name = spec.descriptor.name;
-  const noun = spec.descriptor.description.replace(/^Jump to an? /, '');
-  return {
-    descriptor: spec.descriptor,
-    available: (list) => connected(list, spec.descriptor.service)?.ui === true,
-    async complete(query, fort, signal) {
-      const q = query.trim();
-      const res = await spec.fetchItems(fort, q, PORTAL_LIMIT, signal);
-      if (!res.ok) return [];
-      const out: SlashCommandCompletion[] = [];
-      for (const { item, key } of matching(spec, res.items, q).slice(0, PORTAL_LIMIT)) {
-        out.push(spec.completion(item, key));
-        const route = entityRoute(spec.route(item, key), fort);
-        if (route) cacheRoute(cacheKey(name, fort, key), route);
-      }
-      return out;
-    },
-    async execute(args, fort, _list, signal) {
-      const query = args.trim();
-      if (!query) return fail('invalid', `Usage: ${spec.descriptor.usage ?? `/${name}`}`);
-
-      const cached = routeCache.get(cacheKey(name, fort, query));
-      if (cached) return go(cached);
-
-      if (spec.direct) {
-        const route = await spec.direct(query, fort, signal);
-        throwIfAborted(signal);
-        if (route) return go(route);
-      }
-
-      const res = await spec.fetchItems(fort, query, 1, signal);
-      if (!res.ok) return res;
-      const found = matching(spec, res.items, query);
-      const lower = query.toLowerCase();
-      const pick = found.find(({ key }) => key.toLowerCase() === lower) ?? found[0];
-      const route = pick ? entityRoute(spec.route(pick.item, pick.key), fort) : null;
-      if (!route) return fail('not_found', `No ${noun} matches "${query}".`);
-      return go(route);
-    },
-  };
-}
-
-/** The entries as their type's JSON; a malformed one is left out. */
-const typed = <S extends DescMessage>(schema: S, raw: unknown[]): Item[] =>
-  decodeEach(schema, raw).map((message) => wireObject(schema, message));
-
-/** GETs a list for a portal. Without `schema`, Proto has no type for its entries (`docs/service-calls.json`). */
-async function fetchList(
-  url: string,
-  label: string,
-  signal: AbortSignal | undefined,
-  keys: string[],
-  schema?: DescMessage,
-): Promise<{ ok: true; items: Item[] } | Failure> {
-  const res = await getJson(url, label, signal);
-  if (!res.ok) return res;
-  const items = listOf(res.body, ...keys);
-  return { ok: true, items: schema ? typed(schema, items) : items };
-}
-
-/** GETs one entity; undefined on any failure (the caller falls back to search). */
-async function fetchEntity(
-  url: string,
-  label: string,
-  signal: AbortSignal | undefined,
-  keys: string[],
-  schema: DescMessage,
-): Promise<Item | undefined> {
-  const res = await getJson(url, label, signal);
-  const raw = res.ok ? entityOf(res.body, ...keys) : undefined;
-  return raw && typed(schema, [raw])[0];
-}
-
 const enc = encodeURIComponent;
-/** Encodes a repository path per `/` segment so `org/repo` keeps its slash. */
-const encodeRepo = (repo: string) => repo.split('/').map(enc).join('/');
-const combineBase = (fort: string) => `/forts/${enc(fort)}/api/combine/api/v1`;
-const SINGLE_TOKEN = /^\S+$/;
-
-const milestone = portal({
-  descriptor: {
-    name: 'milestone',
-    aliases: ['ms'],
-    description: 'Jump to a Flow milestone',
-    usage: '/milestone <id or name>',
-    argPlaceholder: 'name or id',
-    hasCompletions: true,
-    service: 'flow',
-  },
-  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'flow')}/milestones`, 'Flow', signal, ['milestones', 'items'], MilestoneSchema),
-  fields: (m) => [m.name, m.id],
-  key: (m) => str(m.id),
-  completion: (m, id) => withOptional({ id, label: str(m.name) ?? id }, { subtitle: id, badge: m.status }),
-  route: (_m, id) => `/flow/milestones/${enc(id)}`,
-});
-
-const DOC_ID = /^doc_[A-Za-z0-9_-]+$/;
-
-const doc = portal({
-  descriptor: {
-    name: 'doc',
-    aliases: ['memory'],
-    description: 'Jump to a Hive document',
-    usage: '/doc <id or query>',
-    argPlaceholder: 'doc_… or title',
-    hasCompletions: true,
-    service: 'hive',
-  },
-  fetchItems: (fort, q, limit, signal) =>
-    fetchList(`${apiBase(fort, 'hive')}/documents?q=${enc(q)}&limit=${limit}`, 'Hive', signal, ['items', 'documents']),
-  key: (d) => str(d.id),
-  completion: (d, id) => withOptional({ id, label: str(d.title) ?? id }, { subtitle: d.subtitle, badge: d.status, tone: d.tone }),
-  route: (d, id) => str(d.url) ?? `/hive/documents/${enc(id)}`,
-  async direct(query, fort, signal) {
-    if (!DOC_ID.test(query)) return null;
-    return (await resolveEntities([query], { fort, signal }))[query]?.route ?? null;
-  },
-});
-
-const agent = portal({
-  descriptor: {
-    name: 'agent',
-    description: 'Jump to a Hive agent',
-    usage: '/agent <name or id>',
-    argPlaceholder: 'name or id',
-    hasCompletions: true,
-    service: 'hive',
-  },
-  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'hive')}/agents`, 'Hive', signal, ['agents', 'items'], AgentRecordSchema),
-  fields: (a) => [a.name, a.id, a.assigned_role, a.project],
-  key: (a) => str(a.id),
-  completion: (a, id) =>
-    withOptional(
-      { id, label: str(a.name) ?? id },
-      { subtitle: [id, str(a.assigned_role), str(a.project)].filter(Boolean).join(' · ') },
-    ),
-  route: (a, id) => `/hive/agents/${enc(id)}`,
-});
-
-const repo = portal({
-  descriptor: {
-    name: 'repo',
-    description: 'Jump to a Combine repository',
-    usage: '/repo <name>',
-    argPlaceholder: 'repository',
-    hasCompletions: true,
-    service: 'combine',
-  },
-  fetchItems: (fort, _q, _limit, signal) => fetchList(`${combineBase(fort)}/repos`, 'Combine', signal, ['repos', 'items']),
-  fields: (r) => [r.name, r.description, r.project_name],
-  key: (r) => str(r.name),
-  completion: (r, name) =>
-    withOptional({ id: name, label: name }, { subtitle: str(r.description) ?? r.project_name, badge: r.default_branch }),
-  route: (_r, name) => `/combine/repos/${encodeRepo(name)}`,
-});
-
-const PR_REF = /^(.+)#(\d+)$/;
-const prKey = (p: Item): string | undefined => {
-  const repoName = str(p.repo);
-  const number = typeof p.number === 'number' || (typeof p.number === 'string' && /^\d+$/.test(p.number)) ? String(p.number) : undefined;
-  return repoName && number ? `${repoName}#${number}` : undefined;
-};
-const prRoute = (key: string) => {
-  const [, repoName, number] = PR_REF.exec(key) ?? [];
-  return `/combine/repos/${encodeRepo(repoName ?? '')}/pulls/${enc(number ?? '')}`;
-};
-
-const pr = portal({
-  descriptor: {
-    name: 'pr',
-    description: 'Jump to a Combine pull request',
-    usage: '/pr <repo#number or query>',
-    argPlaceholder: 'repo#123 or title',
-    hasCompletions: true,
-    service: 'combine',
-  },
-  fetchItems: (fort, _q, _limit, signal) =>
-    fetchList(`${combineBase(fort)}/pulls?status=open&limit=50`, 'Combine', signal, ['pulls', 'items']),
-  fields: (p) => [p.repo, `#${fieldText(p.number)}`, p.title, p.source_branch, p.target_branch, p.author],
-  key: prKey,
-  completion: (p, key) =>
-    withOptional(
-      { id: key, label: `#${fieldText(p.number)} ${str(p.title) ?? ''}`.trim() },
-      {
-        subtitle: `${str(p.repo)} · ${str(p.source_branch) ?? '?'} → ${str(p.target_branch) ?? '?'}`,
-        badge: p.status,
-      },
-    ),
-  route: (_p, key) => prRoute(key),
-  async direct(query, fort, signal) {
-    const m = PR_REF.exec(query);
-    if (!m || /\s/.test(m[1])) return null;
-    const found = await fetchEntity(`${combineBase(fort)}/repos/${encodeRepo(m[1])}/pulls/${m[2]}`, 'Combine', signal, ['pull'], PullRequestSchema);
-    if (!found) return null;
-    return entityRoute(prRoute(query), fort);
-  },
-});
-
-/** What was submitted: a job's kind, lane and labels are in there. */
-const jobSpec = (j: Item): Item => (isObject(j.spec) ? j.spec : {});
-
-const job = portal({
-  descriptor: {
-    name: 'job',
-    description: 'Jump to a Nexus job',
-    usage: '/job <id or query>',
-    argPlaceholder: 'job id, owner or state',
-    hasCompletions: true,
-    service: 'nexus',
-  },
-  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'nexus')}/jobs?limit=50`, 'Nexus', signal, ['jobs', 'items'], JobSchema),
-  fields: (j) => [j.id, j.owner, j.state, jobSpec(j).kind, jobSpec(j).lane, jobSpec(j).labels],
-  key: (j) => str(j.id),
-  completion: (j, id) =>
-    withOptional(
-      { id, label: id },
-      { subtitle: [str(j.owner), str(jobSpec(j).kind) ?? str(jobSpec(j).lane) ?? str(j.server_key)].filter(Boolean).join(' · '), badge: j.state },
-    ),
-  route: (_j, id) => `/nexus/jobs/${enc(id)}`,
-  async direct(query, fort, signal) {
-    if (!SINGLE_TOKEN.test(query)) return null;
-    const found = await fetchEntity(`${apiBase(fort, 'nexus')}/jobs/${enc(query)}`, 'Nexus', signal, ['job'], JobSchema);
-    const id = found && str(found.id);
-    return id ? entityRoute(`/nexus/jobs/${enc(id)}`, fort) : null;
-  },
-});
-
-const vm = portal({
-  descriptor: {
-    name: 'vm',
-    description: 'Jump to a Nexus VM',
-    usage: '/vm <name or id>',
-    argPlaceholder: 'name, id or node',
-    hasCompletions: true,
-    service: 'nexus',
-  },
-  fetchItems: (fort, _q, _limit, signal) => fetchList(`${apiBase(fort, 'nexus')}/vms`, 'Nexus', signal, ['vms', 'items'], VmSchema),
-  fields: (v) => [v.name, v.id, v.node_id, v.owner, v.tags],
-  key: (v) => str(v.id),
-  completion: (v, id) =>
-    withOptional(
-      { id, label: str(v.name) ?? id },
-      {
-        subtitle: [str(v.node_id), str(v.ip) ?? str(v.runtime), str(v.owner)].filter(Boolean).join(' · '),
-        badge: v.draining === true ? 'draining' : v.state,
-      },
-    ),
-  route: (_v, id) => `/nexus/vms/${enc(id)}`,
-  async direct(query, fort, signal) {
-    if (!SINGLE_TOKEN.test(query)) return null;
-    const found = await fetchEntity(`${apiBase(fort, 'nexus')}/vms/${enc(query)}`, 'Nexus', signal, ['vm'], VmSchema);
-    const id = found && str(found.id);
-    return id ? entityRoute(`/nexus/vms/${enc(id)}`, fort) : null;
-  },
-});
 
 // --- /armory -------------------------------------------------------------
 
@@ -761,12 +196,19 @@ function loadArmoryCatalog(): Promise<ParsedCatalog> {
 
 /** Names Pylon's admin API has registered (operators only; empty otherwise). */
 async function adminServiceNames(fort: string, signal: AbortSignal | undefined): Promise<Set<string>> {
-  const res = await getJson(`/forts/${enc(fort)}/api/admin/services`, 'Pylon', signal);
   const names = new Set<string>();
-  if (!res.ok) return names;
-  for (const rec of listOf(res.body, 'services')) {
-    const n = str(rec.name);
-    if (n) names.add(n);
+  let body: unknown;
+  try {
+    const res = await window.fetch(`/forts/${enc(fort)}/api/admin/services`, { signal });
+    if (!res.ok) return names;
+    body = await res.json();
+  } catch {
+    throwIfAborted(signal);
+    return names;
+  }
+  const list = isObject(body) ? body.services : body;
+  for (const rec of Array.isArray(list) ? list : []) {
+    if (isObject(rec) && typeof rec.name === 'string' && rec.name) names.add(rec.name);
   }
   return names;
 }
@@ -799,7 +241,6 @@ const armory: CommandDef = {
     argPlaceholder: '[query]',
     service: 'scope',
   },
-  available: () => true,
   async execute(args, fort, list, signal) {
     if (!fort) return fail('unavailable', 'Open a fort to browse the Armory.');
     const query = args.trim();
@@ -881,7 +322,6 @@ const help: CommandDef = {
     usage: '/help',
     service: 'scope',
   },
-  available: () => true,
   async execute(_args, fort, list) {
     const listed = resolveTable(fort, list).listed.map((r) => r.descriptor);
     return { ok: true, kind: 'markdown', title: 'WorkFort commands', body: helpBody(listed), shareable: true };
@@ -1154,10 +594,6 @@ function manifestDef(svc: ServiceInfo, cmd: ManifestCommand): CommandDef {
   if (cmd.argPlaceholder) descriptor.argPlaceholder = cmd.argPlaceholder;
   return {
     descriptor,
-    available(list) {
-      const s = connected(list, svc.name);
-      return !!s && (cmd.action.kind !== 'navigate' || s.ui === true);
-    },
     complete: endpoint
       ? async (query, fort, signal) => {
           const found = await requestCompletions(endpoint, query.trim(), COMPLETIONS_MAX_ITEMS, fort, svc, signal);
@@ -1201,22 +637,8 @@ function manifestDef(svc: ServiceInfo, cmd: ManifestCommand): CommandDef {
 
 // --- Registry -------------------------------------------------------------
 
-const COMMANDS: readonly CommandDef[] = Object.freeze([
-  help,
-  quotas,
-  workitem,
-  milestone,
-  doc,
-  agent,
-  repo,
-  pr,
-  job,
-  vm,
-  armory,
-]);
-
-/** Core commands (`service: 'scope'`) are reserved: never shadowed, never prefixed. */
-const isCore = (c: CommandDef) => c.descriptor.service === 'scope';
+/** Scope's own commands. Their names are reserved: never shadowed, never prefixed. */
+const COMMANDS: readonly CommandDef[] = Object.freeze([help, armory]);
 
 interface Resolved {
   def: CommandDef;
@@ -1250,10 +672,6 @@ function rewriteUsage(usage: string | undefined, name: string, invocable: string
  * to `/<service>:<name>`); colliding aliases are dropped.
  */
 function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
-  const core = COMMANDS.filter((c) => isCore(c) && c.available(list));
-  const builtins = COMMANDS.filter((c) => !isCore(c) && c.available(list));
-  const builtinKeys = new Set(builtins.map((c) => `${c.descriptor.service}:${c.descriptor.name}`));
-
   const declared: CommandDef[] = [];
   const byService = fort ? manifestCache.get(fort) : undefined;
   if (byService) {
@@ -1261,19 +679,16 @@ function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
       const entry = byService.get(s.name);
       if (!entry || entry.status !== 'ready' || !advertisesManifest(s) || entry.key !== manifestKey(fort, s)) continue;
       for (const cmd of entry.commands) {
-        // A built-in the service also declares stays the built-in while Scope still has it.
-        if (builtinKeys.has(`${s.name}:${cmd.name}`)) continue;
-        const def = manifestDef(s, cmd);
-        if (def.available(list)) declared.push(def);
+        // Without a UI there is nowhere to go.
+        if (cmd.action.kind !== 'navigate' || s.ui === true) declared.push(manifestDef(s, cmd));
       }
     }
   }
 
-  const coreNames = new Set(core.flatMap((c) => [c.descriptor.name, ...(c.descriptor.aliases ?? [])]));
-  const serviceCmds = [...builtins, ...declared];
+  const coreNames = new Set(COMMANDS.flatMap((c) => [c.descriptor.name, ...(c.descriptor.aliases ?? [])]));
   const owners = new Map<string, Set<string>>();
   const aliasClaims = new Map<string, number>();
-  for (const c of serviceCmds) {
+  for (const c of declared) {
     const set = owners.get(c.descriptor.name) ?? new Set<string>();
     set.add(c.descriptor.service);
     owners.set(c.descriptor.name, set);
@@ -1286,7 +701,7 @@ function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
     if (!lookup.has(key)) lookup.set(key, r);
   };
 
-  const coreResolved: Resolved[] = core.map((def) => ({ def, descriptor: copyDescriptor(def.descriptor) }));
+  const coreResolved: Resolved[] = COMMANDS.map((def) => ({ def, descriptor: copyDescriptor(def.descriptor) }));
   for (const r of coreResolved) {
     claim(r.def.descriptor.name, r);
     for (const a of r.def.descriptor.aliases ?? []) claim(a, r);
@@ -1294,7 +709,7 @@ function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
   }
 
   const serviceResolved: { r: Resolved; bare: boolean; aliases: string[] }[] = [];
-  for (const def of serviceCmds) {
+  for (const def of declared) {
     const { name, service } = def.descriptor;
     const canonical = `${service}:${name}`;
     const bare = !coreNames.has(name) && owners.get(name)?.size === 1;
@@ -1319,24 +734,12 @@ function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
     for (const a of r.def.descriptor.aliases ?? []) claim(`${r.def.descriptor.service}:${a}`, r);
   }
 
-  // Listed in registry order, then declared commands by service.
-  const order = new Map(COMMANDS.map((c, i) => [c, i]));
-  const listed = [...coreResolved, ...serviceResolved.map((x) => x.r)].sort(
-    (a, b) => (order.get(a.def) ?? COMMANDS.length) - (order.get(b.def) ?? COMMANDS.length),
-  );
+  const listed = [...coreResolved, ...serviceResolved.map((x) => x.r)];
   return { listed, lookup, ambiguous };
 }
 
 function normalizeName(name: unknown): string {
   return typeof name === 'string' ? name.trim().replace(/^\/+/, '').toLowerCase() : '';
-}
-
-/** A built-in by name, alias or `service:name`, regardless of availability. */
-function findBuiltin(key: string): CommandDef | undefined {
-  return COMMANDS.find((c) => {
-    const { name, service, aliases } = c.descriptor;
-    return name === key || aliases?.includes(key) || `${service}:${name}` === key || !!aliases?.some((a) => `${service}:${a}` === key);
-  });
 }
 
 /** Services and command table of a fort, after its pending manifest fetches settle. */
@@ -1391,11 +794,6 @@ export async function executeCommand(
     if (claimants) {
       return fail('invalid', `/${key} is provided by several services; use ${claimants.map((c) => `/${c}`).join(' or ')}.`);
     }
-    const builtin = findBuiltin(key);
-    // An available built-in missing from the table lost this name to a collision.
-    if (builtin && !builtin.available(list)) {
-      return fail('unavailable', `/${builtin.descriptor.name} is unavailable: ${builtin.descriptor.service} is not connected in this fort.`);
-    }
     return fail('not_found', `Unknown command /${key}. Try /help.`);
   }
   try {
@@ -1424,9 +822,8 @@ export function subscribeCommands(cb: () => void): () => void {
   };
 }
 
-/** Test hook: clears the completion route cache, the Armory catalog cache and the manifest cache. */
+/** Test hook: clears the Armory catalog cache and the manifest cache. */
 export function clearCommandCaches(): void {
-  routeCache.clear();
   catalogCache = null;
   manifestCache.clear();
 }

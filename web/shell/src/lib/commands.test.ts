@@ -44,7 +44,6 @@ import {
   executeCommand,
   installCommandBridge,
   listCommands,
-  quotasMarkdown,
 } from './commands';
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
@@ -62,43 +61,12 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-const POOLS = {
-  at: Date.parse('2026-12-18T12:00:00Z'),
-  freshForSeconds: 60,
-  recommended: 'claude-max',
-  pools: [
-    {
-      provider: 'anthropic',
-      account: 'claude-max',
-      stale: false,
-      windows: [
-        {
-          label: '5-hour window',
-          shortLabel: '5h',
-          primary: true,
-          percent: 42.5,
-          remaining: 57.5,
-          lengthSeconds: 18000,
-          active: true,
-          startedAt: Date.parse('2026-12-18T10:00:00Z'),
-          resetsAt: Date.parse('2026-12-18T15:00:00Z'),
-          pacePercent: 40,
-          paceDelta: 2.5,
-          paceStatus: 'on_pace',
-        },
-        { label: 'Weekly', shortLabel: '7d', percent: 10, active: false },
-      ],
-    },
-    { provider: 'openai', account: 'pro', stale: true, windows: [] },
-  ],
-};
-
 let fetchMock: ReturnType<typeof vi.fn>;
 let routes: Record<string, Handler>;
 
 beforeEach(() => {
   state.fort = 'home';
-  state.services = [svc('supply-depot', { ui: false }), svc('flow')];
+  state.services = [svc('beacon'), svc('relay', { ui: false })];
   state.listeners.clear();
   navigate.mockReset();
   clearCommandCaches();
@@ -134,47 +102,16 @@ describe('installCommandBridge', () => {
 });
 
 describe('list', () => {
-  it('lists help, quotas (supply-depot without UI), the flow portals (flow with UI) and armory', async () => {
-    const list = await listCommands();
-    expect(list.map((c) => c.name)).toEqual(['help', 'quotas', 'workitem', 'milestone', 'armory']);
-    expect(list[1]).toEqual({
-      name: 'quotas',
-      description: 'Show subscription pool quotas and pacing',
-      usage: '/quotas [--share]',
-      service: 'supply-depot',
-    });
-    expect(list[2]).toEqual({
-      name: 'workitem',
-      aliases: ['wi'],
-      description: 'Jump to a Flow work item',
-      usage: '/workitem <id or query>',
-      argPlaceholder: 'wi_… or title',
-      hasCompletions: true,
-      service: 'flow',
-    });
-  });
-
-  it('hides commands whose service is disconnected or disabled', async () => {
-    state.services = [svc('supply-depot', { connected: false }), svc('flow', { enabled: false })];
+  it('has only the core commands when no service declares any', async () => {
+    // Names Scope once had commands for: a service has to declare them now.
+    state.services = ['supply-depot', 'allot', 'flow', 'hive', 'combine', 'nexus'].map((name) => svc(name));
     expect(await names()).toEqual(['help', 'armory']);
-  });
-
-  it('requires flow to have a UI', async () => {
-    state.services = [svc('supply-depot', { ui: false }), svc('flow', { ui: false })];
-    expect(await names()).toEqual(['help', 'quotas', 'armory']);
-  });
-
-  it('returns copies callers cannot use to mutate the registry', async () => {
-    const [, , wi] = await listCommands();
-    wi.aliases!.push('x');
-    wi.name = 'mutated';
-    expect((await listCommands())[2]).toMatchObject({ name: 'workitem', aliases: ['wi'] });
-  });
-
-  it('fetches the services of another fort', async () => {
-    routes['/forts/other/api/services'] = () =>
-      json({ fort: 'other', services: [{ name: 'supply-depot', label: 'Supply Depot', route: '/quotas', ui: false, connected: true }] });
-    expect(await names({ fort: 'other' })).toEqual(['help', 'quotas', 'armory']);
+    for (const name of ['quotas', 'workitem', 'wi', 'milestone', 'ms', 'doc', 'memory', 'agent', 'repo', 'pr', 'job', 'vm', 'flow:workitem']) {
+      expect(await executeCommand(name, 'x')).toMatchObject({ ok: false, code: 'not_found' });
+      expect(await completeCommand(name, 'x')).toEqual([]);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
   });
 });
 
@@ -192,285 +129,14 @@ describe('subscribe', () => {
 });
 
 describe('/help', () => {
-  it('summarizes listed commands', async () => {
-    const res = await executeCommand('/HELP', '');
-    expect(res).toMatchObject({ ok: true, kind: 'markdown', title: 'WorkFort commands' });
-    const body = (res as { body: string }).body;
-    expect(body).toContain('/help');
-    expect(body).toContain('/quotas [--share]');
-    expect(body).toContain('/workitem <id or query>');
-    expect(body).toContain('/wi');
-    expect(body).toContain('Jump to a Flow work item');
-  });
-
-  it('leaves out unavailable commands', async () => {
+  it('lists the core commands without any services', async () => {
     state.services = [];
-    const res = (await executeCommand('help', '')) as { body: string };
-    expect(res.body).not.toContain('quotas');
-    expect(res.body).not.toContain('workitem');
-  });
-});
-
-describe('/quotas', () => {
-  const URL = '/forts/home/api/supply-depot/v1/pools';
-
-  it('returns the pools unchanged, with fetchedAt and a markdown fallback', async () => {
-    routes[URL] = () => json(POOLS);
-    const res = await executeCommand('quotas', '--share');
-    expect(res).toMatchObject({ ok: true, kind: 'quotas', title: 'Subscription quotas' });
-    const q = res as Extract<typeof res, { kind: 'quotas' }>;
-    expect(q.data).toEqual(POOLS);
-    expect(q.fetchedAt).toBe('2026-12-18T12:00:00.000Z');
-    expect('route' in q).toBe(false);
-    expect(q.markdown).toContain('anthropic');
-    expect(q.markdown).toContain('5h: 42.5% · on_pace · resets 2026-12-18T15:00:00.000Z');
-    expect(q.markdown).toContain('7d: 10% · idle');
-    expect(q.markdown).toMatch(/openai.*stale/);
-    expect(urls()).toEqual([URL]);
-  });
-
-  it('links to /quotas when supply-depot has a UI', async () => {
-    routes[URL] = () => json(POOLS);
-    for (const route of ['/quotas', undefined]) {
-      state.services = [svc('supply-depot', { route })];
-      expect(await executeCommand('quotas', '')).toMatchObject({ ok: true, route: '/forts/home/quotas' });
-    }
-    expect(urls()).toEqual([URL, URL]);
-  });
-
-  it('falls back to allot on forts that only have the legacy service', async () => {
-    const legacy = '/forts/home/api/allot/v1/pools';
-    routes[legacy] = () => json(POOLS);
-    for (const services of [[svc('allot')], [svc('supply-depot', { connected: false }), svc('allot')]]) {
-      state.services = services;
-      expect(await names()).toContain('quotas');
-      expect(await executeCommand('quotas', '')).toMatchObject({ ok: true, kind: 'quotas', route: '/forts/home/allot' });
-    }
-    expect(urls()).toEqual([legacy, legacy]);
-  });
-
-  it('prefers supply-depot when both are connected', async () => {
-    state.services = [svc('allot'), svc('supply-depot', { route: '/quotas' })];
-    routes[URL] = () => json(POOLS);
-    expect(await executeCommand('quotas', '')).toMatchObject({ ok: true, route: '/forts/home/quotas' });
-    expect(urls()).toEqual([URL]);
-  });
-
-  it('falls back to now when at is missing or invalid', async () => {
-    routes[URL] = () => json({ at: 'nope', pools: [] });
-    const before = Date.now();
-    const res = (await executeCommand('quotas', '')) as { fetchedAt: string; markdown: string };
-    expect(res.fetchedAt).toMatch(/Z$/);
-    expect(Date.parse(res.fetchedAt)).toBeGreaterThanOrEqual(before - 1000);
-    expect(res.markdown).toContain('No subscription pools');
-  });
-
-  it.each([
-    [401, 'forbidden'],
-    [403, 'forbidden'],
-    [502, 'unavailable'],
-    [503, 'unavailable'],
-    [504, 'unavailable'],
-    [500, 'failed'],
-    [404, 'failed'],
-  ])('maps HTTP %i to %s', async (status, code) => {
-    routes[URL] = () => new Response('x', { status });
-    expect(await executeCommand('quotas', '')).toMatchObject({ ok: false, code });
-  });
-
-  it('maps network errors and invalid JSON to failed', async () => {
-    routes[URL] = () => {
-      throw new TypeError('network down');
-    };
-    expect(await executeCommand('quotas', '')).toMatchObject({ ok: false, code: 'failed' });
-    routes[URL] = () => new Response('not json', { status: 200 });
-    expect(await executeCommand('quotas', '')).toMatchObject({ ok: false, code: 'failed' });
-  });
-
-  it('is unavailable when neither supply-depot nor allot is connected', async () => {
-    for (const services of [[], [svc('supply-depot', { connected: false }), svc('allot', { connected: false })]]) {
-      state.services = services;
-      expect(await names()).not.toContain('quotas');
-      expect(await executeCommand('quotas', '')).toMatchObject({ ok: false, code: 'unavailable' });
-    }
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('propagates aborts', async () => {
-    const ctrl = new AbortController();
-    routes[URL] = () => {
-      ctrl.abort();
-      throw new DOMException('aborted', 'AbortError');
-    };
-    await expect(executeCommand('quotas', '', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
-    await expect(executeCommand('quotas', '', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
-  });
-
-  it('uses ctx.fort', async () => {
-    routes['/forts/ox/api/services'] = () =>
-      json({ fort: 'ox', services: [{ name: 'supply-depot', label: 'Supply Depot', route: '/quotas', ui: false, connected: true }] });
-    routes['/forts/ox/api/supply-depot/v1/pools'] = () => json(POOLS);
-    expect(await executeCommand('quotas', '', { fort: ' ox ' })).toMatchObject({ ok: true, kind: 'quotas' });
-  });
-});
-
-describe('quotasMarkdown', () => {
-  it('handles garbage input', () => {
-    expect(quotasMarkdown(null)).toContain('No subscription pools');
-    expect(quotasMarkdown({ pools: [null, { windows: [null] }] })).toContain('pool');
-  });
-
-  it('renders idle windows without a 1970 reset timestamp', () => {
-    const md = quotasMarkdown({
-      pools: [
-        {
-          provider: 'agy',
-          windows: [
-            { shortLabel: 'weekly', percent: 0, active: false, resetsAt: 0 },
-            { shortLabel: '5h', percent: 0, active: false },
-            { shortLabel: 'neg', active: false, resetsAt: -1 },
-            { shortLabel: 'none', active: false, resetsAt: null },
-            { shortLabel: 'bad', active: false, resetsAt: 'not a time' },
-          ],
-        },
-      ],
-    });
-    expect(md).not.toContain('1970');
-    expect(md).not.toContain('resets');
-    expect(md).toContain('  - weekly: 0% · idle');
-    expect(md).toContain('  - 5h: 0% · idle');
-    expect(md).toContain('  - none: — · idle');
-    // Only the malformed window is left out.
-    expect(md).not.toContain('bad');
-  });
-
-  it('renders real reset timestamps as ISO UTC', () => {
-    const ms = Date.UTC(2026, 11, 20, 12, 0, 0);
-    const md = quotasMarkdown({
-      pools: [
-        {
-          provider: 'claude',
-          windows: [
-            { shortLabel: 'num', percent: 42.25, active: true, paceStatus: 'on', resetsAt: ms },
-            { shortLabel: 'str', percent: 10, active: true, paceStatus: 'over', resetsAt: String(ms) },
-          ],
-        },
-      ],
-    });
-    expect(md).toContain('  - num: 42.3% · on · resets 2026-12-20T12:00:00.000Z');
-    expect(md).toContain('  - str: 10% · over · resets 2026-12-20T12:00:00.000Z');
-  });
-});
-
-describe('/workitem', () => {
-  const items = (q: string, limit: number) => `/forts/home/api/flow/v1/items?q=${encodeURIComponent(q)}&limit=${limit}`;
-  const ITEM = {
-    id: 'wi_abc',
-    title: 'Fix the thing',
-    status: 'in_progress',
-    tone: 'info',
-    instance_name: 'scope-sdlc',
-    url: '/flow/work-items/wi_abc?project_id=p1',
-  };
-
-  it('completes with recent items for an empty query', async () => {
-    routes[items('', 15)] = () => json({ items: [ITEM, { id: 'wi_def', title: 'Other' }] });
-    const out = await completeCommand('wi', '');
-    expect(out).toEqual([
-      { id: 'wi_abc', label: 'Fix the thing', subtitle: 'wi_abc · scope-sdlc', badge: 'in_progress', tone: 'info' },
-      { id: 'wi_def', label: 'Other', subtitle: 'wi_def' },
-    ]);
-  });
-
-  it('completes a query and navigates to a cached result without another fetch', async () => {
-    routes[items('fix', 15)] = () => json({ items: [ITEM] });
-    expect(await completeCommand('/WorkItem', 'fix')).toHaveLength(1);
-    fetchMock.mockClear();
-    const res = await executeCommand('wi', ' wi_abc ');
-    expect(res).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/work-items/wi_abc?project_id=p1', shareable: false });
-    expect(navigate).toHaveBeenCalledWith('/forts/home/flow/work-items/wi_abc?project_id=p1');
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('does not use another fort’s cached route', async () => {
-    routes[items('fix', 15)] = () => json({ items: [ITEM] });
-    await completeCommand('wi', 'fix');
-    routes['/forts/other/api/services'] = () =>
-      json({ fort: 'other', services: [{ name: 'flow', label: 'Flow', route: '/flow', ui: true, connected: true }] });
-    routes['/forts/other/api/flow/v1/refs'] = () => json({ refs: {} });
-    expect(await executeCommand('wi', 'wi_abc', { fort: 'other' })).toMatchObject({ ok: false, code: 'not_found' });
-  });
-
-  it('returns no completions for commands without them or when flow is unavailable', async () => {
-    expect(await completeCommand('quotas', '')).toEqual([]);
-    expect(await completeCommand('nope', '')).toEqual([]);
-    state.services = [svc('flow', { connected: false })];
-    expect(await completeCommand('wi', '')).toEqual([]);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('returns no completions on HTTP errors', async () => {
-    routes[items('x', 15)] = () => new Response('x', { status: 500 });
-    expect(await completeCommand('wi', 'x')).toEqual([]);
-  });
-
-  it('resolves a direct ID through POST /v1/refs', async () => {
-    routes['/forts/home/api/flow/v1/refs'] = (_url, init) => {
-      expect(init.method).toBe('POST');
-      expect(JSON.parse(String(init.body))).toEqual({ ids: ['wi_zzz'] });
-      return json({ refs: { wi_zzz: { kind: 'work_item', title: 'Z', url: '/flow/work-items/wi_zzz?project_id=p2' } } });
-    };
-    const res = await executeCommand('workitem', 'wi_zzz');
-    expect(res).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/work-items/wi_zzz?project_id=p2', shareable: false });
-    expect(navigate).toHaveBeenCalledOnce();
-    expect(urls()).toEqual(['/forts/home/api/flow/v1/refs']);
-  });
-
-  it('returns not_found for an unresolvable ID', async () => {
-    routes['/forts/home/api/flow/v1/refs'] = () => json({ refs: {} });
-    expect(await executeCommand('wi', 'wi_missing')).toMatchObject({ ok: false, code: 'not_found' });
-    expect(navigate).not.toHaveBeenCalled();
-  });
-
-  it('searches free text with limit=1', async () => {
-    routes[items('the thing', 1)] = () => json({ items: [{ id: 'wi_q', title: 'The thing' }] });
-    const res = await executeCommand('wi', 'the thing');
-    expect(res).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/work-items/wi_q', shareable: false });
-    expect(urls()).toEqual([items('the thing', 1)]);
-  });
-
-  it('returns not_found when free text matches nothing', async () => {
-    routes[items('zzz', 1)] = () => json({ items: [] });
-    expect(await executeCommand('wi', 'zzz')).toMatchObject({ ok: false, code: 'not_found' });
-  });
-
-  it('maps free-text HTTP errors', async () => {
-    routes[items('zzz', 1)] = () => new Response('x', { status: 403 });
-    expect(await executeCommand('wi', 'zzz')).toMatchObject({ ok: false, code: 'forbidden' });
-  });
-
-  it('rejects empty arguments as invalid', async () => {
-    expect(await executeCommand('wi', '   ')).toMatchObject({ ok: false, code: 'invalid' });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('is unavailable when flow has no UI', async () => {
-    state.services = [svc('flow', { ui: false })];
-    expect(await executeCommand('wi', 'wi_abc')).toMatchObject({ ok: false, code: 'unavailable' });
-  });
-
-  it('propagates aborts from complete and execute', async () => {
-    const ctrl = new AbortController();
-    ctrl.abort();
-    await expect(completeCommand('wi', 'x', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
-    await expect(executeCommand('wi', 'wi_x', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
-
-    const mid = new AbortController();
-    routes[items('x', 15)] = () => {
-      mid.abort();
-      throw new DOMException('aborted', 'AbortError');
-    };
-    await expect(completeCommand('wi', 'x', { signal: mid.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    const res = await executeCommand('/HELP', '');
+    expect(res).toMatchObject({ ok: true, kind: 'markdown', title: 'WorkFort commands', shareable: true });
+    const body = (res as { body: string }).body;
+    expect(body).toContain('- `/help` — ');
+    expect(body).toContain('- `/armory [query]` — ');
+    expect(body.match(/^- /gm)).toHaveLength(2);
   });
 });
 
@@ -598,248 +264,6 @@ describe('/armory', () => {
       throw new DOMException('aborted', 'AbortError');
     };
     await expect(executeCommand('armory', '', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
-  });
-});
-
-describe('constellation portals', () => {
-  beforeEach(() => {
-    state.services = [svc('flow'), svc('hive'), svc('combine'), svc('nexus')];
-  });
-
-  it('lists every portal when its service is connected with a UI', async () => {
-    expect(await names()).toEqual(['help', 'workitem', 'milestone', 'doc', 'agent', 'repo', 'pr', 'job', 'vm', 'armory']);
-    const list = await listCommands();
-    expect(list.find((c) => c.name === 'milestone')).toMatchObject({ aliases: ['ms'], hasCompletions: true, service: 'flow' });
-    expect(list.find((c) => c.name === 'doc')).toMatchObject({ aliases: ['memory'], hasCompletions: true, service: 'hive' });
-  });
-
-  it.each([
-    ['flow', ['workitem', 'milestone']],
-    ['hive', ['doc', 'agent']],
-    ['combine', ['repo', 'pr']],
-    ['nexus', ['job', 'vm']],
-  ])('gates the %s portals on connected && ui', async (service, cmds) => {
-    for (const opts of [{ connected: false }, { ui: false }]) {
-      state.services = [svc(service, opts)];
-      const listed = await names();
-      for (const c of cmds) {
-        expect(listed).not.toContain(c);
-        expect(await completeCommand(c, '')).toEqual([]);
-        expect(await executeCommand(c, 'x')).toMatchObject({ ok: false, code: 'unavailable' });
-      }
-    }
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  describe('/milestone', () => {
-    const URL = '/forts/home/api/flow/v1/milestones';
-    beforeEach(() => {
-      routes[URL] = () =>
-        json([
-          { id: 'ms_1', name: 'GA launch', status: 'active' },
-          { id: 'ms_2', name: 'Beta', status: 'planned' },
-          { id: 'ms_3', name: 'Alpha', status: 'completed' },
-        ]);
-    });
-
-    it('filters on name and id, keeping server order', async () => {
-      expect(await completeCommand('ms', '')).toHaveLength(3);
-      expect(await completeCommand('ms', 'beta')).toEqual([{ id: 'ms_2', label: 'Beta', subtitle: 'ms_2', badge: 'planned' }]);
-      expect((await completeCommand('milestone', 'MS_3')).map((c) => c.id)).toEqual(['ms_3']);
-    });
-
-    it('caps completions at 15', async () => {
-      routes[URL] = () => json({ milestones: Array.from({ length: 30 }, (_, i) => ({ id: `ms_${i}`, name: `M${i}` })) });
-      expect(await completeCommand('ms', '')).toHaveLength(15);
-    });
-
-    it('navigates by name or id and falls back like /workitem', async () => {
-      expect(await executeCommand('ms', 'ga')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/flow/milestones/ms_1', shareable: false });
-      expect(navigate).toHaveBeenLastCalledWith('/forts/home/flow/milestones/ms_1');
-      expect(await executeCommand('ms', 'ms_3')).toMatchObject({ route: '/forts/home/flow/milestones/ms_3' });
-      expect(await executeCommand('ms', '  ')).toMatchObject({ ok: false, code: 'invalid' });
-      expect(await executeCommand('ms', 'nope')).toMatchObject({ ok: false, code: 'not_found' });
-    });
-
-    it('navigates to a completed item from the cache', async () => {
-      await completeCommand('ms', 'beta');
-      fetchMock.mockClear();
-      expect(await executeCommand('ms', 'ms_2')).toMatchObject({ route: '/forts/home/flow/milestones/ms_2' });
-      expect(fetchMock).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('/doc', () => {
-    const docs = (q: string, limit: number) => `/forts/home/api/hive/v1/documents?q=${encodeURIComponent(q)}&limit=${limit}`;
-    const DOC = { id: 'doc_a1', kind: 'memory', title: 'Policy', subtitle: 'team memory', status: 'active', tone: 'info', url: '/hive/documents/doc_a1', updated_at: '2026-12-18T00:00:00Z' };
-
-    it('maps server search results', async () => {
-      routes[docs('pol', 15)] = () => json({ items: [DOC] });
-      expect(await completeCommand('memory', ' pol ')).toEqual([
-        { id: 'doc_a1', label: 'Policy', subtitle: 'team memory', badge: 'active', tone: 'info' },
-      ]);
-      fetchMock.mockClear();
-      expect(await executeCommand('doc', 'doc_a1')).toMatchObject({ route: '/forts/home/hive/documents/doc_a1' });
-      expect(fetchMock).not.toHaveBeenCalled();
-    });
-
-    it('resolves a doc_ ID through POST /v1/refs before searching', async () => {
-      routes['/forts/home/api/hive/v1/refs'] = (_u, init) => {
-        expect(JSON.parse(String(init.body))).toEqual({ ids: ['doc_zz'] });
-        return json({ refs: { doc_zz: { kind: 'doc', title: 'Z', url: '/hive/documents/doc_zz' } } });
-      };
-      expect(await executeCommand('doc', 'doc_zz')).toMatchObject({ route: '/forts/home/hive/documents/doc_zz' });
-      expect(urls()).toEqual(['/forts/home/api/hive/v1/refs']);
-    });
-
-    it('falls back to search when refs miss, and searches free text with limit=1', async () => {
-      routes['/forts/home/api/hive/v1/refs'] = () => json({ refs: {} });
-      routes[docs('doc_a1', 1)] = () => json({ items: [DOC] });
-      expect(await executeCommand('doc', 'doc_a1')).toMatchObject({ route: '/forts/home/hive/documents/doc_a1' });
-      routes[docs('policy', 1)] = () => json({ items: [{ id: 'doc_b2', title: 'Policy' }] });
-      expect(await executeCommand('doc', 'policy')).toMatchObject({ route: '/forts/home/hive/documents/doc_b2' });
-      routes[docs('none', 1)] = () => json({ items: [] });
-      expect(await executeCommand('doc', 'none')).toMatchObject({ ok: false, code: 'not_found' });
-    });
-  });
-
-  describe('/agent', () => {
-    beforeEach(() => {
-      routes['/forts/home/api/hive/v1/agents'] = () =>
-        json({
-          agents: [
-            { ID: 'agt_1', Name: 'scope-dev', AssignedRole: 'developer', Project: 'scope', LeaseExpiresAt: '0001-01-01T00:00:00Z' },
-            { id: 'agt_2', name: 'flow-lead', assigned_role: 'lead', project: 'flow' },
-          ],
-        });
-    });
-
-    it('reads Go and snake_case field names, and filters on name, id, role and project', async () => {
-      expect(await completeCommand('agent', 'lead')).toEqual([
-        { id: 'agt_2', label: 'flow-lead', subtitle: 'agt_2 · lead · flow' },
-      ]);
-      expect((await completeCommand('agent', 'DEVELOPER')).map((c) => c.id)).toEqual(['agt_1']);
-      expect((await completeCommand('agent', 'scope')).map((c) => c.id)).toEqual(['agt_1']);
-      expect(await executeCommand('agent', 'scope-dev')).toMatchObject({ route: '/forts/home/hive/agents/agt_1' });
-    });
-  });
-
-  describe('/repo', () => {
-    beforeEach(() => {
-      routes['/forts/home/api/combine/api/v1/repos'] = () =>
-        json([
-          { name: 'work-fort/scope', description: 'App shell', project_name: 'scope', default_branch: 'master' },
-          { name: 'flow', description: '', project_name: 'Flow project', default_branch: 'main' },
-        ]);
-    });
-
-    it('filters and maps repositories', async () => {
-      expect(await completeCommand('repo', 'shell')).toEqual([
-        { id: 'work-fort/scope', label: 'work-fort/scope', subtitle: 'App shell', badge: 'master' },
-      ]);
-      expect(await completeCommand('repo', 'flow project')).toEqual([
-        { id: 'flow', label: 'flow', subtitle: 'Flow project', badge: 'main' },
-      ]);
-    });
-
-    it('encodes the repo per / segment', async () => {
-      expect(await executeCommand('repo', 'work-fort/scope')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/combine/repos/work-fort/scope', shareable: false });
-      routes['/forts/home/api/combine/api/v1/repos'] = () => json({ repos: [{ name: 'a b/c?d' }] });
-      clearCommandCaches();
-      expect(await executeCommand('repo', 'a b')).toMatchObject({ route: '/forts/home/combine/repos/a%20b/c%3Fd' });
-    });
-  });
-
-  describe('/pr', () => {
-    const LIST = '/forts/home/api/combine/api/v1/pulls?status=open&limit=50';
-    const PR = { repo: 'work-fort/scope', number: 42, title: 'Add armory', source_branch: 'feat/a', target_branch: 'master', author: 'scope-dev', status: 'open' };
-
-    it('filters on repo, #number, title, branches and author', async () => {
-      routes[LIST] = () => json({ pulls: [PR, { ...PR, repo: 'flow', number: 7, title: 'Other', author: 'flow-dev', source_branch: 'fix/b' }] });
-      expect(await completeCommand('pr', '#42')).toEqual([
-        { id: 'work-fort/scope#42', label: '#42 Add armory', subtitle: 'work-fort/scope · feat/a → master', badge: 'open' },
-      ]);
-      expect((await completeCommand('pr', 'fix/b')).map((c) => c.id)).toEqual(['flow#7']);
-      expect((await completeCommand('pr', 'flow-dev')).map((c) => c.id)).toEqual(['flow#7']);
-      fetchMock.mockClear();
-      expect(await executeCommand('pr', 'flow#7')).toMatchObject({ route: '/forts/home/combine/repos/flow/pulls/7' });
-      expect(fetchMock).not.toHaveBeenCalled();
-    });
-
-    it('looks up <repo>#<number> directly (closed PRs too)', async () => {
-      routes['/forts/home/api/combine/api/v1/repos/work-fort/scope/pulls/3'] = () => json({ number: 3, title: 'Add armory', status: 'merged', author: { id: 'u1', username: 'scope-dev' } });
-      expect(await executeCommand('pr', 'work-fort/scope#3')).toEqual({
-        ok: true,
-        kind: 'navigate',
-        route: '/forts/home/combine/repos/work-fort/scope/pulls/3',
-        shareable: false,
-      });
-      expect(urls()).toEqual(['/forts/home/api/combine/api/v1/repos/work-fort/scope/pulls/3']);
-    });
-
-    it('falls back to the open list when the direct lookup misses', async () => {
-      routes[LIST] = () => json([]);
-      expect(await executeCommand('pr', 'nope#9')).toMatchObject({ ok: false, code: 'not_found' });
-      expect(urls()).toEqual(['/forts/home/api/combine/api/v1/repos/nope/pulls/9', LIST]);
-    });
-  });
-
-  describe('/job', () => {
-    const LIST = '/forts/home/api/nexus/v1/jobs?limit=50';
-    const JOB = { id: 'job_1', owner: 'showrunner', state: 'running', spec: { kind: 'render', labels: { gpu: 'a100' } } };
-
-    it('filters on id, owner, state, kind, lane and labels', async () => {
-      routes[LIST] = () => json({ jobs: [JOB, { id: 'job_2', owner: 'ci', state: 'done', spec: { lane: 'build' } }] });
-      expect(await completeCommand('job', 'a100')).toEqual([{ id: 'job_1', label: 'job_1', subtitle: 'showrunner · render', badge: 'running' }]);
-      expect(await completeCommand('job', 'build')).toEqual([{ id: 'job_2', label: 'job_2', subtitle: 'ci · build', badge: 'done' }]);
-    });
-
-    it('looks up an ID directly, then falls back to the list', async () => {
-      routes['/forts/home/api/nexus/v1/jobs/job_9'] = () => json({ job: { id: 'job_9' } });
-      expect(await executeCommand('job', 'job_9')).toMatchObject({ route: '/forts/home/nexus/jobs/job_9' });
-      routes[LIST] = () => json({ jobs: [JOB] });
-      expect(await executeCommand('job', 'showrunner')).toMatchObject({ route: '/forts/home/nexus/jobs/job_1' });
-      expect(urls()).toContain('/forts/home/api/nexus/v1/jobs/showrunner');
-      expect(await executeCommand('job', 'running render')).toMatchObject({ ok: false, code: 'not_found' });
-    });
-  });
-
-  describe('/vm', () => {
-    const LIST = '/forts/home/api/nexus/v1/vms';
-    const VM = { id: 'vm_1', name: 'builder', node_id: 'node-a', ip: '10.0.0.5', owner: 'ci', tags: ['gpu'], state: 'running', draining: false };
-
-    it('filters on name, id, node_id, owner and tags', async () => {
-      routes[LIST] = () => json([VM, { id: 'vm_2', node_id: 'node-b', runtime: 'firecracker', state: 'running', draining: true }]);
-      expect(await completeCommand('vm', 'gpu')).toEqual([{ id: 'vm_1', label: 'builder', subtitle: 'node-a · 10.0.0.5 · ci', badge: 'running' }]);
-      expect(await completeCommand('vm', 'node-b')).toEqual([{ id: 'vm_2', label: 'vm_2', subtitle: 'node-b · firecracker', badge: 'draining' }]);
-    });
-
-    it('looks up an ID or name directly and routes by the returned id', async () => {
-      routes['/forts/home/api/nexus/v1/vms/builder'] = () => json(VM);
-      expect(await executeCommand('vm', 'builder')).toMatchObject({ route: '/forts/home/nexus/vms/vm_1' });
-      expect(urls()).toEqual(['/forts/home/api/nexus/v1/vms/builder']);
-    });
-  });
-
-  it('propagates aborts from portal complete and execute', async () => {
-    const ctrl = new AbortController();
-    routes['/forts/home/api/nexus/v1/vms'] = () => {
-      ctrl.abort();
-      throw new DOMException('aborted', 'AbortError');
-    };
-    await expect(completeCommand('vm', 'x', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
-
-    const mid = new AbortController();
-    routes['/forts/home/api/nexus/v1/jobs/job_x'] = () => {
-      mid.abort();
-      throw new DOMException('aborted', 'AbortError');
-    };
-    await expect(executeCommand('job', 'job_x', { signal: mid.signal })).rejects.toMatchObject({ name: 'AbortError' });
-
-    const pre = new AbortController();
-    pre.abort();
-    await expect(executeCommand('pr', 'a#1', { signal: pre.signal })).rejects.toMatchObject({ name: 'AbortError' });
-    expect(navigate).not.toHaveBeenCalled();
   });
 });
 
@@ -1442,23 +866,10 @@ describe('service command manifests', () => {
       expect(await executeCommand('relay:status', '')).toMatchObject({ ok: true });
     });
 
-    it('prefixes built-ins too when a service claims their name', async () => {
-      state.services = [beacon(), svc('flow')];
-      routes[MANIFEST] = manifest([{ ...status, name: 'workitem', description: 'Beacon workitem' }]);
-      await settledList();
-      const listed = await names();
-      expect(listed).toEqual(expect.arrayContaining(['flow:workitem', 'beacon:workitem']));
-      expect(listed).not.toContain('workitem');
-      // The built-in keeps its unique alias and completions.
-      expect((await listCommands()).find((c) => c.name === 'flow:workitem')).toMatchObject({ aliases: ['wi'], usage: '/flow:workitem <id or query>' });
-      routes['/forts/home/api/flow/v1/items?q=&limit=15'] = () => json({ items: [{ id: 'wi_1', title: 'One' }] });
-      expect(await completeCommand('flow:workitem', '')).toHaveLength(1);
-    });
-
     it('drops colliding aliases silently', async () => {
       const relay = svc('relay', { commands_path: '/v1/commands' });
-      state.services = [beacon(), relay, svc('flow')];
-      routes[MANIFEST] = manifest([{ ...status, aliases: ['s', 'wi', 'help', 'ping'] }]);
+      state.services = [beacon(), relay];
+      routes[MANIFEST] = manifest([{ ...status, aliases: ['s', 'help', 'ping'] }]);
       routes['/forts/home/api/relay/v1/commands'] = manifest([
         { ...status, name: 'relay-status', aliases: ['s'] },
         { ...status, name: 'ping' },
@@ -1467,38 +878,37 @@ describe('service command manifests', () => {
       const list = await listCommands();
       expect(list.find((c) => c.name === 'status')?.aliases).toBeUndefined();
       expect(list.find((c) => c.name === 'relay-status')?.aliases).toBeUndefined();
-      // Both claimants of `wi` lose it, built-in or not.
-      expect(list.find((c) => c.name === 'workitem')?.aliases).toBeUndefined();
-      expect(await executeCommand('wi', 'x')).toMatchObject({ ok: false, code: 'not_found' });
       expect(list.find((c) => c.name === 'ping')?.service).toBe('relay');
       expect(await executeCommand('s', '')).toMatchObject({ ok: false, code: 'not_found' });
       expect(await executeCommand('beacon:s', '')).toMatchObject({ ok: true });
     });
-
-    it('de-duplicates a built-in its own service also declares', async () => {
-      state.services = [svc('flow', { label: 'Flow', commands_path: '/v1/commands' })];
-      routes['/forts/home/api/flow/v1/commands'] = manifest([{ ...status, name: 'workitem', description: 'Declared workitem' }]);
-      await settledList();
-      const list = await listCommands();
-      const items = list.filter((c) => c.name.endsWith('workitem'));
-      expect(items).toHaveLength(1);
-      expect(items[0]).toMatchObject({ name: 'workitem', description: 'Jump to a Flow work item', serviceLabel: 'Flow', hasCompletions: true });
-    });
   });
 
-  it('lists declared commands in /help', async () => {
+  it('returns copies callers cannot use to mutate the registry', async () => {
+    routes[MANIFEST] = manifest([{ ...status, aliases: ['st'] }]);
+    const declared = (await settledList()).find((c) => c.name === 'status')!;
+    declared.aliases!.push('x');
+    declared.name = 'mutated';
+    expect((await listCommands()).find((c) => c.service === 'beacon')).toMatchObject({ name: 'status', aliases: ['st'] });
+  });
+
+  it('lists core commands first, then declared ones by service', async () => {
+    state.services = [svc('relay', { commands_path: '/v1/commands' }), beacon()];
+    routes['/forts/home/api/relay/v1/commands'] = manifest([{ ...status, name: 'a' }]);
+    expect((await settledList()).map((c) => c.name)).toEqual(['help', 'armory', 'status', 'a']);
+  });
+
+  it('lists declared commands in /help, with their aliases', async () => {
+    routes[MANIFEST] = manifest([{ ...status, aliases: ['st'] }]);
     await settledList();
     const res = (await executeCommand('help', '')) as { body: string; shareable?: boolean };
-    expect(res.body).toContain('`/status [host]` — Show Beacon status');
+    expect(res.body).toContain('`/status [host]` (alias /st) — Show Beacon status');
     expect(res.shareable).toBe(true);
   });
 });
 
 describe('result shareability', () => {
-  it('marks quotas shareable and armory not', async () => {
-    routes['/forts/home/api/supply-depot/v1/pools'] = () => json(POOLS);
-    expect(await executeCommand('quotas', '')).toMatchObject({ shareable: true });
-    state.services = [];
+  it('marks armory as not shareable', async () => {
     routes[DEFAULT_CATALOG_URL] = () => json(catalogOf([]));
     expect(await executeCommand('armory', '')).toMatchObject({ kind: 'armory', shareable: false });
   });
