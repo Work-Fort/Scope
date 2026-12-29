@@ -83,7 +83,7 @@ test('Open goes to the message and ends the alert; more alerts wait their turn',
   await expect(page.locator('.critical-alert__more')).toHaveText('2 more critical notifications');
 
   await alerts(page).first().getByRole('button', { name: 'Open' }).click();
-  await h.waitForChat('A');
+  await h.waitForRemote('A');
   await expect(alerts(page).first()).toContainText('alert 3');
   await expect(page.locator('.critical-alert__more')).toHaveText('1 more critical notification');
 });

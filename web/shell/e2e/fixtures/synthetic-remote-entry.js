@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-// Mock Chat micro-UI served as a Module Federation remote entry
-// (`/forts/<fort>/api/chat/ui/remoteEntry.js`). It behaves like the Sharkfin UI
-// where it matters for shell stability: it reads its initial target from the
-// mount `route`, follows `workfort:open-channel`, highlights the addressed
-// message, and owns a scrollable message list plus composer inputs (a light-DOM
-// <textarea> and an <input> in an open shadow root). Every mount, unmount and
-// shell event is recorded on `window.__chatMock` for the specs.
+// Synthetic micro-UI served as a Module Federation remote entry, for testing the
+// shell's own behaviour (loading, mounting, deep links, drafts) without any real
+// service. It is served at `/forts/<fort>/api/chat/ui/remoteEntry.js` because the
+// shell delivers channel deep links only to the service at `/chat`. It reads its
+// initial target from the mount `route`, follows `workfort:open-channel`,
+// highlights the addressed message, and owns a scrollable message list plus
+// composer inputs (a light-DOM <textarea> and an <input> in an open shadow root).
+// Every mount, unmount and shell event is recorded on `window.__syntheticRemote`
+// for the specs.
 
-const S = (window.__chatMock ??= {
+const S = (window.__syntheticRemote ??= {
   mounts: 0,
   unmounts: 0,
   routes: [],
@@ -42,16 +44,16 @@ function mount(el, props) {
   S.container = el;
 
   const root = document.createElement('div');
-  root.className = 'mock-chat';
+  root.className = 'synthetic-remote';
   root.innerHTML = `
-    <nav class="mock-chat__channels">
+    <nav class="synthetic-remote__channels">
       ${['A', 'B', 'C'].map((c) => `<button type="button" data-channel="${c}">#${c}</button>`).join('')}
     </nav>
-    <div class="mock-chat__messages" style="height:240px;overflow:auto"></div>
-    <textarea class="mock-chat__composer" rows="3" cols="60"></textarea>
+    <div class="synthetic-remote__messages" style="height:240px;overflow:auto"></div>
+    <textarea class="synthetic-remote__composer" rows="3" cols="60"></textarea>
     <mock-shadow-composer></mock-shadow-composer>`;
   el.appendChild(root);
-  const list = root.querySelector('.mock-chat__messages');
+  const list = root.querySelector('.synthetic-remote__messages');
 
   const openChannel = (channel, seq) => {
     S.activeChannel = channel;
@@ -102,11 +104,11 @@ function unmount() {
   teardown = null;
 }
 
-// A channel sidebar, only for specs that set `window.__mockChatSidebar` (the
+// A channel sidebar, only for specs that set `window.__syntheticRemoteSidebar` (the
 // others keep the shell's no-sidebar layout).
 function mountSidebar(el) {
   const nav = document.createElement('nav');
-  nav.className = 'mock-chat-sidebar';
+  nav.className = 'synthetic-remote-sidebar';
   nav.innerHTML = ['general', 'A', 'B']
     .map((c) => `<div class="mock-sidebar-channel" style="padding:12px">#${c}</div>`)
     .join('');
@@ -114,16 +116,16 @@ function mountSidebar(el) {
 }
 
 function unmountSidebar(el) {
-  el.querySelector('.mock-chat-sidebar')?.remove();
+  el.querySelector('.synthetic-remote-sidebar')?.remove();
 }
 
-const exposed = globalThis.__mockChatSidebar
+const exposed = globalThis.__syntheticRemoteSidebar
   ? { mount, unmount, mountSidebar, unmountSidebar, manifest }
   : { mount, unmount, manifest };
 
 export async function init() {}
 
 export async function get(expose) {
-  if (expose !== './index' && expose !== 'index') throw new Error(`mock chat: no expose ${expose}`);
+  if (expose !== './index' && expose !== 'index') throw new Error(`synthetic remote: no expose ${expose}`);
   return () => exposed;
 }

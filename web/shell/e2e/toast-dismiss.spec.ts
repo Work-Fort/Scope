@@ -25,7 +25,7 @@ async function openWithToast(page: Page): Promise<void> {
   await page.goto(CHAT_PATH);
   await h.waitForShell();
   // The first service list is in: only a later change shows a toast.
-  await expect(page.locator('.mock-chat')).toBeVisible();
+  await expect(page.locator('.synthetic-remote')).toBeVisible();
   await recordMenus(page);
   h.setNexusConnected(false);
   await expect(toast(page)).toBeVisible();

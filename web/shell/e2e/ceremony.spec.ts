@@ -88,8 +88,8 @@ async function shot(page: Page, name: string): Promise<void> {
 test('web: opens the registered page in its own tab and ends on Flow’s word, over the same page', async ({ page }) => {
   const fort = new Fort(page);
   await fort.open();
-  await fort.waitForChat('general').catch(() => {});
-  const before = await page.evaluate(() => { const el = document.querySelector('.mock-chat'); (window as any).__chat = el; return Boolean(el); });
+  await fort.waitForRemote('general').catch(() => {});
+  const before = await page.evaluate(() => { const el = document.querySelector('.synthetic-remote'); (window as any).__remoteBefore = el; return Boolean(el); });
   expect(before).toBe(true);
   await fort.handOff();
   await shot(page, '1-pending');
@@ -118,7 +118,7 @@ test('web: opens the registered page in its own tab and ends on Flow’s word, o
   expect(await page.evaluate(() => (window as any).__result)).toEqual({ request_id: 'cer_1', state: 'CEREMONY_STATE_READY' });
   await page.locator('.ceremony-dialog void-dialog-actions void-button', { hasText: 'Close' }).click();
   await expect(page.locator('[data-ceremony]')).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).__chat === document.querySelector('.mock-chat'))).toBe(true);
+  expect(await page.evaluate(() => (window as any).__remoteBefore === document.querySelector('.synthetic-remote'))).toBe(true);
 });
 
 test('refuses changed registrations, unsafe origins and substituted targets', async ({ page }) => {
@@ -176,14 +176,14 @@ test('finds the same request again after the app was ended', async ({ page }) =>
   await page.locator('.ceremony-dialog void-dialog-actions void-button', { hasText: 'Close' }).click();
   await page.reload();
   await fort.waitForShell();
-  await expect(page.locator('.mock-chat')).toBeVisible();
+  await expect(page.locator('.synthetic-remote')).toBeVisible();
   await expect(page.locator('[data-ceremony]')).toHaveCount(0);
 });
 
 test('desktop: a link back opens the request without leaving the page, and proves nothing', async ({ page }) => {
   const fort = new Fort(page, 'desktop');
   await fort.open();
-  await expect(page.locator('.mock-chat')).toBeVisible();
+  await expect(page.locator('.synthetic-remote')).toBeVisible();
   await fort.openRoute('/ceremonies/cer_1');
   await expect(fort.at('PENDING')).toBeVisible();
   expect(new URL(page.url()).pathname).toBe(CHAT_PATH);

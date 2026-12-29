@@ -23,8 +23,8 @@ for (const mode of MODES) {
     test('restart at / restores the last service and channel without replaying the jump', async ({ page }) => {
       await page.goto(`${CHAT_PATH}?channel=A&seq=95`);
       await h.waitForShell();
-      await h.waitForChat('A');
-      await expect(page.locator('.mock-chat #msg-95')).toHaveClass(/highlighted/);
+      await h.waitForRemote('A');
+      await expect(page.locator('.synthetic-remote #msg-95')).toHaveClass(/highlighted/);
       await expect
         .poll(() => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? 'null'), STORAGE_KEY))
         .toMatchObject({ version: 1, lastFort: FORT, perFort: { [FORT]: '/chat?channel=A' } });
@@ -32,9 +32,9 @@ for (const mode of MODES) {
       // Cold start: the app always opens at `/`.
       await page.goto('/');
       await h.waitForShell();
-      await h.waitForChat('A');
+      await h.waitForRemote('A');
       expect(await page.evaluate(() => window.location.pathname + window.location.search)).toBe(`${CHAT_PATH}?channel=A`);
-      await expect(page.locator('.mock-chat .highlighted')).toHaveCount(0);
+      await expect(page.locator('.synthetic-remote .highlighted')).toHaveCount(0);
       const s = await h.snapshot();
       expect(s.mounts).toBe(1);
     });
@@ -49,32 +49,32 @@ for (const mode of MODES) {
       await page.goto('/');
       await h.waitForShell();
       await expect.poll(() => page.evaluate(() => window.location.pathname)).toBe(`/forts/${FORT}/status`);
-      expect(await page.evaluate(() => (window as any).__chatMock?.mounts ?? 0)).toBe(0);
+      expect(await page.evaluate(() => (window as any).__syntheticRemote?.mounts ?? 0)).toBe(0);
     });
 
     test('a notification route overrides the saved location once and is not sticky', async ({ page }) => {
       await page.goto(`${CHAT_PATH}?channel=A`);
       await h.waitForShell();
-      await h.waitForChat('A');
+      await h.waitForRemote('A');
 
       await h.openRoute('/chat?channel=C&seq=7');
-      await h.waitForChat('C');
-      await expect(page.locator('.mock-chat #msg-7')).toHaveClass(/highlighted/);
+      await h.waitForRemote('C');
+      await expect(page.locator('.synthetic-remote #msg-7')).toHaveClass(/highlighted/);
       await expect.poll(() => page.evaluate(() => window.location.search)).toBe('?channel=C');
 
       await page.goto('/');
       await h.waitForShell();
-      await h.waitForChat('C');
+      await h.waitForRemote('C');
       expect(await page.evaluate(() => window.location.search)).toBe('?channel=C');
       // The jump to message 7 is not replayed.
-      await expect(page.locator('.mock-chat .highlighted')).toHaveCount(0);
+      await expect(page.locator('.synthetic-remote .highlighted')).toHaveCount(0);
     });
 
     if (mode === 'desktop') {
       test('the crash-safe file restores the location when localStorage lost the write', async ({ page }) => {
         await page.goto(`${CHAT_PATH}?channel=B`);
         await h.waitForShell();
-        await h.waitForChat('B');
+        await h.waitForRemote('B');
         await expect
           .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('__mock_last_location_file') ?? 'null')?.perFort))
           .toEqual({ [FORT]: '/chat?channel=B' });
@@ -83,7 +83,7 @@ for (const mode of MODES) {
         await page.evaluate((k) => localStorage.removeItem(k), STORAGE_KEY);
         await page.goto('/');
         await h.waitForShell();
-        await h.waitForChat('B');
+        await h.waitForRemote('B');
         expect(await page.evaluate(() => window.location.search)).toBe('?channel=B');
       });
     }
