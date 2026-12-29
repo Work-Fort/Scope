@@ -29,6 +29,8 @@ import FortDown from './components/fort-down';
 import FortPicker from './components/fort-picker';
 import { FortLoading } from './components/cloud-account-deletion';
 import SetupForm from './components/setup-form';
+import { FortNoticeSetup } from './components/fort-notices';
+import { showsFortNotices } from './lib/fort-notices';
 import SignInForm from './components/sign-in-form';
 import type { ServiceModule } from './lib/remotes';
 import { canOpen } from './lib/hosted-services';
@@ -81,6 +83,8 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarMount, setSidebarMount] = createSignal<SidebarMount | undefined>();
+  /** The fort whose first account was just made here, until its two opt-in questions are answered. */
+  const [justSetUp, setJustSetUp] = createSignal('');
   let pendingRouteConsumed = false;
 
   const openDeepLinkRoute = (rawRoute: string) => {
@@ -160,21 +164,31 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
           </div>
         </>
       }>
-        <Show when={!isSetupMode()} fallback={
-          <>
+        <Show when={justSetUp() !== params.fort} fallback={
+          <div class="fort-notices-page">
             <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
-            <SetupForm fort={params.fort} onComplete={() => { clearSetupMode(); clearAuthRequired(); void pollFort(params.fort); }} />
-          </>
+            <FortNoticeSetup fort={params.fort} onDone={() => setJustSetUp('')} />
+          </div>
         }>
-          <Show when={isSessionChecked()} fallback={<><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading /></>}>
-            <Show when={!isAuthRequired()} fallback={
-              <>
-                <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
-                <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); void pollFort(params.fort); }} />
-              </>
-            }>
-              <ShellLayout sidebar={sidebarMount()}>{props.children}</ShellLayout>
-              <CeremonyDialog fort={params.fort} />
+          <Show when={!isSetupMode()} fallback={
+            <>
+              <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
+              <SetupForm fort={params.fort} onComplete={() => {
+                if (showsFortNotices()) setJustSetUp(params.fort);
+                clearSetupMode(); clearAuthRequired(); void pollFort(params.fort);
+              }} />
+            </>
+          }>
+            <Show when={isSessionChecked()} fallback={<><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading /></>}>
+              <Show when={!isAuthRequired()} fallback={
+                <>
+                  <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
+                  <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); void pollFort(params.fort); }} />
+                </>
+              }>
+                <ShellLayout sidebar={sidebarMount()}>{props.children}</ShellLayout>
+                <CeremonyDialog fort={params.fort} />
+              </Show>
             </Show>
           </Show>
         </Show>
