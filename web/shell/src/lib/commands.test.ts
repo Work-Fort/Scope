@@ -1112,6 +1112,290 @@ describe('service command manifests', () => {
     });
   });
 
+  describe('completions_endpoint', () => {
+    const open = (extra: Record<string, unknown> = {}) => ({
+      name: 'open',
+      aliases: ['op'],
+      description: 'Open a signal',
+      usage: '/open <signal>',
+      action: { kind: 'navigate', route: '/signals/{arg}' },
+      completions_endpoint: '/v1/complete',
+      ...extra,
+    });
+    const ask = (q: string, limit = 15, service = 'beacon', fort = 'home') =>
+      `/forts/${fort}/api/${service}/v1/complete?${new URLSearchParams({ q, limit: String(limit) })}`;
+
+    beforeEach(() => {
+      routes[MANIFEST] = manifest([status, open()]);
+    });
+
+    it('asks the service and passes its suggestions on as plain text', async () => {
+      routes[ask('sig & 1')] = () =>
+        json({
+          items: [
+            { id: 'docs#1', label: '<b>One</b>', subtitle: 'docs\nmore', badge: 'Open', tone: 'success', route: '/signals/1?tab=a#x', future: 1 },
+            { id: 'docs#2', tone: 'sparkly', label: null },
+          ],
+        });
+      const list = await settledList();
+      expect(list.find((c) => c.name === 'open')).toMatchObject({ hasCompletions: true, aliases: ['op'] });
+      expect(list.find((c) => c.name === 'status')).toMatchObject({ hasCompletions: false });
+      const expected = [
+        { id: 'docs#1', label: '<b>One</b>', subtitle: 'docs more', badge: 'Open', tone: 'success', route: '/forts/home/beacon/signals/1?tab=a#x' },
+        { id: 'docs#2', label: 'docs#2', tone: 'neutral' },
+      ];
+      for (const name of ['open', 'op', 'beacon:open', '/beacon:op']) {
+        expect(await completeCommand(name, ' sig & 1 ')).toEqual(expected);
+      }
+    });
+
+    it('skips items it cannot use and ignores those over the limit', async () => {
+      const bad = [
+        { label: 'No id' },
+        { id: 'a\nb' },
+        { id: 7 },
+        'nope',
+        ...['https://evil.example/', '//evil.example', '/../admin', '/%2e%2e/admin', '/a\\b', '/{arg}', 'signals/1'].map((route, i) => ({ id: `r${i}`, route })),
+        { id: 'ok', label: 'first' },
+        { id: 'ok', label: 'again' },
+      ];
+      routes[ask('')] = () => json({ items: [...bad, ...Array.from({ length: 20 }, (_, i) => ({ id: `n${i}` }))] });
+      await settledList();
+      expect(await completeCommand('open', '')).toEqual([
+        { id: 'ok', label: 'first' },
+        { id: 'n0', label: 'n0' },
+        { id: 'n1', label: 'n1' },
+      ]);
+    });
+
+    it.each([
+      ['not JSON', () => new Response('nope')],
+      ['a bare list', () => json([{ id: 'x' }])],
+      ['not a list of items', () => json({ items: 'x' })],
+      ['too large', () => json({ items: [{ id: 'x', label: 'x'.repeat(32 * 1024) }] })],
+      ['401', () => json({}, 401)],
+      ['403', () => json({}, 403)],
+      ['500', () => json({}, 500)],
+      ['a network error', () => Promise.reject(new TypeError('network'))],
+    ])('suggests and opens nothing when the answer is %s', async (_label, handler) => {
+      routes[ask('x')] = handler;
+      routes[ask('x', 1)] = handler;
+      await settledList();
+      expect(await completeCommand('open', 'x')).toEqual([]);
+      const code = ['401', '403'].includes(_label) ? 'forbidden' : 'failed';
+      expect(await executeCommand('open', 'x')).toMatchObject({ ok: false, code });
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('opens the first item when the user selects none', async () => {
+      routes[ask('one', 1)] = () => json({ items: [{ id: 'docs#1', route: '/signals/first' }, { id: 'docs#2' }] });
+      routes[ask('two', 1)] = () => json({ items: [{ id: 'docs#2' }] });
+      await settledList();
+      expect(await executeCommand('op', ' one ')).toEqual({ ok: true, kind: 'navigate', route: '/forts/home/beacon/signals/first', shareable: false });
+      // Without a route the action runs with the item's id, not with what was typed.
+      expect(await executeCommand('beacon:open', 'two')).toMatchObject({ route: '/forts/home/beacon/signals/docs%232' });
+      expect(navigate.mock.calls).toEqual([['/forts/home/beacon/signals/first'], ['/forts/home/beacon/signals/docs%232']]);
+    });
+
+    it('never guesses a route', async () => {
+      routes[ask('none', 1)] = () => json({});
+      routes[ask('unsafe', 1)] = () => json({ items: [{ id: 'a', route: '//evil.example' }, { id: 'b', route: '/ok' }] });
+      routes[ask('dots', 1)] = () => json({ items: [{ id: '..' }] });
+      await settledList();
+      expect(await executeCommand('open', 'none')).toEqual({ ok: false, code: 'not_found', message: 'Nothing in Beacon matches "none".' });
+      expect(await executeCommand('open', 'unsafe')).toMatchObject({ ok: false, code: 'not_found' });
+      expect(await executeCommand('open', 'dots')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(await executeCommand('open', '')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('sends at most 256 bytes of UTF-8', async () => {
+      const fits = 'é'.repeat(128);
+      routes[ask(fits)] = () => json({ items: [{ id: 'x' }] });
+      await settledList();
+      expect(await completeCommand('open', fits)).toHaveLength(1);
+      const before = urls().length;
+      expect(await completeCommand('open', `${fits}a`)).toEqual([]);
+      expect(await executeCommand('open', `${fits}a`)).toMatchObject({ ok: false, code: 'invalid' });
+      expect(urls()).toHaveLength(before);
+    });
+
+    it('asks again every time, in the fort of the call', async () => {
+      routes[ask('x')] = () => json({ items: [{ id: 'home' }] });
+      await settledList();
+      await completeCommand('open', 'x');
+      routes[ask('x')] = () => json({ items: [{ id: 'changed' }] });
+      expect(await completeCommand('open', 'x')).toEqual([{ id: 'changed', label: 'changed' }]);
+
+      routes['/forts/other/api/services'] = () =>
+        json({ services: [{ name: 'beacon', label: 'Beacon', route: '/beacon', ui: true, connected: true, commands_path: '/v1/commands' }] });
+      routes['/forts/other/api/beacon/v1/commands'] = manifest([open()]);
+      routes[ask('x', 15, 'beacon', 'other')] = () => json({ items: [{ id: 'other', route: '/o' }] });
+      expect(await completeCommand('open', 'x', { fort: 'other' })).toEqual([{ id: 'other', label: 'other', route: '/forts/other/beacon/o' }]);
+    });
+
+    it('cancels the request when the caller aborts', async () => {
+      await settledList();
+      for (const run of [completeCommand, executeCommand]) {
+        const ctrl = new AbortController();
+        let sent: AbortSignal | null | undefined;
+        const hang: Handler = (_url, init) =>
+          new Promise((_resolve, reject) => {
+            sent = init.signal;
+            init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+            ctrl.abort();
+          });
+        routes[ask('x')] = hang;
+        routes[ask('x', 1)] = hang;
+        await expect(run('open', 'x', { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
+        expect(sent?.aborted).toBe(true);
+      }
+      expect(state.listeners.size).toBe(0);
+    });
+
+    it.each([
+      ['the fort changes', () => { state.fort = 'other'; }],
+      ['the service disconnects', () => { state.services = [beacon({ connected: false })]; }],
+      ['the service is updated', () => { state.services = [beacon({ ui_hash: 'h2' })]; }],
+    ])('drops an answer that arrives after %s', async (_label, change) => {
+      await settledList();
+      const late: Handler = () => {
+        change();
+        for (const l of [...state.listeners]) l();
+        return json({ items: [{ id: 'late', route: '/late' }] });
+      };
+      routes[ask('x')] = late;
+      routes[ask('x', 1)] = late;
+      expect(await completeCommand('open', 'x', { fort: 'home' })).toEqual([]);
+      state.fort = 'home';
+      state.services = [beacon()];
+      clearCommandCaches();
+      expect(await executeCommand('open', 'x')).toMatchObject({ ok: false, code: 'unavailable' });
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('keeps the answer when an unrelated service changes', async () => {
+      await settledList();
+      routes[ask('x')] = () => {
+        state.services = [beacon(), svc('new')];
+        for (const l of [...state.listeners]) l();
+        return json({ items: [{ id: 'x' }] });
+      };
+      expect(await completeCommand('open', 'x')).toHaveLength(1);
+    });
+
+    it.each(['', 'v1/complete', '//evil.example/x', '/v1/../x', '/v1/%2e%2e/x', '/v1/x?y=1', '/v1/x#y', '/v1/{arg}', 'https://evil.example/', 7])(
+      'skips only the command whose completions_endpoint is %j',
+      async (completions_endpoint) => {
+        routes[MANIFEST] = manifest([status, open({ completions_endpoint })]);
+        await settledList();
+        expect(await names()).toContain('status');
+        expect(await names()).not.toContain('open');
+      },
+    );
+
+    it('leaves commands without the field as they were', async () => {
+      routes[MANIFEST] = manifest([open({ completions_endpoint: undefined })]);
+      const list = await settledList();
+      expect(list.find((c) => c.name === 'open')).toMatchObject({ hasCompletions: false });
+      const before = urls().length;
+      expect(await completeCommand('open', 'x')).toEqual([]);
+      expect(await executeCommand('open', 'x')).toMatchObject({ route: '/forts/home/beacon/signals/x' });
+      expect(urls()).toHaveLength(before);
+    });
+
+    it('asks the right service when two declare the same name', async () => {
+      state.services = [beacon(), svc('relay', { label: 'Relay', commands_path: '/v1/commands' })];
+      routes['/forts/home/api/relay/v1/commands'] = manifest([open()]);
+      routes[ask('x', 1, 'relay')] = () => json({ items: [{ id: 'r', route: '/r' }] });
+      await settledList();
+      expect(await executeCommand('open', 'x')).toMatchObject({ ok: false, code: 'invalid' });
+      expect(await completeCommand('open', 'x')).toEqual([]);
+      expect(await executeCommand('relay:open', 'x')).toMatchObject({ route: '/forts/home/relay/r' });
+    });
+
+    it('completes a markdown command, which still runs its own action', async () => {
+      state.services = [beacon({ ui: false })];
+      routes[MANIFEST] = manifest([{ ...status, completions_endpoint: '/v1/complete' }]);
+      // Without a UI there is nowhere to go, but the value still completes.
+      routes[ask('h')] = () => json({ items: [{ id: 'host1', route: '/hosts/1' }] });
+      await settledList();
+      expect(await completeCommand('status', 'h')).toEqual([{ id: 'host1', label: 'host1' }]);
+      expect(await executeCommand('status', 'h')).toMatchObject({ ok: true, body: 'All hosts up' });
+    });
+  });
+
+  describe('summary', () => {
+    const meter = { label: 'Weekly', percent: 42.5, target_percent: 60, detail: '17 of 40', tone: 'success', resets_at: '2027-01-04T00:00:00Z' };
+    const group = { title: 'Team', subtitle: 'Shared', stale: true, meters: [meter, { label: 'Daily', percent: 0, tone: 'sparkly' }, { label: 'Unknown' }] };
+    const summary = { groups: [group, { title: 'Empty' }], observed_at: '2026-12-29T02:00:00Z', route: '/usage' };
+    const answer = (value: unknown, extra: object = {}) => {
+      routes['/forts/home/api/beacon/v1/usage'] = () => json({ title: 'Usage', body: '**42.5%**', summary: value, ...extra });
+      return executeCommand('usage', '');
+    };
+    const bodyOnly = { ok: true, kind: 'markdown', title: 'Usage', body: '**42.5%**', shareable: true };
+
+    beforeEach(async () => {
+      routes[MANIFEST] = manifest([{ name: 'usage', description: 'Show usage', action: { kind: 'markdown', endpoint: '/v1/usage' } }]);
+      await settledList();
+    });
+
+    it('passes a valid summary on next to the body', async () => {
+      expect(await answer(summary, { shareable: false })).toEqual({
+        ...bodyOnly,
+        shareable: false,
+        summary: {
+          observedAt: '2026-12-29T02:00:00.000Z',
+          route: '/forts/home/beacon/usage',
+          groups: [
+            {
+              title: 'Team',
+              subtitle: 'Shared',
+              stale: true,
+              meters: [
+                { label: 'Weekly', percent: 42.5, targetPercent: 60, detail: '17 of 40', tone: 'success', resetsAt: '2027-01-04T00:00:00.000Z' },
+                { label: 'Daily', percent: 0, tone: 'neutral' },
+                { label: 'Unknown', tone: 'neutral' },
+              ],
+            },
+            { title: 'Empty', stale: false, meters: [] },
+          ],
+        },
+      });
+    });
+
+    it.each<[string, unknown]>([
+      ['missing', undefined],
+      ['null', null],
+      ['not an object', 'x'],
+      ['without groups', { ...summary, groups: [] }],
+      ['with a percentage over 100', { groups: [{ meters: [{ percent: 100.1 }] }] }],
+      ['with a negative percentage', { groups: [{ meters: [{ percent: -1 }] }] }],
+      ['with NaN', { groups: [{ meters: [{ percent: 'NaN' }] }] }],
+      ['with an infinite target', { groups: [{ meters: [{ target_percent: 'Infinity' }] }] }],
+      ['with text for a number', { groups: [{ meters: [{ percent: 'lots' }] }] }],
+      ['with one bad group', { groups: [group, { title: 7 }] }],
+      ['with control characters', { groups: [{ title: 'a\u0000b' }] }],
+      ['with a bad time', { ...summary, observed_at: 'yesterday' }],
+      ['with a route elsewhere', { ...summary, route: 'https://evil.example/' }],
+      ['with a traversal', { ...summary, route: '/../admin' }],
+    ])('shows only the body when the summary is %s', async (_label, value) => {
+      expect(await answer(value)).toEqual(bodyOnly);
+    });
+
+    it('still needs a body, and counts the summary in the size limit', async () => {
+      expect(await answer(summary, { body: undefined })).toMatchObject({ ok: false, code: 'failed' });
+      expect(await answer({ groups: [{ title: 'x'.repeat(32 * 1024) }] })).toMatchObject({ ok: false, code: 'failed' });
+    });
+
+    it('leaves the route out when the service has no UI', async () => {
+      state.services = [beacon({ ui: false })];
+      const result = await answer(summary);
+      expect(result).toMatchObject({ ok: true, summary: { groups: [{ title: 'Team' }, { title: 'Empty' }] } });
+      expect(result).not.toHaveProperty('summary.route');
+    });
+  });
+
   describe('collisions', () => {
     it('accepts the canonical /<service>:<name> and aliases', async () => {
       routes[MANIFEST] = manifest([{ ...status, aliases: ['st'] }]);

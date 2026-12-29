@@ -33,6 +33,7 @@ import {
 } from '@workfort/proto';
 import type { ShellNotification } from '../stores/notifications';
 import { toUrgency } from './urgency';
+import { sanitizeEntityPrefixes, sanitizeIconKey } from './service-metadata';
 import { isValidSoundKey, sanitizeNotificationSounds } from './notification-sounds';
 
 export {
@@ -93,6 +94,10 @@ export interface ServiceEntryWire {
    * Only there when the user may open it now; never for a fort-wide service.
    */
   route_id?: string;
+  /** Prefixes of the entity IDs the service resolves, such as `wi_`. Never on a hosted service. */
+  entity_prefixes?: string[];
+  /** Symbolic key of the service's icon (`service-icon.tsx`); never markup or a URL. */
+  icon?: string;
   /**
    * BFF-only: whether Pylon's own listing named the service. Set by Scope's
    * backend, never by a service (see `page-trust.ts`).
@@ -199,6 +204,10 @@ export function serviceEntryToWire(e: ServiceEntry): ServiceEntryWire {
   if (Object.keys(e.capabilityBasePaths).length > 0) out.capability_base_paths = { ...e.capabilityBasePaths };
   if (e.projectId) out.project_id = e.projectId;
   if (e.projectId && e.routeId?.trim()) out.route_id = e.routeId;
+  const prefixes = e.projectId ? [] : sanitizeEntityPrefixes(e.entityPrefixes);
+  if (prefixes.length > 0) out.entity_prefixes = prefixes;
+  const icon = sanitizeIconKey(e.icon);
+  if (icon) out.icon = icon;
   return out;
 }
 
@@ -224,6 +233,8 @@ export function serviceEntryFromWire(s: ServiceEntryWire): ServiceEntry {
     capabilityBasePaths: { ...(s.capability_base_paths ?? {}) },
     projectId: s.project_id,
     routeId: s.route_id,
+    entityPrefixes: s.entity_prefixes ?? [],
+    icon: s.icon ?? '',
   });
 }
 

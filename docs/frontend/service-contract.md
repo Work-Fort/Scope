@@ -117,6 +117,24 @@ Do not return `503` for a healthy API-only service: Pylon's prober rejects it an
 
 `admin_only` in the manifest is **UI-advisory only**; see [Proxy topology](#proxy-topology).
 
+### Entity prefixes and icon
+
+| Field | Value | Use |
+|---|---|---|
+| `entity_prefixes` | At most 32 distinct prefixes, each `^[a-z][a-z0-9]{0,30}_$` | Scope asks the service's `POST /v1/refs` about IDs with these prefixes |
+| `icon` | A symbolic key, never markup or a URL | The service's icon in the 9-dot menu |
+
+- Only fort-wide services may claim a prefix. When two claim the same one, Scope asks neither, also while one of them is disconnected.
+- Icon keys Scope knows: `gauge`, `git-branch`, `hexagon`, `message-circle`, `network`, `server`, `shield`, `workflow`. Any other key shows the generic grid.
+
+### Slash commands
+
+A service lists its commands at `commands_path` as a `workfort.common.v1.SlashCommandManifest`, version 1. The rules for every field are in Proto's `command.proto`; Scope skips a command that breaks them.
+
+**Completions.** With `completions_endpoint` on a command, Scope sends `GET {completions_endpoint}?q=…&limit=…` as the signed-in user while they type, and expects a `SlashCommandCompletionsResponse`. When the user runs a `navigate` command without selecting a suggestion, Scope asks again with `limit=1` and opens that item. Put an exact match first, and answer no items when nothing fits: Scope then opens nothing.
+
+**Meters.** A `markdown` command's endpoint may add a `summary` to its answer. Scope checks it and passes it to the app that shows the result. When any part is invalid, only `body` is shown, so `body` must say the same.
+
 ### Go helper: `frontend.Manifest` and `frontend.Handler`
 
 ```go
@@ -181,7 +199,7 @@ Pylon also lists the services that Hive projects host, each with the `project_id
 - Their UI never loads into the shell's page, where it would run with the user's session. The shell goes by `project_id` in Pylon's list, and neither proxy forwards requests to them.
 - They open outside WorkFort, on their own address: in a new browser tab, or in the system browser from the desktop and Android apps. Pylon's `route_id` on the entry says that this user may open the service now; an entry without one is shown as not available in WorkFort yet. A click sends `{"route_id": …}` to Pylon's `POST /api/apps/launch`, and the shell opens the answer's single-use `launch_url` after checking that it is on the fort's domain for apps. The tab gets no opener, referrer, cookie or token of WorkFort.
 - Only a click in WorkFort starts a launch. The address of a hosted service (`/forts/{fort}{route}`) shows a button. `scope-server` answers 403 to a launch request that didn't come from its own page (`Sec-Fetch-Site`, or a body that isn't declared as JSON).
-- `commands_path` is ignored for them, and Scope shows no message when one stops: there can be hundreds.
+- `commands_path` and `entity_prefixes` are ignored for them, and Scope shows no message when one stops: there can be hundreds.
 - scope-server's shared list and its `services_changed` push hold only fort-wide services (`fort_wide: true`). A browser sees changes to hosted services at its next service poll. scope-server opens no notification stream for them.
 
 ---

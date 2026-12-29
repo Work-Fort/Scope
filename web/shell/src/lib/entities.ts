@@ -3,16 +3,21 @@ import { EntityRefSchema, fromWireJson, ResolveRefsRequestSchema, toWireJson, ty
 import { fetchServices, toServiceInfos, type ServiceInfo } from './api';
 import { OPEN_ROUTE_EVENT } from './deep-link';
 import { fortName, services } from '../stores/services';
+import { prefixOf, sanitizeEntityPrefixes } from './service-metadata';
 import { stripNulls } from './wire';
 
 /**
  * Host entity bridge exposed to service remotes as `window.__WORKFORT_ENTITIES__`.
  *
- * Remotes render entity pills (`wi_…`, `doc_…`, `stp_…`, `trn_…`, `ins_…`, `mi_…`) by asking
- * Scope to resolve IDs: Scope maps each prefix to its owning service, checks
- * the service is connected in the fort, and batches `POST /v1/refs` calls
- * through the fort's API proxy. Unknown, disconnected or forbidden IDs are
- * silently left out of the result.
+ * Remotes render entity pills (`wi_…`, `doc_…`, …) by asking Scope to resolve
+ * IDs: Scope maps each prefix to its owning service, checks the service is
+ * connected in the fort, and batches `POST /v1/refs` calls through the fort's
+ * API proxy. Unknown, disconnected or forbidden IDs are silently left out of
+ * the result.
+ *
+ * Fort-wide services declare their prefixes (`entity_prefixes` in discovery).
+ * The owners are read from the fort's current services at every call, so
+ * nothing outlives a change of fort or of its services.
  *
  * Installed at startup, before remotes mount, on desktop, Android and the web.
  */
@@ -28,7 +33,7 @@ export interface ResolvedEntity {
 }
 
 export interface WorkFortEntityBridge {
-  /** Prefix allowlist advertised by Scope. */
+  /** Prefixes with one owner in the active fort. Read it when needed: it follows discovery. */
   readonly prefixes: readonly string[];
   /** Batch-resolve IDs in the given/active fort. Omit unknown, disconnected, or 403 IDs silently. */
   resolve(
@@ -45,7 +50,7 @@ declare global {
   }
 }
 
-/** GA prefix → owning service registry. */
+/** Owners of prefixes on services that don't declare them yet. */
 const PREFIX_SERVICES: Readonly<Record<string, string>> = Object.freeze({
   wi_: 'flow',
   doc_: 'hive',
@@ -55,17 +60,37 @@ const PREFIX_SERVICES: Readonly<Record<string, string>> = Object.freeze({
   mi_: 'hive',
 });
 
-export const ENTITY_PREFIXES: readonly string[] = Object.freeze(Object.keys(PREFIX_SERVICES));
-
 /** Maximum IDs per `POST /v1/refs` request. */
 export const REFS_BATCH_SIZE = 100;
 
-function ownerOf(id: unknown): string | null {
-  if (typeof id !== 'string' || !id) return null;
-  for (const prefix of ENTITY_PREFIXES) {
-    if (id.startsWith(prefix) && id.length > prefix.length) return PREFIX_SERVICES[prefix];
+/**
+ * Prefix → its owning service, or null when several claim it: nobody is asked
+ * then, also when one of them is disconnected. Hosted services can't claim any.
+ */
+function prefixOwners(list: readonly ServiceInfo[]): Map<string, string | null> {
+  const owners = new Map<string, string | null>();
+  const claim = (prefix: string, service: string) => {
+    const owner = owners.get(prefix);
+    owners.set(prefix, owner === undefined || owner === service ? service : null);
+  };
+  const fortWide = list.filter((s) => !s.project_id);
+  for (const [prefix, service] of Object.entries(PREFIX_SERVICES)) {
+    if (fortWide.some((s) => s.name === service)) claim(prefix, service);
   }
-  return null;
+  for (const s of fortWide) {
+    for (const prefix of sanitizeEntityPrefixes(s.entity_prefixes)) claim(prefix, s.name);
+  }
+  return owners;
+}
+
+let advertised: readonly string[] = Object.freeze([]);
+
+/** The active fort's prefixes; the same array while they stay the same. */
+function entityPrefixes(): readonly string[] {
+  const owners = prefixOwners(services());
+  const next = [...new Set([...Object.keys(PREFIX_SERVICES), ...owners.keys()])].filter((p) => owners.get(p) !== null);
+  if (next.join() !== advertised.join()) advertised = Object.freeze(next);
+  return advertised;
 }
 
 /** The fort named by the shell store, else by a `/forts/<fort>` pathname. */
@@ -174,34 +199,40 @@ export async function resolveEntities(
   const signal = opts?.signal;
   if (signal?.aborted) throw abortError(signal);
 
-  const byService = new Map<string, string[]>();
-  const seen = new Set<string>();
-  for (const id of Array.isArray(ids) ? ids : []) {
-    const owner = ownerOf(id);
-    if (!owner || seen.has(id)) continue;
-    seen.add(id);
-    const list = byService.get(owner);
-    if (list) list.push(id);
-    else byService.set(owner, [id]);
-  }
-  if (byService.size === 0) return {};
+  const wanted = [...new Set(Array.isArray(ids) ? ids : [])].filter((id) => prefixOf(id));
+  if (wanted.length === 0) return {};
 
   const fort = (typeof opts?.fort === 'string' ? opts.fort.trim() : '') || activeFort();
   if (!fort) return {};
 
+  const active = fort === fortName();
   const list = await fortServices(fort);
   if (signal?.aborted) throw abortError(signal);
 
+  const owners = prefixOwners(list);
+  const byService = new Map<string, string[]>();
+  for (const id of wanted) {
+    const owner = owners.get(prefixOf(id)!);
+    if (!owner) continue;
+    const owned = byService.get(owner);
+    if (owned) owned.push(id);
+    else byService.set(owner, [id]);
+  }
+
   const requests: Promise<Record<string, ResolvedEntity>>[] = [];
   for (const [name, serviceIds] of byService) {
-    const svc = list.find((s) => s.name === name);
+    const svc = list.find((s) => s.name === name && !s.project_id);
     if (!svc || svc.enabled === false || svc.connected !== true) continue;
     for (let i = 0; i < serviceIds.length; i += REFS_BATCH_SIZE) {
       requests.push(fetchRefs(fort, name, serviceIds.slice(i, i + REFS_BATCH_SIZE), signal));
     }
   }
-  const results = await Promise.all(requests);
-  return Object.assign({}, ...results);
+  const found: Record<string, ResolvedEntity> = Object.assign({}, ...(await Promise.all(requests)));
+  if (!active) return found;
+  // The fort or a prefix's owner may have changed while the services answered.
+  if (fortName() !== fort) return {};
+  const now = prefixOwners(services());
+  return Object.fromEntries(Object.entries(found).filter(([id]) => now.get(prefixOf(id)!) === owners.get(prefixOf(id)!)));
 }
 
 /** Opens a Scope route through the shell's deep-link handling. */
@@ -217,7 +248,9 @@ export function installEntityBridge(): void {
   if (installed || typeof window === 'undefined') return;
   installed = true;
   const bridge: WorkFortEntityBridge = Object.freeze({
-    prefixes: ENTITY_PREFIXES,
+    get prefixes() {
+      return entityPrefixes();
+    },
     resolve: resolveEntities,
     navigate: navigateEntity,
   });

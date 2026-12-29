@@ -8,67 +8,12 @@ import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-a
 import { GamepadIcon } from './app-icon';
 import ExternalLinkIcon from './external-link-icon';
 import FortList from './fort-list';
+import ServiceIcon from './service-icon';
 import { fortLabel } from '../lib/forts';
 import { services } from '../stores/services';
 import { closeSidebar } from '../stores/theme';
 import { voidOn } from '../lib/void-events';
 import { formatBadgeCount, serviceBadge, totalServiceBadges } from '../stores/service-badges';
-
-function renderAppIcon(svc: ServiceInfo) {
-  const key = `${svc.name} ${svc.route}`.toLowerCase();
-  if (key.includes('chat') || key.includes('sharkfin')) {
-    return (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-      </svg>
-    );
-  }
-  if (key.includes('nexus') || key.includes('agent')) {
-    return (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="5" r="2.5" />
-        <circle cx="5.5" cy="18" r="2.5" />
-        <circle cx="18.5" cy="18" r="2.5" />
-        <line x1="10.7" y1="7.2" x2="6.8" y2="15.8" />
-        <line x1="13.3" y1="7.2" x2="17.2" y2="15.8" />
-        <line x1="8" y1="18" x2="16" y2="18" />
-      </svg>
-    );
-  }
-  if (key.includes('hive')) {
-    return (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <polygon points="12 2.5 20 7 20 17 12 21.5 4 17 4 7" />
-        <circle cx="12" cy="12" r="2.2" />
-      </svg>
-    );
-  }
-  if (key.includes('combine')) {
-    return (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-icon="combine">
-        <line x1="6" y1="3" x2="6" y2="15" />
-        <circle cx="18" cy="6" r="3" />
-        <circle cx="6" cy="18" r="3" />
-        <path d="M18 9a9 9 0 0 1-9 9" />
-      </svg>
-    );
-  }
-  if (key.includes('auth') || key.includes('passport')) {
-    return (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-      </svg>
-    );
-  }
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="3" y="3" width="7" height="7" rx="1.5" />
-      <rect x="14" y="3" width="7" height="7" rx="1.5" />
-      <rect x="3" y="14" width="7" height="7" rx="1.5" />
-      <rect x="14" y="14" width="7" height="7" rx="1.5" />
-    </svg>
-  );
-}
 
 /** Hosted services shown at once, searched or not: the menu never scrolls through hundreds. */
 const HOSTED_SHOWN = 6;
@@ -281,7 +226,7 @@ const AppLauncher: Component = () => {
                   onClick={() => handleSelectApp(svc)}
                 >
                   <span class="app-launcher__icon">
-                    {renderAppIcon(svc)}
+                    <ServiceIcon service={svc} />
                     <span class="app-launcher__dot">
                       <void-status-dot status={svc.connected ? 'online' : 'offline'} />
                     </span>

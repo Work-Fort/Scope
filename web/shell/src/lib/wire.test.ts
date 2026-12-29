@@ -71,6 +71,8 @@ const fullEntry = {
   notification_sounds: { default: '/ui/sounds/default.wav', urgent: '/ui/sounds/urgent.wav' },
   capabilities: ['example'],
   capability_base_paths: { example: '/api/v1/example' },
+  entity_prefixes: ['zz_', 'y2_'],
+  icon: 'hexagon',
 };
 
 describe('workfort.pylon.v1.ServiceEntry', () => {
@@ -87,6 +89,24 @@ describe('workfort.pylon.v1.ServiceEntry', () => {
     const encoded = toWireJson(ServiceListSchema, create(ServiceListSchema, { services: [serviceEntryFromWire(wire)] }));
     expect(canonical(encoded)).toBe(canonical({ services: [fullEntry] }));
     expectSnakeCaseKeys(encoded);
+  });
+
+  it('keeps only valid entity prefixes and icon keys, and no prefixes of a hosted service', () => {
+    const many = [...Array(40).keys()].map((i) => `p${i}_`);
+    const [dirty, full, hosted, old] = decodeServiceEntries([
+      { name: 'a', entity_prefixes: ['zz_', 'ZZ_', 'zz', '_', 'a_b_', '1a_', 'zz_', `${'x'.repeat(32)}_`], icon: '<svg/>' },
+      { name: 'b', entity_prefixes: many, icon: 'https://evil.example/x.svg' },
+      { name: 'c', project_id: 'prj_1', entity_prefixes: ['zz_'], icon: 'gauge' },
+      { name: 'd', entity_prefixes: null },
+    ]);
+    expect(dirty.entity_prefixes).toEqual(['zz_']);
+    expect(dirty).not.toHaveProperty('icon');
+    expect(full.entity_prefixes).toEqual(many.slice(0, 32));
+    expect(full).not.toHaveProperty('icon');
+    expect(hosted).not.toHaveProperty('entity_prefixes');
+    expect(hosted.icon).toBe('gauge');
+    expect(old).not.toHaveProperty('entity_prefixes');
+    expect(old).not.toHaveProperty('icon');
   });
 
   it('sanitizes notification_sounds (defense in depth)', () => {

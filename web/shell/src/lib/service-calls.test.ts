@@ -8,13 +8,16 @@ import {
   ListRoutesResponseSchema,
   SearchWorkItemsResponseSchema,
   SlashCommandAnswerSchema,
+  SlashCommandCompletionsResponseSchema,
   SlashCommandManifestSchema,
   TeamDirectorySchema,
   UpdateRouteRequestSchema,
 } from '@workfort/proto';
 import pools from '../../../../testdata/proto/allot/v1/list_pools_response_estimated.json';
 import answer from '../../../../testdata/proto/common/v1/slash_command_answer.json';
+import summaryAnswer from '../../../../testdata/proto/common/v1/slash_command_answer_summary.json';
 import emptyAnswer from '../../../../testdata/proto/common/v1/slash_command_answer_empty.json';
+import completions from '../../../../testdata/proto/common/v1/slash_command_completions.json';
 import manifest from '../../../../testdata/proto/common/v1/slash_command_manifest.json';
 import fullManifest from '../../../../testdata/proto/common/v1/slash_command_manifest_all_fields.json';
 import workItems from '../../../../testdata/proto/flow/v1/search_work_items_response_tags.json';
@@ -37,6 +40,8 @@ describe("Proto's samples", () => {
     ['slash_command_manifest', manifest, SlashCommandManifestSchema],
     ['slash_command_manifest_all_fields', fullManifest, SlashCommandManifestSchema],
     ['slash_command_answer', answer, SlashCommandAnswerSchema],
+    ['slash_command_answer_summary', summaryAnswer, SlashCommandAnswerSchema],
+    ['slash_command_completions', completions, SlashCommandCompletionsResponseSchema],
     ['slash_command_answer_empty', emptyAnswer, SlashCommandAnswerSchema],
     ['search_work_items_response_tags', workItems, SearchWorkItemsResponseSchema],
     ['team_directory', teams, TeamDirectorySchema],

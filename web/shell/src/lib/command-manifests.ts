@@ -44,6 +44,8 @@ export interface ManifestCommand {
   requiresArg: boolean;
   /** Manifest-level shareability; always false for `navigate`. */
   shareable: boolean;
+  /** Service-relative path that completes the argument. */
+  completionsEndpoint?: string;
   action: ManifestAction;
 }
 
@@ -60,7 +62,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // eslint-disable-next-line no-control-regex
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+export const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const ENCODED_TRAVERSAL = /%(2e|2f|5c)/i;
 const ARG = '{arg}';
 
@@ -178,6 +180,9 @@ function parseCommand(entry: unknown): ManifestCommand {
   const usage = text(raw.usage, 'usage', 120);
   const argPlaceholder = text(raw.argPlaceholder, 'arg_placeholder', 60);
   const action = parseAction(raw.action);
+  if (raw.completionsEndpoint !== undefined && !isSafeServicePath(raw.completionsEndpoint)) {
+    throw new Invalid('completions_endpoint is not a safe service path');
+  }
   const cmd: ManifestCommand = {
     name,
     aliases,
@@ -189,6 +194,7 @@ function parseCommand(entry: unknown): ManifestCommand {
   };
   if (usage) cmd.usage = usage;
   if (argPlaceholder) cmd.argPlaceholder = argPlaceholder;
+  if (raw.completionsEndpoint) cmd.completionsEndpoint = raw.completionsEndpoint;
   return cmd;
 }
 
