@@ -21,18 +21,20 @@ export const AccessSurface: Component<{ view: AccessView }> = (props) => {
 
   createEffect(attempt, () => {
     let left = false;
+    let leaving = false;
     let unmount = () => {};
     setState('loading');
     sharedAccess(view.fort).then(({ module, from }) => {
       if (left) return; // The page went on: nothing may appear in it now.
-      // A draft outlives the page that it was made on: from here on the UI says itself whether there is one.
-      keepsWork(draft, false);
-      unmount = () => {
-        const unsaved = untrack(busy);
-        module.unmount(el);
-        keepsWork(draft, unsaved);
+      unmount = () => { leaving = true; module.unmount(el); };
+      // A draft outlives the page that it was made on, and the UI only finds it again once it has
+      // loaded. So what was last said of it holds, through failures too, until the UI says
+      // otherwise. That it is being unmounted says nothing about the draft.
+      const onBusyChange = (now: boolean) => {
+        setBusy(now);
+        if (!leaving) keepsWork(draft, now);
       };
-      module.mount(el, { ...view, onBusyChange: setBusy } as AccessProps);
+      module.mount(el, { ...view, onBusyChange } as AccessProps);
       setState(from === 'not-delivered' ? 'compiled' : 'shown');
     }).catch((e) => {
       if (left) return;

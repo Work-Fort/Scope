@@ -27,7 +27,8 @@ const release = (mark: string, over: Record<string, unknown> = {}): Build => {
   const marked = `${code}\n;(globalThis.__builds ??= []).push(${JSON.stringify(mark)});`;
   return { manifest: sharedUIManifest(marked, built, over), code: marked };
 };
-interface Fort { embedded?: boolean; build?: Build }
+/** `lost`: Scope can't look it up when it is asked for the shared UI. */
+interface Fort { embedded?: boolean; lost?: boolean; build?: Build }
 
 /** The backend. `forts` can be changed at any time, as when Pylon is upgraded. Returns the shared UI's requests. */
 async function serve(page: Page, forts: Record<string, Fort>, theme = 'dark'): Promise<string[]> {
@@ -50,14 +51,15 @@ async function serve(page: Page, forts: Record<string, Fort>, theme = 'dark'): P
   await page.route((u) => /^\/forts\/\w+\/api\//.test(u.pathname), (route) => {
     const url = new URL(route.request().url());
     const [, name, path] = /^\/forts\/(\w+)\/api\/(.*)$/.exec(url.pathname)!;
-    const { build } = forts[name!]!;
+    const { build, lost } = forts[name!]!;
     if (path!.startsWith('shared-ui/')) {
       asked.push(`${name} ${path}`);
       if (path === 'shared-ui/manifest' && build) return route.fulfill({ json: build.manifest, headers: { 'cache-control': 'no-store' } });
       if (build && `/api/${path}` === `${build.manifest.asset_base_path}${build.manifest.entry_path}`) {
         return route.fulfill({ body: build.code, contentType: 'text/javascript; charset=utf-8', headers: { 'cache-control': 'private, max-age=31536000, immutable' } });
       }
-      return route.fulfill({ status: 404, body: 'not found' });
+      const older = path === 'shared-ui/manifest' && !lost;
+      return route.fulfill({ status: 404, body: 'not found', headers: older ? { 'x-scope-shared-ui': 'not-delivered' } : {} });
     }
     if (path === 'services') {
       return route.fulfill({
@@ -199,4 +201,17 @@ test('a fort without a build gets the copy in Scope, which the page says', async
   await opened(page);
   await expect(page.getByText('Your fort doesn’t deliver its own version of this page yet')).toBeVisible();
   await shot(page, 'not-delivered');
+});
+
+test('a fort that Scope can’t look up gets an error, not the copy in Scope', async ({ page }) => {
+  const forts: Record<string, Fort> = { home: { lost: true } };
+  await serve(page, forts);
+  await page.goto(EDITOR('home'));
+  await expect(page.getByText('can’t be reached right now')).toBeVisible({ timeout: 20_000 });
+  await expect(people(page)).toHaveCount(0);
+  await expect(page.getByText('doesn’t deliver its own version')).toHaveCount(0);
+  forts.home = { build: release('good') };
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await opened(page);
+  expect(await builds(page)).toEqual(['good']);
 });

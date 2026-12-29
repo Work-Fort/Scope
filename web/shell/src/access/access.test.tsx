@@ -103,13 +103,58 @@ describe('the adapter for apps', () => {
     unmount(el);
     expect(hasPendingWork()).toBe(false);
   });
+  const retry = () => [...el.querySelectorAll('void-button')].find((b) => b.textContent === 'Try again')!.dispatchEvent(new CustomEvent('void-click'));
+  it('keeps doing so when that page fails to come back, until the draft is discarded', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { module, busy } = fake();
+    const load = vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    const open = () => mount(el, { fort: 'home', service: 'archive' });
+    open();
+    await says('the editor');
+    busy(true);
+    unmount(el);
+
+    // Its code can't be had; then it is there, but fails to start, and says that nothing is unsaved as it is cleaned up.
+    load.mockRejectedValueOnce(new shared.SharedUIError('unreachable'));
+    open();
+    await says('can’t be reached');
+    expect(hasPendingWork()).toBe(true);
+    let given: AccessProps;
+    load.mockResolvedValueOnce({
+      module: { mount: (_, props) => { given = props; throw new Error('broken'); }, unmount: () => given.onBusyChange?.(false) }, from: 'delivered',
+    });
+    retry();
+    await says('didn’t start');
+    expect(hasPendingWork()).toBe(true);
+    unmount(el);
+    expect(hasPendingWork()).toBe(true);
+
+    // Left again before the editor has loaded the draft and said so.
+    open();
+    await says('the editor');
+    expect(hasPendingWork()).toBe(true);
+    unmount(el);
+    expect(hasPendingWork()).toBe(true);
+
+    load.mockRejectedValueOnce(new shared.SharedUIError('unreachable'));
+    open();
+    await says('can’t be reached');
+    retry();
+    await says('the editor');
+    busy(true);
+    expect(hasPendingWork()).toBe(true);
+    busy(false); // Discarded.
+    expect(hasPendingWork()).toBe(false);
+    unmount(el);
+    expect(hasPendingWork()).toBe(false);
+  });
   it('says what is wrong with the fort’s build, never shows another, and tries again', async () => {
     const { module } = fake();
     vi.spyOn(shared, 'sharedAccess').mockRejectedValueOnce(new shared.SharedUIError('scope-too-old')).mockResolvedValueOnce({ module, from: 'delivered' });
     mount(el, { fort: 'home', service: 'archive' });
     await says('Update the application.');
     expect(el.querySelector('.access-editor')).toBeNull();
-    [...el.querySelectorAll('void-button')].find((b) => b.textContent === 'Try again')!.dispatchEvent(new CustomEvent('void-click'));
+    retry();
     await says('the editor');
     expect(el.querySelector('void-banner')).toBeNull();
   });
@@ -122,11 +167,12 @@ describe('the adapter for apps', () => {
 });
 
 describe('the compiled copy', () => {
-  const fort = (embedded: boolean) => {
+  const fort = (embedded: boolean, { listed = true, older = true } = {}) => {
     const calls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       calls.push(input);
-      if (input === '/api/forts') return Response.json([{ name: FORT, local: true, embedded }]);
+      if (input === '/api/forts') return Response.json(listed ? [{ name: FORT, local: true, pylon: 'https://pylon.example', embedded }] : []);
+      if (input === `/forts/${FORT}/api/shared-ui/manifest` && older) return new Response('', { status: 404, headers: { 'x-scope-shared-ui': 'not-delivered' } });
       if (input === `/forts/${FORT}/api/services`) return Response.json({ services: [serviceEntry] });
       if (input === `${BASE}/validate`) return Response.json({ report: { valid: true } });
       const body = (init?.method ?? 'GET') === 'GET' ? answerRead(input) : undefined;
@@ -146,6 +192,17 @@ describe('the compiled copy', () => {
     mount(el, { fort: FORT, service: 'combine' });
     await says('Can use');
     expect(el.textContent).toContain('Your fort doesn’t deliver its own version of this page yet');
+  });
+  it.each([
+    ['Scope can’t look the fort up', { older: false }, 'can’t be reached right now'],
+    ['Scope doesn’t know the fort', { listed: false }, 'doesn’t know this fort'],
+  ])('is not shown when %s', async (_, how, text) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const calls = fort(false, how);
+    mount(el, { fort: FORT, service: 'combine' });
+    await says(text);
+    expect(el.textContent).not.toContain('doesn’t deliver');
+    expect(calls).not.toContain(`/forts/${FORT}/api/services`); // No editor started.
   });
 });
 

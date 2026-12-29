@@ -8,7 +8,8 @@
  *
  * What a page has once chosen for a fort stays until the page is left (another fort is
  * another page), so there is never a mix of two builds. A build that can't be used is
- * an error to show: only a fort that says it delivers none (404) gets the compiled copy.
+ * an error to show. The compiled copy is only for a known fort that has none to deliver:
+ * its own Pylon answers 404, or it has no Pylon.
  */
 import { loadRemote, registerRemotes } from '@module-federation/runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -17,14 +18,15 @@ import * as compiled from '@workfort/ui/access';
 import type { AccessModule } from '@workfort/ui/access';
 import { compatibleSince as themeSince, version as themeVersion } from '@voidable/theme/version';
 import { compatibleSince as uiSince, version as uiVersion } from '@voidable/ui/version';
-import { fetchForts } from './api';
+import { fetchForts, type FortInfo } from './api';
 import { forts } from './forts';
 
 /** The versions of the interface in `@workfort/ui` (`boundary.d.ts`) that Scope can use. */
 export const SHELL_INTERFACE_VERSIONS: readonly number[] = [1];
 
-export type SharedUIProblem = 'unreachable' | 'signed-out' | 'invalid' | 'scope-too-old' | 'fort-too-old' | 'damaged' | 'failed';
+export type SharedUIProblem = 'unknown-fort' | 'unreachable' | 'signed-out' | 'invalid' | 'scope-too-old' | 'fort-too-old' | 'damaged' | 'failed';
 const MESSAGES: Record<SharedUIProblem, string> = {
+  'unknown-fort': 'The WorkFort application doesn’t know this fort, so it can’t open this page.',
   unreachable: 'This page comes from your fort, which can’t be reached right now.',
   'signed-out': 'This page comes from your fort. Sign in again to open it.',
   invalid: 'Your fort offers this page in a form that the WorkFort application can’t use.',
@@ -180,10 +182,14 @@ export const engine = {
   },
 };
 
+/** Scope's host sets it when the 404 is the fort's own Pylon's (`sharedui.go`), and on no other answer. */
+const NOT_DELIVERED = 'x-scope-shared-ui';
+
+/** The fort's own build, or null when its Pylon says that it has none. */
 async function deliver(fort: string): Promise<AccessModule | null> {
   const root = `/forts/${encodeURIComponent(fort)}`;
   const res = await get(`${root}/api/shared-ui/manifest`, { cache: 'no-store', headers: { accept: 'application/json' } });
-  if (res.status === 404) return null;
+  if (res.status === 404 && res.headers.get(NOT_DELIVERED) === 'not-delivered') return null;
   if (!res.ok) throw new SharedUIError('unreachable', new Error(`manifest: ${res.status}`));
   const body: unknown = await res.json().catch((e) => { throw new SharedUIError('invalid', e); });
   const manifest = readManifest(body);
@@ -217,11 +223,16 @@ export interface SharedAccess {
   from: 'embedded' | 'delivered' | 'not-delivered';
 }
 
-/** Whether Scope's host says that the fort is an embedded one. Unknown is an error, not a guess. */
-async function isEmbedded(fort: string): Promise<boolean> {
-  const find = (list: ReturnType<typeof forts>) => list.find((f) => f.name === fort);
-  const info = find(forts()) ?? find(await fetchForts().catch((e) => { throw new SharedUIError('unreachable', e); }));
-  return info?.embedded === true;
+/** What Scope's host says of the fort. One that it doesn't list is an error, not a connected fort. */
+async function infoOf(fort: string): Promise<FortInfo> {
+  const find = (list: FortInfo[]) => list.find((f) => f.name === fort);
+  const known = find(forts());
+  if (known) return known;
+  const list: unknown = await fetchForts().catch((e) => { throw new SharedUIError('unreachable', e); });
+  if (!Array.isArray(list)) throw new SharedUIError('unreachable', new Error('no list of forts'));
+  const info = find(list);
+  if (!info) throw new SharedUIError('unknown-fort');
+  return info;
 }
 
 const chosen = new Map<string, Promise<SharedAccess>>();
@@ -231,8 +242,9 @@ export function sharedAccess(fort: string): Promise<SharedAccess> {
   let choice = chosen.get(fort);
   if (!choice) {
     choice = (async (): Promise<SharedAccess> => {
-      if (await isEmbedded(fort)) return { module: compiled, from: 'embedded' };
-      const module = await deliver(fort);
+      const info = await infoOf(fort);
+      if (info.embedded === true) return { module: compiled, from: 'embedded' };
+      const module = info.pylon?.trim() ? await deliver(fort) : null;
       return module ? { module, from: 'delivered' } : { module: compiled, from: 'not-delivered' };
     })();
     chosen.set(fort, choice);

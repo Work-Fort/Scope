@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,7 @@ func sharedUIPylon(t *testing.T, build string) (url string, seen *[]*http.Reques
 		// What an unsafe Pylon might say; Scope has its own.
 		h.Set("Cache-Control", "public, max-age=60")
 		h.Set("Set-Cookie", "better-auth.session_token=planted")
+		h.Set("X-Scope-Shared-UI", "not-delivered")
 		switch r.URL.Path {
 		case "/api/services": // a service with the route's own name
 			h.Set("Content-Type", "application/json")
@@ -75,7 +77,7 @@ func TestSharedUI(t *testing.T) {
 		w := ask(s, "GET", sharedUIPath+c.path, good, "")
 		h := w.Header()
 		if w.Code != c.status || h.Get("Content-Type") != c.mime || h.Get("Cache-Control") != c.cache ||
-			h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Set-Cookie") != "" || !strings.Contains(w.Body.String(), c.inside) {
+			h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Set-Cookie") != "" || h.Get("X-Scope-Shared-UI") != "" || !strings.Contains(w.Body.String(), c.inside) {
 			t.Errorf("%s: %d %v %s", c.path, w.Code, h, w.Body)
 		}
 		if len(*seen) != 1 {
@@ -153,6 +155,40 @@ func TestSharedUIOfTwoForts(t *testing.T) {
 			t.Error("fort two got the sign-in of fort one")
 		}
 	}
+}
+
+// TestSharedUINotDelivered: only a Pylon that answers 404 itself is said to have no
+// shared UI. Scope's own 404s look the same but for that header.
+func TestSharedUINotDelivered(t *testing.T) {
+	f, _, s := setup(t)
+	good := cookie(f.SignIn("alice"))
+	ctx := context.Background()
+	status := http.StatusNotFound
+	pylon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer pylon.Close()
+	for _, fort := range []domain.Fort{{Name: "one", Pylon: &pylon.URL}, {Name: "bare"}} {
+		if err := s.Store.UpsertFort(ctx, fort); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name, fort, path string, status int, says string) {
+		t.Helper()
+		w := ask(s, "GET", "/forts/"+fort+"/api/shared-ui"+path, good, "")
+		if h := w.Header(); w.Code != status || h.Get("X-Scope-Shared-UI") != says || h.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d %v", name, w.Code, h)
+		}
+	}
+	check("an older Pylon", "one", "/manifest", 404, "not-delivered")
+	check("a file that is gone", "one", "/builds/"+buildA+"/remoteEntry.js", 404, "")
+	check("an unknown fort", "nowhere", "/manifest", 404, "")
+	check("a fort without a Pylon", "bare", "/manifest", 404, "")
+	status = http.StatusServiceUnavailable
+	check("a Pylon that fails", "one", "/manifest", 503, "")
+	status = http.StatusNotFound
+	s.Lookup = func(context.Context, string) (domain.Fort, error) {
+		return domain.Fort{}, errors.New("the store is locked")
+	}
+	check("a lookup that fails", "one", "/manifest", 404, "")
 }
 
 func TestSharedUIWithoutPylon(t *testing.T) {

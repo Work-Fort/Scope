@@ -54,7 +54,7 @@ describe('a bundle and this Scope', () => {
 
 describe('loading', () => {
   const code = (name: string) => `export const name = '${name}';`;
-  type Fort = { embedded?: boolean; manifest?: () => Response | Promise<Response>; files?: Record<string, string> };
+  type Fort = { embedded?: boolean; pylon?: string; manifest?: () => Response | Promise<Response>; files?: Record<string, string> };
   let forts: Record<string, Fort>;
   let asked: string[];
   let ran: Array<[string, string]>;
@@ -65,6 +65,8 @@ describe('loading', () => {
     const manifest = sharedUIManifest(text, built, over);
     return { manifest: () => Response.json(manifest), files: { [`${manifest.asset_base_path}${manifest.entry_path}`]: served } };
   };
+  /** Scope's host passes on that Pylon itself has no such page. */
+  const olderPylon = () => new Response('not found', { status: 404, headers: { 'x-scope-shared-ui': 'not-delivered' } });
   const files = () => asked.filter((u) => u.includes('/shared-ui/builds/'));
   const problem = (fort = 'home') => sharedAccess(fort).then(() => 'none', (e: SharedUIError) => e.problem);
 
@@ -76,11 +78,11 @@ describe('loading', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit = {}) => {
       const url = new URL(input, location.origin);
       asked.push(url.pathname);
-      if (url.pathname === '/api/forts') return Response.json(Object.entries(forts).map(([name, f]) => ({ name, local: true, embedded: f.embedded })));
+      if (url.pathname === '/api/forts') return Response.json(Object.entries(forts).map(([name, f]) => ({ name, local: true, pylon: 'https://pylon.example', ...f })));
       expect(init.redirect).toBe('error');
       const [, name, path] = /^\/forts\/([^/]+)(\/api\/.*)$/.exec(url.pathname)!;
       const fort = forts[name!]!;
-      if (path === '/api/shared-ui/manifest') return fort.manifest?.() ?? new Response('no pylon', { status: 404 });
+      if (path === '/api/shared-ui/manifest') return fort.manifest?.() ?? olderPylon();
       const file = fort.files?.[path!];
       return file === undefined ? new Response('gone', { status: 404 }) : new Response(file);
     }));
@@ -134,6 +136,26 @@ describe('loading', () => {
     // Also after an upgrade: the page has one editor for as long as it lives.
     forts.home = delivers(code('a'));
     expect((await sharedAccess('home')).from).toBe('not-delivered');
+  });
+  it('takes only the 404 of the fort’s own Pylon for an older one, never Scope’s', async () => {
+    forts = { older: {}, lost: { manifest: () => new Response('fort has no pylon', { status: 404 }) } };
+    expect((await sharedAccess('older')).from).toBe('not-delivered');
+    expect(await problem('lost')).toBe('unreachable');
+    // Nothing was chosen for good: once Scope finds the fort, its own build is shown.
+    forts.lost = delivers(code('a'));
+    expect((await sharedAccess('lost')).from).toBe('delivered');
+  });
+  it('refuses a fort that Scope doesn’t list, without asking for its bundle', async () => {
+    forts = { home: {} };
+    expect(await problem('nowhere')).toBe('unknown-fort');
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: 'no list' }));
+    expect(await problem('home')).toBe('unreachable');
+    expect(asked.filter((u) => u !== '/api/forts')).toEqual([]);
+  });
+  it('uses the compiled copy for a listed fort without a Pylon, and asks nothing', async () => {
+    forts = { home: { pylon: undefined } };
+    expect(await sharedAccess('home')).toEqual({ module: compiled, from: 'not-delivered' });
+    expect(asked).toEqual(['/api/forts']);
   });
   it.each<[string, SharedUIProblem, () => Fort]>([
     ['is newer than Scope’s Voidable', 'scope-too-old', () => delivers(code('a'), { built_with_voidable_ui: '999.0.0' })],
