@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/webview/webviewtest"
 )
 
 // handle is what webviewtest asks: the WebView.
@@ -155,5 +157,32 @@ func TestHiddenWindowAndItsPlace(t *testing.T) {
 	Do(func() { done <- find(w.id) != nil })
 	if !<-done {
 		t.Error("hiding ended the window")
+	}
+}
+
+// A pinch doesn't magnify the page, whose viewport settings mean nothing to WebKitGTK,
+// and doesn't end in a click.
+func TestAPinchDoesNotMagnifyThePage(t *testing.T) {
+	r := openApproval(t)
+	r.ask(t, r.window, "window.clicks = 0; addEventListener('click', () => clicks++)")
+	touch := func(step, finger int, x float64) {
+		done := make(chan bool)
+		Do(func() { webviewtest.Touch(r.window.handle(), step, finger, x, 20); close(done) })
+		<-done
+		time.Sleep(20 * time.Millisecond) // WebKit measures the page before it magnifies
+	}
+	touch(webviewtest.Down, 1, 100)
+	touch(webviewtest.Down, 2, 140)
+	for x := 145.0; x <= 300; x += 5 {
+		touch(webviewtest.Move, 2, x)
+	}
+	touch(webviewtest.Up, 2, 300)
+	touch(webviewtest.Up, 1, 100)
+	time.Sleep(300 * time.Millisecond)
+	if got := r.ask(t, r.window, "return visualViewport.scale"); got != "1" {
+		t.Errorf("the page is magnified %s times", got)
+	}
+	if got := r.ask(t, r.window, "return clicks"); got != "0" {
+		t.Errorf("the pinch made %s clicks", got)
 	}
 }

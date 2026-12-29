@@ -88,6 +88,24 @@ static void responsive(WebKitWebView *view, GParamSpec *property, gpointer id) {
 
 static void keep_uri(WebKitWebView *view, GParamSpec *property, gpointer unused);
 
+// claim keeps a pinch from ending in a tap or a drag, as WebKit's own handler does.
+static void claim(GtkGesture *zoom, gdouble scale, gpointer unused) { gtk_gesture_set_state(zoom, GTK_EVENT_SEQUENCE_CLAIMED); }
+
+// lock_zoom keeps a pinch, on a touchscreen or a touchpad, from magnifying the page.
+// WebKitGTK ignores the page's viewport settings, and starts to magnify before it knows
+// whether the page takes the touches itself. No setting turns that off, so the handler of
+// its gesture goes. The page still gets every touch, for its own zoom.
+static void lock_zoom(WebKitWebView *view) {
+	gpointer zoom = g_object_get_data(G_OBJECT(view), "wk-view-zoom-gesture");
+	guint changed = g_signal_lookup("scale-changed", GTK_TYPE_GESTURE_ZOOM);
+	if (!GTK_IS_GESTURE_ZOOM(zoom) ||
+		!g_signal_handlers_disconnect_matched(zoom, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA, changed, 0, NULL, NULL, view)) {
+		g_warning("WebKit's zoom gesture was not found: a pinch can magnify the page");
+		return;
+	}
+	g_signal_connect(zoom, "scale-changed", G_CALLBACK(claim), NULL);
+}
+
 static void closed(GtkWidget *window, gpointer id) { wfClosed((uintptr_t)id); }
 
 wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy, const char *extensions) {
@@ -136,6 +154,7 @@ wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *ori
 	g_signal_connect(out.view, "web-process-terminated", G_CALLBACK(process_ended), data);
 	g_signal_connect(out.view, "notify::is-web-process-responsive", G_CALLBACK(responsive), data);
 	g_signal_connect(out.view, "permission-request", G_CALLBACK(no_permission), data);
+	lock_zoom(out.view);
 
 	out.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
 	gtk_window_set_title(GTK_WINDOW(out.window), title);

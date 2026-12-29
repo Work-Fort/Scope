@@ -161,3 +161,95 @@ describe('pinch text zoom', () => {
     expectYielded(pinch(el, plain));
   });
 });
+
+describe('pinch on the top bar', () => {
+  /** The bar as the shell renders it: its own `touch-action`, and a button with a shadow tree. */
+  function topBar() {
+    const bar = document.createElement('void-nav-bar');
+    bar.className = 'shell-nav';
+    actions.set(bar, 'pan-x pan-y');
+    const button = document.createElement('void-button');
+    const icon = box('', button.attachShadow({ mode: 'open' }));
+    bar.append(button);
+    document.body.append(bar);
+    return { bar, button, icon };
+  }
+
+  /** Puts two fingers down `apart` px from each other and spreads them a little. */
+  function press(first: Element, second: Element, apart: number) {
+    const a = finger(0, seenFromWindow(first), 100);
+    const b = (x: number) => finger(1, seenFromWindow(second), x);
+    const one = fire('touchstart', first, a, [a]);
+    const two = fire('touchstart', second, b(100 + apart), [a, b(100 + apart)]);
+    const move = fire('touchmove', second, b(105 + apart), [a, b(105 + apart)]);
+    const end = fire('touchend', second, b(105 + apart), [a]);
+    fire('touchend', first, a, []);
+    return { one, two, move, end };
+  }
+
+  it('steps the text scale on the bar and its buttons', () => {
+    const { bar, button, icon } = topBar();
+    for (const el of [bar, button, icon]) {
+      applyTextScale(1);
+      expectStepped(pinch(el, el));
+    }
+  });
+
+  it('steps the text scale with one finger on the bar and one on the content', () => {
+    const { icon } = topBar();
+    const content = box('');
+    expectStepped(pinch(icon, content));
+    applyTextScale(1);
+    expectStepped(pinch(content, icon));
+  });
+
+  it.each([5, 100])('prevents the browser zoom from the second finger on, %spx apart', (apart) => {
+    const { bar, icon } = topBar();
+    const content = box('');
+    for (const [first, second] of [[bar, bar], [icon, icon], [icon, content], [content, icon]]) {
+      const { one, two, move, end } = press(first, second, apart);
+      expect(one.defaultPrevented).toBe(false);
+      expect(two.defaultPrevented).toBe(true);
+      expect(move.defaultPrevented).toBe(true);
+      expect(end.defaultPrevented).toBe(false);
+    }
+    expect(textScale()).toBe(1);
+  });
+
+  it('leaves the text scale to a viewer that has the other finger', () => {
+    const { bar } = topBar();
+    pinch(bar, box('none'));
+    expect(textScale()).toBe(1);
+  });
+
+  it('leaves the touchstart of a pinch on content alone', () => {
+    topBar();
+    for (const el of [box(''), box('none')]) expect(press(el, el, 100).two.defaultPrevented).toBe(false);
+  });
+
+  it('leaves single touches alone', () => {
+    const { icon } = topBar();
+    const at = (x: number) => finger(0, seenFromWindow(icon), x);
+    for (const type of ['touchstart', 'touchmove']) {
+      expect(fire(type, icon, at(100), [at(100)]).defaultPrevented).toBe(false);
+    }
+    expect(fire('touchend', icon, at(100), []).defaultPrevented).toBe(false);
+  });
+
+  it("prevents Safari's pinch events and ctrl+wheel there only", () => {
+    const { icon } = topBar();
+    const content = box('');
+    const send = (el: Element, type: string, ctrlKey = false) => {
+      const event = Object.assign(new Event(type, { bubbles: true, cancelable: true, composed: true }), { ctrlKey });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    for (const type of ['gesturestart', 'gesturechange']) {
+      expect(send(icon, type)).toBe(true);
+      expect(send(content, type)).toBe(false);
+    }
+    expect(send(icon, 'wheel', true)).toBe(true);
+    expect(send(icon, 'wheel')).toBe(false);
+    expect(send(content, 'wheel', true)).toBe(false);
+  });
+});
