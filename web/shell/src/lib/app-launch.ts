@@ -1,6 +1,5 @@
 /**
- * Opening a hosted app (for Arcade: a game) or a project's service on its own
- * address, outside Scope.
+ * Opening a project's service on its own address, outside Scope.
  *
  * Scope asks the fort's Pylon for a launch URL (`workfort.pylon.v1`,
  * `app_access.proto`). The URL carries a single-use ticket in its fragment:
@@ -16,20 +15,13 @@ import {
   type CreateAppLaunchResponse,
 } from '@workfort/proto';
 import { AppLaunchError } from './app-launch-error';
-import { openGameUrl, opensLocally, readyBrowser, type LocalBrowserReady, type LocalPlay } from './local-games';
+import { openGameUrl, opensLocally, readyBrowser } from './local-games';
 import { isNativeApp, openInSystemBrowser } from './mobile';
 import { stripNulls } from './wire';
 
 export { AppLaunchError };
 
 const LAUNCH_TIMEOUT_MS = 30_000;
-
-/** One build of a hosted app. */
-export interface AppBuild {
-  projectId: string;
-  appId: string;
-  digest: string;
-}
 
 /** A hosted service, by the Pylon route that opens it. */
 interface ServiceRoute {
@@ -63,7 +55,7 @@ export function checkedLaunchUrl(raw: string, appDomain: string, localPort?: num
   return url.protocol === 'https:' && APP_DOMAIN.test(appDomain) ? url.href : null;
 }
 
-async function requestLaunch(fort: string, target: AppBuild | ServiceRoute): Promise<CreateAppLaunchResponse> {
+async function requestLaunch(fort: string, target: ServiceRoute): Promise<CreateAppLaunchResponse> {
   let res: Response;
   let body: unknown;
   try {
@@ -124,49 +116,28 @@ export function follow(tab: Window, url: string): void {
 }
 
 /**
- * Opens a build in a new tab, or in the system browser from the desktop and
- * Android apps. Call it directly from the click. Every call asks for a new
+ * Opens a project's service in a new tab, or in the system browser from the
+ * desktop and Android apps. `routeId` is the `route_id` Pylon lists for the
+ * service. Call it directly from the click: only a person's click may start
+ * one, and without it nothing is asked of Pylon. Every call asks for a new
  * ticket. Throws an {@link AppLaunchError}.
  *
- * On Local WorkFort the browser is checked before its first game; see `local`.
- */
-export async function launchApp(
-  fort: string,
-  build: AppBuild,
-  title: string,
-  local: LocalPlay = {},
-): Promise<void> {
-  return openTarget(fort, build, title, () => readyBrowser(fort, build, local));
-}
-
-/**
- * Opens a project's service like {@link launchApp} opens a build. `routeId` is
- * the `route_id` Pylon lists for the service. Only a person's click may start
- * one: without it nothing is asked of Pylon.
+ * On Local WorkFort the browser is checked before it is first used.
  */
 export async function launchService(fort: string, routeId: string, title: string): Promise<void> {
   // Undefined in older webviews. There only the callers' click handlers count.
   if (navigator.userActivation?.isActive === false) throw new AppLaunchError('no_click');
-  return openTarget(fort, { routeId }, title, () => readyBrowser(fort, null, {}));
-}
-
-async function openTarget(
-  fort: string,
-  target: AppBuild | ServiceRoute,
-  title: string,
-  readyLocally: () => Promise<LocalBrowserReady>,
-): Promise<void> {
   if (opensLocally(fort)) {
     // Before the ticket is made: it would run out during the check.
-    const { port, browser } = await readyLocally();
-    const launch = await requestLaunch(fort, target);
+    const { port, browser } = await readyBrowser(fort);
+    const launch = await requestLaunch(fort, { routeId });
     const url = checkedLaunchUrl(launch.launchUrl, launch.appDomain, port);
     if (!url) throw new AppLaunchError('unsafe_url');
     return openGameUrl(url, browser);
   }
   const tab = isNativeApp() ? null : openTab(title);
   try {
-    const launch = await requestLaunch(fort, target);
+    const launch = await requestLaunch(fort, { routeId });
     const url = checkedLaunchUrl(launch.launchUrl, launch.appDomain);
     if (!url) throw new AppLaunchError('unsafe_url');
     if (tab) {
