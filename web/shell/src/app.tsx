@@ -37,9 +37,6 @@ import { canOpen } from './lib/hosted-services';
 import { REFUSAL_MESSAGES, uiRefusal } from './lib/page-trust';
 import ServiceStatus from './components/service-status';
 import AppStore from './components/app-store';
-import Arcade from './components/arcade';
-import ArcadeGame from './components/arcade-game';
-import { arcadeService } from './lib/arcade';
 import ProjectWizard from './projects/wizard';
 import { BundlesPage, ServiceAccessPage } from './access/pages';
 import { StoragePage } from './storage/page';
@@ -63,8 +60,6 @@ const App: Component = () => {
           { path: '/status', component: ServiceStatus },
           { path: '/storage', component: StoragePage },
           { path: '/apps', component: AppStore },
-          { path: '/arcade', component: ArcadePage },
-          { path: '/arcade/:project/:app', component: ArcadeGamePage },
           { path: '/access/service/:service', component: ServiceAccessPage },
           { path: '/access/bundles', component: BundlesPage },
           { path: '/projects/new', component: ProjectWizard },
@@ -261,39 +256,18 @@ const CeremonyLink: Component = () => {
   return <Show when={shown()}><Redirect href={`/forts/${params.fort}`} /></Show>;
 };
 
-/** Arcade, or like a service that is gone, the fort's first app when the fort serves no games. */
-const WithArcade: Component<{ children: JSX.Element }> = (props) => {
-  const params = useParams<{ fort: string }>();
-  return (
-    <Show when={arcadeService()} fallback={
-      <Show when={services().length > 0} fallback={
-        <FortDown fort={params.fort} otherwise="Loading…" />
-      }>
-        <Redirect href={`/forts/${params.fort}`} />
-      </Show>
-    }>
-      {props.children}
-    </Show>
-  );
-};
-
-const ArcadePage: Component = () => <WithArcade><Arcade /></WithArcade>;
-const ArcadeGamePage: Component = () => <WithArcade><ArcadeGame /></WithArcade>;
-
 /**
  * True when a saved sub-route still opens something: `/status`, `/storage`, `/apps`, `/access/…`, `/projects/new`,
- * `/arcade` on a fort that serves games, or an enabled service.
+ * or an enabled service.
  */
 export function isRestorableSubRoute(
   subRoute: string,
   enabledRoutes: readonly string[],
-  hasArcade = false,
 ): boolean {
   const first = /^\/([^/?#]+)/.exec(subRoute)?.[1];
   if (!first) return false;
   if (first === 'status' || first === 'storage' || first === 'apps' || /^\/access\/(service\/[^/?#]+|bundles)(?=$|[?#])/.test(subRoute)) return true;
   if (/^\/projects\/new(?=$|[?#])/.test(subRoute)) return true;
-  if (first === 'arcade' && hasArcade) return true;
   return enabledRoutes.includes(`/${first}`);
 }
 
@@ -306,7 +280,7 @@ const FortIndex: Component = () => {
     const enabled = services().filter((s) => s.enabled);
     if (enabled.length === 0) return null;
     const saved = savedSubRoute(params.fort);
-    if (saved && isRestorableSubRoute(saved, enabled.map((s) => s.route), Boolean(arcadeService()))) {
+    if (saved && isRestorableSubRoute(saved, enabled.map((s) => s.route))) {
       return `/forts/${params.fort}${saved}`;
     }
     // Start on one of the fort's own apps, not in some project's service.

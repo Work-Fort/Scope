@@ -2,10 +2,8 @@ import { For, Show, createMemo, createSignal, onFlush, type Component } from 'so
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import type { ServiceInfo } from '../lib/api';
 import { closeNotificationPanel } from '../stores/notifications';
-import { arcadeService } from '../lib/arcade';
 import { canOpen, findHosted, groupByProject, isHosted, loadProjectNames, matchesWords, openHosted, opensIn, projectName } from '../lib/hosted-services';
 import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
-import { GamepadIcon } from './app-icon';
 import ExternalLinkIcon from './external-link-icon';
 import FortList from './fort-list';
 import ServiceIcon from './service-icon';
@@ -44,7 +42,6 @@ const AppLauncher: Component = () => {
   const searching = () => hosted().length > 0 && query().trim() !== '';
   const tiles = createMemo(() =>
     appServices().filter((s) => !isHosted(s) && (!searching() || matchesWords(query().trim(), [s.label, s.name]))));
-  const showArcade = () => Boolean(arcadeService()) && (!searching() || matchesWords(query().trim(), ['Arcade']));
   const nameOf = (id: string) => projectName(params.fort, id);
   const found = createMemo(() => findHosted(hosted(), searching() ? query().trim() : '', nameOf));
   const groups = createMemo(() => groupByProject(found().slice(0, HOSTED_SHOWN), nameOf));
@@ -98,13 +95,6 @@ const AppLauncher: Component = () => {
     // First, while the click still counts for the browser.
     void openHosted(params.fort, svc);
     onFlush(() => setOpen(false));
-  };
-
-  const arcadePath = () => `/forts/${params.fort}/arcade`;
-  const arcadeActive = () => location.pathname === arcadePath() || location.pathname.startsWith(`${arcadePath()}/`);
-  const handleArcadeClick = () => {
-    onFlush(() => setOpen(false));
-    if (location.pathname !== arcadePath()) navigate(arcadePath());
   };
 
   const handleAppStoreClick = () => {
@@ -211,10 +201,10 @@ const AppLauncher: Component = () => {
         </Show>
 
         <Show
-          when={appServices().length > 0 || arcadeService()}
+          when={appServices().length > 0}
           fallback={<div class="app-launcher__empty">No apps available</div>}
         >
-          <Show when={tiles().length > 0 || showArcade()}>
+          <Show when={tiles().length > 0}>
           <div class="app-launcher__grid">
             <For each={tiles()}>
               {(svc) => (
@@ -245,21 +235,6 @@ const AppLauncher: Component = () => {
                 </button>
               )}
             </For>
-            {/* A page of the shell, not a service: shown when the fort serves web bundles. */}
-            <Show when={showArcade()}>
-              <button
-                type="button"
-                class={['app-launcher__tile', { 'app-launcher__tile--active': arcadeActive() }]}
-                aria-current={arcadeActive() ? 'page' : undefined}
-                data-page="arcade"
-                onClick={handleArcadeClick}
-              >
-                <span class="app-launcher__icon">
-                  <GamepadIcon />
-                </span>
-                <span class="app-launcher__label">Arcade</span>
-              </button>
-            </Show>
           </div>
           </Show>
           <Show when={hosted().length > 0}>
@@ -287,7 +262,7 @@ const AppLauncher: Component = () => {
                   </div>
                 )}
               </For>
-              <Show when={searching() && found().length === 0 && tiles().length === 0 && !showArcade()}>
+              <Show when={searching() && found().length === 0 && tiles().length === 0}>
                 <div class="app-launcher__empty" aria-live="polite">No app or project matches</div>
               </Show>
               <Show when={found().length > HOSTED_SHOWN}>
