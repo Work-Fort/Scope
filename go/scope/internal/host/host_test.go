@@ -6,11 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -253,6 +257,40 @@ func TestSignIn(t *testing.T) {
 type writer func([]byte)
 
 func (w writer) Write(p []byte) (int, error) { w(p); return len(p), nil }
+
+// TestSignInWithHostName: the sign-in form takes an address without a scheme.
+func TestSignInWithHostName(t *testing.T) {
+	f := testfort.New(t)
+	up, _ := url.Parse(f.URL)
+	front := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(up))
+	defer front.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: front.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WORKFORT_CA_BUNDLE", ca)
+	a := launch(t, filepath.Join(t.TempDir(), "scope.db"))
+
+	address := front.Listener.Addr().String()
+	for _, bad := range []string{"", "user:pass@" + address, address + "?q=1", address + "#a", "ftp://" + address, "http://fort.example"} {
+		a.call(422, "start_fort_login", map[string]string{"fort": "default", "fortUrl": bad, "redirectUri": system})
+	}
+	for fort, entered := range map[string]string{"bare": address, "slash": " " + address + "/ ", "https": front.URL, "loopback": f.URL} {
+		login := a.call(200, "start_fort_login", map[string]string{"fort": fort, "fortUrl": entered, "redirectUri": system})
+		a.call(200, "complete_oidc_callback", map[string]string{"fort": fort, "callbackUrl": a.browser(login["auth_url"].(string))})
+		want := front.URL
+		if fort == "loopback" {
+			want = f.URL
+		}
+		s, err := a.db.OIDCSession(context.Background(), fort)
+		if err != nil || s == nil || s.PylonURL != want {
+			t.Errorf("%s: %v, want the fort at %s", fort, err, want)
+		}
+		if !a.authenticated(fort) {
+			t.Errorf("%s: not signed in", fort)
+		}
+	}
+}
 
 func TestWrongStateEndsTheAttempt(t *testing.T) {
 	f, a := testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))

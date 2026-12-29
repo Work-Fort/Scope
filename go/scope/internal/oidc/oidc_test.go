@@ -3,9 +3,14 @@
 package oidc
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -48,10 +53,90 @@ func TestEndpoints(t *testing.T) {
 	for raw, ok := range map[string]bool{
 		"https://fort.example": true, "https://fort.example/": true, "http://127.0.0.1:1": true, "http://localhost:1": true,
 		"http://fort.example": false, "ftp://fort.example": false, "": false, "https://": false, "javascript:alert(1)": false, "https://user:pass@fort.example": false,
+		// Only what a user enters may leave the scheme out: see fortAddress.
+		"fort.example": false, "fort.example:8443": false, "localhost:1": false,
 	} {
 		if _, err := CheckEndpoint(raw); (err == nil) != ok {
 			t.Errorf("%q: %v", raw, err)
 		}
+	}
+}
+
+func TestFortAddress(t *testing.T) {
+	for raw, want := range map[string]string{
+		"acme.workfort.app":               "https://acme.workfort.app",
+		" acme.workfort.app\n":            "https://acme.workfort.app",
+		"Acme.WorkFort.app":               "https://acme.workfort.app",
+		"acme.workfort.app/":              "https://acme.workfort.app",
+		"acme.workfort.app:8443":          "https://acme.workfort.app:8443",
+		"acme.workfort.app:8443/":         "https://acme.workfort.app:8443",
+		"acme.workfort.app/fort/":         "https://acme.workfort.app/fort",
+		"https://acme.workfort.app":       "https://acme.workfort.app",
+		"https://acme.workfort.app:8443/": "https://acme.workfort.app:8443",
+		"localhost:8080":                  "https://localhost:8080",
+		"127.0.0.1:8080":                  "https://127.0.0.1:8080",
+		"[::1]:8080":                      "https://[::1]:8080",
+		"http://localhost:8080":           "http://localhost:8080",
+		"http://127.0.0.1:8080/":          "http://127.0.0.1:8080",
+		"http://[::1]:8080":               "http://[::1]:8080",
+	} {
+		if got, err := fortAddress(raw); err != nil || got != want {
+			t.Errorf("%q: %q %v, want %q", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"", " ", "/", "https://", ":8443", "https://:8443", "://acme.workfort.app", "http://acme.workfort.app",
+		"ftp://acme.workfort.app", "workfort://auth", "javascript:alert(1)", "mailto:a@acme.workfort.app", "acme workfort.app", "acme.workfort.app:port",
+		"user@acme.workfort.app", "user:pass@acme.workfort.app", "https://user:pass@acme.workfort.app",
+		"acme.workfort.app?q=1", "acme.workfort.app?", "acme.workfort.app#a", "https://acme.workfort.app/?q=1", "https://acme.workfort.app/#a",
+		"acme.workfort.app?next=https://other.example"} {
+		if got, err := fortAddress(raw); err == nil {
+			t.Errorf("%q was accepted as %q", raw, got)
+		}
+	}
+}
+
+// TestBeginBareHost: a host name is asked over https, on its own port, and what the fort
+// says about its issuer still needs a scheme.
+func TestBeginBareHost(t *testing.T) {
+	issuer := "https://id.workfort.app"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/discovery":
+			fmt.Fprintf(w, `{"oidc":{"issuer_url":%q,"client_id":"scope-app"}}`, issuer)
+		case "/.well-known/openid-configuration":
+			fmt.Fprint(w, `{"authorization_endpoint":"https://id.workfort.app/authorize","token_endpoint":"https://id.workfort.app/token"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	var dialed []string
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig.ServerName = "example.com" // the test certificate's
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	c := &Client{&http.Client{Transport: tr}}
+
+	for raw, want := range map[string][2]string{
+		"acme.workfort.app":       {"https://acme.workfort.app", "acme.workfort.app:443"},
+		"beta.workfort.app:8443/": {"https://beta.workfort.app:8443", "beta.workfort.app:8443"},
+	} {
+		dialed = nil
+		l, err := c.Begin(context.Background(), raw, "workfort://auth/callback")
+		if err != nil {
+			t.Errorf("%s: %v", raw, err)
+			continue
+		}
+		if l.ServerURL != want[0] || dialed[0] != want[1] || !strings.HasPrefix(l.AuthURL, "https://id.workfort.app/authorize?") {
+			t.Errorf("%s: server %q, asked %v, page %q", raw, l.ServerURL, dialed, l.AuthURL)
+		}
+	}
+
+	issuer = "id.workfort.app"
+	if _, err := c.Begin(context.Background(), "acme.workfort.app", "workfort://auth/callback"); err == nil || !strings.Contains(err.Error(), "issuer_url") {
+		t.Errorf("an issuer without a scheme: %v", err)
 	}
 }
 
