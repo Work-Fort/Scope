@@ -125,7 +125,8 @@ export interface WizardDeps {
   openFort(): void;
   /** Opens #general of Local WorkFort. */
   openGeneral(): void;
-  openNewProject(): void;
+  /** Opens the app of Local WorkFort that sets up projects. */
+  openNewProject(): Promise<void>;
   /** Today's way of adding a fort. */
   openTeamFort(): void;
   /** Starts WorkFort without containers. Absent while this app cannot do that: "Run Locally" then offers no choice. */
@@ -1236,7 +1237,7 @@ export class WizardController {
   async newProject(): Promise<void> {
     if (this.s.open === 'opening') return;
     await this.openWorkFort();
-    if (this.s.open !== 'failed') this.deps.openNewProject();
+    if (this.s.open !== 'failed') await this.deps.openNewProject();
   }
 
   /** "Open #general anyway" after the agent failed to start. */

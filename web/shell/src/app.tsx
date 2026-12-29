@@ -37,7 +37,6 @@ import { canOpen } from './lib/hosted-services';
 import { REFUSAL_MESSAGES, uiRefusal } from './lib/page-trust';
 import ServiceStatus from './components/service-status';
 import AppStore from './components/app-store';
-import ProjectWizard from './projects/wizard';
 import { BundlesPage, ServiceAccessPage } from './access/pages';
 import { StoragePage } from './storage/page';
 import Redirect from './components/redirect';
@@ -62,7 +61,6 @@ const App: Component = () => {
           { path: '/apps', component: AppStore },
           { path: '/access/service/:service', component: ServiceAccessPage },
           { path: '/access/bundles', component: BundlesPage },
-          { path: '/projects/new', component: ProjectWizard },
           { path: '/ceremonies/:id', component: CeremonyLink },
           { path: '/:service/*rest', component: ServicePage },
           { path: '/', component: FortIndex },
@@ -257,7 +255,7 @@ const CeremonyLink: Component = () => {
 };
 
 /**
- * True when a saved sub-route still opens something: `/status`, `/storage`, `/apps`, `/access/…`, `/projects/new`,
+ * True when a saved sub-route still opens something: `/status`, `/storage`, `/apps`, `/access/…`,
  * or an enabled service.
  */
 export function isRestorableSubRoute(
@@ -267,7 +265,6 @@ export function isRestorableSubRoute(
   const first = /^\/([^/?#]+)/.exec(subRoute)?.[1];
   if (!first) return false;
   if (first === 'status' || first === 'storage' || first === 'apps' || /^\/access\/(service\/[^/?#]+|bundles)(?=$|[?#])/.test(subRoute)) return true;
-  if (/^\/projects\/new(?=$|[?#])/.test(subRoute)) return true;
   return enabledRoutes.includes(`/${first}`);
 }
 

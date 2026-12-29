@@ -1,4 +1,5 @@
 import { completeLocalOnboarding, LOCAL_FORT, LOCAL_GENERAL_ROUTE } from '../local-onboarding';
+import { checkFortServices } from '../api';
 import { navigateDeepLink } from '../deep-link';
 import {
   createWorkFortProviderSignIn,
@@ -72,7 +73,11 @@ export function createWizardDeps(nav: WizardNavigation): WizardDeps {
     completeOnboarding: () =>
       completeLocalOnboarding({ navigate: nav.navigate, location: nav.location() }),
     openFort: () => nav.navigate(`/forts/${LOCAL_FORT}`),
-    openNewProject: () => nav.navigate(`/forts/${LOCAL_FORT}/projects/new`),
+    openNewProject: async () => {
+      // Flow's own UI sets up projects. Without Flow, the fort picks its first page.
+      const flow = (await checkFortServices(LOCAL_FORT)).find((s) => s.name === 'flow' && s.ui);
+      nav.navigate(`/forts/${LOCAL_FORT}${flow?.route ?? ''}`);
+    },
     openGeneral: () => {
       const loc = nav.location();
       navigateDeepLink(LOCAL_GENERAL_ROUTE, '', loc.pathname, nav.navigate, loc.search);
