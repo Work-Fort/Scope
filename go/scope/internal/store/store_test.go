@@ -97,7 +97,7 @@ func contract(t *testing.T, address string) {
 
 	fort := domain.Fort{Name: "a", Local: true, Pylon: ptr("https://p"), Services: []domain.ServiceConfig{{URL: "http://s1"}, {URL: "http://s2"}}}
 	ok(db.UpsertFort(ctx, fort))
-	fort.Services = fort.Services[:1]
+	fort.Services, fort.Embedded = fort.Services[:1], true
 	ok(db.UpsertFort(ctx, fort))
 	ok(db.UpsertFort(ctx, domain.Fort{Name: "b", Services: []domain.ServiceConfig{}}))
 	check("fort", must(db.GetFort(ctx, "a")), fort)

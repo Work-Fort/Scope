@@ -32,6 +32,8 @@ type Config struct {
 type Fort struct {
 	Local *bool   `yaml:"local"` // default true
 	Pylon *string `yaml:"pylon"`
+	// Embedded: see domain.Fort.
+	Embedded bool `yaml:"embedded"`
 	// PassportURL is the fort's sign-in service, the only one that gets the
 	// session cookie. Without it, the one Pylon names is used.
 	PassportURL string `yaml:"passport_url"`
@@ -105,7 +107,7 @@ func (c *Config) PassportURLs() map[string]string {
 func (c *Config) DomainForts() []domain.Fort {
 	var out []domain.Fort
 	for name, f := range c.Forts {
-		d := domain.Fort{Name: name, Local: f.Local == nil || *f.Local, Pylon: f.Pylon, Services: []domain.ServiceConfig{}}
+		d := domain.Fort{Name: name, Local: f.Local == nil || *f.Local, Pylon: f.Pylon, Embedded: f.Embedded, Services: []domain.ServiceConfig{}}
 		for _, s := range f.Services {
 			d.Services = append(d.Services, domain.ServiceConfig{URL: s.URL})
 		}

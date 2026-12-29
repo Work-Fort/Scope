@@ -57,6 +57,14 @@ function* openRoots(root: Document | ShadowRoot, except?: Element): Generator<Do
 const BUSY_SELECTOR = '[data-wf-busy="true"]';
 const OPEN_DIALOG_SELECTOR = 'void-dialog[open], void-drawer[open], dialog[open]';
 
+/** Unsaved work of pages that aren't shown right now, so that no element can say it. */
+const kept = new Set<string>();
+/** Says whether the page `key`, which was left, keeps unsaved work in memory. */
+export function keepsWork(key: string, keeps: boolean): void {
+  if (keeps) kept.add(key);
+  else kept.delete(key);
+}
+
 export interface PendingWorkOptions {
   /** Also count an open dialog or drawer (`void-dialog`, `void-drawer`, `dialog`). */
   dialogs?: boolean;
@@ -68,9 +76,10 @@ export interface PendingWorkOptions {
  * Returns true if the light DOM or any open shadow root (e.g. A2UI card fields
  * inside `<void-a2ui-surface>`) holds a `[data-wf-busy="true"]` marker, a
  * visible text control with non-empty text, or (with `dialogs`) an open dialog
- * or drawer.
+ * or drawer. So does work that a page kept when it was left (`keepsWork`).
  */
 export function hasPendingWork(doc: Document = document, options: PendingWorkOptions = {}): boolean {
+  if (kept.size > 0) return true;
   const selector = options.dialogs ? `${BUSY_SELECTOR}, ${OPEN_DIALOG_SELECTOR}` : BUSY_SELECTOR;
   for (const root of openRoots(doc, options.except)) {
     if (root.querySelector(selector)) return true;

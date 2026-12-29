@@ -5,6 +5,11 @@ export interface FortInfo {
   local: boolean;
   pylon?: string;
   /**
+   * The fort's stack runs inside Scope, so the shared UI compiled into Scope is shown.
+   * Missing: a connected fort, also when it runs in containers on this computer.
+   */
+  embedded?: boolean;
+  /**
    * Set by the app for a fort reached directly (OIDC session): no
    * `scope-server` pushes service changes, so polling stays at the local interval.
    */

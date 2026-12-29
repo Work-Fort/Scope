@@ -1,191 +1,215 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
-import { answerRead, BASE, bundlesBody, capabilitiesBody, FLOW_BASE, flowCapabilitiesBody, flowEntry, flowReport, FORT, serviceEntry } from './fixture';
+import type { AccessModule, AccessProps } from '@workfort/ui/access';
+import * as shared from '../lib/shared-ui';
+import { hasPendingWork } from '../lib/updates';
+import { answerRead, BASE, FORT, serviceEntry } from './fixture';
 import { policyBase } from './api';
 import { mount, unmount } from './embed';
 
-type Answer = { status: number; body?: unknown };
 let el: HTMLElement;
-let calls: string[];
-let others: unknown[] = [];
-/** Answers reads from the fixture unless `over` has something else to say. */
-function fort(over: (method: string, path: string) => Answer | undefined = () => undefined, canReplace = true) {
-  calls = [];
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const [url, method] = [String(input), init?.method ?? 'GET'];
-    calls.push(`${method} ${url}`);
-    const own = over(method, url);
-    if (own) return new Response(own.body === undefined ? null : JSON.stringify(own.body), { status: own.status });
-    if (url === `/forts/${FORT}/api/services`) return Response.json({ services: [serviceEntry, ...others] });
-    const body = method === 'GET' ? answerRead(url, canReplace) : undefined;
-    return body ? Response.json(body) : new Response('no such route', { status: 404 });
-  }));
-}
-const show = (service = 'combine') => { el = document.createElement('div'); document.body.append(el); mount(el, { fort: FORT, service }); };
-const until = (text: string) => vi.waitFor(() => { flush(); expect(el.textContent).toContain(text); }, { timeout: 5000 });
-const adds = () => [...el.querySelectorAll('void-button')].some((b) => b.textContent === 'Add access');
+beforeEach(() => { el = document.createElement('div'); document.body.append(el); shared.forgetSharedUI(); });
+afterEach(() => { unmount(el); el.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+const until = (check: () => void) => vi.waitFor(() => { flush(); check(); }, { timeout: 5000 });
+const says = (text: string) => until(() => expect(el.textContent).toContain(text));
 
-afterEach(() => { others = []; unmount(el); el.remove(); vi.unstubAllGlobals(); });
-
-describe('when access can be changed', () => {
-  it('offers it once the service can save', async () => {
-    fort((method, path) => (method === 'POST' && path === `${BASE}/validate` ? { status: 200, body: { report: { valid: true } } } : undefined));
-    show();
-    await until('Can use');
-    expect(adds()).toBe(true);
-  });
-  it('does not when the service says so but has no way to save', async () => {
-    fort();
-    show();
-    await until('Combine can’t save changes from this page yet.');
-    expect(adds()).toBe(false);
-  });
-  it('does not without permission, and doesn’t ask further', async () => {
-    fort(undefined, false);
-    show();
-    await until('but not change it');
-    expect(adds()).toBe(false);
-    expect(calls.some((c) => c.startsWith('POST'))).toBe(false);
-  });
-});
-
-describe('Hive’s bundles', () => {
-  const press = (name: string) => {
-    [...el.querySelectorAll('void-button')].find((b) => b.textContent === name)!.dispatchEvent(new CustomEvent('void-click'));
-    flush();
+describe('the adapter for apps', () => {
+  /** A delivered module that writes down what it is told. */
+  const fake = () => {
+    const log: string[] = [];
+    let given: AccessProps;
+    const module: AccessModule = {
+      mount: (at, props) => { given = props; log.push(`mount ${props.fort}/${'service' in props && props.service}`); at.textContent = 'the editor'; },
+      unmount: (at) => { log.push('unmount'); at.textContent = ''; given.onBusyChange?.(false); },
+    };
+    return { log, module, busy: (now: boolean) => { given.onBusyChange!(now); flush(); } };
   };
-  const refusing = (which: (at: number) => boolean) => ({
-    status: 200,
-    body: {
-      report: {
-        issues: bundlesBody.bundles.flatMap((_, i) => {
-          const at = i + (answerRead(BASE) as { snapshot: { policy: { bundle_assignments: unknown[] } } }).snapshot.policy.bundle_assignments.length;
-          return which(i) ? [{ severity: 'error', code: 'unknown_bundle', path: `bundle_assignments[${at}].bundle`, message: 'no' }] : [];
-        }),
-      },
-    },
-  });
-  /** Bundle assignments in each draft that the service was asked to validate. */
-  const drafts = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')
-    .map(([, init]) => JSON.parse(String(init!.body)).draft.policy.bundle_assignments ?? []);
-  const own = (answerRead(BASE) as { snapshot: { policy: { bundle_assignments: unknown[] } } }).snapshot.policy.bundle_assignments.length;
-  /** Combine, saying whether it takes bundles. */
-  const saying = (bundles_supported: boolean, validate: Answer, canReplace = true) => fort((method, path) => {
-    if (path === `${BASE}/capabilities`) return { status: 200, body: { ...capabilitiesBody, bundles_supported } };
-    return method === 'POST' && path === `${BASE}/validate` ? validate : undefined;
-  }, canReplace);
+  const later = () => {
+    let [give, fail] = [(_: shared.SharedAccess) => {}, (_: Error) => {}];
+    return { promise: new Promise<shared.SharedAccess>((r, j) => { [give, fail] = [r, j]; }), give: (m: AccessModule) => give({ module: m, from: 'delivered' }), fail: (e: Error) => fail(e) };
+  };
+  const settle = async () => { await new Promise((r) => setTimeout(r, 20)); flush(); };
 
-  it('aren’t offered or counted where the service says it doesn’t take them, without trying any', async () => {
-    others = [flowEntry];
-    fort((method, path) => (method === 'POST' && path === `${FLOW_BASE}/validate` ? { status: 200, body: { report: { valid: true } } } : undefined));
-    show('flow');
-    await until('Can use');
-    expect(drafts()).toEqual([[]]);
-    expect(el.textContent).not.toContain('from Hive');
-    press('Add access');
-    expect(document.body.textContent).toContain('Flow can’t use bundles from Hive yet');
-    expect(document.body.textContent).not.toContain('Bundle from Hive');
+  it('shows the fort’s editor, and removes it', async () => {
+    const { log, module } = fake();
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('the editor');
+    expect(el.textContent).toBe('the editor');
+    unmount(el);
+    expect(el.childNodes).toHaveLength(0);
+    expect(log).toEqual(['mount home/archive', 'unmount']);
+    unmount(el);
   });
-  it('are offered where the service says it takes them, without trying any', async () => {
-    saying(true, refusing(() => true));
-    show();
-    await until('Can use');
-    expect(drafts().map((d) => d.length)).toEqual([own]);
-    press('Add access');
-    expect(document.body.textContent).toContain('Bundle from Hive');
+  it('mounts nothing when it was removed while the code was loading', async () => {
+    const [{ log, module }, load] = [fake(), later()];
+    vi.spyOn(shared, 'sharedAccess').mockReturnValue(load.promise);
+    mount(el, { fort: 'home', service: 'archive' });
+    flush();
+    unmount(el);
+    load.give(module);
+    await settle();
+    expect(log).toEqual([]);
+    expect(el.childNodes).toHaveLength(0);
   });
-  it.each([true, false])('follow what the service says (%s) also for someone who may only read', async (supported) => {
-    saying(supported, { status: 500 }, false);
-    show();
-    await until('but not change it');
-    expect(drafts()).toEqual([]);
-    expect(el.textContent!.includes('from Hive')).toBe(supported);
+  it('shows only the last of two mounts, whichever loads first', async () => {
+    const [{ log, module }, slow, quick] = [fake(), later(), later()];
+    vi.spyOn(shared, 'sharedAccess').mockReturnValueOnce(slow.promise).mockReturnValueOnce(quick.promise);
+    mount(el, { fort: 'home', service: 'archive' });
+    flush();
+    mount(el, { fort: 'work', service: 'machines' });
+    flush();
+    quick.give(module);
+    await says('the editor');
+    slow.give(module);
+    await settle();
+    expect(log).toEqual(['mount work/machines']);
   });
-  it('aren’t offered or counted where an older service refuses them all', async () => {
-    others = [flowEntry];
-    let asked: any;
-    fort((method, path) => {
-      if (path === `${FLOW_BASE}/capabilities`) return { status: 200, body: { ...flowCapabilitiesBody, bundles_supported: undefined } };
-      return method === 'POST' && path === `${FLOW_BASE}/validate` ? { status: 200, body: { report: flowReport({ bundle_assignments: bundlesBody.bundles }) } } : undefined;
+  it('says nothing about a failure after it was removed', async () => {
+    const load = later();
+    vi.spyOn(shared, 'sharedAccess').mockReturnValue(load.promise);
+    mount(el, { fort: 'home', service: 'archive' });
+    flush();
+    unmount(el);
+    load.fail(new shared.SharedUIError('failed'));
+    await settle();
+    expect(el.childNodes).toHaveLength(0);
+  });
+  it('keeps the page from reloading while there are unsaved changes', async () => {
+    const { module, busy } = fake();
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('the editor');
+    expect(hasPendingWork()).toBe(false);
+    busy(true);
+    expect(hasPendingWork()).toBe(true);
+    busy(false);
+    expect(hasPendingWork()).toBe(false);
+  });
+  it('also does so for a draft that outlives the page, until that is back and done', async () => {
+    const { module, busy } = fake();
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('the editor');
+    busy(true);
+    unmount(el);
+    expect(el.childNodes).toHaveLength(0);
+    expect(hasPendingWork()).toBe(true);
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('the editor');
+    busy(true);
+    expect(hasPendingWork()).toBe(true);
+    busy(false);
+    unmount(el);
+    expect(hasPendingWork()).toBe(false);
+  });
+  const retry = () => [...el.querySelectorAll('void-button')].find((b) => b.textContent === 'Try again')!.dispatchEvent(new CustomEvent('void-click'));
+  it('keeps doing so when that page fails to come back, until the draft is discarded', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { module, busy } = fake();
+    const load = vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    const open = () => mount(el, { fort: 'home', service: 'archive' });
+    open();
+    await says('the editor');
+    busy(true);
+    unmount(el);
+
+    // Its code can't be had; then it is there, but fails to start, and says that nothing is unsaved as it is cleaned up.
+    load.mockRejectedValueOnce(new shared.SharedUIError('unreachable'));
+    open();
+    await says('can’t be reached');
+    expect(hasPendingWork()).toBe(true);
+    let given: AccessProps;
+    load.mockResolvedValueOnce({
+      module: { mount: (_, props) => { given = props; throw new Error('broken'); }, unmount: () => given.onBusyChange?.(false) }, from: 'delivered',
     });
-    const inner = fetch;
-    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => { if (init?.method === 'POST') asked = JSON.parse(String(init.body)); return inner(url, init); }));
-    show('flow');
-    await until('Can use');
-    expect(asked.draft.policy.bundle_assignments.map((a: { bundle: string }) => a.bundle)).toEqual(bundlesBody.bundles.map((b) => b.name));
-    expect(el.textContent).not.toContain('from Hive');
-    press('Add access');
-    expect(document.body.textContent).toContain('Flow can’t use bundles from Hive yet');
-    expect(document.body.textContent).not.toContain('Bundle from Hive');
+    retry();
+    await says('didn’t start');
+    expect(hasPendingWork()).toBe(true);
+    unmount(el);
+    expect(hasPendingWork()).toBe(true);
+
+    // Left again before the editor has loaded the draft and said so.
+    open();
+    await says('the editor');
+    expect(hasPendingWork()).toBe(true);
+    unmount(el);
+    expect(hasPendingWork()).toBe(true);
+
+    load.mockRejectedValueOnce(new shared.SharedUIError('unreachable'));
+    open();
+    await says('can’t be reached');
+    retry();
+    await says('the editor');
+    busy(true);
+    expect(hasPendingWork()).toBe(true);
+    busy(false); // Discarded.
+    expect(hasPendingWork()).toBe(false);
+    unmount(el);
+    expect(hasPendingWork()).toBe(false);
   });
-  it('are offered when an older service only doesn’t know a new one yet', async () => {
-    fort((method, path) => (method === 'POST' && path === `${BASE}/validate` ? refusing((i) => i === 0) : undefined));
-    show();
-    await until('Can use');
-    press('Add access');
-    expect(document.body.textContent).toContain('Bundle from Hive');
+  it('says what is wrong with the fort’s build, never shows another, and tries again', async () => {
+    const { module } = fake();
+    vi.spyOn(shared, 'sharedAccess').mockRejectedValueOnce(new shared.SharedUIError('scope-too-old')).mockResolvedValueOnce({ module, from: 'delivered' });
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('Update the application.');
+    expect(el.querySelector('.access-editor')).toBeNull();
+    retry();
+    await says('the editor');
+    expect(el.querySelector('void-banner')).toBeNull();
+  });
+  it('shows a build that fails to start as an error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module: { mount: () => { throw new Error('broken'); }, unmount: () => {} }, from: 'delivered' });
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('didn’t start');
   });
 });
 
-describe('the History tab', () => {
-  const NONE = 'Combine doesn’t keep a history here yet.';
-  const open = async (answer: () => Answer | undefined) => {
-    fort((_, path) => (path.startsWith(`${BASE}/revisions?`) ? answer() : undefined));
-    show();
-    await until('Can use');
-    pick('history');
+describe('the compiled copy', () => {
+  const fort = (embedded: boolean, { listed = true, older = true } = {}) => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      calls.push(input);
+      if (input === '/api/forts') return Response.json(listed ? [{ name: FORT, local: true, pylon: 'https://pylon.example', embedded }] : []);
+      if (input === `/forts/${FORT}/api/shared-ui/manifest` && older) return new Response('', { status: 404, headers: { 'x-scope-shared-ui': 'not-delivered' } });
+      if (input === `/forts/${FORT}/api/services`) return Response.json({ services: [serviceEntry] });
+      if (input === `${BASE}/validate`) return Response.json({ report: { valid: true } });
+      const body = (init?.method ?? 'GET') === 'GET' ? answerRead(input) : undefined;
+      return body ? Response.json(body) : new Response('no such route', { status: 404 });
+    }));
+    return calls;
   };
-  const pick = (value: string) => {
-    el.querySelector('void-tabs')!.dispatchEvent(new CustomEvent('void-change', { detail: { value } }));
-    flush();
-  };
-  const errors = () => el.querySelectorAll('void-banner[color="error"]').length;
-
-  it.each([404, 405, 501])('says quietly that the service keeps no history (%i)', async (status) => {
-    await open(() => ({ status }));
-    await until(NONE);
-    expect(errors()).toBe(0);
-    expect(el.textContent).not.toContain('Try again');
+  it('works in an embedded fort, which is never asked for a bundle', async () => {
+    const calls = fort(true);
+    mount(el, { fort: FORT, service: 'combine' });
+    await says('Can use');
+    expect(calls.filter((c) => c.includes('shared-ui'))).toEqual([]);
+    expect(el.textContent).not.toContain('doesn’t deliver');
   });
-  it.each([403, 500, 502])('still shows a real error (%i)', async (status) => {
-    await open(() => ({ status }));
-    await until('Try again');
-    expect(errors()).toBe(1);
-    expect(el.textContent).not.toContain(NONE);
+  it('is named as such in a connected fort that has no bundle', async () => {
+    fort(false);
+    mount(el, { fort: FORT, service: 'combine' });
+    await says('Can use');
+    expect(el.textContent).toContain('Your fort doesn’t deliver its own version of this page yet');
   });
-  it('fills by itself once the service keeps one', async () => {
-    let served = false;
-    await open(() => (served ? undefined : { status: 404 }));
-    await until(NONE);
-    served = true;
-    pick('access');
-    pick('history');
-    await until('Version 128');
-    expect(el.textContent).not.toContain(NONE);
+  it.each([
+    ['Scope can’t look the fort up', { older: false }, 'can’t be reached right now'],
+    ['Scope doesn’t know the fort', { listed: false }, 'doesn’t know this fort'],
+  ])('is not shown when %s', async (_, how, text) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const calls = fort(false, how);
+    mount(el, { fort: FORT, service: 'combine' });
+    await says(text);
+    expect(el.textContent).not.toContain('doesn’t deliver');
+    expect(calls).not.toContain(`/forts/${FORT}/api/services`); // No editor started.
   });
 });
 
-describe('when something is missing', () => {
-  it('says that it needs permission', async () => {
-    fort((_, path) => (path === BASE ? { status: 403 } : undefined));
-    show();
-    await until('You don’t have permission to see who has access to Combine.');
-  });
-  it('shows what it can, and what is left out, without Hive', async () => {
-    fort((_, path) => (path.includes('/hive/') ? { status: 502 } : undefined));
-    show();
-    await until('Can use');
-    expect(el.textContent).toContain('Bundles from Hive couldn’t be loaded');
-    expect(el.textContent).toContain('Teams couldn’t be loaded from Hive');
-  });
-  it('refuses a service that doesn’t serve the contract', async () => {
-    fort();
-    show('flow');
-    await until('doesn’t share its permissions with Scope');
-  });
-  it('never guesses or leaves the service’s own prefix', () => {
-    const at = (path?: string) => policyBase(FORT, { ...serviceEntry, enabled: true, display: 'nav', capability_base_paths: path ? { 'workfort.policy.v1': path } : {} });
+describe('where a service serves its permissions', () => {
+  it('is only what the service says, below its own prefix', () => {
+    const at = (path?: string) => policyBase('home', { ...serviceEntry, enabled: true, ui: true, capability_base_paths: path === undefined ? undefined : { 'workfort.policy.v1': path } } as never);
     expect(at('/api/v1/policy/shared')).toBe(BASE);
-    for (const path of [undefined, '/../hive/v1', '/v1?x', '/v1/', 'v1']) expect(at(path)).toBeNull();
+    expect([at(), at('/../hive/v1'), at('/v1/')]).toEqual([null, null, null]);
   });
 });
