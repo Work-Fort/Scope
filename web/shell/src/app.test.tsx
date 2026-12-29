@@ -57,7 +57,7 @@ describe('App routing', () => {
     await vi.waitFor(() => expect(window.location.pathname).toBe('/forts/beta'));
     await vi.waitFor(() => expect(document.querySelector('.fort-picker')).toBeNull());
     // The fort shell mounts: no session, so it asks to sign in.
-    await vi.waitFor(() => expect(document.querySelector('form void-input')).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-action="retry-methods"], [data-action="browser-sign-in"], form void-input')).not.toBeNull());
   });
 
   it('goes straight to the only fort', async () => {

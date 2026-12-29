@@ -26,6 +26,13 @@ const maxServiceList = 16 << 20
 // fortAPI serves /forts/{fort}/api/{rest}: Scope's own routes first, then the
 // services.
 func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest string) {
+	if s.forged(r, fort) {
+		foreign(w)
+		return
+	}
+	if s.signIn(w, r, fort, rest) {
+		return
+	}
 	switch {
 	case rest == "services":
 		if allow(w, r, "GET") {
@@ -153,10 +160,12 @@ func (s *Server) service(w http.ResponseWriter, r *http.Request, fort, rest stri
 		s.Proxy.WebSocket(w, r, t, name)
 		return nil
 	}
+	to, sent := w, r
 	if name == authService {
 		defer s.authRequest(r, fort, t.Path)()
+		to, sent = s.signInRequest(w, r, fort, &t)
 	}
-	err := s.Proxy.Forward(w, r, t)
+	err := s.Proxy.Forward(to, sent, t)
 	if rec, ok := w.(*recorder); ok && rec.status == http.StatusUnauthorized {
 		s.Auth.Refused(fort, t.Bearer, r.Header)
 	}

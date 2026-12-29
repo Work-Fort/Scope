@@ -12,6 +12,7 @@ import {
   oidcLogout,
   stopAndroidNotifications,
 } from '../lib/mobile';
+import { browserSignOut, reloadSignedOut } from '../lib/browser-sign-in';
 import { clearPreferencesSession } from '../lib/preferences';
 import { onOpenSettingsRequest } from '../stores/settings-request';
 import { clearFortLocation } from '../lib/last-location';
@@ -33,6 +34,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
     setSettingsOpen(true);
   }
   const [confirmRefreshOpen, setConfirmRefreshOpen] = createSignal(false);
+  const [signOutFailed, setSignOutFailed] = createSignal(false);
 
   // "View update" on the update card opens Settings > About.
   onSettled(() => onOpenSettingsRequest((tab) => openSettings(tab)));
@@ -61,6 +63,16 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   }
 
   async function handleLogout() {
+    setSignOutFailed(false);
+    let confirmed = true;
+    if (!isNativeApp()) {
+      try {
+        confirmed = await browserSignOut(params.fort);
+      } catch {
+        setSignOutFailed(true);
+        return;
+      }
+    }
     clearServiceBadges();
     clearPreferencesSession();
     if (isNativeApp()) {
@@ -68,11 +80,9 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       await oidcLogout(params.fort).catch(() => {});
     } else {
       clearFortLocation(params.fort);
-      // Clear the session cookie via the auth proxy.
-      await fetch(`/forts/${params.fort}/api/auth/v1/sign-out`, { method: 'POST' }).catch(() => {});
     }
     // Force sign-in on next load.
-    window.location.reload();
+    reloadSignedOut(confirmed);
   }
 
   // One element for both sides: flipping Menu side moves it instead of making a
@@ -157,6 +167,25 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
               })}
             >
               Refresh
+            </void-button>
+          </void-dialog-actions>
+        </void-dialog>
+        <void-dialog
+          size="sm"
+          data-dialog="sign-out-failed"
+          prop:open={signOutFailed()}
+          ref={voidOn('void-dialog', 'void-close', () => setSignOutFailed(false))}
+        >
+          <void-dialog-title>Couldn't sign out</void-dialog-title>
+          <void-dialog-description>
+            You may still be signed in. Check your connection and try again.
+          </void-dialog-description>
+          <void-dialog-actions>
+            <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => setSignOutFailed(false))}>
+              Close
+            </void-button>
+            <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => void handleLogout())}>
+              Try again
             </void-button>
           </void-dialog-actions>
         </void-dialog>
