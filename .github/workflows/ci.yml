@@ -53,6 +53,26 @@ jobs:
       - name: Reject a call or BFF route without a Proto type
         run: node .mise/tasks/check/service-calls
 
+  third-party-notices:
+    name: Third-party notices
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/scope/go.mod
+          cache-dependency-path: go/scope/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Compare the file with what the programs contain
+        run: node .mise/tasks/check/third-party-notices
+
   go-sudo-approver:
     name: Go sudo approval service
     runs-on: ubuntu-latest

@@ -159,6 +159,7 @@ jobs:
           if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
             spctl --assess --type execute --verbose=2 "$mount/WorkFort.app"
           fi
+          cmp THIRD-PARTY-NOTICES.txt "$mount/WorkFort.app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
           "$mount/WorkFort.app/Contents/MacOS/workfort" -version | grep -F "WorkFort $SCOPE_VERSION (direct download, with the shell)"
           hdiutil detach -quiet "$mount"
       - uses: actions/upload-artifact@v4
@@ -320,6 +321,7 @@ jobs:
             $p = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "the installer ended with $($p.ExitCode)" }
             if ((Get-Item $exe).VersionInfo.ProductVersion -notlike "$version*") { throw "wrong version in $exe" }
+            if (!(Test-Path "$env:LOCALAPPDATA\WorkFort\THIRD-PARTY-NOTICES.txt")) { throw "no third-party notices" }
             if ((Get-ItemProperty $key).DisplayVersion -ne $version) { throw "wrong version in the uninstall entry" }
           }
           Install
@@ -343,7 +345,7 @@ jobs:
           Install
           if (!$app.WaitForExit(5000)) { throw "the old app still runs" }
           Start-Process "$env:LOCALAPPDATA\WorkFort\uninstall.exe" -ArgumentList "/S", "_?=$env:LOCALAPPDATA\WorkFort" -Wait
-          if ((Test-Path $exe) -or (Test-Path $key)) { throw "not uninstalled" }
+          if ((Test-Path $exe) -or (Test-Path "$env:LOCALAPPDATA\WorkFort\THIRD-PARTY-NOTICES.txt") -or (Test-Path $key)) { throw "not uninstalled" }
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
@@ -421,6 +423,7 @@ jobs:
             docker logs server
             exit 1
           fi
+          curl -fsS http://127.0.0.1:16100/THIRD-PARTY-NOTICES.txt | cmp - THIRD-PARTY-NOTICES.txt
           docker rm -f server
       - name: Compress
         run: |
@@ -429,9 +432,12 @@ jobs:
           for arch in amd64 arm64; do
             xz -9 -c "dist/go/workfort-server-linux-$arch" > "dist/go/workfort-linux-$arch.xz"
           done
+          cp THIRD-PARTY-NOTICES.txt dist/go/workfort-third-party-notices.txt
       - uses: actions/upload-artifact@v4
         with:
           name: release-server
-          path: dist/go/workfort-linux-*.xz
+          path: |
+            dist/go/workfort-linux-*.xz
+            dist/go/workfort-third-party-notices.txt
           if-no-files-found: error
           retention-days: 14

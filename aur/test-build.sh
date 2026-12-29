@@ -162,6 +162,7 @@ for bin in /usr/bin/workfort-sudo-approver /usr/bin/workfort-sudo-approve; do
   fi
 done
 check test -f /usr/share/licenses/workfort/LICENSE.md
+check test -s /usr/share/licenses/workfort/THIRD-PARTY-NOTICES.txt
 for size in 32 64 128 256 512; do
   check test -f "/usr/share/icons/hicolor/${size}x${size}/apps/workfort.png"
 done

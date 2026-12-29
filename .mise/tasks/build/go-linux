@@ -17,7 +17,7 @@ bash .mise/tasks/check/go-channel "$dir/bin/workfort" direct "$version"
 install -m644 packaging/linux/workfort.desktop "$dir/share/applications/"
 sed 's|^ExecStart=/usr/bin/|ExecStart=/usr/local/bin/|' packaging/linux/workfort.service > "$dir/lib/systemd/user/workfort.service"
 install -m644 packaging/linux/workfort.apparmor "$dir/apparmor/workfort"
-install -m644 packaging/linux/README.md LICENSE.md "$dir/"
+install -m644 packaging/linux/README.md LICENSE.md THIRD-PARTY-NOTICES.txt "$dir/"
 install -m755 packaging/linux/install.sh "$dir/"
 for icon in 32x32:32x32 64x64:64x64 128x128:128x128 256x256:128x128@2x 512x512:icon; do
   install -Dm644 "packaging/icons/${icon#*:}.png" "$dir/share/icons/hicolor/${icon%%:*}/apps/workfort.png"

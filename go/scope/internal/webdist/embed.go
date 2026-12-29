@@ -9,9 +9,9 @@ import (
 	"io/fs"
 )
 
-// index.html is named so that a build without the shell fails.
+// The files are named so that a build without the shell or the notices fails.
 //
-//go:embed all:dist dist/index.html dist/sudo-approval.html
+//go:embed all:dist dist/index.html dist/sudo-approval.html dist/THIRD-PARTY-NOTICES.txt
 var files embed.FS
 
 var embedded = func() fs.FS {

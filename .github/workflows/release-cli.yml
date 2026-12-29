@@ -126,7 +126,7 @@ jobs:
           cd release-artifacts
           ls -l
           for arch in amd64 arm64; do
-            for file in "workfort-linux-$arch.xz" "workfort-sudo-approver-linux-$arch.tar.xz"; do
+            for file in "workfort-linux-$arch.xz" "workfort-sudo-approver-linux-$arch.tar.xz" workfort-third-party-notices.txt; do
               [ -s "$file" ] || { echo "::error::no $file, so there is no release"; exit 1; }
             done
           done
@@ -227,6 +227,7 @@ jobs:
             release-artifacts/workfort-linux-arm64.xz
             release-artifacts/workfort-sudo-approver-linux-*.tar.xz
             release-artifacts/workfort-desktop-*
+            release-artifacts/workfort-third-party-notices.txt
             release-artifacts/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
