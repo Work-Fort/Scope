@@ -126,14 +126,100 @@ describe('before the click', () => {
     expect(calls).toEqual([]);
   });
 
-  it('"Connect to a team fort" opens today\'s way and starts nothing', async () => {
-    const { c, calls } = await started();
+  it('"New or Existing Fort" offers both ways, starts nothing, and Back returns to welcome', async () => {
+    const calls: string[] = [];
+    const { c, calls: other } = await started({
+      openCloudCreate: () => void calls.push('openCloudCreate'),
+      openTeamFort: () => void calls.push('openTeamFort'),
+    });
+    c.chooseFort();
+    expect(c.state).toMatchObject({ screen: 'fort-choice', canGoBack: true, cloudCreate: true });
+    c.createCloudFort();
     c.teamFort();
-    expect(calls).toEqual(['openTeamFort']);
+    await tick();
+    expect(calls).toEqual(['openCloudCreate', 'openTeamFort']);
+    expect(other).toEqual([]);
+    c.back();
+    expect(c.state).toMatchObject({ screen: 'welcome', direction: 'backward', canGoBack: false });
+  });
+
+  it('does not offer a new Cloud Fort where the app may not', async () => {
+    const { c } = await started();
+    c.chooseFort();
+    expect(c.state.cloudCreate).toBe(false);
   });
 });
 
-describe('Start Local WorkFort', () => {
+describe('Run Locally', () => {
+  it('goes straight to the container setup when there is no other way', async () => {
+    const { c, calls } = await started();
+    c.runLocally();
+    expect(c.state.screen).toBe('provider');
+    await tick();
+    expect(calls).toEqual(['preflight', 'init', 'signIn']);
+    c.back();
+    expect(c.state.screen).toBe('welcome');
+  });
+
+  it('asks how when Quick Start exists, and runs nothing yet', async () => {
+    const quick = vi.fn();
+    const { c, calls } = await started({ startQuickLocal: quick });
+    c.runLocally();
+    await tick();
+    expect(c.state).toMatchObject({ screen: 'local-choice', canGoBack: true });
+    expect(calls).toEqual([]);
+    expect(quick).not.toHaveBeenCalled();
+    c.back();
+    expect(c.state.screen).toBe('welcome');
+  });
+
+  it('Secure Start sets up containers; Back from provider returns to the choice, and again starts no second boot', async () => {
+    const quick = vi.fn();
+    const { c, calls } = await started({ startQuickLocal: quick });
+    c.runLocally();
+    c.startLocal();
+    expect(c.state.screen).toBe('provider');
+    await tick();
+    c.back();
+    expect(c.state.screen).toBe('local-choice');
+    c.startLocal();
+    expect(c.state.screen).toBe('provider');
+    await tick();
+    expect(calls).toEqual(['preflight', 'init', 'signIn']);
+    expect(quick).not.toHaveBeenCalled();
+  });
+
+  it('Quick Start touches no containers', async () => {
+    const quick = vi.fn();
+    const { c, calls } = await started({ startQuickLocal: quick });
+    c.runLocally();
+    c.startQuick();
+    await tick();
+    expect(quick).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
+  });
+
+  it('a setup that fails while the person is on a choice screen resumes at the provider list', async () => {
+    let engine = false;
+    const pre = deferred<void>();
+    const { c } = await started({
+      startQuickLocal: vi.fn(),
+      preflight: async () => (await pre.promise, engine ? report() : report({ engine: null, guidance: 'Install Docker.' })),
+    });
+    c.runLocally();
+    c.startLocal();
+    c.back();
+    expect(c.state.screen).toBe('local-choice');
+    pre.resolve();
+    await tick();
+    expect(c.state.screen).toBe('fix-engine');
+    engine = true;
+    await c.retry();
+    expect(c.state.screen).toBe('provider');
+  });
+});
+
+describe('Secure Start', () => {
   it('goes to provider at once, then preflight, init and sign-in run in the background', async () => {
     const pre = deferred<LocalPreflightReport>();
     const { c, calls } = await started({ preflight: () => (calls.push('preflight'), pre.promise) });

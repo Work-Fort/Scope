@@ -16,7 +16,7 @@ const SERVER_NAMES: Record<LocalLlmServer['kind'], string> = {
 };
 
 /** Screens with the quiet status line (nothing may look busy before the click). */
-const NO_STATUS: readonly Screen[] = ['welcome', 'starting', 'proxy'];
+const NO_STATUS: readonly Screen[] = ['welcome', 'local-choice', 'fort-choice', 'starting', 'proxy'];
 /** Screens whose status line carries the quiet Proxy settings button. */
 const PROXY_BUTTON: readonly Screen[] = [
   'provider',
@@ -56,8 +56,8 @@ interface OnboardingWizardProps {
 }
 
 /**
- * The first-run wizard of Local WorkFort (desktop app only): welcome, provider
- * choice, connecting a provider, the background setup and "ready". The step
+ * The first-run wizard (desktop app only): where to run WorkFort, then for
+ * Local WorkFort the provider choice, connecting a provider, the background setup and "ready". The step
  * logic is {@link WizardController}; this component draws it.
  */
 const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
@@ -84,6 +84,7 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
   const [answer, setAnswer] = createSignal('');
   const [copied, setCopied] = createSignal<'' | 'link' | 'code'>('');
   const [copyFailed, setCopyFailed] = createSignal('');
+  const [quickConfirm, setQuickConfirm] = createSignal(false);
   let lastEpoch = -1;
   let lastSignIn = false;
   const [proxy, setProxy] = createSignal('');
@@ -364,6 +365,14 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
             <circle cx="18" cy="8" r="2" />
             <path d="M6 8v8M18 10c0 4-6 3-10 7" />
           </symbol>
+          <symbol id="wz-shield" viewBox="0 0 24 24">
+            <path d="M12 3 5 6v5c0 4.5 2.8 8.2 7 10 4.2-1.8 7-5.5 7-10V6Z" />
+            <path d="m9 12 2 2 4-4" />
+          </symbol>
+          <symbol id="wz-bolt" viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6Z" /></symbol>
+          <symbol id="wz-cloud" viewBox="0 0 24 24">
+            <path d="M7 18a4 4 0 0 1-.6-7.95A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1-.5 8.5Z" />
+          </symbol>
           <symbol id="wz-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
         </defs>
       </svg>
@@ -388,19 +397,105 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
             <section class="wizard__screen wizard__screen--center">
               <img class="wizard__emblem" src={logoUrl} alt="WorkFort" width="96" height="96" />
               <h1 data-void-type="title">Welcome to WorkFort</h1>
-              <p class="wizard__muted">Your own team of AI agents, on this computer.</p>
-              <void-button
-                variant="filled"
-                size="lg"
-                autofocus
-                data-wizard-start
-                onClick={() => ctl.startLocal()}
-              >
-                Start Local WorkFort
-              </void-button>
-              <button type="button" class="wizard__quiet" data-wizard-team onClick={() => ctl.teamFort()}>
-                Connect to a team fort…
-              </button>
+              <p class="wizard__muted">Choose how you want to get started.</p>
+              <div class="wizard__start">
+                <void-button
+                  variant="filled"
+                  size="lg"
+                  autofocus
+                  data-wizard-run-locally
+                  onClick={() => ctl.runLocally()}
+                >
+                  Run Locally
+                </void-button>
+                <void-button variant="outline" size="lg" data-wizard-fort onClick={() => ctl.chooseFort()}>
+                  New or Existing Fort
+                </void-button>
+              </div>
+            </section>
+          </void-deck-item>
+
+          {/* local-choice: only when this app can also run without containers */}
+          <void-deck-item name="local-choice">
+            <section class="wizard__screen">
+              <div class="wizard__heading">
+                <h1 data-void-type="title">Run Locally</h1>
+                <p class="wizard__muted">Choose how to run WorkFort on this computer.</p>
+              </div>
+              <void-rows class="wizard__choices">
+                <void-row
+                  role="button"
+                  tabindex="0"
+                  data-wizard-secure-start
+                  onClick={() => ctl.startLocal()}
+                  onKeyDown={rowKeys}
+                >
+                  <svg class="ic lead" aria-hidden="true"><use href="#wz-shield" /></svg>
+                  <void-row-text>
+                    <span class="wizard__label">
+                      Secure Start <void-badge size="sm">Recommended</void-badge>
+                    </span>
+                    <span data-void-type="caption">Runs in Podman or Docker so AI agents can't access files on your computer.</span>
+                  </void-row-text>
+                  <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
+                </void-row>
+                <void-row
+                  role="button"
+                  tabindex="0"
+                  data-wizard-quick-start
+                  onClick={() => setQuickConfirm(true)}
+                  onKeyDown={rowKeys}
+                >
+                  <svg class="ic lead" aria-hidden="true"><use href="#wz-bolt" /></svg>
+                  <void-row-text>
+                    <span>Quick Start</span>
+                    <span data-void-type="caption">Runs directly on this computer without containers.</span>
+                  </void-row-text>
+                  <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
+                </void-row>
+              </void-rows>
+            </section>
+          </void-deck-item>
+
+          {/* fort-choice */}
+          <void-deck-item name="fort-choice">
+            <section class="wizard__screen">
+              <div class="wizard__heading">
+                <h1 data-void-type="title">New or Existing Fort</h1>
+                <p class="wizard__muted">Create a hosted Fort or connect to one you already have.</p>
+              </div>
+              <void-rows class="wizard__choices">
+                <Show when={st().cloudCreate}>
+                  <void-row
+                    role="button"
+                    tabindex="0"
+                    data-wizard-cloud-create
+                    onClick={() => ctl.createCloudFort()}
+                    onKeyDown={rowKeys}
+                  >
+                    <svg class="ic lead" aria-hidden="true"><use href="#wz-cloud" /></svg>
+                    <void-row-text>
+                      <span>Create a WorkFort Cloud Fort</span>
+                      <span data-void-type="caption">Set up a hosted Fort on workfort.app.</span>
+                    </void-row-text>
+                    <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
+                  </void-row>
+                </Show>
+                <void-row
+                  role="button"
+                  tabindex="0"
+                  data-wizard-existing-fort
+                  onClick={() => ctl.teamFort()}
+                  onKeyDown={rowKeys}
+                >
+                  <svg class="ic lead" aria-hidden="true"><use href="#wz-server" /></svg>
+                  <void-row-text>
+                    <span>Sign in to an Existing Fort</span>
+                    <span data-void-type="caption">Connect to a WorkFort Cloud or self-hosted Fort by address.</span>
+                  </void-row-text>
+                  <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
+                </void-row>
+              </void-rows>
             </section>
           </void-deck-item>
 
@@ -1055,6 +1150,41 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
           <ProxyButton hidden={!PROXY_BUTTON.includes(screen())} />
         </footer>
       </main>
+
+      <void-dialog
+        size="sm"
+        prop:open={quickConfirm()}
+        ref={voidOn('void-dialog', 'void-close', () => setQuickConfirm(false))}
+        data-dialog="quick-start-confirm"
+      >
+        <void-dialog-title>Use Secure Start instead?</void-dialog-title>
+        <void-dialog-description>
+          Running in Podman or Docker keeps AI agents isolated so they can't access files on your computer. We
+          recommend Secure Start for everyday use.
+        </void-dialog-description>
+        <void-dialog-actions>
+          <void-button
+            variant="filled"
+            data-quick-start-secure
+            onClick={() => {
+              setQuickConfirm(false);
+              ctl.startLocal();
+            }}
+          >
+            Use Secure Start
+          </void-button>
+          <void-button
+            variant="outline"
+            data-quick-start-continue
+            onClick={() => {
+              setQuickConfirm(false);
+              ctl.startQuick();
+            }}
+          >
+            Continue with Quick Start
+          </void-button>
+        </void-dialog-actions>
+      </void-dialog>
     </div>
   );
 };

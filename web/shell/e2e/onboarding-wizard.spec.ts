@@ -331,6 +331,31 @@ async function setup(page: Page, flow: Flow, opts: Options = {}) {
   );
 }
 
+/**
+ * Gives the app a Quick Start, which no build has yet: adds `startQuickLocal` to
+ * the wizard's dependencies as the dev server sends them. It records its calls.
+ */
+async function withQuickStart(page: Page) {
+  await page.route(
+    (u) => u.pathname.endsWith('/src/lib/onboarding/deps.ts'),
+    async (r) => {
+      const response = await r.fetch();
+      const source = await response.text();
+      const body = source.replace(
+        /\bopenTeamFort:/,
+        "startQuickLocal: () => window.__wz.calls.push({ cmd: 'quick_start', args: null }), openTeamFort:",
+      );
+      expect(body).not.toBe(source);
+      await r.fulfill({ response, body });
+    },
+  );
+}
+const CLOUD_URL = 'https://workfort.app';
+const quickDialog = (page: Page) => page.locator('[data-dialog="quick-start-confirm"]');
+const back = (page: Page) => page.locator('void-button[aria-label="Back"]').click();
+/** What ran, without reading the saved state. */
+const ran = async (page: Page) => (await names(page)).filter((c) => c !== 'local_wizard_state_get');
+
 const newFlow = (): Flow => ({ providers: [], tests: [], testResult: 'ok' });
 const wizard = (page: Page) => page.locator('[data-onboarding-wizard]');
 const screenIs = (page: Page, name: string) => expect(wizard(page)).toHaveAttribute('data-screen', name);
@@ -343,10 +368,11 @@ async function choose(page: Page, provider: string, method: 'subscription' | 'ke
 const calls = (page: Page) => page.evaluate(() => (window as any).__wz.calls as { cmd: string; args: any }[]);
 const names = async (page: Page) => (await calls(page)).map((c) => c.cmd);
 
-/** Saves a review screenshot (resting state: no focus ring). */
+/** Saves a review screenshot (resting state: no focus ring, nothing hovered). */
 async function shot(page: Page, name: string, theme: string, narrow = false) {
   if (!SHOTS || !test.info().title.startsWith('review screenshots')) return;
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.mouse.move(0, 0);
   await page.waitForTimeout(600);
   await page.screenshot({ path: `${SHOTS}/${name}-${theme}${narrow ? '-narrow' : ''}.png` });
 }
@@ -367,13 +393,13 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
     await screenIs(page, 'welcome');
-    await expect(page.locator('[data-wizard-start]')).toBeVisible();
+    await expect(page.locator('[data-wizard-run-locally]')).toBeVisible();
     // Nothing but the saved-state read has run, and nothing was scanned.
     await page.waitForTimeout(300);
     expect(await names(page)).toEqual(['local_wizard_state_get', 'local_wizard_state_get']);
     await shot(page, 'welcome', 'dark');
 
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await screenIs(page, 'provider');
     await expect.poll(() => names(page)).toEqual(
       expect.arrayContaining(['local_preflight', 'local_init']),
@@ -415,7 +441,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     flow.testResult = 'sign_in_rejected';
     await setup(page, flow);
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('void-row[data-provider="claude"]').click();
     await page.locator('[data-wizard-key] input').fill(KEY);
     await page.keyboard.press('Enter');
@@ -437,7 +463,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     ];
     await setup(page, flow, { servers });
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('void-row[data-provider="local"]').click();
     await screenIs(page, 'connect-local');
     await shot(page, 'connect-local', 'dark');
@@ -462,7 +488,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     const flow = newFlow();
     await setup(page, flow, { initFailures: 1 });
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await screenIs(page, 'fix-network');
     await expect(page.locator('[data-wizard-network-error]')).toContainText('x509');
     await expect(page.locator('[data-wizard-network-title]')).toHaveText('WorkFort can’t reach the internet');
@@ -488,7 +514,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
   test('quiet Proxy settings: Save returns to the same screen, nothing lost', async ({ page }) => {
     await setup(page, newFlow());
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('void-row[data-provider="openai"]').click();
     await screenIs(page, 'connect-key');
     await page.locator('[data-wizard-key] input').fill(KEY);
@@ -505,7 +531,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
   test('no container engine: one clear screen, Try again checks again', async ({ page }) => {
     await setup(page, newFlow(), { engine: false });
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await screenIs(page, 'fix-engine');
     await expect(page.locator('[data-wizard-blocker]')).toContainText('Install Docker Desktop');
     await shot(page, 'fix-engine', 'dark');
@@ -516,7 +542,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
   test('the first agent failing shows the error with a retry and a way to open #general', async ({ page }) => {
     await setup(page, newFlow());
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('void-row[data-provider="openai"]').click();
     await page.locator('[data-wizard-key] input').fill(KEY);
     await page.keyboard.press('Enter');
@@ -545,7 +571,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
   test('skip for now finishes setup and opens WorkFort without the agent', async ({ page }) => {
     await setup(page, newFlow());
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('[data-wizard-skip]').click();
     await screenIs(page, 'ready');
     await page.locator('[data-wizard-open]').click();
@@ -556,7 +582,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
   test('finishing setup, then reloading: no wizard, the local fort opens', async ({ page }) => {
     await setup(page, newFlow());
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('[data-wizard-skip]').click();
     await screenIs(page, 'ready');
     await page.locator('[data-wizard-open]').click();
@@ -571,7 +597,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     flow.testResult = 'unreachable';
     await setup(page, flow);
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('void-row[data-provider="openai"]').click();
     await page.locator('[data-wizard-key] input').fill(KEY);
     await page.keyboard.press('Enter');
@@ -590,7 +616,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     flow.testResult = 'model_not_found';
     await setup(page, flow);
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('void-row[data-provider="openai"]').click();
     await expect(page.locator('[data-wizard-model]')).toHaveCount(0);
     await page.locator('[data-wizard-key] input').fill(KEY);
@@ -607,7 +633,7 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
   test('closing and reopening resumes at the provider list, without secrets', async ({ page }) => {
     await setup(page, newFlow());
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('void-row[data-provider="openai"]').click();
     await page.locator('[data-wizard-key] input').fill(KEY);
     await page.reload();
@@ -627,6 +653,111 @@ async function noSignInSecretLeft(page: Page) {
   expect(JSON.stringify(await calls(page))).not.toContain(ANSWER);
 }
 
+test.describe('onboarding wizard, the first choices', () => {
+  test('Run Locally goes straight to Secure Start: no choice, no dead button', async ({ page }) => {
+    await setup(page, newFlow());
+    await page.goto('/');
+    await screenIs(page, 'welcome');
+    const welcome = page.locator('void-deck-item[name="welcome"]');
+    await expect(welcome.locator('h1')).toHaveText('Welcome to WorkFort');
+    await expect(welcome.locator('p')).toHaveText('Choose how you want to get started.');
+    await expect(welcome.locator('void-button')).toHaveText(['Run Locally', 'New or Existing Fort']);
+    await page.locator('[data-wizard-run-locally]').click();
+    await screenIs(page, 'provider');
+    await expect.poll(() => names(page)).toContain('local_init');
+    await expect(page.locator('[data-wizard-quick-start]')).toBeHidden();
+    await back(page);
+    await screenIs(page, 'welcome');
+  });
+
+  test('New or Existing Fort: Back, the Cloud page, and signing in to an existing Fort', async ({ page }) => {
+    await setup(page, newFlow());
+    await page.goto('/');
+    await page.locator('[data-wizard-fort]').click();
+    await screenIs(page, 'fort-choice');
+    const screen = page.locator('void-deck-item[name="fort-choice"]');
+    await expect(screen.locator('h1')).toHaveText('New or Existing Fort');
+    await expect(screen.locator('p')).toHaveText('Create a hosted Fort or connect to one you already have.');
+    await expect(screen.locator('void-row-text > span')).toHaveText([
+      'Create a WorkFort Cloud Fort',
+      'Set up a hosted Fort on workfort.app.',
+      'Sign in to an Existing Fort',
+      'Connect to a WorkFort Cloud or self-hosted Fort by address.',
+    ]);
+    await back(page);
+    await screenIs(page, 'welcome');
+
+    await page.locator('[data-wizard-fort]').click();
+    await page.locator('[data-wizard-cloud-create]').click();
+    const opened = () =>
+      page.evaluate(() =>
+        (window as any).__host.calls.filter((c: any) => c.cmd === 'open_external_url').map((c: any) => c.args),
+      );
+    await expect.poll(opened).toEqual([{ url: CLOUD_URL }]);
+    await screenIs(page, 'fort-choice');
+
+    await page.locator('[data-wizard-existing-fort]').click();
+    await expect.poll(() => page.url()).toContain('/forts/default');
+    expect(await ran(page)).toEqual([]);
+  });
+
+  test('Run Locally with Quick Start: Secure Start runs the container setup', async ({ page }) => {
+    await setup(page, newFlow());
+    await withQuickStart(page);
+    await page.goto('/');
+    await page.locator('[data-wizard-run-locally]').click();
+    await screenIs(page, 'local-choice');
+    const screen = page.locator('void-deck-item[name="local-choice"]');
+    await expect(screen.locator('h1')).toHaveText('Run Locally');
+    await expect(screen.locator('p')).toHaveText('Choose how to run WorkFort on this computer.');
+    await expect(screen.locator('void-row-text > span')).toHaveText([
+      /^\s*Secure Start\s*Recommended\s*$/,
+      "Runs in Podman or Docker so AI agents can't access files on your computer.",
+      'Quick Start',
+      'Runs directly on this computer without containers.',
+    ]);
+    await back(page);
+    await screenIs(page, 'welcome');
+    await page.locator('[data-wizard-run-locally]').click();
+    expect(await ran(page)).toEqual([]);
+    await page.locator('[data-wizard-secure-start]').click();
+    await screenIs(page, 'provider');
+    await expect.poll(() => names(page)).toContain('local_init');
+    await back(page);
+    await screenIs(page, 'local-choice');
+  });
+
+  test('Quick Start asks first: Escape stays, Use Secure Start, Continue with Quick Start', async ({ page }) => {
+    await setup(page, newFlow());
+    await withQuickStart(page);
+    await page.goto('/');
+    await page.locator('[data-wizard-run-locally]').click();
+    await page.locator('[data-wizard-quick-start]').click();
+    const dialog = quickDialog(page);
+    await expect(dialog.locator('void-dialog-title')).toHaveText('Use Secure Start instead?');
+    await expect(dialog.locator('void-dialog-description')).toHaveText(
+      "Running in Podman or Docker keeps AI agents isolated so they can't access files on your computer. We recommend Secure Start for everyday use.",
+    );
+    await expect(page.locator('[data-quick-start-continue]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-quick-start-continue]')).toBeHidden();
+    await screenIs(page, 'local-choice');
+    expect(await ran(page)).toEqual([]);
+
+    await page.locator('[data-wizard-quick-start]').click();
+    await page.locator('[data-quick-start-continue]').click();
+    await expect(page.locator('[data-quick-start-continue]')).toBeHidden();
+    await expect.poll(() => ran(page)).toEqual(['quick_start']);
+
+    await page.locator('[data-wizard-quick-start]').click();
+    await page.locator('[data-quick-start-secure]').click();
+    await expect(page.locator('[data-quick-start-secure]')).toBeHidden();
+    await screenIs(page, 'provider');
+    await expect.poll(() => names(page)).toContain('local_init');
+    expect((await ran(page)).filter((c) => c === 'quick_start')).toHaveLength(1);
+  });
+});
+
 /** The keeper's side: connected once the answer arrived. */
 function keeperAccepts(hive: HiveFake) {
   hive.onSealed = (h) => {
@@ -638,7 +769,7 @@ test.describe('onboarding wizard, subscription or API key', () => {
   async function toList(page: Page, hive: HiveFake) {
     await setup(page, newFlow(), { hive });
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await screenIs(page, 'provider');
   }
 
@@ -669,7 +800,7 @@ test.describe('onboarding wizard, subscription or API key', () => {
       const flow = newFlow();
       await setup(page, flow, { hive: newHive() });
       await page.goto('/');
-      await page.locator('[data-wizard-start]').click();
+      await page.locator('[data-wizard-run-locally]').click();
       await page.locator(`void-row[data-provider="${p.id}"]`).click();
       await screenIs(page, 'connect-method');
       const item = page.locator('[name="connect-method"]');
@@ -709,7 +840,7 @@ test.describe('onboarding wizard, subscription or API key', () => {
   test('no keeper: each provider goes straight to its key', async ({ page }) => {
     await setup(page, newFlow());
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     for (const id of ['openai', 'antigravity', 'claude']) {
       await page.locator(`void-row[data-provider="${id}"]`).click();
       await screenIs(page, 'connect-key');
@@ -923,7 +1054,7 @@ for (const theme of ['dark', 'light'] as const) {
     await shot(page, 'welcome', theme, true);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     // The first start fails to download: the network screen opens by itself.
     await screenIs(page, 'fix-network');
     await shot(page, 'fix-network', theme);
@@ -974,12 +1105,39 @@ for (const theme of ['dark', 'light'] as const) {
 }
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`review screenshots, ${theme}: the first choices`, async ({ page }) => {
+    test.skip(!SHOTS, 'set ONBOARDING_SCREENSHOTS=<dir>');
+    await setup(page, newFlow(), { theme });
+    await withQuickStart(page);
+    const both = async (name: string) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await shot(page, name, theme, true);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await shot(page, name, theme);
+    };
+    await page.goto('/');
+    await screenIs(page, 'welcome');
+    await page.locator('[data-wizard-run-locally]').click();
+    await screenIs(page, 'local-choice');
+    await both('local-choice');
+    await page.locator('[data-wizard-quick-start]').click();
+    await expect(page.locator('[data-quick-start-secure]')).toBeVisible();
+    await both('quick-start-confirm');
+    await page.keyboard.press('Escape');
+    await back(page);
+    await page.locator('[data-wizard-fort]').click();
+    await screenIs(page, 'fort-choice');
+    await both('fort-choice');
+  });
+}
+
+for (const theme of ['dark', 'light'] as const) {
   test(`review screenshots, ${theme}: no container engine`, async ({ page }) => {
     test.skip(!SHOTS, 'set ONBOARDING_SCREENSHOTS=<dir>');
     await setup(page, newFlow(), { theme, engine: false });
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await screenIs(page, 'fix-engine');
     await shot(page, 'fix-engine', theme);
   });
@@ -995,7 +1153,7 @@ for (const theme of ['dark', 'light'] as const) {
     await setup(page, newFlow(), { theme, hive });
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await screenIs(page, 'provider');
     await shot(page, 'provider', theme);
     const back = page.locator('void-button[aria-label="Back"]');
@@ -1103,7 +1261,7 @@ for (const theme of ['dark', 'light'] as const) {
     await setup(page, newFlow(), { theme, hive });
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
-    await page.locator('[data-wizard-start]').click();
+    await page.locator('[data-wizard-run-locally]').click();
     await page.locator('void-row[data-provider="copilot"]').click();
     await screenIs(page, 'connect-copilot');
     await shot(page, 'connect-copilot', theme);

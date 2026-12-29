@@ -2,6 +2,7 @@ import { completeLocalOnboarding, LOCAL_FORT, LOCAL_GENERAL_ROUTE } from '../loc
 import { navigateDeepLink } from '../deep-link';
 import {
   createWorkFortProviderSignIn,
+  isDesktopApp,
   LOCAL_BOOT_PROGRESS_EVENT,
   listenHost,
   localApplyNetworkConfig,
@@ -14,6 +15,7 @@ import {
   localStatus,
   localWizardStateGet,
   localWizardStateSet,
+  openExternalUrl,
   type LocalBootProgress,
 } from '../mobile';
 import { hiveApi } from './hive-signin';
@@ -21,6 +23,12 @@ import { seal } from '../seal';
 import { createProvider, listProviders, testProvider, updateProvider } from './flow-providers';
 import { ensureLocalSession } from './local-session';
 import type { PersistedWizardState, WizardDeps } from './controller';
+
+/**
+ * Where people create a WorkFort Cloud Fort. Fixed on purpose: never add a
+ * token, session or account to it.
+ */
+export const CLOUD_CREATE_URL = 'https://workfort.app';
 
 export interface WizardNavigation {
   navigate: (to: string, options?: { replace?: boolean }) => void;
@@ -70,6 +78,8 @@ export function createWizardDeps(nav: WizardNavigation): WizardDeps {
       navigateDeepLink(LOCAL_GENERAL_ROUTE, '', loc.pathname, nav.navigate, loc.search);
     },
     openTeamFort: () => nav.navigate('/forts/default'),
+    // Only the desktop app may offer a new account: the mobile stores have rules against it.
+    openCloudCreate: isDesktopApp() ? () => openExternalUrl(CLOUD_CREATE_URL) : undefined,
     localStatus: () => localStatus(),
     downloadTools: (kind) => localDownloadTools(kind),
     hive: hiveApi,
