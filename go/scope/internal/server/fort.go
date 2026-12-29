@@ -26,6 +26,13 @@ const maxServiceList = 16 << 20
 // fortAPI serves /forts/{fort}/api/{rest}: Scope's own routes first, then the
 // services.
 func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest string) {
+	if s.forged(r, fort) {
+		foreign(w)
+		return
+	}
+	if s.signIn(w, r, fort, rest) {
+		return
+	}
 	switch {
 	case rest == "services":
 		if allow(w, r, "GET") {

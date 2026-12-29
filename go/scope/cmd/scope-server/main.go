@@ -23,6 +23,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/discovery"
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/notify"
+	"github.com/Work-Fort/Scope/go/scope/internal/oidc"
 	"github.com/Work-Fort/Scope/go/scope/internal/passport"
 	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
 	"github.com/Work-Fort/Scope/go/scope/internal/server"
@@ -98,6 +99,7 @@ func run(ctx context.Context) error {
 	if len(forts) > 1 {
 		slog.Warn("scope-server supports one fort: using the first", "configured", len(forts), "fort", fort)
 	}
+	auth := server.NewBrowserAuth(server.NewCookieAuth(fort, cfg.PassportURLs()[fort], passport.New()), oidc.New())
 	srv := server.New(server.Options{
 		Ports: server.Ports{
 			Proxy:           proxy.New(proxy.DefaultLimits),
@@ -105,7 +107,7 @@ func run(ctx context.Context) error {
 			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
 			CeremonyOrigins: wire.CeremonyOrigins,
 		},
-		Store: db, Auth: server.NewCookieAuth(fort, cfg.PassportURLs()[fort], passport.New()), Fort: fort, Web: shellFiles(),
+		Store: db, Auth: auth, Browser: auth, Fort: fort, Web: shellFiles(),
 		PublicOrigin: cfg.PublicOrigin,
 	})
 

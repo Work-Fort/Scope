@@ -37,6 +37,24 @@ when it can't tell. Changes, `/ws/shell` and WebSockets to services must come fr
 shell open, with the token of their own session only, and end with it. The apps' private host has one user, whom the
 loopback listener let in; what that user has is kept per fort, and `host` decides which fort is shown (`Switch`).
 
+### Signing in with a browser
+
+`server.BrowserAuth` signs browsers in with OpenID Connect at the provider that Pylon's `GET /api/discovery` names
+(authorization code with PKCE, public client). Passkeys are the provider's: its page runs the ceremony, as its domain is
+the one they belong to. Email and password at the fort's own sign-in service still work beside it.
+
+- **To deploy:** register `https://<address>/auth/callback` as a redirect URI of the fort's client, next to the apps'. The
+  provider must be on `https` and its `issuer` must be the one Pylon names. Set `public_origin` if a proxy changes `Host`.
+- **Cookies:** the browser gets random IDs only, `HttpOnly`, `SameSite=Lax`, and over HTTPS `Secure` with the `__Host-`
+  prefix, so that a sibling subdomain can't set them. No backend gets them, the sign-in service included.
+- **The attempt** counts once and for 10 minutes, in the browser that began it. State, nonce, PKCE and the ID token's
+  issuer, audience and expiry must fit. The page to return to is a path on the same origin, else `/`.
+- **The session** is in the server's memory with its tokens: it ends after 24 hours without use, after 7 days, when the
+  server restarts, and when the provider refuses to refresh it or Sharkfin says that it was revoked (asked every minute).
+- **Changes** below `/forts/{fort}/api/` with such a session must come from Scope's own page (`403`).
+- **Signing out** ends the user's shells, the session here and at Sharkfin, and the refresh token at the provider's
+  `revocation_endpoint`. It doesn't sign the user out of the provider itself.
+
 `server`, `account` and `host` reach the outside through ports only: `domain.Store`, `internal/server/ports.go` and
 `account.IdentityProvider`. `cmd/scope-server` and `internal/native` put the adapters (`store`, `oidc`, `passport`,
 `discovery`, `proxy`, `notify`) behind them. The desktop's parts get what they need as options from `cmd/scope-desktop`, and

@@ -68,7 +68,7 @@ describe('Delete WorkFort Cloud account', () => {
   describe('is reachable', () => {
     it('on the sign-in page of a fort that is down', async () => {
       openApp('/forts/down', () => Promise.reject(new TypeError('Failed to fetch')));
-      await vi.waitFor(() => expect(document.querySelector('input, void-input')).not.toBeNull());
+      await vi.waitFor(() => expect(document.querySelector('[data-action="retry-methods"]')).not.toBeNull());
       expectLink();
     });
 

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Signing in with OpenID Connect in a browser: the page asks scope-server where to
+ * go, leaves for the provider and comes back signed in. The server's side, with its
+ * cookies and checks, is tested in go/scope/internal/server/signin_test.go.
+ */
+import { expect, test, type Page } from '@playwright/test';
+import { CHAT_PATH, FORT, ShellHarness } from './harness';
+
+const PROVIDER = 'https://id.example.com/authorize';
+
+interface Fort {
+  signedIn: boolean;
+  /** null: the fort doesn't answer. */
+  methods: { oidc: boolean; password: boolean } | null;
+  /** Where the provider sends the browser back to. */
+  back: string;
+  calls: string[];
+}
+
+async function open(page: Page, methods: Fort['methods'], path = CHAT_PATH): Promise<{ shell: ShellHarness; fort: Fort }> {
+  const shell = new ShellHarness(page, 'web');
+  await shell.install();
+  const fort: Fort = { signedIn: false, methods, back: path, calls: [] };
+  await page.route((url) => url.pathname.startsWith(`/forts/${FORT}/api/`), (route) => {
+    const request = route.request();
+    const name = new URL(request.url()).pathname.slice(`/forts/${FORT}/api/`.length);
+    if (request.method() === 'POST') fort.calls.push(`${name} ${request.postData() ?? ''}`.trim());
+    switch (name) {
+      case 'session':
+        return route.fulfill({ json: fort.signedIn ? { authenticated: true, role: 'user' } : { authenticated: false } });
+      case 'sign-in':
+        return fort.methods ? route.fulfill({ json: fort.methods }) : route.fulfill({ status: 502 });
+      case 'sign-in/start':
+        return route.fulfill({ json: { auth_url: `${PROVIDER}?state=s` } });
+      case 'sign-out':
+        fort.signedIn = false;
+        return route.fulfill({ status: 204 });
+      default:
+        return route.fallback();
+    }
+  });
+  await page.route((url) => url.href.startsWith(PROVIDER), (route) =>
+    route.fulfill({ contentType: 'text/html', body: `<title>Provider</title><a href="${new URL(fort.back, page.url()).href}">Use a passkey</a>` }));
+  await page.goto(path);
+  return { shell, fort };
+}
+
+const signIn = (page: Page) => page.locator('[data-action="browser-sign-in"]');
+const email = (page: Page) => page.locator('void-input[name="email"]');
+
+test('signs in at the provider, comes back to the same page, and signs out', async ({ page }) => {
+  const { shell, fort } = await open(page, { oidc: true, password: false }, `${CHAT_PATH}?channel=B`);
+  await expect(signIn(page)).toBeVisible();
+  await expect(page.getByText('with a passkey')).toBeVisible();
+  await expect(email(page)).toHaveCount(0);
+  await expect(page.getByText('Sign in with email and password')).toHaveCount(0);
+
+  await signIn(page).click();
+  await expect(page).toHaveTitle('Provider');
+  expect(fort.calls).toEqual([`sign-in/start {"return_to":"${CHAT_PATH}?channel=B"}`]);
+
+  fort.signedIn = true;
+  await page.getByRole('link', { name: 'Use a passkey' }).click();
+  await shell.waitForShell();
+  await shell.waitForRemote('B');
+  expect(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]))).not.toMatch(/token|state=s/i);
+
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.locator('void-dropdown-menu-item[value="logout"]').click();
+  await expect(signIn(page)).toBeVisible();
+  expect(fort.calls).toContain('sign-out');
+});
+
+test('keeps email and password behind a disclosure', async ({ page }) => {
+  await open(page, { oidc: true, password: true });
+  await expect(signIn(page)).toBeVisible();
+  await expect(email(page)).toBeHidden();
+  await page.getByText('Sign in with email and password').click();
+  await expect(email(page)).toBeVisible();
+});
+
+test('a fort with email and password only shows them at once', async ({ page }) => {
+  await open(page, { oidc: false, password: true });
+  await expect(email(page)).toBeVisible();
+  await expect(signIn(page)).toHaveCount(0);
+});
+
+test('says why a sign-in failed, once', async ({ page }) => {
+  await open(page, { oidc: true, password: false }, `${CHAT_PATH}?sign_in_error=declined`);
+  await expect(page.getByText('You were not signed in.')).toBeVisible();
+  expect(new URL(page.url()).search).toBe('');
+  await page.reload();
+  await expect(signIn(page)).toBeVisible();
+  await expect(page.getByText('You were not signed in.')).toHaveCount(0);
+});
+
+test('a fort that does not answer can be asked again', async ({ page }) => {
+  const { fort } = await open(page, null);
+  await expect(page.getByText("Can't reach this Fort's sign-in.")).toBeVisible();
+  fort.methods = { oidc: true, password: false };
+  await page.locator('[data-action="retry-methods"]').click();
+  await expect(signIn(page)).toBeVisible();
+});
+
+for (const colorScheme of ['dark', 'light'] as const) {
+  for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844 }]] as const) {
+    test(`fits: ${device}, ${colorScheme}`, async ({ page }, info) => {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize(viewport);
+      await open(page, { oidc: true, password: true }, `${CHAT_PATH}?sign_in_error=expired`);
+      await expect(signIn(page)).toBeVisible();
+      await page.screenshot({ path: info.outputPath(`sign-in-${device}-${colorScheme}.png`) });
+      await page.getByText('Sign in with email and password').click();
+      await expect(email(page)).toBeVisible();
+      await page.waitForTimeout(400); // the disclosure opens
+      await page.screenshot({ path: info.outputPath(`sign-in-${device}-${colorScheme}-password.png`) });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
+  }
+}

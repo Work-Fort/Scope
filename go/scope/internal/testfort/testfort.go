@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,6 +45,10 @@ type Fort struct {
 	Exchanges int
 	// TokenLife is the lifetime of the OIDC tokens it gives out.
 	TokenLife time.Duration
+	// Claims go into every ID token, over the right ones.
+	Claims map[string]any
+	// Revoked are the refresh tokens that were ended at the provider.
+	Revoked []string
 
 	down, noTokens bool // of the sign-in service
 }
@@ -53,9 +58,10 @@ type stream struct {
 	frames        chan string
 }
 
-func jwt(name string, life time.Duration) string {
+func jwt(claims map[string]any, life time.Duration) string {
+	claims["exp"] = time.Now().Add(life).Unix()
 	part := func(v any) string { b, _ := json.Marshal(v); return base64.RawURLEncoding.EncodeToString(b) }
-	return part(map[string]string{"alg": "none"}) + "." + part(map[string]any{"sub": name, "exp": time.Now().Add(life).Unix()}) + ".x"
+	return part(map[string]string{"alg": "none"}) + "." + part(claims) + ".x"
 }
 
 func send(w http.ResponseWriter, v any) {
@@ -91,7 +97,8 @@ func New(t *testing.T) *Fort {
 		send(w, map[string]any{"theme": "reef"})
 	})
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		send(w, map[string]any{"issuer": f.URL, "authorization_endpoint": f.URL + "/authorize", "token_endpoint": f.URL + "/token"})
+		send(w, map[string]any{"issuer": f.URL, "authorization_endpoint": f.URL + "/authorize", "token_endpoint": f.URL + "/token",
+			"revocation_endpoint": f.URL + "/revoke"})
 	})
 	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -102,13 +109,19 @@ func New(t *testing.T) *Fort {
 		f.mu.Unlock()
 		http.Redirect(w, r, q.Get("redirect_uri")+"?"+url.Values{"code": {code}, "state": {q.Get("state")}}.Encode(), http.StatusFound)
 	})
+	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.Revoked = append(f.Revoked, r.FormValue("token"))
+		delete(f.refresh, r.FormValue("token"))
+	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.Exchanges++
 		f.next++
-		ok := false
+		ok, nonce := false, ""
 		if r.Form.Get("grant_type") == "refresh_token" {
 			ok = f.refresh[r.Form.Get("refresh_token")]
 			delete(f.refresh, r.Form.Get("refresh_token"))
@@ -116,6 +129,7 @@ func New(t *testing.T) *Fort {
 			asked, known := f.codes[r.Form.Get("code")]
 			delete(f.codes, r.Form.Get("code"))
 			sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+			nonce = asked.Get("nonce")
 			ok = known && asked.Get("code_challenge_method") == "S256" &&
 				asked.Get("code_challenge") == base64.RawURLEncoding.EncodeToString(sum[:]) &&
 				asked.Get("redirect_uri") == r.Form.Get("redirect_uri") && asked.Get("client_id") == r.Form.Get("client_id")
@@ -124,7 +138,12 @@ func New(t *testing.T) *Fort {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
 		}
-		id, refresh := jwt(fmt.Sprint("id-", f.next), f.TokenLife), fmt.Sprint("refresh-", f.next)
+		claims := map[string]any{"iss": f.URL, "aud": "scope-app", "sub": "tester", "jti": fmt.Sprint("id-", f.next)}
+		if nonce != "" {
+			claims["nonce"] = nonce
+		}
+		maps.Copy(claims, f.Claims)
+		id, refresh := jwt(claims, f.TokenLife), fmt.Sprint("refresh-", f.next)
 		f.sessions[id], f.refresh[refresh] = true, true
 		send(w, map[string]any{"id_token": id, "access_token": "access-jwt", "refresh_token": refresh, "token_type": "Bearer"})
 	})
@@ -335,6 +354,13 @@ func (f *Fort) Revoke() {
 	clear(f.sessions)
 	clear(f.cookies)
 	clear(f.refresh)
+}
+
+// Set changes f while it is in use.
+func (f *Fort) Set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
 }
 
 // SetOrigins changes what is registered for hardware-key ceremonies.

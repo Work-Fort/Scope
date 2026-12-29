@@ -12,6 +12,7 @@ import {
   oidcLogout,
   stopAndroidNotifications,
 } from '../lib/mobile';
+import { browserSignOut } from '../lib/browser-sign-in';
 import { clearPreferencesSession } from '../lib/preferences';
 import { onOpenSettingsRequest } from '../stores/settings-request';
 import { clearFortLocation } from '../lib/last-location';
@@ -68,7 +69,8 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       await oidcLogout(params.fort).catch(() => {});
     } else {
       clearFortLocation(params.fort);
-      // Clear the session cookie via the auth proxy.
+      await browserSignOut(params.fort);
+      // A session of the fort's own sign-in service (email and password) ends there.
       await fetch(`/forts/${params.fort}/api/auth/v1/sign-out`, { method: 'POST' }).catch(() => {});
     }
     // Force sign-in on next load.

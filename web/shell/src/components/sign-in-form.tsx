@@ -15,6 +15,7 @@ import {
   startFortLogin,
   startOidcLogin,
 } from '../lib/mobile';
+import { fetchSignInMethods, startBrowserSignIn, takeSignInProblem, type SignInMethods } from '../lib/browser-sign-in';
 import { forts, loadForts } from '../lib/forts';
 import { voidOn } from '../lib/void-events';
 import { CloudAccountDeletionNote } from './cloud-account-deletion';
@@ -58,7 +59,10 @@ const SignInForm: Component<SignInFormProps> = (props) => {
   const [email, setEmail] = createSignal('');
   const [password, setPassword] = createSignal('');
 
-  const [error, setError] = createSignal('');
+  // Browser: what this fort offers. null while asking, 'unknown' when it didn't answer.
+  const [methods, setMethods] = createSignal<SignInMethods | 'unknown' | null>(null);
+
+  const [error, setError] = createSignal(isNativeApp() ? '' : takeSignInProblem());
   const [loading, setLoading] = createSignal(false);
 
   function errorText(err: any, fallback: string): string {
@@ -150,8 +154,38 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     }
   }
 
+  const offers = (method: keyof SignInMethods) => {
+    const m = methods();
+    return m !== null && m !== 'unknown' && m[method];
+  };
+
+  async function loadMethods() {
+    setMethods(null);
+    setMethods(await fetchSignInMethods(props.fort).catch(() => 'unknown' as const));
+  }
+
+  async function handleBrowserSignIn() {
+    setError('');
+    setLoading(true);
+    try {
+      window.location.assign(await startBrowserSignIn(props.fort));
+      // Stays busy: the page is about to go.
+    } catch {
+      setLoading(false);
+      setError("Couldn't open your Fort's sign-in page. Try again.");
+    }
+  }
+
   onSettled(() => {
-    if (!isNativeApp()) return;
+    if (!isNativeApp()) {
+      void loadMethods();
+      // Back from the provider's page: the browser may show this one as it was left.
+      const onShow = (ev: PageTransitionEvent) => {
+        if (ev.persisted) setLoading(false);
+      };
+      window.addEventListener('pageshow', onShow);
+      return () => window.removeEventListener('pageshow', onShow);
+    }
     let disposed = false;
     const onCallbackEvent = (ev: Event) => {
       const detail = (ev as CustomEvent<string>).detail;
@@ -300,6 +334,34 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     }
   }
 
+  const passwordForm = (variant: 'filled' | 'outline') => (
+    <form onSubmit={handlePasswordSubmit} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
+      <void-field label="Email" required>
+        <void-input
+          type="email"
+          name="email"
+          autocomplete="email"
+          required
+          prop:value={email()}
+          ref={voidOn('void-input', 'void-input', (e) => setEmail(e.detail.value))}
+        />
+      </void-field>
+      <void-field label="Password" required>
+        <void-input
+          type="password"
+          name="password"
+          autocomplete="current-password"
+          required
+          prop:value={password()}
+          ref={voidOn('void-input', 'void-input', (e) => setPassword(e.detail.value))}
+        />
+      </void-field>
+      <void-button variant={variant} type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
+        {loading() ? 'Signing in...' : 'Sign In'}
+      </void-button>
+    </form>
+  );
+
   return (
     <div style="max-width: 26rem; margin: 3rem auto; padding: var(--void-space-lg);">
       <h1 style="font-size: var(--void-text-lg); font-weight: var(--void-weight-semibold); margin-bottom: var(--void-space-md); color: var(--void-color-text);">
@@ -315,31 +377,52 @@ const SignInForm: Component<SignInFormProps> = (props) => {
       <Show
         when={isNativeApp()}
         fallback={
-          <form onSubmit={handlePasswordSubmit} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
-            <void-field label="Email" required>
-              <void-input
-                type="email"
-                name="email"
-                autocomplete="email"
-                required
-                prop:value={email()}
-                ref={voidOn('void-input', 'void-input', (e) => setEmail(e.detail.value))}
-              />
-            </void-field>
-            <void-field label="Password" required>
-              <void-input
-                type="password"
-                name="password"
-                autocomplete="current-password"
-                required
-                prop:value={password()}
-                ref={voidOn('void-input', 'void-input', (e) => setPassword(e.detail.value))}
-              />
-            </void-field>
-            <void-button variant="filled" type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
-              {loading() ? 'Signing in...' : 'Sign In'}
-            </void-button>
-          </form>
+          <>
+            <Show when={methods() === null}>
+              <p role="status" style="color: var(--void-color-text-secondary);">Loading…</p>
+            </Show>
+            <Show when={methods() === 'unknown'}>
+              <div style="display: flex; flex-direction: column; align-items: flex-start; gap: var(--void-space-md);">
+                <p role="status">Can't reach this Fort's sign-in.</p>
+                <void-button
+                  variant="outline"
+                  data-action="retry-methods"
+                  ref={voidOn('void-button', 'void-click', () => void loadMethods())}
+                >
+                  Try again
+                </void-button>
+              </div>
+            </Show>
+            <Show when={offers('oidc')}>
+              <div style="display: flex; flex-direction: column; gap: var(--void-space-sm);">
+                <void-button
+                  variant="filled"
+                  data-action="browser-sign-in"
+                  prop:disabled={loading()}
+                  ref={voidOn('void-button', 'void-click', () => void handleBrowserSignIn())}
+                >
+                  {loading() ? 'Signing in...' : 'Sign In'}
+                </void-button>
+                <p style="font-size: var(--void-text-sm); color: var(--void-color-text-secondary);">
+                  You continue on your Fort's sign-in page, with a passkey or any other method it offers.
+                </p>
+              </div>
+            </Show>
+            <Show when={offers('oidc') && offers('password')}>
+              <void-accordion style="display: block; margin-top: var(--void-space-lg);">
+                <void-accordion-item>
+                  <void-accordion-trigger>Sign in with email and password</void-accordion-trigger>
+                  <void-accordion-content>
+                    <div style="padding-top: var(--void-space-sm);">{passwordForm('outline')}</div>
+                  </void-accordion-content>
+                </void-accordion-item>
+              </void-accordion>
+            </Show>
+            <Show when={!offers('oidc') && offers('password')}>{passwordForm('filled')}</Show>
+            <Show when={methods() !== null && methods() !== 'unknown' && !offers('oidc') && !offers('password')}>
+              <p role="status">This Fort has no sign-in set up for browsers. Ask its administrator.</p>
+            </Show>
+          </>
         }
       >
         <form onSubmit={handleFortStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">

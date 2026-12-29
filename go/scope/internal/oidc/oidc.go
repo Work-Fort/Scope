@@ -44,8 +44,10 @@ type PKCE struct{ Verifier, Challenge, State, Nonce string }
 
 // Provider is the part of the OpenID configuration Scope uses.
 type Provider struct {
+	Issuer                string `json:"issuer"`
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
+	RevocationEndpoint    string `json:"revocation_endpoint"`
 }
 
 // try calls f with the ID token and, after a 401, with the access token.
@@ -222,6 +224,9 @@ func (c *Client) discoverProvider(ctx context.Context, issuer string) (Provider,
 			return p, fmt.Errorf("OIDC endpoint: %w", err)
 		}
 	}
+	if _, err := CheckEndpoint(p.RevocationEndpoint); err != nil {
+		p.RevocationEndpoint = "" // optional
+	}
 	return p, nil
 }
 
@@ -255,6 +260,10 @@ func (c *Client) Begin(ctx context.Context, fortURL, redirect string) (domain.Lo
 	if err != nil {
 		return domain.Login{}, fmt.Errorf("fort address: %w", err)
 	}
+	return c.begin(ctx, base, redirect)
+}
+
+func (c *Client) begin(ctx context.Context, base, redirect string) (domain.Login, error) {
 	cfg, p, err := c.discoverFort(ctx, base, redirect)
 	if err != nil {
 		return domain.Login{}, err
@@ -265,7 +274,8 @@ func (c *Client) Begin(ctx context.Context, fortURL, redirect string) (domain.Lo
 		return domain.Login{}, err
 	}
 	return domain.Login{ServerURL: cfg.ServerURL, IssuerURL: cfg.IssuerURL, ClientID: cfg.ClientID, RedirectURI: cfg.RedirectURI,
-		AuthURL: authURL, TokenEndpoint: p.TokenEndpoint, State: pkce.State, Verifier: pkce.Verifier}, nil
+		AuthURL: authURL, TokenEndpoint: p.TokenEndpoint, State: pkce.State, Verifier: pkce.Verifier,
+		Issuer: p.Issuer, Nonce: pkce.Nonce, RevocationEndpoint: p.RevocationEndpoint}, nil
 }
 
 // Code returns the code of l's callback.

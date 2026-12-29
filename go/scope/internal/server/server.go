@@ -42,6 +42,9 @@ type Options struct {
 	// App: this is an app's private host, which has the one user's stored sign-in
 	// and any fort they are signed in to.
 	App bool
+	// Browser signs browsers in with OpenID Connect; Auth is then the same one. nil:
+	// this server doesn't.
+	Browser *BrowserAuth
 	// OwnStreams: native code reads the notification streams (Android's service,
 	// which outlives the page) and hands their frames to ApplyFrame.
 	OwnStreams bool
@@ -337,6 +340,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if allow(w, r, "POST") {
 			s.markRead(w, r)
 		}
+		return
+	}
+	if p == callbackPath && s.Browser != nil {
+		s.signInCallback(w, r)
 		return
 	}
 	if rest, ok := strings.CutPrefix(p, "/api/notifications/"); ok {
