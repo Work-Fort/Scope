@@ -15,13 +15,15 @@ interface Fort {
   methods: { oidc: boolean; password: boolean } | null;
   /** Where the provider sends the browser back to. */
   back: string;
+  /** How the server answers a sign-out. */
+  signOut: 'done' | 'here only' | 'refused';
   calls: string[];
 }
 
 async function open(page: Page, methods: Fort['methods'], path = CHAT_PATH): Promise<{ shell: ShellHarness; fort: Fort }> {
   const shell = new ShellHarness(page, 'web');
   await shell.install();
-  const fort: Fort = { signedIn: false, methods, back: path, calls: [] };
+  const fort: Fort = { signedIn: false, methods, back: path, signOut: 'done', calls: [] };
   await page.route((url) => url.pathname.startsWith(`/forts/${FORT}/api/`), (route) => {
     const request = route.request();
     const name = new URL(request.url()).pathname.slice(`/forts/${FORT}/api/`.length);
@@ -34,8 +36,11 @@ async function open(page: Page, methods: Fort['methods'], path = CHAT_PATH): Pro
       case 'sign-in/start':
         return route.fulfill({ json: { auth_url: `${PROVIDER}?state=s` } });
       case 'sign-out':
+        if (fort.signOut === 'refused') return route.fulfill({ status: 502 });
         fort.signedIn = false;
-        return route.fulfill({ status: 204 });
+        return fort.signOut === 'done'
+          ? route.fulfill({ status: 204 })
+          : route.fulfill({ json: { signed_out: true, upstream_ended: false } });
       default:
         return route.fallback();
     }
@@ -70,6 +75,29 @@ test('signs in at the provider, comes back to the same page, and signs out', asy
   await page.locator('void-dropdown-menu-item[value="logout"]').click();
   await expect(signIn(page)).toBeVisible();
   expect(fort.calls).toContain('sign-out');
+});
+
+test('a sign-out that fails says so, and can be tried again', async ({ page }, info) => {
+  const { shell, fort } = await open(page, { oidc: true, password: false });
+  fort.signedIn = true;
+  await page.reload();
+  await shell.waitForShell();
+  fort.signOut = 'refused';
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.locator('void-dropdown-menu-item[value="logout"]').click();
+  const dialog = page.locator('[data-dialog="sign-out-failed"]');
+  await expect(dialog.getByText('You may still be signed in.')).toBeVisible();
+  await expect(signIn(page)).toHaveCount(0);
+  await page.waitForTimeout(400); // the dialog opens
+  await page.screenshot({ path: info.outputPath('sign-out-failed.png') });
+
+  fort.signOut = 'here only';
+  await dialog.getByRole('button', { name: 'Try again' }).click();
+  await expect(signIn(page)).toBeVisible();
+  await expect(page.getByText('You are signed out in this browser, but')).toBeVisible();
+  expect(new URL(page.url()).search).toBe('');
+  await page.screenshot({ path: info.outputPath('signed-out-here-only.png') });
+  expect(fort.calls.filter((c) => c.startsWith('sign-out'))).toHaveLength(2);
 });
 
 test('keeps email and password behind a disclosure', async ({ page }) => {

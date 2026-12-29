@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ func TestSubject(t *testing.T) {
 	}{
 		"control":        {nil, true},
 		"audience list":  {map[string]any{"aud": []string{"other", "scope"}, "azp": "scope"}, true},
+		"list, no party": {map[string]any{"aud": []string{"scope", "other"}}, false},
 		"other issuer":   {map[string]any{"iss": "https://id.example"}, false},
 		"other audience": {map[string]any{"aud": "other"}, false},
 		"no audience":    {map[string]any{"aud": nil}, false},
@@ -48,36 +50,112 @@ func TestSubject(t *testing.T) {
 	}
 }
 
-func TestBeginBrowser(t *testing.T) {
-	issuer := ""
+// provider is an OIDC provider on https, and a Pylon that names it.
+type provider struct {
+	*httptest.Server
+	named, issuer, token, revoke string // "": the right ones
+	posts                        atomic.Int32
+}
+
+func newProvider(t *testing.T) (*provider, *Client) {
+	p := &provider{}
+	or := func(v, other string) string {
+		if v == "" {
+			return other
+		}
+		return v
+	}
 	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	mux.HandleFunc("/api/discovery", func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"oidc": map[string]any{"issuer_url": srv.URL, "client_id": "c"}})
+	mux.HandleFunc("GET /api/discovery", func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"oidc": map[string]any{"issuer_url": or(p.named, p.URL), "client_id": "c"}})
 	})
-	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "authorization_endpoint": srv.URL + "/a", "token_endpoint": srv.URL + "/t",
-			"revocation_endpoint": "http://elsewhere.example/r"})
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"issuer": or(p.issuer, p.URL), "authorization_endpoint": p.URL + "/a",
+			"token_endpoint": or(p.token, p.URL+"/t"), "revocation_endpoint": or(p.revoke, p.URL+"/r")})
 	})
+	mux.HandleFunc("POST /t", func(w http.ResponseWriter, _ *http.Request) {
+		p.posts.Add(1)
+		json.NewEncoder(w).Encode(map[string]any{"access_token": "a"})
+	})
+	p.Server = httptest.NewTLSServer(mux)
+	t.Cleanup(p.Close)
+	c := New()
+	c.http.Transport = p.Client().Transport
+	return p, c
+}
+
+const callback = "https://fort.example/auth/callback"
+
+func TestBeginBrowser(t *testing.T) {
 	ctx := context.Background()
-	issuer = srv.URL + "/"
-	l, err := New().BeginBrowser(ctx, srv.URL, "https://fort.example/auth/callback")
-	if err != nil || l.Nonce == "" || l.Verifier == "" || l.State == "" {
-		t.Fatalf("control: %v", err)
+	p, c := newProvider(t)
+	l, err := c.BeginBrowser(ctx, p.URL, callback)
+	if err != nil || l.Nonce == "" || l.Verifier == "" || l.State == "" || l.Issuer != p.URL || l.RevocationEndpoint != p.URL+"/r" {
+		t.Fatalf("control: %+v, %v", l, err)
 	}
-	if l.RevocationEndpoint != "" {
-		t.Error("tokens would go to a plain http address")
+	p.revoke = "http://127.0.0.1/r"
+	if l, err := c.BeginBrowser(ctx, p.URL, callback); err != nil || l.RevocationEndpoint != "" {
+		t.Errorf("tokens would go to a plain http address: %v", err)
 	}
-	for _, issuer = range []string{"", "https://other.example"} {
-		if _, err := New().BeginBrowser(ctx, srv.URL, "https://fort.example/auth/callback"); err == nil {
-			t.Errorf("issuer %q was accepted", issuer)
+	for name, change := range map[string]func(){
+		"a slash more":            func() { p.issuer = p.URL + "/" },
+		"a slash less":            func() { p.named = p.URL + "/" },
+		"another issuer":          func() { p.issuer = "https://other.example" },
+		"a plain token endpoint":  func() { p.token = "http://127.0.0.1/t" },
+		"an issuer on plain http": func() { p.named = "http://127.0.0.1" },
+	} {
+		p.named, p.issuer, p.token = "", "", ""
+		change()
+		if _, err := c.BeginBrowser(ctx, p.URL, callback); err == nil {
+			t.Errorf("%s was accepted", name)
 		}
 	}
-	if ok, err := New().Offered(ctx, srv.URL); !ok || err != nil {
+	p.named, p.issuer, p.token = "", "", ""
+	if _, err := New().BeginBrowser(ctx, p.URL, callback); err == nil {
+		t.Error("an unknown certificate was accepted")
+	}
+	if n := p.posts.Load(); n != 0 {
+		t.Errorf("%d POSTs", n)
+	}
+}
+
+func TestRefreshBrowser(t *testing.T) {
+	ctx := context.Background()
+	p, c := newProvider(t)
+	l, err := c.BeginBrowser(ctx, p.URL, callback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, issuer := range []string{p.URL + "/", "https://other.example"} {
+		p.issuer = issuer
+		if _, refused, err := c.RefreshBrowser(ctx, l, "refresh"); err == nil || refused {
+			t.Errorf("issuer %s: %v, %v", issuer, refused, err)
+		}
+	}
+	p.issuer, p.token = "", "http://127.0.0.1/t"
+	if _, _, err := c.RefreshBrowser(ctx, l, "refresh"); err == nil {
+		t.Error("the refresh token would go to a plain http address")
+	}
+	if n := p.posts.Load(); n != 0 {
+		t.Errorf("the refresh token went out %d times", n)
+	}
+	p.token = ""
+	if _, _, err := c.RefreshBrowser(ctx, l, "refresh"); err != nil || p.posts.Load() != 1 {
+		t.Errorf("control: %v", err)
+	}
+}
+
+func TestOffered(t *testing.T) {
+	ctx := context.Background()
+	p, c := newProvider(t)
+	if ok, err := c.Offered(ctx, p.URL); !ok || err != nil {
 		t.Errorf("offered: %v, %v", ok, err)
 	}
-	if ok, err := New().Offered(ctx, srv.URL+"/none"); ok || err != nil {
+	if ok, err := c.Offered(ctx, p.URL+"/none"); ok || err != nil {
 		t.Errorf("a Pylon without discovery: %v, %v", ok, err)
+	}
+	p.named = "http://127.0.0.1"
+	if ok, err := c.Offered(ctx, p.URL); ok || err != nil {
+		t.Errorf("a provider on plain http: %v, %v", ok, err)
 	}
 }

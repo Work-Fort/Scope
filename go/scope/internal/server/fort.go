@@ -160,10 +160,12 @@ func (s *Server) service(w http.ResponseWriter, r *http.Request, fort, rest stri
 		s.Proxy.WebSocket(w, r, t, name)
 		return nil
 	}
+	to, sent := w, r
 	if name == authService {
 		defer s.authRequest(r, fort, t.Path)()
+		to, sent = s.signInRequest(w, r, fort)
 	}
-	err := s.Proxy.Forward(w, r, t)
+	err := s.Proxy.Forward(to, sent, t)
 	if rec, ok := w.(*recorder); ok && rec.status == http.StatusUnauthorized {
 		s.Auth.Refused(fort, t.Bearer, r.Header)
 	}

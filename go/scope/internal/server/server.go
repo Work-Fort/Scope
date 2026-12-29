@@ -94,6 +94,9 @@ func New(o Options) *Server {
 	if o.List == nil {
 		o.List = func(ctx context.Context) (any, error) { return o.Store.ListForts(ctx) }
 	}
+	if o.Browser != nil {
+		o.Browser.secure = secureOrigin(o.PublicOrigin)
+	}
 	s := &Server{Options: o, store: o.Store, fort: o.Fort, hub: newHub(), wake: make(chan struct{}, 1), switched: make(chan struct{}, 1),
 		forts: map[string]*fortState{}}
 	s.users.streams, s.users.connected = s.streams, map[domain.Owner]*user{}

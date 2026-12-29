@@ -41,19 +41,32 @@ loopback listener let in; what that user has is kept per fort, and `host` decide
 
 `server.BrowserAuth` signs browsers in with OpenID Connect at the provider that Pylon's `GET /api/discovery` names
 (authorization code with PKCE, public client). Passkeys are the provider's: its page runs the ceremony, as its domain is
-the one they belong to. Email and password at the fort's own sign-in service still work beside it.
+the one they belong to. Email and password at the fort's own sign-in service remain as the other way in.
 
 - **To deploy:** register `https://<address>/auth/callback` as a redirect URI of the fort's client, next to the apps'. The
-  provider must be on `https` and its `issuer` must be the one Pylon names. Set `public_origin` if a proxy changes `Host`.
+  provider's addresses must all be on `https`, also on the same machine, with a certificate that Scope trusts. Its `issuer`
+  must be exactly the `issuer_url` that Pylon names, a trailing slash included; this is checked again before every refresh.
+  Set `public_origin` if a proxy changes `Host`.
+- **A reverse proxy in front** that shares the fort's host between Scope and others (`/id`, `/pylon`, …) must remove
+  Scope's cookies (`workfort_session` and `workfort_signin`, with and without `__Host-`) from requests to the others and
+  from their `Set-Cookie`, and must leave `/auth/callback` to Scope. Browsers send a host's cookies to all of its paths.
 - **Cookies:** the browser gets random IDs only, `HttpOnly`, `SameSite=Lax`, and over HTTPS `Secure` with the `__Host-`
-  prefix, so that a sibling subdomain can't set them. No backend gets them, the sign-in service included.
+  prefix, so that a sibling subdomain can't set them. No backend gets them or can set them, the sign-in service included.
+- **One login per browser:** signing in with OpenID Connect ends an earlier email and password login. The session cookie
+  outlives its session (400 days): while a browser has it, a password login doesn't count, so none comes back when the
+  session ends. Only a new sign-in with email and password, or signing out, removes it.
 - **The attempt** counts once and for 10 minutes, in the browser that began it. State, nonce, PKCE and the ID token's
-  issuer, audience and expiry must fit. The page to return to is a path on the same origin, else `/`.
+  issuer, audience and expiry must fit; one for several audiences must name Scope's client as `azp`. Its signature isn't
+  checked, as it comes from the token endpoint over TLS: never treat a token from a browser this way. The page to return to is a path on the same origin, else `/`.
 - **The session** is in the server's memory with its tokens: it ends after 24 hours without use, after 7 days, when the
-  server restarts, and when the provider refuses to refresh it or Sharkfin says that it was revoked (asked every minute).
+  server restarts, and when the provider refuses to refresh it or Sharkfin says that it was revoked (asked every minute). Refreshed tokens
+  are used once they are known to be the same user's. Users are kept as `oidc:<issuer>#<subject>`, apart from the sign-in
+  service's.
 - **Changes** below `/forts/{fort}/api/` with such a session must come from Scope's own page (`403`).
-- **Signing out** ends the user's shells, the session here and at Sharkfin, and the refresh token at the provider's
-  `revocation_endpoint`. It doesn't sign the user out of the provider itself.
+- **Signing out** (`POST /forts/{fort}/api/sign-out`) ends the user's shells and the session here at once, then the ones at
+  Sharkfin and the sign-in service, and the refresh token at the provider's `revocation_endpoint`. It answers `204`, or
+  `200` with `"upstream_ended": false` when one of those didn't confirm it. It doesn't sign the user out of the provider
+  itself.
 
 `server`, `account` and `host` reach the outside through ports only: `domain.Store`, `internal/server/ports.go` and
 `account.IdentityProvider`. `cmd/scope-server` and `internal/native` put the adapters (`store`, `oidc`, `passport`,

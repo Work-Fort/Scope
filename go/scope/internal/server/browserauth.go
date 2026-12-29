@@ -12,6 +12,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,8 @@ const (
 	sessionIdle = 24 * time.Hour
 	sessionLife = 7 * 24 * time.Hour
 	attemptLife = 10 * time.Minute
+	// markLife: the cookie outlives its session, see marked. Browsers keep none longer.
+	markLife    = 400 * 24 * time.Hour
 	maxAttempts = 10_000
 
 	tokenMargin  = 2 * time.Minute
@@ -34,21 +37,24 @@ const (
 	// retryPause: a provider that doesn't answer must not hold up every request.
 	retryPause = 10 * time.Second
 
-	sessionName = "workfort_session"
-	attemptName = "workfort_signin"
-	// hostPrefix: browsers take such a cookie from this very host only, over HTTPS.
-	// Another fort on a sibling subdomain can't plant one here.
-	hostPrefix = "__Host-"
+	sessionName = domain.SessionCookie
+	attemptName = domain.SignInCookie
+	hostPrefix  = domain.HostPrefix
 )
 
 // BrowserAuth signs browsers in to one fort with OpenID Connect. The tokens stay in
 // this process; a browser gets a random session ID in a cookie that scripts can't
-// read. A request without such a session is answered by CookieAuth, whose cookie is
-// from the fort's own sign-in service (email and password).
+// read.
+//
+// A browser is signed in this way or with the fort's own sign-in service (email and
+// password, CookieAuth), never both: once it has our cookie, that alone counts, also after
+// its session ended. Only a new sign-in with a password changes that.
 type BrowserAuth struct {
-	*CookieAuth // never call its Auth methods with our cookies: see others
+	*CookieAuth // never call its Auth methods with our cookies: see password
 	identity    IdentityProvider
 	now         func() time.Time
+	// secure: the page is on https, so that cookies without the prefix aren't ours.
+	secure bool
 
 	mu       sync.Mutex
 	attempts map[[32]byte]attempt // by hash of the cookie
@@ -77,9 +83,10 @@ type browserSession struct {
 
 	// Guarded by BrowserAuth.mu.
 	used, checked, refreshed time.Time
-	tried                    time.Time // when the provider last didn't answer
-	stale                    bool      // a backend refused the token
-	tokens                   domain.Tokens
+	tried                    time.Time     // when the provider last didn't answer
+	stale                    bool          // a backend refused the token
+	tokens                   domain.Tokens // checked: they are the user's
+	unused                   []string      // refresh tokens that came but were not taken
 	sharkfin                 domain.SharkfinSession
 	sharkfinURL              string
 	role                     string
@@ -126,6 +133,22 @@ func ourCookies(h http.Header, name string) (out []*http.Cookie) {
 		}
 	}
 	return out
+}
+
+// marked is true for a browser that signed in with OpenID Connect, whether or not the
+// session still lives. A password session from before must not take over when it ends.
+func (a *BrowserAuth) marked(h http.Header) bool {
+	return slices.ContainsFunc(ourCookies(h, sessionName), func(c *http.Cookie) bool {
+		return !a.secure || strings.HasPrefix(c.Name, hostPrefix)
+	})
+}
+
+// password is what CookieAuth gets to see of h: nothing in a marked browser.
+func (a *BrowserAuth) password(h http.Header) http.Header {
+	if a.marked(h) {
+		return http.Header{}
+	}
+	return others(h)
 }
 
 // others is h's Cookie header without ours: nobody else gets to see those.
@@ -210,9 +233,7 @@ func (a *BrowserAuth) complete(ctx context.Context, fortURL string, t attempt, c
 	if b.subject, err = a.identity.Subject(t.login, tokens.IDToken, true); err != nil {
 		return nil, err
 	}
-	// A subject is unique at its issuer only, and must not name a user of the fort's
-	// other sign-in.
-	owner, ok := domain.UserOwner(t.login.Issuer+"#"+b.subject, a.fort)
+	owner, ok := domain.OIDCOwner(t.login.Issuer, b.subject, a.fort)
 	if !ok {
 		return nil, domain.ErrSignedOut
 	}
@@ -232,7 +253,7 @@ func (a *BrowserAuth) complete(ctx context.Context, fortURL string, t attempt, c
 			break
 		}
 	}
-	c, key := newCookie(sessionName, secureOrigin(t.origin), sessionLife)
+	c, key := newCookie(sessionName, secureOrigin(t.origin), markLife)
 	now := a.now()
 	b.key, b.created, b.used, b.checked, b.refreshed = key, now, now, now, now
 	b.ctx, b.end = context.WithCancel(context.Background())
@@ -270,43 +291,54 @@ func (a *BrowserAuth) over(b *browserSession, now time.Time) bool {
 	return now.Sub(b.used) >= sessionIdle || now.Sub(b.created) >= sessionLife
 }
 
-// drop ends a session here at once, then at the fort and the provider.
-func (a *BrowserAuth) drop(b *browserSession) {
+// end makes a session unusable here, at once. It is true for the one caller who then
+// has to revoke it.
+func (a *BrowserAuth) end(b *browserSession) bool {
 	a.mu.Lock()
 	known := a.browsers[b.key] == b
 	if known {
 		delete(a.browsers, b.key)
 	}
 	a.mu.Unlock()
-	if !known {
-		return // someone else does it
-	}
 	b.end()
-	b.busy.Lock() // a refresh that was under way may have brought newer tokens
-	defer b.busy.Unlock()
-	a.revoke(b)
+	return known
 }
 
-func (a *BrowserAuth) revoke(b *browserSession) {
+// drop ends a session here at once, then at the fort and the provider. An error is
+// theirs: here it is over either way.
+func (a *BrowserAuth) drop(b *browserSession) error {
+	if !a.end(b) {
+		return nil // someone else revokes it
+	}
+	b.busy.Lock() // a refresh that was under way may have brought newer tokens
+	defer b.busy.Unlock()
+	return a.revoke(b)
+}
+
+func (a *BrowserAuth) revoke(b *browserSession) error {
 	a.mu.Lock()
-	login, refresh, sharkfin, base := b.login, b.tokens.RefreshToken, b.sharkfin.Token, b.sharkfinURL
+	login, refresh, sharkfin, base := b.login, append([]string{b.tokens.RefreshToken}, b.unused...), b.sharkfin.Token, b.sharkfinURL
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), revokeLimit)
 	defer cancel()
+	errs := make([]error, len(refresh)+1)
 	var wg sync.WaitGroup
-	defer wg.Wait()
 	if sharkfin != "" {
 		wg.Go(func() {
-			if err := a.identity.RevokeSession(ctx, base, sharkfin); err != nil {
-				slog.Warn("session not revoked at the server", "error", err)
+			if errs[0] = a.identity.RevokeSession(ctx, base, sharkfin); errs[0] != nil {
+				slog.Warn("session not revoked at the server", "error", errs[0])
 			}
 		})
 	}
-	wg.Go(func() {
-		if err := a.identity.Revoke(ctx, login, refresh); err != nil {
-			slog.Warn("refresh token not revoked", "error", err)
-		}
-	})
+	for i, token := range refresh {
+		wg.Go(func() {
+			if errs[i+1] = a.identity.Revoke(ctx, login, token); errs[i+1] != nil {
+				slog.Warn("refresh token not revoked", "error", errs[i+1])
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // find is the request's session, if this fort has it.
@@ -324,13 +356,6 @@ func (a *BrowserAuth) find(fort string, h http.Header) *browserSession {
 	return nil
 }
 
-// signOut ends the browser's session.
-func (a *BrowserAuth) signOut(h http.Header) {
-	if b := a.find(a.fort, h); b != nil {
-		a.drop(b)
-	}
-}
-
 // live returns the session's token while the session is good: domain.ErrSignedOut once
 // it has ended, domain.ErrUnavailable when its token has expired and the provider can't
 // be asked for another.
@@ -344,43 +369,51 @@ func (a *BrowserAuth) live(ctx context.Context, b *browserSession) (string, erro
 		return token, nil
 	}
 	// It goes on when the caller leaves: the old refresh token may already be used up.
+	ended := false
 	err := func() error {
 		b.busy.Lock()
 		defer b.busy.Unlock()
-		if token, due, _ = a.look(b); !due || b.ctx.Err() != nil {
+		if _, due, over = a.look(b); over || !due {
 			return nil // another request did it
 		}
-		if err := a.renew(b); err != nil {
-			return err
+		err := a.renew(b)
+		if err == nil {
+			err = a.checkSharkfin(b)
 		}
-		return a.checkSharkfin(b)
+		if errors.Is(err, domain.ErrSignedOut) {
+			ended = a.end(b) // before those who wait for busy look again
+		}
+		return err
 	}()
-	if errors.Is(err, domain.ErrSignedOut) {
-		a.drop(b)
-	}
-	if err == nil && b.ctx.Err() != nil {
-		err = domain.ErrSignedOut
+	if ended {
+		b.busy.Lock()
+		defer b.busy.Unlock()
+		a.revoke(b)
 	}
 	if err != nil {
 		return "", err
 	}
-	token, _, _ = a.look(b)
+	if token, _, over = a.look(b); over {
+		return "", domain.ErrSignedOut
+	}
 	return token, nil
 }
 
-// look: due when the provider or Sharkfin has to be asked.
+// look: due when the provider or Sharkfin has to be asked, over when the session ended
+// or has to.
 func (a *BrowserAuth) look(b *browserSession) (token string, due, over bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
-	if a.over(b, now) {
+	if a.browsers[b.key] != b || a.over(b, now) {
 		return "", false, true
 	}
 	b.used = now
 	return b.tokens.Preferred(), b.stale || now.Sub(b.checked) >= recheckAfter || a.identity.ExpiresWithin(b.tokens.Preferred(), tokenMargin), false
 }
 
-// renew refreshes the token when it is about to expire or was refused. b.busy is held.
+// renew refreshes the token when it is about to expire or was refused. Until the new one
+// has been checked nobody else gets to see it. b.busy is held.
 func (a *BrowserAuth) renew(b *browserSession) error {
 	a.mu.Lock()
 	old, stale, waiting := b.tokens, b.stale, a.now().Sub(b.tried) < retryPause
@@ -404,7 +437,7 @@ func (a *BrowserAuth) renew(b *browserSession) error {
 		}
 		return nil
 	}
-	t, refused, err := a.identity.Refresh(b.ctx, b.login.IssuerURL, b.login.ClientID, old.RefreshToken, "")
+	t, refused, err := a.identity.RefreshBrowser(b.ctx, b.login, old.RefreshToken)
 	if err != nil {
 		slog.Warn("browser session not refreshed", "error", err)
 		a.mu.Lock()
@@ -418,18 +451,25 @@ func (a *BrowserAuth) renew(b *browserSession) error {
 		}
 		return nil
 	}
+	good := true
+	if t.IDToken != "" {
+		sub, err := a.identity.Subject(b.login, t.IDToken, false)
+		if good = err == nil && sub == b.subject; !good {
+			slog.Warn("browser session ended: the refreshed token is not its user's", "error", err)
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !good || a.browsers[b.key] != b { // signed out meanwhile
+		if t.RefreshToken != "" {
+			b.unused = append(b.unused, t.RefreshToken)
+		}
+		return domain.ErrSignedOut
+	}
 	if t.RefreshToken == "" {
 		t.RefreshToken = old.RefreshToken
 	}
-	a.mu.Lock()
 	b.tokens, b.stale, b.refreshed = t, false, a.now()
-	a.mu.Unlock()
-	if t.IDToken != "" {
-		if sub, err := a.identity.Subject(b.login, t.IDToken, false); err != nil || sub != b.subject {
-			slog.Warn("browser session ended: the refreshed token is not its user's", "error", err)
-			return domain.ErrSignedOut
-		}
-	}
 	return nil
 }
 
@@ -479,7 +519,7 @@ func (a *BrowserAuth) sharkfinToken(b *browserSession, base string) string {
 	have := func() string {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if b.sharkfinURL != base || a.sharkfinOver(b.sharkfin) {
+		if a.browsers[b.key] != b || b.sharkfinURL != base || a.sharkfinOver(b.sharkfin) {
 			return ""
 		}
 		return b.sharkfin.Token
@@ -501,15 +541,15 @@ func (a *BrowserAuth) sharkfinToken(b *browserSession, base string) string {
 		return ""
 	}
 	a.mu.Lock()
-	b.setSharkfin(base, s)
+	b.setSharkfin(base, s) // also when signed out meanwhile: that revokes it
 	a.mu.Unlock()
-	return s.Token
+	return have()
 }
 
 func (a *BrowserAuth) Session(ctx context.Context, fort string, h http.Header) (domain.Caller, error) {
 	b := a.find(fort, h)
 	if b == nil {
-		return a.CookieAuth.Session(ctx, fort, others(h))
+		return a.CookieAuth.Session(ctx, fort, a.password(h))
 	}
 	if _, err := a.live(ctx, b); err != nil {
 		return domain.Caller{}, err
@@ -526,7 +566,7 @@ func (a *BrowserAuth) Session(ctx context.Context, fort string, h http.Header) (
 func (a *BrowserAuth) Token(ctx context.Context, fort string, h http.Header) string {
 	b := a.find(fort, h)
 	if b == nil {
-		return a.CookieAuth.Token(ctx, fort, others(h))
+		return a.CookieAuth.Token(ctx, fort, a.password(h))
 	}
 	token, _ := a.live(ctx, b)
 	return token
@@ -536,8 +576,12 @@ func (a *BrowserAuth) ServiceToken(ctx context.Context, fort string, s domain.Tr
 	if !s.MayGetUserToken() {
 		return ""
 	}
-	token := a.Token(ctx, fort, h)
-	if b := a.find(fort, h); b != nil && token != "" && s.Name == domain.SharkfinService {
+	b := a.find(fort, h)
+	if b == nil {
+		return a.CookieAuth.Token(ctx, fort, a.password(h))
+	}
+	token, err := a.live(ctx, b)
+	if err == nil && s.Name == domain.SharkfinService {
 		return a.sharkfinToken(b, strings.TrimRight(s.BaseURL, "/"))
 	}
 	return token
@@ -548,7 +592,7 @@ func (a *BrowserAuth) ServiceToken(ctx context.Context, fort string, s domain.Tr
 func (a *BrowserAuth) Refused(fort, token string, h http.Header) {
 	b := a.find(fort, h)
 	if b == nil {
-		a.CookieAuth.Refused(fort, token, others(h))
+		a.CookieAuth.Refused(fort, token, a.password(h))
 		return
 	}
 	a.mu.Lock()
@@ -563,7 +607,7 @@ func (a *BrowserAuth) Refused(fort, token string, h http.Header) {
 }
 
 // SignedOut leaves our sessions alone. It also comes for the other browsers of a user
-// who signed out in one; signOut and live end those that are over.
+// who signed out in one; endBrowser and live end those that are over.
 func (a *BrowserAuth) SignedOut(h http.Header) { a.CookieAuth.SignedOut(others(h)) }
 
 // Background is the token of the session that was used last.

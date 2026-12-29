@@ -4,11 +4,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
 
 const (
@@ -61,7 +64,7 @@ func (s *Server) forged(r *http.Request, fort string) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
 	}
-	return s.Browser != nil && s.Browser.find(fort, r.Header) != nil && !s.ownPage(r)
+	return s.Browser != nil && fort == s.Browser.fort && s.Browser.marked(r.Header) && !s.ownPage(r)
 }
 
 // signIn serves /forts/{fort}/api/sign-in, sign-in/start and sign-out. It returns
@@ -190,8 +193,11 @@ func (s *Server) signInCallback(w http.ResponseWriter, r *http.Request) {
 		back(t.back, signInFailed)
 		return
 	}
-	// The browser's earlier session, maybe someone else's, ends with its shells.
-	s.endBrowser(r)
+	// The browser's earlier login, maybe someone else's, ends with its shells. If the
+	// fort's sign-in service doesn't answer it still can't come back: see marked.
+	if err := errors.Join(s.endBrowser(r), s.endPassword(w, r)); err != nil {
+		slog.Warn("the browser's earlier login may go on elsewhere", "error", err)
+	}
 	http.SetCookie(w, c)
 	s.Wake()
 	back(t.back, "")
@@ -199,27 +205,118 @@ func (s *Server) signInCallback(w http.ResponseWriter, r *http.Request) {
 
 // endBrowser signs the browser's session out, with the user's shells and streams:
 // before, and again after for one that connected in between.
-func (s *Server) endBrowser(r *http.Request) {
+// An error means that the fort or the provider didn't revoke it.
+func (s *Server) endBrowser(r *http.Request) error {
 	b := s.Browser.find(s.Browser.fort, r.Header)
 	if b == nil {
-		return
+		return nil
 	}
 	cookie := r.Header.Get("Cookie")
 	s.endUser(&b.owner, cookie)
-	s.Browser.signOut(r.Header)
+	err := s.Browser.drop(b)
 	s.endUser(&b.owner, cookie)
+	return err
 }
 
-// signOut ends the browser's session here, at the fort and at the provider. One of the
-// fort's own sign-in service ends there: the page asks that one itself.
+// isPasswordCookie is true for the cookies of the fort's own sign-in service.
+func isPasswordCookie(name string) bool {
+	name = strings.TrimPrefix(strings.TrimPrefix(name, hostPrefix), "__Secure-")
+	return strings.HasPrefix(name, "better-auth.")
+}
+
+// endPassword ends the browser's session with the fort's own sign-in service, if it has
+// one, with the user's shells and streams, and takes its cookies away. An error means that
+// the service didn't confirm it.
+func (s *Server) endPassword(w http.ResponseWriter, r *http.Request) error {
+	a, theirs := s.Browser.CookieAuth, others(r.Header)
+	had := false
+	for _, c := range r.Cookies() {
+		if isPasswordCookie(c.Name) {
+			had = true
+			http.SetCookie(w, &http.Cookie{Name: c.Name, Path: "/", MaxAge: -1, Secure: strings.HasPrefix(c.Name, "__"), HttpOnly: true, SameSite: http.SameSiteLaxMode})
+		}
+	}
+	if !had {
+		return nil
+	}
+	signIn := a.SignIn(a.fort)
+	if signIn == "" { // not found yet, but one gave the browser these cookies
+		return domain.ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), revokeLimit)
+	defer cancel()
+	var owner *domain.Owner
+	if who, err := a.Session(ctx, a.fort, theirs); err == nil {
+		owner = &who.Owner
+	}
+	end := func() { s.endUser(owner, r.Header.Get("Cookie")) }
+	end()
+	defer end()
+	return a.verifier.SignOut(ctx, signIn, theirs.Get("Cookie"))
+}
+
+// passwordSwitch notices that the fort's own sign-in service signed a browser in that was
+// signed in with OpenID Connect before: from then on that login counts.
+type passwordSwitch struct {
+	http.ResponseWriter
+	switched func()
+}
+
+func (p *passwordSwitch) Unwrap() http.ResponseWriter { return p.ResponseWriter }
+
+func (p *passwordSwitch) WriteHeader(status int) {
+	if status/100 == 2 && p.switched != nil {
+		for _, c := range (&http.Response{Header: p.Header()}).Cookies() {
+			if strings.HasSuffix(c.Name, domain.PasswordCookie) && c.Value != "" && c.MaxAge >= 0 {
+				p.switched()
+				p.switched = nil
+				break
+			}
+		}
+	}
+	p.ResponseWriter.WriteHeader(status)
+}
+
+// signInRequest prepares a request to the fort's own sign-in service. From a browser that
+// signed in with OpenID Connect that service doesn't get to see an earlier login of its
+// own, so a session in its answer is a new one.
+func (s *Server) signInRequest(w http.ResponseWriter, r *http.Request, fort string) (http.ResponseWriter, *http.Request) {
+	if s.Browser == nil || fort != s.Browser.fort || !s.Browser.marked(r.Header) {
+		return w, r
+	}
+	bare := r.Clone(r.Context())
+	bare.Header.Del("Cookie")
+	return &passwordSwitch{w, func() {
+		if err := s.endBrowser(r); err != nil {
+			slog.Warn("the browser's earlier login may go on elsewhere", "error", err)
+		}
+		clearCookie(w, sessionName, r.Header)
+	}}, bare
+}
+
+// signOut ends the browser's session, of either kind: here at once, then at the fort and
+// the provider. 204 when all did; 200 with upstream_ended false when one of those didn't
+// confirm it. Any other status: nothing was ended.
 func (s *Server) signOut(w http.ResponseWriter, r *http.Request, _ string) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.ownPage(r) {
 		foreign(w)
 		return
 	}
-	s.endBrowser(r)
-	clearCookie(w, sessionName, r.Header)
+	browser, password := s.endBrowser(r), s.endPassword(w, r)
 	clearCookie(w, attemptName, r.Header)
+	if password == nil {
+		clearCookie(w, sessionName, r.Header)
+	} else if origin, ok := s.pageOrigin(r); ok {
+		// That session may live on, so its cookie must not count, should the browser keep
+		// it: a cookie of ours that names no session sees to that.
+		c, _ := newCookie(sessionName, secureOrigin(origin), markLife)
+		http.SetCookie(w, c)
+	}
+	if err := errors.Join(browser, password); err != nil {
+		slog.Warn("signed out here only", "error", err)
+		writeJSON(w, http.StatusOK, map[string]any{"signed_out": true, "upstream_ended": false})
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

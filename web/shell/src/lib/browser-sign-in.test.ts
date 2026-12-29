@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchSignInMethods, readProblem, returnPath, startBrowserSignIn } from './browser-sign-in';
+import { browserSignOut, fetchSignInMethods, readProblem, returnPath, startBrowserSignIn } from './browser-sign-in';
 
 describe('browser sign-in', () => {
   afterEach(() => {
@@ -27,6 +27,20 @@ describe('browser sign-in', () => {
     expect(await startBrowserSignIn('one')).toBe('https://id.example/authorize?state=s');
     expect(fetch.mock.calls[0][0]).toBe('/forts/one/api/sign-in/start');
     expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ return_to: '/forts/one/chat?m=1' });
+  });
+
+  it('tells a sign-out that failed from one that only the fort did not confirm', async () => {
+    const answer = (r: () => Response) => vi.stubGlobal('fetch', async () => r());
+    answer(() => new Response(null, { status: 204 }));
+    expect(await browserSignOut('one')).toBe(true);
+    answer(() => Response.json({ signed_out: true, upstream_ended: false }));
+    expect(await browserSignOut('one')).toBe(false);
+    for (const r of [() => new Response('no', { status: 403 }), () => new Response('', { status: 502 }), () => new Response('<html>'), () => Response.json({})]) {
+      answer(r);
+      await expect(browserSignOut('one')).rejects.toThrow();
+    }
+    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('offline')));
+    await expect(browserSignOut('one')).rejects.toThrow();
   });
 
   it('refuses an answer that is no web address, and errors', async () => {

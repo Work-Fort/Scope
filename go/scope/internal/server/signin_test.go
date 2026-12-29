@@ -16,6 +16,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/netx"
 	"github.com/Work-Fort/Scope/go/scope/internal/oidc"
 	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
 )
@@ -27,10 +29,13 @@ type browser struct {
 	t       *testing.T
 	s       *Server
 	cookies map[string]*http.Cookie
+	// provider reaches the OIDC provider.
+	provider http.RoundTripper
 }
 
 func setupBrowser(t *testing.T) (*testfort.Fort, *BrowserAuth, *Server, *browser) {
 	f, a, plain := setup(t)
+	f.Secure(t)
 	b := NewBrowserAuth(a, oidc.New())
 	s := New(Options{Ports: testPorts, Store: plain.Store, Auth: b, Browser: b, Fort: "one", PublicOrigin: own,
 		Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}})
@@ -39,7 +44,15 @@ func setupBrowser(t *testing.T) (*testfort.Fort, *BrowserAuth, *Server, *browser
 	return f, b, s, newBrowser(t, s)
 }
 
-func newBrowser(t *testing.T, s *Server) *browser { return &browser{t, s, map[string]*http.Cookie{}} }
+func newBrowser(t *testing.T, s *Server) *browser {
+	return &browser{t, s, map[string]*http.Cookie{}, &http.Transport{TLSClientConfig: netx.TLSConfig(), DisableKeepAlives: true}}
+}
+
+// plant gives the browser a session of the fort's own sign-in service.
+func (b *browser) plant(f *testfort.Fort, name string) {
+	key, value, _ := strings.Cut(f.SignIn(name), "=")
+	b.cookies[key] = &http.Cookie{Name: key, Value: value}
+}
 
 func (b *browser) header() string {
 	var out []string
@@ -60,7 +73,7 @@ func (b *browser) do(method, path, origin, body string) *httptest.ResponseRecord
 	}
 	w := ask(b.s, method, path, h, body)
 	for _, c := range w.Result().Cookies() {
-		if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" || !strings.HasPrefix(c.Name, "__Host-") {
+		if ours := domain.ReservedCookie(c.Name); !ours && !c.HttpOnly || ours && (!c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" || !strings.HasPrefix(c.Name, "__Host-")) {
 			b.t.Errorf("a weak cookie: %s", c)
 		}
 		if c.MaxAge < 0 {
@@ -87,7 +100,7 @@ func (b *browser) start(back string) string {
 	if g := q.Query().Get; g("code_challenge_method") != "S256" || g("code_challenge") == "" || g("state") == "" || g("nonce") == "" || g("redirect_uri") != own+"/auth/callback" {
 		b.t.Errorf("authorize: %s", v.URL)
 	}
-	resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Get(v.URL)
+	resp, err := (&http.Client{Transport: b.provider, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Get(v.URL)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -414,6 +427,7 @@ func TestBrowserSessionEnds(t *testing.T) {
 		f, a, _, b := setupBrowser(t)
 		b.signIn()
 		f.Close()
+		f.Provider.Close()
 		at(a, recheckAfter+time.Second)
 		if !b.signedIn() {
 			t.Error("an outage signed the user out")
@@ -425,13 +439,237 @@ func TestBrowserSessionEnds(t *testing.T) {
 // sees our cookies.
 func TestPasswordSignInBeside(t *testing.T) {
 	f, _, _, b := setupBrowser(t)
-	name, value, _ := strings.Cut(f.SignIn("alice"), "=")
-	b.cookies["passport"] = &http.Cookie{Name: name, Value: value}
+	b.plant(f, "alice")
 	if !b.signedIn() || b.do("GET", messages, "", "").Code != 200 {
 		t.Error("the password session doesn't count")
 	}
 	h := others(http.Header{"Cookie": {"a=1; __Host-workfort_session=s; workfort_session=t", "__Host-workfort_signin=u; b=2"}})
 	if got := h.Get("Cookie"); got != "a=1; b=2" {
 		t.Errorf("others: %q", got)
+	}
+	if w := b.do("POST", "/forts/one/api/sign-out", own, ""); w.Code != 204 || len(b.cookies) != 0 || f.SignedIn("alice") {
+		t.Errorf("sign-out: %d, cookies left: %s", w.Code, b.header())
+	}
+}
+
+// TestSignInsDoNotMix: Alice signed in with a password, then Bob with OpenID Connect, in
+// one browser. However Bob's session ends, Alice's must not take over.
+func TestSignInsDoNotMix(t *testing.T) {
+	ctx := context.Background()
+	// The worst case: Alice's cookie is still there beside Bob's session, and good.
+	both := func(t *testing.T) (*testfort.Fort, *BrowserAuth, *Server, *browser) {
+		f, a, s, b := setupBrowser(t)
+		b.signIn()
+		b.plant(f, "alice")
+		return f, a, s, b
+	}
+	nobody := func(t *testing.T, a *BrowserAuth, b *browser) {
+		t.Helper()
+		h := http.Header{"Cookie": {b.header()}}
+		if b.signedIn() || a.Token(ctx, "one", h) != "" || a.ServiceToken(ctx, "one", domain.TrackedService{Name: "x"}, h) != "" || b.do("GET", messages, "", "").Code != 401 {
+			t.Error("the browser is signed in as Alice")
+		}
+		if w := b.do("GET", "/forts/one/api/auth/v1/token", "", ""); w.Code != 401 {
+			t.Errorf("the sign-in service got Alice's cookie: %d %s", w.Code, w.Body)
+		}
+	}
+	t.Run("the switch ends the earlier login", func(t *testing.T) {
+		f, a, _, b := setupBrowser(t)
+		b.plant(f, "alice")
+		if !b.signedIn() {
+			t.Fatal("control: Alice isn't signed in")
+		}
+		b.signIn()
+		if c, err := a.Session(ctx, "one", http.Header{"Cookie": {b.header()}}); err != nil || !strings.HasPrefix(c.Owner.UserID, "oidc:") {
+			t.Errorf("signed in as %+v, %v", c.Owner, err)
+		}
+		if f.SignedIn("alice") || len(b.cookies) != 1 {
+			t.Errorf("Alice's login goes on; cookies: %s", b.header())
+		}
+	})
+	t.Run("expiry", func(t *testing.T) {
+		_, a, _, b := both(t)
+		a.now = func() time.Time { return time.Now().Add(sessionLife) }
+		nobody(t, a, b)
+	})
+	t.Run("revoked at the fort", func(t *testing.T) {
+		f, a, _, b := both(t)
+		f.Revoke()
+		b.plant(f, "alice")
+		a.now = func() time.Time { return time.Now().Add(recheckAfter + time.Second) }
+		nobody(t, a, b)
+	})
+	t.Run("restart", func(t *testing.T) {
+		_, a, _, b := both(t)
+		a.mu.Lock()
+		clear(a.browsers)
+		a.mu.Unlock()
+		nobody(t, a, b)
+	})
+	t.Run("sign-out", func(t *testing.T) {
+		f, a, _, b := both(t)
+		if w := b.do("POST", "/forts/one/api/sign-out", own, ""); w.Code != 204 || len(b.cookies) != 0 || f.SignedIn("alice") {
+			t.Errorf("sign-out: %d, cookies left: %s", w.Code, b.header())
+		}
+		nobody(t, a, b)
+	})
+	t.Run("sign-out while the sign-in service is down", func(t *testing.T) {
+		f, a, _, b := both(t)
+		alice := b.cookies[domain.PasswordCookie]
+		f.Passport(false, true)
+		if w := b.do("POST", "/forts/one/api/sign-out", own, ""); w.Code != 200 || w.Body.String() != `{"signed_out":true,"upstream_ended":false}` {
+			t.Errorf("sign-out: %d %s", w.Code, w.Body)
+		}
+		if b.cookies[domain.PasswordCookie] != nil || len(a.browsers) != 0 {
+			t.Error("not signed out here")
+		}
+		f.Passport(true, true)
+		b.cookies[domain.PasswordCookie] = alice // a browser that kept it
+		nobody(t, a, b)
+	})
+	t.Run("a new password sign-in counts", func(t *testing.T) {
+		f, a, _, b := both(t)
+		sign := func(email string) int {
+			return b.do("POST", "/forts/one/api/auth/v1/sign-in/email", own, `{"email":"`+email+`","password":"x"}`).Code
+		}
+		if code := sign(""); code != 401 || len(a.browsers) != 1 {
+			t.Errorf("a wrong password ended the session: %d", code)
+		}
+		if code := sign("carol@example.com"); code != 200 || len(a.browsers) != 0 {
+			t.Errorf("sign-in: %d, %d sessions left", code, len(a.browsers))
+		}
+		c, err := a.Session(ctx, "one", http.Header{"Cookie": {b.header()}})
+		if err != nil || c.Owner.UserID != "user-carol" || len(b.cookies) != 1 {
+			t.Errorf("signed in as %+v, %v; cookies: %s", c.Owner, err, b.header())
+		}
+		f.Set(func() {
+			if len(f.Revoked) != 1 {
+				t.Errorf("revoked: %q", f.Revoked)
+			}
+		})
+	})
+}
+
+// TestSignOutSaysWhatFailed: here the session is over at once, also when the provider
+// can't be told.
+func TestSignOutSaysWhatFailed(t *testing.T) {
+	f, a, _, b := setupBrowser(t)
+	b.signIn()
+	f.Provider.Close()
+	if w := b.do("POST", "/forts/one/api/sign-out", own, ""); w.Code != 200 || w.Body.String() != `{"signed_out":true,"upstream_ended":false}` {
+		t.Errorf("sign-out: %d %s", w.Code, w.Body)
+	}
+	if len(a.browsers) != 0 || len(b.cookies) != 0 || b.signedIn() {
+		t.Error("not signed out here")
+	}
+}
+
+// gate holds up the check of a refreshed ID token.
+type gate struct {
+	IdentityProvider
+	entered, open chan struct{}
+	fresh         domain.Tokens // what the provider gave
+}
+
+func (g *gate) RefreshBrowser(ctx context.Context, l domain.Login, refresh string) (domain.Tokens, bool, error) {
+	t, refused, err := g.IdentityProvider.RefreshBrowser(ctx, l, refresh)
+	g.fresh = t
+	return t, refused, err
+}
+
+func (g *gate) Subject(l domain.Login, token string, nonce bool) (string, error) {
+	if !nonce {
+		g.entered <- struct{}{}
+		<-g.open
+	}
+	return g.IdentityProvider.Subject(l, token, nonce)
+}
+
+func TestRefreshedTokenIsCheckedFirst(t *testing.T) {
+	for _, x := range []struct {
+		name    string
+		sub     string
+		signOut bool
+	}{{"someone else's", "bob", false}, {"signed out meanwhile", "tester", true}, {"both", "bob", true}} {
+		t.Run(x.name, func(t *testing.T) {
+			ctx := context.Background()
+			f, a, _, b := setupBrowser(t)
+			g := &gate{IdentityProvider: a.identity, entered: make(chan struct{}, 1), open: make(chan struct{})}
+			a.identity = g
+			f.Set(func() { f.TokenLife = time.Minute }) // within the margin: due at once
+			b.callback(b.start("/"))
+			h := http.Header{"Cookie": {b.header()}}
+			first := a.Background(ctx, "one")
+			a.mu.Lock()
+			old := a.browsers[cookieKey(b.cookies["__Host-"+sessionName])].tokens.RefreshToken
+			a.mu.Unlock()
+			f.Set(func() { f.TokenLife, f.Claims = time.Hour, map[string]any{"sub": x.sub} })
+
+			answers := make(chan string, 16)
+			sharkfin := domain.TrackedService{Name: domain.SharkfinService, BaseURL: f.URL + "/sf"}
+			for i := range 8 {
+				go func() {
+					if i%2 == 0 {
+						answers <- a.ServiceToken(ctx, "one", sharkfin, h)
+					} else {
+						answers <- a.Token(ctx, "one", h)
+					}
+				}()
+			}
+			<-g.entered
+			if got := a.Background(ctx, "one"); first == "" || got != first {
+				t.Errorf("background work got %q, want the checked token", got)
+			}
+			signedOut := make(chan int, 1)
+			if x.signOut {
+				go func() { signedOut <- b.do("POST", "/forts/one/api/sign-out", own, "").Code }()
+				for deadline := time.Now().Add(5 * time.Second); a.find("one", h) != nil; time.Sleep(time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("the sign-out waits for the provider")
+					}
+				}
+				if got := a.Background(ctx, "one"); got != "" {
+					t.Errorf("background work after the sign-out got %q", got)
+				}
+			}
+			stop, seen := make(chan struct{}), make(chan string, 1)
+			go func() { // all the time while the session ends
+				for {
+					select {
+					case <-stop:
+						seen <- ""
+						return
+					default:
+						if got := a.Background(ctx, "one"); got != "" && got != first {
+							seen <- got
+							return
+						}
+					}
+				}
+			}()
+			close(g.open)
+			for range 8 {
+				if got := <-answers; got != "" {
+					t.Errorf("a request got %q", got)
+				}
+			}
+			close(stop)
+			if got := <-seen; got != "" {
+				t.Errorf("background work got the refused token %q", got)
+			}
+			if x.signOut {
+				if code := <-signedOut; code != 204 {
+					t.Errorf("sign-out: %d", code)
+				}
+			}
+			if a.Background(ctx, "one") != "" || a.find("one", h) != nil {
+				t.Error("the session goes on")
+			}
+			f.Set(func() {
+				if g.fresh.RefreshToken == "" || !slices.Contains(f.Revoked, g.fresh.RefreshToken) || !slices.Contains(f.Revoked, old) {
+					t.Errorf("revoked %q, want %q and %q", f.Revoked, old, g.fresh.RefreshToken)
+				}
+			})
+		})
 	}
 }

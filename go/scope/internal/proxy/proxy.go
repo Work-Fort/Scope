@@ -147,6 +147,7 @@ func (p *Proxy) send(ctx context.Context, tr *http.Transport, method string, t d
 		// user's own.
 		resp.Header.Del("Set-Cookie")
 	}
+	dropReserved(resp.Header)
 	resp.Body = &idleBody{body: resp.Body, idle: p.limits.Idle, cancel: cancel}
 	return resp, nil
 }

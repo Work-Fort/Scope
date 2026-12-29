@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
@@ -79,4 +80,26 @@ func (c *Client) Token(ctx context.Context, signIn, cookie string) (string, erro
 		return "", domain.ErrUnavailable
 	}
 	return "", domain.ErrSignedOut
+}
+
+// SignOut ends the cookie's session. One that is already gone is fine.
+func (c *Client) SignOut(ctx context.Context, signIn, cookie string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, signIn+"/v1/sign-out", nil)
+	if err != nil {
+		return domain.ErrUnavailable
+	}
+	req.Header.Set("Cookie", cookie)
+	// It checks the origin (CSRF).
+	req.Header.Set("Origin", (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String())
+	resp, err := c.http.Do(req)
+	if err != nil {
+		slog.Warn("sign-in service unreachable", "error", err)
+		return domain.ErrUnavailable
+	}
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusUnauthorized {
+		slog.Warn("sign-out failed at the sign-in service", "status", resp.StatusCode)
+		return domain.ErrUnavailable
+	}
+	return nil
 }

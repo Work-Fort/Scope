@@ -66,6 +66,8 @@ type SessionVerifier interface {
 	Session(ctx context.Context, signIn, cookie string) (userID, role string, err error)
 	// Token exchanges the cookie for the user's token.
 	Token(ctx context.Context, signIn, cookie string) (string, error)
+	// SignOut ends the cookie's session. An error means that it may go on.
+	SignOut(ctx context.Context, signIn, cookie string) error
 }
 
 // IdentityProvider signs browsers in to a fort with OpenID Connect. Its errors never
@@ -80,8 +82,9 @@ type IdentityProvider interface {
 	// Subject is whose ID token this is, once it is from l's provider, for l's client
 	// and current; with nonce also of this very attempt.
 	Subject(l domain.Login, idToken string, nonce bool) (string, error)
-	// Refresh gets new tokens. refused: the refresh token is no good any more.
-	Refresh(ctx context.Context, issuer, clientID, refreshToken, secret string) (t domain.Tokens, refused bool, err error)
+	// RefreshBrowser gets new tokens from l's issuer, and sends the refresh token to no
+	// other. refused: it is no good any more.
+	RefreshBrowser(ctx context.Context, l domain.Login, refreshToken string) (t domain.Tokens, refused bool, err error)
 	// Revoke ends a refresh token at the provider, if that can.
 	Revoke(ctx context.Context, l domain.Login, refreshToken string) error
 	// ExpiresWithin is false for a token that doesn't say.

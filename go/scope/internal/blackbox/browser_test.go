@@ -18,10 +18,11 @@ import (
 // following the redirects from the provider back to the page.
 func TestBrowserSignIn(t *testing.T) {
 	f := testfort.New(t)
+	f.Secure(t)
 	i := start(t, fmt.Sprintf("  one:\n    local: false\n    pylon: %s\n", f.URL))
 	origin := "http://" + i.addr
 	jar, _ := cookiejar.New(nil)
-	c := &http.Client{Jar: jar}
+	c := &http.Client{Jar: jar, Transport: f.Provider.Client().Transport}
 	do := func(method, path, body string) (int, string, string) {
 		t.Helper()
 		r, _ := http.NewRequest(method, origin+path, strings.NewReader(body))

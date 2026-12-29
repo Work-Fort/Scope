@@ -16,6 +16,8 @@ const ERROR_PARAM = 'sign_in_error';
 const PROBLEMS: Record<string, string> = {
   expired: 'This sign-in has expired or was started somewhere else. Try again.',
   declined: 'You were not signed in. Try again, or use another sign-in method.',
+  signed_out_here:
+    "You are signed out in this browser, but your Fort didn't confirm that it ended the session. If someone else may have access to it, ask your Fort's administrator to end it.",
   failed: "Your Fort didn't accept the sign-in. Try again. If that keeps happening, ask your Fort's administrator.",
 };
 
@@ -68,7 +70,22 @@ export async function startBrowserSignIn(fort: string): Promise<string> {
   return url.href;
 }
 
-/** Ends the browser's session. */
-export async function browserSignOut(fort: string): Promise<void> {
-  await fetch(`${base(fort)}/sign-out`, { method: 'POST' }).catch(() => {});
+/**
+ * Ends the browser's session, whichever way it was signed in. False: it is over here, but
+ * the fort or its provider didn't confirm that. Rejects when the user is still signed in.
+ */
+export async function browserSignOut(fort: string): Promise<boolean> {
+  const res = await fetch(`${base(fort)}/sign-out`, { method: 'POST' });
+  if (res.status === 204) return true;
+  const body = res.ok ? await res.json().catch(() => null) : null;
+  if (body?.signed_out !== true) throw new Error(`sign-out: ${res.status}`);
+  return body.upstream_ended === true;
+}
+
+/** Loads the page again after a sign-out, which shows the sign-in form. */
+export function reloadSignedOut(confirmed: boolean): void {
+  if (confirmed) return window.location.reload();
+  const url = new URL(window.location.href);
+  url.searchParams.set(ERROR_PARAM, 'signed_out_here');
+  window.location.replace(url);
 }

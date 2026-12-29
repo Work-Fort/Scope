@@ -8,12 +8,15 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +36,9 @@ const Cookie = "better-auth.session_token="
 
 type Fort struct {
 	*httptest.Server
+	// Provider is the OIDC provider on https, once Secure was called.
+	Provider  *httptest.Server
+	issuer    string
 	mu        sync.Mutex
 	codes     map[string]url.Values
 	sessions  map[string]bool // tokens that the services take
@@ -76,7 +82,7 @@ func New(t *testing.T) *Fort {
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	mux.HandleFunc("GET /api/discovery", func(w http.ResponseWriter, r *http.Request) {
 		send(w, map[string]any{"fort": "test", "oidc": map[string]any{
-			"issuer_url": f.URL, "client_id": "scope-app", "scopes": []string{"openid", "profile"}}})
+			"issuer_url": f.issuerURL(), "client_id": "scope-app", "scopes": []string{"openid", "profile"}}})
 	})
 	mux.HandleFunc("GET /api/services", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -97,8 +103,9 @@ func New(t *testing.T) *Fort {
 		send(w, map[string]any{"theme": "reef"})
 	})
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		send(w, map[string]any{"issuer": f.URL, "authorization_endpoint": f.URL + "/authorize", "token_endpoint": f.URL + "/token",
-			"revocation_endpoint": f.URL + "/revoke"})
+		at := f.issuerURL()
+		send(w, map[string]any{"issuer": at, "authorization_endpoint": at + "/authorize", "token_endpoint": at + "/token",
+			"revocation_endpoint": at + "/revoke"})
 	})
 	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -138,7 +145,7 @@ func New(t *testing.T) *Fort {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
 		}
-		claims := map[string]any{"iss": f.URL, "aud": "scope-app", "sub": "tester", "jti": fmt.Sprint("id-", f.next)}
+		claims := map[string]any{"iss": f.issuer, "aud": "scope-app", "sub": "tester", "jti": fmt.Sprint("id-", f.next)}
 		if nonce != "" {
 			claims["nonce"] = nonce
 		}
@@ -185,7 +192,26 @@ func New(t *testing.T) *Fort {
 		}
 		send(w, map[string]any{"session": map[string]any{"id": "s"}, "user": map[string]any{"id": "user-" + user(name), "role": role}})
 	})
+	mux.HandleFunc("POST /passport/v1/sign-in/email", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Email string }
+		json.NewDecoder(r.Body).Decode(&body)
+		name, _, _ := strings.Cut(body.Email, "@")
+		if name == "" {
+			http.Error(w, "wrong password", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Add("Set-Cookie", "__Host-workfort_session=planted; Path=/; Secure")
+		w.Header().Add("Set-Cookie", f.SignIn(name)+"; Path=/; HttpOnly; SameSite=Lax")
+		send(w, map[string]any{"user": map[string]any{"id": "user-" + user(name)}})
+	})
 	mux.HandleFunc("POST /passport/v1/sign-out", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		down := f.down
+		f.mu.Unlock()
+		if down {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
 		f.EndSession(valid(r))
 		send(w, map[string]any{"success": true})
 	})
@@ -300,8 +326,30 @@ func New(t *testing.T) *Fort {
 		}
 	})
 	f.Server = httptest.NewServer(mux)
+	f.issuer = f.URL
 	t.Cleanup(func() { f.CloseClientConnections(); f.Close() })
 	return f
+}
+
+// Secure moves the OIDC provider to https, which browser sign-in insists on. Clients
+// built after it, and programs started after it, trust its certificate.
+func (f *Fort) Secure(t *testing.T) {
+	f.Provider = httptest.NewTLSServer(f.Config.Handler)
+	t.Cleanup(func() { f.Provider.CloseClientConnections(); f.Provider.Close() })
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.Provider.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WORKFORT_CA_BUNDLE", ca)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issuer = f.Provider.URL
+}
+
+func (f *Fort) issuerURL() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.issuer
 }
 
 func (f *Fort) authed(w http.ResponseWriter, r *http.Request, body string) bool {
@@ -445,4 +493,11 @@ func (f *Fort) Exchanged() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.Exchanges
+}
+
+// SignedIn tells whether a Passport session goes on.
+func (f *Fort) SignedIn(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cookies[name]
 }

@@ -4,11 +4,13 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,5 +173,34 @@ func TestRedirectsAreTheCallers(t *testing.T) {
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil || resp.StatusCode != 302 || resp.Header.Get("Location") != "https://storage.example/file?sig=1" {
 		t.Errorf("the file must come from the storage itself: %+v %v", resp, err)
+	}
+}
+
+// TestReservedCookies: the sign-in service may set its own cookies, never Scope's.
+func TestReservedCookies(t *testing.T) {
+	sent := []string{
+		"better-auth.session_token=a; Path=/; HttpOnly", "workfort_session=x; Path=/", "__Host-workfort_session=x; Path=/; Secure",
+		"theme=workfort_session=1", " workfort_signin =x", "__Host-workfort_signin=; Max-Age=0", "=workfort_session=x", "workfort_session",
+		"__host-Workfort_Session=x", "workfort_session_2=b", "better-auth.session_data=c; Path=/",
+	}
+	want := []string{sent[0], sent[3], sent[9], sent[10]}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for _, c := range sent {
+			w.Header().Add("Set-Cookie", c)
+		}
+	}))
+	defer srv.Close()
+	for _, x := range []struct {
+		cookie bool
+		want   []string
+	}{{true, want}, {false, nil}} {
+		resp, perr := New(DefaultLimits).Do(context.Background(), "GET", domain.ProxyTarget{Base: srv.URL, Path: "/", SessionCookie: x.cookie}, nil, nil)
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		resp.Body.Close()
+		if got := resp.Header.Values("Set-Cookie"); !slices.Equal(got, x.want) {
+			t.Errorf("SessionCookie %v: %q, want %q", x.cookie, got, x.want)
+		}
 	}
 }
