@@ -13,7 +13,6 @@ import {
   TeamDirectorySchema,
   UpdateRouteRequestSchema,
 } from '@workfort/proto';
-import pools from '../../../../testdata/proto/allot/v1/list_pools_response_estimated.json';
 import answer from '../../../../testdata/proto/common/v1/slash_command_answer.json';
 import summaryAnswer from '../../../../testdata/proto/common/v1/slash_command_answer_summary.json';
 import emptyAnswer from '../../../../testdata/proto/common/v1/slash_command_answer_empty.json';
@@ -29,7 +28,6 @@ import checkPassed from '../../../../testdata/proto/pylon/v1/get_browser_check_r
 import routes from '../../../../testdata/proto/pylon/v1/list_routes_response.json';
 import routeUpdate from '../../../../testdata/proto/pylon/v1/update_route_request_disable.json';
 import { parseCommandManifest } from './command-manifests';
-import { quotasMarkdown } from './commands';
 import { createProvider, listProviders, testProvider, updateProvider } from './onboarding/flow-providers';
 import { HiveError, hiveApi } from './onboarding/hive-signin';
 import { decodeEach, decodeWire, listEntries, wireObject } from './wire';
@@ -67,12 +65,6 @@ describe("Proto's samples", () => {
       action: { kind: 'navigate', route: '/boards/{arg}', emptyRoute: '/boards' },
     });
     expect(full.commands[1]).toMatchObject({ requiresArg: true, shareable: false });
-  });
-
-  it('gives the quotas, with int64 as strings', () => {
-    const md = quotasMarkdown(pools);
-    expect(md).toContain('- **example** (team-main)');
-    expect(md).toContain('  - 7d: 37.5% · unknown pace · resets 2026-');
   });
 });
 

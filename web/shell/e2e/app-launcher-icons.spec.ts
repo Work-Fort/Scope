@@ -12,7 +12,7 @@ const app = (name: string, label: string, icon?: string) => ({
   name, label, route: `/${name}`, connected: true, ui: true, display: 'nav', ...(icon ? { icon } : {}),
 });
 const SERVICES = [
-  app('chat', 'Chat'),
+  app('chat', 'Chat', 'message-circle'),
   ...KEYS.map((key, i) => app(`app${i}`, key, key)),
   app('newer', 'Unknown key', 'no-such-icon'),
   app('older', 'No key'),

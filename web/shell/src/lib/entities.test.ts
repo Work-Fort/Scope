@@ -18,7 +18,9 @@ import { entityRoute, installEntityBridge, navigateEntity, resolveEntities } fro
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
 
-const svc = (name: string, connected = true) => ({ name, connected, enabled: true, ui: true });
+/** What the made-up services of these tests declare. */
+const DECLARED: Record<string, string[]> = { tasks: ['ta_', 'st_', 'tr_', 'bd_'], notes: ['nt_', 'iss_'] };
+const svc = (name: string, connected = true) => ({ name, connected, enabled: true, ui: true, entity_prefixes: DECLARED[name] });
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -43,7 +45,7 @@ let routes: Record<string, Handler>;
 
 beforeEach(() => {
   state.fort = 'home';
-  state.services = [svc('flow'), svc('hive')];
+  state.services = [svc('tasks'), svc('notes')];
   routes = {};
   fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
@@ -64,7 +66,7 @@ describe('installEntityBridge', () => {
   it('publishes window.__WORKFORT_ENTITIES__', () => {
     installEntityBridge();
     const bridge = window.__WORKFORT_ENTITIES__!;
-    expect(bridge.prefixes).toEqual(['wi_', 'doc_', 'stp_', 'trn_', 'ins_', 'mi_']);
+    expect(bridge.prefixes).toEqual(['ta_', 'st_', 'tr_', 'bd_', 'nt_', 'iss_']);
     expect(Object.isFrozen(bridge.prefixes)).toBe(true);
     expect(typeof bridge.resolve).toBe('function');
     expect(typeof bridge.navigate).toBe('function');
@@ -72,39 +74,39 @@ describe('installEntityBridge', () => {
 });
 
 describe('resolveEntities', () => {
-  it('resolves mi_ model issues via Hive alongside doc_ IDs', async () => {
-    const id = 'mi_0123456789abcdef';
-    const missing = 'mi_fedcba9876543210';
-    routes['/forts/home/api/hive/v1/refs'] = () =>
+  it('resolves iss_ model issues via Notes alongside nt_ IDs', async () => {
+    const id = 'iss_0123456789abcdef';
+    const missing = 'iss_fedcba9876543210';
+    routes['/forts/home/api/notes/v1/refs'] = () =>
       refsAnswer({
-        doc_1: { kind: 'doc', title: 'Doc', url: '/hive/docs/doc_1' },
-        [id]: { kind: 'model_issue', title: 'claude-x', subtitle: 'acct · 2 agents, 1 team', url: `/hive/model-issues/${id}` },
+        nt_1: { kind: 'doc', title: 'Doc', url: '/notes/docs/nt_1' },
+        [id]: { kind: 'model_issue', title: 'claude-x', subtitle: 'acct · 2 agents, 1 team', url: `/notes/model-issues/${id}` },
       });
-    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
-    const out = await resolveEntities(['wi_1', 'doc_1', id, missing]);
+    routes['/forts/home/api/tasks/v1/refs'] = echo('tasks');
+    const out = await resolveEntities(['ta_1', 'nt_1', id, missing]);
     expect(calls()).toEqual(
-      expect.arrayContaining([['/forts/home/api/hive/v1/refs', { ids: ['doc_1', id, missing] }]]),
+      expect.arrayContaining([['/forts/home/api/notes/v1/refs', { ids: ['nt_1', id, missing] }]]),
     );
-    expect(calls().filter(([u]) => u === '/forts/home/api/hive/v1/refs')).toHaveLength(1);
-    expect(out[id].route).toBe(`/forts/home/hive/model-issues/${id}`);
+    expect(calls().filter(([u]) => u === '/forts/home/api/notes/v1/refs')).toHaveLength(1);
+    expect(out[id].route).toBe(`/forts/home/notes/model-issues/${id}`);
     expect(out[id].title).toBe('claude-x');
     expect(out[id].subtitle).toBe('acct · 2 agents, 1 team');
     expect(out[missing]).toBeUndefined();
   });
 
   it('batches by owning service, dedupes and ignores unknown IDs', async () => {
-    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
-    routes['/forts/home/api/hive/v1/refs'] = echo('hive');
+    routes['/forts/home/api/tasks/v1/refs'] = echo('tasks');
+    routes['/forts/home/api/notes/v1/refs'] = echo('notes');
     const out = await resolveEntities([
-      'wi_1', 'stp_2', 'trn_3', 'doc_4', 'wi_1', 'zz_5', 'wi_', '', 42 as unknown as string,
+      'ta_1', 'st_2', 'tr_3', 'nt_4', 'ta_1', 'zz_5', 'ta_', '', 42 as unknown as string,
     ]);
-    expect(Object.keys(out).sort()).toEqual(['doc_4', 'stp_2', 'trn_3', 'wi_1']);
-    expect(out.wi_1).toEqual({ id: 'wi_1', kind: 'flow', title: 'T wi_1', route: '/forts/home/flow/x/wi_1' });
-    expect(out.doc_4.route).toBe('/forts/home/hive/x/doc_4');
+    expect(Object.keys(out).sort()).toEqual(['nt_4', 'st_2', 'ta_1', 'tr_3']);
+    expect(out.ta_1).toEqual({ id: 'ta_1', kind: 'tasks', title: 'T ta_1', route: '/forts/home/tasks/x/ta_1' });
+    expect(out.nt_4.route).toBe('/forts/home/notes/x/nt_4');
     expect(calls()).toEqual(
       expect.arrayContaining([
-        ['/forts/home/api/flow/v1/refs', { ids: ['wi_1', 'stp_2', 'trn_3'] }],
-        ['/forts/home/api/hive/v1/refs', { ids: ['doc_4'] }],
+        ['/forts/home/api/tasks/v1/refs', { ids: ['ta_1', 'st_2', 'tr_3'] }],
+        ['/forts/home/api/notes/v1/refs', { ids: ['nt_4'] }],
       ]),
     );
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -113,20 +115,20 @@ describe('resolveEntities', () => {
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
   });
 
-  it('resolves Flow instances in the Flow batch and keeps the board query', async () => {
-    const id = 'ins_f21c5e96';
-    const url = `/flow/work-items?view=board&instance_id=${id}`;
-    routes['/forts/home/api/flow/v1/refs'] = () =>
+  it('resolves Tasks instances in the Tasks batch and keeps the board query', async () => {
+    const id = 'bd_f21c5e96';
+    const url = `/tasks/work-items?view=board&instance_id=${id}`;
+    routes['/forts/home/api/tasks/v1/refs'] = () =>
       refsAnswer({
-        wi_1: { kind: 'work_item', title: 'One', url: '/flow/work-items/wi_1' },
+        ta_1: { kind: 'work_item', title: 'One', url: '/tasks/work-items/ta_1' },
         [id]: { kind: 'instance', title: 'scope-sdlc', url },
-        ins_2: { kind: 'instance', title: 'other', url: '/flow/work-items?view=board&instance_id=ins_2&project_id=prj_1' },
+        bd_2: { kind: 'instance', title: 'other', url: '/tasks/work-items?view=board&instance_id=bd_2&project_id=prj_1' },
       });
-    const out = await resolveEntities(['wi_1', id, 'ins_2', 'ins_']);
-    expect(calls()).toEqual([['/forts/home/api/flow/v1/refs', { ids: ['wi_1', id, 'ins_2'] }]]);
+    const out = await resolveEntities(['ta_1', id, 'bd_2', 'bd_']);
+    expect(calls()).toEqual([['/forts/home/api/tasks/v1/refs', { ids: ['ta_1', id, 'bd_2'] }]]);
     expect(out[id]).toEqual({ id, kind: 'instance', title: 'scope-sdlc', route: `/forts/home${url}` });
-    expect(out.ins_2.route).toBe(
-      '/forts/home/flow/work-items?view=board&instance_id=ins_2&project_id=prj_1',
+    expect(out.bd_2.route).toBe(
+      '/forts/home/tasks/work-items?view=board&instance_id=bd_2&project_id=prj_1',
     );
 
     const seen: unknown[] = [];
@@ -138,57 +140,57 @@ describe('resolveEntities', () => {
   });
 
   it('makes no request when no ID has a known prefix', async () => {
-    expect(await resolveEntities(['x_1', 'wi_', 'doc_'])).toEqual({});
+    expect(await resolveEntities(['x_1', 'ta_', 'nt_'])).toEqual({});
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('chunks more than 100 IDs per service', async () => {
-    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
-    const ids = Array.from({ length: 205 }, (_, i) => `wi_${i}`);
+    routes['/forts/home/api/tasks/v1/refs'] = echo('tasks');
+    const ids = Array.from({ length: 205 }, (_, i) => `ta_${i}`);
     const out = await resolveEntities(ids);
     expect(Object.keys(out)).toHaveLength(205);
     expect(calls().map(([, body]) => body.ids.length)).toEqual([100, 100, 5]);
   });
 
   it('skips missing and disconnected services without fetching', async () => {
-    state.services = [svc('flow'), svc('hive', false)];
-    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
-    const out = await resolveEntities(['wi_1', 'doc_1']);
-    expect(Object.keys(out)).toEqual(['wi_1']);
+    state.services = [svc('tasks'), svc('notes', false)];
+    routes['/forts/home/api/tasks/v1/refs'] = echo('tasks');
+    const out = await resolveEntities(['ta_1', 'nt_1']);
+    expect(Object.keys(out)).toEqual(['ta_1']);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    state.services = [svc('hive')];
+    state.services = [svc('notes')];
     fetchMock.mockClear();
-    expect(await resolveEntities(['wi_1'])).toEqual({});
+    expect(await resolveEntities(['ta_1'])).toEqual({});
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('isolates per-service failures', async () => {
-    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
+    routes['/forts/home/api/tasks/v1/refs'] = echo('tasks');
     for (const status of [500, 404, 403, 401]) {
-      routes['/forts/home/api/hive/v1/refs'] = () => json({ error: 'x' }, status);
-      const out = await resolveEntities(['wi_1', 'doc_1']);
-      expect(Object.keys(out)).toEqual(['wi_1']);
+      routes['/forts/home/api/notes/v1/refs'] = () => json({ error: 'x' }, status);
+      const out = await resolveEntities(['ta_1', 'nt_1']);
+      expect(Object.keys(out)).toEqual(['ta_1']);
     }
-    routes['/forts/home/api/hive/v1/refs'] = () => new Response('not json', { status: 200 });
-    expect(Object.keys(await resolveEntities(['wi_1', 'doc_1']))).toEqual(['wi_1']);
-    routes['/forts/home/api/hive/v1/refs'] = () => Promise.reject(new TypeError('network'));
-    expect(Object.keys(await resolveEntities(['wi_1', 'doc_1']))).toEqual(['wi_1']);
+    routes['/forts/home/api/notes/v1/refs'] = () => new Response('not json', { status: 200 });
+    expect(Object.keys(await resolveEntities(['ta_1', 'nt_1']))).toEqual(['ta_1']);
+    routes['/forts/home/api/notes/v1/refs'] = () => Promise.reject(new TypeError('network'));
+    expect(Object.keys(await resolveEntities(['ta_1', 'nt_1']))).toEqual(['ta_1']);
   });
 
   it('omits IDs the service leaves out (e.g. forbidden) and keeps optional fields', async () => {
-    routes['/forts/home/api/flow/v1/refs'] = () =>
+    routes['/forts/home/api/tasks/v1/refs'] = () =>
       refsAnswer({
-        wi_1: { kind: 'work_item', title: 'One', url: '/flow/work-items/wi_1?project_id=prj_1', status: 'open', subtitle: 'Sub', tone: 'info' },
-        wi_9: { kind: 'work_item', title: 'Not asked', url: '/flow/x' },
+        ta_1: { kind: 'work_item', title: 'One', url: '/tasks/work-items/ta_1?project_id=prj_1', status: 'open', subtitle: 'Sub', tone: 'info' },
+        ta_9: { kind: 'work_item', title: 'Not asked', url: '/tasks/x' },
       });
-    const out = await resolveEntities(['wi_1', 'wi_2']);
+    const out = await resolveEntities(['ta_1', 'ta_2']);
     expect(out).toEqual({
-      wi_1: {
-        id: 'wi_1',
+      ta_1: {
+        id: 'ta_1',
         kind: 'work_item',
         title: 'One',
-        route: '/forts/home/flow/work-items/wi_1?project_id=prj_1',
+        route: '/forts/home/tasks/work-items/ta_1?project_id=prj_1',
         status: 'open',
         subtitle: 'Sub',
         tone: 'info',
@@ -197,66 +199,66 @@ describe('resolveEntities', () => {
   });
 
   it('reads empty, null and missing fields the same, and skips only malformed entries', async () => {
-    // Raw JSON: Hive sends "" where Flow leaves the field out, and unknown fields are ignored.
-    routes['/forts/home/api/flow/v1/refs'] = () =>
+    // Raw JSON: Notes sends "" where Tasks leaves the field out, and unknown fields are ignored.
+    routes['/forts/home/api/tasks/v1/refs'] = () =>
       json({
         refs: {
-          wi_1: { id: 'wi_1', kind: 'work_item', title: 'One', url: '/flow/a', status: '', subtitle: null, future: 1 },
-          wi_2: { kind: 'work_item', title: 7, url: '/flow/b' },
-          wi_3: { kind: 'work_item', title: '', url: '/flow/c' },
-          wi_4: { title: 'No kind', url: '/flow/d' },
-          wi_5: 'nope',
-          wi_6: null,
+          ta_1: { id: 'ta_1', kind: 'work_item', title: 'One', url: '/tasks/a', status: '', subtitle: null, future: 1 },
+          ta_2: { kind: 'work_item', title: 7, url: '/tasks/b' },
+          ta_3: { kind: 'work_item', title: '', url: '/tasks/c' },
+          ta_4: { title: 'No kind', url: '/tasks/d' },
+          ta_5: 'nope',
+          ta_6: null,
         },
       });
-    expect(await resolveEntities(['wi_1', 'wi_2', 'wi_3', 'wi_4', 'wi_5', 'wi_6'])).toEqual({
-      wi_1: { id: 'wi_1', kind: 'work_item', title: 'One', route: '/forts/home/flow/a' },
+    expect(await resolveEntities(['ta_1', 'ta_2', 'ta_3', 'ta_4', 'ta_5', 'ta_6'])).toEqual({
+      ta_1: { id: 'ta_1', kind: 'work_item', title: 'One', route: '/forts/home/tasks/a' },
     });
   });
 
   it('drops refs with unsafe URLs', async () => {
-    routes['/forts/home/api/flow/v1/refs'] = () =>
+    routes['/forts/home/api/tasks/v1/refs'] = () =>
       refsAnswer({
-        wi_1: { kind: 'k', title: 't', url: 'https://evil.com/x' },
-        wi_2: { kind: 'k', title: 't', url: 'javascript:alert(1)' },
-        wi_3: { kind: 'k', title: 't', url: '//evil.com' },
-        wi_4: { kind: 'k', title: 't', url: '/forts/home/flow/a' },
+        ta_1: { kind: 'k', title: 't', url: 'https://evil.com/x' },
+        ta_2: { kind: 'k', title: 't', url: 'javascript:alert(1)' },
+        ta_3: { kind: 'k', title: 't', url: '//evil.com' },
+        ta_4: { kind: 'k', title: 't', url: '/forts/home/tasks/a' },
       });
-    const out = await resolveEntities(['wi_1', 'wi_2', 'wi_3', 'wi_4']);
-    expect(out).toEqual({ wi_4: { id: 'wi_4', kind: 'k', title: 't', route: '/forts/home/flow/a' } });
+    const out = await resolveEntities(['ta_1', 'ta_2', 'ta_3', 'ta_4']);
+    expect(out).toEqual({ ta_4: { id: 'ta_4', kind: 'k', title: 't', route: '/forts/home/tasks/a' } });
   });
 
   it('propagates an abort', async () => {
-    routes['/forts/home/api/flow/v1/refs'] = echo('flow');
+    routes['/forts/home/api/tasks/v1/refs'] = echo('tasks');
     const ctrl = new AbortController();
     ctrl.abort();
-    await expect(resolveEntities(['wi_1'], { signal: ctrl.signal })).rejects.toBeDefined();
+    await expect(resolveEntities(['ta_1'], { signal: ctrl.signal })).rejects.toBeDefined();
 
     const late = new AbortController();
-    routes['/forts/home/api/flow/v1/refs'] = () => {
+    routes['/forts/home/api/tasks/v1/refs'] = () => {
       late.abort();
       throw new DOMException('aborted', 'AbortError');
     };
-    await expect(resolveEntities(['wi_1'], { signal: late.signal })).rejects.toBeDefined();
+    await expect(resolveEntities(['ta_1'], { signal: late.signal })).rejects.toBeDefined();
   });
 
   it('resolves in an explicit other fort through its service list', async () => {
     state.services = [];
     routes['/forts/other/api/services'] = () =>
-      json({ fort: 'other', services: [{ name: 'flow', connected: true, ui: true }] });
-    routes['/forts/other/api/flow/v1/refs'] = echo('flow');
-    const out = await resolveEntities(['wi_1'], { fort: ' other ' });
-    expect(out.wi_1.route).toBe('/forts/other/flow/x/wi_1');
+      json({ fort: 'other', services: [{ name: 'tasks', connected: true, ui: true, entity_prefixes: ['ta_'] }] });
+    routes['/forts/other/api/tasks/v1/refs'] = echo('tasks');
+    const out = await resolveEntities(['ta_1'], { fort: ' other ' });
+    expect(out.ta_1.route).toBe('/forts/other/tasks/x/ta_1');
   });
 
   it('fails closed when the other fort service list errors', async () => {
-    const out = await resolveEntities(['wi_1'], { fort: 'gone' });
+    const out = await resolveEntities(['ta_1'], { fort: 'gone' });
     expect(out).toEqual({});
   });
 
   it('returns nothing without a fort', async () => {
     state.fort = '';
-    expect(await resolveEntities(['wi_1'])).toEqual({});
+    expect(await resolveEntities(['ta_1'])).toEqual({});
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -270,20 +272,23 @@ describe('declared entity prefixes', () => {
   const refs = (name: string) => `/forts/home/api/${name}/v1/refs`;
 
   beforeEach(() => {
-    for (const name of ['beacon', 'relay', 'flow', 'hive']) routes[refs(name)] = echo(name);
+    for (const name of ['beacon', 'relay', 'tasks', 'notes']) routes[refs(name)] = echo(name);
   });
 
-  it('asks the service that declares a prefix, next to services that declare none', async () => {
-    state.services = [svc('flow'), declares('beacon', ['zz_', 'y2_'])];
-    const out = await resolveEntities(['zz_1', 'y2_a_b', 'wi_1', 'qq_1', 'zz_']);
-    expect(Object.fromEntries(Object.entries(out).map(([id, e]) => [id, e.kind]))).toEqual({ zz_1: 'beacon', y2_a_b: 'beacon', wi_1: 'flow' });
-    expect(prefixes()).toEqual(['wi_', 'doc_', 'stp_', 'trn_', 'ins_', 'mi_', 'zz_', 'y2_']);
+  it('asks the service that declares a prefix', async () => {
+    state.services = [svc('tasks'), declares('beacon', ['zz_', 'y2_'])];
+    const out = await resolveEntities(['zz_1', 'y2_a_b', 'ta_1', 'qq_1', 'zz_']);
+    expect(Object.fromEntries(Object.entries(out).map(([id, e]) => [id, e.kind]))).toEqual({ zz_1: 'beacon', y2_a_b: 'beacon', ta_1: 'tasks' });
+    expect(prefixes()).toEqual(['ta_', 'st_', 'tr_', 'bd_', 'zz_', 'y2_']);
     expect(prefixes()).toBe(prefixes());
   });
 
-  it('lets a service declare the prefixes Scope already knows it by', async () => {
-    state.services = [declares('flow', ['wi_', 'stp_'])];
-    expect(Object.keys(await resolveEntities(['wi_1', 'stp_1', 'trn_1']))).toEqual(['wi_1', 'stp_1', 'trn_1']);
+  it('knows no prefix that nobody declares, whatever the services are called', async () => {
+    // Names and prefixes Scope once had built in.
+    state.services = [declares('flow', []), declares('hive', [])];
+    expect(prefixes()).toEqual([]);
+    expect(await resolveEntities(['wi_1', 'stp_1', 'trn_1', 'ins_1', 'doc_1', 'mi_1'])).toEqual({});
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -308,19 +313,10 @@ describe('declared entity prefixes', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("gives another service's claim on a known prefix no precedence", async () => {
-    state.services = [svc('flow', false), declares('beacon', ['wi_'])];
-    expect(await resolveEntities(['wi_1'])).toEqual({});
-    expect(prefixes()).not.toContain('wi_');
-    // Without that service in the fort there is only one claim.
-    state.services = [declares('beacon', ['wi_'])];
-    expect((await resolveEntities(['wi_1'])).wi_1.kind).toBe('beacon');
-  });
-
   it('ignores what project-hosted services claim, also as a collision', async () => {
     const hosted = declares('hosted', ['zz_', 'hh_'], { project_id: 'prj_1' });
-    state.services = [hosted, declares('beacon', ['zz_']), { ...svc('flow'), project_id: 'prj_1' }];
-    expect(Object.keys(await resolveEntities(['zz_1', 'hh_1', 'wi_1']))).toEqual(['zz_1']);
+    state.services = [hosted, declares('beacon', ['zz_']), { ...svc('tasks'), project_id: 'prj_1' }];
+    expect(Object.keys(await resolveEntities(['zz_1', 'hh_1', 'ta_1']))).toEqual(['zz_1']);
     expect(prefixes()).not.toContain('hh_');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -342,7 +338,7 @@ describe('declared entity prefixes', () => {
   });
 
   it('drops answers when the owner or the fort changed meanwhile', async () => {
-    const before = [svc('flow'), declares('beacon', ['zz_'])];
+    const before = [svc('tasks'), declares('beacon', ['zz_'])];
     const during = (change: () => void) => {
       state.fort = 'home';
       state.services = before;
@@ -350,9 +346,9 @@ describe('declared entity prefixes', () => {
         change();
         return echo('beacon')(url, init);
       };
-      return resolveEntities(['zz_1', 'wi_1']);
+      return resolveEntities(['zz_1', 'ta_1']);
     };
-    expect(Object.keys(await during(() => { state.services = [...before, declares('relay', ['zz_'])]; }))).toEqual(['wi_1']);
+    expect(Object.keys(await during(() => { state.services = [...before, declares('relay', ['zz_'])]; }))).toEqual(['ta_1']);
     expect(await during(() => { state.fort = 'other'; })).toEqual({});
   });
 });
