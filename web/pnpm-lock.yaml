@@ -38,8 +38,8 @@ importers:
         specifier: ^0.138.0
         version: 0.138.0
       '@workfort/ui':
-        specifier: 0.68.0
-        version: 0.68.0(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.74.0)(@voidable/ui@0.74.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)
+        specifier: 0.68.1
+        version: 0.68.1(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.74.0)(@voidable/ui@0.74.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)
       age-encryption:
         specifier: 0.3.1
         version: 0.3.1
@@ -962,12 +962,12 @@ packages:
   '@workfort/proto@0.138.0':
     resolution: {integrity: sha512-YAgis4+8S6FFpcgRSCwNFX5V+RthqIHRE6SZqaljgjhKDQrmPEf6aGR/wAw9c9ujtE01m4gIKVCghiEFx7UvCA==}
 
-  '@workfort/ui@0.68.0':
-    resolution: {integrity: sha512-slYtYHKbAYuuYedz0WWytDrzU/8LgQKCBCbqCOwMoNiSS0CyGIiRrMrofXUgEYQUhIdFw6M9LJ6kMTcNldnrrg==}
+  '@workfort/ui@0.68.1':
+    resolution: {integrity: sha512-yGnEmQmICt/set0VOME5XfYmfI8Yv4O1Baj8vl+eQNiZTIBICwaFhTSEJAaXOn8t5UgZu7ZqzAfp9fFyRYJLnA==}
     peerDependencies:
       '@solidjs/web': ^2.0.5
-      '@voidable/theme': ^0.73.0
-      '@voidable/ui': ^0.73.0
+      '@voidable/theme': '>=0.73.0 <1.0.0'
+      '@voidable/ui': '>=0.73.0 <1.0.0'
       lit: ^3.3.0
       solid-js: ^2.0.5
 
@@ -2604,7 +2604,7 @@ snapshots:
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 
-  '@workfort/ui@0.68.0(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.74.0)(@voidable/ui@0.74.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)':
+  '@workfort/ui@0.68.1(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.74.0)(@voidable/ui@0.74.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
       '@solidjs/web': 2.0.5(solid-js@2.0.5)

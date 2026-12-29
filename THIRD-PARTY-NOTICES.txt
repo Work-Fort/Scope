@@ -66,7 +66,7 @@ In the web interface:
   @voidable/ui 0.74.0
   @workfort/proto 0.137.0
   @workfort/proto 0.138.0
-  @workfort/ui 0.68.0
+  @workfort/ui 0.68.1
   age-encryption 0.3.1
   lit 3.3.2
   lit-element 4.2.2
@@ -1366,7 +1366,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-@workfort/ui 0.68.0
+@workfort/ui 0.68.1
 --------------------------------------------------------------------------------
 
 Apache License
