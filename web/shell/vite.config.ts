@@ -5,17 +5,7 @@ import solid from '@solidjs/vite-plugin';
 import UnoCSS from 'unocss/vite';
 import { federation } from '@module-federation/vite';
 import { buildInfoDefines, scopeVersion, shellLibraryVersions } from './build-info';
-
-/**
- * Grammars of @voidable/highlight that aren't under MIT, Apache-2.0 or BSD (its
- * THIRD-PARTY.txt): the app is built without them, and src/sudo/spans.ts never asks for them.
- * A <void-code> in one of those languages stays plain.
- */
-const leaveOutGrammars = (): Plugin => ({
-  name: 'leave-out-grammars',
-  enforce: 'pre',
-  load: (id) => (/\/(diff|html|toml|yaml)\.grammar\.js$/.test(id) ? 'export default null' : undefined),
-});
+import { leaveOutGrammars } from './leave-out-grammars';
 
 /** The licenses of what the programs contain, at /THIRD-PARTY-NOTICES.txt: so every program with the shell has them. */
 const thirdPartyNotices = (): Plugin => ({
