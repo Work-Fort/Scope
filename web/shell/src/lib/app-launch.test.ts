@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppLaunchError, checkedLaunchUrl, launchApp, launchService } from './app-launch';
+import { AppLaunchError, checkedLaunchUrl, launchService } from './app-launch';
 import { enterNative, leaveNative } from './native.fixture';
 
 vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
@@ -8,7 +8,6 @@ const DOMAIN = 'martianmoose.games';
 const PAGE = '/.well-known/workfort/app-launch/';
 const TICKET = 'aB3_-xY9';
 const URL_OK = `https://k7q2m9.${DOMAIN}${PAGE}#${TICKET}`;
-const BUILD = { projectId: 'prj_1', appId: 'app_1', digest: 'a'.repeat(64) };
 
 describe('checkedLaunchUrl', () => {
   it('takes one label under the app domain on https, and keeps the fragment', () => {
@@ -58,7 +57,7 @@ describe('checkedLaunchUrl', () => {
   });
 });
 
-describe('launchApp', () => {
+describe('launchService', () => {
   /** What happened, in order. */
   let log: string[];
   let tab: { closed: boolean; opener: unknown; document: Document; close: () => void };
@@ -75,7 +74,7 @@ describe('launchApp', () => {
   const refuse = (status: number, body: unknown) => () =>
     new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
   const failure = () =>
-    launchApp('home', BUILD, 'Moose Dash').then(
+    launchService('home', 'rte_1', 'Admin').then(
       () => 'started',
       (e) => (e as AppLaunchError).code,
     );
@@ -101,21 +100,21 @@ describe('launchApp', () => {
   });
 
   it('opens the tab in the click, then goes to the launch URL once', async () => {
-    const done = launchApp('my fort', BUILD, 'Moose <b>Dash</b>');
+    const done = launchService('my fort', 'rte_1', 'The <b>Admin</b>');
     expect(log[0]).toBe('tab');
     expect(tab.opener).toBeNull();
-    expect(tab.document.body.innerHTML).toContain('Moose &lt;b&gt;Dash');
+    expect(tab.document.body.innerHTML).toContain('The &lt;b&gt;Admin');
     await done;
     expect(log).toEqual(['tab', 'ask', `go noreferrer ${URL_OK}`]);
     expect(open).toHaveBeenCalledWith('about:blank', '_blank');
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('/forts/my%20fort/api/apps/launch');
-    expect(JSON.parse(String(init.body))).toEqual({ project_id: 'prj_1', app_id: 'app_1', digest: BUILD.digest });
+    expect(JSON.parse(String(init.body))).toEqual({ route_id: 'rte_1' });
   });
 
   it('asks for a new ticket every time', async () => {
-    await launchApp('home', BUILD, 'x');
-    await launchApp('home', BUILD, 'x');
+    await launchService('home', 'rte_1', 'x');
+    await launchService('home', 'rte_1', 'x');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -125,7 +124,7 @@ describe('launchApp', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('opens nothing when the player closed the tab', async () => {
+  it('opens nothing when the user closed the tab', async () => {
     answer = () => {
       tab.closed = true;
       return ok();
@@ -136,7 +135,7 @@ describe('launchApp', () => {
 
   it.each([
     ['no_access', refuse(404, { code: 'no_access' })],
-    ['build_not_available', refuse(409, { code: 'build_not_available' })],
+    ['upstream_unreachable', refuse(503, { code: 'upstream_unreachable' })],
     ['a_new_code', refuse(418, { code: 'a_new_code' })],
     ['session_expired', refuse(401, { code: 'session_expired' })],
     ['signed_out', refuse(401, { error: 'authentication required' })],
@@ -159,7 +158,7 @@ describe('launchApp', () => {
       JSON.stringify({ launch_url: [`https://a.${DOMAIN}/#${TICKET}`] }),
     ]) {
       answer = () => new Response(body);
-      const error = await launchApp('home', BUILD, 'x').catch((e) => e);
+      const error = await launchService('home', 'rte_1', 'x').catch((e) => e);
       expect(error).toBeInstanceOf(AppLaunchError);
       expect(`${error.message} ${error.stack} ${String(error.cause)}`).not.toContain(TICKET);
     }
@@ -170,7 +169,7 @@ describe('launchApp', () => {
     const invoke = vi.fn(async (_cmd: string, _args?: unknown) => undefined);
     enterNative(invoke);
     if (platform === 'Android') window.WorkFortAndroid = {} as typeof window.WorkFortAndroid;
-    await launchApp('home', BUILD, 'x');
+    await launchService('home', 'rte_1', 'x');
     expect(invoke).toHaveBeenCalledOnce();
     expect(invoke.mock.calls[0].slice(0, 2)).toEqual(['open_external_url', { url: URL_OK }]);
     expect(open).not.toHaveBeenCalled();
@@ -180,20 +179,10 @@ describe('launchApp', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  describe('launchService', () => {
+  describe('and the click', () => {
     const click = (isActive: boolean) =>
       Object.defineProperty(navigator, 'userActivation', { value: { isActive }, configurable: true });
     afterEach(() => { delete (navigator as { userActivation?: unknown }).userActivation; });
-
-    it('asks for the route alone, and cuts its tab off from WorkFort', async () => {
-      click(true);
-      await launchService('my fort', 'rte_1', 'Admin');
-      expect(tab.opener).toBeNull();
-      expect(log).toEqual(['tab', 'ask', `go noreferrer ${URL_OK}`]);
-      const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe('/forts/my%20fort/api/apps/launch');
-      expect(JSON.parse(String(init.body))).toEqual({ route_id: 'rte_1' });
-    });
 
     it('opens and asks nothing without a click', async () => {
       click(false);
@@ -204,15 +193,6 @@ describe('launchApp', () => {
       expect(await code()).toBe('no_click');
       expect(log).toEqual([]);
       expect(invoke).not.toHaveBeenCalled();
-    });
-
-    it.each([['desktop'], ['Android']])('uses the system browser, never a window of the app (%s)', async (platform) => {
-      const invoke = vi.fn(async (_cmd: string, _args?: unknown) => undefined);
-      enterNative(invoke);
-      if (platform === 'Android') window.WorkFortAndroid = {} as typeof window.WorkFortAndroid;
-      await launchService('home', 'rte_1', 'Admin');
-      expect(invoke.mock.calls.map((c) => c.slice(0, 2))).toEqual([['open_external_url', { url: URL_OK }]]);
-      expect(open).not.toHaveBeenCalled();
     });
   });
 });
