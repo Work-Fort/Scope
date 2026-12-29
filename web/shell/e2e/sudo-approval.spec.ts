@@ -253,6 +253,32 @@ const SCRIPTS: Record<string, { script: string; executable: string }> = {
   bash: { executable: '/usr/bin/bash', script: '#!/bin/bash\nset -euo pipefail\n# Move the logs\nif [ -d /srv/logs ]; then\n  rsync -a "/var/log/nginx/" /srv/logs/\nfi\n' },
   fish: { executable: '/usr/bin/fish', script: '#!/usr/bin/fish\n# Move the logs\nif test -d /srv/logs\n  rsync -a "/var/log/nginx/" /srv/logs/\nend\n' },
   python: { executable: '/usr/bin/env', script: '#!/usr/bin/env python3\n# Move the logs\nimport shutil\nif True:\n    shutil.move("/var/log/nginx", "/srv/logs")\n' },
+  heredocs: {
+    executable: '/usr/bin/bash',
+    script: `#!/bin/bash
+set -euo pipefail
+
+cat > /usr/local/bin/move-logs <<'PYEOF'
+#!/usr/bin/env python3
+# Move the logs
+import shutil
+
+def main() -> int:
+    shutil.move("/var/log/nginx", "/srv/logs")
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PYEOF
+
+cat > /etc/udev/rules.d/70-disk.rules <<'UDEVEOF'
+# The new disk
+SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="logs", MODE="0660"
+UDEVEOF
+
+if udevadm control --reload; then echo "reloaded"; fi # done
+`,
+  },
 };
 const token = (page: Page, kind: string) => page.locator(`[data-script] .void-tok-${kind}`);
 const commandToken = (page: Page, kind: string) => page.getByRole('region', { name: 'Command' }).locator(`.void-tok-${kind}`);
@@ -297,6 +323,17 @@ for (const [language, { script, executable }] of Object.entries(SCRIPTS)) {
   }
 }
 
+test('a heredoc has the colours of its language, or of a string, between those of the shell', async ({ page }) => {
+  const { script, executable } = SCRIPTS.heredocs;
+  await open(page, [request('a', { script, executable })], review('a'));
+  for (const [kind, text] of [
+    ['comment', '# Move the logs'], ['keyword', 'import'], ['keyword', 'def'], ['type', 'int'], ['number', '0'], ['string', '"/var/log/nginx"'],
+    ['string', '# The new disk'], ['string', 'SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="logs", MODE="0660"'],
+    ['function', 'cat'], ['keyword', 'then'], ['string', '"reloaded"'], ['comment', '# done'],
+  ]) await expect(token(page, kind).filter({ hasText: text }).first(), text).toBeVisible();
+  expect(await page.getByRole('region', { name: 'Script' }).evaluate((el) => el.textContent)).toBe(script);
+});
+
 test('a command has colours, which change nothing about what it shows', async ({ page }) => {
   const code = 'if true; then\n\techo "<img src=x onerror=window.__pwned=1> \u202egnp\u200b שלום" # note\r\nfi';
   await open(page, [request('a', { argv: ['/usr/bin/bash', '-c', code], executable: '/usr/bin/bash' })], review('a'));
@@ -323,9 +360,10 @@ const POLICIES = {
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 
 /** The window as it ships, under a host's policy and with the desktop's rule for what a request is for (`loopback.go`). */
-async function serveApproval(policy: string): Promise<{ origin: string; refused: string[]; workers: string[]; server: Server }> {
+async function serveApproval(policy: string): Promise<{ origin: string; refused: string[]; workers: string[]; scripts: string[]; server: Server }> {
   const refused: string[] = [];
   const workers: string[] = [];
+  const scripts: string[] = [];
   const server = createServer((req, res) => {
     const path = new URL(req.url!, 'http://localhost').pathname;
     const dest = String(req.headers['sec-fetch-dest']);
@@ -338,11 +376,12 @@ async function serveApproval(policy: string): Promise<{ origin: string; refused:
     }
     if (!asset && path !== '/sudo-approval.html' && path !== '/remoteEntry.js') return void res.writeHead(404).end();
     if (dest === 'worker') workers.push(path);
+    if (dest === 'script') scripts.push(path);
     res.setHeader('Content-Type', TYPES[extname(path)] ?? 'application/octet-stream');
     res.end(readFileSync(join(process.env.PRODUCTION_SHELL_DIR!, path)));
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  return { origin: `http://localhost:${(server.address() as AddressInfo).port}`, refused, workers, server };
+  return { origin: `http://localhost:${(server.address() as AddressInfo).port}`, refused, workers, scripts, server };
 }
 
 for (const [host, policy] of Object.entries(POLICIES)) {
@@ -382,6 +421,34 @@ for (const [host, policy] of Object.entries(POLICIES)) {
     }
   });
 }
+
+test('a heredoc whose grammar the app is built without looks like a string', async ({ page }) => {
+  const { origin, refused, scripts, server } = await serveApproval(POLICIES.desktop);
+  try {
+    const problems: string[] = [];
+    page.on('console', (m) => {
+      if (/sudo colours/i.test(m.text())) problems.push(m.text());
+    });
+    page.on('pageerror', (e) => problems.push(e.message));
+    const files = { yaml: 'port: 80', toml: 'port = 80', html: '<b>80</b>', patch: '+port 80', php: '<?php echo 80;', md: '# Port 80', rules: 'ATTR{port}=="80"' };
+    const python = `cat > /srv/a.py <<'EOF'\nimport sys # python\nEOF\n`;
+    const script = `#!/bin/bash\n${Object.entries(files).map(([ending, body]) => `cat > /srv/a.${ending} <<'EOF'\n${body}\nEOF\n`).join('')}${python}if true; then echo "text"; fi # note\n`;
+    await open(page, [request('a', { script, executable: '/usr/bin/bash' })], review('a'), 'dark', origin);
+    for (const body of Object.values(files)) await expect(token(page, 'string').filter({ hasText: body }), body).toHaveText(body);
+    await expect(token(page, 'keyword').filter({ hasText: 'import' })).toHaveCount(1);
+    await expect(token(page, 'comment').filter({ hasText: '# python' })).toHaveCount(1);
+    await expect(token(page, 'keyword').filter({ hasText: 'then' })).toHaveCount(1);
+    await expect(token(page, 'comment').filter({ hasText: '# note' })).toHaveCount(1);
+    expect(await page.getByRole('region', { name: 'Script' }).evaluate((el) => el.textContent)).toBe(script);
+    // From the app's own files.
+    for (const grammar of ['python', 'yaml', 'toml']) expect(scripts.some((path) => path.startsWith(`/assets/${grammar}.grammar-`)), grammar).toBe(true);
+    expect(refused).toEqual([]);
+    expect(problems).toEqual([]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
 
 test('colours change nothing about what a hostile script shows', async ({ page }) => {
   const script = '#!/bin/bash\necho "<img src=x onerror=window.__pwned=1> \u202egnp\u200b\u200b שלום" # <b>שלום</b>\r\n';

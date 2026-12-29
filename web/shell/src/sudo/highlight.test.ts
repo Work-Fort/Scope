@@ -55,6 +55,8 @@ describe('paint', () => {
     ['zsh', '#!/bin/zsh\nfor f in *(.); do print $f; done'],
     ['fish', '#!/usr/bin/fish\nfunction a --argument b\n  echo "$b" # c\nend\n'],
     ['python', '#!/usr/bin/python3\nimport os\ndef f(a: int) -> str:\n    """doc\u0007"""\n    return f"{a!r}"\n'],
+    ['bash', "#!/bin/bash\ncat > /srv/a <<'PYEOF'\n#!/usr/bin/env python3\n\nx = '\u202eשלום🙂\u200b\u200b'\t# note\r\nPYEOF\necho done\n"],
+    ['bash', "#!/bin/bash\ncat <<-PY\n\t\tprint('a')\n\n\tPY\ncat <<'PY'\n'''never closed\n"],
     ['bash', `#!/bin/bash\n${'\u200b'.repeat(500)}echo ${'x'.repeat(20_000)}\n${'echo "a" # b\n'.repeat(500)}`],
   ];
 
@@ -101,6 +103,50 @@ describe('paint', () => {
       expect(of('string'), language).toContain('text');
       expect(of('comment'), language).toContain('note');
     }
+  });
+
+  describe('a heredoc', () => {
+    /** Shell before and after a file that the script writes. */
+    const writes = (file: string, delimiter: string, body: string) =>
+      `#!/bin/bash\nif true; then echo "before"; fi # first\ncat > ${file} <<'${delimiter}'\n${body}${delimiter}\nif true; then echo "after"; fi # last\n`;
+    const painted = async (script: string) => {
+      const plain = blocks(script, 'text');
+      const pieces = paint(plain, (await spansOf(script, by('/usr/bin/bash')))!)!;
+      expect(shown(pieces)).toBe(shown(plain));
+      return pieces.flat().map(({ text, kind }) => [kind, text.trim()]);
+    };
+    const SHELL = [
+      ['keyword', 'if'], ['string', '"before"'], ['comment', '# first'],
+      ['keyword', 'fi'], ['string', '"after"'], ['comment', '# last'],
+    ];
+
+    it('has the colours of the Python in it, and the shell around it its own', async () => {
+      const body = '#!/usr/bin/env python3\n# Reads the sensor\nimport sys\n\ndef main() -> int:\n    print("ready")\n    return 0\n';
+      const pieces = await painted(writes('/usr/local/bin/tool', 'PYEOF', body));
+      for (const piece of [
+        ...SHELL,
+        ['comment', '# Reads the sensor'], ['keyword', 'import'], ['keyword', 'def'], ['function', 'main'],
+        ['type', 'int'], ['string', '"ready"'], ['keyword', 'return'], ['number', '0'],
+      ]) expect(pieces).toContainEqual(piece);
+    });
+
+    it('looks like a string when the app is without its grammar or its language is unknown', async () => {
+      const cases: [string, string, string][] = [
+        ['/etc/app.yaml', 'EOF', '# note\nport: 80\nname: "x"\n'],
+        ['/etc/app.toml', 'TOML', '# note\nport = 80\nname = "x"\n'],
+        ['/srv/index.html', 'EOF', '<!-- note -->\n<b class="x">80</b>\n'],
+        ['/srv/a.patch', 'EOF', '--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n'],
+        // Their grammars are there, but not those inside them.
+        ['/srv/index.php', 'EOF', '<?php echo "x"; // note ?>\n'],
+        ['/srv/a.md', 'EOF', '# Title\n\n**x** `y`\n'],
+        ['/etc/udev/rules.d/70-sensor.rules', 'UDEVEOF', '# note\nSUBSYSTEM=="usb", MODE="0660"\n'],
+      ];
+      for (const [file, delimiter, body] of cases) {
+        const pieces = await painted(writes(file, delimiter, body));
+        for (const piece of SHELL) expect(pieces, file).toContainEqual(piece);
+        for (const line of body.split('\n').filter(Boolean)) expect(pieces, file).toContainEqual(['string', line]);
+      }
+    });
   });
 
   it('leaves a script of very many pieces plain', async () => {

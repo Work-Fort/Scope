@@ -3,7 +3,7 @@
 import { detectLanguage, tokenize, type HighlightLanguage } from '@voidable/highlight/tokenize';
 import type { Program, Span } from './highlight';
 
-/** Those whose grammars `vite.config.ts` leaves out, by themselves or inside another. */
+/** Those whose grammars `leave-out-grammars.ts` leaves out, by themselves or inside another. */
 const LEFT_OUT: ReadonlySet<HighlightLanguage> = new Set(['diff', 'html', 'markdown', 'php', 'toml', 'yaml']);
 
 /** A text of more pieces stays plain: each becomes an element, and those of one line are all laid out at once. */
