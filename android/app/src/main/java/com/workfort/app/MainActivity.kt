@@ -53,6 +53,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var downloads: Downloads
     private lateinit var fullscreenVideo: FullscreenVideoHelper
     private lateinit var shellBack: ShellBackController
+    private val statusRefresh = ServiceStatusRefresh(object : ServiceStatusRefresh.Host {
+        override fun isServiceRunning() = SharkfinNotificationService.isRunning
+
+        override fun canPost() = SharkfinNotificationService.canPostNotifications(this@MainActivity)
+
+        override fun refreshStatus() = SharkfinNotificationService.refreshStatus(this@MainActivity)
+    })
     private var webView: WebView? = null
     private var isDarkSystemBars = true
     private var lastOpenMs = 0L
@@ -110,6 +117,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        statusRefresh.onResume()
         StorePush.resumed()
         val is24 = DateFormat.is24HourFormat(this)
         dispatch("workfort:hour-cycle", JSONObject().put("hourCycle", if (is24) "h23" else "h12").put("is24Hour", is24))
@@ -118,6 +126,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        statusRefresh.onPermissionResult(requestCode)
         dispatchState()
     }
 
