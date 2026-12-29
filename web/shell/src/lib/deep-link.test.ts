@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPendingDeepLink,
   listenOpenRoute,
@@ -8,6 +8,7 @@ import {
   openNotificationTarget,
   parseDeepLink,
   pendingDeepLink,
+  registerLinkServices,
 } from './deep-link';
 
 describe('parseDeepLink', () => {
@@ -128,30 +129,38 @@ describe('parseDeepLink', () => {
 });
 
 describe('notificationRoute', () => {
+  beforeEach(() => registerLinkServices(() => [{ name: 'alpha', route: '/alpha-app' }, { name: 'beta' }]));
+  afterEach(() => registerLinkServices(() => []));
+
   it('prefers an explicit route', () => {
-    expect(notificationRoute({ route: '/chat?channel=a', source_channel: 'b' })).toBe('/chat?channel=a');
+    expect(notificationRoute({ service: 'alpha', route: '/other?x=1', source_channel: 'b' })).toBe('/other?x=1');
   });
 
-  it('builds a chat route from the source channel and id', () => {
-    expect(notificationRoute({ service: 'sharkfin', source_channel: 'ops', source_id: 7 })).toBe(
-      '/chat?channel=ops&message_id=7',
+  it("falls back to the discovered service's route", () => {
+    expect(notificationRoute({ service: 'alpha' })).toBe('/alpha-app');
+    expect(notificationRoute({ service: 'alpha', route: '  ', source_id: 3 })).toBe('/alpha-app');
+  });
+
+  it('adds the source channel and message id, preferring the channel uuid', () => {
+    expect(notificationRoute({ service: 'alpha', source_channel: 'ops' })).toBe('/alpha-app?channel=ops');
+    expect(notificationRoute({ service: 'alpha', source_channel: 'ops', source_id: 7 })).toBe(
+      '/alpha-app?channel=ops&message_id=7',
     );
-    expect(notificationRoute({ source_channel: 'ops' })).toBe('/chat?channel=ops');
-  });
-
-  it('prefers the channel uuid over the name', () => {
     expect(
-      notificationRoute({ source_channel: 'ops', source_channel_uuid: 'u-ops', source_id: 7 }),
-    ).toBe('/chat?channel=u-ops&message_id=7');
+      notificationRoute({ service: 'alpha', source_channel: 'ops', source_channel_uuid: 'u-ops', source_id: 7 }),
+    ).toBe('/alpha-app?channel=u-ops&message_id=7');
   });
 
-  it('only builds a fallback for the chat service', () => {
-    expect(notificationRoute({ service: 'nexus', source_channel: 'ops', source_id: 1 })).toBeNull();
+  it('matches the service name exactly', () => {
+    for (const service of ['Alpha', 'alpha-app', 'alph', 'gamma']) {
+      expect(notificationRoute({ service, source_channel: 'ops', source_id: 1 })).toBeNull();
+    }
   });
 
   it('returns null when nothing is addressable', () => {
     expect(notificationRoute({})).toBeNull();
-    expect(notificationRoute({ route: '  ', source_id: 3 })).toBeNull();
+    expect(notificationRoute({ source_channel: 'ops', source_id: 3 })).toBeNull();
+    expect(notificationRoute({ service: 'beta', source_channel: 'ops' })).toBeNull();
   });
 });
 

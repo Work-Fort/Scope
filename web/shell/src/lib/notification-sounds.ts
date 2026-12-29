@@ -210,32 +210,19 @@ const modeListeners = new Set<(service: string, mode: AppSoundMode) => void>();
 const mutedSubscribers = new Set<MutedSubscriber>();
 let notifyingModes = false;
 
-/**
- * The names `service`'s setting may be stored under, preferred first: its
- * catalog name, then the chat app's other name (saved before the catalog
- * loaded, or in a fort that lists it differently).
- */
-function settingNames(service: string): string[] {
-  const name = canonicalService(service);
-  if (!CHAT_NAMES.includes(name)) return [name];
-  const listed = sources.services();
-  return [name, ...CHAT_NAMES.filter((n) => n !== name && !listed.some((s) => s.name === n))];
-}
-
 function readMode(all: ModeMap, service: string): AppSoundMode {
-  return settingNames(service).map((n) => all[n]).find(isMode) ?? 'app';
+  return Object.hasOwn(all, service) ? all[service] : 'app';
 }
 
-/** `all` with `service` set to `mode` under its catalog name only (`app` is the default, so not stored). */
+/** `all` with `service` set to `mode` (`app` is the default, so not stored). */
 function withMode(all: ModeMap, service: string, mode: AppSoundMode): ModeMap {
-  const names = settingNames(service);
   const next = { ...all };
-  for (const n of names) delete next[n];
-  if (mode !== 'app') next[names[0]] = mode;
+  delete next[service];
+  if (mode !== 'app') next[service] = mode;
   return next;
 }
 
-/** The sound mode of `service` (default `app`); `sharkfin` and `chat` share one. */
+/** The sound mode of `service` (default `app`). */
 export function appSoundMode(service: string): AppSoundMode {
   return readMode(modes(), service);
 }
@@ -257,8 +244,7 @@ export function setAppSoundMode(service: string, mode: AppSoundMode): void {
 
   notifyingModes = true;
   try {
-    const name = canonicalService(service);
-    for (const cb of [...modeListeners]) callSafely(() => cb(name, mode));
+    for (const cb of [...modeListeners]) callSafely(() => cb(service, mode));
     for (const sub of [...mutedSubscribers]) {
       // Read now, not before the loop: an earlier callback may have changed it again.
       const muted = isAppMuted(sub.service);
@@ -280,7 +266,7 @@ function callSafely(fn: () => void): void {
   }
 }
 
-/** Registers a listener for per-app mode changes, by catalog name (Android channel sync). */
+/** Registers a listener for per-app mode changes (Android channel sync). */
 export function onAppSoundModeChange(cb: (service: string, mode: AppSoundMode) => void): () => void {
   modeListeners.add(cb);
   return () => modeListeners.delete(cb);
@@ -329,26 +315,9 @@ export function registerSoundSources(next: Partial<SoundSources>): void {
   sources = { ...sources, ...next };
 }
 
-/** Names the chat app (Sharkfin) may be delivered or listed under. */
-const CHAT_NAMES = ['sharkfin', 'chat'];
-
-/**
- * The catalog entry of `service`. Chat notifications are tagged `sharkfin`
- * while a fort may list the app as `chat` (and vice versa).
- */
+/** The catalog entry with exactly the name `service`. */
 function findService(service: string): SoundService | undefined {
-  const list = sources.services();
-  const exact = list.find((s) => s.name === service);
-  if (exact || !CHAT_NAMES.includes(service)) return exact;
-  return list.find((s) => CHAT_NAMES.includes(s.name));
-}
-
-/**
- * The catalog name of `service` (so `sharkfin` and `chat` share one setting
- * and one cooldown), or `service` itself when the catalog does not list it.
- */
-export function canonicalService(service: string): string {
-  return findService(service)?.name ?? service;
+  return sources.services().find((s) => s.name === service);
 }
 
 /** The validated sound map of `service` in the current fort. */
@@ -549,7 +518,7 @@ export async function playNotificationSound(req: SoundRequest, now: () => number
   const key = resolveSoundKey(req.sound, req.urgency, soundsFor(req.service));
   if (!key && !req.builtin) return 'system';
   // A chat message moments ago must not swallow a critical alert.
-  const cooldownKey = canonicalService(req.service) + (req.urgency === 'critical' ? '\u0000critical' : '');
+  const cooldownKey = req.service + (req.urgency === 'critical' ? '\u0000critical' : '');
   if (!req.preview) {
     const last = lastPlayed.get(cooldownKey);
     if (last !== undefined && now() - last < SOUND_COOLDOWN_MS) return 'muted';

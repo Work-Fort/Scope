@@ -84,7 +84,7 @@ async function syncNow(b: AndroidSoundBridge, services: readonly (SoundService &
     if (Object.keys(declared).length === 0 && appSoundMode(svc.name) === 'app' && stored === '') continue;
     const source = soundSource(svc);
     if (stored === source) {
-      // The mode may have been set under the chat app's other name, before the catalog loaded.
+      // Android may not have this mode yet: it is the first sync since this page loaded.
       const mode = appSoundMode(svc.name);
       if (sentModes.get(svc.name) !== mode) sendMode(b, svc.name, mode);
       continue;

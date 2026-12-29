@@ -14,7 +14,7 @@ import { watchCriticalAlerts } from './critical-alerts';
 let id = 100;
 const arrive = (urgency: 'critical' | 'active' = 'critical') => {
   id += 1;
-  addNotification({ id, service: 'sharkfin', title: `n${id}`, urgency, read: false, created_at: '' });
+  addNotification({ id, service: 'chat', title: `n${id}`, urgency, read: false, created_at: '' });
   flush();
   return id;
 };
@@ -61,7 +61,7 @@ describe('watchCriticalAlerts', () => {
 
   it('is not postponed by other notifications, read updates or a reloaded list', async () => {
     const first = arrive();
-    const row = { id: first, service: 'sharkfin', title: 'x', urgency: 'critical', read: false, created_at: '' };
+    const row = { id: first, service: 'chat', title: 'x', urgency: 'critical', read: false, created_at: '' };
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Promise.resolve(Response.json({ notifications: [row], unread: 1, critical: [row] }))),
