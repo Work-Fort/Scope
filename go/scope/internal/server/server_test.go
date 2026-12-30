@@ -213,6 +213,14 @@ func TestMetricsAddr(t *testing.T) {
 	}
 }
 
+// found is a look at a fort that is over.
+type found struct {
+	Discovery
+	services []domain.TrackedService
+}
+
+func (f found) Services() []domain.TrackedService { return f.services }
+
 // TestServiceNames: a service that is down isn't taken for one that the fort doesn't have.
 func TestServiceNames(t *testing.T) {
 	_, _, s := setup(t)
@@ -225,7 +233,7 @@ func TestServiceNames(t *testing.T) {
 		flow    domain.TrackedService
 		streams int
 	}{{up, 1}, {down, 0}} {
-		s.state(s.main()).Set([]domain.TrackedService{c.flow, hosted})
+		s.state(s.main()).Discovery = found{services: []domain.TrackedService{c.flow, hosted}}
 		if got := s.NotificationServices(ctx, s.main()); got == nil || len(got) != c.streams {
 			t.Errorf("streams: %v", got)
 		}
