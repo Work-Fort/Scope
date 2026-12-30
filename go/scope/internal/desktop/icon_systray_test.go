@@ -24,7 +24,7 @@ func TestTheIconOnTheBus(t *testing.T) {
 	if err := i.start(func(id string) { chosen <- id }, nil); err != nil {
 		t.Fatal(err)
 	}
-	s := menuState{bridge: &BridgeStatus{Enabled: true, Phones: []Phone{{LocalID: "a", Label: "sdk_phone: not lent", Shared: true}}}}
+	s := menuState{bridge: &BridgeStatus{Enabled: true, Phones: []Phone{{LocalID: "a", Label: "sdk_phone: ready", Shared: true}}}}
 	const menuPath = "/StatusNotifierItem/menu"
 	labels := func() (all []string, ids map[string]int32) {
 		ids = map[string]int32{}
@@ -50,7 +50,7 @@ func TestTheIconOnTheBus(t *testing.T) {
 	}
 	i.render(s.menu())
 	got, before := labels()
-	if want := "[Show WorkFort Not signed in to a fort sdk__phone: not lent Lend to… Turn Off Device Bridge Open Settings… Reload window Quit WorkFort]"; fmt.Sprint(got) != want {
+	if want := "[Show WorkFort Not signed in to a fort sdk__phone: ready Edit access… Turn Off Device Bridge Open Settings… Reload window Quit WorkFort]"; fmt.Sprint(got) != want {
 		t.Errorf("got  %v\nwant %v", got, want)
 	}
 	s.visible = true
@@ -64,8 +64,8 @@ func TestTheIconOnTheBus(t *testing.T) {
 	if len(got) != 9 || got[5] != "Update available (v2.0.0)…" {
 		t.Errorf("%q", got)
 	}
-	bus.Call(menuPath, "com.canonical.dbusmenu", "Event", ids["Lend to…"], "clicked", dbus.MakeVariant(""), uint32(0))
-	if id := <-chosen; id != "tray-phone:lend:a" {
+	bus.Call(menuPath, "com.canonical.dbusmenu", "Event", ids["Edit access…"], "clicked", dbus.MakeVariant(""), uint32(0))
+	if id := <-chosen; id != "tray-phone:access:a" {
 		t.Error(id)
 	}
 	i.stop()

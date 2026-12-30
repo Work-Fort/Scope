@@ -57,12 +57,12 @@ type Window interface {
 	Reload() error
 }
 
-// Bridge lends attached phones.
+// Bridge shares attached phones.
 type Bridge interface {
 	TrayStatus() BridgeStatus
 	SetEnabled(bool) error
-	TakeBack(ctx context.Context, localID string) error
-	Extend(ctx context.Context, localID string, by time.Duration) error
+	// Disconnect ends the use of a phone at once.
+	Disconnect(ctx context.Context, localID string) error
 }
 
 // Options of a Desktop. ConfigDir, DataDir, Window, Emit and Quit are required.
@@ -191,7 +191,7 @@ func (d *Desktop) state() menuState {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s.loanMinutes, s.update, s.restart = d.prefs.LoanMinutes, d.update, d.restart
+	s.update, s.restart = d.update, d.restart
 	s.sudo, s.sudoOpen = d.sudo, d.open
 	return s
 }
@@ -316,16 +316,15 @@ func (d *Desktop) selected(id string) {
 
 // phoneRequest is the detail of phoneRequestEvent.
 type phoneRequest struct {
-	Action  string `json:"action"` // lend, extend or failed
-	LocalID string `json:"local_id,omitempty"`
+	Action  string `json:"action"` // failed
 	Message string `json:"message,omitempty"`
 }
 
-// phone: Lend to… and Extend… go on in the window; the others work here, also
+// phone: who may use it is changed in Settings; disconnecting works here, also
 // while the window is hidden.
 func (d *Desktop) phone(action, localID string) {
-	if action == phoneLend || action == phoneExtend {
-		d.ask(phoneRequest{Action: action, LocalID: localID})
+	if action == phoneAccess {
+		d.selected(menuSettings)
 		return
 	}
 	if d.o.Bridge == nil {
@@ -334,35 +333,20 @@ func (d *Desktop) phone(action, localID string) {
 	// Read now: the phone may have changed since the menu was drawn.
 	phones := d.o.Bridge.TrayStatus().Phones
 	i := slices.IndexFunc(phones, func(p Phone) bool { return p.LocalID == localID })
-	if i < 0 || !phones[i].Lent {
+	if i < 0 || !phones[i].InUse {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), phoneTimeout)
 	defer cancel()
-	var err error
-	what := "take back"
-	if action == phoneTakeBack {
-		err = d.o.Bridge.TakeBack(ctx, localID)
-	} else {
-		what = "extend the loan of"
-		d.mu.Lock()
-		by := time.Duration(d.prefs.LoanMinutes) * time.Minute
-		d.mu.Unlock()
-		err = d.o.Bridge.Extend(ctx, localID, by)
-	}
-	if err != nil {
-		d.ask(phoneRequest{Action: "failed", Message: fmt.Sprintf("Could not %s %s. %v", what, phones[i].Name, err)})
+	if err := d.o.Bridge.Disconnect(ctx, localID); err != nil {
+		d.ShowMain()
+		d.o.Emit(phoneRequestEvent, phoneRequest{Action: "failed", Message: fmt.Sprintf("Could not disconnect %s. %v", phones[i].Name, err)})
 	}
 	d.Refresh()
 }
 
-func (d *Desktop) ask(r phoneRequest) {
-	d.ShowMain()
-	d.o.Emit(phoneRequestEvent, r)
-}
-
 // Commands are what the page may call; Invoke answers them.
-var Commands = []string{"desktop_prefs_get", "desktop_prefs_set", "set_default_loan_minutes",
+var Commands = []string{"desktop_prefs_get", "desktop_prefs_set",
 	"get_log_file", "get_last_location", "set_last_location"}
 
 // prefsView is what Settings > General shows.
@@ -377,7 +361,6 @@ type prefsView struct {
 func (d *Desktop) Invoke(_ context.Context, command string, args json.RawMessage) (any, error) {
 	var in struct {
 		CloseToTray *bool           `json:"closeToTray"`
-		Minutes     *uint32         `json:"minutes"`
 		Location    json.RawMessage `json:"location"`
 	}
 	if err := kit.Decode(args, &in); err != nil {
@@ -393,14 +376,6 @@ func (d *Desktop) Invoke(_ context.Context, command string, args json.RawMessage
 			return nil, errors.New("closeToTray is missing")
 		}
 		return nil, d.changePrefs(func(p *Prefs) { p.CloseToTray = *in.CloseToTray })
-	case "set_default_loan_minutes":
-		if in.Minutes == nil {
-			return nil, errors.New("minutes is missing")
-		}
-		if extendLabel(*in.Minutes) == "" {
-			return nil, fmt.Errorf("%d minutes is not a loan duration", *in.Minutes)
-		}
-		return nil, d.changePrefs(func(p *Prefs) { p.LoanMinutes = *in.Minutes })
 	case "get_log_file":
 		if d.o.LogFile == "" {
 			return nil, nil
