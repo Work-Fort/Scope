@@ -67,12 +67,40 @@ func openCloseReason(err error) CloseReason {
 
 const busyText = "Another program is using this phone (for example adb on this computer). Close it to share the phone."
 
+// Holder is the program that has a phone; the zero Holder is an unknown one.
+type Holder struct {
+	Name string
+	PID  int
+}
+
+func (h Holder) busyText() string {
+	if h == (Holder{}) {
+		return busyText
+	}
+	return fmt.Sprintf("%s (PID %d) is using this phone. Close it to share the phone.", h.Name, h.PID)
+}
+
+// heldError is an ErrHeld that knows the program.
+type heldError struct {
+	error
+	by Holder
+}
+
+func (e *heldError) Unwrap() error { return e.error }
+func (e *heldError) Error() string {
+	return fmt.Sprintf("%v: %s (PID %d)", e.error, e.by.Name, e.by.PID)
+}
+
 // openErrorText is for the phone's row. On Linux a refused permission almost
 // always means that the udev rules for Android are missing.
 func openErrorText(err error) string {
 	switch {
 	case errors.Is(err, ErrHeld):
-		return busyText
+		var by Holder
+		if held, ok := errors.AsType[*heldError](err); ok {
+			by = held.by
+		}
+		return by.busyText()
 	case runtime.GOOS == "linux" && errors.Is(err, fs.ErrPermission):
 		return "Can't open the phone: permission denied (Android udev rules missing?)"
 	}
@@ -108,8 +136,9 @@ type Transport interface {
 	// Open claims a phone for a fresh session.
 	Open(ctx context.Context, localID string) (Link, error)
 	// HeldByOther tells whether another program has the phone, without claiming
-	// it; known is false where that can't be told.
-	HeldByOther(localID string) (held, known bool)
+	// it; known is false where that can't be told. by is the program, if held and
+	// it can be found.
+	HeldByOther(localID string) (by Holder, held, known bool)
 }
 
 // releaseGrace is how long after our last link a phone may still look claimed.
@@ -232,15 +261,15 @@ func (e *exclusive) ours(id string) bool {
 
 // HeldByOther checks for our own claim, which looks the same from outside, on
 // both sides, as a link may open or end during the check.
-func (e *exclusive) HeldByOther(id string) (held, known bool) {
+func (e *exclusive) HeldByOther(id string) (by Holder, held, known bool) {
 	if e.ours(id) {
-		return false, false
+		return Holder{}, false, false
 	}
-	held, known = e.Transport.HeldByOther(id)
+	by, held, known = e.Transport.HeldByOther(id)
 	if e.ours(id) {
-		return false, false
+		return Holder{}, false, false
 	}
-	return held, known
+	return by, held, known
 }
 
 // openDevice gives up after timeout.

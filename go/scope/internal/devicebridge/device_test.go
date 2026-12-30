@@ -47,6 +47,7 @@ type fakeTransport struct {
 	listError error
 	openError error
 	held      bool
+	by        Holder
 	canTell   bool
 	stall     bool
 	// queue is the room for bytes to a phone.
@@ -80,7 +81,11 @@ func (f *fakeTransport) Open(ctx context.Context, id string) (Link, error) {
 	case f.openError != nil:
 		return nil, f.openError
 	case f.held:
-		return nil, fmt.Errorf("claim ADB interface: %w", ErrHeld)
+		err := fmt.Errorf("claim ADB interface: %w", ErrHeld)
+		if f.by != (Holder{}) {
+			err = &heldError{err, f.by}
+		}
+		return nil, err
 	case f.stall:
 		f.mu.Unlock()
 		f.stalled <- struct{}{}
@@ -93,10 +98,13 @@ func (f *fakeTransport) Open(ctx context.Context, id string) (Link, error) {
 	return p, nil
 }
 
-func (f *fakeTransport) HeldByOther(string) (held, known bool) {
+func (f *fakeTransport) HeldByOther(string) (by Holder, held, known bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.held && f.canTell, f.canTell
+	if !f.held || !f.canTell {
+		return Holder{}, false, f.canTell
+	}
+	return f.by, true, true
 }
 
 func pixel(serial string) LocalDevice {
@@ -138,11 +146,20 @@ func deviceRow(lessee string, registered bool) DeviceStatus {
 	return d
 }
 
+const adbBusyText = "adb (PID 2034697) is using this phone. Close it to share the phone."
+
 func TestOpenErrors(t *testing.T) {
 	held := fmt.Errorf("claim ADB interface: %w", ErrHeld)
 	denied := fmt.Errorf("open: %w", fs.ErrPermission)
 	if openErrorText(held) != busyText || openCloseReason(held) != Busy {
 		t.Error("a phone held by another program does not read as busy")
+	}
+	named := &heldError{held, Holder{"adb", 2034697}}
+	if got := openErrorText(fmt.Errorf("open: %w", named)); got != adbBusyText || openCloseReason(named) != Busy {
+		t.Errorf("got %q", got)
+	}
+	if got := named.Error(); got != "claim ADB interface: another program holds the device: adb (PID 2034697)" {
+		t.Errorf("the log gets %q", got)
 	}
 	// Our own other stream: busy for the lessee, but no program to close.
 	if openErrorText(ErrInUse) == busyText || openCloseReason(ErrInUse) != Busy {
@@ -188,23 +205,23 @@ func TestOurOwnClaimIsNotAnotherProgram(t *testing.T) {
 	fake := newFake(pixel("A"))
 	fake.canTell = true
 	e := newExclusive(fake)
-	if held, known := e.HeldByOther("usb:A"); held || !known {
+	if _, held, known := e.HeldByOther("usb:A"); held || !known {
 		t.Fatal("a free phone")
 	}
 	link, _ := e.Open(t.Context(), "usb:A")
 	fake.set(func() { fake.held = true })
-	if _, known := e.HeldByOther("usb:A"); known {
+	if _, _, known := e.HeldByOther("usb:A"); known {
 		t.Fatal("our claim was reported")
 	}
 	link.Close()
-	if _, known := e.HeldByOther("usb:A"); known {
+	if _, _, known := e.HeldByOther("usb:A"); known {
 		t.Fatal("our claim was reported while USB lets go")
 	}
 	eventually(t, "released", func() bool { e.mu.Lock(); defer e.mu.Unlock(); return e.claims["usb:A"] == nil })
 	e.mu.Lock()
 	clear(e.released)
 	e.mu.Unlock()
-	if held, known := e.HeldByOther("usb:A"); !held || !known {
+	if _, held, known := e.HeldByOther("usb:A"); !held || !known {
 		t.Fatal("another program was not reported")
 	}
 }
@@ -244,13 +261,19 @@ func TestErrorsStayUntilAnswerUnplugOrSwitch(t *testing.T) {
 	attach()
 	want("", false)
 
-	s.setHeld("usb:A", true)
+	s.setHeld("usb:A", Holder{}, true)
 	want(busyText, true)
-	s.setHeld("usb:A", false)
+	s.setHeld("usb:A", Holder{"adb", 2034697}, true)
+	want(adbBusyText, true)
+	s.setHeld("usb:A", Holder{}, false)
+	want("", false)
+	s.setOpenError("usb:A", &heldError{ErrHeld, Holder{"adb", 2034697}})
+	want(adbBusyText, true)
+	s.setHeld("usb:A", Holder{}, false)
 	want("", false)
 
 	s.setError("usb:A", "stalled")
-	s.setHeld("usb:A", false)
+	s.setHeld("usb:A", Holder{}, false)
 	attach()
 	want("stalled", false)
 	s.clearError("usb:A")

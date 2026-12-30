@@ -5,6 +5,7 @@ package devicebridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -131,6 +132,13 @@ func TraySummary(s Status) string {
 	return "Device bridge: off"
 }
 
+// phoneError is why a phone can't be used.
+type phoneError struct {
+	text string
+	// busy: another program has the phone.
+	busy bool
+}
+
 // shared is the status, the kill switch and the announcement of changes.
 type shared struct {
 	// order keeps announcements in the order of the changes.
@@ -140,7 +148,7 @@ type shared struct {
 	mu     sync.Mutex
 	status Status
 	// errors by local ID: the status's list is rebuilt on every poll.
-	errors map[string]string
+	errors map[string]phoneError
 	// local counts the local bridge's streams by local ID, for the same reason. An
 	// old stream may still be ending when the next one starts.
 	local map[string]int
@@ -152,7 +160,7 @@ type shared struct {
 }
 
 func newShared(enabled bool, notify func(Status)) *shared {
-	s := &shared{notify: notify, errors: map[string]string{}, local: map[string]int{}, changed: make(chan struct{})}
+	s := &shared{notify: notify, errors: map[string]phoneError{}, local: map[string]int{}, changed: make(chan struct{})}
 	s.status = Status{Enabled: enabled, Connection: Connecting, Devices: []DeviceStatus{}}
 	s.on, s.off = context.WithCancel(context.Background())
 	if !enabled {
@@ -199,7 +207,11 @@ func (s *shared) setEnabled(enabled bool) {
 }
 
 func (s *shared) setError(id, text string) {
-	s.change(func(*Status) { s.errors[id] = text })
+	s.change(func(*Status) { s.errors[id] = phoneError{text: text} })
+}
+
+func (s *shared) setOpenError(id string, err error) {
+	s.change(func(*Status) { s.errors[id] = phoneError{openErrorText(err), errors.Is(err, ErrHeld)} })
 }
 
 // clearError runs for every chunk from a phone, so it checks cheaply first.
@@ -213,11 +225,11 @@ func (s *shared) clearError(id string) {
 }
 
 // setHeld leaves other errors alone when the phone is not held.
-func (s *shared) setHeld(id string, held bool) {
+func (s *shared) setHeld(id string, by Holder, held bool) {
 	s.change(func(*Status) {
 		if held {
-			s.errors[id] = busyText
-		} else if s.errors[id] == busyText {
+			s.errors[id] = phoneError{by.busyText(), true}
+		} else if s.errors[id].busy {
 			delete(s.errors, id)
 		}
 	})
@@ -269,11 +281,11 @@ func (s *shared) settle() {
 		}
 		d.Streaming = d.tunneled || st.Enabled && s.local[d.LocalID] > 0
 		d.LastError, d.Busy = nil, false
-		if text, ok := s.errors[d.LocalID]; ok {
-			d.LastError, d.Busy = &text, text == busyText
+		if e, ok := s.errors[d.LocalID]; ok {
+			d.LastError, d.Busy = &e.text, e.busy
 		}
 	}
-	maps.DeleteFunc(s.errors, func(id, _ string) bool { return !attached[id] })
+	maps.DeleteFunc(s.errors, func(id string, _ phoneError) bool { return !attached[id] })
 }
 
 // readEnabled is true without a readable file: the bridge is on by default.

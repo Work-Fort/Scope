@@ -147,7 +147,7 @@ func (*USB) List() ([]LocalDevice, error) {
 
 // HeldByOther can't tell: only opening the phone would, and that could take it
 // from a program that is just starting to use it.
-func (*USB) HeldByOther(string) (held, known bool) { return false, false }
+func (*USB) HeldByOther(string) (by Holder, held, known bool) { return Holder{}, false, false }
 
 func openError(step string, err error) error {
 	switch {

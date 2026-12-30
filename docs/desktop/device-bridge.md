@@ -122,7 +122,12 @@ off, and in the log file with the USB endpoint and the exact error:
   is marked before anyone leases it, and the message goes away once the program
   lets go. On macOS and Windows it appears when a stream can't open the phone,
   and goes away when a later one can. Nexus gets the same mark (`busy` on the
-  device in `register`).
+  device in `register`). On Linux the message names the program when Scope can
+  find it, such as "adb (PID 2034697) is using this phone. Close it to share the
+  phone.": it looks in `/proc/<pid>/fd` for who has the phone's device file open.
+  It can't see programs of other users, such as root. When several programs have
+  the file open, adb is named, or nobody if adb isn't one of them. Nexus does not
+  get the name.
 - "Can't open the phone: ...": opening or claiming the USB interface failed. On
   Linux, "permission denied" means the udev rules below are missing.
 - "Lost the connection to the phone: ...": the interface opened, but a USB
