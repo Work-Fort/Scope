@@ -75,6 +75,8 @@ export interface MobileServiceStatus {
   lastError: string | null;
   batteryOptimizationIgnored: boolean;
   notificationsGranted: boolean;
+  /** The push relay or a fort still has to be told that this phone is signed out there. */
+  pushDisconnecting?: boolean;
   muted?: boolean;
   quietHoursEnabled?: boolean;
   suppressedNow?: boolean;
@@ -109,6 +111,8 @@ interface WorkFortAndroidBridge {
   dismissCriticalNotification?(service: string, sourceId: string): void;
   requestBatteryOptimizationExemption(): void;
   requestNotificationPermission(): void;
+  /** Tries now what `pushDisconnecting` waits for. */
+  retryPushDisconnect?(): void;
   setSystemBarTheme(isDark: boolean): void;
   is24HourFormat?(): boolean;
   consumePendingCallbackUrl(): string;
@@ -978,6 +982,10 @@ export function requestBatteryExemption(): void {
 
 export function requestNotificationPermission(): void {
   window.WorkFortAndroid?.requestNotificationPermission();
+}
+
+export function retryPushDisconnect(): void {
+  window.WorkFortAndroid?.retryPushDisconnect?.();
 }
 
 export function setAndroidSystemBarTheme(isDark: boolean): void {

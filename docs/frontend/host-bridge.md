@@ -104,6 +104,7 @@ The Android app (`android/`) has more. They are for `web/shell/src/lib/android-h
 | `android_hardware_key_status` | `id` | one word |
 | `android_notification_preferences_set` | `preferences` | the new state |
 | `android_notification_permission`, `android_battery_exemption` | | `null`; Android asks the user |
+| `android_push_retry` | | `null`; tries now to end the push grants for which `status.pushDisconnecting` is `true`. A `workfort:android-state` follows |
 | `android_critical_dismiss` | `service`, `sourceId` | `null` |
 | `android_sounds_set` | `service`, `sounds` | whether they were stored |
 | `android_sound_mode` | `service`, `mode` | `null` |
@@ -138,7 +139,7 @@ Native code dispatches these on `window` as a `CustomEvent`:
 | `workfort:open-route` | the route | the user clicked a notification |
 | `workfort:hour-cycle` | `{ hourCycle, is24Hour }` | the system's clock format changed |
 | `workfort://…`, `local://…` | depends on the event | Desktop: the events of the parts above, such as `workfort://open-route`, `workfort://media-download`, `workfort://device-bridge-status` and `local://boot-progress` |
-| `workfort:android-state` | `{ status, notificationPreferences, sudo, is24Hour, soundSources }` | Android: the app came back to the front, or a permission changed |
+| `workfort:android-state` | `{ status, notificationPreferences, sudo, is24Hour, soundSources }` | Android: the app came back to the front, a permission changed, or the push grants were brought up to date |
 | `workfort:sudo-approvals` | `{ open, notices }` | Android: the number of open `sudo` requests changed |
 | `workfort:android-back` | | Android: Back was pressed while `android_back_intercept` is on |
 

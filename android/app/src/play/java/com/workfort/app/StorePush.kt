@@ -72,6 +72,12 @@ object StorePush : PushWakes.Host {
         later(fetch = true)
     }
 
+    /** Whether the relay or a fort doesn't know yet that this phone wants no more pushes from it. */
+    fun disconnecting(): Boolean = on && wakes.disconnecting()
+
+    /** The user doesn't want to wait for the next resume or network. */
+    fun retry() = later(fetch = false)
+
     private fun later(fetch: Boolean) {
         if (!on) return
         if (fetch) fetchToo.set(true)
@@ -84,6 +90,7 @@ object StorePush : PushWakes.Host {
             } catch (e: RuntimeException) {
                 Log.w(TAG, "push not up to date: ${e.javaClass.simpleName}")
             }
+            MainActivity.stateChanged()
         }
     }
 

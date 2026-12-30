@@ -11,4 +11,8 @@ object StorePush {
     fun accountsChanged() {}
 
     fun resumed() {}
+
+    fun disconnecting(): Boolean = false
+
+    fun retry() {}
 }
