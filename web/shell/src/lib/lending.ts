@@ -9,7 +9,7 @@ import {
   AgentRecordSchema, CheckAuthzRequestSchema, CheckAuthzResponseSchema, JobSchema, TeamDirectorySchema, toWireJson, VmSchema,
   WakeAgentRequestSchema, WakeAgentResponseSchema, type AgentRecord, type Job, type TeamDirectory, type Vm, type WakeAgentResponse,
 } from '@workfort/proto';
-import { lendDevice, type DeviceBridgeDevice, type DeviceBridgeLease } from './mobile';
+import { lendDevice, type DeviceBridgeDevice, type DeviceBridgeLease, type LoanDuration } from './mobile';
 import { formatHostDate, isSameHostDay } from './time-zone';
 import { decodeEach, decodeWire, listEntries } from './wire';
 
@@ -18,14 +18,35 @@ export const BRIDGE_FORT = 'default';
 export const HIVE = `/forts/${BRIDGE_FORT}/api/hive/v1`;
 const NEXUS = `/forts/${BRIDGE_FORT}/api/nexus/v1`;
 
+/** Minutes, or one of the three below. */
 export const DURATIONS = [
-  { value: '30', label: '30 min' }, { value: '60', label: '1 hour' }, { value: '240', label: '4 hours' },
-  { value: '1440', label: '1 day' }, { value: '10080', label: '7 days' },
+  { value: 'session', label: 'This session' }, { value: '30', label: '30 min' }, { value: '60', label: '1 hour' },
+  { value: '240', label: '4 hours' }, { value: '1440', label: '1 day' }, { value: 'custom', label: 'Custom' },
+  { value: 'until_revoked', label: 'Until I revoke it' },
 ];
 /** Until the user picks another in Settings (`loan-duration.ts`). */
-export const DEFAULT_MINUTES = '1440';
-/** Nexus's limit for a loan, from now. */
-export const MAX_LOAN_MS = 7 * 24 * 60 * 60_000;
+export const DEFAULT_DURATION = 'session';
+export const isSerial = (d: Pick<DeviceBridgeDevice, 'kind'>): boolean => d.kind === 'serial';
+/** What the user calls the device. */
+export const nounOf = (d: Pick<DeviceBridgeDevice, 'kind'>): string => (isSerial(d) ? 'serial port' : 'phone');
+/** An adapter without an ID of its own is only known for this session. */
+export const durationsFor = (d: DeviceBridgeDevice) => DURATIONS.filter((o) => !(d.session_only && o.value === 'until_revoked'));
+
+/** The end of what the fort can write down (year 9999), in seconds. It is no limit of ours. */
+const LAST_SECOND = 253_402_300_799;
+/**
+ * The loan for one of `DURATIONS`; `customMinutes` is for `custom`. Undefined while that is no
+ * length of time. Nexus ends every loan with the session, so "This session" has no other end.
+ */
+export function loanFor(choice: string, customMinutes = 0): LoanDuration | undefined {
+  if (choice === 'session' || choice === 'until_revoked') return { untilRevoked: true };
+  const seconds = Math.round((choice === 'custom' ? customMinutes : Number(choice)) * 60);
+  return seconds > 0 ? { seconds: Math.min(seconds, LAST_SECOND) } : undefined;
+}
+const dateAt = (ms: number) => new Date(Math.min(ms, LAST_SECOND * 1000));
+/** When a loan made now ends, if it has an end. */
+export const endOf = (loan: LoanDuration | undefined, now = Date.now()): Date | undefined =>
+  (loan && 'seconds' in loan ? dateAt(now + loan.seconds * 1000) : undefined);
 
 export interface Target {
   /** Agent or job ID. */
@@ -253,7 +274,7 @@ const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 });
 
 async function wake(agent: Target, signal?: AbortSignal): Promise<WakeAgentResponse> {
-  const body = create(WakeAgentRequestSchema, { reason: 'a phone is lent to it' });
+  const body = create(WakeAgentRequestSchema, { reason: 'a device is lent to it' });
   const res = await request('POST', `${HIVE}/agents/${encodeURIComponent(agent.id)}/wake`, toWireJson(WakeAgentRequestSchema, body), signal);
   // Refusals have the same body, with the reason.
   const answer = decoded(WakeAgentResponseSchema, await res.json().catch(() => undefined), 'Hive');
@@ -278,18 +299,17 @@ async function untilRunning(agent: Target, vmId: string, signal?: AbortSignal): 
 }
 
 /** Lends a phone; wakes the agent first when it is asleep. `signal` stops the wait, not a loan already made. */
-export async function lend(deviceId: string, to: Target, minutes: number, signal?: AbortSignal): Promise<void> {
-  const seconds = minutes * 60;
-  if (to.kind === 'job') return lendDevice(deviceId, { jobId: to.id }, seconds);
+export async function lend(deviceId: string, to: Target, duration: LoanDuration, signal?: AbortSignal): Promise<void> {
+  if (to.kind === 'job') return lendDevice(deviceId, { jobId: to.id }, duration);
   let vmId = to.vmId;
   if (to.asleep) {
     // Hive may have made a new VM.
     vmId = (await wake(to, signal)).nexusVmId || vmId;
-    if (!vmId) throw new LendingError(0, `${to.name} has no VM to lend the phone to.`);
+    if (!vmId) throw new LendingError(0, `${to.name} has no VM to lend it to.`);
     await untilRunning(to, vmId, signal);
     signal?.throwIfAborted();
   }
-  await lendDevice(deviceId, { vmId }, seconds);
+  await lendDevice(deviceId, { vmId }, duration);
   rememberNames([{ ...to, vmId }]);
 }
 
@@ -308,17 +328,15 @@ export function loanEnd(lease: DeviceBridgeLease): Date | undefined {
   return end && !Number.isNaN(end.getTime()) ? end : undefined;
 }
 
-/** The end after adding `minutes`, as `devicebridge/lending.go` works it out. */
-export function extendedEnd(lease: DeviceBridgeLease, minutes: number, now = Date.now()): Date {
-  const from = Math.max(loanEnd(lease)?.getTime() ?? now, now);
-  return new Date(Math.min(from + minutes * 60_000, now + MAX_LOAN_MS));
-}
+/** The end after adding a duration, as `devicebridge/lending.go` works it out. */
+export const extendedEnd = (lease: DeviceBridgeLease, add: LoanDuration | undefined, now = Date.now()): Date | undefined =>
+  endOf(add, Math.max(loanEnd(lease)?.getTime() ?? now, now));
 
 /** Who has a phone and until when, under its name. */
 export function phoneCaption(d: DeviceBridgeDevice): string {
   if (d.lease) {
     const name = holderName(d.lease);
-    const who = d.lease.lent_by ? `Lent${name ? ` to ${name}` : ''}` : `Leased${name ? ` by ${name}` : ''}`;
+    const who = d.lease.lent_by || d.lease.local ? `Lent${name ? ` to ${name}` : ''}` : `Leased${name ? ` by ${name}` : ''}`;
     const end = loanEnd(d.lease);
     return end ? `${who} until ${endText(end)}` : who;
   }

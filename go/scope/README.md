@@ -13,7 +13,7 @@ Rust server before it made.
 | `internal/sudoapproval` | agents' `sudo` requests: the client of the root service's socket, and what the approval window may do |
 | `internal/hardwarekey` | approving, signing and unlocking with a hardware key ([`docs/hardware-key.md`](../../docs/hardware-key.md)): rules and protocols; `device`: the systems' ways to a key; `screen`: native screens |
 | `internal/local` | Local WorkFort: setup, start, stop, updates, keepers; `stack`: container engine, manifest, secrets; `apps`: App Store installs, games, tools |
-| `internal/devicebridge` | phones on USB for the fort's Nexus, and their loans |
+| `internal/devicebridge` | phones on USB and serial ports for the fort's Nexus, and their loans |
 | `internal/serialbridge` | serial ports: finding and opening them, and RFC 2217 over any byte stream; not wired up yet |
 | `internal/providersignin` | signs an agent account in to ChatGPT for Hive ([`docs/frontend/provider-sign-in.md`](../../docs/frontend/provider-sign-in.md)) |
 | `internal/webdist` | the built shell inside the programs, with the tag `embed_web` |

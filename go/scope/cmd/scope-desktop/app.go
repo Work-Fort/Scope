@@ -34,6 +34,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/native"
 	"github.com/Work-Fort/Scope/go/scope/internal/netx"
 	"github.com/Work-Fort/Scope/go/scope/internal/providersignin"
+	"github.com/Work-Fort/Scope/go/scope/internal/serialbridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/sudoapproval"
 	"github.com/Work-Fort/Scope/go/scope/internal/webview"
 )
@@ -210,7 +211,7 @@ func (a *app) start(launch *update.Launch) error {
 	if hasDeviceBridge {
 		a.bridgeFort.app = a
 		a.bridgeFort.load()
-		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
+		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Serial: newSerialPorts(serialbridge.NewSystem()), Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
 			Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
 			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
 	}
@@ -477,7 +478,8 @@ func (p phones) TrayStatus() desktop.BridgeStatus {
 				end = devicebridge.EndText(t.Local(), now, p.a.cycle == "h12")
 			}
 		}
-		x := desktop.Phone{LocalID: d.LocalID, Name: d.Label, Label: devicebridge.TrayPhoneLabel(d, end), Shared: d.DeviceID != nil, Lent: d.Lease != nil}
+		x := desktop.Phone{LocalID: d.LocalID, Name: d.Label, Label: devicebridge.TrayPhoneLabel(d, end), Shared: d.DeviceID != nil,
+			Lent: d.Lease != nil, Endless: d.Lease != nil && (d.Lease.UntilRevoked || d.Lease.Local)}
 		if d.LastError != nil {
 			x.Note = *d.LastError
 		}
@@ -493,7 +495,7 @@ func (p phones) SetEnabled(on bool) error {
 
 func (p phones) device(localID string) (devicebridge.DeviceStatus, error) {
 	for _, d := range p.a.bridge.Status().Devices {
-		if d.LocalID == localID && d.DeviceID != nil {
+		if d.LocalID == localID && (d.DeviceID != nil || d.Lease != nil) {
 			return d, nil
 		}
 	}
@@ -505,6 +507,10 @@ func (p phones) TakeBack(ctx context.Context, localID string) error {
 	if err != nil {
 		return err
 	}
+	if d.Lease != nil && d.Lease.Local {
+		p.a.bridge.TakeBackLocally(localID)
+		return nil
+	}
 	return p.a.bridge.TakeBack(ctx, *d.DeviceID)
 }
 
@@ -513,8 +519,8 @@ func (p phones) Extend(ctx context.Context, localID string, by time.Duration) er
 	if err != nil {
 		return err
 	}
-	if d.Lease == nil {
+	if d.Lease == nil || d.Lease.Local {
 		return errors.New("the phone isn't lent any more")
 	}
-	return p.a.bridge.Extend(ctx, *d.DeviceID, d.Lease.LeaseID, by)
+	return p.a.bridge.Extend(ctx, *d.DeviceID, d.Lease.LeaseID, devicebridge.Duration{Seconds: uint64(by / time.Second)})
 }

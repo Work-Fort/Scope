@@ -9,14 +9,14 @@ import { create } from '@bufbuild/protobuf';
 import {
   DeviceGrantsSchema, ProblemSchema, PutDeviceGrantsRequestSchema, toWireJson, type DeviceGrants, type TeamDirectory,
 } from '@workfort/proto';
-import { decoded, HIVE, jsonOf, LendingError, loadAgents, readTeams, request } from './lending';
+import { decoded, HIVE, jsonOf, LendingError, loadAgents, nounOf, readTeams, request } from './lending';
 import type { DeviceBridgeDevice } from './mobile';
 import { decodeEach } from './wire';
 
 /** The most agents and teams Hive takes for one device. */
 export const MAX_GRANTS = 256;
 
-export type Phone = Pick<DeviceBridgeDevice, 'kind' | 'serial'>;
+export type Phone = Pick<DeviceBridgeDevice, 'kind' | 'serial' | 'session_only'>;
 /** `kind` is `agent` or `team`. */
 export interface Grantee { kind: string; id: string }
 export interface GranteeInfo extends Grantee { name: string; about: string }
@@ -44,8 +44,10 @@ export async function loadGrants(d: Phone, signal?: AbortSignal): Promise<Grante
   return granteesIn(decoded(DeviceGrantsSchema, await jsonOf(res, 'Hive'), 'Hive'));
 }
 
-/** Replaces the whole list; without anyone in it, clears it. Returns the list as Hive has it now. */
+/** Replaces the whole list of a device with an ID of its own; without anyone in it, clears it. Returns the list as Hive has it now. */
 export async function saveGrants(d: Phone, grantees: Grantee[]): Promise<Grantee[]> {
+  // The next adapter could never get this ID, and nobody could find the list again.
+  if (d.session_only) throw new LendingError(0, 'No unique hardware ID. Access lasts for this session only.');
   if (!grantees.length) {
     await accepted(await request('DELETE', grantsUrl(d)));
     return [];
@@ -84,8 +86,8 @@ export function learnNames(): Promise<void> {
 
 const NAMED = 3;
 /** Who may use a phone, in one line, however many they are. */
-export function grantsCaption(grantees: Grantee[]): string {
-  if (!grantees.length) return 'None. Only you can use this phone, or lend it.';
+export function grantsCaption(grantees: Grantee[], d: Pick<Phone, 'kind'> = { kind: 'adb' }): string {
+  if (!grantees.length) return `None. Only you can use this ${nounOf(d)}, or lend it.`;
   const names = grantees.slice(0, NAMED).map((g) => `${granteeInfo(g).name}${g.kind === 'team' ? ' (team)' : ''}`);
   const more = grantees.length - names.length;
   return more ? `${names.join(', ')} and ${more} more` : names.join(', ');

@@ -207,6 +207,7 @@ Quit WorkFort
 		{LocalID: "usb:B", Label: "Pixel 5: not lent", Note: "busy", Shared: true},
 		{LocalID: "usb:C", Label: "Pixel 5: not shared"},
 		{LocalID: "usb:D", Label: "Pixel 6: not shared", Note: "unauthorized"},
+		{LocalID: "usb:E", Label: "Pixel 7: lent to scope-lead", Lent: true, Endless: true},
 	}
 	s.visible, s.forts = true, []string{"home", "home"}
 	s.update, s.restart, s.sudo, s.sudoOpen = "v0.46.0", true, true, 2
@@ -224,6 +225,8 @@ Pixel 5: not shared
   [Not connected to the fort]
 Pixel 6: not shared
   [unauthorized]
+Pixel 7: lent to scope-lead
+  Take Back
 Turn Off Device Bridge
 -
 Update available (v0.46.0)…

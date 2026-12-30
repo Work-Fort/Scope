@@ -334,7 +334,7 @@ func (d *Desktop) phone(action, localID string) {
 	// Read now: the phone may have changed since the menu was drawn.
 	phones := d.o.Bridge.TrayStatus().Phones
 	i := slices.IndexFunc(phones, func(p Phone) bool { return p.LocalID == localID })
-	if i < 0 || !phones[i].Shared || !phones[i].Lent {
+	if i < 0 || !phones[i].Lent {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), phoneTimeout)

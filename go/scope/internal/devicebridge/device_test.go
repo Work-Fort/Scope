@@ -151,18 +151,18 @@ const adbBusyText = "adb (PID 2034697) is using this phone. Close it to share th
 func TestOpenErrors(t *testing.T) {
 	held := fmt.Errorf("claim ADB interface: %w", ErrHeld)
 	denied := fmt.Errorf("open: %w", fs.ErrPermission)
-	if openErrorText(held) != busyText || openCloseReason(held) != Busy {
+	if openErrorText("usb:A", held) != busyText || openCloseReason(held) != Busy {
 		t.Error("a phone held by another program does not read as busy")
 	}
 	named := &heldError{held, Holder{"adb", 2034697}}
-	if got := openErrorText(fmt.Errorf("open: %w", named)); got != adbBusyText || openCloseReason(named) != Busy {
+	if got := openErrorText("usb:A", fmt.Errorf("open: %w", named)); got != adbBusyText || openCloseReason(named) != Busy {
 		t.Errorf("got %q", got)
 	}
 	if got := named.Error(); got != "claim ADB interface: another program holds the device: adb (PID 2034697)" {
 		t.Errorf("the log gets %q", got)
 	}
 	// Our own other stream: busy for the lessee, but no program to close.
-	if openErrorText(ErrInUse) == busyText || openCloseReason(ErrInUse) != Busy {
+	if openErrorText("usb:A", ErrInUse) == busyText || openCloseReason(ErrInUse) != Busy {
 		t.Error("our own stream reads as another program")
 	}
 	if openCloseReason(ErrNotAttached) != Unplugged || openCloseReason(denied) != Failed {
@@ -172,10 +172,10 @@ func TestOpenErrors(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		want = "Can't open the phone: permission denied (Android udev rules missing?)"
 	}
-	if got := openErrorText(denied); got != want && runtime.GOOS == "linux" {
+	if got := openErrorText("usb:A", denied); got != want && runtime.GOOS == "linux" {
 		t.Errorf("got %q", got)
 	}
-	if got := openErrorText(errors.New("no luck")); got != "Can't open the phone: no luck" {
+	if got := openErrorText("usb:A", errors.New("no luck")); got != "Can't open the phone: no luck" {
 		t.Errorf("got %q", got)
 	}
 }

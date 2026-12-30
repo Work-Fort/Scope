@@ -5,8 +5,8 @@ import type { DeviceBridgeDevice, DeviceBridgeLease } from './mobile';
 const lendDevice = vi.hoisted(() => vi.fn());
 vi.mock('./mobile', async (importOriginal) => ({ ...(await importOriginal<typeof import('./mobile')>()), lendDevice }));
 
-const { endText, extendedEnd, findTargets, lend, loadAgents, loadJobs, mayWake, minutesAgo, phoneCaption } = await import('./lending');
-const { loanMinutesFrom } = await import('./loan-duration');
+const { durationsFor, endText, extendedEnd, findTargets, lend, loanFor, loadAgents, loadJobs, mayWake, minutesAgo, phoneCaption } = await import('./lending');
+const { loanDurationFrom } = await import('./loan-duration');
 type Target = import('./lending').Target;
 
 const HIVE = '/forts/default/api/hive/v1';
@@ -42,13 +42,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('loanMinutesFrom', () => {
-  it('takes one of the durations, else a day', () => {
-    expect(loanMinutesFrom({ defaultLoanMinutes: 30 })).toBe('30');
-    expect(loanMinutesFrom({ defaultLoanMinutes: 10080 })).toBe('10080');
-    for (const prefs of [undefined, null, {}, { defaultLoanMinutes: 45 }, { defaultLoanMinutes: null }, { defaultLoanMinutes: '30' }]) {
-      expect(loanMinutesFrom(prefs)).toBe('1440');
+describe('loanDurationFrom', () => {
+  it('takes one of the durations, else this session', () => {
+    expect(loanDurationFrom({ defaultLoanMinutes: 30 })).toBe('30');
+    expect(loanDurationFrom({ defaultLoanMinutes: 'until_revoked' })).toBe('until_revoked');
+    expect(loanDurationFrom({ defaultLoanMinutes: 10080 })).toBe('1440'); // no longer offered; never longer than chosen
+    for (const prefs of [undefined, null, {}, { defaultLoanMinutes: 45 }, { defaultLoanMinutes: null }, { defaultLoanMinutes: '30' }, { defaultLoanMinutes: 'custom' }]) {
+      expect(loanDurationFrom(prefs)).toBe('session');
     }
+  });
+});
+
+describe('loanFor', () => {
+  it('says how long, and never nothing or zero', () => {
+    expect(loanFor('session')).toEqual({ untilRevoked: true });
+    expect(loanFor('until_revoked')).toEqual({ untilRevoked: true });
+    expect(loanFor('30')).toEqual({ seconds: 1800 });
+    expect(loanFor('custom', 400 * 1440)).toEqual({ seconds: 34_560_000 });
+    for (const minutes of [0, -5, NaN]) expect(loanFor('custom', minutes)).toBeUndefined();
+  });
+
+  it('offers an adapter without an ID nothing that outlives the session', () => {
+    const device = { local_id: 'serial:x', kind: 'serial', serial: 'session:x', label: 'x' } as DeviceBridgeDevice;
+    const labels = (d: DeviceBridgeDevice) => durationsFor(d).map((o) => o.label);
+    expect(labels(device)).toEqual(['This session', '30 min', '1 hour', '4 hours', '1 day', 'Custom', 'Until I revoke it']);
+    expect(labels({ ...device, session_only: true })).not.toContain('Until I revoke it');
   });
 });
 
@@ -129,10 +147,10 @@ it('searches 1,200 agents by every word, those awake first', () => {
 
 describe('lend', () => {
   it('lends to a job or to an agent that is awake at once', async () => {
-    await lend('rdev_1', target({ kind: 'job', id: 'job-1' }), 30);
-    expect(lendDevice).toHaveBeenLastCalledWith('rdev_1', { jobId: 'job-1' }, 1800);
-    await lend('rdev_1', target(), 60);
-    expect(lendDevice).toHaveBeenLastCalledWith('rdev_1', { vmId: 'vm-a' }, 3600);
+    await lend('rdev_1', target({ kind: 'job', id: 'job-1' }), { seconds: 1800 });
+    expect(lendDevice).toHaveBeenLastCalledWith('rdev_1', { jobId: 'job-1' }, { seconds: 1800 });
+    await lend('rdev_1', target(), { seconds: 3600 });
+    expect(lendDevice).toHaveBeenLastCalledWith('rdev_1', { vmId: 'vm-a' }, { seconds: 3600 });
     expect(calls).toEqual([]);
   });
 
@@ -145,31 +163,31 @@ describe('lend', () => {
       if (polls === 1) return { status: 404, json: {} };
       return { json: polls === 2 ? { id: 'vm-new', state: 'created' } : { id: 'vm-new', state: 'running', ip: '10.0.0.2' } };
     };
-    const done = lend('rdev_1', target({ asleep: true }), 60);
+    const done = lend('rdev_1', target({ asleep: true }), { seconds: 3600 });
     await vi.advanceTimersByTimeAsync(1500);
     expect(lendDevice).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1500);
     await done;
-    expect(lendDevice).toHaveBeenCalledExactlyOnceWith('rdev_1', { vmId: 'vm-new' }, 3600);
+    expect(lendDevice).toHaveBeenCalledExactlyOnceWith('rdev_1', { vmId: 'vm-new' }, { seconds: 3600 });
   });
 
   it('does not lend when waking is refused, fails, takes too long or is cancelled', async () => {
     const asleep = target({ asleep: true });
     const wake = `POST ${HIVE}/agents/a/wake`;
     answers[wake] = { status: 403, json: { status: 'forbidden', error: 'permission denied' } };
-    await expect(lend('rdev_1', asleep, 60)).rejects.toThrow('You may not wake A.');
+    await expect(lend('rdev_1', asleep, { seconds: 3600 })).rejects.toThrow('You may not wake A.');
     answers[wake] = { status: 409, json: { status: 'held', error: 'held by Flow' } };
-    await expect(lend('rdev_1', asleep, 60)).rejects.toThrow('A can’t be woken: held by Flow');
+    await expect(lend('rdev_1', asleep, { seconds: 3600 })).rejects.toThrow('A can’t be woken: held by Flow');
 
     vi.useFakeTimers();
     answers[wake] = { status: 202, json: { status: 'waking', nexus_vm_id: 'vm-a' } };
     answers[`GET ${NEXUS}/vms/vm-a`] = { json: { id: 'vm-a', state: 'stopped' } };
-    const late = expect(lend('rdev_1', asleep, 60)).rejects.toThrow('A is still starting');
+    const late = expect(lend('rdev_1', asleep, { seconds: 3600 })).rejects.toThrow('A is still starting');
     await vi.advanceTimersByTimeAsync(95_000);
     await late;
 
     const stop = new AbortController();
-    const cancelled = expect(lend('rdev_1', asleep, 60, stop.signal)).rejects.toThrow();
+    const cancelled = expect(lend('rdev_1', asleep, { seconds: 3600 }, stop.signal)).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(100);
     stop.abort();
     await cancelled;
@@ -203,12 +221,14 @@ describe('texts', () => {
     expect(phoneCaption(lent)).toBe('Lent to LEAD');
   });
 
-  it('extends from the current end, at most to 7 days from now', () => {
+  it('extends from the current end, without a limit', () => {
     const now = Date.parse('2026-12-24T08:00:00Z');
-    const until = (expires_at?: string, minutes = 60) => extendedEnd(lease({ expires_at }), minutes, now).toISOString();
+    const until = (expires_at?: string, seconds = 3600) => extendedEnd(lease({ expires_at }), { seconds }, now)!.toISOString();
     expect(until('2026-12-24T08:30:00Z')).toBe('2026-12-24T09:30:00.000Z');
     expect(until(undefined)).toBe('2026-12-24T09:00:00.000Z');
-    expect(until('2026-12-31T07:30:00Z')).toBe('2026-12-31T08:00:00.000Z');
+    expect(until('2027-12-31T07:30:00Z')).toBe('2027-12-31T08:30:00.000Z');
+    expect(until(undefined, 1e12)).toBe('9999-12-31T23:59:59.000Z');
+    expect(extendedEnd(lease({}), { untilRevoked: true }, now)).toBeUndefined();
   });
 
   it('follows the clock setting and names another day', () => {
