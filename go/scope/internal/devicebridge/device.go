@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package devicebridge lends phones on this computer's USB, and its serial ports,
-// to the fort, without libusb and without adb on this computer.
+// Package devicebridge lends phones on this computer's USB, its serial ports and
+// browsers to the fort, without libusb and without adb on this computer.
 //
 // One outbound WebSocket to Nexus registers the attached devices; Nexus leases
 // them to VMs and jobs and opens byte streams over the same socket (tunnel.go).
@@ -28,22 +28,33 @@ const (
 	adbKind = "adb"
 	// SerialKind is a serial port. Nothing that is allowed for a phone counts for it.
 	SerialKind = "serial"
-	// serialPrefix starts the LocalID of every serial port, and of nothing else.
-	serialPrefix = "serial:"
+	// BrowserKind is a browser on this computer: one of its own for agents, or a tab
+	// that the user shares. Nothing that is allowed for another kind counts for it.
+	BrowserKind = "browser"
+	// serialPrefix starts the LocalID of every serial port, and of nothing else;
+	// browserPrefix that of every browser.
+	serialPrefix  = "serial:"
+	browserPrefix = "browser:"
 )
 
 // SerialLocalID is the LocalID of a serial port.
 func SerialLocalID(id string) string { return serialPrefix + id }
 
+// BrowserLocalID is the LocalID of a browser.
+func BrowserLocalID(id string) string { return browserPrefix + id }
+
 // noun is what the user calls the device.
 func noun(localID string) string {
-	if strings.HasPrefix(localID, serialPrefix) {
+	switch {
+	case strings.HasPrefix(localID, serialPrefix):
 		return "serial port"
+	case strings.HasPrefix(localID, browserPrefix):
+		return "browser"
 	}
 	return "phone"
 }
 
-// LocalDevice is a phone or serial port attached to this computer.
+// LocalDevice is a phone, serial port or browser of this computer.
 type LocalDevice struct {
 	// LocalID is stable; Nexus echoes it in "registered".
 	LocalID string `json:"local_id"`
@@ -168,7 +179,7 @@ type Link interface {
 	Released() <-chan struct{}
 }
 
-// Transport is where devices come from: USB, serial ports, or a fake in tests.
+// Transport is where devices come from: USB, serial ports, browsers, or a fake in tests.
 type Transport interface {
 	// List returns the attached phones, sorted by LocalID.
 	List() ([]LocalDevice, error)
@@ -180,30 +191,34 @@ type Transport interface {
 	HeldByOther(localID string) (by Holder, held, known bool)
 }
 
-// withSerial adds serial ports to the phones.
-type withSerial struct{ phones, ports Transport }
-
-func (w withSerial) of(localID string) Transport {
-	if strings.HasPrefix(localID, serialPrefix) {
-		return w.ports
-	}
-	return w.phones
+// withKind adds the devices of another kind, whose LocalIDs all start with prefix.
+type withKind struct {
+	Transport // the others
+	prefix    string
+	kind      Transport
 }
 
-// List leaves out serial ports that can't be listed: phones don't wait for them.
-func (w withSerial) List() ([]LocalDevice, error) {
-	phones, err := w.phones.List()
-	ports, portsErr := w.ports.List()
-	if err != nil && !(errors.Is(err, ErrUnsupported) && portsErr == nil) {
+func (w withKind) of(localID string) Transport {
+	if strings.HasPrefix(localID, w.prefix) {
+		return w.kind
+	}
+	return w.Transport
+}
+
+// List leaves out what can't be listed of this kind: phones don't wait for it.
+func (w withKind) List() ([]LocalDevice, error) {
+	others, err := w.Transport.List()
+	these, kindErr := w.kind.List()
+	if err != nil && !(errors.Is(err, ErrUnsupported) && kindErr == nil) {
 		return nil, err
 	}
-	all := slices.Concat(phones, ports)
+	all := slices.Concat(others, these)
 	slices.SortFunc(all, func(a, b LocalDevice) int { return strings.Compare(a.LocalID, b.LocalID) })
 	return all, nil
 }
 
-func (w withSerial) Open(ctx context.Context, id string) (Link, error) { return w.of(id).Open(ctx, id) }
-func (w withSerial) HeldByOther(id string) (by Holder, held, known bool) {
+func (w withKind) Open(ctx context.Context, id string) (Link, error) { return w.of(id).Open(ctx, id) }
+func (w withKind) HeldByOther(id string) (by Holder, held, known bool) {
 	return w.of(id).HeldByOther(id)
 }
 

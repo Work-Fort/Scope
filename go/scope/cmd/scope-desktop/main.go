@@ -18,6 +18,7 @@ import (
 
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
+	"github.com/Work-Fort/Scope/go/scope/internal/nativemessaging"
 	"github.com/Work-Fort/Scope/go/scope/internal/webdist"
 	"github.com/Work-Fort/Scope/go/scope/internal/webview"
 )
@@ -30,6 +31,11 @@ var version = "dev"
 func init() { runtime.LockOSThread() }
 
 func main() {
+	// A browser started this for the extension, and nothing else may write to stdout.
+	if nativemessaging.StartedByBrowser(os.Args[1:]) {
+		nativeHost(systemPlaces().config)
+		return
+	}
 	// First: the environment as WorkFort got it, for a restart after an update.
 	launch := update.Record(version == "dev")
 	at := systemPlaces()
@@ -40,10 +46,24 @@ func main() {
 	flag.StringVar(&at.data, "data-dir", at.data, "the folder of the data")
 	flag.Bool("background", false, "start in the tray, without a window")
 	flag.Bool("show", false, "with -background: show the window all the same")
+	host := flag.Bool("native-messaging-host", false, "connect a browser's extension, on stdin and stdout, to the WorkFort that runs")
+	register := flag.String("install-browser-host", "", "let the browser extension with this ID start this program, and end")
+	unregister := flag.Bool("uninstall-browser-host", false, "undo -install-browser-host, and end")
 	data := at.data
 	flag.Parse()
 	if *about {
 		fmt.Println(describe())
+		return
+	}
+	switch {
+	case *host:
+		nativeHost(at.config)
+		return
+	case *register != "" || *unregister:
+		if err := registerHost(*register); err != nil {
+			slog.Error("the browsers' settings were not changed", "error", err)
+			os.Exit(1)
+		}
 		return
 	}
 	if at.data != data {
@@ -102,6 +122,7 @@ func run(folder string, at places, launch *update.Launch) error {
 	if err != nil {
 		return err
 	}
+	a.instance = instance
 	if l, err := desktop.OpenLog(at.logs); err != nil {
 		slog.Warn("no log file", "error", err)
 	} else {
@@ -109,6 +130,7 @@ func run(folder string, at places, launch *update.Launch) error {
 		slog.SetDefault(l.Logger())
 		a.logFile = l.Path()
 	}
+	registerExtension()
 	if err := a.start(launch); err != nil {
 		instance.Close()
 		return err

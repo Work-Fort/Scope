@@ -18,6 +18,7 @@ import (
 const (
 	instanceLock   = "workfort-instance.lock"
 	instanceSocket = "workfort-instance.sock"
+	shortSocket    = "sock" // instanceSocket in a directory of its own
 )
 
 // InstanceDir is where the starts of WorkFort meet: the session's private
@@ -37,12 +38,21 @@ const maxSocketPath = len(unix.RawSockaddrUnix{}.Path) - 1
 // Not $TMPDIR: that can differ between two starts. The lock is always in dir, so
 // nothing that cleans up /tmp lets a second WorkFort start.
 func socketPath(dir string) (path, short string) {
-	if path = filepath.Join(dir, instanceSocket); len(path) <= maxSocketPath {
+	return privatePath(dir, instanceSocket, shortSocket)
+}
+
+func privatePath(dir, name, shortName string) (path, short string) {
+	if path = filepath.Join(dir, name); len(path) <= maxSocketPath {
 		return path, ""
 	}
 	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
 	short = fmt.Sprintf("/tmp/workfort-%d-%x", os.Getuid(), sum[:8])
-	return filepath.Join(short, "sock"), short
+	return filepath.Join(short, shortName), short
+}
+
+// channelPath is the socket of one of the instance's channels.
+func channelPath(dir, channel string) (path, short string) {
+	return privatePath(dir, "workfort-"+channel+".sock", channel+".sock")
 }
 
 // makePrivate makes dir, or takes the one a crash left behind. Everyone can write
@@ -79,25 +89,12 @@ func claim(dir string) (*Instance, error) {
 		return nil, fmt.Errorf("lock %s: %w", instanceLock, err)
 	}
 	path, short := socketPath(dir)
-	if short != "" {
-		if err := makePrivate(short); err != nil {
-			lock.Close()
-			return nil, err
-		}
-	}
-	os.Remove(path)
-	l, err := net.Listen("unix", path)
-	if err == nil {
-		// Until then the directory and sameUser keep others out.
-		if err = os.Chmod(path, 0o600); err != nil {
-			l.Close()
-		}
-	}
+	l, err := listenPrivate(path, short)
 	if err != nil {
 		lock.Close()
 		return nil, err
 	}
-	return &Instance{listener: l, release: func() {
+	return &Instance{dir: dir, listener: l, release: func() {
 		if short != "" {
 			os.Remove(short) // before the lock ends: the next one makes it again
 		}
@@ -105,8 +102,41 @@ func claim(dir string) (*Instance, error) {
 	}}, nil
 }
 
+// listenPrivate is for who has the lock: a socket that is there already is nobody's.
+func listenPrivate(path, short string) (net.Listener, error) {
+	if short != "" {
+		if err := makePrivate(short); err != nil {
+			return nil, err
+		}
+	}
+	os.Remove(path)
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	// Until then the directory and sameUser keep others out.
+	if err := os.Chmod(path, 0o600); err != nil {
+		l.Close()
+		return nil, err
+	}
+	return l, nil
+}
+
+func listenChannel(dir, channel string) (net.Listener, error) {
+	return listenPrivate(channelPath(dir, channel))
+}
+
 func dialInstance(dir string) (net.Conn, error) {
 	path, _ := socketPath(dir)
+	return dialPrivate(path)
+}
+
+func dialChannel(dir, channel string) (net.Conn, error) {
+	path, _ := channelPath(dir, channel)
+	return dialPrivate(path)
+}
+
+func dialPrivate(path string) (net.Conn, error) {
 	conn, err := net.DialTimeout("unix", path, handoverTimeout)
 	if err != nil {
 		return nil, err

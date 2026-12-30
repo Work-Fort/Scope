@@ -6,6 +6,7 @@ package desktop
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -120,4 +121,54 @@ func testHandover(t *testing.T, dir string) {
 		t.Fatal("after the first ended:", err)
 	}
 	next.Close()
+}
+
+func TestAChannelIsPrivateToTheUser(t *testing.T) {
+	long := filepath.Join(t.TempDir(), strings.Repeat("long", 30))
+	_, short := socketPath(long)
+	t.Cleanup(func() { os.RemoveAll(short) })
+	for _, dir := range []string{shortDir(t), long} {
+		if conn, err := Dial(dir, "browser"); err == nil {
+			conn.Close()
+			t.Fatal("connected to nothing")
+		}
+		i, err := Acquire(dir, nil, func([]string) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, _ := channelPath(dir, "browser")
+		os.WriteFile(path, nil, 0o600) // a crash left it behind
+		l, err := i.Listen("browser")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 || info.Mode()&os.ModeSocket == 0 {
+			t.Error(info, err)
+		}
+		go func() {
+			if conn, err := l.Accept(); err == nil {
+				conn.Write([]byte("hi"))
+				conn.Close()
+			}
+		}()
+		conn, err := Dial(dir, "browser")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(conn); err != nil || string(got) != "hi" {
+			t.Errorf("%q %v", got, err)
+		}
+		conn.Close()
+		l.Close()
+		if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
+			t.Error("after the end:", err)
+		}
+		i.Close()
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Error("left behind:", path)
+		}
+	}
+	if _, err := os.Lstat(short); !errors.Is(err, os.ErrNotExist) {
+		t.Error("left behind:", short)
+	}
 }

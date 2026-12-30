@@ -36,27 +36,42 @@ func claim(dir string) (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := pipeName(dir, sid)
-	l, err := winio.ListenPipe(name, &winio.PipeConfig{
-		// Owned by this user, open to nobody else, and nothing is inherited.
-		SecurityDescriptor: fmt.Sprintf("O:%[1]sD:P(A;;GA;;;%[1]s)", sid),
-	})
+	l, err := listenPrivate(pipeName(dir, sid), sid)
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_PIPE_BUSY) {
 		return nil, errClaimed
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &Instance{listener: l, release: func() {}}, nil
+	return &Instance{dir: dir, listener: l, release: func() {}}, nil
 }
 
-func dialInstance(dir string) (net.Conn, error) {
+func listenPrivate(name string, sid *windows.SID) (net.Listener, error) {
+	return winio.ListenPipe(name, &winio.PipeConfig{
+		// Owned by this user, open to nobody else, and nothing is inherited.
+		SecurityDescriptor: fmt.Sprintf("O:%[1]sD:P(A;;GA;;;%[1]s)", sid),
+	})
+}
+
+func listenChannel(dir, channel string) (net.Listener, error) {
+	sid, err := userSID()
+	if err != nil {
+		return nil, err
+	}
+	return listenPrivate(pipeName(dir, sid)+"-"+channel, sid)
+}
+
+func dialInstance(dir string) (net.Conn, error) { return dialPrivate(dir, "") }
+
+func dialChannel(dir, channel string) (net.Conn, error) { return dialPrivate(dir, "-"+channel) }
+
+func dialPrivate(dir, suffix string) (net.Conn, error) {
 	sid, err := userSID()
 	if err != nil {
 		return nil, err
 	}
 	timeout := handoverTimeout
-	conn, err := winio.DialPipe(pipeName(dir, sid), &timeout)
+	conn, err := winio.DialPipe(pipeName(dir, sid)+suffix, &timeout)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			return nil, errStranger
