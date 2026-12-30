@@ -5,7 +5,7 @@
 //
 // The owner's side is Manager and Session: grants, files, Stop, Revoke and the
 // decision about what is blocked. The agent's side is the protocol on a stream
-// (protocol.go), which has typed actions and nothing else. Between them stands
+// (workfort.scope.v1, protocol.go), which has typed actions and nothing else. Between them stands
 // the tab (tab.go) of a browser with an empty profile (isolated.go).
 package browserbridge
 
@@ -14,14 +14,14 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/wire/browserv1"
 )
 
 type Options struct {
 	Launcher Launcher
 	// Storage keeps the standing grants; see GrantFile.
 	Storage GrantStorage
-	// Codec is JSONCodec by default.
-	Codec Codec
 	// OnBlocked tells the owner that a decision waits: Session.Approve or Deny.
 	// It has a goroutine of its own. While Attach still runs, there is no Session
 	// yet: ask Session.Blocked after it. Optional.
@@ -56,9 +56,6 @@ var (
 
 // New loads the grants and deletes what a crash left behind. No browser starts.
 func New(ctx context.Context, o Options) (*Manager, error) {
-	if o.Codec == nil {
-		o.Codec = JSONCodec{}
-	}
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
@@ -143,8 +140,7 @@ func (m *Manager) Attach(ctx context.Context, grantID, address string) (*Session
 }
 
 func (m *Manager) open(ctx context.Context, grantID, address string) (*Session, *Browser, *tab, error) {
-	grant, err := m.Grants.attach(ctx, grantID)
-	if err != nil {
+	if err := m.Grants.attach(grantID); err != nil {
 		return nil, nil, nil, err
 	}
 	browser, err := m.options.launch(ctx)
@@ -161,12 +157,12 @@ func (m *Manager) open(ctx context.Context, grantID, address string) (*Session, 
 		return nil, nil, nil, errors.Join(err, browser.Close())
 	}
 	// A page that redirects elsewhere waits for the owner; the session is open.
-	_, err = t.perform(ctx, &ActionRequest{Navigate: &NavigateAction{URL: address}})
+	_, err = t.perform(ctx, &Request{Action: &browserv1.BrowserBridgeRequest_Navigate{Navigate: &browserv1.BrowserNavigateAction{Url: address}}})
 	if _, held := t.heldNow(); err != nil && !held {
 		t.shut()
 		return nil, nil, nil, errors.Join(err, browser.Close())
 	}
-	s := newSession(m.Grants, grant, m.options.Codec, t)
+	s := newSession(m.Grants, grantID, t)
 	s.decide, s.held = t.decide, t.heldNow
 	return s, browser, t, nil
 }

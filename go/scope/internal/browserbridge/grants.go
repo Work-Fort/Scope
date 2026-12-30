@@ -224,18 +224,25 @@ func (g *Grants) revoke(ctx context.Context, id string) error {
 	return g.save(ctx, g.grants)
 }
 
-// attach begins a live session of the grant, with a new generation.
-func (g *Grants) attach(ctx context.Context, id string) (Grant, error) {
-	var out Grant
-	err := g.update(ctx, id, func(grant *Grant) error {
-		if !grant.Control.Active(g.now()) {
-			return ErrExpired
-		}
+// attach is asked before a tab opens under the grant.
+func (g *Grants) attach(id string) error {
+	grant, err := g.Get(id)
+	if err == nil && !grant.Control.Active(g.now()) {
+		err = ErrExpired
+	}
+	return err
+}
+
+// nextGeneration is for a new stream, also of a grant that has expired: that
+// allows nothing. It is saved before the stream has it, so that a restart can't
+// use it again.
+func (g *Grants) nextGeneration(ctx context.Context, id string) (generation uint64, err error) {
+	err = g.update(ctx, id, func(grant *Grant) error {
 		grant.Generation++
-		out = grant.clone()
+		generation = grant.Generation
 		return nil
 	})
-	return out, err
+	return generation, err
 }
 
 // endSession drops what was for this session only. A standing grant stays.

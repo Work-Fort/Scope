@@ -10,7 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"image"
+	"image/png"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
@@ -34,8 +37,10 @@ type mockChrome struct {
 	gone chan struct{}
 	once sync.Once
 
-	// Only serve uses these.
+	// mu is for the tests that change what follows; otherwise only serve uses it.
+	mu       sync.Mutex
 	url      *url.URL // nil on about:blank
+	frames   []*mockFrame
 	loader   int
 	text     string
 	elements []*mockElement // the backendNodeId is the index + 1
@@ -45,7 +50,20 @@ type mockChrome struct {
 	seen     map[string]bool // origins with something in localStorage
 }
 
-type mockElement struct{ tag, kind, name, label, href, target, popup, action, value, file string }
+// mockFrame is a frame in the page. remote: it runs in another process.
+type mockFrame struct {
+	id, parent, origin, text string
+	loader                   int
+	remote, hidden           bool
+}
+
+// Its element in the frame around it is a node of its own.
+const mockOwner = 1000
+
+type mockElement struct {
+	frame                                                            string // empty: the page
+	tag, kind, name, label, href, target, popup, action, value, file string
+}
 
 type mockRequest struct {
 	url, method, kind string
@@ -113,7 +131,10 @@ func (m *mockChrome) serve() {
 	for {
 		select {
 		case c := <-m.in:
-			if result, wait := m.command(c); !wait {
+			m.mu.Lock()
+			result, wait := m.command(c)
+			m.mu.Unlock()
+			if !wait {
 				if e, ok := result.(*cdpError); ok {
 					m.put(cdpMessage{ID: c.ID, Error: e})
 				} else {
@@ -127,11 +148,11 @@ func (m *mockChrome) serve() {
 }
 
 type mockParams struct {
-	URL, TargetID, RequestID, Expression, ObjectID, FunctionDeclaration, Type, Text string
-	BackendNodeID                                                                   int
-	X                                                                               float64
-	Files                                                                           []string
-	Arguments                                                                       []struct{ Value any }
+	FrameID, URL, TargetID, RequestID, Expression, ObjectID, FunctionDeclaration, Type, Text string
+	BackendNodeID, ContextID                                                                 int
+	X                                                                                        float64
+	Files                                                                                    []string
+	Arguments                                                                                []struct{ Value any }
 }
 
 func (m *mockChrome) element(id int) *mockElement {
@@ -148,6 +169,9 @@ func (m *mockChrome) command(c cdpMessage) (result any, wait bool) {
 		m.t.Errorf("%s: %v", c.Method, err)
 	}
 	value := func(v any) object { return object{"result": object{"value": v}} }
+	if p.ObjectID != "" {
+		_, _ = fmt.Sscan(p.ObjectID, &p.BackendNodeID)
+	}
 	switch c.Method {
 	case "Target.createTarget":
 		m.targets++
@@ -174,22 +198,39 @@ func (m *mockChrome) command(c cdpMessage) (result any, wait bool) {
 			}
 		}
 	case "Page.getFrameTree":
-		origin := "://"
-		if m.url != nil {
-			origin = m.url.Scheme + "://" + m.url.Host
-		}
-		return object{"frameTree": object{"frame": object{"loaderId": fmt.Sprint("L", m.loader), "securityOrigin": origin}}}, false
+		return object{"frameTree": m.frameTree("")}, false
 	case "Accessibility.getFullAXTree":
-		return m.tree(), false
+		if p.FrameID == "" {
+			m.t.Error("a tree of no certain frame")
+		}
+		return m.tree(p.FrameID), false
+	case "DOM.getDocument":
+		return object{"root": object{"nodeName": "#document", "children": m.owners("")}}, false
 	case "Page.createIsolatedWorld":
-		return object{"executionContextId": 1}, false
+		if p.FrameID == mockTarget {
+			return object{"executionContextId": 1}, false
+		}
+		for i, f := range m.frames {
+			if f.id == p.FrameID && !f.remote {
+				return object{"executionContextId": i + 2}, false
+			}
+		}
+		return &cdpError{Message: "No frame for given id found"}, false
 	case "Page.captureScreenshot":
-		return object{"data": base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, MaxScreenshotChunkBytes)...))}, false
+		return object{"data": base64.StdEncoding.EncodeToString(mockPicture())}, false
 	case "Runtime.evaluate":
 		if p.Expression == scrollRoot {
 			return object{"result": object{"objectId": "root"}}, false
 		}
-		return value(m.text), false
+		origin, text := m.origin(), m.text
+		if p.ContextID > 1 {
+			f := m.frames[p.ContextID-2]
+			origin, text = f.origin, f.text
+		}
+		if p.Expression == originJS {
+			return value(origin), false
+		}
+		return value(object{"origin": origin, "text": text}), false
 	case "DOM.resolveNode":
 		if m.element(p.BackendNodeID) == nil {
 			return &cdpError{Message: "No node with given id found"}, false
@@ -198,14 +239,23 @@ func (m *mockChrome) command(c cdpMessage) (result any, wait bool) {
 	case "DOM.focus":
 		m.focused = m.element(p.BackendNodeID)
 	case "DOM.getContentQuads":
+		if i := p.BackendNodeID - mockOwner; i >= 0 {
+			if m.frames[i].hidden {
+				return &cdpError{Message: "Could not compute content quads."}, false
+			}
+			return object{"quads": [][]float64{{0, 0, 9, 0, 9, 9, 0, 9}}}, false
+		}
 		// The place says which element it is.
 		x := float64(p.BackendNodeID)
 		return object{"quads": [][]float64{{x, 1, x, 1, x, 1, x, 1}}}, false
 	case "Runtime.callFunctionOn":
-		var id int
-		_, _ = fmt.Sscan(p.ObjectID, &id)
-		e := m.element(id)
+		e := m.element(p.BackendNodeID)
 		switch p.FunctionDeclaration {
+		case hereJS:
+			if e.frame == "" {
+				return value(m.origin()), false
+			}
+			return value(m.frame(e.frame).origin), false
 		case hitJS:
 			return value(true), false
 		case editJS:
@@ -265,13 +315,14 @@ func (m *mockChrome) load(r *mockRequest) {
 }
 
 var (
+	mockIn   = regexp.MustCompile(`<iframe src="([^"]*)"`)
 	mockTag  = regexp.MustCompile(`<(a|button|input|select)\b([^>]*)>`)
 	mockAttr = regexp.MustCompile(`([a-z-]+)="([^"]*)"`)
 	anyTag   = regexp.MustCompile(`(?s)<script>.*?</script>|<[^>]*>`)
 )
 
 func (m *mockChrome) show(at *url.URL, body string) {
-	m.url, m.focused, m.elements = at, nil, nil
+	m.url, m.focused, m.elements, m.frames = at, nil, nil, nil
 	m.loader++
 	origin, storage := at.Scheme+"://"+at.Host, "storage new"
 	if m.seen[origin] {
@@ -279,6 +330,9 @@ func (m *mockChrome) show(at *url.URL, body string) {
 	}
 	m.seen[origin] = true
 	m.text = html.UnescapeString(anyTag.ReplaceAllString(strings.ReplaceAll(body, "storage unknown", storage), ""))
+	for i, src := range mockIn.FindAllStringSubmatch(body, -1) {
+		m.frames = append(m.frames, &mockFrame{id: fmt.Sprint("F", i), origin: originOrNone(src[1]), text: "frame secret"})
+	}
 	for _, tag := range mockTag.FindAllStringSubmatch(body, -1) {
 		a := map[string]string{}
 		for _, attr := range mockAttr.FindAllStringSubmatch(tag[2], -1) {
@@ -289,16 +343,91 @@ func (m *mockChrome) show(at *url.URL, body string) {
 	}
 }
 
-func (m *mockChrome) tree() object {
+func (m *mockChrome) origin() string {
+	if m.url == nil {
+		return "null"
+	}
+	return m.url.Scheme + "://" + m.url.Host
+}
+
+func (m *mockChrome) frame(id string) *mockFrame {
+	for _, f := range m.frames {
+		if f.id == id {
+			return f
+		}
+	}
+	return nil
+}
+
+func (m *mockChrome) frameTree(id string) object {
+	out := object{"frame": object{"id": mockTarget, "loaderId": fmt.Sprint("L", m.loader)}}
+	if f := m.frame(id); f != nil {
+		out["frame"] = object{"id": id, "loaderId": fmt.Sprint(id, "-", f.loader)}
+	}
+	var children []object
+	for _, f := range m.frames {
+		if f.parent == id && !f.remote {
+			children = append(children, m.frameTree(f.id))
+		}
+	}
+	out["childFrames"] = children
+	return out
+}
+
+func (m *mockChrome) owners(parent string) (out []object) {
+	for i, f := range m.frames {
+		if f.parent == parent {
+			owner := object{"nodeName": "IFRAME", "backendNodeId": mockOwner + i, "frameId": f.id}
+			if !f.remote {
+				owner["contentDocument"] = object{"nodeName": "#document", "children": m.owners(f.id)}
+			}
+			out = append(out, owner)
+		}
+	}
+	return out
+}
+
+// mockPicture doesn't compress, so it needs several chunks.
+var mockPicture = sync.OnceValue(func() []byte {
+	p := image.NewNRGBA(image.Rect(0, 0, 800, 500))
+	random := rand.New(rand.NewPCG(1, 2))
+	for i := range p.Pix {
+		p.Pix[i] = byte(random.Uint32())
+	}
+	var b bytes.Buffer
+	_ = png.Encode(&b, p)
+	return b.Bytes()
+})
+
+// tree has, for a frame in the page, also what is in it: Chrome's own tree isn't
+// to be trusted with that.
+func (m *mockChrome) tree(frame string) object {
 	str := func(s string) object { return object{"value": s} }
+	if frame == mockTarget {
+		frame = ""
+	}
 	var children []string
 	nodes := []object{}
 	for i, e := range m.elements {
-		id := fmt.Sprint(i + 2)
-		children = append(children, id)
-		nodes = append(nodes, object{"nodeId": id, "parentId": "1", "role": str(e.tag), "name": str(e.label), "backendDOMNodeId": i + 1})
+		if e.frame == frame {
+			id := fmt.Sprint(i + 2)
+			children = append(children, id)
+			nodes = append(nodes, object{"nodeId": id, "parentId": "1", "role": str(e.tag), "name": str(e.label), "backendDOMNodeId": i + 1})
+		}
 	}
-	root := object{"nodeId": "1", "role": str("RootWebArea"), "name": str("PCB"), "childIds": children}
+	for i, f := range m.frames {
+		if f.parent == frame {
+			id, inside := fmt.Sprint("f", i), fmt.Sprint("in", i)
+			children = append(children, id)
+			nodes = append(nodes, object{"nodeId": id, "parentId": "1", "role": str("Iframe"), "name": str("frame " + f.id), "backendDOMNodeId": mockOwner + i, "childIds": []string{inside}},
+				object{"nodeId": inside, "parentId": id, "role": str("StaticText"), "name": str("nested " + f.id)})
+		}
+	}
+	name := "PCB"
+	if f := m.frame(frame); f != nil {
+		name = f.text
+	}
+	root := object{"nodeId": "1", "role": str("RootWebArea"), "name": str(name), "childIds": children}
 	return object{"nodes": append([]object{root}, nodes...)}
 }
 
