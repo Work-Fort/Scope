@@ -53,6 +53,8 @@ interface Fort {
   apps: unknown[];
   records: { id: string; name: string; url: string; label: string }[];
   posts: { url: string; body: unknown }[];
+  /** The catalog can't be reached. */
+  offline?: boolean;
 }
 
 async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
@@ -61,7 +63,7 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
   await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true }] }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
   await page.route(CATALOG, (r) =>
-    r.fulfill({ json: { schema_version: 1, updated_at: '2026-12-18T06:20:00Z', apps: fort.apps }, headers: { 'access-control-allow-origin': '*' } }),
+    fort.offline ? r.abort() : r.fulfill({ json: { schema_version: 1, updated_at: '2026-12-18T06:20:00Z', apps: fort.apps }, headers: { 'access-control-allow-origin': '*' } }),
   );
   await page.route('https://apps.example.org/icon.svg', (r) => r.fulfill({ body: ICON, contentType: 'image/svg+xml' }));
   await page.route(
@@ -104,6 +106,10 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
           const rec = { id: `svc_${fort.records.length}`, ...body };
           fort.records.push(rec);
           return route.fulfill({ status: 201, json: rec });
+        }
+        if (req.method() === 'DELETE') {
+          fort.records = fort.records.filter((r) => path !== `/admin/services/${r.id}`);
+          return route.fulfill({ status: 204 });
         }
       }
       return route.fulfill({ status: 404, body: 'not stubbed' });
@@ -186,6 +192,52 @@ for (const theme of ['dark', 'light'] as const) {
       // The new app is in the launcher at once.
       await page.getByRole('button', { name: 'Open app launcher' }).click();
       await expect(page.locator('.app-launcher__tile', { hasText: 'Wiki' })).toBeVisible();
+    });
+
+    test('an app delisted from the catalog is marked until it is removed', async ({ page }) => {
+      const fort: Fort = {
+        operator: true,
+        apps: CATALOG_APPS,
+        records: [{ id: 'svc_a1', name: 'notes', url: 'http://notes.lan:8080', label: 'Notes' }],
+        posts: [],
+      };
+      await stub(page, fort, theme);
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await page.goto(`/forts/${FORT}/apps`);
+      const installedTab = page.locator('void-tabs-trigger[value="installed"]');
+      for (const [i, name] of ['example-app', 'beacon'].entries()) {
+        await page.locator('void-tabs-trigger[value="catalog"]').click();
+        await page.locator(`[data-catalog-app="${name}"] void-card-title button`).click();
+        await page.locator('[data-action="register-instance"]').click();
+        await page.locator('[data-action="save"]').click();
+        await expect(page.locator(`[data-installed="svc_${i + 1}"]`)).toBeVisible();
+      }
+      await expect(page.locator('[data-delisted]')).toHaveCount(0);
+
+      // Offline: the rows are there, without a warning.
+      fort.offline = true;
+      await page.reload();
+      await expect(page.locator('[data-catalog-error]')).toBeVisible();
+      await installedTab.click();
+      await expect(page.locator('[data-installed]')).toHaveCount(3);
+      await expect(page.locator('[data-delisted]')).toHaveCount(0);
+
+      fort.offline = false;
+      fort.apps = CATALOG_APPS.filter((a) => a.name !== 'beacon');
+      await page.reload();
+      await installedTab.click();
+      const row = page.locator('[data-installed="svc_2"]');
+      await expect(row.locator('[data-delisted]')).toHaveText('Delisted');
+      await expect(row.locator('[data-delisted-note]')).toHaveText('No longer listed in the catalog. It stays registered until you remove it.');
+      await expect(page.locator('[data-delisted]')).toHaveCount(1);
+      await shot(page, `${theme}-delisted-remote`);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await shot(page, `${theme}-delisted-remote-mobile`);
+
+      await row.locator('[data-action="delete"]').click();
+      await page.locator('[data-action="confirm-delete"]').click();
+      await expect(row).toHaveCount(0);
+      await expect(page.locator('[data-delisted]')).toHaveCount(0);
     });
 
     test('mobile, empty catalog and non-operator', async ({ page }) => {

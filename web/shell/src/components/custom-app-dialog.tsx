@@ -9,12 +9,15 @@ import {
   type ServiceSpec,
 } from '../lib/admin-services';
 import { DEFAULT_HEALTH_PATH, SERVICE_NAME_RE, isHttpUrl } from '../lib/app-catalog';
+import type { CatalogInstall } from '../lib/catalog-installs';
 import { voidOn } from '../lib/void-events';
 
 /** Starting values for the form: a record to edit, or a catalog app to register. */
 export interface CustomAppInitial {
   record?: ServiceRecord;
   spec?: Partial<ServiceSpec>;
+  /** The catalog entry that `spec` comes from. */
+  source?: Pick<CatalogInstall, 'catalog' | 'id' | 'name'>;
 }
 
 interface Props {

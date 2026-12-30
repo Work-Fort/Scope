@@ -96,6 +96,17 @@ export interface ParsedCatalog {
   catalog: Catalog;
   /** App entries left out, each with why (`apps[2] (my-app): ...`). */
   warnings: string[];
+  /** What the left-out entries call themselves: they are listed, only unusable. */
+  skipped: { id?: string; name?: string }[];
+}
+
+/**
+ * True when the catalog no longer lists `app`. An entry that was left out as
+ * invalid still counts as listed, and one without a name could be any app.
+ */
+export function isDelisted({ catalog, skipped }: ParsedCatalog, app: { name: string; id?: string }): boolean {
+  const same = (e: { id?: string; name?: string }) => e.name === app.name || (app.id !== undefined && e.id === app.id);
+  return !catalog.apps.some(same) && !skipped.some((e) => e.name === undefined || same(e));
 }
 
 /** The catalog itself breaks the contract (not one app in it). */
@@ -331,6 +342,7 @@ export function parseCatalog(raw: unknown): ParsedCatalog {
 
   const apps: CatalogApp[] = [];
   const warnings: string[] = [];
+  const skipped: ParsedCatalog['skipped'] = [];
   const ids = new Set<string>();
   const names = new Set<string>();
   raw.apps.forEach((entry, i) => {
@@ -344,10 +356,12 @@ export function parseCatalog(raw: unknown): ParsedCatalog {
       apps.push(app);
     } catch (e) {
       if (!(e instanceof Invalid)) throw e;
+      const text = (key: string) => (isObj(entry) && typeof entry[key] === 'string' ? (entry[key] as string) : undefined);
+      skipped.push({ id: text('id'), name: text('name') });
       warnings.push(`apps[${i}]${label}: ${e.message.replace(/^apps\[\d+\]\.?/, '') || 'invalid'}`);
     }
   });
-  return { catalog: { schema_version: 1, updated_at: raw.updated_at, apps }, warnings };
+  return { catalog: { schema_version: 1, updated_at: raw.updated_at, apps }, warnings, skipped };
 }
 
 // --- Versions ---

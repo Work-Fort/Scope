@@ -1686,6 +1686,15 @@ void-nav-bar {
   font-size: var(--void-text-xs);
   overflow-wrap: anywhere;
 }
+.app-store__row-label {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--void-space-xs);
+}
+.app-store__row-delisted {
+  color: var(--void-color-warning);
+}
 .app-icon {
   display: inline-flex;
   align-items: center;
