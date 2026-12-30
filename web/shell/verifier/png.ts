@@ -81,13 +81,32 @@ export function summary(p: Pixels, r: Rect): { luminance: number; varied: number
   return { luminance, varied: 1 - count / total };
 }
 
-/** The share of pixels that clearly differ; 1 for pictures of different sizes. */
-export function difference(a: Pixels, b: Pixels): number {
-  if (a.width !== b.width || a.height !== b.height) return 1;
+/** A part of a picture, as far as it is inside. */
+export function crop(p: Pixels, r: Rect): Pixels {
+  const [x0, y0] = [Math.min(p.width, Math.max(0, Math.floor(r.x))), Math.min(p.height, Math.max(0, Math.floor(r.y)))];
+  const width = Math.max(0, Math.min(p.width, Math.ceil(r.x + r.width)) - x0);
+  const height = Math.max(0, Math.min(p.height, Math.ceil(r.y + r.height)) - y0);
+  const rgb = new Uint8Array(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    const from = ((y0 + y) * p.width + x0) * 3;
+    rgb.set(p.rgb.subarray(from, from + width * 3), y * width * 3);
+  }
+  return { width, height, rgb };
+}
+
+/** How many pixels differ by more than `delta` in a channel; all of them for pictures of different sizes. */
+export function changedPixels(a: Pixels, b: Pixels, delta = 16): number {
+  if (a.width !== b.width || a.height !== b.height) return Math.max(a.width * a.height, b.width * b.height);
   let differ = 0;
   for (let i = 0; i < a.rgb.length; i += 3) {
     const d = Math.max(Math.abs(a.rgb[i]! - b.rgb[i]!), Math.abs(a.rgb[i + 1]! - b.rgb[i + 1]!), Math.abs(a.rgb[i + 2]! - b.rgb[i + 2]!));
-    if (d > 24) differ++;
+    if (d > delta) differ++;
   }
-  return differ / (a.width * a.height);
+  return differ;
+}
+
+/** The share of pixels that clearly differ; 1 for pictures of different sizes. */
+export function difference(a: Pixels, b: Pixels): number {
+  if (a.width !== b.width || a.height !== b.height) return 1;
+  return changedPixels(a, b, 24) / (a.width * a.height);
 }

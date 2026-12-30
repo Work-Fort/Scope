@@ -14,6 +14,7 @@ import {
   VerificationFindingKind,
   VerificationOutcome,
 } from '@workfort/proto';
+import { compareReports } from './compare.ts';
 import { isDigest } from './digest.ts';
 import { encode, parseReport, parseRequest } from './report.ts';
 import { verificationSuite } from './suite.ts';
@@ -40,7 +41,8 @@ run also takes
   --timeout SECONDS      for the whole attempt (default 240)
   --no-browser-sandbox   only for an app that you trust, where Chromium's sandbox can't start
 
-Exit status: 0 passed (compare: no regression), 1 failed, 2 inconclusive, 3 nothing was verified.
+Exit status: 0 passed, 1 failed, 2 inconclusive, 3 nothing was verified.
+Of compare: 0 nothing got worse, 1 a regression, 2 only targets not found or cases without an answer, 3 nothing was compared.
 `;
 
 async function main(): Promise<number> {
@@ -116,22 +118,19 @@ function compare(baseDir: string, candidateDir: string): number {
   const [base, candidate] = [read(baseDir), read(candidateDir)];
   if (!equals(MicrofrontendSubjectSchema, base.subject!, candidate.subject!)) throw new Error('the two reports are about different builds');
   if (base.verifier!.shellDigest === candidate.verifier!.shellDigest) throw new Error('the two reports are about the same shell');
-  const status = new Map(candidate.cases.map((c) => [c.id, c.status]));
-  const worse = base.cases.filter((c) => c.status === VerificationCaseStatus.PASSED && status.get(c.id) !== VerificationCaseStatus.PASSED);
-  const failed = worse.filter((c) => status.get(c.id) === VerificationCaseStatus.FAILED);
+  const { regressions, targetNotFound, noAnswer, exitCode } = compareReports(base, candidate);
   console.log(`shell ${base.verifier!.shellVersion} -> ${candidate.verifier!.shellVersion}`);
   for (const p of candidate.sharedPackages) {
     const old = base.sharedPackages.find((q) => q.name === p.name);
     const versions = (use: typeof p | undefined) => use?.loaded.map((l) => l.version).join(' + ') || 'none';
     console.log(`${p.name} ${versions(old)} -> ${versions(p)}`);
   }
-  for (const c of worse) {
-    const why = candidate.findings.find((f) => f.caseId === c.id && f.kind === VerificationFindingKind.REPEATABLE_FAILURE);
-    console.log(`${failed.includes(c) ? 'regression' : 'no answer'}: ${c.id}${why ? `: ${why.message}` : ''}`);
+  for (const [what, cases] of [['regression', regressions], ['target not found', targetNotFound], ['no answer', noAnswer]] as const) {
+    for (const { id, why } of cases) console.log(`${what}: ${id}${why ? `: ${why}` : ''}`);
   }
   for (const f of candidate.findings) if (f.code === 'visual_change') console.log(`changed picture: ${f.caseId}: ${f.message}`);
-  console.log(`${failed.length} regressions, ${worse.length - failed.length} cases without an answer`);
-  return failed.length > 0 ? 1 : worse.length > 0 ? 2 : 0;
+  console.log(`${regressions.length} regressions, ${targetNotFound.length} target not found, ${noAnswer.length} cases without an answer`);
+  return exitCode;
 }
 
 main().then(

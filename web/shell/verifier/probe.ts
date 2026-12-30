@@ -5,6 +5,8 @@
  * `getBoundingClientRect` or `getComputedStyle` changes nothing here.
  */
 import type { CDPSession, Page } from '@playwright/test';
+import type { MeasuredText } from './contrast.ts';
+import type { Rect } from './png.ts';
 
 const CONTENT = 'main.shell-content';
 
@@ -37,6 +39,17 @@ export interface ContentState {
   home: boolean;
   /** Elements outside the shell's own root, such as dialogs that an app put in the body. */
   outside: string[];
+}
+
+export interface FocusState {
+  focusable: number;
+  /** The focus is on something of the app. */
+  inside: boolean;
+  element: string;
+  /** Where the page and all boxes around and in the app are scrolled to. */
+  scroll: string;
+  /** What of the app has the focus, also inside open shadow roots. */
+  control: { key: number; selector: string; name: string; rect: Rect; visible: boolean } | null;
 }
 
 export class Probe {
@@ -155,35 +168,104 @@ export class Probe {
     );
   }
 
-  /** How many elements of the app take the keyboard, and whether the focus is on one of them. */
-  focus(): Promise<{ focusable: number; inside: boolean; element: string }> {
+  /**
+   * How many elements of the app take the keyboard, and which one has the focus. With
+   * `restore`, a `scroll` from before, it first takes the focus away and scrolls back to there.
+   */
+  focus(restore?: string): Promise<FocusState> {
     return isolated(
       this.cdp,
-      (selector) => {
+      ({ selector, restore }) => {
+        // The isolated world stays as long as the document, so an element keeps its number.
+        const world = globalThis as { verifierIds?: Map<Element, number>; verifierScrolls?: Map<string, Map<Element, [number, number]>> };
+        const ids = (world.verifierIds ??= new Map());
+        const scrolls = (world.verifierScrolls ??= new Map());
+        const id = (e: Element) => ids.get(e) ?? ids.set(e, ids.size + 1).get(e)!;
         const main = document.querySelector(selector)!;
+        const up = (e: Element): Element | null => e.assignedSlot ?? e.parentElement ?? ((e.getRootNode() as ShadowRoot).host ?? null);
+        const deepest = () => {
+          let e = document.activeElement;
+          while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
+          return e;
+        };
         let focusable = 0;
+        const scrolled = new Map<Element, [number, number]>();
+        const look = (e: Element) => {
+          if (e.scrollLeft !== 0 || e.scrollTop !== 0) scrolled.set(e, [e.scrollLeft, e.scrollTop]);
+        };
         const walk = (root: Element | ShadowRoot) => {
           for (const e of root.querySelectorAll('*')) {
             if (e.shadowRoot) walk(e.shadowRoot);
+            look(e);
             const takes = e.matches('a[href], button, input, select, textarea, summary, [tabindex], [contenteditable="true"]');
             const h = e as HTMLElement;
             if (takes && h.tabIndex >= 0 && !e.matches(':disabled') && h.checkVisibility({ visibilityProperty: true })) focusable++;
           }
         };
-        walk(main);
+        const measure = () => {
+          focusable = 0;
+          scrolled.clear();
+          for (let e: Element | null = main; e; e = up(e)) look(e);
+          walk(main);
+        };
+        measure();
+        const wanted = restore === undefined ? undefined : scrolls.get(restore);
+        if (wanted) {
+          (deepest() as HTMLElement | null)?.blur();
+          for (const e of new Set([...scrolled.keys(), ...wanted.keys()])) {
+            const [left, top] = wanted.get(e) ?? [0, 0];
+            e.scrollTo({ left, top, behavior: 'instant' });
+          }
+          measure();
+        }
+        const scroll = [`${scrollX},${scrollY}`, ...[...scrolled].map(([e, at]) => `${id(e)}:${at.join(',')}`)].join(' ');
+        scrolls.set(scroll, new Map(scrolled));
+
         const active = document.activeElement;
+        const inside = active !== null && active !== main && main.contains(active);
+        const control = inside ? (deepest() as HTMLElement) : null;
+        const path = (e: Element): string => {
+          let out = '';
+          let parts = 0;
+          for (let n: Element | null = e; n && n !== main && parts < 4; parts++) {
+            const name = `${n.localName}${n.id ? `#${CSS.escape(n.id)}` : n.classList[0] ? `.${CSS.escape(n.classList[0])}` : ''}`;
+            // A space goes into a shadow root, as in Playwright's selectors.
+            out = out === '' ? name : `${name}${out.startsWith(' ') ? '' : ' > '}${out}`;
+            if (!n.parentElement && n.getRootNode() instanceof ShadowRoot) out = ` ${out}`;
+            n = n.parentElement ?? (n.getRootNode() as ShadowRoot).host ?? null;
+          }
+          return out.trim();
+        };
+        const box = control?.getBoundingClientRect();
         return {
           focusable,
-          inside: active !== null && active !== main && main.contains(active),
+          inside,
           element: active ? `${active.localName}${active.classList[0] ? `.${active.classList[0]}` : ''}` : '',
+          scroll,
+          control:
+            control && box
+              ? {
+                  key: id(control),
+                  selector: path(control),
+                  name: (control.getAttribute('aria-label') ?? control.innerText ?? '').trim().replace(/\s+/g, ' ').slice(0, 60),
+                  rect: { x: box.x, y: box.y, width: box.width, height: box.height },
+                  // A native control of 1 px or without opacity stands for one that is drawn elsewhere.
+                  visible:
+                    box.width > 1 && box.height > 1 && box.right > 0 && box.bottom > 0 && box.x < innerWidth && box.y < innerHeight &&
+                    control.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+                }
+              : null,
         };
       },
-      CONTENT,
+      { selector: CONTENT, restore },
     );
   }
 
-  /** Texts of the app that can't be read: almost no contrast with the plain colour behind them. */
-  unreadable(): Promise<{ checked: number; texts: { text: string; selector: string; contrast: number }[] }> {
+  /**
+   * The contrast of the app's texts with the plain colour behind them. `texts` can't be
+   * read, and `faint` has less than 4.5:1, once for each look. Disabled controls don't count.
+   */
+  contrast(): Promise<{ checked: number; texts: { text: string; selector: string; contrast: number }[]; faint: MeasuredText[] }> {
     return isolated(
       this.cdp,
       (selector) => {
@@ -205,7 +287,12 @@ export class Probe {
           return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
         };
         const up = (e: Element): Element | null => e.assignedSlot ?? e.parentElement ?? ((e.getRootNode() as ShadowRoot).host ?? null);
-        const out = { checked: 0, texts: [] as { text: string; selector: string; contrast: number }[] };
+        const out = { checked: 0, texts: [] as { text: string; selector: string; contrast: number }[], faint: [] as MeasuredText[] };
+        const looks = new Set<string>();
+        const disabled = (e: Element) => {
+          for (let n: Element | null = e; n; n = up(n)) if (n.matches(':disabled, [disabled], [aria-disabled="true"]')) return true;
+          return false;
+        };
         const check = (e: Element, text: string) => {
           const style = getComputedStyle(e);
           const ink = rgba(style.color);
@@ -222,16 +309,20 @@ export class Probe {
             }
             if (c[3]! > 0) return;
           }
-          if (!back) return;
+          if (!back || disabled(e)) return;
           out.checked++;
           const [a, b] = [luminance(ink), luminance(back)];
           const contrast = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-          if (contrast < 1.5 && out.texts.length < 10) {
-            out.texts.push({
-              text: text.slice(0, 60),
-              selector: `${e.localName}${e.classList[0] ? `.${e.classList[0]}` : ''}`,
-              contrast: Math.round(contrast * 100) / 100,
-            });
+          const selector = `${e.localName}${e.classList[0] ? `.${e.classList[0]}` : ''}`;
+          if (contrast < 1.5) {
+            if (out.texts.length < 10) out.texts.push({ text: text.slice(0, 60), selector, contrast: Math.round(contrast * 100) / 100 });
+          } else if (contrast < 4.5 && out.faint.length < 200) {
+            const fontSize = parseFloat(style.fontSize);
+            const look = [selector, contrast, fontSize, style.fontWeight].join();
+            // The rows of a list say it only once.
+            if (looks.has(look)) return;
+            looks.add(look);
+            out.faint.push({ text: text.slice(0, 60), selector, contrast, fontSize, fontWeight: style.fontWeight });
           }
         };
         const walk = (root: Element | ShadowRoot) => {

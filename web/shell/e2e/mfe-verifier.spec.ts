@@ -3,7 +3,7 @@
  * The microfrontend verifier (`verifier/`) on a production build of the shell: an app
  * without faults passes, and each fault is found, also by an app that hides it.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, test, type TestInfo } from '@playwright/test';
@@ -108,6 +108,8 @@ test('an app without faults passes, and a shell that breaks it is a regression',
   // 44 of the suite, and the journey on phone and desktop.
   expect(good.report.cases).toHaveLength(46);
   expect(good.report.missingCoverage.map((m) => [m.check, m.reason])).toEqual([['source', MissingCoverageReason.SOURCE_UNAVAILABLE]]);
+  // Nor does it have a warning: the shell and Chromium's own focus ring cause none.
+  expect(good.report.findings).toEqual([]);
   expect(good.report.sharedPackages.map((p) => [p.name, p.loaded.length])).toEqual([['@voidable/ui', 1], ['@voidable/theme', 1]]);
 
   // A proposed shell in which the bar is taller and the app's place too narrow.
@@ -128,6 +130,99 @@ test('an app without faults passes, and a shell that breaks it is a regression',
     printed = (e as { stdout: string }).stdout;
   }
   expect(printed).toContain('regression: phone-dark/horizontal_overflow');
+});
+
+const warnings = (r: MicrofrontendVerificationReport, code: string, profile = 'desktop-light') =>
+  r.findings.filter((f) => f.kind === VerificationFindingKind.VISUAL_SUGGESTION && f.code === code && f.caseId?.startsWith(`${profile}/`));
+/** What the last try of a case measured. */
+function measured({ report, outDir }: Awaited<ReturnType<typeof run>>, id: string) {
+  const log = report.evidence.find((e) => e.id === `${id}/log.json`)!;
+  return JSON.parse(readFileSync(join(outDir, log.object!.key), 'utf8')).at(-1).measured;
+}
+
+test('text with little contrast is a warning in both schemes, but not in a disabled control', async ({}, info) => {
+  const faint = await run(info, 'faint', {
+    ...FIXTURES,
+    'remoteEntry.js': entry(`${GOOD}
+      const more = document.createElement('div');
+      more.innerHTML = '<style>.box { background: light-dark(#fff, #000); padding: 8px } .box * { color: light-dark(#949494, #666) }' +
+        ' .box .light { color: light-dark(#949494, #fff) }</style>' +
+        '<div class="box"><p class="small">Small</p><p class="small">Again</p><p class="light">Only light</p><p class="large" style="font-size:24px">Large</p>' +
+        '<button class="off" disabled><span class="off">Off</span></button><div aria-disabled="true"><p class="off">Off too</p></div><div class="host" aria-disabled="true"></div></div>';
+      more.querySelector('.host').attachShadow({ mode: 'open' }).innerHTML = '<p class="off" style="color:light-dark(#949494, #666)">Off in a shadow</p>';
+      el.append(more);
+    `),
+  });
+  expect(VerificationOutcome[faint.report.outcome]).toBe('PASSED');
+  expect(count(faint.report, 'live_theme_switch', VerificationCaseStatus.PASSED)).toBe(4);
+  const low = warnings(faint.report, 'low_contrast');
+  expect(low.map((f) => [f.caseId, f.selector, f.message])).toEqual([
+    ['desktop-light/live_theme_switch', 'p.small', 'In light, "Small" has a contrast of 3.03:1 and needs 4.5:1'],
+    ['desktop-light/live_theme_switch', 'p.light', 'In light, "Only light" has a contrast of 3.03:1 and needs 4.5:1'],
+    ['desktop-light/live_theme_switch', 'p.small', 'In dark, "Small" has a contrast of 3.65:1 and needs 4.5:1'],
+  ]);
+  expect(low[0]!.evidenceIds).toContain('desktop-light/live_theme_switch/before-dark.png');
+  // The other way round when the app starts in dark.
+  expect(warnings(faint.report, 'low_contrast', 'phone-dark').map((f) => f.message.slice(0, 8))).toEqual(['In dark,', 'In light', 'In light']);
+  const { text } = measured(faint, 'desktop-light/live_theme_switch');
+  expect([text.before.scheme, text.before.low.length, text.after.scheme, text.after.low.length]).toEqual(['light', 2, 'dark', 1]);
+});
+
+test('a control that does not show the keyboard focus is a warning', async ({}, info) => {
+  const controls = `<style>.plain { outline: none } .ring:focus-visible { outline: 3px solid red }</style>
+    <button class="ring">Ring</button><button class="plain">Plain</button><span class="host"></span>
+    <div class="scroller" style="height:200px;overflow:auto;scroll-behavior:smooth"><div style="height:900px"></div>
+    <button class="ring">Low ring</button><button class="plain">Low plain</button></div>`;
+  const rings = await run(info, 'rings', {
+    ...FIXTURES,
+    'remoteEntry.js': entry(`${GOOD}
+      const more = document.createElement('div');
+      more.innerHTML = ${JSON.stringify(controls)};
+      more.querySelector('.host').attachShadow({ mode: 'open' }).innerHTML =
+        '<style>.in { outline: none }</style><button class="in">In a shadow</button><button>Fine in a shadow</button>';
+      el.append(more);
+    `),
+  });
+  expect(VerificationOutcome[rings.report.outcome]).toBe('PASSED');
+  expect(count(rings.report, 'keyboard_focus', VerificationCaseStatus.PASSED)).toBe(4);
+  for (const profile of ['desktop-light', 'desktop-dark', 'phone-light', 'phone-dark']) {
+    const { controls: seen } = measured(rings, `${profile}/keyboard_focus`);
+    expect(seen.map((c: { name: string; scrolled: boolean; changed_pixels: number }) => [c.name, c.scrolled, c.changed_pixels >= 8])).toEqual([
+      ['Add', false, true], ['Ring', false, true], ['Plain', false, false], ['In a shadow', false, false], ['Fine in a shadow', false, true],
+      ['Low ring', true, true], ['Low plain', true, false],
+    ]);
+    const found = warnings(rings.report, 'focus_not_visible', profile);
+    expect(found.map((f) => f.caseId)).toEqual(Array(3).fill(`${profile}/keyboard_focus`));
+    expect(found.map((f) => f.selector)).toEqual([
+      expect.stringMatching(/button\.plain$/), expect.stringMatching(/span\.host button\.in$/), expect.stringMatching(/div\.scroller > button\.plain$/),
+    ]);
+    expect(found.map((f) => f.evidenceIds[0])).toEqual([1, 2, 3].map((n) => `${profile}/keyboard_focus/focus-not-visible-${n}.png`));
+  }
+});
+
+test('a journey whose target has another role in a proposed shell is no regression', async ({}, info) => {
+  // The app shows another role in the proposed shell.
+  const files = {
+    ...FIXTURES,
+    'remoteEntry.js': entry(`${GOOD}
+      if (document.querySelector('meta[name="proposed"]')) el.querySelector('button').setAttribute('role', 'switch');
+    `),
+  };
+  const candidate = info.outputPath('candidate-shell');
+  cpSync(shellDir, candidate, { recursive: true });
+  const html = readFileSync(join(candidate, 'index.html'), 'utf8');
+  writeFileSync(join(candidate, 'index.html'), html.replace('</head>', '<meta name="proposed"></head>'));
+  const base = await run(info, 'base', files);
+  expect(VerificationOutcome[base.report.outcome]).toBe('PASSED');
+  const next = await run(info, 'next', files, { shell: candidate, channel: ShellChannel.CANDIDATE });
+  expect(failures(next.report, 'journey')).toEqual(['journey_target_not_found']);
+  const { status, stdout } = spawnSync(process.execPath, ['verifier/cli.ts', 'compare', base.outDir, next.outDir], {
+    cwd: join(import.meta.dirname, '..'), encoding: 'utf8',
+  });
+  expect(stdout).toContain('target not found: phone-dark/journey/add: Step 2, click button "Add": nothing on the page matches this target');
+  expect(stdout).not.toContain('regression:');
+  expect(stdout).toContain('0 regressions, 2 target not found, 0 cases without an answer');
+  expect(status).toBe(2);
 });
 
 test('every fault is found, also when the app hides it from scripts in its page', async ({}, info) => {

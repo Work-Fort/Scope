@@ -40,7 +40,7 @@ Every check runs at 1440 × 900 and at 390 × 844, each starting in light and in
 | `horizontal_overflow` | The app is wider than its place in the page |
 | `overlay_stacking` | The app covers the shell's top bar or its open app menu |
 | `keyboard_focus` | Tab reaches none of the app's controls. An app that shows no control is inconclusive |
-| `live_theme_switch` | The background doesn't follow a change in Settings, or a text has a contrast below 1.5:1 after it |
+| `live_theme_switch` | The background doesn't follow a change in Settings, or a text has a contrast below 1.5:1 before or after it |
 | `unmount` | The app stays, throws, or leaves elements in the page |
 | `navigate_away_and_back` | The app doesn't show again |
 | `deep_link` | The app doesn't open from a notification or from a link |
@@ -54,7 +54,12 @@ These never change the result:
 
 - `VERSION_WARNING`: the app asks for another version of `@voidable/ui` than the one that ran
 - `COMPONENT_DIAGNOSTIC`: what `@voidable/ui/dev` says about the app. It runs in a page of its own, never in the measured one
-- `VISUAL_SUGGESTION`: a picture that differs from the one of `--baseline`
+- `VISUAL_SUGGESTION`, by its `code`:
+  - `visual_change`: a picture that differs from the one of `--baseline`
+  - `low_contrast`: a text that can be read but has less contrast than WCAG 2.1 asks for: 4.5:1, or 3:1 from 24 px, or from 18.66 px in bold. It is measured before and after the theme switch, and belongs to `live_theme_switch`. At most 10 for each scheme
+  - `focus_not_visible`: a control that looks the same with and without the keyboard focus. Tab goes through up to 20 controls of the app, and each is compared with a picture from before. It belongs to `keyboard_focus`, with pictures of the first 5
+
+Texts of disabled controls (`disabled` or `aria-disabled="true"`, also on an element around them) aren't measured for contrast. Neither are texts on a picture, a gradient or a half-transparent layer. The `log.json` of each case has all measurements.
 
 `voidable check` needs the source of an app. The verifier gets a build, so the report always names `source` as not covered.
 
@@ -107,7 +112,15 @@ node verifier/cli.ts run --shell proposed --channel candidate --baseline base --
 node verifier/cli.ts compare base next
 ```
 
-`compare` lists what passed before and doesn't now, and exits with 1 for a regression. Use the same verifier for both: it refuses to compare reports of different suites.
+`compare` lists what passed before and doesn't now:
+
+| Line | Meaning | Exit status |
+|---|---|---|
+| `regression` | The case fails now | 1 |
+| `target not found` | A journey fails only because nothing on the page matches the `target` of a step, such as after a change of a role or name. Look whether the app or the journey is out of date | 2, without a regression |
+| `no answer` | The case is inconclusive or didn't run | 2, without a regression |
+
+It exits with 0 if there are none of these. A journey that also has an error in the console is a regression. Use the same verifier for both: it refuses to compare reports of different suites.
 
 ## Isolation
 

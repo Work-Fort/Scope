@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /** One try of the mandatory suite in one profile: a new browser context, as a user would go through the app. */
 import type { Browser, BrowserContext, CDPSession, ConsoleMessage, Page } from '@playwright/test';
+import { TARGET_NOT_FOUND } from './compare.ts';
+import { lowContrast } from './contrast.ts';
 import type { FileSet } from './digest.ts';
 import { FORT, HOME, ORIGIN, serveFort, Traffic, type Subject } from './fort.ts';
 import type { Journey, Target } from './journeys.ts';
-import { decodePng, summary } from './png.ts';
-import { Probe, type ContentState } from './probe.ts';
+import { changedPixels, crop, decodePng, summary, type Rect } from './png.ts';
+import { Probe, type ContentState, type FocusState } from './probe.ts';
 import { combine, definesVoidable, federated, type PackageSample, type PackageUse, type ShellBuild } from './shared.ts';
 import { SHARED_PACKAGES, type Check, type Profile } from './suite.ts';
 
@@ -15,9 +17,16 @@ export interface Problem {
   selector?: string;
 }
 
+/** Something to look at that never changes the result. */
+export interface Warning extends Problem {
+  /** A picture of it. */
+  shot?: { name: string; png: Buffer };
+}
+
 export interface CheckResult {
   status: 'passed' | 'failed' | 'inconclusive';
   problems: Problem[];
+  warnings?: Warning[];
   /** What was measured, for the log. */
   measured: unknown;
   screenshots: { name: string; png: Buffer }[];
@@ -41,6 +50,13 @@ export interface SessionInput {
 
 const STEP_MS = 10_000;
 const LOAD_MS = 20_000;
+/** Controls of the app whose focus is looked at. */
+const MAX_CONTROLS = 20;
+/** Around a control, for a ring outside its box. */
+const RING_PAD = 8;
+/** Fewer changed pixels than this can't be seen. */
+const MIN_RING_PIXELS = 8;
+const MAX_RING_SHOTS = 5;
 
 const passed = (measured: unknown, screenshots: CheckResult['screenshots'] = []): CheckResult => ({
   status: 'passed', problems: [], measured, screenshots,
@@ -177,6 +193,24 @@ export class Session {
       const next = await this.page.screenshot({ animations: 'disabled', caret: 'hide' });
       if (next.equals(last)) return next;
       last = next;
+    }
+    return last;
+  }
+
+  /** A part of the page as it is now. */
+  part(clip: Rect): Promise<Buffer> {
+    return this.page.screenshot({ clip, animations: 'disabled', caret: 'hide' });
+  }
+
+  /** Where the focus is, once the page has stopped scrolling to it. */
+  async focused(): Promise<FocusState> {
+    let last = await this.probe.focus();
+    for (let i = 0; i < 20; i++) {
+      await sleep(40);
+      const next = await this.probe.focus();
+      const same = JSON.stringify([next.scroll, next.control]) === JSON.stringify([last.scroll, last.control]);
+      last = next;
+      if (same) break;
     }
     return last;
   }
@@ -375,6 +409,8 @@ async function overlays(s: Session): Promise<CheckResult> {
 async function keyboard(s: Session): Promise<CheckResult> {
   const { focusable } = await s.probe.focus();
   await s.page.locator('.app-launcher__trigger').focus();
+  const unfocused = await s.picture();
+  const { scroll } = await s.probe.focus();
   const visited: string[] = [];
   let reached = false;
   for (let i = 0; i < 40 && !reached; i++) {
@@ -385,7 +421,11 @@ async function keyboard(s: Session): Promise<CheckResult> {
   }
   const shot = { name: 'focus', png: await s.picture() };
   const measured = { focusable, reached, visited };
-  if (reached) return passed(measured, [shot]);
+  if (reached) {
+    // Only warnings: whatever goes wrong here, Tab did reach the app.
+    const rings = await focusRings(s, unfocused, scroll).catch((e: Error) => ({ controls: e.message.split('\n')[0], warnings: [] }));
+    return { ...passed({ ...measured, controls: rings.controls }, [shot]), warnings: rings.warnings };
+  }
   if (focusable > 0) {
     return judged([{ code: 'keyboard_unreachable', message: `Tab reaches none of the app's ${focusable} controls` }], measured, [shot]);
   }
@@ -393,10 +433,56 @@ async function keyboard(s: Session): Promise<CheckResult> {
   return { status: 'inconclusive', problems: [{ code: 'nothing_focusable', message: 'The app showed no control that takes the keyboard' }], measured, screenshots: [shot] };
 }
 
+/** Goes on with Tab through the app, and compares each control with how it looks without the focus. */
+async function focusRings(s: Session, unfocused: Buffer, rest: string): Promise<{ controls: unknown[]; warnings: Warning[] }> {
+  const { width, height } = s.profile;
+  const seen: (NonNullable<FocusState['control']> & { scroll: string; clip: Rect; png?: Buffer })[] = [];
+  while (seen.length < MAX_CONTROLS) {
+    if (seen.length > 0) await s.page.keyboard.press('Tab');
+    const { control, scroll } = await s.focused();
+    if (!control || seen.some((c) => c.key === control.key)) break;
+    const { rect: r } = control;
+    const [x, y] = [Math.max(0, Math.floor(r.x - RING_PAD)), Math.max(0, Math.floor(r.y - RING_PAD))];
+    const clip = {
+      x, y,
+      width: Math.min(width, Math.ceil(r.x + r.width + RING_PAD)) - x,
+      height: Math.min(height, Math.ceil(r.y + r.height + RING_PAD)) - y,
+    };
+    seen.push({ ...control, scroll, clip, ...(control.visible ? { png: await s.part(clip) } : {}) });
+  }
+  const before = decodePng(unfocused);
+  const controls: unknown[] = [];
+  const warnings: Warning[] = [];
+  for (const { png, clip, scroll, selector, name, visible } of seen) {
+    const scrolled = scroll !== rest;
+    let changed: number | undefined;
+    if (png) {
+      // The picture from before Tab doesn't show what was scrolled to since. Tab is done, so the focus can go.
+      if (scrolled) await s.probe.focus(scroll);
+      changed = changedPixels(decodePng(png), scrolled ? decodePng(await s.part(clip)) : crop(before, clip));
+      if (changed < MIN_RING_PIXELS) {
+        const n = warnings.length + 1;
+        warnings.push({
+          code: 'focus_not_visible',
+          message: `${selector}${name ? ` "${name}"` : ''} looks the same with and without the keyboard focus`,
+          selector,
+          ...(n <= MAX_RING_SHOTS ? { shot: { name: `focus-not-visible-${n}`, png } } : {}),
+        });
+      }
+    }
+    controls.push({ selector, name, visible, clip, scrolled, changed_pixels: changed });
+  }
+  // The checks after this one find the app as it was.
+  await s.probe.focus(rest);
+  return { controls, warnings };
+}
+
 /** The user changes the colour scheme in Settings while the app is open. */
 async function themeSwitch(s: Session, before: number): Promise<CheckResult> {
   const next = s.profile.scheme === 'dark' ? 'light' : 'dark';
   const { page } = s;
+  const old = { name: `before-${next}`, png: await s.picture() };
+  const contrast = [await contrastIn(s, s.profile.scheme)];
   await page.locator('.shell-nav void-dropdown-menu-trigger').last().click();
   await page.getByRole('menuitem', { name: 'Settings…' }).click();
   await page.locator(`void-segmented-control[aria-label="Colour scheme"] void-segmented-control-item[value="${next}"]`).click();
@@ -405,7 +491,7 @@ async function themeSwitch(s: Session, before: number): Promise<CheckResult> {
   await page.keyboard.press('Escape');
   await page.locator('void-segmented-control[aria-label="Colour scheme"]').waitFor({ state: 'hidden' });
   const after = await s.mounted(`after-${next}`);
-  const text = await s.probe.unreadable();
+  contrast.push(await contrastIn(s, next));
   const problems = [...after.problems];
   const change = after.luminance - before;
   if (problems.length === 0 && (next === 'light' ? change < 0.1 : change > -0.1)) {
@@ -414,10 +500,27 @@ async function themeSwitch(s: Session, before: number): Promise<CheckResult> {
       message: `The app's background doesn't follow the change to ${next}: its brightness went from ${before.toFixed(2)} to ${after.luminance.toFixed(2)}`,
     });
   }
-  for (const t of text.texts) {
-    problems.push({ code: 'unreadable_text', message: `In ${next}, "${t.text}" has a contrast of only ${t.contrast}:1`, selector: t.selector });
-  }
-  return judged(problems, { to: next, brightness: { before, after: after.luminance }, text }, [after.shot]);
+  problems.push(...contrast.flatMap((c) => c.problems));
+  const [textBefore, textAfter] = contrast.map((c) => c.measured);
+  return {
+    ...judged(problems, { to: next, brightness: { before, after: after.luminance }, text: { before: textBefore, after: textAfter } }, [old, after.shot]),
+    warnings: contrast.flatMap((c) => c.warnings),
+  };
+}
+
+/** The texts that can't be read in `scheme`, and as warnings those that are hard to read. */
+async function contrastIn(s: Session, scheme: string): Promise<{ problems: Problem[]; warnings: Warning[]; measured: unknown }> {
+  const { checked, texts, faint } = await s.probe.contrast();
+  const low = lowContrast(faint);
+  return {
+    problems: texts.map((t) => ({
+      code: 'unreadable_text', message: `In ${scheme}, "${t.text}" has a contrast of only ${t.contrast}:1`, selector: t.selector,
+    })),
+    warnings: low.map((t) => ({
+      code: 'low_contrast', message: `In ${scheme}, "${t.text}" has a contrast of ${t.contrast}:1 and needs ${t.required}:1`, selector: t.selector,
+    })),
+    measured: { scheme, checked, unreadable: texts, low },
+  };
 }
 
 /** A notification opens the app from another one, and a link opens it in a new page. */
@@ -473,7 +576,14 @@ export async function runJourney(input: SessionInput, profile: Profile, journey:
         done.push(what);
       } catch (e) {
         input.signal.throwIfAborted();
-        problems.push({ code: 'journey_step', message: `Step ${i + 1}, ${what}: ${(e as Error).message.split('\n')[0]}`.slice(0, 1000) });
+        const { name, message } = e as Error;
+        const gone =
+          name === 'TimeoutError' && 'target' in step && step.action !== 'expect_hidden' &&
+          (await find(step.target).count().catch(() => -1)) === 0;
+        problems.push({
+          code: gone ? TARGET_NOT_FOUND : 'journey_step',
+          message: `Step ${i + 1}, ${what}: ${gone ? 'nothing on the page matches this target' : message.split('\n')[0]}`.slice(0, 1000),
+        });
         break;
       }
     }
