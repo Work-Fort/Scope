@@ -7,7 +7,7 @@
 import { expect, test } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
 
-const KEYS = ['gauge', 'git-branch', 'hexagon', 'message-circle', 'network', 'package', 'rocket', 'server', 'shield', 'workflow'];
+const KEYS = ['gauge', 'git-branch', 'hexagon', 'mail', 'message-circle', 'network', 'package', 'rocket', 'server', 'shield', 'workflow'];
 const app = (name: string, label: string, icon?: string) => ({
   name, label, route: `/${name}`, connected: true, ui: true, display: 'nav', ...(icon ? { icon } : {}),
 });
