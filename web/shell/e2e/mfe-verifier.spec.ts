@@ -172,7 +172,9 @@ test('a control that does not show the keyboard focus is a warning', async ({}, 
   const controls = `<style>.plain { outline: none } .ring:focus-visible { outline: 3px solid red }</style>
     <button class="ring">Ring</button><button class="plain">Plain</button><span class="host"></span>
     <div class="scroller" style="height:200px;overflow:auto;scroll-behavior:smooth"><div style="height:900px"></div>
-    <button class="ring">Low ring</button><button class="plain">Low plain</button></div>`;
+    <button class="ring">Low ring</button><button class="plain">Low plain</button></div>
+    <div class="late" style="height:80px;overflow:auto;scroll-behavior:smooth"><div style="height:200px"></div>
+    <button class="ring">Late ring</button></div>`;
   const rings = await run(info, 'rings', {
     ...FIXTURES,
     'remoteEntry.js': entry(`${GOOD}
@@ -181,6 +183,13 @@ test('a control that does not show the keyboard focus is a warning', async ({}, 
       more.querySelector('.host').attachShadow({ mode: 'open' }).innerHTML =
         '<style>.in { outline: none }</style><button class="in">In a shadow</button><button>Fine in a shadow</button>';
       el.append(more);
+      // As on a busy machine: the smooth scroll starts long after Tab. Until then the control is in the viewport, but cut off by its box.
+      const late = more.querySelector('.late');
+      const ring = late.querySelector('button');
+      ring.addEventListener('focus', () => {
+        late.style.overflow = 'clip';
+        setTimeout(() => { late.style.overflow = 'auto'; ring.scrollIntoView({ block: 'nearest' }); }, 300);
+      }, { once: true });
     `),
   });
   expect(VerificationOutcome[rings.report.outcome]).toBe('PASSED');
@@ -189,7 +198,7 @@ test('a control that does not show the keyboard focus is a warning', async ({}, 
     const { controls: seen } = measured(rings, `${profile}/keyboard_focus`);
     expect(seen.map((c: { name: string; scrolled: boolean; changed_pixels: number }) => [c.name, c.scrolled, c.changed_pixels >= 8])).toEqual([
       ['Add', false, true], ['Ring', false, true], ['Plain', false, false], ['In a shadow', false, false], ['Fine in a shadow', false, true],
-      ['Low ring', true, true], ['Low plain', true, false],
+      ['Low ring', true, true], ['Low plain', true, false], ['Late ring', true, true],
     ]);
     const found = warnings(rings.report, 'focus_not_visible', profile);
     expect(found.map((f) => f.caseId)).toEqual(Array(3).fill(`${profile}/keyboard_focus`));
