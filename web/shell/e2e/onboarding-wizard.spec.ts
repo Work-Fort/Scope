@@ -701,6 +701,50 @@ test.describe('onboarding wizard, the first choices', () => {
     expect(await ran(page)).toEqual([]);
   });
 
+  test('moving between screens: both share one place, the page does not grow or jump', async ({ page }) => {
+    await setup(page, newFlow());
+    await page.goto('/');
+    await screenIs(page, 'welcome');
+    // Long enough to measure in the middle of a transition.
+    await page.addStyleTag({ content: '.wizard void-deck { --void-duration-stage: 30s; }' });
+    const layout = () =>
+      page.evaluate(() => {
+        const box = (e: Element) => {
+          const r = e.getBoundingClientRect();
+          return { top: r.top, height: r.height };
+        };
+        const root = document.querySelector('[data-onboarding-wizard]')!;
+        return {
+          page: {
+            scrollHeight: root.scrollHeight,
+            clientWidth: root.clientWidth,
+            deck: box(root.querySelector('void-deck')!),
+            footer: box(root.querySelector('.wizard__status')!),
+          },
+          moving: [...root.querySelectorAll('void-deck-item[motion]')].map((e) => ({
+            name: e.getAttribute('name'),
+            motion: e.getAttribute('motion'),
+            ...box(e),
+          })),
+        };
+      });
+    const rest = await layout();
+    expect(rest.moving).toEqual([]);
+
+    const during = async (motions: Record<string, string>) => {
+      await expect(page.locator('void-deck-item[motion]')).toHaveCount(2);
+      const now = await layout();
+      expect(Object.fromEntries(now.moving.map((i) => [i.name, i.motion]))).toEqual(motions);
+      expect(now.moving[0].top).toBe(now.moving[1].top);
+      expect(now.moving[0].height).toBe(now.moving[1].height);
+      expect(now.page).toEqual(rest.page);
+    };
+    await page.locator('[data-wizard-fort]').click();
+    await during({ welcome: 'leave-forward', 'fort-choice': 'enter-forward' });
+    await back(page);
+    await during({ welcome: 'enter-backward', 'fort-choice': 'leave-backward' });
+  });
+
   test('Run Locally with Quick Start: Secure Start runs the container setup', async ({ page }) => {
     await setup(page, newFlow());
     await withQuickStart(page);
