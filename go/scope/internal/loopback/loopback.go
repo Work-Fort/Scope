@@ -56,7 +56,7 @@ const (
 // eval and requests to any https address, which service UIs need, so all that runs
 // in the page has all of the page's commands. An approval needs a page and a server
 // of its own, with a narrow policy. Files and media load straight from the storage
-// that a signed link names, never through Scope, as in the Tauri app.
+// that a signed link names, never through Scope.
 const csp = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; " +
 	"font-src 'self' data:; connect-src 'self' https:; frame-src 'none'; frame-ancestors 'none'; " +

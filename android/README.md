@@ -74,5 +74,4 @@ then asks that one fort for its notifications, with the user's own session. The 
 
 ## Names
 
-The Go library is `libworkfort_lib.so`, with the JNI functions of the Tauri app's Rust library: the Kotlin classes that call
-native code came from there.
+The Go library is `libworkfort_lib.so`. The Kotlin classes that call native code expect that name and its JNI functions.

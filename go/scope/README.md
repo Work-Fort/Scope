@@ -9,7 +9,7 @@ Rust server before it made.
 | `cmd/scope-android` | the library of the Android app in [`android/`](../../android/README.md): `internal/native` over JNI |
 | `cmd/scope-desktop` | the desktop application; needs `-tags desktop` |
 | `internal/webview`, `internal/clock` | windows of the system's WebView, locked to one loopback server each; the system's clock format and time zone |
-| `internal/desktop` | tray, preferences, the window's place, single instance, log; `toast`: notifications; `update`: new releases and a replaced program; `tauri`: one instance together with the Tauri app, for the time of an upgrade |
+| `internal/desktop` | tray, preferences, the window's place, single instance, log; `toast`: notifications; `update`: new releases and a replaced program |
 | `internal/sudoapproval` | agents' `sudo` requests: the client of the root service's socket, and what the approval window may do |
 | `internal/hardwarekey` | approving, signing and unlocking with a hardware key ([`docs/hardware-key.md`](../../docs/hardware-key.md)): rules and protocols; `device`: the systems' ways to a key; `screen`: native screens |
 | `internal/local` | Local WorkFort: setup, start, stop, updates, keepers; `stack`: container engine, manifest, secrets; `apps`: App Store installs, games, tools |

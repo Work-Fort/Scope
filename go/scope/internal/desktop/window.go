@@ -13,7 +13,7 @@ import (
 
 const windowFile = "window-state.json"
 
-// Sizes of the main window, as in tauri.conf.json.
+// Sizes of the main window.
 const (
 	DefaultWidth, DefaultHeight = 1024, 768
 	MinWidth, MinHeight         = 375, 600

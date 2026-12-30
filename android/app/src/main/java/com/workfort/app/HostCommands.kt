@@ -11,7 +11,7 @@ import org.json.JSONObject
  * The services' interfaces run in the same page. So nothing here approves, signs, or returns a
  * token: `sudo` requests and hardware keys only get their native window opened.
  *
- * [WorkFortJsBridge] is the Tauri app's; here it is an ordinary class.
+ * [WorkFortJsBridge] is an ordinary class here, not a JavaScript interface.
  */
 object HostCommands {
     fun run(command: String, args: JSONObject): Any? {
