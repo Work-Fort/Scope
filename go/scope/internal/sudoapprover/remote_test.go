@@ -399,6 +399,11 @@ func (s *remoteSetup) ran(times int) {
 func (s *remoteSetup) ends(id, state string) object {
 	s.t.Helper()
 	status := s.m.connect(bot).wait(id)
+	// The status of a job's request is that of its run, which ends a moment before the request
+	// does. Flow hears of the request.
+	if r, no := s.m.service.wait(bot, id, 10*time.Second); no != nil || !r.ended() {
+		s.t.Fatalf("the request hasn't ended: %+v, %v", r, no)
+	}
 	s.sync()
 	wantFields(s.t, status, object{"state": state})
 	return status
