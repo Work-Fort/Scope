@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestNativeCommands(t *testing.T) {
 func TestNotificationAuth(t *testing.T) {
 	ctx, f := context.Background(), testfort.New(t)
 	a, changed := phone(t)
-	if auth, err := a.NotificationAuth(ctx, ""); auth != nil || err != nil {
+	if auth, err := a.NotificationAuth(ctx, "", ""); auth != nil || err != nil {
 		t.Fatalf("signed out: %v %v", auth, err)
 	}
 	a.signIn(f, "default")
@@ -64,7 +65,7 @@ func TestNotificationAuth(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("native code didn't hear of the sign-in")
 	}
-	first, err := a.NotificationAuth(ctx, "")
+	first, err := a.NotificationAuth(ctx, "", "")
 	if err != nil || first == nil {
 		t.Fatalf("signed in: %v %v", first, err)
 	}
@@ -72,20 +73,23 @@ func TestNotificationAuth(t *testing.T) {
 		t.Error("incomplete sign-in")
 	}
 	// Known, and none with a stream but Sharkfin, which has its own session.
+	if !slices.Contains(first.Listed, "sharkfin") {
+		t.Errorf("listed: %v", first.Listed)
+	}
 	if first.Services == nil || len(first.Services) != 0 {
 		t.Errorf("services: %v", first.Services)
 	}
 	if s := fmt.Sprintf("%v %+v %#v", first, *first, *first); strings.Contains(s, first.Session) || strings.Contains(s, first.Token) {
 		t.Error("printing it shows a token")
 	}
-	if again, _ := a.NotificationAuth(ctx, "another-token"); again.Token != first.Token {
+	if again, _ := a.NotificationAuth(ctx, "", "another-token"); again.Token != first.Token {
 		t.Error("replaced a token that nobody refused")
 	}
-	if fresh, _ := a.NotificationAuth(ctx, first.Token); fresh.Token == first.Token || fresh.Session != first.Session {
+	if fresh, _ := a.NotificationAuth(ctx, "", first.Token); fresh.Token == first.Token || fresh.Session != first.Session {
 		t.Error("kept the refused token")
 	}
 	a.call(200, "oidc_logout", map[string]string{"fort": "default"})
-	if auth, err := a.NotificationAuth(ctx, ""); auth != nil || err != nil {
+	if auth, err := a.NotificationAuth(ctx, "", ""); auth != nil || err != nil {
 		t.Errorf("after the sign-out: %v %v", auth, err)
 	}
 }
@@ -111,6 +115,25 @@ func TestNotificationAccounts(t *testing.T) {
 	}
 	if s := fmt.Sprintf("%v %+v %#v", all, second, second); strings.Contains(s, second.Session) {
 		t.Error("printing it shows a token")
+	}
+
+	// A push from a fort that isn't open: its services take its own token only.
+	main, err := a.NotificationAuth(ctx, "", "")
+	if err != nil || main == nil || main.Fort != "default" {
+		t.Fatalf("the main fort: %v %v", main, err)
+	}
+	other, err := a.NotificationAuth(ctx, "two", "")
+	if err != nil || other == nil || other.Fort != "two" || other.Server != second.Server || other.Session != second.Session || other.Token == "" || other.Token == main.Token {
+		t.Fatalf("the other fort: %v %v", other, err)
+	}
+	if fresh, _ := a.NotificationAuth(ctx, "two", other.Token); fresh.Token == other.Token {
+		t.Error("kept the refused token")
+	}
+	if same, _ := a.NotificationAuth(ctx, "default", ""); same.Token != main.Token {
+		t.Error("the main fort's token changed with the other one's")
+	}
+	if none, err := a.NotificationAuth(ctx, "nowhere", ""); none != nil || err != nil {
+		t.Errorf("a fort without a sign-in: %v %v", none, err)
 	}
 
 	if again, err := a.RenewSession(ctx, "two", "an-older-one"); err != nil || again != second.Session {

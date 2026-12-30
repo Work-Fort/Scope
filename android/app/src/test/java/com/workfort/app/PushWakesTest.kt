@@ -122,8 +122,8 @@ internal class FakeRelay(private val clock: () -> Long) : FakeService() {
     }
 }
 
-/** One fort's Sharkfin, as far as `workfort/sharkfin/v1/push_api.proto` goes. */
-internal class FakeFort(private val name: String, private val relay: FakeRelay) : FakeService() {
+/** One fort's Sharkfin, or with [api] `/flow/v1` its Flow, as far as their `push_api.proto` goes. */
+internal class FakeFort(private val name: String, private val relay: FakeRelay, private val api: String = "/sf/api/v1") : FakeService() {
     var senderKey = name.padEnd(43, 'A')
     var relayOrigin: String? = null
     val sessions = mutableSetOf<String>()
@@ -133,6 +133,10 @@ internal class FakeFort(private val name: String, private val relay: FakeRelay) 
     val messages = mutableListOf<Pair<Long, Boolean>>()
     var scan = 50
     var restored = false
+    var dismissals = listOf<Pair<String, Long>>()
+
+    /** Whether it tells which registrations it has; earlier versions of the stand-in don't. */
+    var lists = false
 
     @Synchronized
     override fun answer(r: RecordedRequest, bearer: String, body: JSONObject): MockResponse {
@@ -140,20 +144,22 @@ internal class FakeFort(private val name: String, private val relay: FakeRelay) 
         val url = r.requestUrl!!
         val path = url.encodedPath
         return when {
-            path == "/sf/api/v1/push/sender-info" -> json(
+            path == "$api/push/sender-info" -> json(
                 JSONObject().put("sender_public_key_jwk", JSONObject().put("kty", "OKP").put("crv", "Ed25519").put("x", senderKey))
                     .put("sender_key_id", "kid-$senderKey").put("relay_origin", relayOrigin),
             )
-            path == "/sf/api/v1/me/push-registrations" && r.method == "POST" -> {
+            path == "$api/me/push-registrations" && r.method == "POST" -> {
                 val g = body.getJSONObject("relay")
                 registrations[g.getString("registration_id")] = g.getString("wake_token") to bearer
                 json(JSONObject().put("registration_id", g.getString("registration_id")), 201)
             }
-            path.startsWith("/sf/api/v1/me/push-registrations/") && r.method == "DELETE" -> {
+            path == "$api/me/push-registrations" && lists ->
+                json(JSONObject().put("registrations", JSONArray(registrations.keys.map { JSONObject().put("registration_id", it) })))
+            path.startsWith("$api/me/push-registrations/") && r.method == "DELETE" -> {
                 registrations.remove(url.pathSegments.last())
                 status(204)
             }
-            path == "/sf/api/v1/me/notifications" -> {
+            path == "$api/me/notifications" -> {
                 assertEquals("mobile", url.queryParameter("surface"))
                 notifications(url.queryParameter("since")?.toLong())
             }
@@ -180,6 +186,9 @@ internal class FakeFort(private val name: String, private val relay: FakeRelay) 
             ),
         )
         if (restored) out.put("dismissals", JSONArray(listOf(JSONObject().put("type", "dismiss").put("channel", "ops").put("up_to_id", "1"))))
+        if (dismissals.isNotEmpty()) {
+            out.put("dismissals", JSONArray(dismissals.map { JSONObject().put("type", "dismiss").put("channel", it.first).put("up_to_id", it.second.toString()) }))
+        }
         if (next != 0L) out.put("next_cursor", next.toString())
         return json(out.put("has_more", next < latest))
     }
@@ -202,6 +211,12 @@ class PushWakesTest {
     private var providerToken: String? = "provider-token-1"
     private val renewals = mutableListOf<String>()
     private var renew: (FortAccount) -> String? = { null }
+    private val flowOne = FakeFort("flow-one", relay, "/flow/v1")
+    private val flowTwo = FakeFort("flow-two", relay, "/flow/v1")
+    /** Where Flow is, by fort. Without an entry it isn't known. */
+    private val flows = HashMap<String, PushWakes.Access>()
+    private val refreshed: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    private var upToDate = true
     private val shown: MutableList<String> = Collections.synchronizedList(mutableListOf())
     private val dismissed = mutableListOf<String>()
     private val log = StringBuffer()
@@ -212,10 +227,12 @@ class PushWakesTest {
     init {
         one.relayOrigin = relay.url
         two.relayOrigin = relay.url
+        flowOne.relayOrigin = relay.url
+        flowTwo.relayOrigin = relay.url
     }
 
     @After
-    fun stop() = listOf(relay, one, two).forEach { it.server.shutdown() }
+    fun stop() = listOf(relay, one, two, flowOne, flowTwo).forEach { it.server.shutdown() }
 
     private fun phone(): PushWakes {
         val http = pushHttpClient()
@@ -223,7 +240,7 @@ class PushWakesTest {
             override fun providerToken() = this@PushWakesTest.providerToken
 
             override fun renewSession(account: FortAccount, refused: String): String? {
-                renewals += "${account.key.fort} $refused"
+                renewals += listOfNotNull(account.key.fort, account.key.service.takeIf { it != "sharkfin" }, refused).joinToString(" ")
                 return renew(account)
             }
 
@@ -232,6 +249,13 @@ class PushWakesTest {
 
             override fun dismiss(account: FortAccount, item: NotificationPage.Item<IncomingFrame.Dismiss>) {
                 dismissed += "${account.key.fort}: ${item.frame.channel} ${item.frame.upToId}"
+            }
+
+            override fun access(account: FortAccount, service: String) = if (service == "flow") flows[account.key.fort] else null
+
+            override fun refresh(account: FortAccount): Boolean {
+                if (account.key.service == "flow") refreshed += account.key.fort
+                return upToDate
             }
 
             override fun log(text: String) {
@@ -280,6 +304,232 @@ class PushWakesTest {
     private fun route(key: FortAccountKey) = accounts.get(key)!!.routes.single().id
 
     private fun wake(route: String) = phone.onPush(mapOf("v" to "1", "route" to route))
+
+    /** Both forts with Flow, all four enrolled. */
+    private fun allEnrolled() {
+        for ((fort, flow) in listOf("default" to flowOne, "two" to flowTwo)) {
+            flow.sessions += "oidc-$fort"
+            flow.messages += 100L to true
+            flows[fort] = PushWakes.Access(flow.url + "/flow", "oidc-$fort")
+        }
+        bothEnrolled()
+        all.forEach { it.take() }
+        refreshed.clear()
+    }
+
+    private val all get() = listOf(relay, one, two, flowOne, flowTwo)
+    private val flowFirst = first.at("flow")
+    private val flowSecond = second.at("flow")
+
+    private fun covers() = phone.coverage().associate { it.account.key.fort to (it.chat to it.approvals) }
+
+    // ---- Flow ------------------------------------------------------------------------------
+
+    @Test
+    fun `one device has a grant for each fort and service, and each wake reaches its own`() {
+        allEnrolled()
+        val keys = listOf(first, flowFirst, second, flowSecond)
+        assertEquals(4, keys.map(::route).toSet().size)
+        assertEquals("one enrollment", "device-credential-2", relay.credential)
+        assertEquals("each bound to its own sender key", 4, relay.grants.values.map { it.sender }.toSet().size)
+        for ((key, service) in keys.zip(listOf(one, flowOne, two, flowTwo))) {
+            shown.clear()
+            assertEquals(listOf(202), service.post(7_500))
+            assertEquals(listOf(Wake.FETCHED), deliver())
+            assertEquals("${key.fort} ${key.service}", 1, service.take().size)
+            assertEquals("nobody else is asked", emptyList<String>(), all.filter { it !== relay && it !== service }.flatMap { it.take() })
+            assertEquals(1, shown.size)
+        }
+        assertEquals("only Flow's wakes look at sudo requests, each at its fort", listOf("default", "two"), refreshed)
+        for (flow in listOf(flowOne, flowTwo)) assertFalse("session-" in flow.sent)
+        for (sharkfin in listOf(one, two)) assertFalse("oidc-" in sharkfin.sent)
+        assertFalse("oidc-two" in flowOne.sent || "oidc-default" in flowTwo.sent)
+    }
+
+    @Test
+    fun `Flow wakes a phone whose Sharkfin is down`() {
+        allEnrolled()
+        one.down = true
+        two.down = true
+        flowOne.post(101)
+        assertEquals(listOf(Wake.FETCHED), deliver())
+        assertEquals(listOf("default: flow-one 101"), shown)
+        assertEquals(emptyList<String>(), one.calls + two.calls)
+    }
+
+    @Test
+    fun `after the app was stopped, one Flow wake reads all that waits and takes away what is over`() {
+        allEnrolled()
+        restart()
+        for (id in 101L..103L) flowOne.messages += id to true
+        flowOne.dismissals = listOf("wi_old" to 90L)
+        assertEquals(Wake.FETCHED, wake(route(flowFirst)))
+        assertEquals((101..103).map { "default: flow-one $it" }, shown)
+        assertEquals(listOf("default: wi_old 90"), dismissed)
+        assertEquals(listOf("default"), refreshed)
+
+        // Nothing new, but something was decided elsewhere: it still looks at what is pending.
+        assertEquals(Wake.FETCHED, wake(route(flowFirst)))
+        assertEquals(listOf("default", "default"), refreshed)
+        assertEquals(3, shown.size)
+    }
+
+    @Test
+    fun `sudo requests that couldn't be read are read later`() {
+        allEnrolled()
+        upToDate = false
+        flowOne.post(101)
+        assertEquals(listOf(Wake.INCOMPLETE), deliver())
+        upToDate = true
+        refreshed.clear()
+        phone.reconcile()
+        assertEquals(listOf("default"), refreshed)
+        assertEquals("shown once", listOf("default: flow-one 101"), shown)
+    }
+
+    @Test
+    fun `a wake whose token couldn't be renewed is read again later`() {
+        allEnrolled()
+        flowOne.sessions.clear()
+        flowOne.messages += 101L to true
+        assertEquals(Wake.INCOMPLETE, wake(route(flowFirst)))
+        assertFalse(covers().getValue("default").second)
+        renew = { "oidc-default-2".also { t -> flowOne.sessions += t } }
+        phone.reconcile()
+        assertEquals(listOf("default: flow-one 101"), shown)
+        assertTrue(covers().getValue("default").second)
+    }
+
+    @Test
+    fun `Flow's stream and a fetch show each once, also when a wake was lost`() {
+        allEnrolled()
+        flowOne.post(101)
+        relay.pushes.clear() // lost
+        phone.reconcile(fetch = true) // the app is opened
+        assertEquals(listOf("default: flow-one 101"), shown)
+        val stream = accounts.ticket(flowFirst)!!
+        assertEquals(101L, stream.cursor)
+        fun arrives(id: Long) = accounts.fromStream(stream, IncomingFrame.Message(id, "wi_1", null, null, null, "t", null, "active", null, null), false) { shown += "stream $id" }
+        assertEquals(FortAccounts.Handling.DUPLICATE, arrives(101))
+        flowOne.post(102)
+        assertEquals(FortAccounts.Handling.NEW, arrives(102))
+        assertEquals(listOf(Wake.FETCHED), deliver())
+        assertEquals(listOf("default: flow-one 101", "stream 102"), shown)
+        assertEquals("Sharkfin's cursor is another one", 10L, accounts.ticket(first)!!.cursor)
+    }
+
+    @Test
+    fun `signing out drops the routes of both services at once`() {
+        allEnrolled()
+        val gone = listOf(route(second), route(flowSecond))
+        accounts.sync(listOf(FortAccounts.SignedIn(first, one.url + "/sf", "session-default", true)))
+        assertEquals("before any request", listOf(null, null), gone.map { accounts.byRoute(it, now) })
+        assertEquals(List(2) { Wake.DROPPED }, gone.map(::wake))
+        assertEquals(emptyList<String>(), all.flatMap { it.calls })
+        phone.reconcile()
+        assertTrue(relay.grants.values.filter { it.id in gone }.all { it.revoked })
+        assertEquals(listOf("DELETE /flow/v1/me/push-registrations/${gone[1]}"), flowTwo.take())
+        assertEquals(0, two.registrations.size + flowTwo.registrations.size)
+        assertEquals(emptyList<PushCleanup>(), accounts.cleanups())
+        restart()
+        assertEquals("the other fort goes on", mapOf("default" to (true to true)), covers())
+        assertFalse("oidc-two" in disk.text!!)
+    }
+
+    @Test
+    fun `Flow's grant survives a new token and is replaced when it ends, its key changes or Flow lost it`() {
+        allEnrolled()
+        flowOne.lists = true
+        val r = route(flowFirst)
+        flowOne.sessions.clear()
+        renew = { "oidc-default-2".also { t -> flowOne.sessions += t } }
+        flowOne.registrations.replaceAll { _, v -> v.first to "oidc-default-2" }
+        flowOne.messages += 101L to true
+        assertEquals(Wake.FETCHED, wake(r))
+        assertEquals(listOf("default flow oidc-default"), renewals)
+        flows["default"] = PushWakes.Access(flowOne.url + "/flow", "oidc-default-2")
+        phone.reconcile()
+        assertEquals("the same user", r, route(flowFirst))
+
+        fun replaced(what: String, change: () -> Unit) {
+            val old = route(flowFirst)
+            change()
+            phone.reconcile()
+            assertNotEquals(what, old, route(flowFirst))
+            assertEquals(what, setOf(route(flowFirst)), flowOne.registrations.keys)
+            assertEquals(what, Wake.DROPPED, wake(old))
+        }
+        replaced("almost over") { now += (PushWakes.TTL_SECONDS * 1000 - PushWakes.RENEW_BEFORE_MS) + 1 }
+        replaced("new key") {
+            flowOne.senderKey = "new".padEnd(43, 'B')
+            now += PushWakes.CHECK_MS + 1
+        }
+        replaced("Flow dropped it") {
+            flowOne.registrations.clear()
+            now += PushWakes.CHECK_MS + 1
+        }
+    }
+
+    // ---- Coverage --------------------------------------------------------------------------
+
+    @Test
+    fun `only what can really wake this phone counts as covered`() {
+        flowOne.sessions += "oidc-default"
+        signedIn(first to one, second to two)
+        assertEquals("nothing is proved yet", mapOf("default" to (false to false), "two" to (false to false)), covers())
+        deliver()
+        assertEquals("Flow isn't known yet", mapOf("default" to (true to false), "two" to (true to false)), covers())
+
+        flows["default"] = PushWakes.Access(flowOne.url + "/flow", "oidc-default")
+        flows["two"] = PushWakes.Access(null)
+        now += PushWakes.RETRY_MS + 1
+        phone.reconcile()
+        val both = mapOf("default" to (true to true), "two" to (true to true))
+        assertEquals("the second has no Flow", both, covers())
+        restart()
+        assertEquals("also right after a start", both, covers())
+
+        providerToken = "provider-token-2"
+        phone.reconcile()
+        assertFalse("pushes still go to the old token", covers().getValue("default").first)
+        deliver()
+        assertEquals(both, covers())
+
+        flowOne.sessions.clear()
+        wake(route(flowFirst))
+        assertEquals("Flow refuses this user", true to false, covers().getValue("default"))
+        flowOne.sessions += "oidc-default"
+        wake(route(flowFirst))
+        assertEquals(both, covers())
+        now += PushWakes.TTL_SECONDS * 1000 + 1
+        assertEquals("expired", false to false, covers().getValue("default"))
+        disk.locked = true
+        restart()
+        assertEquals(emptyMap<String, Any>(), covers())
+    }
+
+    @Test
+    fun `a fort whose Flow or Sharkfin doesn't use our relay isn't covered`() {
+        flowOne.relayOrigin = null
+        flowOne.sessions += "oidc-default"
+        flows["default"] = PushWakes.Access(flowOne.url + "/flow", "oidc-default")
+        two.relayOrigin = "https://push.example.com"
+        flows["two"] = PushWakes.Access(null)
+        signedIn(first to one, second to two)
+        deliver()
+        assertEquals(mapOf("default" to (true to false), "two" to (false to true)), covers())
+    }
+
+    @Test
+    fun `a Flow that is only down keeps its grant`() {
+        allEnrolled()
+        val r = route(flowFirst)
+        flows["default"] = PushWakes.Access(null)
+        now += PushWakes.CHECK_MS + 1
+        phone.reconcile()
+        assertEquals(r, route(flowFirst))
+        assertEquals(true to true, covers().getValue("default"))
+    }
 
     // ---- The two-fort proof ----------------------------------------------------------------
 

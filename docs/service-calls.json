@@ -13,7 +13,7 @@
   },
   "calls": [
     {"file": "android/app/src/main/java/com/workfort/app/FlowApprovals.kt", "call": "send: newCall(request)", "none": "Kotlin has no generated types. RemoteApprovalTest.kt tests SearchWorkItemsResponse, WorkItem, WorkItemAttachment, ApproveWorkItemRequest, RejectWorkItemRequest and UpdateWorkItemRequest."},
-    {"file": "android/app/src/main/java/com/workfort/app/PushApi.kt", "call": "OkHttpClient: newCall(request)", "none": "Kotlin has no generated types. Written by hand after pushrelay.v1 and Sharkfin's push_api.proto; PushWakesTest.kt has a relay and a fort of its own."},
+    {"file": "android/app/src/main/java/com/workfort/app/PushApi.kt", "call": "OkHttpClient: newCall(request)", "none": "Kotlin has no generated types. Written by hand after pushrelay.v1 and the push_api.proto of Sharkfin and Flow; PushWakesTest.kt has a relay and forts of its own."},
     {"file": "android/app/src/main/java/com/workfort/app/SharkfinNotificationService.kt", "call": "connectIfNeeded: newWebSocket(requestBuilder.build(), object : WebSocketListener() { override fun onOpen(webSocket: WebSocket, response: Respons…)", "none": "Kotlin has no generated types. NotificationProtocol.kt is tested against samples of Notification and NotificationDismissed."},
     {"file": "go/scope/cmd/scope-desktop/app.go", "call": "start: .CallFort(ctx, fort, \"hive\")", "none": "Helper: its callers are listed on their own."},
     {"file": "go/scope/cmd/scope-desktop/forts.go", "call": "Call: .Call(ctx, service, method)", "none": "Passes requests and answers through unchanged."},

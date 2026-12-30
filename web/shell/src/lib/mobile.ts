@@ -77,6 +77,13 @@ export interface MobileServiceStatus {
   notificationsGranted: boolean;
   /** The push relay or a fort still has to be told that this phone is signed out there. */
   pushDisconnecting?: boolean;
+  /** The service stays in the background, with its lasting notification. */
+  persistent?: boolean;
+  /**
+   * What each signed-in fort can wake this phone for while the app is closed; empty in builds without
+   * push. `approvals` is also true for a fort without Flow.
+   */
+  pushCoverage?: { fort: string; label: string; main: boolean; chat: boolean; approvals: boolean }[];
   muted?: boolean;
   quietHoursEnabled?: boolean;
   suppressedNow?: boolean;

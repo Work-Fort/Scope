@@ -28,15 +28,19 @@ type NotificationAuth struct {
 	Token string `json:"oidc_token"`
 	// Services is null while they aren't known: keep the earlier ones.
 	Services []server.NotificationService `json:"services"`
+	// Listed are the names of all services of the fort, also of those that don't answer now.
+	Listed []string `json:"listed"`
 }
 
 func (NotificationAuth) String() string   { return "host.NotificationAuth{…}" }
 func (NotificationAuth) GoString() string { return "host.NotificationAuth{…}" }
 
-// NotificationAuth returns nil when the user is signed out. refused is a token
-// that a service didn't take, or "": then it is replaced.
-func (h *Host) NotificationAuth(ctx context.Context, refused string) (*NotificationAuth, error) {
-	fort := h.Main() // once: the app can switch meanwhile
+// NotificationAuth returns nil when the user is signed out of fort; "" is the main
+// one. refused is a token that a service didn't take, or "": then it is replaced.
+func (h *Host) NotificationAuth(ctx context.Context, fort, refused string) (*NotificationAuth, error) {
+	if fort == "" {
+		fort = h.Main() // once: the app can switch meanwhile
+	}
 	// An unreadable store is no sign-out.
 	if s, err := h.db.OIDCSession(ctx, fort); err != nil || s == nil {
 		return nil, err
@@ -48,12 +52,12 @@ func (h *Host) NotificationAuth(ctx context.Context, refused string) (*Notificat
 		h.account.Refused(fort, refused, nil)
 	}
 	token := h.account.Token(ctx, fort, nil)
-	services := h.server.NotificationServices(ctx, fort)
+	services, listed := h.server.NotificationServices(ctx, fort), h.server.ServiceNames(ctx, fort)
 	s, err := h.db.OIDCSession(ctx, fort) // after all that took time
 	if err != nil || s == nil || s.SessionToken == "" {
 		return nil, err
 	}
-	return &NotificationAuth{Fort: fort, Label: h.Label(ctx, fort), Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Token: token, Services: services}, nil
+	return &NotificationAuth{Fort: fort, Label: h.Label(ctx, fort), Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Token: token, Services: services, Listed: listed}, nil
 }
 
 // NotificationAccount is one fort that the user is signed in to. It holds a token:
@@ -64,7 +68,7 @@ type NotificationAccount struct {
 	Account string `json:"account"`
 	Server  string `json:"server_url"`
 	Session string `json:"session_token"`
-	// Main is the fort whose streams NotificationAuth is for.
+	// Main is the fort that the app shows.
 	Main bool `json:"main"`
 }
 
