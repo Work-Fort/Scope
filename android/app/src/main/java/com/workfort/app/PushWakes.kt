@@ -206,6 +206,13 @@ class PushWakes(
         }
     }
 
+    /** Whether a relay or fort still has to be told of a grant that isn't used any more. [reconcile] tries again. */
+    fun disconnecting(): Boolean = try {
+        accounts.cleanups().any { it.expiresAt > clock() }
+    } catch (_: IOException) {
+        false // before the first unlock
+    }
+
     /** Tells the relay and the forts of grants that aren't used any more. Each on its own. */
     private fun cleanUp(except: Set<String>): Set<String> {
         val all = readable { accounts.cleanups() }.filter { it.route !in except }

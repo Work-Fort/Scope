@@ -30,6 +30,7 @@ object HostCommands {
             "android_hardware_key_status" -> return bridge.getHardwareKeyStatus(args.getString("id"))
             "android_notification_permission" -> bridge.requestNotificationPermission()
             "android_battery_exemption" -> bridge.requestBatteryOptimizationExemption()
+            "android_push_retry" -> StorePush.retry()
             "android_notification_preferences_set" -> {
                 bridge.setNotificationPreferences(args.getJSONObject("preferences").toString())
                 return state(activity)

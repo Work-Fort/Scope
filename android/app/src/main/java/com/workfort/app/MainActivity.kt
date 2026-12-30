@@ -405,6 +405,12 @@ class MainActivity : AppCompatActivity() {
             activity.dispatch("workfort:sudo-approvals", JSONObject(SudoApprovals.summary()))
         }
 
+        /** Gives the shell, while it runs, the phone's state again. */
+        fun stateChanged() {
+            val activity = current() ?: return
+            activity.runOnUiThread { activity.dispatchState() }
+        }
+
         /** Whether the shell shows its light theme, for windows beside it. */
         fun isLight(): Boolean = current()?.isDarkSystemBars == false
 
