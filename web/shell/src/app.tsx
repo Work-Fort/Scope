@@ -14,6 +14,8 @@ import { createRouter, useLocation, useNavigate, useParams } from '@solidjs/rout
 import { services, startPolling, stopPolling, isLocalFort, isSetupMode, isAuthRequired, isSessionChecked, clearAuthRequired, clearSetupMode } from './stores/services';
 import type { ServiceInfo } from './lib/api';
 import { fortInRoute, fortLabel, forts, loadForts, openFort, showFort } from './lib/forts';
+import { addBanner, removeBanner } from './stores/banners';
+import { UNENCRYPTED_TEXT, UNENCRYPTED_TITLE, fortUnencrypted } from './lib/unencrypted-fort';
 import { consumePendingRoute, peekPendingRoute } from './lib/mobile';
 import { savedSubRoute, setLocationPersistenceEnabled } from './lib/last-location';
 import { listenOpenRoute, navigateDeepLink } from './lib/deep-link';
@@ -105,6 +107,14 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
 
   createEffect(() => params.fort, (fort) => void pollFort(fort));
   createEffect(() => fortLabel(params.fort), (name) => { document.title = `${name} - WorkFort`; });
+
+  createEffect(
+    () => fortUnencrypted(forts().find((f) => f.name === params.fort)),
+    (unencrypted) => {
+      if (unencrypted) addBanner('unencrypted-fort', 'warning', UNENCRYPTED_TITLE, UNENCRYPTED_TEXT, 'system');
+      else removeBanner('unencrypted-fort');
+    },
+  );
 
   const shellReady = createMemo(
     () => isSessionChecked() && !isAuthRequired() && !isSetupMode() && services().length > 0,

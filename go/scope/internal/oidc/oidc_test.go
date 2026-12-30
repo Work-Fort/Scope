@@ -56,8 +56,12 @@ func TestEndpoints(t *testing.T) {
 		// Only what a user enters may leave the scheme out: see fortAddress.
 		"fort.example": false, "fort.example:8443": false, "localhost:1": false,
 	} {
-		if _, err := CheckEndpoint(raw); (err == nil) != ok {
+		if _, err := CheckEndpoint(raw, false); (err == nil) != ok {
 			t.Errorf("%q: %v", raw, err)
+		}
+		// Consent is to plain http only.
+		if _, err := CheckEndpoint(raw, true); (err == nil) != (ok || raw == "http://fort.example") {
+			t.Errorf("%q with consent: %v", raw, err)
 		}
 	}
 }
@@ -79,17 +83,18 @@ func TestFortAddress(t *testing.T) {
 		"http://localhost:8080":           "http://localhost:8080",
 		"http://127.0.0.1:8080/":          "http://127.0.0.1:8080",
 		"http://[::1]:8080":               "http://[::1]:8080",
+		"http://acme.workfort.app/":       "http://acme.workfort.app",
 	} {
-		if got, err := fortAddress(raw); err != nil || got != want {
+		if got, bare, err := fortAddress(raw); err != nil || got != want || bare == strings.Contains(raw, "://") {
 			t.Errorf("%q: %q %v, want %q", raw, got, err, want)
 		}
 	}
-	for _, raw := range []string{"", " ", "/", "https://", ":8443", "https://:8443", "://acme.workfort.app", "http://acme.workfort.app",
+	for _, raw := range []string{"", " ", "/", "https://", ":8443", "https://:8443", "://acme.workfort.app",
 		"ftp://acme.workfort.app", "workfort://auth", "javascript:alert(1)", "mailto:a@acme.workfort.app", "acme workfort.app", "acme.workfort.app:port",
 		"user@acme.workfort.app", "user:pass@acme.workfort.app", "https://user:pass@acme.workfort.app",
 		"acme.workfort.app?q=1", "acme.workfort.app?", "acme.workfort.app#a", "https://acme.workfort.app/?q=1", "https://acme.workfort.app/#a",
 		"acme.workfort.app?next=https://other.example"} {
-		if got, err := fortAddress(raw); err == nil {
+		if got, _, err := fortAddress(raw); err == nil {
 			t.Errorf("%q was accepted as %q", raw, got)
 		}
 	}
@@ -124,7 +129,7 @@ func TestBeginBareHost(t *testing.T) {
 		"beta.workfort.app:8443/": {"https://beta.workfort.app:8443", "beta.workfort.app:8443"},
 	} {
 		dialed = nil
-		l, err := c.Begin(context.Background(), raw, "workfort://auth/callback")
+		l, err := c.Begin(context.Background(), raw, "workfort://auth/callback", false)
 		if err != nil {
 			t.Errorf("%s: %v", raw, err)
 			continue
@@ -135,8 +140,76 @@ func TestBeginBareHost(t *testing.T) {
 	}
 
 	issuer = "id.workfort.app"
-	if _, err := c.Begin(context.Background(), "acme.workfort.app", "workfort://auth/callback"); err == nil || !strings.Contains(err.Error(), "issuer_url") {
+	if _, err := c.Begin(context.Background(), "acme.workfort.app", "workfort://auth/callback", false); err == nil || !strings.Contains(err.Error(), "issuer_url") {
 		t.Errorf("an issuer without a scheme: %v", err)
+	}
+}
+
+// TestBeginPlainHTTP: what needs the user's consent, and what no consent allows.
+func TestBeginPlainHTTP(t *testing.T) {
+	const system = "workfort://auth/callback"
+	var issuer, token string
+	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/discovery":
+			fmt.Fprintf(w, `{"oidc":{"issuer_url":%q,"client_id":"scope-app"}}`, issuer)
+		case "/.well-known/openid-configuration":
+			fmt.Fprintf(w, `{"authorization_endpoint":%q,"token_endpoint":%q}`, issuer+"/authorize", token)
+		}
+	})
+	secure, plain := httptest.NewTLSServer(serve), httptest.NewServer(serve)
+	defer secure.Close()
+	defer plain.Close()
+	var dialed []string
+	tr := secure.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig.ServerName = "example.com" // the test certificate's
+	tr.DisableKeepAlives = true
+	// Names that start with "both" answer on both ports, others on 80 only.
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		to := plain
+		if strings.HasSuffix(addr, ":443") {
+			if to = secure; !strings.HasPrefix(addr, "both") {
+				return nil, errors.New("refused")
+			}
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, to.Listener.Addr().String())
+	}
+	c := &Client{&http.Client{Transport: tr}}
+	for name, x := range map[string]struct {
+		entered, issuer, token string
+		agreed                 bool
+		server                 string // "": refused
+		ask                    string // the http_url of the question
+	}{
+		"bare, https answers":          {"both.lan", "https://both.id", "https://both.id/t", false, "https://both.lan", ""},
+		"bare, https answers, agreed":  {"both.lan", "https://both.id", "https://both.id/t", true, "https://both.lan", ""},
+		"bare, http only":              {"fort.lan", "http://id.lan", "http://id.lan/t", false, "", "http://fort.lan"},
+		"bare, http only, agreed":      {"fort.lan", "http://id.lan", "http://id.lan/t", true, "http://fort.lan", ""},
+		"explicit":                     {"http://fort.lan/", "http://id.lan", "http://id.lan/t", false, "", "http://fort.lan"},
+		"explicit, agreed":             {"http://fort.lan/", "http://id.lan", "http://id.lan/t", true, "http://fort.lan", ""},
+		"this machine":                 {"http://localhost", "http://127.0.0.1", "http://127.0.0.1/t", false, "http://localhost", ""},
+		"this machine, bare":           {"localhost", "http://127.0.0.1", "http://127.0.0.1/t", false, "http://localhost", ""},
+		"only the provider":            {"https://both.lan", "http://id.lan", "http://id.lan/t", false, "", "https://both.lan"},
+		"only the provider, agreed":    {"https://both.lan", "http://id.lan", "http://id.lan/t", true, "https://both.lan", ""},
+		"explicit https is not http":   {"https://fort.lan", "http://id.lan", "http://id.lan/t", true, "", ""},
+		"https provider, plain tokens": {"https://both.lan", "https://both.id", "http://id.lan/t", true, "", ""},
+	} {
+		issuer, token, dialed = x.issuer, x.token, nil
+		l, err := c.Begin(context.Background(), x.entered, system, x.agreed)
+		var question *domain.HTTPConfirmation
+		switch errors.As(err, &question); {
+		case x.ask != "":
+			host := x.ask[strings.Index(x.ask, "://")+3:]
+			if question == nil || question.HTTPURL != x.ask || question.HTTPSURL != "https://"+host || question.Reason == "" {
+				t.Errorf("%s: %+v, %v", name, question, err)
+			}
+		case question != nil || (err == nil) != (x.server != "") || l.ServerURL != x.server:
+			t.Errorf("%s: %+v, %v", name, l, err)
+		}
+		if !strings.Contains(x.entered, "://") && !strings.HasSuffix(dialed[0], ":443") {
+			t.Errorf("%s: asked %v, want https first", name, dialed)
+		}
 	}
 }
 

@@ -5,6 +5,9 @@
 package testfort
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -12,11 +15,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +50,7 @@ type Fort struct {
 	cookies   map[string]bool
 	refresh   map[string]bool
 	requests  []Seen
+	paths     []string // see Asked
 	streams   map[*stream]bool
 	origins   []string
 	next      int
@@ -53,6 +59,8 @@ type Fort struct {
 	TokenLife time.Duration
 	// Claims go into every ID token, over the right ones.
 	Claims map[string]any
+	// Forged: the ID tokens aren't signed with the provider's key.
+	Forged bool
 	// Revoked are the refresh tokens that were ended at the provider.
 	Revoked []string
 	// AuthCookies are the Set-Cookie lines of the sign-in service, instead of its own.
@@ -68,10 +76,36 @@ type stream struct {
 	frames        chan string
 }
 
-func jwt(claims map[string]any, life time.Duration) string {
+func newKey() *ecdsa.PrivateKey {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return k
+}
+
+// key is the provider's, and other is not.
+var key, other = newKey(), newKey()
+
+func jwks() any {
+	b, err := key.PublicKey.Bytes() // 4, x, y
+	if err != nil {
+		panic(err)
+	}
+	enc := base64.RawURLEncoding.EncodeToString
+	return map[string]any{"keys": []any{map[string]any{"kty": "EC", "crv": "P-256", "kid": "k", "use": "sig", "x": enc(b[1:33]), "y": enc(b[33:])}}}
+}
+
+func jwt(claims map[string]any, life time.Duration, k *ecdsa.PrivateKey) string {
 	claims["exp"] = time.Now().Add(life).Unix()
 	part := func(v any) string { b, _ := json.Marshal(v); return base64.RawURLEncoding.EncodeToString(b) }
-	return part(map[string]string{"alg": "none"}) + "." + part(claims) + ".x"
+	signed := part(map[string]string{"alg": "ES256", "kid": "k"}) + "." + part(claims)
+	sum := sha256.Sum256([]byte(signed))
+	r, s, err := ecdsa.Sign(rand.Reader, k, sum[:])
+	if err != nil {
+		panic(err)
+	}
+	return signed + "." + base64.RawURLEncoding.EncodeToString(append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...))
 }
 
 func send(w http.ResponseWriter, v any) {
@@ -109,8 +143,9 @@ func New(t *testing.T) *Fort {
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		at := f.issuerURL()
 		send(w, map[string]any{"issuer": at, "authorization_endpoint": at + "/authorize", "token_endpoint": at + "/token",
-			"revocation_endpoint": at + "/revoke"})
+			"revocation_endpoint": at + "/revoke", "jwks_uri": at + "/jwks"})
 	})
+	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, r *http.Request) { send(w, jwks()) })
 	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		f.mu.Lock()
@@ -154,7 +189,11 @@ func New(t *testing.T) *Fort {
 			claims["nonce"] = nonce
 		}
 		maps.Copy(claims, f.Claims)
-		id, refresh := jwt(claims, f.TokenLife), fmt.Sprint("refresh-", f.next)
+		signer := key
+		if f.Forged {
+			signer = other
+		}
+		id, refresh := jwt(claims, f.TokenLife, signer), fmt.Sprint("refresh-", f.next)
 		f.sessions[id], f.refresh[refresh] = true, true
 		send(w, map[string]any{"id_token": id, "access_token": "access-jwt", "refresh_token": refresh, "token_type": "Bearer"})
 	})
@@ -354,7 +393,37 @@ func New(t *testing.T) *Fort {
 	return f
 }
 
-// Secure moves the OIDC provider to https, which browser sign-in insists on. Clients
+// Elsewhere moves the whole fort, still on plain http, to an address that doesn't count
+// as this machine's: only 127.0.0.1 does.
+func (f *Fort) Elsewhere(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("no second loopback address: %v", err) // not on Linux
+	}
+	inner := f.Config.Handler
+	old, s := f.Server, httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.paths = append(f.paths, r.Method+" "+r.URL.Path)
+		f.mu.Unlock()
+		inner.ServeHTTP(w, r)
+	}))
+	s.Listener.Close()
+	s.Listener = ln
+	s.Start()
+	old.Close()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Server, f.issuer = s, s.URL
+}
+
+// Asked is every request since Elsewhere, whoever sent it.
+func (f *Fort) Asked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.paths)
+}
+
+// Secure moves the OIDC provider to https, as most forts have it. Clients
 // built after it, and programs started after it, trust its certificate.
 func (f *Fort) Secure(t *testing.T) {
 	f.Provider = httptest.NewTLSServer(f.Config.Handler)

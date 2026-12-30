@@ -59,6 +59,7 @@
     {"file": "go/scope/internal/notify/subscriber.go", "call": "Subscribe: .DialContext(ctx, target, h)", "types": ["Notification@go/scope/internal/wire/wire.go", "NotificationDismissed@go/scope/internal/wire/wire.go", "NotificationBadge@go/scope/internal/wire/wire.go", "NotificationKeepalive@go/scope/internal/wire/wire.go"]},
     {"file": "go/scope/internal/oidc/browser.go", "call": "Offered: .call(ctx, http.MethodGet, fortURL+\"/api/discovery\")", "types": ["DiscoveryResponse@go/scope/internal/wire/wire.go"]},
     {"file": "go/scope/internal/oidc/browser.go", "call": "Revoke: .call(ctx, http.MethodPost, l.RevocationEndpoint)", "none": "Standard OAuth token revocation (RFC 7009), not a WorkFort body."},
+    {"file": "go/scope/internal/oidc/jwks.go", "call": "keys: .call(ctx, http.MethodGet, uri)", "none": "Standard OpenID Connect key set (JWKS, RFC 7517), not a WorkFort body."},
     {"file": "go/scope/internal/oidc/oidc.go", "call": "call: .Do(req)", "none": "Helper: its callers are listed on their own."},
     {"file": "go/scope/internal/oidc/oidc.go", "call": "discoverFort: .call(ctx, http.MethodGet, fortURL+\"/api/discovery\")", "types": ["DiscoveryResponse@go/scope/internal/wire/wire.go"]},
     {"file": "go/scope/internal/oidc/oidc.go", "call": "discoverProvider: .call(ctx, http.MethodGet, strings.TrimRight(issuer, \"/\")+\"/.well-known/openid-configuration\")", "none": "Standard OpenID Connect, not a WorkFort body."},

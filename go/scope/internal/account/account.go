@@ -86,14 +86,14 @@ func (a *Account) leave(fort string) func() {
 
 // StartLogin looks the fort up and returns the page to open in the system's
 // browser. For an http://127.0.0.1 redirect it listens first, and gives the
-// callback with the right state to onCallback, once.
-func (a *Account) StartLogin(ctx context.Context, fort, fortURL, redirect string, onCallback func(callback string)) (authURL, state string, err error) {
+// callback with the right state to onCallback, once. allowHTTP: see IdentityProvider.
+func (a *Account) StartLogin(ctx context.Context, fort, fortURL, redirect string, allowHTTP bool, onCallback func(callback string)) (authURL, state string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, loginDeadline)
 	defer cancel()
 	if fort == "" {
 		return "", "", errors.New("missing fort")
 	}
-	l, err := a.identity.Begin(ctx, fortURL, strings.TrimSpace(redirect))
+	l, err := a.identity.Begin(ctx, fortURL, strings.TrimSpace(redirect), allowHTTP)
 	if err != nil {
 		return "", "", err
 	}

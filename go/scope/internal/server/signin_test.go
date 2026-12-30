@@ -723,3 +723,62 @@ func TestRefreshedTokenIsCheckedFirst(t *testing.T) {
 		})
 	}
 }
+
+// TestBrowserSignInPlainHTTP: a self-hosted fort with everything on http. The cookies
+// work there, without the attributes that need https, and a forged token doesn't.
+func TestBrowserSignInPlainHTTP(t *testing.T) {
+	const page = "http://fort.lan"
+	f, a, plain := setup(t)
+	f.Set(func() { f.TokenLife = time.Minute }) // always due for a refresh
+	b := NewBrowserAuth(a, oidc.New())
+	s := New(Options{Ports: testPorts, Store: plain.Store, Auth: b, Browser: b, Fort: "one", PublicOrigin: page,
+		Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}})
+	s.refresh(context.Background(), "one", "")
+	t.Cleanup(s.users.close)
+	signIn := func() (to string, set []*http.Cookie) {
+		t.Helper()
+		w := ask(s, "POST", "/forts/one/api/sign-in/start", http.Header{"Content-Type": {"application/json"}, "Origin": {page}}, `{"return_to":"/x"}`)
+		var v struct {
+			URL string `json:"auth_url"`
+		}
+		if json.Unmarshal(w.Body.Bytes(), &v); w.Code != 200 || v.URL == "" {
+			t.Fatalf("start: %d %s", w.Code, w.Body)
+		}
+		resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Get(v.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		attempt := w.Result().Cookies()[0]
+		w = ask(s, "GET", strings.TrimPrefix(resp.Header.Get("Location"), page), cookie(attempt.Name+"="+attempt.Value), "")
+		for _, c := range w.Result().Cookies() {
+			if c.MaxAge >= 0 {
+				set = append(set, c)
+			}
+		}
+		return w.Header().Get("Location"), append(set, attempt)
+	}
+	to, set := signIn()
+	if to != "/x" || len(set) != 2 {
+		t.Fatalf("sent to %s with %v", to, set)
+	}
+	for _, c := range set {
+		if c.Secure || strings.HasPrefix(c.Name, "__") || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+			t.Errorf("cookie: %s", c)
+		}
+	}
+	session := func() string {
+		return ask(s, "GET", "/forts/one/api/session", cookie(set[0].Name+"="+set[0].Value), "").Body.String()
+	}
+	before := f.Exchanged()
+	if got := session(); !strings.Contains(got, `"authenticated":true`) || f.Exchanged() <= before {
+		t.Errorf("session: %s after %d refreshes", got, f.Exchanged()-before)
+	}
+	f.Set(func() { f.Forged = true })
+	if got := session(); !strings.Contains(got, `"authenticated":false`) {
+		t.Errorf("a forged token after a refresh: %s", got)
+	}
+	if to, set := signIn(); to != "/x?sign_in_error=failed" || len(set) != 1 {
+		t.Errorf("a forged token: sent to %s with %v", to, set)
+	}
+}

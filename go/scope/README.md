@@ -41,14 +41,27 @@ when it can't tell. Changes, `/ws/shell` and WebSockets to services must come fr
 shell open, with the token of their own session only, and end with it. The apps' private host has one user, whom the
 loopback listener let in; what that user has is kept per fort, and `host` decides which fort is shown (`Switch`).
 
+### Forts on plain HTTP
+
+Self-hosted forts may be on `http`: Scope prefers `https` and warns, but never refuses them.
+
+- **Apps** (`start_fort_login`): a host name without a scheme is tried over `https` first, then over `http`. If the fort or
+  its provider turns out to be on `http` on another machine, the answer is `http_fallback_required`, and the shell asks the
+  user. With `allowInsecureHttp: true` the sign-in goes on. The stored `http` addresses are that consent: later refreshes
+  use them without asking. Forts on this computer (`127.0.0.1`, `::1`, `localhost`) need none.
+- **Browsers:** the shell shows a warning when its own page is on `http` on another machine. Cookies then have neither
+  `Secure` nor the `__Host-` prefix.
+- A provider on `https` that names an endpoint on `http` is always refused.
+
 ### Signing in with a browser
 
 `server.BrowserAuth` signs browsers in with OpenID Connect at the provider that Pylon's `GET /api/discovery` names
 (authorization code with PKCE, public client). Passkeys are the provider's: its page runs the ceremony, as its domain is
 the one they belong to. Email and password at the fort's own sign-in service remain as the other way in.
 
-- **To deploy:** register `https://<address>/auth/callback` as a redirect URI of the fort's client, next to the apps'. The
-  provider's addresses must all be on `https`, also on the same machine, with a certificate that Scope trusts. Its `issuer`
+- **To deploy:** register `https://<address>/auth/callback` as a redirect URI of the fort's client, next to the apps'. Prefer
+  a provider on `https`, with a certificate that Scope trusts: then all of its addresses must be on `https`, also on the
+  same machine. A self-hosted fort may have its provider on plain `http`, which must then name a `jwks_uri`. Either way its `issuer`
   must be exactly the `issuer_url` that Pylon names, a trailing slash included; this is checked again before every refresh.
   Set `public_origin` if a proxy changes `Host`.
 - **A reverse proxy in front** that shares the fort's host between Scope and others (`/id`, `/pylon`, …) must remove
@@ -62,8 +75,10 @@ the one they belong to. Email and password at the fort's own sign-in service rem
   sign-in service's `/v1/sign-in/email` from Scope's own page, answered with `better-auth.session_token` (or the same with
   `__Secure-`). It goes out without the earlier login's cookies and token. No other answer of that service changes the login.
 - **The attempt** counts once and for 10 minutes, in the browser that began it. State, nonce, PKCE and the ID token's
-  issuer, audience and expiry must fit; one for several audiences must name Scope's client as `azp`. Its signature isn't
-  checked, as it comes from the token endpoint over TLS: never treat a token from a browser this way. The page to return to is a path on the same origin, else `/`.
+  issuer, audience and expiry must fit; one for several audiences must name Scope's client as `azp`. Its signature
+  isn't checked when it comes from the token endpoint over TLS: never treat a token from a browser this way. With a provider
+  on plain `http` it must fit one of the keys at the `jwks_uri`, also after a refresh. Those keys come over plain `http` too, so this
+  doesn't protect from someone who can change the traffic. The page to return to is a path on the same origin, else `/`.
 - **The session** is in the server's memory with its tokens: it ends after 24 hours without use, after 7 days, when the
   server restarts, and when the provider refuses to refresh it or Sharkfin says that it was revoked (asked every minute). Refreshed tokens
   are used once they are known to be the same user's. Users are kept as `oidc:<issuer>#<subject>`, apart from the sign-in

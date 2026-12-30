@@ -66,6 +66,26 @@ describe('App routing', () => {
     await vi.waitFor(() => expect(window.location.pathname).toBe('/forts/solo'));
     expect(document.querySelector('.fort-picker')).toBeNull();
   });
+
+  it('warns in the sign-in form of a page on plain HTTP, and lets the user sign in', async () => {
+    const unencrypted = await import('./lib/unencrypted-fort');
+    stubApi([{ name: 'solo', local: false }]);
+    start('/forts/solo');
+    const retry = () => document.querySelector('[data-action="retry-methods"]');
+    await vi.waitFor(() => expect(retry()).not.toBeNull());
+    expect(document.querySelector('[data-unencrypted]')).toBeNull(); // the test's page is on localhost
+    dispose?.();
+    vi.spyOn(unencrypted, 'fortUnencrypted').mockReturnValue(true);
+    start('/forts/solo');
+    await vi.waitFor(() => expect(retry()).not.toBeNull());
+    expect(document.querySelector('[data-unencrypted]')!.textContent).toBe(
+      'Unencrypted connectionThis Fort is connected over HTTP without encryption.',
+    );
+    const { banners } = await import('./stores/banners');
+    expect(banners()).toContainEqual(expect.objectContaining({ key: 'unencrypted-fort', variant: 'warning', headline: 'Unencrypted connection' }));
+    vi.restoreAllMocks();
+  });
+
   const save = (value: object) => {
     window.localStorage.setItem(LAST_LOCATION_STORAGE_KEY, JSON.stringify(value));
     resetLastLocationForTests();
