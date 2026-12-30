@@ -12,6 +12,8 @@ These are the packages that ship. `.github/workflows/go-packages.yml` builds the
 | `build:go-android-play` | any, with the Android SDK | `workfort-play.aab` for Google Play | no |
 | `aur/PKGBUILD` | Arch | the `workfort` package | no |
 
+A release also publishes `server/Dockerfile` as `ghcr.io/work-fort/scope`, tagged with its version and `latest`, for amd64 and arm64 (`release-cli.yml`).
+
 Every package has `THIRD-PARTY-NOTICES.txt`, the licenses of the Go modules and npm packages inside: next to the program or in
 `share/licenses/workfort`, and in the shell (`/THIRD-PARTY-NOTICES.txt`), which is how the Android app and the server have it. A release also has it
 as `workfort-third-party-notices.txt`. After a dependency changed, run `mise run check:third-party-notices --write` and commit the file; CI fails if it is
