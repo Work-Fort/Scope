@@ -17,12 +17,24 @@ import (
 // TestBrowserSignIn goes through a sign-in with OpenID Connect as a browser does, by
 // following the redirects from the provider back to the page.
 func TestBrowserSignIn(t *testing.T) {
-	f := testfort.New(t)
-	f.Secure(t)
+	t.Run("provider on https", func(t *testing.T) {
+		f := testfort.New(t)
+		f.Secure(t)
+		browserSignIn(t, f, f.Provider.Client().Transport)
+	})
+	t.Run("provider on http", func(t *testing.T) { browserSignIn(t, testfort.New(t), http.DefaultTransport) })
+	t.Run("fort on http elsewhere", func(t *testing.T) {
+		f := testfort.New(t)
+		f.Elsewhere(t)
+		browserSignIn(t, f, http.DefaultTransport)
+	})
+}
+
+func browserSignIn(t *testing.T, f *testfort.Fort, transport http.RoundTripper) {
 	i := start(t, fmt.Sprintf("  one:\n    local: false\n    pylon: %s\n", f.URL))
 	origin := "http://" + i.addr
 	jar, _ := cookiejar.New(nil)
-	c := &http.Client{Jar: jar, Transport: f.Provider.Client().Transport}
+	c := &http.Client{Jar: jar, Transport: transport}
 	do := func(method, path, body string) (int, string, string) {
 		t.Helper()
 		r, _ := http.NewRequest(method, origin+path, strings.NewReader(body))

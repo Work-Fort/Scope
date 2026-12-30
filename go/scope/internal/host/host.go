@@ -218,6 +218,8 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 		Callback string `json:"callbackUrl"`
 		URL      string `json:"url"`
 		Name     string `json:"name"`
+		// AllowHTTP: the user agreed to sign in over plain http.
+		AllowHTTP bool `json:"allowInsecureHttp"`
 		// Changes of the shell's preferences; null deletes one.
 		Changes map[string]*string `json:"changes"`
 	}
@@ -255,12 +257,16 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 		}
 		return out, nil
 	case "start_fort_login":
-		authURL, state, err := h.account.StartLogin(ctx, a.Fort, a.FortURL, a.Redirect, func(callback string) {
+		authURL, state, err := h.account.StartLogin(ctx, a.Fort, a.FortURL, a.Redirect, a.AllowHTTP, func(callback string) {
 			err := h.Complete(h.ctx, a.Fort, callback)
 			if h.SignedIn != nil {
 				h.SignedIn(a.Fort, err)
 			}
 		})
+		var plain *domain.HTTPConfirmation
+		if errors.As(err, &plain) {
+			return map[string]string{"status": "http_fallback_required", "http_url": plain.HTTPURL, "https_url": plain.HTTPSURL, "reason": plain.Reason}, nil
+		}
 		if err != nil {
 			return nil, err
 		}

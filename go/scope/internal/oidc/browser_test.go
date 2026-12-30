@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,14 +51,19 @@ func TestSubject(t *testing.T) {
 	}
 }
 
-// provider is an OIDC provider on https, and a Pylon that names it.
+// provider is an OIDC provider, and a Pylon that names it.
 type provider struct {
 	*httptest.Server
 	named, issuer, token, revoke string // "": the right ones
+	jwks                         string
+	idToken                      func() string // nil: none
+	keys                         func() any
 	posts                        atomic.Int32
 }
 
-func newProvider(t *testing.T) (*provider, *Client) {
+func newProvider(t *testing.T) (*provider, *Client) { return startProvider(t, httptest.NewTLSServer) }
+
+func startProvider(t *testing.T, start func(http.Handler) *httptest.Server) (*provider, *Client) {
 	p := &provider{}
 	or := func(v, other string) string {
 		if v == "" {
@@ -71,13 +77,24 @@ func newProvider(t *testing.T) (*provider, *Client) {
 	})
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"issuer": or(p.issuer, p.URL), "authorization_endpoint": p.URL + "/a",
-			"token_endpoint": or(p.token, p.URL+"/t"), "revocation_endpoint": or(p.revoke, p.URL+"/r")})
+			"token_endpoint": or(p.token, p.URL+"/t"), "revocation_endpoint": or(p.revoke, p.URL+"/r"), "jwks_uri": or(p.jwks, p.URL+"/k")})
 	})
 	mux.HandleFunc("POST /t", func(w http.ResponseWriter, _ *http.Request) {
 		p.posts.Add(1)
-		json.NewEncoder(w).Encode(map[string]any{"access_token": "a"})
+		answer := map[string]any{"access_token": "a"}
+		if p.idToken != nil {
+			answer["id_token"] = p.idToken()
+		}
+		json.NewEncoder(w).Encode(answer)
 	})
-	p.Server = httptest.NewTLSServer(mux)
+	mux.HandleFunc("GET /k", func(w http.ResponseWriter, _ *http.Request) {
+		if p.keys == nil {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"keys": p.keys()})
+	})
+	p.Server = start(mux)
 	t.Cleanup(p.Close)
 	c := New()
 	c.http.Transport = p.Client().Transport
@@ -90,7 +107,7 @@ func TestBeginBrowser(t *testing.T) {
 	ctx := context.Background()
 	p, c := newProvider(t)
 	l, err := c.BeginBrowser(ctx, p.URL, callback)
-	if err != nil || l.Nonce == "" || l.Verifier == "" || l.State == "" || l.Issuer != p.URL || l.RevocationEndpoint != p.URL+"/r" {
+	if err != nil || l.Nonce == "" || l.Verifier == "" || l.State == "" || l.Issuer != p.URL || l.RevocationEndpoint != p.URL+"/r" || l.JWKSURI != "" {
 		t.Fatalf("control: %+v, %v", l, err)
 	}
 	p.revoke = "http://127.0.0.1/r"
@@ -98,11 +115,11 @@ func TestBeginBrowser(t *testing.T) {
 		t.Errorf("tokens would go to a plain http address: %v", err)
 	}
 	for name, change := range map[string]func(){
-		"a slash more":            func() { p.issuer = p.URL + "/" },
-		"a slash less":            func() { p.named = p.URL + "/" },
-		"another issuer":          func() { p.issuer = "https://other.example" },
-		"a plain token endpoint":  func() { p.token = "http://127.0.0.1/t" },
-		"an issuer on plain http": func() { p.named = "http://127.0.0.1" },
+		"a slash more":           func() { p.issuer = p.URL + "/" },
+		"a slash less":           func() { p.named = p.URL + "/" },
+		"another issuer":         func() { p.issuer = "https://other.example" },
+		"a plain token endpoint": func() { p.token = "http://127.0.0.1/t" },
+		"an issuer with a user":  func() { p.named = strings.Replace(p.URL, "://", "://me@", 1) },
 	} {
 		p.named, p.issuer, p.token = "", "", ""
 		change()
@@ -155,7 +172,11 @@ func TestOffered(t *testing.T) {
 		t.Errorf("a Pylon without discovery: %v, %v", ok, err)
 	}
 	p.named = "http://127.0.0.1"
-	if ok, err := c.Offered(ctx, p.URL); ok || err != nil {
+	if ok, err := c.Offered(ctx, p.URL); !ok || err != nil {
 		t.Errorf("a provider on plain http: %v, %v", ok, err)
+	}
+	p.named = "ftp://127.0.0.1"
+	if ok, err := c.Offered(ctx, p.URL); ok || err != nil {
+		t.Errorf("a provider that is no web address: %v, %v", ok, err)
 	}
 }

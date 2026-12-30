@@ -55,7 +55,7 @@ POST /_host/invoke
 |---|---|---|
 | `get_oidc_session` | `fort` | the stored sign-in without its tokens, or `null` |
 | `check_oidc_session` | `fort` | `{ authenticated, expires_at, identity }` |
-| `start_fort_login` | `fort`, `fortUrl`, `redirectUri` | `{ status: "ready", auth_url, state }` |
+| `start_fort_login` | `fort`, `fortUrl`, `redirectUri`, `allowInsecureHttp` (`false` by default) | `{ status: "ready", auth_url, state }`, or `{ status: "http_fallback_required", http_url, https_url, reason }`: the fort or its provider is on plain HTTP on another machine. Once the user agreed, ask again with `http_url` and `allowInsecureHttp: true` |
 | `complete_oidc_callback` | `fort`, `callbackUrl` | the stored sign-in |
 | `cancel_oidc_loopback` | | `null` |
 | `oidc_logout` | `fort` | `null` |

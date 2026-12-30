@@ -69,6 +69,24 @@ describe('SignInForm', () => {
     expect(done).toHaveBeenCalledTimes(1);
   });
 
+  it('asks before it signs in over plain HTTP, and goes on once the user agrees', async () => {
+    const answer = { status: 'http_fallback_required', http_url: 'http://fort.lan', https_url: 'https://fort.lan', reason: 'refused' } as const;
+    login.mockResolvedValueOnce(answer);
+    start();
+    await settle();
+    const input = document.querySelector('void-input[name="fort_url"]')!;
+    input.dispatchEvent(new CustomEvent('void-input', { bubbles: true, detail: { value: 'fort.lan' } }));
+    await settle();
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector('void-banner')?.textContent).toContain('http://fort.lan responded over plain HTTP'));
+    expect(login).toHaveBeenLastCalledWith(expect.objectContaining({ fortUrl: 'fort.lan', allowInsecureHttp: false }));
+    expect(openUrl).not.toHaveBeenCalled();
+    const agree = [...document.querySelectorAll('void-banner void-button')].find((b) => b.textContent === 'Continue over HTTP')!;
+    agree.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    await vi.waitFor(() => expect(openUrl).toHaveBeenCalledTimes(1));
+    expect(login).toHaveBeenLastCalledWith(expect.objectContaining({ fortUrl: 'http://fort.lan', allowInsecureHttp: true }));
+  });
+
   describe('trying again', () => {
     const AUTH = 'https://id.example.com/authorize';
     const main = () => document.querySelector('void-button[type="submit"]')!;

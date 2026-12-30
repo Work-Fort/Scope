@@ -17,6 +17,7 @@ import {
 } from '../lib/mobile';
 import { fetchSignInMethods, startBrowserSignIn, takeSignInProblem, type SignInMethods } from '../lib/browser-sign-in';
 import { forts, loadForts } from '../lib/forts';
+import { UNENCRYPTED_TEXT, UNENCRYPTED_TITLE, fortUnencrypted } from '../lib/unencrypted-fort';
 import { voidOn } from '../lib/void-events';
 import { CloudAccountDeletionNote } from './cloud-account-deletion';
 
@@ -378,6 +379,12 @@ const SignInForm: Component<SignInFormProps> = (props) => {
         when={isNativeApp()}
         fallback={
           <>
+            <Show when={fortUnencrypted(undefined)}>
+              <void-banner color="warning" data-unencrypted style="margin-bottom: var(--void-space-md);">
+                <void-banner-title>{UNENCRYPTED_TITLE}</void-banner-title>
+                <void-banner-description>{UNENCRYPTED_TEXT}</void-banner-description>
+              </void-banner>
+            </Show>
             <Show when={methods() === null}>
               <p role="status" style="color: var(--void-color-text-secondary);">Loading…</p>
             </Show>
@@ -454,7 +461,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
             <void-banner color="warning" style="margin-top: var(--void-space-md);">
               <void-banner-title>Unencrypted HTTP connection</void-banner-title>
               <void-banner-description>
-                {`Could not connect securely over HTTPS (${fb().httpsUrl}). ${fb().httpUrl} responded over plain HTTP, which does not encrypt credentials or traffic.`}
+                {fb().httpUrl.startsWith('https:') ? fb().reason : `Could not connect securely over HTTPS (${fb().httpsUrl}). ${fb().httpUrl} responded over plain HTTP, which does not encrypt credentials or traffic.`}
               </void-banner-description>
               <void-banner-actions>
                 <void-button

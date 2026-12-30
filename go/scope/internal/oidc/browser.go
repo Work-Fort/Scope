@@ -35,45 +35,56 @@ func (c *Client) Offered(ctx context.Context, fortURL string) (bool, error) {
 		return false, fmt.Errorf("fort discovery failed: %w", err)
 	}
 	d, err := wire.Discovery(body)
-	return err == nil && strings.TrimSpace(d.Oidc.ClientId) != "" && checkTLS(d.Oidc.IssuerUrl) == nil, nil
+	return err == nil && strings.TrimSpace(d.Oidc.ClientId) != "" && checkAddress(d.Oidc.IssuerUrl, true) == nil, nil
 }
 
-// checkTLS accepts https only, also for this machine: TLS is what tells whose answer
-// it is, see Subject.
-func checkTLS(raw string) error {
+// checkAddress accepts https, and http only with allowHTTP, also for this machine: an
+// issuer on https has all of its endpoints there, as TLS is what tells whose answer it
+// is. See Subject.
+func checkAddress(raw string, allowHTTP bool) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("not a valid address")
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && allowHTTP) {
 		return errors.New("must be an https address")
 	}
 	return nil
 }
 
 // browserProvider reads the configuration of exactly this issuer. Nothing may be sent
-// to the endpoints of another one.
+// to the endpoints of another one. JWKSURI is set only for an issuer on plain http,
+// whose ID tokens need their signature checked.
 func (c *Client) browserProvider(ctx context.Context, issuer string) (Provider, error) {
-	if err := checkTLS(issuer); err != nil {
+	if err := checkAddress(issuer, true); err != nil {
 		return Provider{}, fmt.Errorf("issuer_url: %w", err)
 	}
-	p, err := c.discoverProvider(ctx, issuer)
+	p, err := c.discoverProvider(ctx, issuer, true)
 	if err != nil {
 		return Provider{}, err
 	}
 	if p.Issuer != issuer {
 		return Provider{}, errors.New("the OpenID configuration is of another issuer")
 	}
+	plain := isPlainHTTP(issuer)
 	for _, e := range []string{p.AuthorizationEndpoint, p.TokenEndpoint} {
-		if err := checkTLS(e); err != nil {
+		if err := checkAddress(e, plain); err != nil {
 			return Provider{}, fmt.Errorf("OIDC endpoint: %w", err)
 		}
 	}
-	if checkTLS(p.RevocationEndpoint) != nil {
+	if checkAddress(p.RevocationEndpoint, plain) != nil {
 		p.RevocationEndpoint = "" // optional
+	}
+	if !plain {
+		p.JWKSURI = "" // not needed
+	} else if err := checkAddress(p.JWKSURI, true); err != nil {
+		return Provider{}, fmt.Errorf("jwks_uri: %w", err)
 	}
 	return p, nil
 }
 
-// BeginBrowser is Begin for the web server. Its own configuration names fortURL,
-// which may be plain http on a container network; the provider's addresses may not.
+// BeginBrowser is Begin for the web server. Its own configuration names fortURL, which
+// may be plain http, and so may the provider that the fort names: the page warns of it.
 func (c *Client) BeginBrowser(ctx context.Context, fortURL, redirect string) (domain.Login, error) {
 	cfg, err := c.discoverFort(ctx, strings.TrimRight(fortURL, "/"), redirect)
 	if err != nil {
@@ -83,7 +94,9 @@ func (c *Client) BeginBrowser(ctx context.Context, fortURL, redirect string) (do
 	if err != nil {
 		return domain.Login{}, err
 	}
-	return newLogin(cfg, p)
+	l, err := newLogin(cfg, p)
+	l.JWKSURI = p.JWKSURI
+	return l, err
 }
 
 // RefreshBrowser is Refresh for a session that BeginBrowser began. The refresh token
@@ -93,7 +106,19 @@ func (c *Client) RefreshBrowser(ctx context.Context, l domain.Login, refreshToke
 	if err != nil {
 		return t, false, err
 	}
-	return c.refresh(ctx, p, l.ClientID, refreshToken, "")
+	if p.JWKSURI == "" {
+		return c.refresh(ctx, p, l.ClientID, refreshToken, "")
+	}
+	err = c.signedTokens(ctx, p.JWKSURI, func() (string, error) {
+		var err error
+		t, refused, err = c.refresh(ctx, p, l.ClientID, refreshToken, "")
+		return t.IDToken, err
+	})
+	if err != nil {
+		// A wrong signature ends the session: its refresh token is used up.
+		return domain.Tokens{}, refused || errors.Is(err, errSignature), err
+	}
+	return t, false, nil
 }
 
 // audience is a string or a list of them.
@@ -109,8 +134,9 @@ func (a *audience) UnmarshalJSON(b []byte) error {
 }
 
 // Subject checks an ID token's claims (OpenID Connect Core 3.1.3.7) and returns its
-// subject. Only for a token that came straight from the provider's token endpoint:
-// there TLS, which browserProvider insists on, stands in for the signature (step 6).
+// subject. Only for a token that came straight from the provider's token endpoint, by
+// Exchange or RefreshBrowser: there TLS stands in for the signature (step 6), and for an
+// issuer on plain http those two checked the signature.
 // Never call it with a token that a browser sent.
 func (c *Client) Subject(l domain.Login, idToken string, nonce bool) (string, error) {
 	parts := strings.Split(idToken, ".")

@@ -18,7 +18,22 @@ type Login struct {
 	Issuer, Nonce string
 	// RevocationEndpoint is where a sign-out ends the refresh token, or "".
 	RevocationEndpoint string
+	// JWKSURI has the keys that the ID token must be signed with. "": it isn't checked.
+	JWKSURI string
 }
+
+// HTTPConfirmation is the error of a sign-in that would go over plain http to another
+// machine: the user has to agree first.
+type HTTPConfirmation struct {
+	// HTTPURL is the fort's address to sign in at once the user agreed. It is on https
+	// when only the fort's provider is on plain http.
+	HTTPURL string
+	// HTTPSURL is the fort's address on https.
+	HTTPSURL string
+	Reason   string
+}
+
+func (e *HTTPConfirmation) Error() string { return "plain http needs the user's consent: " + e.Reason }
 
 // Tokens is a token endpoint's answer.
 type Tokens struct{ AccessToken, IDToken, RefreshToken string }

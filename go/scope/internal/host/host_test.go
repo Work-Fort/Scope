@@ -272,7 +272,7 @@ func TestSignInWithHostName(t *testing.T) {
 	a := launch(t, filepath.Join(t.TempDir(), "scope.db"))
 
 	address := front.Listener.Addr().String()
-	for _, bad := range []string{"", "user:pass@" + address, address + "?q=1", address + "#a", "ftp://" + address, "http://fort.example"} {
+	for _, bad := range []string{"", "user:pass@" + address, address + "?q=1", address + "#a", "ftp://" + address} {
 		a.call(422, "start_fort_login", map[string]string{"fort": "default", "fortUrl": bad, "redirectUri": system})
 	}
 	for fort, entered := range map[string]string{"bare": address, "slash": " " + address + "/ ", "https": front.URL, "loopback": f.URL} {
@@ -289,6 +289,86 @@ func TestSignInWithHostName(t *testing.T) {
 		if !a.authenticated(fort) {
 			t.Errorf("%s: not signed in", fort)
 		}
+	}
+}
+
+// TestPlainHTTPFort: a fort on http on another machine is signed in to once the user
+// agreed, and stays signed in after a restart, with the redirects of desktop and Android.
+func TestPlainHTTPFort(t *testing.T) {
+	for _, name := range []string{"loopback", "system"} {
+		t.Run(name, func(t *testing.T) {
+			f, db := testfort.New(t), filepath.Join(t.TempDir(), "scope.db")
+			f.Elsewhere(t)
+			f.TokenLife = time.Minute // always due for a refresh
+			a := launch(t, db)
+			redirect := system
+			if name == "loopback" {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				redirect = "http://" + ln.Addr().String() + "/auth/callback"
+				ln.Close()
+			}
+			start := func(entered string, agreed bool) (v map[string]any) {
+				t.Helper()
+				b, _ := json.Marshal(map[string]any{"command": "start_fort_login", "args": map[string]any{"fort": "default", "fortUrl": entered, "redirectUri": redirect, "allowInsecureHttp": agreed}})
+				status, _, body := a.send("POST", "/_host/invoke", string(b), a.header())
+				if json.Unmarshal([]byte(body), &v); status != 200 {
+					t.Fatalf("%s: %d %s", entered, status, body)
+				}
+				return v
+			}
+
+			host := strings.TrimPrefix(f.URL, "http://")
+			for _, entered := range []string{f.URL, host} {
+				got := start(entered, false)
+				if got["status"] != "http_fallback_required" || got["http_url"] != f.URL || got["https_url"] != "https://"+host || got["reason"] == "" || got["auth_url"] != nil {
+					t.Errorf("%s without consent: %v", entered, got)
+				}
+			}
+			for _, asked := range f.Asked() {
+				if asked != "GET /api/discovery" {
+					t.Errorf("before the consent: %s", asked)
+				}
+			}
+			a.call(422, "complete_oidc_callback", map[string]string{"fort": "default", "callbackUrl": system + "?code=x&state=y"}) // none began
+
+			got := start(f.URL, true)
+			if got["status"] != "ready" {
+				t.Fatalf("with consent: %v", got)
+			}
+			callback := a.browser(got["auth_url"].(string))
+			if name == "system" {
+				a.call(200, "complete_oidc_callback", map[string]string{"fort": "default", "callbackUrl": callback})
+			} else {
+				resp, err := http.Get(callback)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				select {
+				case err := <-a.signed:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("no sign-in within 10 s")
+				}
+			}
+
+			a.Close()
+			a = launch(t, db)
+			if !a.authenticated("default") {
+				t.Fatal("not signed in after a restart")
+			}
+			before := f.Exchanged()
+			// The host's own work may refresh as well.
+			if token := a.account.Token(context.Background(), "default", nil); token == "" || f.Exchanged() <= before {
+				t.Errorf("not refreshed: %d exchanges, then %d", before, f.Exchanged())
+			}
+			a.want(200, messages)
+		})
 	}
 }
 

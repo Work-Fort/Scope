@@ -48,6 +48,7 @@ type Provider struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
 	RevocationEndpoint    string `json:"revocation_endpoint"`
+	JWKSURI               string `json:"jwks_uri"`
 }
 
 // try calls f with the ID token and, after a 401, with the access token.
@@ -165,33 +166,71 @@ func (c *Client) call(ctx context.Context, method, target, bearer string, form u
 	return resp.StatusCode, data, nil
 }
 
-// CheckEndpoint accepts https, and http only for this machine, and returns the
-// address without a trailing slash.
-func CheckEndpoint(raw string) (string, error) {
+var errPlainHTTP = errors.New("must use https")
+
+func isLoopback(host string) bool {
+	return slices.Contains([]string{"127.0.0.1", "::1", "localhost"}, strings.ToLower(host))
+}
+
+func isPlainHTTP(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && u.Scheme == "http"
+}
+
+// CheckEndpoint accepts https, and http only for this machine or with allowHTTP, and
+// returns the address without a trailing slash.
+func CheckEndpoint(raw string, allowHTTP bool) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || u.User != nil {
 		return "", errors.New("not a valid address")
 	}
-	local := slices.Contains([]string{"127.0.0.1", "::1", "localhost"}, u.Hostname())
-	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
-		return "", errors.New("must use https")
+	if u.Scheme != "https" && !(u.Scheme == "http" && (allowHTTP || isLoopback(u.Hostname()))) {
+		return "", errPlainHTTP
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-// fortAddress takes what a user enters for a fort: a host name, which means https, or a
-// URL that CheckEndpoint accepts.
-func fortAddress(raw string) (string, error) {
+// fortAddress takes what a user enters for a fort: a bare host name, which means https
+// first, or an http(s) URL.
+func fortAddress(raw string) (address string, bare bool, err error) {
 	raw = strings.TrimSpace(raw)
-	if !strings.Contains(raw, "://") {
+	if bare = !strings.Contains(raw, "://"); bare {
 		raw = "https://" + raw
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", errors.New("not a valid address")
+		return "", false, errors.New("not a valid address")
 	}
 	u.Host = strings.ToLower(u.Host)
-	return CheckEndpoint(u.String())
+	address, err = CheckEndpoint(u.String(), true)
+	return address, bare, err
+}
+
+// findFort looks the fort up at what the user entered: a bare host name over https, then
+// over plain http. Plain http to another machine is a *domain.HTTPConfirmation unless
+// allowHTTP; until then only the public discovery document was asked for.
+func (c *Client) findFort(ctx context.Context, entered, redirect string, allowHTTP bool) (Config, error) {
+	address, bare, err := fortAddress(entered)
+	if err != nil {
+		return Config{}, fmt.Errorf("fort address: %w", err)
+	}
+	cfg, err := c.discoverFort(ctx, address, redirect)
+	reason := "Plain HTTP was entered without HTTPS"
+	if err != nil && bare {
+		reason = err.Error()
+		var plain error
+		if cfg, plain = c.discoverFort(ctx, "http://"+withoutScheme(address), redirect); plain != nil {
+			return Config{}, fmt.Errorf("could not connect securely to %s: %w", address, err)
+		}
+		err = nil
+	}
+	if err != nil {
+		return Config{}, err
+	}
+	if _, err := CheckEndpoint(cfg.ServerURL, allowHTTP); err != nil {
+		return Config{}, &domain.HTTPConfirmation{HTTPURL: cfg.ServerURL, HTTPSURL: "https://" + withoutScheme(cfg.ServerURL), Reason: reason}
+	}
+	return cfg, nil
 }
 
 // discoverFort reads a fort's sign-in configuration from Pylon's
@@ -220,8 +259,9 @@ func (c *Client) discoverFort(ctx context.Context, fortURL, redirect string) (Co
 	return cfg, nil
 }
 
-// discoverProvider reads the issuer's OpenID configuration.
-func (c *Client) discoverProvider(ctx context.Context, issuer string) (Provider, error) {
+// discoverProvider reads the issuer's OpenID configuration. With allowHTTP the endpoints
+// may be on plain http, but only if the issuer is: one on https never sends secrets there.
+func (c *Client) discoverProvider(ctx context.Context, issuer string, allowHTTP bool) (Provider, error) {
 	var p Provider
 	_, body, err := c.call(ctx, http.MethodGet, strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration", "", nil)
 	if err != nil {
@@ -230,13 +270,14 @@ func (c *Client) discoverProvider(ctx context.Context, issuer string) (Provider,
 	if json.Unmarshal(body, &p) != nil || p.AuthorizationEndpoint == "" || p.TokenEndpoint == "" {
 		return p, errors.New("invalid OIDC discovery JSON")
 	}
+	plain := allowHTTP && isPlainHTTP(issuer)
 	// Codes and refresh tokens go there.
 	for _, e := range []string{p.AuthorizationEndpoint, p.TokenEndpoint} {
-		if _, err := CheckEndpoint(e); err != nil {
+		if _, err := CheckEndpoint(e, plain); err != nil {
 			return p, fmt.Errorf("OIDC endpoint: %w", err)
 		}
 	}
-	if _, err := CheckEndpoint(p.RevocationEndpoint); err != nil {
+	if _, err := CheckEndpoint(p.RevocationEndpoint, plain); err != nil {
 		p.RevocationEndpoint = "" // optional
 	}
 	return p, nil
@@ -266,24 +307,34 @@ func (c *Client) tokens(ctx context.Context, endpoint, secret string, form url.V
 	return t, status, nil
 }
 
-// Begin looks a fort up and prepares a sign-in to it.
-func (c *Client) Begin(ctx context.Context, fortURL, redirect string) (domain.Login, error) {
-	base, err := fortAddress(fortURL)
-	if err != nil {
-		return domain.Login{}, fmt.Errorf("fort address: %w", err)
-	}
-	cfg, err := c.discoverFort(ctx, base, redirect)
+// Begin looks a fort up and prepares a sign-in to it. allowHTTP: the user agreed to
+// plain http; without it a sign-in that needs it is a *domain.HTTPConfirmation.
+func (c *Client) Begin(ctx context.Context, fortURL, redirect string, allowHTTP bool) (domain.Login, error) {
+	cfg, err := c.findFort(ctx, fortURL, redirect, allowHTTP)
 	if err != nil {
 		return domain.Login{}, err
 	}
-	if cfg.IssuerURL, err = CheckEndpoint(cfg.IssuerURL); err != nil {
-		return domain.Login{}, fmt.Errorf("issuer_url: %w", err)
+	var p Provider
+	issuer, err := CheckEndpoint(cfg.IssuerURL, allowHTTP)
+	if err != nil {
+		err = fmt.Errorf("issuer_url: %w", err)
+	} else {
+		cfg.IssuerURL = issuer
+		p, err = c.discoverProvider(ctx, issuer, allowHTTP)
 	}
-	p, err := c.discoverProvider(ctx, cfg.IssuerURL)
+	if errors.Is(err, errPlainHTTP) && !allowHTTP && isPlainHTTP(cfg.IssuerURL) {
+		return domain.Login{}, &domain.HTTPConfirmation{HTTPURL: cfg.ServerURL, HTTPSURL: "https://" + withoutScheme(cfg.ServerURL),
+			Reason: fmt.Sprintf("%v (%s)", err, cfg.IssuerURL)}
+	}
 	if err != nil {
 		return domain.Login{}, err
 	}
 	return newLogin(cfg, p)
+}
+
+func withoutScheme(address string) string {
+	_, rest, _ := strings.Cut(address, "://")
+	return rest
 }
 
 // newLogin begins an attempt at p.
@@ -306,20 +357,32 @@ func (c *Client) Code(l domain.Login, callback string) (string, error) {
 // Exchange turns a code into tokens. secret is for confidential clients (the
 // single host version); public ones pass "".
 func (c *Client) Exchange(ctx context.Context, l domain.Login, code, secret string) (domain.Tokens, error) {
-	t, _, err := c.tokens(ctx, l.TokenEndpoint, secret, url.Values{
-		"grant_type": {"authorization_code"}, "client_id": {l.ClientID}, "redirect_uri": {l.RedirectURI},
-		"code": {code}, "code_verifier": {l.Verifier},
-	})
+	var t domain.Tokens
+	ask := func() (string, error) {
+		var err error
+		t, _, err = c.tokens(ctx, l.TokenEndpoint, secret, url.Values{
+			"grant_type": {"authorization_code"}, "client_id": {l.ClientID}, "redirect_uri": {l.RedirectURI},
+			"code": {code}, "code_verifier": {l.Verifier},
+		})
+		return t.IDToken, err
+	}
+	var err error
+	if l.JWKSURI != "" {
+		err = c.signedTokens(ctx, l.JWKSURI, ask)
+	} else {
+		_, err = ask()
+	}
 	if err != nil {
-		return t, fmt.Errorf("OIDC token exchange failed: %w", err)
+		return domain.Tokens{}, fmt.Errorf("OIDC token exchange failed: %w", err)
 	}
 	return t, nil
 }
 
 // Refresh gets new tokens from the issuer. refused is true when it turned the
-// refresh token down for good, rather than being unreachable.
+// refresh token down for good, rather than being unreachable. An issuer on plain http was
+// agreed to when the user signed in: no other sign-in is stored with one.
 func (c *Client) Refresh(ctx context.Context, issuer, clientID, refreshToken, secret string) (t domain.Tokens, refused bool, err error) {
-	p, err := c.discoverProvider(ctx, issuer)
+	p, err := c.discoverProvider(ctx, issuer, true)
 	if err != nil {
 		return t, false, err
 	}

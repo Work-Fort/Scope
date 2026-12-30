@@ -11,8 +11,9 @@ import (
 
 // IdentityProvider signs users in to forts. Native wiring chooses it.
 type IdentityProvider interface {
-	// Begin looks the fort up and prepares a sign-in to it.
-	Begin(ctx context.Context, fortURL, redirect string) (domain.Login, error)
+	// Begin looks the fort up and prepares a sign-in to it. allowHTTP: the user agreed to
+	// plain http; without it, one that needs it is a *domain.HTTPConfirmation.
+	Begin(ctx context.Context, fortURL, redirect string, allowHTTP bool) (domain.Login, error)
 	// Code returns the code of a callback, once its state is l's.
 	Code(l domain.Login, callback string) (string, error)
 	// Exchange turns the code into tokens. secret is "" for public clients.
