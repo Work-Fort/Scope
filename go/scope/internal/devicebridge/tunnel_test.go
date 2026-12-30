@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
 // mockNexus is Nexus and the host's port to it: each tunnel comes out of tunnels,
@@ -154,11 +156,15 @@ func (f *fixture) want(frame string) {
 
 func (f *fixture) wantRegister(devices ...registerDevice) {
 	f.t.Helper()
-	if devices == nil {
-		devices = []registerDevice{}
+	want := make([]wire.Device, 0, len(devices))
+	for _, d := range devices {
+		want = append(want, wire.Device{LocalID: d.LocalID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Busy: d.Busy})
 	}
-	want, _ := json.Marshal(registerFrame{"register", devices})
-	f.want(string(want))
+	frame, err := wire.RegisterDevices(want)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.want(string(frame))
 }
 
 func (f *fixture) row() DeviceStatus {
@@ -170,12 +176,13 @@ func (f *fixture) row() DeviceStatus {
 
 func (f *fixture) openStream() *phone {
 	f.t.Helper()
+	f.lease()
 	f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
 	f.want(`{"type":"stream_ready","stream_id":1}`)
 	return receive(f.t, f.fake.phones, "open")
 }
 
-const leaseUpdated = `{"type":"lease_updated","device_id":"rdev_a","lease":{"lease_id":"l1","lessee":"scope-dev","vm_id":"vm_1","expires_at":"2026-12-24T14:30:00Z","lent_by":"owner"}}`
+const leaseUpdated = `{"type":"lease_updated","device_id":"rdev_a","lease":{"lease_id":"l1","device_id":"rdev_a","lessee":"scope-dev","vm_id":"vm_1","expires_at":"2026-12-24T14:30:00Z","lent_by":"owner"}}`
 
 func (f *fixture) lease() {
 	f.send(leaseUpdated)
@@ -183,14 +190,22 @@ func (f *fixture) lease() {
 }
 
 func TestFrames(t *testing.T) {
-	for want, frame := range map[string]any{
-		`{"type":"register","devices":[{"local_id":"usb:A","kind":"adb","serial":"A","label":"Pixel 5"}]}`:             registerFrame{"register", []registerDevice{{LocalDevice: pixel("A")}}},
-		`{"type":"register","devices":[{"local_id":"usb:A","kind":"adb","serial":"A","label":"Pixel 5","busy":true}]}`: registerFrame{"register", []registerDevice{{pixel("A"), true}}},
-		`{"type":"stream_ready","stream_id":1}`:                      streamReady(1),
-		`{"type":"stream_close","stream_id":1,"reason":"unplugged"}`: streamClose(1, Unplugged),
-		`{"type":"stream_close","stream_id":1,"reason":"busy"}`:      streamClose(1, Busy),
+	frame := func(b []byte, err error) string {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	a := wire.Device{LocalID: "usb:A", Kind: adbKind, Serial: "A", Label: "Pixel 5"}
+	busy := a
+	busy.Busy = true
+	for want, got := range map[string]string{
+		`{"type":"register","devices":[{"kind":"adb","serial":"A","label":"Pixel 5","local_id":"usb:A"}]}`:             frame(wire.RegisterDevices([]wire.Device{a})),
+		`{"type":"register","devices":[{"kind":"adb","serial":"A","label":"Pixel 5","local_id":"usb:A","busy":true}]}`: frame(wire.RegisterDevices([]wire.Device{busy})),
+		`{"type":"stream_ready","stream_id":1}`:                      frame(wire.StreamReady(1)),
+		`{"type":"stream_close","stream_id":1,"reason":"unplugged"}`: frame(wire.StreamClose(1, string(Unplugged))),
 	} {
-		if got, _ := json.Marshal(frame); string(got) != want {
+		if got != want {
 			t.Errorf("got %s, want %s", got, want)
 		}
 	}
@@ -250,7 +265,7 @@ func TestUnplugClosesTheStreamAndRegistersAgain(t *testing.T) {
 	fake := newFake(pixel("A"), pixel("B"))
 	f := setUp(t, fake, nil)
 	f.connect(registerDevice{LocalDevice: pixel("A")}, registerDevice{LocalDevice: pixel("B")})
-	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"},{"id":"rdev_b","serial":"B"}]}`)
+	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A","kind":"adb","serial":"A"},{"id":"rdev_b","kind":"adb","serial":"B"}]}`)
 	p := f.openStream()
 	fake.set(func() { fake.devices = fake.devices[1:] })
 	f.wantRegister(registerDevice{LocalDevice: pixel("B")})
@@ -260,13 +275,14 @@ func TestUnplugClosesTheStreamAndRegistersAgain(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	f.send(`{"type":"stream_open","stream_id":2,"device_id":"rdev_a"}`)
-	f.want(`{"type":"stream_close","stream_id":2,"reason":"error"}`)
+	f.want(`{"type":"stream_close","stream_id":2,"reason":"stale_binding"}`)
 }
 
 func TestErrorsStayOnThePhoneUntilItAnswers(t *testing.T) {
 	fake := newFake(pixel("A"))
 	fake.openError = fs.ErrPermission
 	f := start(t, fake)
+	f.lease()
 	f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
 	f.want(`{"type":"stream_close","stream_id":1,"reason":"error"}`)
 	want := func(text string) {
@@ -275,7 +291,7 @@ func TestErrorsStayOnThePhoneUntilItAnswers(t *testing.T) {
 			t.Fatalf("got %v", got)
 		}
 	}
-	want(openErrorText(fs.ErrPermission))
+	want(openErrorText("usb:A", fs.ErrPermission))
 	fake.set(func() { fake.openError = nil })
 
 	p := f.openStream()
@@ -296,6 +312,7 @@ func TestClosingAStreamCancelsItsOpen(t *testing.T) {
 	fake := newFake(pixel("A"))
 	fake.stall = true
 	f := start(t, fake)
+	f.lease()
 	for range 20 { // the next open races with the cancelled one
 		f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
 		receive(t, fake.stalled, "open")
@@ -310,7 +327,8 @@ func TestAStalledOpenTimesOut(t *testing.T) {
 	fake.stall = true
 	f := setUp(t, fake, func(b *Bridge) { b.timing.open = 50 * time.Millisecond })
 	f.connect(registerDevice{LocalDevice: pixel("A")})
-	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}`)
+	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A","kind":"adb","serial":"A"}]}`)
+	f.lease()
 	f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
 	f.want(`{"type":"stream_close","stream_id":1,"reason":"error"}`)
 	if got := f.row().LastError; got == nil || *got != "Can't open the phone: opening the USB device timed out" {
@@ -337,7 +355,8 @@ func TestAPhoneHeldByAnotherProgram(t *testing.T) {
 		f := setUp(t, fake, nil)
 		free, busy := registerDevice{pixel("A"), false}, registerDevice{pixel("A"), true}
 		f.connect(registerDevice{pixel("A"), canTell})
-		f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}`)
+		f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A","kind":"adb","serial":"A"}]}`)
+		f.lease()
 		f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
 		f.want(`{"type":"stream_close","stream_id":1,"reason":"busy"}`)
 		if d := f.row(); !d.Busy || *d.LastError != c.text {
@@ -562,6 +581,21 @@ func TestLocalBridge(t *testing.T) {
 			t.Fatalf("the connection goes on: %v", err)
 		}
 	}
+	// Attached and shared is not enough: the owner hasn't lent it to containers.
+	ends(dial())
+	if got := f.row().LastError; got != nil || len(fake.phones) != 0 {
+		t.Fatalf("tried a phone that isn't lent: %v", got)
+	}
+	do := func(command, args string) {
+		t.Helper()
+		if _, err := f.bridge.Invoke(t.Context(), command, json.RawMessage(args)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do("lend_device_locally", `{"localId":"usb:A","untilRevoked":true}`)
+	if l := f.row().Lease; l == nil || !l.Local || !l.UntilRevoked || l.ExpiresAt != nil {
+		t.Fatalf("%+v", l)
+	}
 	ends(dial())
 	if got := f.row().LastError; got == nil || *got != "Can't open the phone: no luck" {
 		t.Fatalf("got %v", got)
@@ -578,8 +612,14 @@ func TestLocalBridge(t *testing.T) {
 	}
 	eventually(t, "streaming", func() bool { return f.row().Streaming })
 	// The tunnel publishes its own view of the phone; the local stream stays in it.
-	f.connect(registerDevice{LocalDevice: pixel("A")})
-	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}`)
+	f.ws = receive(t, f.nexus.tunnels, "tunnel")
+	t.Cleanup(func() { f.ws.Close() })
+	for { // the fort is told that the phone is taken
+		if _, got := f.next(); strings.Contains(string(got), `"busy":true`) {
+			break
+		}
+	}
+	f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A","kind":"adb","serial":"A"}]}`)
 	var published DeviceStatus
 	eventually(t, "registered", func() bool { published = f.row(); return published.DeviceID != nil })
 	if !published.Streaming {
@@ -605,6 +645,28 @@ func TestLocalBridge(t *testing.T) {
 		return e != nil && *e == "Lost the connection to the phone: device disconnected"
 	})
 
+	// Taking the phone back cuts the stream, and nothing opens after it.
+	c = dial()
+	p = receive(t, fake.phones, "open")
+	do("take_back_local_device", `{"localId":"usb:A"}`)
+	receive(t, p.closed, "close")
+	ends(c)
+	close(p.toHost)
+	eventually(t, "the end of the stream", func() bool { return !f.row().Streaming })
+	ends(dial())
+	if f.row().Lease != nil || len(fake.phones) != 0 {
+		t.Fatal("still lent")
+	}
+	// So does the end of its time.
+	do("lend_device_locally", `{"localId":"usb:A","seconds":1}`)
+	c = dial()
+	p = receive(t, fake.phones, "open")
+	receive(t, p.closed, "close")
+	ends(c)
+	close(p.toHost)
+	eventually(t, "the end of the loan", func() bool { d := f.row(); return d.Lease == nil && !d.Streaming })
+
+	do("lend_device_locally", `{"localId":"usb:A","untilRevoked":true}`)
 	c = dial()
 	p = receive(t, fake.phones, "open")
 	if _, err := f.bridge.SetEnabled(false); err != nil {

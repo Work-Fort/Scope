@@ -147,6 +147,27 @@ class SecureSessionStore(context: Context) {
         }
     }
 
+    /** The same for its Flow, once that can wake this phone. Else `null`: then [getServiceCursor] has its cursor. */
+    fun flowTicket(): ReplayTicket? {
+        val session = load() ?: return null
+        return try {
+            accounts.ticket(session.key.at(SudoApprovals.FLOW))
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /** [token] is the main fort's now. */
+    fun newFlowToken(token: String) {
+        val session = load() ?: return
+        if (token.isEmpty()) return
+        try {
+            accounts.newToken(session.key.at(SudoApprovals.FLOW), token)
+        } catch (e: IOException) {
+            Log.w(TAG, "accounts not stored: ${e.message}")
+        }
+    }
+
     fun load(): SavedMobileSession? {
         val serverUrl = prefs.getString(KEY_SERVER_URL, null) ?: return null
         val fortName = prefs.getString(KEY_FORT_NAME, "default") ?: "default"

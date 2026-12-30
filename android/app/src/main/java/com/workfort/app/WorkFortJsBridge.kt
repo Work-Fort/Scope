@@ -138,6 +138,18 @@ class WorkFortJsBridge(private val activity: MainActivity) {
                     SharkfinNotificationService.streamStatus.forEach { (name, connected) -> put(name, connected) }
                 },
             )
+            put("pushDisconnecting", StorePush.disconnecting())
+            // Whether notifications come only while the app is open or connected, by fort.
+            put("persistent", SharkfinNotificationService.mode == ConnectionMode.ALWAYS)
+            put(
+                "pushCoverage",
+                JSONArray(
+                    StorePush.coverage().map {
+                        JSONObject().put("fort", it.account.key.fort).put("label", it.account.label).put("main", it.account.main)
+                            .put("chat", it.chat).put("approvals", it.approvals)
+                    },
+                ),
+            )
             put("batteryOptimizationIgnored", batteryIgnored)
             put("notificationsGranted", notificationsGranted)
             put("muted", currentPrefs.muted)

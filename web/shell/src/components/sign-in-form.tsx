@@ -426,7 +426,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
         }
       >
         <form onSubmit={handleFortStart} style="display: flex; flex-direction: column; gap: var(--void-space-md);">
-          <void-field label="Fort Address" helper="Enter a hostname or URL. HTTPS is tried first automatically." required>
+          <void-field label="Fort Address" required>
             <void-input
               type="text"
               inputmode="url"
@@ -442,6 +442,7 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 setHttpFallback(null);
               })}
             />
+            <void-field-helper>Enter a hostname or URL. HTTPS is tried first automatically.</void-field-helper>
           </void-field>
           <void-button variant="filled" type="submit" prop:disabled={loading()} style="margin-top: var(--void-space-sm);">
             {loading() ? 'Connecting...' : 'Sign In'}

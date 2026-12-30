@@ -52,27 +52,42 @@ A release is signed with `WORKFORT_KEYSTORE`, `WORKFORT_KEYSTORE_PASSWORD`, `WOR
 ## Push in Google Play builds
 
 Firebase Cloud Messaging only wakes the app. A push has no content, just the random name of a grant (`route`); the app
-then asks that one fort for its notifications, with the user's own session. The contracts are Proto's
-`workfort/pushrelay/v1/relay.proto` and `workfort/sharkfin/v1/push_api.proto`.
+then asks that one service of that fort for its notifications, with the user's own session. Sharkfin and Flow each send
+wakes of their own. The contracts are Proto's `workfort/pushrelay/v1/relay.proto`, `workfort/sharkfin/v1/push_api.proto`
+and `workfort/flow/v1/push_api.proto`.
 
 | Class | Does |
 |---|---|
-| `FortAccounts` (shared) | every signed-in fort and account, encrypted: replay cursor, grants, what is left to clean up. The stream and the fetch after a wake move the cursor only here |
-| `PushWakes` | enrollment, one grant per fort, the fetch, and the cleanup after a sign-out. No Android or Firebase in it |
-| `PushRelayClient`, `PushFortClient` | the requests. The relay is always `https://push.workfort.app` |
+| `FortAccounts` (shared) | every signed-in fort, account and service, encrypted: replay cursor, grants, what is left to clean up. The stream and the fetch after a wake move the cursor only here |
+| `PushWakes` | enrollment, one grant per fort and service, the fetch, the cleanup after a sign-out, and what is covered. No Android or Firebase in it |
+| `NotificationConnection` | whether `SharkfinNotificationService` runs always, while the app is open, or not at all |
+| `PushRelayClient`, `PushFortClient` | the requests. The relay is always `https://push.wfpn.net` |
 | `StorePush` | connects them to Firebase in `src/play`, and does nothing in `src/selfhosted` |
 
 - The Firebase token and the relay's device credential go to the relay only; no fort and no page ever has them.
 - A fort takes part only if its `relay_origin` is that relay. Until one does, the app doesn't ask Firebase for a token.
 - A wake for a route that isn't stored makes no request. A sign-out removes the route first; telling the relay and the
-  fort is repeated until both know or the grant has expired (30 days at most).
-- Notifications of another fort than the open one show the fort's name, and a tap only opens the app.
+  fort is repeated until both know or the grant has expired (30 days at most). A relay that answers `503` doesn't know
+  yet. Until then the status page says so and has a button to try at once; the app tries again by itself when it comes
+  back to the front or online.
+- Notifications of another fort than the open one show the fort's name, and a tap opens that fort. A `sudo` request there
+  is a plain notification: it is answered with that fort open.
+- A wake from Flow reads all `sudo` requests that wait, not only the newest, and takes away those that are over. Approving
+  still takes this phone's signature; a wake gives no authority. Flow's grant belongs to the user and not to a token.
+- **The lasting notification:** once pushes cover Sharkfin and Flow of the open fort, the service runs only while the app
+  is open, without a notification. A fort is covered while both have a grant that hasn't expired, the relay knows the
+  phone's current token, and neither refused the user in the last fetch. A fort without Flow needs only Sharkfin. If the
+  open fort isn't covered, the service stays as in other builds. Android doesn't let it start in the background, so when
+  coverage ends there, it starts the next time the app is opened.
+- Not covered by any push: other services that have a notification stream, and the repeated reminders of critical
+  notifications. Both work only while the service runs. The streams catch up when the app is opened.
+- `android_state` has the coverage of each fort in `status.pushCoverage`, and in `status.persistent` whether the service
+  stays.
 - Every other build has no Firebase or Google Play services: `check:android-firebase` reads the packages, and
-  `build:android-go` runs it. They keep their connection (`SharkfinNotificationService`), as do Play builds.
+  `build:android-go` runs it. They keep their connection (`SharkfinNotificationService`).
 
-`PushWakesTest` has the proof that two forts on one phone stay apart, against stand-ins for the relay and the forts.
+`PushWakesTest` has the proof that two forts on one phone, and Sharkfin and Flow of each, stay apart, against stand-ins for the relay and the forts.
 
 ## Names
 
-The Go library is `libworkfort_lib.so`, with the JNI functions of the Tauri app's Rust library: the Kotlin classes that call
-native code came from there.
+The Go library is `libworkfort_lib.so`. The Kotlin classes that call native code expect that name and its JNI functions.

@@ -14,6 +14,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
 // StatusEvent carries a Status to the page whenever it changes.
@@ -21,7 +23,7 @@ const StatusEvent = "workfort://device-bridge-status"
 
 const prefsFile = "device-bridge.json"
 
-// Lease is Nexus's lease on a phone.
+// Lease is Nexus's lease on a device, or the owner's loan of a phone to local containers.
 type Lease struct {
 	LeaseID  string  `json:"lease_id"`
 	Lessee   string  `json:"lessee"`
@@ -32,6 +34,24 @@ type Lease struct {
 	ExpiresAt *string `json:"expires_at,omitempty"`
 	// LentBy is the phone's owner; absent when the lessee leased it.
 	LentBy *string `json:"lent_by,omitempty"`
+	// UntilRevoked: it has no end of its own. With neither this nor ExpiresAt the end
+	// is unknown.
+	UntilRevoked bool `json:"until_revoked,omitempty"`
+	// Local: lent to containers on this computer (local.go). Nexus doesn't know it.
+	Local bool `json:"local,omitempty"`
+}
+
+func newLease(l wire.DeviceLease) *Lease {
+	optional := func(s string) *string {
+		if s == "" {
+			return nil
+		}
+		return &s
+	}
+	return &Lease{
+		LeaseID: l.LeaseID, Lessee: l.Lessee, VMID: optional(l.VMID), JobID: optional(l.JobID), LeasedAt: optional(l.LeasedAt),
+		ExpiresAt: optional(l.ExpiresAt), LentBy: optional(l.LentBy), UntilRevoked: l.UntilRevoked,
+	}
 }
 
 // EndsAt is false for a lease without a known end.
@@ -106,7 +126,7 @@ func TrayPhoneLabel(d DeviceStatus, end string) string {
 	switch {
 	case d.Lease != nil:
 		verb, by := "leased", " by "
-		if d.Lease.LentBy != nil {
+		if d.Lease.LentBy != nil || d.Lease.Local {
 			verb, by = "lent", " to "
 		}
 		state = verb
@@ -152,6 +172,8 @@ type shared struct {
 	// local counts the local bridge's streams by local ID, for the same reason. An
 	// old stream may still be ending when the next one starts.
 	local map[string]int
+	// loans to local containers, by local ID.
+	loans map[string]*localLoan
 	// on ends the moment the switch is turned off, also when it is turned on
 	// again at once. changed is closed on every change of the switch.
 	on      context.Context
@@ -160,7 +182,7 @@ type shared struct {
 }
 
 func newShared(enabled bool, notify func(Status)) *shared {
-	s := &shared{notify: notify, errors: map[string]phoneError{}, local: map[string]int{}, changed: make(chan struct{})}
+	s := &shared{notify: notify, errors: map[string]phoneError{}, local: map[string]int{}, loans: map[string]*localLoan{}, changed: make(chan struct{})}
 	s.status = Status{Enabled: enabled, Connection: Connecting, Devices: []DeviceStatus{}}
 	s.on, s.off = context.WithCancel(context.Background())
 	if !enabled {
@@ -211,7 +233,7 @@ func (s *shared) setError(id, text string) {
 }
 
 func (s *shared) setOpenError(id string, err error) {
-	s.change(func(*Status) { s.errors[id] = phoneError{openErrorText(err), errors.Is(err, ErrHeld)} })
+	s.change(func(*Status) { s.errors[id] = phoneError{openErrorText(id, err), errors.Is(err, ErrHeld)} })
 }
 
 // clearError runs for every chunk from a phone, so it checks cheaply first.
@@ -228,7 +250,7 @@ func (s *shared) clearError(id string) {
 func (s *shared) setHeld(id string, by Holder, held bool) {
 	s.change(func(*Status) {
 		if held {
-			s.errors[id] = phoneError{by.busyText(), true}
+			s.errors[id] = phoneError{busyTextFor(id, by), true}
 		} else if s.errors[id].busy {
 			delete(s.errors, id)
 		}
@@ -283,6 +305,21 @@ func (s *shared) settle() {
 		d.LastError, d.Busy = nil, false
 		if e, ok := s.errors[d.LocalID]; ok {
 			d.LastError, d.Busy = &e.text, e.busy
+		}
+		if d.Lease != nil && d.Lease.Local {
+			d.Lease = nil // from the last time; set again below
+		}
+		if loan := s.loans[d.LocalID]; loan != nil {
+			if d.Lease == nil && st.Enabled {
+				d.Lease = loan.lease
+			} else { // the fort has it now, or nobody
+				s.endLoan(d.LocalID)
+			}
+		}
+	}
+	for id := range s.loans {
+		if !attached[id] {
+			s.endLoan(id)
 		}
 	}
 	maps.DeleteFunc(s.errors, func(id string, _ phoneError) bool { return !attached[id] })

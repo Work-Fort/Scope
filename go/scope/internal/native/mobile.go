@@ -25,7 +25,7 @@ var androidCommands = []string{
 	"android_state", "android_open_custom_tab",
 	"android_sudo_open", "android_hardware_key_open", "android_hardware_key_status",
 	"android_notification_permission", "android_battery_exemption", "android_notification_preferences_set",
-	"android_critical_dismiss", "android_sounds_set", "android_sound_mode", "android_sounds_retain",
+	"android_push_retry", "android_critical_dismiss", "android_sounds_set", "android_sound_mode", "android_sounds_retain",
 	"android_system_bars", "android_back_intercept",
 }
 
@@ -146,7 +146,7 @@ func (a *Android) Call(method string, args []byte) (any, error) {
 	case "bootstrap":
 		return h.Bootstrap(), nil
 	case "notification_auth":
-		auth, err := h.NotificationAuth(ctx, in.Refused)
+		auth, err := h.NotificationAuth(ctx, in.Fort, in.Refused)
 		if auth == nil {
 			return nil, err
 		}

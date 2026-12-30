@@ -10,6 +10,8 @@ const desktop = vi.hoisted(() => ({
   getDeviceBridgeStatus: vi.fn(),
   setDeviceBridgeEnabled: vi.fn(),
   takeBackDevice: vi.fn(),
+  takeBackLocalDevice: vi.fn(),
+  lendDeviceLocally: vi.fn(),
   extendDeviceLoan: vi.fn(),
   setTrayLoanMinutes: vi.fn(),
   requests: [] as Array<(r: DeviceBridgeRequest) => void>,
@@ -23,6 +25,8 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
   setDeviceBridgeEnabled: desktop.setDeviceBridgeEnabled,
   takeBackDevice: desktop.takeBackDevice,
+  takeBackLocalDevice: desktop.takeBackLocalDevice,
+  lendDeviceLocally: desktop.lendDeviceLocally,
   extendDeviceLoan: desktop.extendDeviceLoan,
   setTrayLoanMinutes: desktop.setTrayLoanMinutes,
   listenHost: async (event: string, handler: never) => {
@@ -30,6 +34,12 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
     else desktop.listeners.push(handler);
     return () => {};
   },
+}));
+
+// The fort that is open; '' is the default one before its name is known.
+const shown = vi.hoisted(() => ({ fort: '' }));
+vi.mock('../stores/services', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../stores/services')>()), fortName: () => shown.fort,
 }));
 
 const lending = vi.hoisted(() => ({ loadAgents: vi.fn(), loadJobs: vi.fn(), mayWake: vi.fn(), lend: vi.fn() }));
@@ -121,12 +131,15 @@ describe('DeviceBridgeSettings', () => {
     resetPreferencesForTests();
     installPreferencesBridge();
     desktop.setTrayLoanMinutes.mockReset().mockResolvedValue(undefined);
+    shown.fort = '';
     desktop.isDesktop = true;
     desktop.hasBridge = true;
     desktop.listeners = [];
     desktop.requests = [];
     desktop.takeBackDevice.mockReset().mockResolvedValue(undefined);
     desktop.extendDeviceLoan.mockReset().mockResolvedValue(undefined);
+    desktop.takeBackLocalDevice.mockReset().mockResolvedValue(undefined);
+    desktop.lendDeviceLocally.mockReset().mockResolvedValue(undefined);
     lending.loadAgents.mockReset().mockResolvedValue([]);
     lending.loadJobs.mockReset().mockResolvedValue([]);
     lending.mayWake.mockReset().mockResolvedValue(true);
@@ -206,7 +219,7 @@ describe('DeviceBridgeSettings', () => {
     expect(toasts().some((t) => t.message === 'Could not change the device bridge')).toBe(true);
   });
 
-  it('lends a phone to an agent found by search, for a day unless told otherwise', async () => {
+  it('lends a phone to an agent found by search, for this session unless told otherwise', async () => {
     lending.loadAgents.mockResolvedValue(agents(1200));
     await mount();
     await show(pixel());
@@ -220,7 +233,7 @@ describe('DeviceBridgeSettings', () => {
     expect([...dialog()!.querySelectorAll('void-radio')].map((r) => r.getAttribute('value'))).toEqual(['a1199']);
     await pick('a1199');
     await press('Lend to Agent 1199');
-    expect(lending.lend).toHaveBeenCalledWith('rdev_1', expect.objectContaining({ id: 'a1199' }), 1440, expect.any(AbortSignal));
+    expect(lending.lend).toHaveBeenCalledWith('rdev_1', expect.objectContaining({ id: 'a1199' }), { untilRevoked: true }, expect.any(AbortSignal));
     expect(dialog()).toBeNull();
   });
 
@@ -280,17 +293,17 @@ describe('DeviceBridgeSettings', () => {
     await press('Extend the loan of Pixel 5');
     expect(dialog()!.textContent).toMatch(/scope-dev has it until/);
     await press('Extend');
-    expect(desktop.extendDeviceLoan).toHaveBeenCalledWith('rdev_1', 'l1', 86_400);
+    expect(desktop.extendDeviceLoan).toHaveBeenCalledWith('rdev_1', 'l1', { untilRevoked: true });
     expect(dialog()).toBeNull();
   });
 
   const durations = (within: Element) => within.querySelector('void-segmented-control:has([value="1440"])') as HTMLElement & { value: string };
   const setting = () => document.querySelector('[data-device-bridge-duration]');
 
-  it('shows every loan duration, a day when unset, and tells the tray', async () => {
+  it('shows every loan duration, this session when unset, and tells the tray', async () => {
     await mount();
-    expect([...durations(setting()!).children].map((o) => o.textContent)).toEqual(['30 min', '1 hour', '4 hours', '1 day', '7 days']);
-    expect(durations(setting()!).value).toBe('1440');
+    expect([...durations(setting()!).children].map((o) => o.textContent)).toEqual(['This session', '30 min', '1 hour', '4 hours', '1 day', 'Until I revoke it']);
+    expect(durations(setting()!).value).toBe('session');
     expect(desktop.setTrayLoanMinutes.mock.calls).toEqual([[1440]]);
     await flip(false);
     expect(setting()).toBeNull();
@@ -310,14 +323,14 @@ describe('DeviceBridgeSettings', () => {
     expect(durations(dialog()!).value).toBe('240');
     await pick('a0');
     await press('Lend to Agent 0');
-    expect(lending.lend).toHaveBeenCalledWith('rdev_1', expect.anything(), 240, expect.any(AbortSignal));
+    expect(lending.lend).toHaveBeenCalledWith('rdev_1', expect.anything(), { seconds: 14_400 }, expect.any(AbortSignal));
 
     await show(lent());
     await press('Extend the loan of Pixel 5');
     expect(durations(dialog()!).value).toBe('240');
-    expect(durations(dialog()!).children).toHaveLength(5);
+    expect(durations(dialog()!).children).toHaveLength(7);
     await press('Extend');
-    expect(desktop.extendDeviceLoan).toHaveBeenCalledWith('rdev_1', 'l1', 14_400);
+    expect(desktop.extendDeviceLoan).toHaveBeenCalledWith('rdev_1', 'l1', { seconds: 14_400 });
   });
 
   it('follows a loan duration set on another device', async () => {
@@ -351,5 +364,98 @@ describe('DeviceBridgeSettings', () => {
     await show(pixel({ device_id: null }));
     expect(loan()).toBe('Not shared');
     expect([...document.querySelectorAll('void-button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Edit access to Pixel 5']);
+  });
+
+  const serial = (over: Partial<DeviceBridgeDevice> = {}) =>
+    pixel({ local_id: 'serial:X', kind: 'serial', serial: 'X', label: 'CP2102 (ttyUSB0)', device_id: 'rdev_2', ...over });
+  const choose = async (value: string) => {
+    durations(dialog()!).dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value } }));
+    await settle();
+  };
+
+  it('lists serial ports under their own heading', async () => {
+    await mount();
+    await show(serial(), pixel());
+    const rows = [...document.querySelectorAll('[data-device-bridge-device], [data-device-bridge-serial]')];
+    expect(rows.map((r) => r.getAttribute('data-device-bridge-device') ?? r.textContent!.trim())).toEqual(['usb:A', 'Serial ports', 'serial:X']);
+    expect(document.querySelector('[data-device-bridge-session]')).toBeNull();
+    expect(document.querySelector('[data-device-access="serial:X"]')).not.toBeNull();
+    await show(pixel());
+    expect(document.querySelector('[data-device-bridge-serial]')).toBeNull();
+  });
+
+  it('keeps nothing for an adapter without an ID of its own', async () => {
+    await mount();
+    await show(serial({ session_only: true }));
+    expect(document.querySelector('[data-device-bridge-session]')!.textContent).toBe('No unique hardware ID. Access lasts for this session only.');
+    expect(document.querySelector('[data-device-access="serial:X"]')).toBeNull();
+    await press('Lend CP2102 (ttyUSB0) to…');
+    expect([...durations(dialog()!).children].map((o) => o.textContent)).toEqual(['This session', '30 min', '1 hour', '4 hours', '1 day', 'Custom']);
+  });
+
+  it('lends for a custom length without a limit, and not for none', async () => {
+    lending.loadAgents.mockResolvedValue(agents(1));
+    await mount();
+    await show(pixel());
+    await press('Lend Pixel 5 to…');
+    await pick('a0');
+    await choose('custom');
+    const amount = async (value: number | null) => {
+      dialog()!.querySelector('void-number-input')!.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value } }));
+      await settle();
+    };
+    await amount(null);
+    expect(button('Lend to Agent 0')!.disabled).toBe(true);
+    await amount(400);
+    await press('Lend to Agent 0');
+    expect(lending.lend).toHaveBeenCalledWith('rdev_1', expect.anything(), { seconds: 400 * 86_400 }, expect.any(AbortSignal));
+  });
+
+  it('can’t extend a loan without an end', async () => {
+    await mount();
+    await show(pixel({ lease: { lease_id: 'l1', lessee: 'scope-dev', lent_by: 'kazw', until_revoked: true } }));
+    expect(loan()).toBe('Lent to scope-dev');
+    expect(button('Extend the loan of Pixel 5')).toBeUndefined();
+    expect(button('Take back Pixel 5')).toBeDefined();
+  });
+
+  it('lends a phone to local containers without a fort, and takes it back', async () => {
+    const local = async (d: DeviceBridgeDevice) => {
+      desktop.listeners.forEach((l) => l(base({ connection: 'no_nexus', local_listen: '172.17.0.1:15555', devices: [d] })));
+      await settle();
+    };
+    await mount();
+    await local(serial({ device_id: null }));
+    expect(button('Lend CP2102 (ttyUSB0) to…')).toBeUndefined();
+    await local(pixel({ device_id: null }));
+    await press('Lend Pixel 5 to…');
+    expect(lending.loadAgents).not.toHaveBeenCalled();
+    await choose('60');
+    await press('Lend');
+    expect(desktop.lendDeviceLocally).toHaveBeenCalledWith('usb:A', { seconds: 3600 });
+    expect(dialog()).toBeNull();
+    await local(pixel({ device_id: null, lease: { lease_id: 'local-1', lessee: 'local containers', local: true, until_revoked: true } }));
+    expect(loan()).toBe('Lent to local containers');
+    await press('Take back Pixel 5');
+    expect(desktop.takeBackLocalDevice).toHaveBeenCalledWith('usb:A');
+    expect(desktop.takeBackDevice).not.toHaveBeenCalled();
+  });
+
+  it('offers only local containers while the phone is shared with another fort', async () => {
+    const elsewhere = async (d: DeviceBridgeDevice, local_listen: string | null) => {
+      desktop.listeners.forEach((l) => l(base({ fort: 'another', fort_name: 'Another', local_listen, devices: [d] })));
+      await settle();
+    };
+    shown.fort = 'home';
+    await mount();
+    await elsewhere(pixel(), null);
+    expect(document.querySelector('[data-device-bridge-elsewhere]')).not.toBeNull();
+    expect(button('Lend Pixel 5 to…')).toBeUndefined();
+    await elsewhere(lent(), '127.0.0.1:15555');
+    expect(button('Take back Pixel 5')).toBeUndefined();
+    await elsewhere(pixel(), '127.0.0.1:15555');
+    await press('Lend Pixel 5 to…');
+    expect([...dialog()!.querySelector('void-segmented-control')!.children].map((o) => o.textContent)).toEqual(['Local containers']);
+    expect(lending.loadAgents).not.toHaveBeenCalled();
   });
 });

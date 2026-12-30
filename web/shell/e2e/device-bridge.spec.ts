@@ -26,6 +26,9 @@ const phone = (id: string, label: string, over: object = {}) => ({
   ...over,
 });
 
+const PORT_BUSY = 'screen (PID 81274) is using this serial port. Close it to share the serial port.';
+const port = (id: string, label: string, over: object = {}) => phone(id, label, { local_id: `serial:${id}`, kind: 'serial', ...over });
+
 const STATUS = {
   enabled: true,
   connection: 'connected',
@@ -35,6 +38,8 @@ const STATUS = {
     phone('A', 'Pixel 5', { lease: { lease_id: 'l1', lessee: 'hive', vm_id: 'vm-0', lent_by: 'kazw' } }),
     phone('B', 'Pixel 8'),
     phone('C', 'Galaxy S24', { last_error: BUSY, busy: true }),
+    port('10c4:ea60:AB12', 'CP2102 USB to UART Bridge Controller (ttyUSB0)', { lease: null }),
+    port('session:k3', 'USB Serial (ttyUSB1)', { session_only: true, last_error: PORT_BUSY, busy: true }),
   ],
 };
 
@@ -95,10 +100,11 @@ function mockDeviceBridge({ status, mayWake }: { status: typeof STATUS; mayWake:
   Object.assign(w.__host.commands, {
     get_device_bridge_status: () => status,
     lend_device: lease('lend_device', (args) => change(args.deviceId, () => ({
-      lease_id: 'l2', lessee: 'hive', lent_by: 'kazw', expires_at: inHours(args.seconds / 3600),
+      lease_id: 'l2', lessee: 'hive', lent_by: 'kazw', ...(args.untilRevoked ? { until_revoked: true } : { expires_at: inHours(args.seconds / 3600) }),
       ...(args.vmId ? { vm_id: args.vmId } : { job_id: args.jobId }),
     }))),
     extend_device_loan: lease('extend_device_loan', (args) => change(args.deviceId, (old) => ({ ...old, expires_at: inHours(2) }))),
+    lend_device_locally: lease('lend_device_locally', () => null),
     take_back_device: lease('take_back_device', (args) => change(args.deviceId, () => null)),
   });
 }
@@ -118,6 +124,7 @@ async function openSettings(page: Page, scheme: 'light' | 'dark', mayWake = true
       ],
     }),
     '/hive/v1/me/devices/adb/B/grants': () => ({ owner: 'kazw', kind: 'adb', serial: 'B' }),
+    '/hive/v1/me/devices/serial/10c4%3Aea60%3AAB12/grants': () => ({ owner: 'kazw', kind: 'serial', serial: '10c4:ea60:AB12' }),
     '/nexus/v1/vms': () => VMS,
     '/nexus/v1/vms/vm-new': () => ({ id: 'vm-new', state: 'running', ip: '10.0.0.3' }),
     '/nexus/v1/jobs': (now) => ({
@@ -168,7 +175,8 @@ for (const scheme of ['light', 'dark'] as const) {
     await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
     const dialog = lendDialog(page, 'Lend Pixel 8');
     await expect(dialog.locator('[data-lend-count]')).toHaveText('Showing 5 of 1,200 agents. Search to find the others.');
-    await expect(dialog.getByRole('radio', { name: '1 day' })).toBeChecked();
+    await expect(dialog.getByRole('radio', { name: 'This session' })).toBeChecked();
+    await dialog.getByRole('radio', { name: '1 day' }).click();
     await dialog.getByRole('searchbox').fill('scope lead 7');
     await expect(dialog.locator('void-radio').first()).toContainText('Scope Lead 7Scope team. Asleep; lending wakes it.');
     await dialog.locator('void-radio').first().click();
@@ -181,6 +189,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await row(page, 'B').getByRole('button', { name: 'Extend the loan of Pixel 8' }).click();
     const extend = lendDialog(page, 'Extend Pixel 8');
     await expect(extend).toContainText('Scope Lead 7 has it until');
+    await extend.getByRole('radio', { name: '1 day' }).click();
     await shot(page, `lend-4-extend-${scheme}`);
     await extend.getByRole('button', { name: 'Extend', exact: true }).click();
     await expect(extend).toHaveCount(0);
@@ -208,7 +217,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await dialog.getByRole('button', { name: 'Lend to flow-wi_7ca92196-1' }).click();
     await expect(loan(page, 'C')).toHaveText(/^Lent to /);
     expect(await leaseCalls(page)).toEqual([
-      { cmd: 'lend_device', deviceId: 'rdev_C', vmId: null, jobId: 'flow-wi_7ca92196-1', seconds: 86400 },
+      { cmd: 'lend_device', deviceId: 'rdev_C', vmId: null, jobId: 'flow-wi_7ca92196-1', untilRevoked: true },
     ]);
   });
 }
@@ -233,8 +242,8 @@ for (const height of [768, 600]) {
       await openSettings(page, 'dark');
       const setting = page.locator('[data-device-bridge-duration]');
       await setting.scrollIntoViewIfNeeded();
-      await expect(setting.getByRole('radio')).toHaveText(['30 min', '1 hour', '4 hours', '1 day', '7 days']);
-      await expect(setting.getByRole('radio', { name: '1 day' })).toBeChecked();
+      await expect(setting.getByRole('radio')).toHaveText(['This session', '30 min', '1 hour', '4 hours', '1 day', 'Until I revoke it']);
+      await expect(setting.getByRole('radio', { name: 'This session' })).toBeChecked();
       await setting.getByRole('radio', { name: '4 hours' }).click();
       await expect(setting.getByRole('radio', { name: '4 hours' })).toBeChecked();
       await shot(page, `lend-8-settings-${height}-dark`);
@@ -242,14 +251,66 @@ for (const height of [768, 600]) {
       await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
       const dialog = lendDialog(page, 'Lend Pixel 8');
       await expect(dialog.locator('void-radio')).toHaveCount(5);
-      const duration = dialog.locator('void-segmented-control', { hasText: '7 days' });
+      const duration = dialog.locator('void-segmented-control', { hasText: 'Custom' });
       await shot(page, `lend-9-dialog-${height}-dark`);
       await expect(duration).toBeInViewport({ ratio: 1 });
-      await expect(dialog.getByText(/^Until /)).toBeInViewport({ ratio: 1 });
+      await expect(dialog.getByText(/^Until .* You can take it back/)).toBeInViewport({ ratio: 1 });
       await expect(duration.getByRole('radio', { name: '4 hours' })).toBeChecked();
     });
   });
 }
+
+test.describe('serial ports', () => {
+  test.use({ viewport: { width: 1000, height: 1100 } });
+  for (const scheme of ['light', 'dark'] as const) {
+    test(`shows serial ports under the phones, and lends one for a custom time (${scheme})`, async ({ page }) => {
+      await openSettings(page, scheme);
+      const ports = page.locator('[data-device-bridge-device^="serial:"]');
+      await expect(page.getByRole('heading', { name: 'Serial ports' })).toBeVisible();
+      await expect(ports).toHaveCount(2);
+      await expect(ports.last()).toContainText('No unique hardware ID. Access lasts for this session only.');
+      await expect(ports.last()).toContainText(PORT_BUSY);
+      await expect(page.locator('[data-device-access="serial:session:k3"]')).toHaveCount(0);
+      await expect(access(page, '10c4:ea60:AB12', 'serial')).toContainText('None. Only you can use this serial port, or lend it.');
+      await ports.last().scrollIntoViewIfNeeded();
+      await shot(page, `serial-1-settings-${scheme}`);
+      await ports.first().getByRole('button', { name: /^Lend / }).click();
+      const dialog = lendDialog(page, 'Lend CP2102');
+      await dialog.locator('void-radio').first().click();
+      await dialog.getByRole('radio', { name: 'Custom' }).click();
+      await expect(dialog.locator('[data-lend-custom]')).toBeInViewport({ ratio: 1 });
+      await shot(page, `serial-2-custom-${scheme}`);
+      await dialog.getByRole('button', { name: /^Lend to / }).click();
+      await expect(dialog).toHaveCount(0);
+      expect(await leaseCalls(page)).toEqual([
+        expect.objectContaining({ cmd: 'lend_device', deviceId: 'rdev_10c4:ea60:AB12', seconds: 7 * 86400 }),
+      ]);
+      // One of each, without anything wrong.
+      await page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
+        ...STATUS, devices: [STATUS.devices[1], STATUS.devices[3]],
+      });
+      await expect(page.locator('[data-device-bridge-device]')).toHaveCount(2);
+      await ports.last().scrollIntoViewIfNeeded();
+      await shot(page, `serial-3-both-${scheme}`);
+    });
+  }
+});
+
+test('lends a phone to local containers', async ({ page }) => {
+  await openSettings(page, 'dark');
+  await page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
+    ...STATUS, connection: 'no_nexus', local_listen: '172.17.0.1:15555', devices: [phone('B', 'Pixel 8', { device_id: null })],
+  });
+  await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
+  const dialog = lendDialog(page, 'Lend Pixel 8');
+  await expect(dialog.getByRole('radio', { name: 'Local containers' })).toBeChecked();
+  await expect(dialog.getByRole('searchbox')).toHaveCount(0);
+  await dialog.getByRole('radio', { name: '1 hour' }).click();
+  await shot(page, 'local-1-dark');
+  await dialog.getByRole('button', { name: 'Lend', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await leaseCalls(page)).toEqual([{ cmd: 'lend_device_locally', localId: 'usb:B', seconds: 3600 }]);
+});
 
 test.describe('narrow window', () => {
   test.use({ viewport: { width: 390, height: 844 } });
@@ -265,7 +326,7 @@ test.describe('narrow window', () => {
   });
 });
 
-const access = (page: Page, id: string) => page.locator(`[data-device-access="usb:${id}"]`);
+const access = (page: Page, id: string, bus = 'usb') => page.locator(`[data-device-access="${bus}:${id}"]`);
 const grantCalls = (page: Page) => page.evaluate(() => (window as any).__grantCalls);
 async function openAccess(page: Page, id: string, label: string) {
   await access(page, id).getByRole('button', { name: new RegExp(`access to ${label}`) }).click();

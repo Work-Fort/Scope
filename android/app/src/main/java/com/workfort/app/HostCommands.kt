@@ -11,7 +11,7 @@ import org.json.JSONObject
  * The services' interfaces run in the same page. So nothing here approves, signs, or returns a
  * token: `sudo` requests and hardware keys only get their native window opened.
  *
- * [WorkFortJsBridge] is the Tauri app's; here it is an ordinary class.
+ * [WorkFortJsBridge] is an ordinary class here, not a JavaScript interface.
  */
 object HostCommands {
     fun run(command: String, args: JSONObject): Any? {
@@ -30,6 +30,7 @@ object HostCommands {
             "android_hardware_key_status" -> return bridge.getHardwareKeyStatus(args.getString("id"))
             "android_notification_permission" -> bridge.requestNotificationPermission()
             "android_battery_exemption" -> bridge.requestBatteryOptimizationExemption()
+            "android_push_retry" -> StorePush.retry()
             "android_notification_preferences_set" -> {
                 bridge.setNotificationPreferences(args.getJSONObject("preferences").toString())
                 return state(activity)

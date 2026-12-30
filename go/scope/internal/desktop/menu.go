@@ -48,6 +48,7 @@ type Phone struct {
 	Note    string // why it doesn't work; "" when it does
 	Shared  bool   // the fort has it
 	Lent    bool
+	Endless bool // the loan has no end to extend
 }
 
 // BridgeStatus is the device bridge as the tray shows it.
@@ -120,8 +121,11 @@ func phoneMenus(b BridgeStatus, loanMinutes uint32) []Item {
 			menu.Items = append(menu.Items, Item{ID: "tray-note", Title: p.Note, Disabled: true})
 		}
 		switch {
-		case p.Shared && p.Lent:
+		case p.Lent:
 			add(phoneTakeBack, "Take Back")
+			if p.Endless {
+				break
+			}
 			add(phoneExtendDefault, extendLabel(loanMinutes))
 			add(phoneExtend, "Extend…")
 		case p.Shared:

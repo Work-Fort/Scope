@@ -6,13 +6,15 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
- * Gives the notification service and [SudoApprovals] the user's tokens, straight from Go. In the
- * Tauri app the shell's page carries them; here the page never sees one.
+ * Gives the notification service and [SudoApprovals] the user's tokens, straight from Go. The
+ * shell's page never sees one.
  */
 object HostAuth {
     private const val TAG = "HostAuth"
+    private const val TOOK_WAIT_MS = 2_000L
 
     /** One at a time, so the newest tokens are the ones that stay. */
     private val worker = Executors.newSingleThreadExecutor()
@@ -22,6 +24,20 @@ object HostAuth {
 
     /** A service refused the stored token: asks Go for another one. */
     fun refresh(context: Context) = later(context, refused = true)
+
+    /** A service of [fort] just took [token]. In order with the changes of the fort, so that no other fort's service gets it. */
+    fun took(context: Context, fort: String, token: String) {
+        val app = context.applicationContext
+        val stored = worker.submit {
+            val store = SecureSessionStore(app)
+            if (store.load()?.fortName == fort && store.loadOidcToken() != token) store.saveNotificationAuth(token, null)
+        }
+        try {
+            stored.get(TOOK_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.i(TAG, "token not stored yet: ${e.javaClass.simpleName}")
+        }
+    }
 
     private fun later(context: Context, refused: Boolean) {
         val app = context.applicationContext
@@ -84,6 +100,7 @@ object HostAuth {
         // Not known right now: keep the earlier ones.
         val services = auth.optJSONArray("services")?.let { FortNotificationStreams.parseServices(it.toString()) }
         val tokenChanged = store.loadOidcToken().orEmpty() != token
+        if (tokenChanged) store.newFlowToken(token)
         if (tokenChanged || (services != null && services != store.loadNotificationServices())) {
             store.saveNotificationAuth(token, services?.let(FortNotificationStreams::servicesToJson))
         } else if (!sessionChanged && SharkfinNotificationService.isRunning) {

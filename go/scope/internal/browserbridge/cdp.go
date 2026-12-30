@@ -83,6 +83,9 @@ type cdpMessage struct {
 	Params    json.RawMessage `json:"params,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
 	Error     *cdpError       `json:"error,omitempty"`
+
+	// mark is closed when dispatch gets here; see caughtUp.
+	mark chan struct{}
 }
 
 // cdp is the connection to one browser. It stays inside this package: the
@@ -174,8 +177,33 @@ func (c *cdp) dispatch(handle func(session, method string, params json.RawMessag
 		c.events = nil
 		c.mu.Unlock()
 		for _, e := range events {
+			if e.mark != nil {
+				close(e.mark)
+				continue
+			}
 			handle(e.SessionID, e.Method, e.Params)
 		}
+	}
+}
+
+// caughtUp returns once every event that has arrived was handled. An event that
+// the browser sent before an answer arrives before it.
+func (c *cdp) caughtUp(ctx context.Context) error {
+	mark := make(chan struct{})
+	c.mu.Lock()
+	c.events = append(c.events, cdpMessage{mark: mark})
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+	select {
+	case <-mark:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.closed:
+		return errBrowserGone
 	}
 }
 

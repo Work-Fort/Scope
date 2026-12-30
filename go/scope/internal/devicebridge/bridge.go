@@ -33,7 +33,7 @@ type Options struct {
 	// RefreshServices fetches the fort's services again after failed connects, as
 	// Nexus may have moved. Optional.
 	RefreshServices func(ctx context.Context)
-	// ConfigDir has device-bridge.json, shared with the Tauri app.
+	// ConfigDir has device-bridge.json.
 	ConfigDir string
 	// Emit sends the page StatusEvent.
 	Emit func(event string, detail any)
@@ -42,6 +42,8 @@ type Options struct {
 	OnStatus func(Status)
 	// Transport is NewUSB() by default.
 	Transport Transport
+	// Serial is the serial ports; see SerialLocalID. Optional.
+	Serial Transport
 	// Listen is the address of the TCP bridge; ListenEnv by default.
 	Listen string
 	Log    *slog.Logger
@@ -70,6 +72,9 @@ type Bridge struct {
 func New(o Options) *Bridge {
 	if o.Transport == nil {
 		o.Transport = NewUSB()
+	}
+	if o.Serial != nil {
+		o.Transport = withSerial{o.Transport, o.Serial}
 	}
 	if o.Log == nil {
 		o.Log = slog.Default()
@@ -165,16 +170,21 @@ var Commands = []string{
 	"lend_device",
 	"extend_device_loan",
 	"take_back_device",
+	"lend_device_locally",
+	"take_back_local_device",
 }
 
 func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessage) (any, error) {
 	var a struct {
-		Enabled  *bool   `json:"enabled"`
-		DeviceID string  `json:"deviceId"`
-		LeaseID  string  `json:"leaseId"`
-		VMID     string  `json:"vmId"`
-		JobID    string  `json:"jobId"`
-		Seconds  *uint64 `json:"seconds"`
+		Enabled  *bool  `json:"enabled"`
+		DeviceID string `json:"deviceId"`
+		LocalID  string `json:"localId"`
+		LeaseID  string `json:"leaseId"`
+		VMID     string `json:"vmId"`
+		JobID    string `json:"jobId"`
+		// How long: one of the two.
+		Seconds      uint64 `json:"seconds"`
+		UntilRevoked bool   `json:"untilRevoked"`
 	}
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &a); err != nil {
@@ -194,17 +204,21 @@ func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessag
 			return nil, err
 		}
 		return s, nil
-	case "lend_device":
-		if a.Seconds == nil {
-			return nil, missing("seconds")
+	case "lend_device", "extend_device_loan", "lend_device_locally":
+		if (a.Seconds == 0) != a.UntilRevoked {
+			return nil, fmt.Errorf("%s needs either %q or %q", command, "seconds", "untilRevoked")
 		}
-		return nil, b.Lend(ctx, a.DeviceID, a.VMID, a.JobID, *a.Seconds)
-	case "extend_device_loan":
-		if a.Seconds == nil {
-			return nil, missing("seconds")
+		d := Duration{a.Seconds, a.UntilRevoked}
+		switch command {
+		case "lend_device":
+			return nil, b.Lend(ctx, a.DeviceID, a.VMID, a.JobID, d)
+		case "extend_device_loan":
+			return nil, b.Extend(ctx, a.DeviceID, a.LeaseID, d)
 		}
-		seconds := min(*a.Seconds, uint64(maxLoan/time.Second))
-		return nil, b.Extend(ctx, a.DeviceID, a.LeaseID, time.Duration(seconds)*time.Second)
+		return nil, b.LendLocally(a.LocalID, d)
+	case "take_back_local_device":
+		b.TakeBackLocally(a.LocalID)
+		return nil, nil
 	case "take_back_device":
 		return nil, b.TakeBack(ctx, a.DeviceID)
 	}

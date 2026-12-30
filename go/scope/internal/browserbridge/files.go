@@ -66,18 +66,21 @@ func (f *files) register(grant, path string, addresses []string) (string, error)
 	return id, nil
 }
 
-// resolve is the only way from an ID to a path. What it refuses, it refuses with
-// the same words, so that an ID can't be probed; only a changed file is told apart.
+// resolve is the only way from an ID to a path. origin is that of the document
+// with the file field.
 func (f *files) resolve(grant, id, origin string) (string, error) {
 	f.mu.Lock()
 	file, ok := f.byID[id]
 	f.mu.Unlock()
-	if !ok || file.grant != grant || origin == "" || !slices.Contains(file.origins, origin) {
-		return "", &Error{Code: CodeFileNotApproved, Message: "the owner has not approved this file for this website", Origin: origin}
+	if !ok || file.grant != grant {
+		return "", refuse(CodeFileNotApproved, "the owner has not approved this file")
+	}
+	if origin == "" || !slices.Contains(file.origins, origin) {
+		return "", refuse(CodeFileOriginMismatch, "the owner has not approved this file for this website")
 	}
 	now, err := os.Lstat(file.path)
 	if err != nil || !os.SameFile(now, file.info) || now.Size() != file.info.Size() || !now.ModTime().Equal(file.info.ModTime()) {
-		return "", fail(CodeFileNotApproved, "the file has changed since the owner approved it")
+		return "", refuse(CodeFileNotApproved, "the file has changed since the owner approved it")
 	}
 	return file.path, nil
 }

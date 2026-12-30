@@ -36,7 +36,11 @@ func newPortal(t *testing.T) *portal {
 		fmt.Fprintf(w, `<!doctype html><title>PCB</title><body>%s</body>`, body)
 	}
 	p.payment = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/favicon.ico" || r.URL.Path == "/frame" {
+		switch r.URL.Path {
+		case "/favicon.ico":
+			return
+		case "/frame":
+			page(w, "frame secret")
 			return
 		}
 		p.paymentHits.Add(1)
@@ -95,7 +99,7 @@ type user struct {
 	n int
 }
 
-func (u *user) do(r ActionRequest, want ErrorCode) *ActionResult {
+func (u *user) do(r *Request, want ErrorCode) *Response {
 	u.t.Helper()
 	u.n++
 	return u.run(fmt.Sprint("r", u.n), r, want)
@@ -103,10 +107,10 @@ func (u *user) do(r ActionRequest, want ErrorCode) *ActionResult {
 
 func (u *user) ref(name string) string {
 	u.t.Helper()
-	nodes := u.do(ActionRequest{Snapshot: &SnapshotAction{}}, "").Snapshot.Nodes
+	nodes := u.do(snapshot(), 0).GetSnapshot().GetNodes()
 	for _, n := range nodes {
-		if n.Name == name && n.Ref != "" {
-			return n.Ref
+		if n.GetName() == name && n.GetElementRef() != "" {
+			return n.GetElementRef()
 		}
 	}
 	u.t.Fatalf("there is no %q in %+v", name, nodes)
@@ -115,12 +119,14 @@ func (u *user) ref(name string) string {
 
 func (u *user) sees(text string) {
 	u.t.Helper()
-	u.do(ActionRequest{Wait: &WaitAction{Milliseconds: 5000, Text: text}}, "")
+	r := waitText(text)
+	r.TimeoutMs = 5000
+	u.do(r, 0)
 }
 
-func (u *user) goTo(url string, want ErrorCode) *ActionResult {
+func (u *user) goTo(url string, want ErrorCode) *Response {
 	u.t.Helper()
-	return u.do(ActionRequest{Navigate: &NavigateAction{URL: url}}, want)
+	return u.do(navigate(url), want)
 }
 
 type bench struct {
@@ -177,23 +183,6 @@ func within[T any](t *testing.T, what string, c <-chan T) T {
 // with every real browser there is: one that is installed, or the program in
 // WORKFORT_TEST_CHROME.
 func TestPCBCheckout(t *testing.T) {
-	browsers := map[string]func(*testing.T, *Options){
-		"mock": func(t *testing.T, o *Options) {
-			o.Launcher.Dir = filepath.Join(t.TempDir(), "sessions")
-			o.launch = launchMock(t)
-		},
-		"chrome": func(t *testing.T, o *Options) {
-			needsPipes(t)
-			binary := os.Getenv("WORKFORT_TEST_CHROME")
-			if binary == "" {
-				var err error
-				if binary, err = FindBrowser(); err != nil {
-					t.Skip(err)
-				}
-			}
-			o.Launcher = Launcher{Binary: binary, Dir: filepath.Join(t.TempDir(), "sessions"), Headless: true}
-		},
-	}
 	checks := map[string]func(bench){
 		"1 isolated profiles":     proveIsolation,
 		"2 redirects and popups":  proveGates,
@@ -201,6 +190,8 @@ func TestPCBCheckout(t *testing.T) {
 		"3 upload":                proveUpload,
 		"4 stop":                  proveStop,
 		"5 restart and tab close": proveRestart,
+		"6 frames":                proveFrames,
+		"7 guest CLI":             proveCLI,
 	}
 	for browser, launch := range browsers {
 		for name, check := range checks {
@@ -214,11 +205,29 @@ func TestPCBCheckout(t *testing.T) {
 	}
 }
 
+var browsers = map[string]func(*testing.T, *Options){
+	"mock": func(t *testing.T, o *Options) {
+		o.Launcher.Dir = filepath.Join(t.TempDir(), "sessions")
+		o.launch = launchMock(t)
+	},
+	"chrome": func(t *testing.T, o *Options) {
+		needsPipes(t)
+		binary := os.Getenv("WORKFORT_TEST_CHROME")
+		if binary == "" {
+			var err error
+			if binary, err = FindBrowser(); err != nil {
+				t.Skip(err)
+			}
+		}
+		o.Launcher = Launcher{Binary: binary, Dir: filepath.Join(t.TempDir(), "sessions"), Headless: true}
+	},
+}
+
 func proveIsolation(b bench) {
 	m := b.manager()
 	_, one := b.attach(m, b.grant(m, Policy{}))
 	one.sees("visitor new, storage new")
-	one.goTo(b.portal.vendor.URL+"/", "")
+	one.goTo(b.portal.vendor.URL+"/", 0)
 	one.sees("visitor known, storage known") // it does keep them for itself
 	_, two := b.attach(m, b.grant(m, Policy{}))
 	two.sees("visitor new, storage new")
@@ -242,18 +251,14 @@ func (b bench) register(m *Manager, grant, path string, origins ...string) strin
 	return id
 }
 
-func upload(ref, file string) ActionRequest {
-	return ActionRequest{UploadApprovedFile: &UploadAction{Ref: ref, FileID: file}}
-}
-
 // fill orders boards, up to the cart.
 func (b bench) fill(m *Manager, grant string, u *user) {
 	b.t.Helper()
 	path, content := gerber(b)
-	u.do(ActionRequest{Select: &SelectAction{Ref: u.ref("Layers"), Values: []string{"4"}}}, "")
-	u.do(ActionRequest{Type: &TypeAction{Ref: u.ref("Quantity"), Text: "10"}}, "")
-	u.do(upload(u.ref("Gerber"), b.register(m, grant, path, b.portal.vendor.URL)), "")
-	u.do(click(u.ref("Add to cart")), "")
+	u.do(choose(u.ref("Layers"), "4"), 0)
+	u.do(typeText(u.ref("Quantity"), "10"), 0)
+	u.do(upload(u.ref("Gerber"), b.register(m, grant, path, b.portal.vendor.URL)), 0)
+	u.do(click(u.ref("Add to cart")), 0)
 	u.sees(fmt.Sprintf("cart: gerber.zip, %x, layers 4, quantity 10", sha256.Sum256(content)))
 }
 
@@ -274,12 +279,12 @@ func proveGates(b bench) {
 	}
 
 	// A redirect to an origin that isn't approved waits before it is sent.
-	e := u.do(click(u.ref("Pay")), CodeOriginNotApproved).Error
-	if e.Origin != payment || strings.Contains(e.Message, "secret") || !e.MayHaveExecuted {
+	e := u.do(click(u.ref("Pay")), CodeOriginApprovalRequired).GetError()
+	if strings.Contains(e.GetMessage(), "secret") || strings.Contains(e.GetMessage(), "://") || e.GetNotExecuted() {
 		b.t.Errorf("the error is %+v", e)
 	}
 	id := blocked(BlockedNavigation, payment+"/checkout?token=secret")
-	u.do(ActionRequest{Snapshot: &SnapshotAction{}}, CodeOriginNotApproved)
+	u.do(snapshot(), CodeOriginApprovalRequired)
 	if err := s.Deny(id); err != nil {
 		b.t.Fatal(err)
 	}
@@ -287,19 +292,21 @@ func proveGates(b bench) {
 	if err := s.Approve(b.t.Context(), id); err != ErrNotHeld {
 		b.t.Error("approved what was denied:", err)
 	}
-	u.goTo(payment+"/checkout", CodeOriginNotApproved)
+	u.goTo(payment+"/checkout", CodeOriginApprovalRequired)
 	u.goTo("file:///etc/passwd", CodeInvalidRequest)
 	if n := b.portal.paymentHits.Load(); n != 0 {
 		b.t.Fatalf("%d requests got out before the approval", n)
 	}
-	u.do(click(u.ref("Pay")), CodeOriginNotApproved)
+	u.do(click(u.ref("Pay")), CodeOriginApprovalRequired)
 	if err := s.Approve(b.t.Context(), blocked(BlockedNavigation, payment+"/checkout?token=secret")); err != nil {
 		b.t.Fatal(err)
 	}
 	u.sees("payment page /checkout")
-	if got := u.do(ActionRequest{Screenshot: &ScreenshotAction{}}, ""); got.TargetOrigin != payment || len(u.chunks) == 0 ||
-		!bytes.HasPrefix(u.chunks[0].Data, []byte("\x89PNG")) {
-		b.t.Errorf("after the approval: %+v, %d chunks", got, len(u.chunks))
+	if u.do(screenshot(nil), 0); !bytes.HasPrefix(u.picture, []byte("\x89PNG")) {
+		b.t.Errorf("after the approval: %d bytes", len(u.picture))
+	}
+	if got := u.do(snapshot(), 0).GetSnapshot().GetTargetOrigin(); got != payment {
+		b.t.Error("the page is of", got)
 	}
 	if n := b.portal.paymentHits.Load(); n != 1 {
 		b.t.Errorf("%d requests after the approval", n)
@@ -308,13 +315,12 @@ func proveGates(b bench) {
 	// A popup needs an approval of its own, also to an approved origin.
 	cart := func() {
 		b.t.Helper()
-		u.goTo(b.portal.vendor.URL+"/", "")
+		u.goTo(b.portal.vendor.URL+"/", 0)
 		b.fill(m, grant, u)
 	}
 	cart()
-	if e := u.do(click(u.ref("Help")), CodePopupBlocked).Error; e.Origin != payment {
-		b.t.Errorf("the error is %+v", e)
-	}
+	u.do(click(u.ref("Help")), CodePopupBlocked)
+	u.do(snapshot(), 0) // the page itself goes on
 	if n := b.portal.paymentHits.Load(); n != 1 {
 		b.t.Errorf("the popup got out: %d requests", n)
 	}
@@ -323,7 +329,7 @@ func proveGates(b bench) {
 	}
 	u.sees("payment page /help") // in the same tab
 	cart()
-	u.do(click(u.ref("Help")), "")
+	u.do(click(u.ref("Help")), 0)
 	u.sees("payment page /help")
 	if n := b.portal.paymentHits.Load(); n != 3 {
 		b.t.Errorf("%d requests after two popups", n)
@@ -349,8 +355,8 @@ func proveForms(b bench) {
 		grant := b.grant(m, Policy{})
 		s, u := b.attach(m, grant)
 		b.fill(m, grant, u)
-		u.do(ActionRequest{Type: &TypeAction{Ref: u.ref("Amount"), Text: "42"}}, "")
-		u.do(click(u.ref("Charge")), CodeOriginNotApproved)
+		u.do(typeText(u.ref("Amount"), "42"), 0)
+		u.do(click(u.ref("Charge")), CodeOriginApprovalRequired)
 		return grant, s, u
 	}
 	grant, s, _ := charge()
@@ -383,13 +389,13 @@ func proveUpload(b bench) {
 	ref := u.ref("Gerber")
 	u.do(upload(ref, path), CodeFileNotApproved)
 	u.do(upload(ref, "file://"+path), CodeFileNotApproved)
-	u.do(upload(ref, b.register(m, grant, path, b.portal.payment.URL)), CodeFileNotApproved)
+	u.do(upload(ref, b.register(m, grant, path, b.portal.payment.URL)), CodeFileOriginMismatch)
 	u.do(upload(ref, b.register(m, b.grant(m, Policy{}), path, b.portal.vendor.URL)), CodeFileNotApproved)
 	good := b.register(m, grant, path, b.portal.vendor.URL)
 	if strings.Contains(good, "gerber") {
 		b.t.Error("the ID tells about the file:", good)
 	}
-	u.do(upload(u.ref("Quantity"), good), CodeNotActionable)
+	u.do(upload(u.ref("Quantity"), good), CodeInvalidRequest)
 	b.fill(m, grant, u)
 	if n := b.portal.orders.Load(); n != 1 {
 		b.t.Errorf("%d carts", n)
@@ -398,58 +404,72 @@ func proveUpload(b bench) {
 	if err := m.Grants.ApproveOrigin(b.t.Context(), grant, b.portal.payment.URL, false); err != nil {
 		b.t.Fatal(err)
 	}
-	u.goTo(b.portal.payment.URL+"/files", "")
-	u.do(upload(u.ref("Gerber"), good), CodeFileNotApproved)
-	u.do(click(ref), CodeStaleRef)
+	u.goTo(b.portal.payment.URL+"/files", 0)
+	u.do(upload(u.ref("Gerber"), good), CodeFileOriginMismatch)
+	u.do(click(ref), CodeInvalidRequest)
+}
+
+// proveFrames is about the payment frame in the vendor's page.
+func proveFrames(b bench) {
+	m := b.manager()
+	grant := b.grant(m, Policy{})
+	_, u := b.attach(m, grant)
+	u.sees("visitor new")
+	secret := func() bool { return strings.Contains(u.do(snapshot(), 0).String(), "secret") }
+	if secret() {
+		b.t.Error("the snapshot has a frame that isn't approved")
+	}
+	if e := u.do(screenshot(nil), CodeOriginApprovalRequired).GetError(); !e.GetNotExecuted() {
+		b.t.Error("the refused screenshot may have touched the page")
+	}
+	hidden := waitText("frame secret")
+	hidden.TimeoutMs = 500
+	u.do(hidden, CodeTimeout)
+	if err := m.Grants.ApproveOrigin(b.t.Context(), grant, b.portal.payment.URL, false); err != nil {
+		b.t.Fatal(err)
+	}
+	u.sees("frame secret")
+	if !secret() {
+		b.t.Error("the snapshot doesn't have the approved frame")
+	}
+	u.do(screenshot(nil), 0)
 }
 
 func proveStop(b bench) {
 	m := b.manager()
 	s, u := b.attach(m, b.grant(m, Policy{}))
-	add := u.ref("Add to cart") // r1
-	u.ask("flying", ActionRequest{Wait: &WaitAction{Milliseconds: 60_000}})
+	add := u.ref("Add to cart")
+	u.ask("flying", waitFor(60_000))
 	u.ask("waiting", click(add))
-	u.cancel("unknown")
-	u.outcome("unknown", CancelNotFound)
-	for end := time.Now().Add(patience); ; time.Sleep(time.Millisecond) {
-		s.mu.Lock()
-		flying := s.ledger["flying"].state == running
-		s.mu.Unlock()
-		if flying {
-			break
-		}
-		if time.Now().After(end) {
-			b.t.Fatal("the first action did not begin")
-		}
-	}
+	u.capabilities() // both have arrived
+	running(b.t, s, "flying")
 	start := time.Now()
 	s.Stop()
-	for range 2 {
-		r := u.read().Result
-		if r == nil || r.Error == nil || r.Error.Code != CodeCancelled || r.Error.MayHaveExecuted != (r.RequestID == "flying") {
-			b.t.Fatalf("got %+v", r)
-		}
+	if e := u.result("flying", CodeCancelled).GetError(); e.GetNotExecuted() {
+		b.t.Error("the running action is said to have done nothing")
 	}
+	if e := u.result("waiting", CodeCancelled).GetError(); !e.GetNotExecuted() {
+		b.t.Error("the waiting action may have done something")
+	}
+	u.ends(CodeCancelled)
 	if d := time.Since(start); d > 2*time.Second {
 		b.t.Error("Stop took", d)
 	}
-	for id, want := range map[string]CancelOutcome{"r1": AlreadyCompleted, "flying": CancelledInFlight, "waiting": CancelledBeforeExecution} {
-		u.cancel(id)
-		u.outcome(id, want)
-	}
-	u.do(click(add), CodeStopped)
+	connect(b.t, s).ends(CodeCancelled)
 	if n := b.portal.orders.Load(); n != 0 {
 		b.t.Errorf("%d orders after Stop", n)
 	}
 	s.Resume()
+	u = &user{client: connect(b.t, s)}
 	u.sees("visitor new")
+	u.do(typeText(add, "x"), CodeInvalidRequest) // the ref is still good, but no text field
 }
 
 func proveRestart(b bench) {
 	m := b.manager()
 	grant, brief := b.grant(m, UntilRevoked()), b.grant(m, Policy{})
-	if _, u := b.attach(m, grant); u.hello.SessionGeneration != 1 || u.hello.TargetOrigin != b.portal.vendor.URL {
-		b.t.Errorf("hello: %+v", u.hello)
+	if _, u := b.attach(m, grant); u.Hello.SessionGeneration != 1 || u.Hello.TargetOrigin != b.portal.vendor.URL {
+		b.t.Errorf("hello: %+v", u.Hello)
 	}
 	m.Close()
 
@@ -458,8 +478,8 @@ func proveRestart(b bench) {
 		b.t.Error("a grant for one session is still there:", err)
 	}
 	s, u := b.attach(m, grant)
-	if u.hello.SessionGeneration != 2 {
-		b.t.Errorf("hello: %+v", u.hello)
+	if u.Hello.SessionGeneration != 2 {
+		b.t.Errorf("hello: %+v", u.Hello)
 	}
 	if _, err := m.Attach(b.t.Context(), grant, ""); err != ErrLive {
 		b.t.Error("a second browser for one grant:", err)
@@ -471,13 +491,11 @@ func proveRestart(b bench) {
 		b.t.Fatal(err)
 	}
 	u.sees("visitor new")
-	u.ask("flying", ActionRequest{Wait: &WaitAction{Milliseconds: 60_000}})
+	u.ask("flying", waitFor(60_000))
 	tab.cdp.post("", "Target.closeTarget", object{"targetId": tab.target})
-	u.result("flying", CodeTabClosed)
-	if m := u.read(); m.Error == nil || m.Error.Code != CodeTabClosed {
-		b.t.Errorf("got %+v", m)
-	}
-	if err := within(b.t, "the stream", u.served); CodeOf(err) != CodeTabClosed {
+	u.result("flying", CodeTargetClosed)
+	u.ends(CodeTargetClosed)
+	if err := within(b.t, "the stream", u.served); CodeOf(err) != CodeTargetClosed {
 		b.t.Error("the stream ended with", err)
 	}
 	for end := time.Now().Add(patience); m.Session(grant) != nil; time.Sleep(10 * time.Millisecond) {
@@ -489,10 +507,12 @@ func proveRestart(b bench) {
 		b.t.Error("closing the tab revoked the grant")
 	}
 	s, u = b.attach(m, grant)
-	u.write(ClientMessage{Action: &ActionRequest{RequestID: "old", SessionGeneration: 2, Snapshot: &SnapshotAction{}}})
+	old := snapshot()
+	old.RequestId, old.SessionGeneration = "old", 2
+	u.write(old)
 	u.result("old", CodeStaleSession)
-	if u.hello.SessionGeneration != 3 {
-		b.t.Errorf("hello: %+v", u.hello)
+	if u.Hello.SessionGeneration != 3 {
+		b.t.Errorf("hello: %+v", u.Hello)
 	}
 
 	u.sees("visitor new")
@@ -500,6 +520,7 @@ func proveRestart(b bench) {
 		b.t.Fatal(err)
 	}
 	within(b.t, "the session", s.Done())
+	u.ends(CodeCancelled)
 	if err := within(b.t, "the stream", u.served); CodeOf(err) != CodeCancelled {
 		b.t.Error("the stream ended with", err)
 	}

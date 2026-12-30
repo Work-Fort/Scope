@@ -120,5 +120,4 @@ What already passed on the phone: [go-android-parity-report.md](./go-android-par
 
 ## 5. Left for later
 
-- Remove `go/scope/internal/desktop/tauri` (one instance together with the Tauri app) once nobody upgrades from a Tauri release.
 - Write the USB side of the macOS bridge.

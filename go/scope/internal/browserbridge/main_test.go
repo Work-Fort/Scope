@@ -12,5 +12,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(standInEnv) != "" {
 		standInBrowser()
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if guestDir != "" {
+		os.RemoveAll(guestDir)
+	}
+	os.Exit(code)
 }

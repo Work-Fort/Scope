@@ -44,6 +44,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * access token and resume from their own replay cursors; on an auth failure the
  * service asks Scope's shell for a refreshed token (`workfort:android-notification-auth`).
  * Notifications and dismissals also go to the shell's bell ([BellNative]).
+ *
+ * In Google Play builds it runs only while the app is open, and then as an ordinary service, once
+ * pushes cover the fort ([NotificationConnection]).
  */
 class SharkfinNotificationService : Service() {
     private data class PostedNotification(
@@ -60,7 +63,7 @@ class SharkfinNotificationService : Service() {
         @Volatile var webSocket: WebSocket? = null
         /** Belongs to [webSocket]. */
         var cursorHold = ReplayCursorHold()
-        /** Sharkfin's only: what this connection was opened with. */
+        /** What this connection was opened with: Sharkfin's, or Flow's once that can wake this phone. */
         var ticket: ReplayTicket? = null
         var reconnectAttempt = 0
         var lastRxElapsedMs = 0L
@@ -83,7 +86,8 @@ class SharkfinNotificationService : Service() {
     private val postedNotifications = ArrayDeque<PostedNotification>()
 
     private val serviceStatus = ServiceStatus(object : ServiceStatus.Host {
-        override fun canPost() = canPostNotifications()
+        // Only a foreground service has the lasting notification.
+        override fun canPost() = mode == ConnectionMode.ALWAYS && canPostNotifications()
 
         override fun post(status: String) {
             NotificationManagerCompat.from(this@SharkfinNotificationService)
@@ -96,6 +100,7 @@ class SharkfinNotificationService : Service() {
     private lateinit var criticals: CriticalRepeat<Notification>
     private lateinit var criticalFlash: CriticalFlash
     private val criticalCheck = Runnable { remindCritical() }
+    private val openHeartbeat = Runnable { handleDozeHeartbeat() }
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -110,6 +115,7 @@ class SharkfinNotificationService : Service() {
     /** Main-thread only. Sharkfin's stream is keyed [FortNotificationStreams.SHARKFIN]. */
     private val streams = LinkedHashMap<String, Stream>()
     private var stoppedByAuthFailure = false
+    private var lastStart = 0
     private var lastAuthRefreshRequestMs = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -118,6 +124,7 @@ class SharkfinNotificationService : Service() {
         sessionStore = SecureSessionStore(this)
         prefsStore = NotificationPreferencesStore(this)
         soundStore = NotificationSoundStore(this)
+        mode = NotificationConnection.mode()
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
@@ -128,7 +135,12 @@ class SharkfinNotificationService : Service() {
         adoptCriticals()
         isRunning = true
         instance = this
+        if (mode == ConnectionMode.ALWAYS) toForeground()
 
+        registerNetworkObserver()
+    }
+
+    private fun toForeground() {
         val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
         } else {
@@ -140,16 +152,55 @@ class SharkfinNotificationService : Service() {
             buildServiceNotification(serviceStatus.latest),
             fgType,
         )
+    }
 
-        registerNetworkObserver()
+    /** Runs as [NotificationConnection] says from now on. `false`: not at all. */
+    private fun takeMode(intent: Intent?): Boolean {
+        val next = NotificationConnection.mode()
+        if (next == ConnectionMode.ALWAYS) {
+            if (mode != next) {
+                mode = next
+                toForeground()
+                mainHandler.removeCallbacks(openHeartbeat)
+                scheduleNextHeartbeat()
+                synchronized(criticalLock) { scheduleCriticalCheck() }
+            }
+            return true
+        }
+        // Android ends the app when a start for the foreground doesn't get there, also if that is over at once.
+        val promised = intent?.getBooleanExtra(EXTRA_FOREGROUND, false) == true ||
+            intent?.action == ACTION_HEARTBEAT || intent?.action == ACTION_CRITICAL_REPEAT
+        if (promised) toForeground()
+        if (promised || mode == ConnectionMode.ALWAYS) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if (mode != next) {
+            mode = next
+            alarmManager.cancel(heartbeatPendingIntent())
+            alarmManager.cancel(servicePendingIntent(ACTION_CRITICAL_REPEAT, 101))
+            if (next == ConnectionMode.WHILE_OPEN) scheduleNextHeartbeat()
+        }
+        return next != ConnectionMode.OFF
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStart = startId
+        if (intent?.action == ACTION_STOP) {
+            // First: without its sign-in the fort isn't covered any more, and that must not start the foreground.
+            stopForegroundServiceCleanly()
+            return START_NOT_STICKY
+        }
+        if (!takeMode(intent)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val result = handleCommand(intent)
+        // Android must not start it again by itself after the app was left.
+        return if (mode == ConnectionMode.ALWAYS) result else START_NOT_STICKY
+    }
+
+    private fun handleCommand(intent: Intent?): Int {
+        // Only the mode changed: the streams stay as they are.
+        if (intent?.action == ACTION_MODE && streams.isNotEmpty()) return START_STICKY
         when (intent?.action) {
-            ACTION_STOP -> {
-                stopForegroundServiceCleanly()
-                return START_NOT_STICKY
-            }
             ACTION_HEARTBEAT -> {
                 handleDozeHeartbeat()
                 return START_STICKY
@@ -174,7 +225,8 @@ class SharkfinNotificationService : Service() {
                 reconcileServiceStreams()
                 // A fresh OIDC token: retry the streams that were rejected right away.
                 for (stream in streams.values.toList()) {
-                    if (!stream.isSharkfin && (stream.awaitingAuth || stream.webSocket == null)) {
+                    val adopted = stream.service == SudoApprovals.FLOW && stream.ticket == null && sessionStore.flowTicket() != null
+                    if (!stream.isSharkfin && (stream.awaitingAuth || stream.webSocket == null || adopted)) {
                         stream.awaitingAuth = false
                         stream.reconnectAttempt = 0
                         connectIfNeeded(stream, forceReconnect = true)
@@ -207,6 +259,8 @@ class SharkfinNotificationService : Service() {
     override fun onDestroy() {
         isRunning = false
         isConnected = false
+        mode = ConnectionMode.OFF
+        mainHandler.removeCallbacks(openHeartbeat)
         if (instance === this) instance = null
         cancelHeartbeat()
         // The tray keeps the notifications; a restarted service adopts them.
@@ -340,8 +394,11 @@ class SharkfinNotificationService : Service() {
                 return
             }
             bearer = token
-            lastId = sessionStore.getServiceCursor(stream.fort, stream.service)
             val isFlow = stream.service == SudoApprovals.FLOW
+            // With a grant for pushes, the fetch after a wake moves the same cursor.
+            val flowTicket = if (isFlow) sessionStore.flowTicket()?.takeIf { it.key.fort == stream.fort } else null
+            stream.ticket = flowTicket
+            lastId = flowTicket?.cursor ?: sessionStore.getServiceCursor(stream.fort, stream.service)
             wsUrl = NotificationProtocol.buildStreamUrl(
                 endpointUrl = stream.endpointUrl.orEmpty(),
                 since = if (lastId > 0L) lastId else null,
@@ -426,7 +483,7 @@ class SharkfinNotificationService : Service() {
                     }
                     is IncomingFrame.Message ->
                         if (ticket != null) {
-                            if (!handleSharkfin(stream, webSocket, ticket, cursorHold, frame, text)) {
+                            if (!handleWithTicket(stream, webSocket, ticket, cursorHold, frame, text)) {
                                 broken = true
                                 webSocket.cancel() // connects again after a while, and replays it
                             }
@@ -485,7 +542,7 @@ class SharkfinNotificationService : Service() {
     }
 
     /** The fetch after a wake ([FortAccounts.fromPage]) moves the same cursor. `false` when it couldn't be stored. */
-    private fun handleSharkfin(
+    private fun handleWithTicket(
         stream: Stream,
         webSocket: WebSocket,
         ticket: ReplayTicket,
@@ -499,7 +556,7 @@ class SharkfinNotificationService : Service() {
                 // Before the cursor moves, so a kill in between replays the message instead of
                 // losing it; and before suppression, which only silences the tray.
                 BellNative.apply(stream.fort, stream.service, text)
-                postUnlessSuppressed(stream.fort, stream.service, frame, critical)
+                postOrSync(stream, frame, critical)
             }
         } catch (e: IOException) {
             Log.w(TAG, "Cursor not stored: ${e.message}")
@@ -557,6 +614,10 @@ class SharkfinNotificationService : Service() {
                 advanceCursor(stream, cursorHold, frame.id)
             }
         }
+        postOrSync(stream, frame, critical)
+    }
+
+    private fun postOrSync(stream: Stream, frame: IncomingFrame.Message, critical: Boolean) {
         if (stream.service == SudoApprovals.FLOW) {
             // A sudo request is read, checked and shown by itself, not as Flow's notification.
             SudoApprovals.sync(this) {
@@ -680,6 +741,11 @@ class SharkfinNotificationService : Service() {
     }
 
     private fun scheduleNextHeartbeat() {
+        if (mode != ConnectionMode.ALWAYS) {
+            mainHandler.removeCallbacks(openHeartbeat)
+            if (mode == ConnectionMode.WHILE_OPEN) mainHandler.postDelayed(openHeartbeat, HEARTBEAT_INTERVAL_MS)
+            return
+        }
         val triggerAt = SystemClock.elapsedRealtime() + HEARTBEAT_INTERVAL_MS
         val pi = heartbeatPendingIntent()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -690,6 +756,7 @@ class SharkfinNotificationService : Service() {
     }
 
     private fun cancelHeartbeat() {
+        mainHandler.removeCallbacks(openHeartbeat)
         alarmManager.cancel(heartbeatPendingIntent())
     }
 
@@ -781,6 +848,7 @@ class SharkfinNotificationService : Service() {
             return
         }
         mainHandler.postDelayed(criticalCheck, delayMs)
+        if (mode != ConnectionMode.ALWAYS) return // the phone is in use
         val triggerAt = SystemClock.elapsedRealtime() + delayMs
         try {
             // Allowed without a permission while the app is exempt from battery optimization.
@@ -891,6 +959,7 @@ class SharkfinNotificationService : Service() {
             .setContentTitle(msg.title)
             .setAutoCancel(true)
             .setContentIntent(pi)
+            .addExtras(FetchedTray.mark(fort, streamService, msg))
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setPriority(
@@ -1046,6 +1115,10 @@ class SharkfinNotificationService : Service() {
         const val ACTION_START = "com.workfort.app.action.START_NOTIFICATIONS"
         const val ACTION_STOP = "com.workfort.app.action.STOP_NOTIFICATIONS"
         const val ACTION_HEARTBEAT = "com.workfort.app.action.HEARTBEAT"
+        private const val ACTION_MODE = "com.workfort.app.action.CONNECTION_MODE"
+
+        /** The intent came through `startForegroundService`. */
+        private const val EXTRA_FOREGROUND = "foreground"
         const val ACTION_REFRESH_STATUS = "com.workfort.app.action.REFRESH_STATUS"
         const val ACTION_UPDATE_AUTH = "com.workfort.app.action.UPDATE_NOTIFICATION_AUTH"
 
@@ -1115,11 +1188,11 @@ class SharkfinNotificationService : Service() {
          * Shows a notification that was fetched from the main fort after a wake, like one from
          * the stream. `false` when the service doesn't run.
          */
-        fun showFetched(fort: String, frame: IncomingFrame.Message): Boolean {
+        fun showFetched(fort: String, from: String, frame: IncomingFrame.Message): Boolean {
             val service = instance ?: return false
             service.postUnlessSuppressed(
                 fort,
-                FortNotificationStreams.SHARKFIN,
+                from,
                 frame,
                 critical = NotificationProtocol.tier(frame) == NotificationTier.CRITICAL,
             )
@@ -1127,8 +1200,8 @@ class SharkfinNotificationService : Service() {
         }
 
         /** What [fort] said was read elsewhere, also learnt after a wake. */
-        fun dismissFetched(fort: String, frame: IncomingFrame.Dismiss) {
-            instance?.cancelNotificationsForChannel(fort, FortNotificationStreams.SHARKFIN, frame.channel, frame.upToId)
+        fun dismissFetched(fort: String, from: String, frame: IncomingFrame.Dismiss) {
+            instance?.cancelNotificationsForChannel(fort, from, frame.channel, frame.upToId)
         }
 
         /** The user signed out of [fort] or removed it. */
@@ -1162,27 +1235,64 @@ class SharkfinNotificationService : Service() {
         @Volatile var streamStatus: Map<String, Boolean> = emptyMap()
             private set
 
-        fun start(context: Context) {
-            val intent = Intent(context, SharkfinNotificationService::class.java).apply {
-                action = ACTION_START
+        /** [ConnectionMode.OFF] while it doesn't run. */
+        @Volatile var mode: ConnectionMode = ConnectionMode.OFF
+            private set
+
+        /** Connects, if [NotificationConnection] has it run now. */
+        fun start(context: Context) = startFor(context, ACTION_START)
+
+        /** Runs from now on as [NotificationConnection] says, and keeps the connections it has. */
+        fun change(context: Context) = startFor(context, ACTION_MODE)
+
+        private fun startFor(context: Context, what: String) {
+            val intent = Intent(context, SharkfinNotificationService::class.java).setAction(what)
+            try {
+                when (NotificationConnection.mode()) {
+                    ConnectionMode.ALWAYS -> ContextCompat.startForegroundService(context, intent.putExtra(EXTRA_FOREGROUND, true))
+                    ConnectionMode.WHILE_OPEN -> context.startService(intent)
+                    ConnectionMode.OFF -> Unit
+                }
+            } catch (e: IllegalStateException) {
+                // Android doesn't allow it in the background. It starts when the app is opened.
+                Log.w(TAG, "not started: ${e.javaClass.simpleName}")
             }
-            ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, SharkfinNotificationService::class.java).apply {
-                action = ACTION_STOP
+            // Nothing of it is left where pushes had taken over, and Android refuses to start it there.
+            if (StorePush.AVAILABLE && !isRunning) return
+            tell(context, ACTION_STOP)
+        }
+
+        /**
+         * Pushes take over: the tray keeps its notifications. On the main thread. A start that is on
+         * its way isn't stopped, as Android ends the app for that; it sees by itself that it isn't needed.
+         */
+        fun end() {
+            instance?.let { if (it.lastStart != 0) it.stopSelf(it.lastStart) }
+        }
+
+        /** Flow has just become able to wake this phone, and its stream still has a cursor of its own. */
+        fun adoptFlow(context: Context) {
+            val service = instance ?: return
+            service.mainHandler.post {
+                val flow = service.streams[SudoApprovals.FLOW] ?: return@post
+                if (flow.ticket == null && service.sessionStore.flowTicket() != null) updateAuth(context)
             }
-            context.startService(intent)
+        }
+
+        private fun tell(context: Context, what: String) {
+            try {
+                context.startService(Intent(context, SharkfinNotificationService::class.java).setAction(what))
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "not told: ${e.javaClass.simpleName}") // it was just stopped
+            }
         }
 
         /** The OIDC token or the notification services changed: reconcile and retry rejected streams. */
         fun updateAuth(context: Context) {
-            if (!isRunning) return
-            val intent = Intent(context, SharkfinNotificationService::class.java).apply {
-                action = ACTION_UPDATE_AUTH
-            }
-            context.startService(intent)
+            if (isRunning) tell(context, ACTION_UPDATE_AUTH)
         }
 
         fun canPostNotifications(context: Context): Boolean {
@@ -1193,11 +1303,7 @@ class SharkfinNotificationService : Service() {
 
         /** Preferences or the notification permission changed: shows the current status again. */
         fun refreshStatus(context: Context) {
-            if (!isRunning) return
-            val intent = Intent(context, SharkfinNotificationService::class.java).apply {
-                action = ACTION_REFRESH_STATUS
-            }
-            context.startService(intent)
+            if (isRunning) tell(context, ACTION_REFRESH_STATUS)
         }
     }
 }

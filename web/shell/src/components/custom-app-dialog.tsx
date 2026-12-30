@@ -145,7 +145,7 @@ const CustomAppDialog: Component<Props> = (props) => {
       </void-dialog-description>
       <void-dialog-body>
         <form class="custom-app-form" onSubmit={handleSave} novalidate>
-          <void-field label="App URL" helper="Where Pylon reaches the app, e.g. http://my-app:8080" error={errors().url} required>
+          <void-field label="App URL" error={errors().url} required>
             <void-input
               type="url"
               inputmode="url"
@@ -156,13 +156,16 @@ const CustomAppDialog: Component<Props> = (props) => {
               ref={input('url')}
               data-field="url"
             />
+            <void-field-helper>Where Pylon reaches the app, e.g. http://my-app:8080</void-field-helper>
           </void-field>
           <div class="custom-app-form__pair">
-            <void-field label="Probe URL" helper="Optional; defaults to the app URL" error={errors().probe_url}>
+            <void-field label="Probe URL" error={errors().probe_url}>
               <void-input type="url" inputmode="url" autocapitalize="none" name="probe_url" prop:value={fields().probe_url} ref={input('probe_url')} data-field="probe_url" />
+              <void-field-helper>Optional; defaults to the app URL</void-field-helper>
             </void-field>
-            <void-field label="Health path" helper={`Optional; defaults to ${DEFAULT_HEALTH_PATH}`} error={errors().health_path}>
+            <void-field label="Health path" error={errors().health_path}>
               <void-input autocapitalize="none" name="health_path" placeholder={DEFAULT_HEALTH_PATH} prop:value={fields().health_path} ref={input('health_path')} data-field="health_path" />
+              <void-field-helper>Optional; defaults to {DEFAULT_HEALTH_PATH}</void-field-helper>
             </void-field>
           </div>
 
@@ -207,16 +210,19 @@ const CustomAppDialog: Component<Props> = (props) => {
           </div>
 
           <div class="custom-app-form__pair">
-            <void-field label="Name" helper="Service slug; leave empty to use the app's manifest" error={errors().name}>
+            <void-field label="Name" error={errors().name}>
               <void-input autocapitalize="none" name="name" placeholder="my-app" prop:value={fields().name} ref={input('name')} data-field="name" />
+              <void-field-helper>Service slug; leave empty to use the app's manifest</void-field-helper>
             </void-field>
-            <void-field label="Label" helper="Shown in the app launcher">
+            <void-field label="Label">
               <void-input name="label" placeholder="My App" prop:value={fields().label} ref={input('label')} data-field="label" />
+              <void-field-helper>Shown in the app launcher</void-field-helper>
             </void-field>
           </div>
           <div class="custom-app-form__pair">
-            <void-field label="Route" helper="Shell path, e.g. /my-app" error={errors().route}>
+            <void-field label="Route" error={errors().route}>
               <void-input autocapitalize="none" name="route" placeholder="/my-app" prop:value={fields().route} ref={input('route')} data-field="route" />
+              <void-field-helper>Shell path, e.g. /my-app</void-field-helper>
             </void-field>
             <void-field label="Display">
               <void-select>

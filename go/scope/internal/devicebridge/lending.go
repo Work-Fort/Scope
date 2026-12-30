@@ -7,23 +7,37 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
-const (
-	// maxLoan is Nexus's limit, from now.
-	maxLoan = 7 * 24 * time.Hour
-	// clockSkew stays free below the limit when an end is sent, because Nexus
-	// measures it with its own clock.
-	clockSkew = time.Minute
-)
+// errUnreachable is for the user.
+var errUnreachable = errors.New("Could not reach the fort. Check the connection, then try again.") //nolint:staticcheck // for the user
 
-var (
-	errUnreachable = errors.New("Could not reach the fort. Check the connection, then try again.")                  //nolint:staticcheck // for the user
-	errLoanChanged = errors.New("This phone's loan has changed in the meantime. Check who has it, then try again.") //nolint:staticcheck // for the user
-)
+func loanChanged(what string) error {
+	return fmt.Errorf("This %s's loan has changed in the meantime. Check who has it, then try again.", what) //nolint:staticcheck // for the user
+}
+
+// Duration is how long the owner lends a device: a number of seconds without a
+// limit, or until it is taken back.
+type Duration struct {
+	Seconds      uint64
+	UntilRevoked bool
+}
+
+// lastSecond is the end of what RFC 3339 and Proto can say.
+var lastSecond = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+
+func after(from time.Time, seconds uint64) time.Time {
+	if left := lastSecond.Unix() - from.Unix(); left <= 0 || seconds >= uint64(left) {
+		return lastSecond
+	}
+	return time.Unix(from.Unix()+int64(seconds), 0).UTC()
+}
 
 // leasePath refuses an ID that would change the path.
 func leasePath(deviceID string) (string, error) {
@@ -63,13 +77,13 @@ func logExcerpt(body []byte) string {
 }
 
 // refusal is for the person who pressed the button.
-func refusal(status int, body []byte) error {
+func refusal(what string, status int, body []byte) error {
 	detail := errorDetail(body)
 	switch {
 	case status == http.StatusUnauthorized:
 		return errors.New("Your WorkFort sign-in has ended. Sign in again, then retry.") //nolint:staticcheck // for the user
 	case status == http.StatusConflict:
-		return errLoanChanged
+		return loanChanged(what)
 	case detail != "":
 		return fmt.Errorf("Nexus refused: %s", detail) //nolint:staticcheck // a name
 	case status >= 502 && status <= 504:
@@ -78,14 +92,7 @@ func refusal(status int, body []byte) error {
 	return fmt.Errorf("Nexus could not do this (error %d).", status) //nolint:staticcheck // for the user
 }
 
-func (b *Bridge) call(ctx context.Context, method, path string, request any) error {
-	var body []byte
-	if request != nil {
-		var err error
-		if body, err = json.Marshal(request); err != nil {
-			return err
-		}
-	}
+func (b *Bridge) call(ctx context.Context, method, path, what string, body []byte) error {
 	status, answer, err := b.nexus.Call(ctx, nexus, method, path, body)
 	if err != nil {
 		b.log.Warn("device bridge: Nexus is unreachable", "error", err)
@@ -93,73 +100,86 @@ func (b *Bridge) call(ctx context.Context, method, path string, request any) err
 	}
 	if status < 200 || status > 299 {
 		b.log.Warn("device bridge: lease call failed", "status", status, "answer", logExcerpt(answer))
-		return refusal(status, answer)
+		return refusal(what, status, answer)
 	}
 	return nil
 }
 
-type lendRequest struct {
-	VMID  string `json:"vm_id,omitempty"`
-	JobID string `json:"job_id,omitempty"`
-	// TTLSec is a length, not an end: this computer's clock may be off.
-	TTLSec uint64 `json:"ttl_sec"`
-}
-
-func newLendRequest(vmID, jobID string, seconds uint64) (lendRequest, error) {
+func newLendRequest(vmID, jobID, what string, d Duration, now time.Time) ([]byte, error) {
 	if (vmID == "") == (jobID == "") {
-		return lendRequest{}, errors.New("Choose one agent or one job to lend the phone to.") //nolint:staticcheck // for the user
+		return nil, fmt.Errorf("Choose one agent or one job to lend the %s to.", what) //nolint:staticcheck // for the user
 	}
-	if seconds == 0 || seconds > uint64(maxLoan/time.Second) {
-		return lendRequest{}, errors.New("A loan can run at most 7 days.") //nolint:staticcheck // for the user
+	switch {
+	case d.UntilRevoked:
+		return wire.LeaseDevice(vmID, jobID, wire.LeaseDuration{UntilRevoked: true})
+	case d.Seconds == 0:
+		return nil, errNoDuration
+	case d.Seconds > math.MaxInt32:
+		return wire.LeaseDevice(vmID, jobID, wire.LeaseDuration{ExpiresAt: after(now, d.Seconds).Format(time.RFC3339)})
 	}
-	return lendRequest{vmID, jobID, seconds}, nil
+	// A length where it fits, not an end: this computer's clock may be off.
+	return wire.LeaseDevice(vmID, jobID, wire.LeaseDuration{TTLSec: int32(d.Seconds)})
 }
 
-// Lend lends a shared phone to one VM or one job. As with Extend and TakeBack,
+// errNoDuration: Nexus would take a lease without a duration for its own default.
+var errNoDuration = errors.New("a loan needs a duration")
+
+// nounOf is what the user calls a registered device.
+func (b *Bridge) nounOf(deviceID string) string {
+	for _, d := range b.Status().Devices {
+		if d.DeviceID != nil && *d.DeviceID == deviceID {
+			return noun(d.LocalID)
+		}
+	}
+	return noun("")
+}
+
+// Lend lends a shared device to one VM or one job. As with Extend and TakeBack,
 // the new state comes over the tunnel, like that of loans changed elsewhere.
-func (b *Bridge) Lend(ctx context.Context, deviceID, vmID, jobID string, seconds uint64) error {
+func (b *Bridge) Lend(ctx context.Context, deviceID, vmID, jobID string, d Duration) error {
 	path, err := leasePath(deviceID)
 	if err != nil {
 		return err
 	}
-	request, err := newLendRequest(vmID, jobID, seconds)
+	what := b.nounOf(deviceID)
+	request, err := newLendRequest(vmID, jobID, what, d, time.Now())
 	if err != nil {
 		return err
 	}
-	return b.call(ctx, http.MethodPost, path, request)
+	return b.call(ctx, http.MethodPost, path, what, request)
 }
 
-func extendedEnd(l *Lease, add time.Duration, now time.Time) time.Time {
+func extendedEnd(l *Lease, seconds uint64, now time.Time) time.Time {
 	from := now
 	if end, ok := l.EndsAt(); ok && end.After(now) {
 		from = end
 	}
-	end, limit := from.Add(add), now.Add(maxLoan-clockSkew)
-	if end.After(limit) {
-		return limit
-	}
-	return end
+	return after(from, seconds)
 }
 
-// Extend adds to the loan leaseID, which must still be the phone's current one.
-func (b *Bridge) Extend(ctx context.Context, deviceID, leaseID string, add time.Duration) error {
-	lease := b.LeaseOf(deviceID)
-	if lease == nil || lease.LeaseID != leaseID {
-		return errLoanChanged
+// Extend adds to the loan leaseID, which must still be the device's current one.
+func (b *Bridge) Extend(ctx context.Context, deviceID, leaseID string, d Duration) error {
+	what, lease := b.nounOf(deviceID), b.LeaseOf(deviceID)
+	// Adding to a loan without an end would shorten it.
+	if lease == nil || lease.LeaseID != leaseID || lease.UntilRevoked {
+		return loanChanged(what)
 	}
 	path, err := leasePath(deviceID)
 	if err != nil {
 		return err
 	}
-	end := extendedEnd(lease, min(add, maxLoan), time.Now())
-	// Never shorten a loan that already runs to the limit.
-	if current, ok := lease.EndsAt(); ok && !end.After(current) {
-		return errors.New("This loan already runs for the longest time, 7 days from now.") //nolint:staticcheck // for the user
+	duration := wire.LeaseDuration{UntilRevoked: d.UntilRevoked}
+	if !d.UntilRevoked {
+		if d.Seconds == 0 {
+			return errNoDuration
+		}
+		duration.ExpiresAt = extendedEnd(lease, d.Seconds, time.Now()).UTC().Format(time.RFC3339)
 	}
-	return b.call(ctx, http.MethodPatch, path, struct {
-		LeaseID   string `json:"lease_id"`
-		ExpiresAt string `json:"expires_at"`
-	}{leaseID, end.UTC().Format(time.RFC3339)})
+	request, err := wire.ExtendDeviceLease(leaseID, duration)
+	if err != nil {
+		return err
+	}
+	return b.call(ctx, http.MethodPatch, path, what, request)
 }
 
 // TakeBack ends a loan and cuts its streams, without waiting for Nexus to close
@@ -171,7 +191,7 @@ func (b *Bridge) TakeBack(ctx context.Context, deviceID string) error {
 		return err
 	}
 	lease := b.LeaseOf(deviceID)
-	if err := b.call(ctx, http.MethodDelete, path, nil); err != nil {
+	if err := b.call(ctx, http.MethodDelete, path, b.nounOf(deviceID), nil); err != nil {
 		return err
 	}
 	c := cutRequest{deviceID: deviceID}

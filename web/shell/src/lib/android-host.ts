@@ -71,6 +71,7 @@ const bridge: NonNullable<Window['WorkFortAndroid']> & AndroidSoundBridge = {
   dismissCriticalNotification: (service, sourceId) => tell('android_critical_dismiss', { service, sourceId }),
   requestBatteryOptimizationExemption: () => tell('android_battery_exemption'),
   requestNotificationPermission: () => tell('android_notification_permission'),
+  retryPushDisconnect: () => tell('android_push_retry'),
 
   setSystemBarTheme: (dark) => tell('android_system_bars', { dark }),
   is24HourFormat: () => state?.is24Hour ?? false,

@@ -3,7 +3,7 @@
 //go:build desktop && (linux || darwin || windows)
 
 // Command scope-desktop is the WorkFort application's desktop window on the Go
-// core. It doesn't ship yet: see docs/plans/go-ga-parity-checklist.md.
+// core.
 package main
 
 import (
@@ -17,7 +17,6 @@ import (
 	"runtime"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop"
-	"github.com/Work-Fort/Scope/go/scope/internal/desktop/tauri"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
 	"github.com/Work-Fort/Scope/go/scope/internal/webdist"
 	"github.com/Work-Fort/Scope/go/scope/internal/webview"
@@ -37,8 +36,8 @@ func main() {
 	web := flag.String("web", "", "a folder with the shell's build (web/shell/dist), instead of the one in the program")
 	about := flag.Bool("version", false, "print the version and end")
 	flag.StringVar(&at.database, "db", "", "the database: a file, as in config.yaml (default: scope.db in the data folder)")
-	flag.StringVar(&at.config, "config-dir", at.config, "the folder of the settings, shared with the Tauri app")
-	flag.StringVar(&at.data, "data-dir", at.data, "the folder of the data, shared with the Tauri app")
+	flag.StringVar(&at.config, "config-dir", at.config, "the folder of the settings")
+	flag.StringVar(&at.data, "data-dir", at.data, "the folder of the data")
 	flag.Bool("background", false, "start in the tray, without a window")
 	flag.Bool("show", false, "with -background: show the window all the same")
 	data := at.data
@@ -103,20 +102,6 @@ func run(folder string, at places, launch *update.Launch) error {
 	if err != nil {
 		return err
 	}
-	leave := instance.Close // the restarted program needs the place
-	// With other folders this is somebody's trial beside the installed app.
-	if at.config == systemPlaces().config {
-		release, err := tauri.Claim(a.secondInstance)
-		if errors.Is(err, tauri.ErrRunning) {
-			instance.Close()
-			return nil
-		}
-		if err != nil {
-			slog.Warn("a Tauri WorkFort could start beside this one", "error", err)
-		} else {
-			leave = func() { release(); instance.Close() }
-		}
-	}
 	if l, err := desktop.OpenLog(at.logs); err != nil {
 		slog.Warn("no log file", "error", err)
 	} else {
@@ -125,7 +110,7 @@ func run(folder string, at places, launch *update.Launch) error {
 		a.logFile = l.Path()
 	}
 	if err := a.start(launch); err != nil {
-		leave()
+		instance.Close()
 		return err
 	}
 	webview.Reopened = func() { go a.desk.ShowMain() }
@@ -137,7 +122,7 @@ func run(folder string, at places, launch *update.Launch) error {
 		}
 	})
 	a.stop()
-	leave()
+	instance.Close() // the restarted program needs the place
 	if err = errors.Join(err, failed); err != nil {
 		return err
 	}
@@ -147,14 +132,15 @@ func run(folder string, at places, launch *update.Launch) error {
 	return nil
 }
 
-// places are the folders of the Tauri app, which Tauri names after its identifier.
+// places are the folders of the app, named after its identifier. Installed apps have
+// their settings and data there, so they stay as they are.
 type places struct{ config, data, logs, database string }
 
 const identifier = "com.workfort.app"
 
 func systemPlaces() places {
 	home, _ := os.UserHomeDir()
-	config, _ := os.UserConfigDir() // also what Tauri takes, on all three
+	config, _ := os.UserConfigDir()
 	config = filepath.Join(config, identifier)
 	switch runtime.GOOS {
 	case "darwin":

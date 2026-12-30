@@ -40,6 +40,18 @@ func (s *Server) NotificationServices(ctx context.Context, fort string) []Notifi
 	return out
 }
 
+// ServiceNames are all services that take the user's OIDC token, also those that don't
+// answer now and so are missing in NotificationServices. nil: they aren't known.
+func (s *Server) ServiceNames(ctx context.Context, fort string) []string {
+	var out []string
+	for _, svc := range s.services(ctx, fort) {
+		if svc.MayGetUserToken() {
+			out = append(out, svc.Name)
+		}
+	}
+	return out
+}
+
 // localOwner is the user of an app at fort; "" is the main one.
 func (s *Server) localOwner(fort string) domain.Owner {
 	if fort == "" {
