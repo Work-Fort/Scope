@@ -59,13 +59,15 @@ then asks that one fort for its notifications, with the user's own session. The 
 |---|---|
 | `FortAccounts` (shared) | every signed-in fort and account, encrypted: replay cursor, grants, what is left to clean up. The stream and the fetch after a wake move the cursor only here |
 | `PushWakes` | enrollment, one grant per fort, the fetch, and the cleanup after a sign-out. No Android or Firebase in it |
-| `PushRelayClient`, `PushFortClient` | the requests. The relay is always `https://push.workfort.app` |
+| `PushRelayClient`, `PushFortClient` | the requests. The relay is always `https://push.wfpn.net` |
 | `StorePush` | connects them to Firebase in `src/play`, and does nothing in `src/selfhosted` |
 
 - The Firebase token and the relay's device credential go to the relay only; no fort and no page ever has them.
 - A fort takes part only if its `relay_origin` is that relay. Until one does, the app doesn't ask Firebase for a token.
 - A wake for a route that isn't stored makes no request. A sign-out removes the route first; telling the relay and the
-  fort is repeated until both know or the grant has expired (30 days at most).
+  fort is repeated until both know or the grant has expired (30 days at most). A relay that answers `503` doesn't know
+  yet. Until then the status page says so and has a button to try at once; the app tries again by itself when it comes
+  back to the front or online.
 - Notifications of another fort than the open one show the fort's name, and a tap only opens the app.
 - Every other build has no Firebase or Google Play services: `check:android-firebase` reads the packages, and
   `build:android-go` runs it. They keep their connection (`SharkfinNotificationService`), as do Play builds.
@@ -74,5 +76,4 @@ then asks that one fort for its notifications, with the user's own session. The 
 
 ## Names
 
-The Go library is `libworkfort_lib.so`, with the JNI functions of the Tauri app's Rust library: the Kotlin classes that call
-native code came from there.
+The Go library is `libworkfort_lib.so`. The Kotlin classes that call native code expect that name and its JNI functions.

@@ -138,6 +138,7 @@ class WorkFortJsBridge(private val activity: MainActivity) {
                     SharkfinNotificationService.streamStatus.forEach { (name, connected) -> put(name, connected) }
                 },
             )
+            put("pushDisconnecting", StorePush.disconnecting())
             put("batteryOptimizationIgnored", batteryIgnored)
             put("notificationsGranted", notificationsGranted)
             put("muted", currentPrefs.muted)

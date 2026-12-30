@@ -145,7 +145,7 @@ until the user makes the exemption in the settings.
 
 The Play build (`build:go-android-play`) has Firebase Cloud Messaging; no other build has.
 
-`https://push.workfort.app`, the push relay that Kazatronics runs, sends the pushes. A push only
+`https://push.wfpn.net`, the push relay that Kazatronics runs, sends the pushes. A push only
 wakes the app, which then reads the notifications from the user's own fort. It has a random
 name and nothing else: no message, sender, channel, fort or user. How it works is in
 [the Android app's README](../android/README.md#push-in-google-play-builds).
@@ -221,11 +221,11 @@ permission, a library or a new kind of data.
 | Password | Typed into the fort's sign-in page in the browser. Only the first administrator of a new fort types one into the app, which sends it to that fort |
 | Messages, files and other content | Exchanged with the fort. Downloads are saved to the phone |
 | Notification settings, sounds and read positions | On the device |
-| Push token of this installation (a device ID), only once the user is signed in to a fort that uses the push relay | Sent to `push.workfort.app`, which passes it to Google's FCM to deliver a push. Never sent to a fort |
-| Push metadata: a random name per fort, the fort's public push key, the network address, and when a fort sends a wake | `push.workfort.app` and, for the delivery, Google's FCM. No message content, names or fort addresses. The random name, its send-only key and the phone's model go to that fort |
+| Push token of this installation (a device ID), only once the user is signed in to a fort that uses the push relay | Sent to `push.wfpn.net`, which passes it to Google's FCM to deliver a push. Never sent to a fort |
+| Push metadata: a random name per fort, the fort's public push key, the network address, and when a fort sends a wake | `push.wfpn.net` and, for the delivery, Google's FCM. No message content, names or fort addresses. The random name, its send-only key and the phone's model go to that fort |
 
 - **Who runs the server:** the user or their organization chooses the fort. The only server that is built in
-  is the push relay, `push.workfort.app`: the developer receives the push token and metadata above, and
+  is the push relay, `push.wfpn.net`: the developer receives the push token and metadata above, and
   nothing else. For forts Kazatronics runs, such as the reviewers' one, Kazatronics receives that data too.
 - **No third-party SDKs** for ads, analytics or crash reports, and no advertising ID. Firebase Cloud Messaging
   is the only Google SDK. It also has an installation ID of its own, which it sends to Google.

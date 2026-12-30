@@ -10,20 +10,23 @@ import (
 )
 
 func TestLendRequests(t *testing.T) {
+	now := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		vm, job string
-		seconds uint64
+		d       Duration
 		want    string
 	}{
-		{"vm_1", "", 3600, `{"vm_id":"vm_1","ttl_sec":3600}`},
-		{"", "job-1", 7 * 86400, `{"job_id":"job-1","ttl_sec":604800}`},
-		{"", "", 60, ""},
-		{"v", "j", 60, ""},
-		{"v", "", 0, ""},
-		{"v", "", 7*86400 + 1, ""},
+		{"vm_1", "", Duration{Seconds: 3600}, `{"vm_id":"vm_1","ttl_sec":3600}`},
+		{"", "job-1", Duration{Seconds: 30 * 86400}, `{"job_id":"job-1","ttl_sec":2592000}`}, // no limit of 7 days
+		{"vm_1", "", Duration{UntilRevoked: true}, `{"vm_id":"vm_1","until_revoked":true}`},
+		{"vm_1", "", Duration{Seconds: 1 << 31}, `{"vm_id":"vm_1","expires_at":"2095-01-11T11:14:08Z"}`}, // more than an int32
+		{"vm_1", "", Duration{Seconds: 1 << 63}, `{"vm_id":"vm_1","expires_at":"9999-12-31T23:59:59Z"}`},
+		{"", "", Duration{Seconds: 60}, ""},
+		{"v", "j", Duration{Seconds: 60}, ""},
+		{"v", "", Duration{}, ""},
 	} {
-		r, err := newLendRequest(c.vm, c.job, c.seconds)
-		if got, _ := json.Marshal(r); (err != nil) != (c.want == "") || err == nil && string(got) != c.want {
+		got, err := newLendRequest(c.vm, c.job, "phone", c.d, now)
+		if (err != nil) != (c.want == "") || err == nil && string(got) != c.want {
 			t.Errorf("%+v: %s %v", c, got, err)
 		}
 	}
@@ -35,13 +38,14 @@ func TestExtendedEnd(t *testing.T) {
 		"2026-12-24T08:30:00Z": "2026-12-24T09:30:00Z",
 		"":                     "2026-12-24T09:00:00Z",
 		"2026-12-24T07:00:00Z": "2026-12-24T09:00:00Z", // has passed: from now
-		"2026-12-31T07:30:00Z": "2026-12-31T07:59:00Z", // the limit
+		"2027-12-31T07:30:00Z": "2027-12-31T08:30:00Z",
+		"9999-12-31T23:30:00Z": "9999-12-31T23:59:59Z",
 	} {
 		l := &Lease{}
 		if current != "" {
 			l.ExpiresAt = &current
 		}
-		if got := extendedEnd(l, time.Hour, now).Format(time.RFC3339); got != want {
+		if got := extendedEnd(l, 3600, now).Format(time.RFC3339); got != want {
 			t.Errorf("%s: %s, not %s", current, got, want)
 		}
 	}
@@ -65,14 +69,14 @@ func TestRefusals(t *testing.T) {
 	}{
 		{404, `{"status":404,"detail":"no such VM"}`, "Nexus refused: no such VM"},
 		{401, "", "Your WorkFort sign-in has ended. Sign in again, then retry."},
-		{409, "{}", errLoanChanged.Error()},
+		{409, "{}", loanChanged("phone").Error()},
 		{500, "oops", "Nexus could not do this (error 500)."},
 		{500, `{"detail":7}`, "Nexus could not do this (error 500)."},
 		{503, `{"detail":"peer lookup failed"}`, "Nexus refused: peer lookup failed"},
 		{502, "<html>", errUnreachable.Error()},
 		{504, `{"detail":" "}`, errUnreachable.Error()},
 	} {
-		if got := refusal(c.status, []byte(c.body)).Error(); got != c.want {
+		if got := refusal("phone", c.status, []byte(c.body)).Error(); got != c.want {
 			t.Errorf("%d %s: %q", c.status, c.body, got)
 		}
 	}
@@ -119,12 +123,24 @@ func TestLendAndExtendCommands(t *testing.T) {
 		t.Errorf("got %s", calls[1])
 	}
 	for args, want := range map[string]string{
-		`{"deviceId":"rdev_a","leaseId":"old","seconds":60}`: errLoanChanged.Error(),
-		`{"deviceId":"rdev_a","leaseId":"l1"}`:               `extend_device_loan needs "seconds"`,
+		`{"deviceId":"rdev_a","leaseId":"old","seconds":60}`: loanChanged("phone").Error(),
+		// Never a PATCH that says no duration, or two.
+		`{"deviceId":"rdev_a","leaseId":"l1"}`:                                  `extend_device_loan needs either "seconds" or "untilRevoked"`,
+		`{"deviceId":"rdev_a","leaseId":"l1","seconds":0,"untilRevoked":false}`: `extend_device_loan needs either "seconds" or "untilRevoked"`,
+		`{"deviceId":"rdev_a","leaseId":"l1","seconds":60,"untilRevoked":true}`: `extend_device_loan needs either "seconds" or "untilRevoked"`,
 	} {
 		if got := invoke("extend_device_loan", args); got != want {
 			t.Errorf("%s: %q", args, got)
 		}
+	}
+	if len(calls) != 2 {
+		t.Errorf("a refused extension reached Nexus: %v", calls[2:])
+	}
+	if err := invoke("extend_device_loan", `{"deviceId":"rdev_a","leaseId":"l1","untilRevoked":true}`); err != "" {
+		t.Fatal(err)
+	}
+	if want := `PATCH /v1/remote-devices/rdev_a/lease {"lease_id":"l1","until_revoked":true}`; calls[2] != want {
+		t.Errorf("got %s", calls[2])
 	}
 	f.nexus.down.Store(true)
 	if got := invoke("take_back_device", `{"deviceId":"rdev_a"}`); got != errUnreachable.Error() {

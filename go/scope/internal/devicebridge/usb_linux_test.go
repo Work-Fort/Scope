@@ -452,7 +452,7 @@ func TestHeldPhoneNamesTheProgram(t *testing.T) {
 	want(Holder{"adb", 9}, true)
 
 	busy := usbError("claim ADB interface", unix.EBUSY)
-	if got := openErrorText(u.nameHolder(busy, node)); got != "adb (PID 9) is using this phone. Close it to share the phone." {
+	if got := openErrorText("usb:A", u.nameHolder(busy, node)); got != "adb (PID 9) is using this phone. Close it to share the phone." {
 		t.Errorf("got %q", got)
 	}
 	if err := usbError("claim ADB interface", unix.EACCES); u.nameHolder(err, node) != err {
@@ -461,7 +461,7 @@ func TestHeldPhoneNamesTheProgram(t *testing.T) {
 
 	p.end("9")
 	want(Holder{}, true)
-	if got := openErrorText(u.nameHolder(busy, node)); got != busyText {
+	if got := openErrorText("usb:A", u.nameHolder(busy, node)); got != busyText {
 		t.Errorf("got %q", got)
 	}
 	// Letting go forgets the search that found nobody.

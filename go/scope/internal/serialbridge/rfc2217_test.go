@@ -233,6 +233,16 @@ func (c *client) send(b []byte) {
 	}
 }
 
+// leave ends the client's side of the stream and goes on reading. A full Close
+// with the server's bytes unread, or still on their way, resets the connection,
+// and Serve then rightly returns that error instead of nil.
+func (c *client) leave() {
+	c.t.Helper()
+	if err := c.conn.(*net.TCPConn).CloseWrite(); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 func command(code byte, value ...byte) []byte {
 	b := append([]byte{telnetIAC, telnetSB, optionComPort, code}, escapeIAC(value)...)
 	return append(b, telnetIAC, telnetSE)
@@ -480,7 +490,7 @@ func TestNothingChangesUnasked(t *testing.T) {
 	if log := p.history(); len(log) != 0 {
 		t.Errorf("the port got %v", log)
 	}
-	c.conn.Close()
+	c.leave()
 	wantEnd(t, done, nil)
 	if log := p.history(); !slices.Equal(log, []string{"drain"}) {
 		t.Errorf("in the end the port got %v", log)
@@ -617,7 +627,7 @@ func TestTeardown(t *testing.T) {
 		c.ask(comSetDataSize, []byte{0}, []byte{8})
 		p.rx <- []byte("held")
 		time.Sleep(20 * time.Millisecond)
-		c.conn.Close()
+		c.leave()
 		wantEnd(t, done, nil)
 		closed(p)
 	})
@@ -625,7 +635,7 @@ func TestTeardown(t *testing.T) {
 		p := newFakePort()
 		c, done := serve(t, p)
 		c.send([]byte{'x', telnetIAC, telnetSB, optionComPort})
-		c.conn.Close()
+		c.leave()
 		wantEnd(t, done, nil)
 		closed(p)
 		if string(p.tx) != "x" {

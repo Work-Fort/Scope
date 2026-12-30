@@ -1,4 +1,4 @@
-import { createSignal, onSettled, Show, For, type Component } from 'solid-js';
+import { createSignal, onCleanup, onSettled, Show, For, type Component } from 'solid-js';
 import { useNavigate, useParams } from '@solidjs/router';
 import { clearServiceBadges } from '../stores/service-badges';
 import { fortServices, hostedServices } from '../lib/hosted-services';
@@ -18,11 +18,13 @@ import {
   oidcLogout,
   requestBatteryExemption,
   requestNotificationPermission,
+  retryPushDisconnect,
   startAndroidNotifications,
   stopAndroidNotifications,
   type MobileServiceStatus,
   type OidcSessionView,
 } from '../lib/mobile';
+import { ANDROID_STATE_EVENT } from '../lib/android-host';
 import { voidOn } from '../lib/void-events';
 
 const ServiceStatus: Component = () => {
@@ -42,6 +44,11 @@ const ServiceStatus: Component = () => {
   onSettled(() => {
     void refreshMobileState();
   });
+
+  // The bridge listens first, so it has the new state already.
+  const showMobileStatus = () => setMobileStatus(getMobileServiceStatus());
+  window.addEventListener(ANDROID_STATE_EVENT, showMobileStatus);
+  onCleanup(() => window.removeEventListener(ANDROID_STATE_EVENT, showMobileStatus));
 
   async function handleRestartService() {
     const creds = await getMobileServiceCredentials(params.fort).catch(() => null);
@@ -215,6 +222,18 @@ const ServiceStatus: Component = () => {
                   </span>
                   <void-badge color="default">Cursor #{st().lastNotificationId}</void-badge>
                 </div>
+                <Show when={st().pushDisconnecting}>
+                  <void-banner color="warning" data-push-disconnecting>
+                    <void-banner-description>
+                      Disconnecting push notifications is still pending. Will retry automatically.
+                    </void-banner-description>
+                    <void-banner-actions>
+                      <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => retryPushDisconnect())}>
+                        Retry now
+                      </void-button>
+                    </void-banner-actions>
+                  </void-banner>
+                </Show>
                 <Show when={st().lastError}>
                   <void-banner color="warning">
                     <void-banner-description>{st().lastError}</void-banner-description>

@@ -1,4 +1,4 @@
-# Scope Device Bridge (USB phones for cluster VMs and local containers)
+# Scope Device Bridge (USB phones and serial ports for cluster VMs, phones for local containers)
 
 Scope Desktop forwards USB-attached Android phones (ADB) to the fort, so a VM
 or job in the cluster, or a container of a single-host WorkFort, can use the
@@ -25,14 +25,54 @@ bridge is not in the app: its USB side isn't written, and only the build tag
   WORKFORT_DEVICE_BRIDGE_LISTEN=172.17.0.1:15555 workfort
   ```
 
+  Then lend the phone to "Local containers" in the Lend dialog. A connection
+  doesn't say who it is from, so without that loan the listener answers nobody.
+  The loan lives in Scope only: it ends when its time is over or it is taken back,
+  when the phone is unplugged or leased by the fort, when the bridge is turned
+  off, and when Scope quits. Serial ports are never on this listener.
+
   Inside the container: `adb connect 172.17.0.1:15555` (or
   `host.docker.internal:15555` / `host.containers.internal:15555`). Each TCP
-  connection gets the first attached phone that has no active stream. Use
+  connection gets the first phone lent this way that has no active stream. Use
   `127.0.0.1:<port>` for containers on the host network. The phone still asks
   to authorize the container's adb key the first time.
 
 A phone carries one stream at a time, whether through Nexus or the local
 listener.
+
+## Leases and streams
+
+`go/scope/internal/devicebridge/fence.go` follows "Lease fence" and "Stream
+binding" in Proto's `remote_device_tunnel.proto`, and its test runs Proto's own
+sequences (`testdata/lease_fence.json`, copied from
+`contract-tests/nexus_remote_device_lease.json`).
+
+- A device is its kind and serial together. A phone's lease or allow-list never
+  counts for a serial port with the same serial.
+- Only `lease_updated` makes a lease current. Its `lease_generation` only goes up;
+  a lease that ended, was replaced or lost its device never comes back.
+- `stream_open` must name the kind, lease, generation and recipient of the current
+  lease, and the recipient can't be the lender. Anything else is answered with
+  `stream_close`, reason `stale_binding`, before the device is touched.
+- An older Nexus sends no binding. That is accepted for phones only, while a lease
+  is current, and no longer once the connection has seen a generation or a binding.
+
+## Serial ports
+
+Attached serial ports are registered next to the phones, with the kind `serial`,
+and are lent the same way (`go/scope/cmd/scope-desktop/serialports.go`). A stream
+is an RFC 2217 session (`go/scope/internal/serialbridge`): in the VM, for example
+pyserial's `rfc2217://<endpoint>`. The port is opened for Scope alone, for as long
+as the stream lasts.
+
+The serial is the adapter's own ID (vendor, product, serial number). An adapter
+without one, or with the same one as another, gets an ID for this session. Its row
+says so, it has no allow-list, and "Until I revoke it" isn't offered. Scope doesn't
+offer to bind to the USB socket (`PhysicalPortID`) yet.
+
+On Linux the row names the program that has the port open, such as "screen (PID
+812) is using this serial port." Scope looks every 10 seconds, and when a stream
+can't open the port.
 
 ## Lending a phone
 
@@ -40,17 +80,27 @@ The person who shares a phone decides who may use it, without any Nexus
 capability. Each phone has a row in Settings > General and a submenu in the tray
 menu, with who has it and until when:
 
-- **Lend to…** opens a dialog: an agent or a running job, and a time (the
-  default loan duration unless changed, 7 days at most). From the tray it opens in the window.
-- **Extend…** adds time to the current end, up to 7 days from now. The tray also
-  has "Extend by 1 Day", or whatever the default loan duration is.
+- **Lend to…** opens a dialog: an agent or a running job, and how long. From the
+  tray it opens in the window.
+- **Extend…** adds time to the current end, or takes the end away. The tray also
+  has "Extend by 1 Day", or whatever the default loan duration is. A loan without
+  an end has neither.
 - **Take back** ends the loan at once.
 
+The durations are "This session" (when unset), 30 minutes, 1 hour, 4 hours,
+1 day, "Custom" and "Until I revoke it". A custom one has no maximum. On the wire
+(`LeaseRemoteDeviceRequest`, `ExtendRemoteDeviceLeaseRequest`) a length is
+`ttl_sec`, or `expires_at` when an int32 can't hold it, and "This session" and
+"Until I revoke it" are both `until_revoked`: Nexus ends every lease when the
+tunnel, the VM's run or the job ends, and Scope doesn't lend again by itself
+afterwards. A request without a duration is never sent.
+
 Settings > General > "Default loan duration" is what both dialogs start with and
-what the tray's quick extend adds: 30 minutes, 1 hour, 4 hours, 1 day (when
-unset) or 7 days. It is a synced preference (`defaultLoanMinutes` in the `scope`
-namespace, `web/shell/src/lib/loan-duration.ts`). The window hands it to the tray
-(`set_default_loan_minutes`), which keeps a copy in `desktop-prefs.json`.
+what the tray's quick extend adds (a day if the setting has no minutes). It has
+the choices above except "Custom" and is a synced preference
+(`defaultLoanMinutes` in the `scope` namespace: minutes, `session` or
+`until_revoked`; `web/shell/src/lib/loan-duration.ts`). The window hands it to the
+tray (`set_default_loan_minutes`), which keeps a copy in `desktop-prefs.json`.
 
 The lease calls are in `go/scope/internal/devicebridge/lending.go` (commands
 `lend_device`, `extend_device_loan`, `take_back_device`), for Settings and the

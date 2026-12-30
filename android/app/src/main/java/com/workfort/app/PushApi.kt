@@ -113,7 +113,7 @@ class PushRelayClient internal constructor(private val http: OkHttpClient, priva
 
     companion object {
         /** Fixed. Neither the user nor a fort can name another. */
-        const val ORIGIN = "https://push.workfort.app"
+        const val ORIGIN = "https://push.wfpn.net"
     }
 }
 

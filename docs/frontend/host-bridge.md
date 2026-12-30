@@ -82,7 +82,7 @@ and the desktop commands. Each part of the host lists its own:
 | `desktop/toast` | `show_desktop_notification`, `close_critical_notifications` |
 | `desktop/update` | `get_app_update_state`, `check_for_app_update`, `dismiss_app_update`, `get_binary_updated`, `restart_workfort` |
 | `downloads` | `start_media_download`, `list_media_downloads`, `cancel_media_download`, `retry_media_download`, `dismiss_media_download`, `reveal_media_download` |
-| `devicebridge` | `get_device_bridge_status`, `set_device_bridge_enabled`, `lend_device`, `extend_device_loan`, `take_back_device` |
+| `devicebridge` | `get_device_bridge_status`, `set_device_bridge_enabled`, `lend_device`, `extend_device_loan`, `take_back_device`, `lend_device_locally`, `take_back_local_device` |
 | `local`, `local/apps` | `local_*`, `get_local_stack_updates`, `apply_local_stack_updates` |
 | `sudoapproval` | `sudo_approval_summary`, `sudo_approval_open`, `sudo_approval_can_sign`, `sudo_approval_open_device`, `sudo_approval_open_jobs`, `sudo_approval_chimed` |
 | `hardwarekey` (in `cmd/scope-desktop`) | `hardware_key_open` (`requestId`; `null`, opens the native window), `hardware_key_status` (`requestId`; one word) |
@@ -104,6 +104,7 @@ The Android app (`android/`) has more. They are for `web/shell/src/lib/android-h
 | `android_hardware_key_status` | `id` | one word |
 | `android_notification_preferences_set` | `preferences` | the new state |
 | `android_notification_permission`, `android_battery_exemption` | | `null`; Android asks the user |
+| `android_push_retry` | | `null`; tries now to end the push grants for which `status.pushDisconnecting` is `true`. A `workfort:android-state` follows |
 | `android_critical_dismiss` | `service`, `sourceId` | `null` |
 | `android_sounds_set` | `service`, `sounds` | whether they were stored |
 | `android_sound_mode` | `service`, `mode` | `null` |
@@ -138,7 +139,7 @@ Native code dispatches these on `window` as a `CustomEvent`:
 | `workfort:open-route` | the route | the user clicked a notification |
 | `workfort:hour-cycle` | `{ hourCycle, is24Hour }` | the system's clock format changed |
 | `workfort://…`, `local://…` | depends on the event | Desktop: the events of the parts above, such as `workfort://open-route`, `workfort://media-download`, `workfort://device-bridge-status` and `local://boot-progress` |
-| `workfort:android-state` | `{ status, notificationPreferences, sudo, is24Hour, soundSources }` | Android: the app came back to the front, or a permission changed |
+| `workfort:android-state` | `{ status, notificationPreferences, sudo, is24Hour, soundSources }` | Android: the app came back to the front, a permission changed, or the push grants were brought up to date |
 | `workfort:sudo-approvals` | `{ open, notices }` | Android: the number of open `sudo` requests changed |
 | `workfort:android-back` | | Android: Back was pressed while `android_back_intercept` is on |
 

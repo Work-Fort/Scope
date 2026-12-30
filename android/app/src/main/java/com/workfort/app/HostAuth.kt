@@ -8,8 +8,8 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
- * Gives the notification service and [SudoApprovals] the user's tokens, straight from Go. In the
- * Tauri app the shell's page carries them; here the page never sees one.
+ * Gives the notification service and [SudoApprovals] the user's tokens, straight from Go. The
+ * shell's page never sees one.
  */
 object HostAuth {
     private const val TAG = "HostAuth"

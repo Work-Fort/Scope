@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package devicebridge lends phones on this computer's USB to the fort, without
-// libusb and without adb on this computer.
+// Package devicebridge lends phones on this computer's USB, and its serial ports,
+// to the fort, without libusb and without adb on this computer.
 //
-// One outbound WebSocket to Nexus registers the attached phones; Nexus leases
+// One outbound WebSocket to Nexus registers the attached devices; Nexus leases
 // them to VMs and jobs and opens byte streams over the same socket (tunnel.go).
-// A container on this computer can use the same bytes over TCP (local.go).
+// A container on this computer can use a phone over TCP once it is lent to local
+// containers (local.go).
 //
 // Turning the bridge off is the kill switch: it closes the socket, so that Nexus
 // revokes every lease, lets go of USB at once, and is remembered.
@@ -17,19 +18,41 @@ import (
 	"fmt"
 	"io/fs"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
 
-const adbKind = "adb"
+const (
+	adbKind = "adb"
+	// SerialKind is a serial port. Nothing that is allowed for a phone counts for it.
+	SerialKind = "serial"
+	// serialPrefix starts the LocalID of every serial port, and of nothing else.
+	serialPrefix = "serial:"
+)
 
-// LocalDevice is a phone attached to this computer.
+// SerialLocalID is the LocalID of a serial port.
+func SerialLocalID(id string) string { return serialPrefix + id }
+
+// noun is what the user calls the device.
+func noun(localID string) string {
+	if strings.HasPrefix(localID, serialPrefix) {
+		return "serial port"
+	}
+	return "phone"
+}
+
+// LocalDevice is a phone or serial port attached to this computer.
 type LocalDevice struct {
 	// LocalID is stable; Nexus echoes it in "registered".
 	LocalID string `json:"local_id"`
 	Kind    string `json:"kind"`
 	Serial  string `json:"serial"`
 	Label   string `json:"label"`
+	// SessionOnly: Serial is made up and ends with this session, so nothing that
+	// lasts longer may be stored under it.
+	SessionOnly bool `json:"session_only,omitempty"`
 }
 
 // CloseReason says in "stream_close" why a stream ended.
@@ -41,6 +64,8 @@ const (
 	EOF       CloseReason = "eof"
 	// Busy is a phone in use on the owner's computer.
 	Busy CloseReason = "busy"
+	// StaleBinding is a stream that isn't for the device's current lease.
+	StaleBinding CloseReason = "stale_binding"
 )
 
 var (
@@ -67,23 +92,35 @@ func openCloseReason(err error) CloseReason {
 
 const busyText = "Another program is using this phone (for example adb on this computer). Close it to share the phone."
 
+func busyTextFor(localID string, by Holder) string {
+	what := noun(localID)
+	switch {
+	case by != (Holder{}):
+		return fmt.Sprintf("%s (PID %d) is using this %s. Close it to share the %s.", by.Name, by.PID, what, what)
+	case what == "phone":
+		return busyText
+	}
+	return fmt.Sprintf("Another program is using this %s. Close it to share the %s.", what, what)
+}
+
 // Holder is the program that has a phone; the zero Holder is an unknown one.
 type Holder struct {
 	Name string
 	PID  int
 }
 
-func (h Holder) busyText() string {
-	if h == (Holder{}) {
-		return busyText
-	}
-	return fmt.Sprintf("%s (PID %d) is using this phone. Close it to share the phone.", h.Name, h.PID)
-}
-
 // heldError is an ErrHeld that knows the program.
 type heldError struct {
 	error
 	by Holder
+}
+
+// HeldBy is an ErrHeld that says which program has the device, if that is known.
+func HeldBy(by Holder) error {
+	if by == (Holder{}) {
+		return ErrHeld
+	}
+	return &heldError{ErrHeld, by}
 }
 
 func (e *heldError) Unwrap() error { return e.error }
@@ -93,21 +130,23 @@ func (e *heldError) Error() string {
 
 // openErrorText is for the phone's row. On Linux a refused permission almost
 // always means that the udev rules for Android are missing.
-func openErrorText(err error) string {
+func openErrorText(localID string, err error) string {
 	switch {
 	case errors.Is(err, ErrHeld):
 		var by Holder
 		if held, ok := errors.AsType[*heldError](err); ok {
 			by = held.by
 		}
-		return by.busyText()
-	case runtime.GOOS == "linux" && errors.Is(err, fs.ErrPermission):
+		return busyTextFor(localID, by)
+	case noun(localID) == "phone" && runtime.GOOS == "linux" && errors.Is(err, fs.ErrPermission):
 		return "Can't open the phone: permission denied (Android udev rules missing?)"
 	}
-	return fmt.Sprintf("Can't open the phone: %v", err)
+	return fmt.Sprintf("Can't open the %s: %v", noun(localID), err)
 }
 
-func linkErrorText(text string) string { return "Lost the connection to the phone: " + text }
+func linkErrorText(localID, text string) string {
+	return "Lost the connection to the " + noun(localID) + ": " + text
+}
 
 // LinkEvent is bytes from the phone or, as the last one, the end of the link.
 type LinkEvent struct {
@@ -129,7 +168,7 @@ type Link interface {
 	Released() <-chan struct{}
 }
 
-// Transport is where phones come from: USB, or a fake in tests.
+// Transport is where devices come from: USB, serial ports, or a fake in tests.
 type Transport interface {
 	// List returns the attached phones, sorted by LocalID.
 	List() ([]LocalDevice, error)
@@ -139,6 +178,33 @@ type Transport interface {
 	// it; known is false where that can't be told. by is the program, if held and
 	// it can be found.
 	HeldByOther(localID string) (by Holder, held, known bool)
+}
+
+// withSerial adds serial ports to the phones.
+type withSerial struct{ phones, ports Transport }
+
+func (w withSerial) of(localID string) Transport {
+	if strings.HasPrefix(localID, serialPrefix) {
+		return w.ports
+	}
+	return w.phones
+}
+
+// List leaves out serial ports that can't be listed: phones don't wait for them.
+func (w withSerial) List() ([]LocalDevice, error) {
+	phones, err := w.phones.List()
+	ports, portsErr := w.ports.List()
+	if err != nil && !(errors.Is(err, ErrUnsupported) && portsErr == nil) {
+		return nil, err
+	}
+	all := slices.Concat(phones, ports)
+	slices.SortFunc(all, func(a, b LocalDevice) int { return strings.Compare(a.LocalID, b.LocalID) })
+	return all, nil
+}
+
+func (w withSerial) Open(ctx context.Context, id string) (Link, error) { return w.of(id).Open(ctx, id) }
+func (w withSerial) HeldByOther(id string) (by Holder, held, known bool) {
+	return w.of(id).HeldByOther(id)
 }
 
 // releaseGrace is how long after our last link a phone may still look claimed.

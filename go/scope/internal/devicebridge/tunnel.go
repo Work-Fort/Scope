@@ -5,7 +5,6 @@ package devicebridge
 import (
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"net"
 	"slices"
@@ -13,15 +12,17 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 )
 
 // The wire contract with Nexus (#workfort#1757, #workfort#1767):
 //
 //   - Scope pings every 15 s and gives up after 45 s without a frame. Closing the
 //     socket unregisters every phone and drops its leases.
-//   - Text frames are JSON control frames: "register" (the full list, on connect
-//     and on every change), "registered", "lease_updated", "stream_open" answered
-//     by "stream_ready" or "stream_close", "stream_close", "error".
+//   - Text frames are the JSON control frames of Work-Fort/Proto's
+//     remote_device_tunnel.proto (internal/wire/devices.go). fence.go decides
+//     which lease is current and which "stream_open" may use it.
 //   - Binary frames are a big-endian uint32 stream ID and at most 256 KiB. A phone
 //     has one active stream.
 const (
@@ -45,41 +46,9 @@ const (
 
 type registerDevice struct {
 	LocalDevice
-	// Busy: another program on the owner's computer has the phone (advisory).
-	Busy bool `json:"busy,omitempty"`
-}
-
-type registerFrame struct {
-	Type    string           `json:"type"`
-	Devices []registerDevice `json:"devices"`
-}
-
-type streamFrame struct {
-	Type     string      `json:"type"`
-	StreamID uint32      `json:"stream_id"`
-	Reason   CloseReason `json:"reason,omitempty"`
-}
-
-func streamReady(id uint32) streamFrame { return streamFrame{Type: "stream_ready", StreamID: id} }
-func streamClose(id uint32, why CloseReason) streamFrame {
-	return streamFrame{Type: "stream_close", StreamID: id, Reason: why}
-}
-
-// serverFrame is any control frame from Nexus; unknown types are ignored.
-type serverFrame struct {
-	Type    string `json:"type"`
-	Devices []struct {
-		ID      string `json:"id"`
-		LocalID string `json:"local_id"`
-		Serial  string `json:"serial"`
-	} `json:"devices"`
-	DeviceID string `json:"device_id"`
-	// Lease is missing or null once the lease has ended.
-	Lease    *Lease `json:"lease"`
-	StreamID uint32 `json:"stream_id"`
-	Reason   string `json:"reason"`
-	Code     string `json:"code"`
-	Message  string `json:"message"`
+	// Busy: another program on the owner's computer has the device, or a local
+	// container (advisory).
+	Busy bool
 }
 
 func dataFrames(stream uint32, payload []byte) [][]byte {
@@ -116,7 +85,9 @@ type message struct {
 
 type stream struct {
 	localID string
-	leaseID string
+	// deviceID is Nexus's. The stream belongs to the lease that was current when it
+	// opened, and ends with it.
+	deviceID string
 	// ctx ends with the stream; so do a claim in progress and all forwarding.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -166,8 +137,7 @@ type session struct {
 
 	devices    []LocalDevice
 	registered []registerDevice // as in the last "register"; nil before it
-	ids        map[string]string
-	leases     map[string]*Lease
+	fence      *fence
 	streams    map[uint32]*stream
 	// opens is, by local ID, the end of the last claim's goroutine.
 	opens map[string]chan struct{}
@@ -179,7 +149,7 @@ func (b *Bridge) runSession(on context.Context, ws *websocket.Conn, t timing) er
 	s := &session{
 		b: b, ws: ws, timing: t,
 		out: make(chan message, 8), events: make(chan any),
-		ids: map[string]string{}, leases: map[string]*Lease{}, streams: map[uint32]*stream{}, opens: map[string]chan struct{}{},
+		fence: newFence(), streams: map[uint32]*stream{}, opens: map[string]chan struct{}{},
 	}
 	s.ctx, s.end = context.WithCancelCause(on)
 	defer ws.Close()
@@ -263,8 +233,7 @@ func (s *session) send(ctx context.Context, m message) {
 	}
 }
 
-func (s *session) control(frame any) {
-	data, err := json.Marshal(frame)
+func (s *session) control(data []byte, err error) {
 	if err != nil {
 		s.end(err)
 		return
@@ -272,8 +241,13 @@ func (s *session) control(frame any) {
 	s.send(s.ctx, message{websocket.TextMessage, data})
 }
 
+func (s *session) closeStream(id uint32, why CloseReason) {
+	s.control(wire.StreamClose(id, string(why)))
+}
+
 func (s *session) serve(in <-chan message) {
-	s.devices, _ = s.b.transport.List()
+	devices, _ := s.b.transport.List()
+	s.setDevices(devices)
 	s.publish()
 	s.b.checkHeld(s.devices)
 	s.register()
@@ -290,7 +264,7 @@ func (s *session) serve(in <-chan message) {
 				s.b.checkHeld(devices)
 				s.register()
 				for _, id := range gone {
-					s.control(streamClose(id, Unplugged))
+					s.closeStream(id, Unplugged)
 				}
 			}
 		case c := <-s.b.cuts:
@@ -302,8 +276,8 @@ func (s *session) serve(in <-chan message) {
 			case websocket.BinaryMessage:
 				s.onData(m.data)
 			case websocket.TextMessage:
-				var f serverFrame
-				if err := json.Unmarshal(m.data, &f); err != nil {
+				f, err := wire.ReadDeviceFrame(m.data)
+				if err != nil {
 					s.b.log.Warn("device bridge: bad control frame", "error", err)
 					continue
 				}
@@ -318,9 +292,12 @@ func (s *session) publish() {
 	devices := plainStatus(s.devices)
 	for i := range devices {
 		d := &devices[i]
-		for id, local := range s.ids {
-			if local == d.LocalID {
-				d.DeviceID, d.Lease = &id, s.leases[id]
+		for id, registered := range s.fence.devices {
+			if registered.LocalID == d.LocalID {
+				d.DeviceID = &id
+				if l, ok := s.fence.leases[id]; ok {
+					d.Lease = newLease(l.DeviceLease)
+				}
 			}
 		}
 		for _, st := range s.streams {
@@ -337,73 +314,56 @@ func (s *session) register() {
 	status := s.b.shared.snapshot()
 	list := make([]registerDevice, 0, len(s.devices))
 	for _, d := range s.devices {
-		busy := slices.ContainsFunc(status.Devices, func(o DeviceStatus) bool { return o.LocalID == d.LocalID && o.Busy })
+		busy := slices.ContainsFunc(status.Devices, func(o DeviceStatus) bool {
+			return o.LocalID == d.LocalID && (o.Busy || o.Lease != nil && o.Lease.Local)
+		})
 		list = append(list, registerDevice{d, busy})
 	}
 	if s.registered != nil && slices.Equal(list, s.registered) {
 		return
 	}
 	s.registered = list
-	s.control(registerFrame{"register", list})
+	devices := make([]wire.Device, 0, len(list))
+	for _, d := range list {
+		devices = append(devices, wire.Device{LocalID: d.LocalID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Busy: d.Busy})
+	}
+	s.control(wire.RegisterDevices(devices))
 }
 
-// setDevices returns the streams it cut because their phone is gone.
+// setDevices returns the streams it cut because their device is gone.
 func (s *session) setDevices(devices []LocalDevice) (gone []uint32) {
 	s.devices = devices
-	present := func(id string) bool {
-		return slices.ContainsFunc(devices, func(d LocalDevice) bool { return d.LocalID == id })
-	}
-	for id, local := range s.ids {
-		if !present(local) {
-			delete(s.ids, id)
-			delete(s.leases, id)
-		}
-	}
-	for id, st := range s.streams {
-		if !present(st.localID) {
-			st.cut()
-			delete(s.streams, id)
-			gone = append(gone, id)
-		}
-	}
-	slices.Sort(gone)
-	return gone
+	return s.cutStreams(s.fence.offer(devices))
 }
 
-func (s *session) onFrame(f serverFrame) {
+// cutStreams cuts the streams of these devices, whose leases have ended.
+func (s *session) cutStreams(deviceIDs []string) (cut []uint32) {
+	for id, st := range s.streams {
+		if slices.Contains(deviceIDs, st.deviceID) {
+			st.cut()
+			delete(s.streams, id)
+			cut = append(cut, id)
+		}
+	}
+	slices.Sort(cut)
+	return cut
+}
+
+// leasesEnded doesn't wait for Nexus to close the streams.
+func (s *session) leasesEnded(deviceIDs []string) {
+	for _, id := range s.cutStreams(deviceIDs) {
+		s.closeStream(id, EOF)
+	}
+}
+
+func (s *session) onFrame(f wire.DeviceFrame) {
 	switch f.Type {
 	case "registered":
-		clear(s.ids)
-		for _, r := range f.Devices {
-			i := slices.IndexFunc(s.devices, func(d LocalDevice) bool { return d.LocalID == r.LocalID })
-			if i < 0 && r.Serial != "" {
-				i = slices.IndexFunc(s.devices, func(d LocalDevice) bool { return d.Serial == r.Serial })
-			}
-			if i >= 0 {
-				s.ids[r.ID] = s.devices[i].LocalID
-			}
-		}
-		for id := range s.leases {
-			if _, ok := s.ids[id]; !ok {
-				delete(s.leases, id)
-			}
-		}
+		s.leasesEnded(s.fence.registered(f.Devices))
 	case "lease_updated":
-		if f.Lease != nil {
-			s.leases[f.DeviceID] = f.Lease
-			for _, st := range s.streams {
-				if st.leaseID == "" && st.localID == s.ids[f.DeviceID] {
-					st.leaseID = f.Lease.LeaseID
-				}
-			}
-			return
-		}
-		if old := s.leases[f.DeviceID]; old != nil {
-			delete(s.leases, f.DeviceID)
-			s.cutLease(f.DeviceID, old.LeaseID)
-		}
+		s.leasesEnded(s.fence.leaseUpdated(f.DeviceID, f.Generation, f.Lease))
 	case "stream_open":
-		s.openStream(f.StreamID, f.DeviceID)
+		s.openStream(f)
 	case "stream_close":
 		if st := s.streams[f.StreamID]; st != nil {
 			st.cut()
@@ -415,47 +375,33 @@ func (s *session) onFrame(f serverFrame) {
 	}
 }
 
-// cutLease ends a loan's streams without waiting for Nexus to close them.
-func (s *session) cutLease(deviceID, leaseID string) {
-	local, ok := s.ids[deviceID]
-	if !ok {
-		return
-	}
-	for id, st := range s.streams {
-		if st.localID == local && st.leaseID == leaseID {
-			st.cut()
-			delete(s.streams, id)
-			s.control(streamClose(id, EOF))
-		}
-	}
-}
-
+// takenBack ends the loan, unless Nexus has made another one since.
 func (s *session) takenBack(c cutRequest) {
-	s.cutLease(c.deviceID, c.leaseID)
+	if l, ok := s.fence.leases[c.deviceID]; ok && l.LeaseID == c.leaseID {
+		s.leasesEnded(s.fence.end(c.deviceID))
+	}
 	s.publish()
 }
 
-func (s *session) openStream(id uint32, deviceID string) {
-	local, ok := s.ids[deviceID]
-	if !ok {
-		s.b.log.Warn("device bridge: stream_open for an unknown device", "device", deviceID)
-		s.control(streamClose(id, Failed))
+func (s *session) openStream(f wire.DeviceFrame) {
+	id, deviceID := f.StreamID, f.DeviceID
+	if !s.fence.admits(f) {
+		s.b.log.Warn("device bridge: stream_open is not for the device's current lease", "device", deviceID, "lease", f.LeaseID, "generation", f.Generation)
+		s.closeStream(id, StaleBinding)
 		return
 	}
+	local := s.fence.devices[deviceID].LocalID
 	taken := s.streams[id] != nil
 	for _, st := range s.streams {
 		taken = taken || st.localID == local
 	}
 	if taken {
 		s.b.log.Warn("device bridge: the device already has an active stream", "device", deviceID)
-		s.control(streamClose(id, Failed))
+		s.closeStream(id, Failed)
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	st := &stream{localID: local, ctx: ctx, cancel: cancel}
-	if l := s.leases[deviceID]; l != nil {
-		st.leaseID = l.LeaseID
-	}
+	st := &stream{localID: local, deviceID: deviceID, ctx: ctx, cancel: cancel}
 	s.streams[id] = st
 	previous, settled := s.opens[local], make(chan struct{})
 	s.opens[local] = settled
@@ -489,7 +435,7 @@ func (s *session) onEvent(e any) {
 	case ended:
 		if e.text != "" {
 			s.b.log.Warn("device bridge: stream failed", "stream", e.id, "device", e.stream.localID, "error", e.text)
-			s.b.shared.setError(e.stream.localID, linkErrorText(e.text))
+			s.b.shared.setError(e.stream.localID, linkErrorText(e.stream.localID, e.text))
 		}
 		s.drop(e.id, e.stream, e.reason)
 	}
@@ -501,7 +447,7 @@ func (s *session) drop(id uint32, st *stream, why CloseReason) {
 	st.cut()
 	if s.streams[id] == st {
 		delete(s.streams, id)
-		s.control(streamClose(id, why))
+		s.closeStream(id, why)
 	}
 }
 
@@ -518,7 +464,7 @@ func (s *session) onOpened(e opened) {
 	}
 	e.stream.link = e.link
 	s.b.shared.setHeld(e.stream.localID, Holder{}, false)
-	s.control(streamReady(e.id))
+	s.control(wire.StreamReady(e.id))
 	s.work.Go(func() { s.forward(e) })
 }
 

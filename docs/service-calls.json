@@ -9,9 +9,7 @@
     "hive-agent-writes": "Hive POST /v1/agents and PUT /v1/agents/{id}/roles: the requests.",
     "hive-preferences": "Hive /v1/me/preferences: list, get, patch and reset.",
     "network-settings": "The proxy settings the app sends to Flow (PUT /v1/agent-network, typed as flow.v1.AgentNetwork) and, as the same body, to Combine (PUT /api/v1/network, no type yet).",
-    "nexus-device-tunnel": "Nexus WS /v1/remote-devices/connect: the control frames.",
-    "sudo-approval-by-hand": "The desktop's side of remote sudo approvals writes and reads flow.v1 and scope.v1 bodies with types of its own (go/scope/internal/sudoapproval/messages.go), not the generated ones.",
-    "nexus-lease-by-hand": "Lending a phone writes nexus.v1's lease requests with types of its own (go/scope/internal/devicebridge/lending.go)."
+    "sudo-approval-by-hand": "The desktop's side of remote sudo approvals writes and reads flow.v1 and scope.v1 bodies with types of its own (go/scope/internal/sudoapproval/messages.go), not the generated ones."
   },
   "calls": [
     {"file": "android/app/src/main/java/com/workfort/app/FlowApprovals.kt", "call": "send: newCall(request)", "none": "Kotlin has no generated types. RemoteApprovalTest.kt tests SearchWorkItemsResponse, WorkItem, WorkItemAttachment, ApproveWorkItemRequest, RejectWorkItemRequest and UpdateWorkItemRequest."},
@@ -24,10 +22,10 @@
     {"file": "go/scope/cmd/scope-desktop/forts.go", "call": "Dial: .Dial(ctx, service, path)", "none": "Passes requests and answers through unchanged."},
     {"file": "go/scope/internal/desktop/update/release.go", "call": "fetch: .Do(req)", "none": "GitHub's release API."},
     {"file": "go/scope/internal/devicebridge/lending.go", "call": "call: .Call(ctx, nexus, method)", "none": "Helper: its callers are listed on their own."},
-    {"file": "go/scope/internal/devicebridge/lending.go", "call": "Lend: .call(ctx, http.MethodPost, path)", "gap": "nexus-lease-by-hand"},
-    {"file": "go/scope/internal/devicebridge/lending.go", "call": "Extend: .call(ctx, http.MethodPatch, path)", "gap": "nexus-lease-by-hand"},
+    {"file": "go/scope/internal/devicebridge/lending.go", "call": "Lend: .call(ctx, http.MethodPost, path)", "types": ["LeaseRemoteDeviceRequest@go/scope/internal/wire/devices.go"]},
+    {"file": "go/scope/internal/devicebridge/lending.go", "call": "Extend: .call(ctx, http.MethodPatch, path)", "types": ["ExtendRemoteDeviceLeaseRequest@go/scope/internal/wire/devices.go"]},
     {"file": "go/scope/internal/devicebridge/lending.go", "call": "TakeBack: .call(ctx, http.MethodDelete, path)", "none": "DELETE without a body; answers 204."},
-    {"file": "go/scope/internal/devicebridge/tunnel.go", "call": "supervise: .Dial(dialing, nexus, connectPath)", "gap": "nexus-device-tunnel"},
+    {"file": "go/scope/internal/devicebridge/tunnel.go", "call": "supervise: .Dial(dialing, nexus, connectPath)", "types": ["RegisterRemoteDevicesFrame@go/scope/internal/wire/devices.go", "RemoteDevicesRegisteredFrame@go/scope/internal/wire/devices.go", "RemoteDeviceLeaseUpdatedFrame@go/scope/internal/wire/devices.go", "RemoteDeviceStreamOpenFrame@go/scope/internal/wire/devices.go", "RemoteDeviceStreamReadyFrame@go/scope/internal/wire/devices.go", "RemoteDeviceStreamCloseFrame@go/scope/internal/wire/devices.go", "RemoteDeviceTunnelErrorFrame@go/scope/internal/wire/devices.go"]},
     {"file": "go/scope/internal/discovery/discovery.go", "call": "catalog: .get(ctx, base+\"/api/services\", token)", "types": ["ServiceList@go/scope/internal/wire/wire.go"]},
     {"file": "go/scope/internal/discovery/discovery.go", "call": "get: .Do(req)", "none": "Helper: its callers are listed on their own."},
     {"file": "go/scope/internal/discovery/discovery.go", "call": "probeAll: .get(ctx, base+\"/ui/health\", \"\")", "types": ["ServiceManifest@go/scope/internal/wire/wire.go"]},

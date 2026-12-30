@@ -64,6 +64,9 @@ internal class FakeRelay(private val clock: () -> Long) : FakeService() {
     var generation = 0
     private var next = 0
 
+    /** What a revocation is answered with. Only a success revokes. */
+    var revokeStatus = 204
+
     /** Pushes that wait for delivery: provider token and data. */
     val pushes: MutableList<Pair<String, Map<String, String>>> = Collections.synchronizedList(mutableListOf())
 
@@ -102,8 +105,8 @@ internal class FakeRelay(private val clock: () -> Long) : FakeService() {
                 json(JSONObject().put("registration_id", g.id).put("generation", 1).put("wake_token", "wake-token-$next").put("expires_at", time(g.expiresAt)), 201)
             }
             "/v1/registrations/revoke" -> {
-                grants.values.filter { it.id == body.getString("registration_id") }.forEach { it.revoked = true }
-                status(204)
+                if (revokeStatus in 200..299) grants.values.filter { it.id == body.getString("registration_id") }.forEach { it.revoked = true }
+                status(revokeStatus)
             }
             else -> status(404)
         }
@@ -633,6 +636,51 @@ class PushWakesTest {
         assertEquals(emptyList<PushCleanup>(), accounts.cleanups())
         assertFalse("the token kept for this is gone", "session-two" in disk.text!!)
         assertEquals(1, one.registrations.size)
+    }
+
+    @Test
+    fun `a relay that answers 503 to a revocation is asked again until it succeeds`() {
+        bothEnrolled()
+        val r = route(second)
+        val revoke = "POST /v1/registrations/revoke"
+        assertFalse(phone.disconnecting())
+        relay.revokeStatus = 503
+        accounts.signOut(second)
+        assertTrue(phone.disconnecting())
+        repeat(2) {
+            phone.reconcile()
+            assertEquals("once each time", listOf(revoke), relay.take().filter { it == revoke })
+            assertTrue(accounts.cleanups().single().let { it.route == r && !it.relayDone && it.fortDone })
+            assertTrue(phone.disconnecting())
+        }
+        assertFalse(relay.grants.values.single { it.id == r }.revoked)
+        assertNotNull("still enrolled, or it couldn't revoke", accounts.device())
+
+        restart()
+        assertTrue("also after the app ended", phone.disconnecting())
+        relay.revokeStatus = 200
+        phone.reconcile()
+        assertEquals(listOf(revoke), relay.take().filter { it == revoke })
+        assertTrue(relay.grants.values.single { it.id == r }.revoked)
+        assertEquals(emptyList<PushCleanup>(), accounts.cleanups())
+        assertFalse(phone.disconnecting())
+        phone.reconcile()
+        assertEquals("done", emptyList<String>(), relay.take())
+        assertEquals("the other fort keeps its grant", 1, one.registrations.size)
+    }
+
+    @Test
+    fun `nothing is pending that can't be read or has expired`() {
+        bothEnrolled()
+        relay.revokeStatus = 503
+        accounts.signOut(second)
+        disk.locked = true
+        restart()
+        assertFalse(phone.disconnecting())
+        disk.locked = false
+        assertTrue(phone.disconnecting())
+        now += PushWakes.TTL_SECONDS * 1000 + 1
+        assertFalse(phone.disconnecting())
     }
 
     @Test

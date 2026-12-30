@@ -6,7 +6,7 @@ import {
   granteeInfo, granteeKey, grantsCaption, knowsGrantee, learnNames, loadAgentGrantees, loadGrants, loadTeamGrantees, MAX_GRANTS, saveGrants,
   type Grantee, type GranteeInfo,
 } from '../lib/device-grants';
-import { findTargets } from '../lib/lending';
+import { findTargets, nounOf } from '../lib/lending';
 import type { DeviceBridgeDevice } from '../lib/mobile';
 import { addToast } from '../stores/toasts';
 import { Frame, reason } from './lend-dialog';
@@ -119,7 +119,7 @@ export const DeviceAccessDialog: Component<{
     return n === 1 ? `1 ${one}` : `${n} ${many}`;
   };
   const summary = () => {
-    if (clears()) return 'Saving removes all access: only you will be able to use this phone, or lend it.';
+    if (clears()) return `Saving removes all access: only you will be able to use this ${nounOf(props.device)}, or lend it.`;
     if (!changed()) return full() ? `This list is full: it can have ${MAX_GRANTS} agents and teams.` : 'No changes yet.';
     const parts = [added() ? `${added()} to add` : '', removed() ? `${removed()} to remove` : ''].filter(Boolean).join(', ');
     return `${parts}. Nothing changes until you save.${full() ? ` The list is full (${MAX_GRANTS}).` : ''}`;
@@ -154,14 +154,14 @@ export const DeviceAccessDialog: Component<{
       </>}
     >
       <p class="lend-dialog__quiet">
-        These agents and teams can use the phone on their own whenever you share it, until you remove them. To give it to one agent for a
+        These agents and teams can use the {nounOf(props.device)} on their own whenever you share it, until you remove them. To give it to one agent for a
         limited time, use “Lend to…” instead.
       </p>
       <Show when={failure()}>
-        <div role="alert" data-access-failed><Banner color="error">Could not load who can use this phone. {failure()}</Banner></div>
+        <div role="alert" data-access-failed><Banner color="error">Could not load who can use this {nounOf(props.device)}. {failure()}</Banner></div>
         <div><Button size="sm" onPress={loadSaved}>Try again</Button></div>
       </Show>
-      <Show when={saved().state === 'loading'}><p class="lend-dialog__quiet" aria-live="polite">Loading who can use this phone…</p></Show>
+      <Show when={saved().state === 'loading'}><p class="lend-dialog__quiet" aria-live="polite">Loading who can use this {nounOf(props.device)}…</p></Show>
       <Show when={saved().state === 'ready'}>
         <div class="lend-dialog__group">
           <div class="device-access__heading">
@@ -247,7 +247,7 @@ export const DeviceAccessRow: Component<{ device: DeviceBridgeDevice; active: bo
     if (!props.signedIn) return 'Sign in to the fort to see and change them.';
     const g = grants();
     if (g.state === 'loading') return 'Loading…';
-    return g.state === 'failed' ? `Could not load them. ${g.message}` : grantsCaption(g.value);
+    return g.state === 'failed' ? `Could not load them. ${g.message}` : grantsCaption(g.value, props.device);
   };
   const none = () => { const g = grants(); return g.state === 'ready' && !g.value.length; };
 

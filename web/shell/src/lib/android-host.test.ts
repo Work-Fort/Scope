@@ -4,7 +4,7 @@ import { FakeHost } from './host.fixture';
 
 const ANDROID = [
   'android_state', 'android_open_custom_tab', 'android_sudo_open', 'android_notification_preferences_set',
-  'android_sounds_set', 'android_back_intercept',
+  'android_sounds_set', 'android_back_intercept', 'android_push_retry',
 ];
 const phone = {
   status: { isAndroid: true, running: true, connected: true },
