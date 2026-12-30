@@ -6,8 +6,8 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Wake-only push: enrolls this phone at the relay, gives each fort a grant of its own, and
- * reads the notifications from a fort after a wake. A push has no content, so nothing in it is
+ * Wake-only push: enrolls this phone at the relay, gives Sharkfin and Flow of each fort a grant of
+ * their own, and reads the notifications from the one that a wake is for. A push has no content, so nothing in it is
  * ever shown, and a route that isn't stored here leads to no request at all.
  *
  * Without Android and Firebase, so JVM tests cover it. The Google Play build connects it
@@ -21,6 +21,14 @@ class PushWakes(
     private val deviceLabel: String,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    /** Where a service of a fort is, and what it takes. Without a [url] the fort has none. */
+    class Access(val url: String?, val token: String = "", val earlier: ReplayState? = null) {
+        override fun toString() = "Access"
+    }
+
+    /** What this phone hears of one fort while the app is closed. */
+    class Coverage(val account: FortAccount, val chat: Boolean, val approvals: Boolean)
+
     interface Host {
         /** The provider's token for this installation, or `null` when there is none now. */
         fun providerToken(): String?
@@ -32,6 +40,15 @@ class PushWakes(
         fun show(account: FortAccount, item: NotificationPage.Item<IncomingFrame.Message>): Boolean
 
         fun dismiss(account: FortAccount, item: NotificationPage.Item<IncomingFrame.Dismiss>)
+
+        /** Where [service] of [account]'s fort is, or `null` when that isn't known now. */
+        fun access(account: FortAccount, service: String): Access?
+
+        /**
+         * [account]'s service answered, and its notifications are handled next. Brings up to date all
+         * that waits there, as one wake can stand for several. `false`: not everything.
+         */
+        fun refresh(account: FortAccount): Boolean
 
         /** [text] never has a token, a route, an address or a message. */
         fun log(text: String)
@@ -55,6 +72,12 @@ class PushWakes(
 
     @Volatile private var fetchAll = false
     private val fetching = ConcurrentHashMap<FortAccountKey, Any>()
+
+    /** Accounts whose session was refused in the last fetch: a wake leads to nothing there. */
+    private val refused: MutableSet<FortAccountKey> = ConcurrentHashMap.newKeySet()
+
+    /** When to ask for a fort's service again, by sign-in. */
+    private val askAt = ConcurrentHashMap<Pair<FortAccountKey, Long>, Long>()
 
     /** Guards the calls that change registrations: enrollment, grants and their cleanup. */
     private val managing = Any()
@@ -128,11 +151,12 @@ class PushWakes(
     /** Reads what is new for one account, from its own fort only. `false`: not everything. */
     fun fetch(key: FortAccountKey): Boolean = synchronized(fetching.getOrPut(key) { Any() }) {
         val done = try {
-            fetchPages(key)
+            fetchPages(key).also { refused.remove(key) }
         } catch (e: PushRefused) {
             host.log("notifications refused: ${e.message}")
-            // Signed out there: only a new sign-in helps.
-            e.status == 401
+            if (e.status == 401 || e.status == 403) refused.add(key)
+            // Signed out there: only a new sign-in helps. Flow's token runs out all the time, so there it may come right.
+            e.status == 401 && key.isSignIn
         } catch (e: IOException) {
             host.log("notifications not fetched: ${e.javaClass.simpleName}")
             false
@@ -144,8 +168,11 @@ class PushWakes(
     private fun fetchPages(key: FortAccountKey): Boolean {
         val until = clock() + FETCH_LIMIT_MS
         val session = Session(key)
+        var fresh: Boolean? = null
         repeat(MAX_PAGES) {
             val (ticket, page) = session.ask { ticket -> ticket to forts.notifications(ticket, PAGE) } ?: return true
+            // After the first page, so that it knows of all that this page is about.
+            val upToDate = fresh ?: host.refresh(accounts.get(key)?.takeIf { it.login == ticket.login } ?: return true).also { fresh = it }
             when (accounts.fromPage(ticket, page, host::dismiss, host::show)) {
                 // The answer was too late for its sign-in or epoch. What counts now may still be unread.
                 FortAccounts.PageResult.DROPPED -> return readable { accounts.get(key) } == null
@@ -153,7 +180,7 @@ class PushWakes(
                 FortAccounts.PageResult.APPLIED -> Unit
             }
             val moved = page.resyncRequired || page.nextCursor > ticket.cursor
-            if (!page.hasMore || !moved) return true
+            if (!page.hasMore || !moved) return upToDate
             if (clock() >= until) return false
         }
         return false
@@ -188,6 +215,7 @@ class PushWakes(
     fun reconcile(fetch: Boolean = false) {
         if (fetch) fetchAll = true
         try {
+            findServices()
             synchronized(managing) {
                 val tried = cleanUp(emptySet())
                 enroll()
@@ -213,6 +241,43 @@ class PushWakes(
         false // before the first unlock
     }
 
+    /** The forts that this phone is signed in to, and what of them can wake it. Empty before the first unlock. */
+    fun coverage(): List<Coverage> = try {
+        accounts.signedIn().filter { it.key.isSignIn }.map { a ->
+            Coverage(a, covered(a.key), FLOW in a.without || covered(a.key.at(FLOW)))
+        }
+    } catch (_: IOException) {
+        emptyList()
+    }
+
+    /** Only with a grant that the fort has, at a relay that knows this phone's current token. */
+    private fun covered(key: FortAccountKey): Boolean {
+        val account = accounts.get(key) ?: return false
+        return accounts.device() != null && accounts.proof() == null && key !in refused &&
+            account.routes.any { it.confirmed && it.expiresAt > clock() }
+    }
+
+    /** Finds Flow of each fort. It has its own key, grants and cursor, and needs no Sharkfin to wake this phone. */
+    private fun findServices() {
+        for (owner in readable { accounts.signedIn() }.filter { it.key.isSignIn }) {
+            val key = owner.key.at(FLOW)
+            val asked = key to owner.login
+            if (clock() < (askAt[asked] ?: 0L)) continue
+            val access = host.access(owner, FLOW)
+            val url = access?.url
+            askAt[asked] = clock() + when {
+                access == null -> SOON_MS
+                url == null -> RETRY_MS
+                else -> CHECK_MS
+            }
+            when {
+                access == null -> Unit
+                url == null -> accounts.withoutService(owner, FLOW)
+                else -> accounts.signInService(owner, FLOW, url, access.token, access.earlier)
+            }
+        }
+    }
+
     /** Tells the relay and the forts of grants that aren't used any more. Each on its own. */
     private fun cleanUp(except: Set<String>): Set<String> {
         val all = readable { accounts.cleanups() }.filter { it.route !in except }
@@ -220,7 +285,7 @@ class PushWakes(
             val device = accounts.device()
             val relayDone = old.relayDone || device == null || attempt { relay.revokeRegistration(device.credential, old.route) }
             val token = old.sessionToken
-            val fortDone = old.fortDone || token == null || attempt { forts.unregister(old.serverUrl, token, old.route) }
+            val fortDone = old.fortDone || token == null || attempt { forts.unregister(old.serverUrl, token, old.route, old.service) }
             accounts.cleaned(old.route, relayDone, fortDone, clock())
         }
         return all.map { it.route }.toSet()
@@ -289,11 +354,14 @@ class PushWakes(
     private fun sender(account: FortAccount): PushSender? {
         val now = clock()
         val route = account.routes.firstOrNull { it.confirmed }
-        val stale = route == null || route.expiresAt - now < RENEW_BEFORE_MS || route.session != sha256(account.sessionToken!!)
+        var stale = route == null || route.expiresAt - now < RENEW_BEFORE_MS || route.session != session(account)
         if (now < (retryAt[account.key] ?: 0L)) return null
         if (!stale && now - (checkedAt[account.key] ?: 0L) < CHECK_MS) return null
         val sender = try {
-            Session(account.key).ask { forts.sender(it.serverUrl, it.sessionToken) }
+            Session(account.key).ask {
+                if (!stale && route != null && !registered(it, route.id)) stale = true
+                forts.sender(it.serverUrl, it.sessionToken, it.key.service)
+            }
         } catch (e: IOException) {
             host.log("fort not asked for its key: ${e.message?.takeIf { _ -> e is PushRefused } ?: e.javaClass.simpleName}")
             return null
@@ -307,6 +375,17 @@ class PushWakes(
         checkedAt[account.key] = now
         return sender.takeIf { stale || it.keyId != route?.senderKeyId }
     }
+
+    /** `true` also when a fort can't tell. */
+    private fun registered(t: ReplayTicket, route: String): Boolean = try {
+        forts.registered(t.serverUrl, t.sessionToken, route, t.key.service)
+    } catch (e: PushRefused) {
+        if (e.status == 401) throw e
+        true
+    }
+
+    /** Sharkfin's registrations end with their session. Flow's are the user's, whose token changes all the time. */
+    private fun session(account: FortAccount): String = if (account.key.isSignIn) sha256(account.sessionToken!!) else ""
 
     /**
      * Relay first, then the fort, and only then the earlier grant goes. Returns how long to
@@ -328,10 +407,10 @@ class PushWakes(
             host.log("no grant: ${e.javaClass.simpleName}")
             return SOON_MS
         }
-        val route = PushRoute(grant.id, grant.generation, grant.expiresAt, sender.keyId, sha256(account.sessionToken!!))
+        val route = PushRoute(grant.id, grant.generation, grant.expiresAt, sender.keyId, session(account))
         if (!accounts.addRoute(account, route)) return 0 // signed out; it is up for cleanup
         try {
-            forts.register(account.serverUrl, account.sessionToken, grant, deviceLabel)
+            forts.register(account.serverUrl, account.sessionToken!!, grant, deviceLabel, key.service)
         } catch (e: IOException) {
             // It may have arrived all the same, so the cleanup asks the fort as well.
             host.log("fort didn't take the grant: ${(e as? PushRefused)?.message ?: e.javaClass.simpleName}")
@@ -352,6 +431,7 @@ class PushWakes(
     }
 
     companion object {
+        private const val FLOW = SudoApprovals.FLOW
         private const val PAGE = 50
         private const val MAX_PAGES = 5
 

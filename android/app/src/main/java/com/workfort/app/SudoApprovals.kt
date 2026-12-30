@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.Base64
 import android.util.Log
@@ -26,6 +27,7 @@ import org.json.JSONObject
 import java.security.GeneralSecurityException
 import java.security.ProviderException
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -48,6 +50,12 @@ object SudoApprovals {
     private const val TOKEN_WAIT_MS = 15_000L
     private const val REFRESH_MIN_MS = 30_000L
     private const val WAKE_MS = 60_000L
+
+    /** A receiver has 10 seconds in all, and a push not many more. */
+    private const val ANSWER_TOKEN_WAIT_MS = 5_000L
+
+    private const val PREFS = "workfort_sudo"
+    private const val KEY_TOLD = "told"
 
     private val requests = SudoRequests()
     private val jobs = FixedJobs()
@@ -114,6 +122,21 @@ object SudoApprovals {
         }
     }
 
+    /** [sync] for a push: Android may stop the app as soon as this returns. `false`: not all of it was read in [waitMs]. */
+    fun syncNow(context: Context, waitMs: Long): Boolean {
+        val app = context.applicationContext
+        val done = CountDownLatch(1)
+        run(app) {
+            try {
+                retries = 0
+                look(app)
+            } finally {
+                done.countDown()
+            }
+        }
+        return done.await(waitMs, TimeUnit.MILLISECONDS) && lastCompleteMs != 0L
+    }
+
     /** For the regular heartbeat: catches what no notification told. */
     fun syncIfStale(context: Context) {
         if (lastCompleteMs == 0L || SystemClock.elapsedRealtime() - lastCompleteMs > STALE_MS) sync(context)
@@ -145,13 +168,15 @@ object SudoApprovals {
         val store = SecureSessionStore(app)
         if (store.mainFort() != of) throw OtherFort()
         if (store.load() == null) return null
-        val service = store.loadNotificationServices().firstOrNull { it.name == FLOW }
+        val service = store.loadNotificationServices().firstOrNull { it.name == FLOW }?.baseUrl
+            // It didn't answer when the services were read. It can have woken this phone since.
+            ?: store.flowTicket()?.takeIf { it.key.fort == of }?.serverUrl
         val token = store.loadOidcToken()
         // Again: the user may have changed forts between these.
         if (store.mainFort() != of) throw OtherFort()
         if (service == null) return null
         if (token == null) throw FlowStatus(401)
-        return FlowApprovals(client, service.baseUrl, token, of) { Base64.encodeToString(it, Base64.NO_WRAP) }
+        return FlowApprovals(client, service, token, of) { Base64.encodeToString(it, Base64.NO_WRAP) }
     }
 
     /** The fort that the app shows now. What another one asked is no longer offered here. On [worker] only. */
@@ -199,8 +224,19 @@ object SudoApprovals {
             if ((e as? FlowStatus)?.status == 401) refreshToken()
             null
         }
-        if (change != null && change.any) {
-            post(app, alert = change.added.isNotEmpty())
+        if (change != null) {
+            val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val told = prefs.getStringSet(KEY_TOLD, null).orEmpty()
+            // A restart of the phone empties the tray.
+            val tray = "${Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0)}\n$of"
+            // Android stops the app between two pushes: what it alerted for before is not new after that.
+            val alert = if (StorePush.AVAILABLE) SudoTold.isNew(told, tray, change.added.map { it.key }) else change.added.isNotEmpty()
+            // Without any left, the tray may still have one from before the app was stopped.
+            if (change.any || (complete && requests.count == 0)) post(app, alert)
+            val now = SudoTold.after(told, tray, requests.all().map { it.key }, complete)
+            if (StorePush.AVAILABLE && now != told) prefs.edit().putStringSet(KEY_TOLD, now).apply()
+        } else if (complete) {
+            post(app, alert = false) // signed out, or no Flow
         }
         if (change?.any == true || before != connected) changed()
         if (complete) {
@@ -230,6 +266,24 @@ object SudoApprovals {
      */
     fun answer(context: Context, key: String, approve: Boolean, done: () -> Unit = {}) {
         val app = context.applicationContext
+        if (lastCompleteMs == 0L && requests.get(key) == null) {
+            // From the tray, and the app was stopped since. The key has the hash of the request, so
+            // what is read again and signed is what the user saw.
+            run(app) {
+                try {
+                    val old = SecureSessionStore(app).loadOidcToken()
+                    look(app)
+                    if (!connected && newToken(app, old, ANSWER_TOKEN_WAIT_MS)) look(app)
+                } finally {
+                    answerOpen(app, key, approve, done)
+                }
+            }
+            return
+        }
+        answerOpen(app, key, approve, done)
+    }
+
+    private fun answerOpen(app: Context, key: String, approve: Boolean, done: () -> Unit) {
         val remote = requests.answer(key, System.currentTimeMillis(), approve)
         if (remote == null) {
             done()
@@ -310,8 +364,8 @@ object SudoApprovals {
     }
 
     /** Asks the shell for another token than [old], and waits a moment for it. */
-    private fun newToken(app: Context, old: String?): Boolean {
-        val until = SystemClock.elapsedRealtime() + TOKEN_WAIT_MS
+    private fun newToken(app: Context, old: String?, waitMs: Long = TOKEN_WAIT_MS): Boolean {
+        val until = SystemClock.elapsedRealtime() + waitMs
         synchronized(authLock) {
             if (!MainActivity.requestNotificationAuthRefresh(FLOW)) return false
             while (true) {
@@ -416,6 +470,20 @@ object SudoApprovals {
             // Not from the lock screen without unlocking.
             .setAuthenticationRequired(true)
             .build()
+    }
+}
+
+/** Which requests the user was alerted for, kept while the app is stopped. No Android here, so JVM tests cover it. */
+object SudoTold {
+    private fun id(tray: String, key: String) = "$tray\n$key"
+
+    /** [tray] names a fort, and the start of the phone since when the tray has kept what was in it. */
+    fun isNew(told: Set<String>, tray: String, added: List<String>): Boolean = added.any { id(tray, it) !in told }
+
+    /** [open] are the ones that wait now. Unless that is [complete], the earlier ones may wait, too. */
+    fun after(told: Set<String>, tray: String, open: List<String>, complete: Boolean): Set<String> {
+        val now = open.map { id(tray, it) }.toSet()
+        return if (complete) now else told + now
     }
 }
 

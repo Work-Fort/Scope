@@ -146,7 +146,7 @@ func (a *Android) Call(method string, args []byte) (any, error) {
 	case "bootstrap":
 		return h.Bootstrap(), nil
 	case "notification_auth":
-		auth, err := h.NotificationAuth(ctx, in.Refused)
+		auth, err := h.NotificationAuth(ctx, in.Fort, in.Refused)
 		if auth == nil {
 			return nil, err
 		}

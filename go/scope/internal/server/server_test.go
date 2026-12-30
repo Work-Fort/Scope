@@ -212,3 +212,25 @@ func TestMetricsAddr(t *testing.T) {
 		}
 	}
 }
+
+// TestServiceNames: a service that is down isn't taken for one that the fort doesn't have.
+func TestServiceNames(t *testing.T) {
+	_, _, s := setup(t)
+	ctx, path, project := context.Background(), "/v1/notifications/subscribe", "prj_1"
+	up := domain.TrackedService{Name: "flow", BaseURL: "https://fort.example/flow", FromPylon: true, Connected: true, NotificationPath: &path}
+	down, hosted := up, up
+	down.Connected, down.NotificationPath = false, nil // it said neither
+	hosted.Name, hosted.ProjectID = "app", &project
+	for _, c := range []struct {
+		flow    domain.TrackedService
+		streams int
+	}{{up, 1}, {down, 0}} {
+		s.state(s.main()).Set([]domain.TrackedService{c.flow, hosted})
+		if got := s.NotificationServices(ctx, s.main()); got == nil || len(got) != c.streams {
+			t.Errorf("streams: %v", got)
+		}
+		if got := s.ServiceNames(ctx, s.main()); len(got) != 1 || got[0] != "flow" {
+			t.Errorf("names: %v", got)
+		}
+	}
+}

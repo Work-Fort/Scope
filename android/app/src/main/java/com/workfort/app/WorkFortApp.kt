@@ -9,6 +9,7 @@ class WorkFortApp : Application() {
         instance = this
         // For the notification service too, which runs without the activity after a restart.
         GoHost.launch(this)
+        NotificationConnection.watch(this)
         StorePush.start(this)
     }
 

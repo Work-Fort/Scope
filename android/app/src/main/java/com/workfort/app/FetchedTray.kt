@@ -23,10 +23,24 @@ object FetchedTray {
     private const val EXTRA_CHANNEL = "workfort.fetched.channel"
     private const val EXTRA_CHANNEL_UUID = "workfort.fetched.channel_uuid"
 
-    private fun tag(key: FortAccountKey) = "fetched:${key.fort}\n${key.account}"
+    /** Only on what [SharkfinNotificationService] posted, which has no tag. */
+    private const val EXTRA_SOURCE = "workfort.fetched.source"
+
+    private fun tag(key: FortAccountKey) = "fetched:${key.fort}\n${key.account}" + if (key.isSignIn) "" else "\n${key.service}"
+
+    /** Goes with a notification of [SharkfinNotificationService], so that [dismiss] finds it when that no longer runs. */
+    fun mark(fort: String, service: String, msg: IncomingFrame.Message) = extras(msg).apply {
+        putString(EXTRA_SOURCE, FortNotificationStreams.source(fort, service))
+    }
+
+    private fun extras(msg: IncomingFrame.Message) = Bundle().apply {
+        putLong(EXTRA_MESSAGE_ID, msg.id)
+        putString(EXTRA_CHANNEL, msg.channel)
+        putString(EXTRA_CHANNEL_UUID, msg.channelUuid)
+    }
 
     fun show(context: Context, account: FortAccount, msg: IncomingFrame.Message) {
-        if (account.main && SharkfinNotificationService.showFetched(account.key.fort, msg)) return
+        if (account.main && SharkfinNotificationService.showFetched(account.key.fort, account.key.service, msg)) return
         val tier = NotificationProtocol.tier(msg)
         val critical = tier == NotificationTier.CRITICAL
         if (NotificationPreferencesStore(context).suppressionReasonNow(critical) != null) return
@@ -41,10 +55,10 @@ object FetchedTray {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             action = Intent.ACTION_VIEW
             // The shell changes to that fort first.
-            val route = FortNotificationStreams.inFort(account.key.fort, NotificationProtocol.buildDeepLinkRoute(msg))
+            val route = FortNotificationStreams.inFort(account.key.fort, FortNotificationStreams.routeFor(account.key.service, msg))
             data = Uri.parse("workfort://open?route=${Uri.encode(route)}")
         }
-        val id = FortNotificationStreams.notificationId(FortNotificationStreams.SHARKFIN, msg.id) ?: return
+        val id = FortNotificationStreams.notificationId(account.key.service, msg.id) ?: return
         val tag = tag(account.key)
         val builder = NotificationCompat.Builder(
             context,
@@ -68,13 +82,7 @@ object FetchedTray {
                 },
             )
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .addExtras(
-                Bundle().apply {
-                    putLong(EXTRA_MESSAGE_ID, msg.id)
-                    putString(EXTRA_CHANNEL, msg.channel)
-                    putString(EXTRA_CHANNEL_UUID, msg.channelUuid)
-                },
-            )
+            .addExtras(extras(msg))
         builder.setSubText(account.label.ifBlank { account.key.fort })
         if (!msg.body.isNullOrEmpty()) {
             builder.setContentText(msg.body).setStyle(NotificationCompat.BigTextStyle().bigText(msg.body))
@@ -99,8 +107,11 @@ object FetchedTray {
         } catch (_: RuntimeException) {
             return
         }
+        val source = FortNotificationStreams.source(key.fort, key.service)
         for (n in shown) {
-            if (n.tag == tag && which(n.notification.extras)) NotificationManagerCompat.from(context).cancel(tag, n.id)
+            val extras = n.notification.extras
+            val own = if (n.tag == null) extras.getString(EXTRA_SOURCE) == source else n.tag == tag
+            if (own && which(extras)) NotificationManagerCompat.from(context).cancel(n.tag, n.id)
         }
     }
 }

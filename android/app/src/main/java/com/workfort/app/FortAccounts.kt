@@ -5,11 +5,18 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
-/** One user at one fort. The same person at two forts is two of them. */
-data class FortAccountKey(val fort: String, val account: String)
+/**
+ * One user at one service of one fort. The same person at two forts is two of them. Sharkfin's is
+ * the sign-in itself; another service with wakes of its own (Flow) has one beside it, which ends with it.
+ */
+data class FortAccountKey(val fort: String, val account: String, val service: String = FortNotificationStreams.SHARKFIN) {
+    val isSignIn get() = service == FortNotificationStreams.SHARKFIN
+
+    fun at(service: String) = copy(service = service)
+}
 
 /**
- * How far this phone has read Sharkfin's notifications for one account.
+ * How far this phone has read a service's notifications for one account.
  *
  * [cursor] is `since` of the WebSocket and of `GET /api/v1/me/notifications`; -1 until the
  * fort said where to start. [held] were handled above it ([ReplayCursorHold]). [cutoffs] are
@@ -29,7 +36,7 @@ data class PushRoute(
     val generation: Long,
     val expiresAt: Long,
     val senderKeyId: String,
-    /** Hash of the session it was given to the fort with: Sharkfin sends nothing once that has ended. */
+    /** Hash of the session it was given to the fort with: Sharkfin sends nothing once that has ended. "" at others. */
     val session: String,
     /** The fort has it. */
     val confirmed: Boolean = false,
@@ -48,6 +55,8 @@ class FortAccount(
     val routes: List<PushRoute> = emptyList(),
     /** What the user calls the fort; "" when it isn't known. */
     val label: String = "",
+    /** Services that could wake this phone and that the fort doesn't have. Only with a sign-in. */
+    val without: Set<String> = emptySet(),
 ) {
     fun copy(
         serverUrl: String = this.serverUrl,
@@ -57,7 +66,8 @@ class FortAccount(
         replay: ReplayState = this.replay,
         routes: List<PushRoute> = this.routes,
         label: String = this.label,
-    ) = FortAccount(key, serverUrl, sessionToken, main, login, replay, routes, label)
+        without: Set<String> = this.without,
+    ) = FortAccount(key, serverUrl, sessionToken, main, login, replay, routes, label, without)
 
     // No generated toString: it would print the token.
     override fun toString() = "FortAccount"
@@ -77,6 +87,8 @@ class PushCleanup(
     val expiresAt: Long,
     val relayDone: Boolean = false,
     val fortDone: Boolean = false,
+    /** Whose registration it is at the fort. */
+    val service: String = FortNotificationStreams.SHARKFIN,
 )
 
 /** What a request or connection was started with. Its answer counts only while that is still so. */
@@ -218,13 +230,13 @@ class FortAccounts(private val vault: Vault) {
     fun label(fort: String): String = signedIn().firstOrNull { it.key.fort == fort }?.label.orEmpty()
 
     /**
-     * [all] are the only accounts signed in now. The routes of every other one are gone when
-     * this returns, whether or not anyone can be reached; [cleanups] has the rest.
+     * [all] are the only accounts signed in now. The routes of every other one, at each service,
+     * are gone when this returns, whether or not anyone can be reached; [cleanups] has the rest.
      */
     fun sync(all: List<SignedIn>) {
         update { old ->
             var s = old
-            for (gone in old.accounts.values.filter { a -> a.sessionToken != null && all.none { it.key == a.key } }) {
+            for (gone in old.accounts.values.filter { a -> a.key.isSignIn && a.sessionToken != null && all.none { it.key == a.key } }) {
                 s = signOut(s, gone.key)
             }
             all.fold(s) { state, one -> signIn(state, one, null) }
@@ -245,6 +257,36 @@ class FortAccounts(private val vault: Vault) {
         update { s -> s.accounts.values.filter { it.main }.fold(s) { state, a -> signOut(state, a.key) } }
     }
 
+    /**
+     * [owner]'s fort has [service] at [url], which takes [token]. [earlier] is taken over when it is
+     * new here. `false` when that sign-in is over: then nothing is stored.
+     */
+    fun signInService(owner: FortAccount, service: String, url: String, token: String, earlier: ReplayState? = null): Boolean {
+        var found = false
+        update { s ->
+            val now = s.accounts[owner.key]?.takeIf { it.login == owner.login && it.sessionToken != null } ?: return@update s
+            found = true
+            val known = if (service in now.without) s.copy(accounts = s.accounts + (now.key to now.copy(without = now.without - service))) else s
+            signIn(known, SignedIn(now.key.at(service), url, token, now.main, now.label), earlier)
+        }
+        return found
+    }
+
+    /**
+     * [owner]'s fort doesn't list [service]. One that was there before stays, as it may only be down:
+     * a service that is really gone wakes nobody.
+     */
+    fun withoutService(owner: FortAccount, service: String) {
+        if (get(owner.key.at(service)) != null) return
+        updateAccount(owner.key, owner.login) { if (service in it.without) it else it.copy(without = it.without + service) }
+    }
+
+    /** The app got a new token for [key], if that is signed in. */
+    fun newToken(key: FortAccountKey, token: String) {
+        val login = get(key)?.login ?: return
+        updateAccount(key, login) { if (it.sessionToken == token) it else it.copy(sessionToken = token) }
+    }
+
     /** The fort refused the session token, and [token] is the one that counts now. */
     fun renewed(ticket: ReplayTicket, token: String): Boolean =
         updateAccount(ticket.key, ticket.login) { it.copy(sessionToken = token) }
@@ -257,7 +299,7 @@ class FortAccounts(private val vault: Vault) {
         var out = s
         // There is one main fort, and one user at a fort.
         for (other in s.accounts.values) {
-            if (other.key == one.key || other.sessionToken == null) continue
+            if (other.key == one.key || other.key.service != one.key.service || other.sessionToken == null) continue
             if (other.key.fort == one.key.fort) {
                 out = signOut(out, other.key)
             } else if (one.main && other.main) {
@@ -267,7 +309,7 @@ class FortAccounts(private val vault: Vault) {
         val account = when {
             known == null -> {
                 // Stored before accounts had an ID: the same sign-in.
-                val unnamed = s.accounts[FortAccountKey(one.key.fort, "")]?.takeIf { it.serverUrl == server }?.replay
+                val unnamed = s.accounts[one.key.copy(account = "")]?.takeIf { it.serverUrl == server }?.replay
                 FortAccount(one.key, server, one.sessionToken, one.main, out.logins + 1, earlier ?: unnamed ?: ReplayState())
             }
             known.serverUrl != server -> {
@@ -278,17 +320,32 @@ class FortAccounts(private val vault: Vault) {
             known.sessionToken == null -> known.copy(sessionToken = one.sessionToken, main = one.main, login = out.logins + 1)
             else -> known.copy(sessionToken = one.sessionToken, main = one.main)
         }
-        return out.copy(accounts = out.accounts + (one.key to account.copy(label = label)), logins = maxOf(out.logins, account.login))
+        val accounts = LinkedHashMap(out.accounts)
+        accounts[one.key] = account.copy(label = label)
+        if (one.key.isSignIn) {
+            // The fort's other services are of the same sign-in.
+            for (a in out.accounts.values) {
+                val same = a.key.fort == one.key.fort && a.key.account == one.key.account && !a.key.isSignIn && a.sessionToken != null
+                if (same) accounts[a.key] = a.copy(main = one.main, label = label)
+                else if (one.main && a.main && a.key != one.key) accounts[a.key] = a.copy(main = false)
+            }
+        }
+        return out.copy(accounts = accounts, logins = maxOf(out.logins, account.login))
     }
 
     private fun signOut(s: State, key: FortAccountKey): State {
+        if (key.isSignIn) {
+            // With all services of the fort, in the same step.
+            val others = s.accounts.values.filter { !it.key.isSignIn && it.sessionToken != null && it.key.at(key.service) == key }
+            if (others.isNotEmpty()) return signOut(others.fold(s) { state, a -> signOut(state, a.key) }, key)
+        }
         val account = s.accounts[key]?.takeIf { it.sessionToken != null } ?: return s
         val parked = account.copy(sessionToken = null, main = false, routes = emptyList())
         val accounts = LinkedHashMap(s.accounts).apply {
             remove(key)
             put(key, parked)
             // Only the last ones to sign out, so that the text stays small.
-            values.filter { it.sessionToken == null }.dropLast(MAX_SIGNED_OUT).forEach { remove(it.key) }
+            values.filter { it.sessionToken == null && it.key.service == key.service }.dropLast(MAX_SIGNED_OUT).forEach { remove(it.key) }
         }
         return s.copy(accounts = accounts, cleanup = s.cleanup + account.routes.map { cleanupOf(account, it) })
     }
@@ -414,7 +471,7 @@ class FortAccounts(private val vault: Vault) {
         return found
     }
 
-    private fun cleanupOf(a: FortAccount, r: PushRoute) = PushCleanup(r.id, a.serverUrl, a.sessionToken, r.expiresAt)
+    private fun cleanupOf(a: FortAccount, r: PushRoute) = PushCleanup(r.id, a.serverUrl, a.sessionToken, r.expiresAt, service = a.key.service)
 
     fun cleanups(): List<PushCleanup> = state().cleanup
 
@@ -423,7 +480,7 @@ class FortAccounts(private val vault: Vault) {
         update { s ->
             s.copy(cleanup = s.cleanup.mapNotNull {
                 if (it.route != route) return@mapNotNull it
-                val next = PushCleanup(it.route, it.serverUrl, it.sessionToken, it.expiresAt, it.relayDone || relay, it.fortDone || fort)
+                val next = PushCleanup(it.route, it.serverUrl, it.sessionToken, it.expiresAt, it.relayDone || relay, it.fortDone || fort, it.service)
                 next.takeUnless { (next.relayDone && next.fortDone) || next.expiresAt <= now }
             })
         }
@@ -450,7 +507,7 @@ class FortAccounts(private val vault: Vault) {
                 accounts = s.accounts.mapValues { (_, a) -> if (a.routes.isEmpty()) a else a.copy(routes = emptyList()) },
                 device = null,
                 proof = null,
-                cleanup = (s.cleanup + gone).map { PushCleanup(it.route, it.serverUrl, it.sessionToken, it.expiresAt, true, it.fortDone) },
+                cleanup = (s.cleanup + gone).map { PushCleanup(it.route, it.serverUrl, it.sessionToken, it.expiresAt, true, it.fortDone, it.service) },
             )
         }
     }
@@ -497,14 +554,15 @@ class FortAccounts(private val vault: Vault) {
                         .put("session_token", a.sessionToken).put("main", a.main).put("login", a.login)
                         .put("epoch", a.replay.epoch).put("cursor", a.replay.cursor)
                         .put("held", JSONArray(a.replay.held.toList())).put("cutoffs", cutoffs).put("routes", routes)
-                        .put("label", a.label),
+                        .put("label", a.label).put("service", a.key.service).put("without", JSONArray(a.without.toList())),
                 )
             }
             val cleanup = JSONArray()
             for (c in s.cleanup) {
                 cleanup.put(
                     JSONObject().put("route", c.route).put("server_url", c.serverUrl).put("session_token", c.sessionToken)
-                        .put("expires_at", c.expiresAt).put("relay_done", c.relayDone).put("fort_done", c.fortDone),
+                        .put("expires_at", c.expiresAt).put("relay_done", c.relayDone).put("fort_done", c.fortDone)
+                        .put("service", c.service),
                 )
             }
             val out = JSONObject().put("v", 1).put("logins", s.logins).put("accounts", accounts).put("cleanup", cleanup)
@@ -525,11 +583,15 @@ class FortAccounts(private val vault: Vault) {
 
         private fun JSONObject.text(name: String): String? = if (isNull(name)) null else getString(name)
 
+        /** Earlier versions knew Sharkfin only. */
+        private fun JSONObject.service() = optString("service", FortNotificationStreams.SHARKFIN)
+
         private fun decode(text: String): State {
             val json = JSONObject(text)
             val accounts = LinkedHashMap<FortAccountKey, FortAccount>()
             for (a in json.getJSONArray("accounts").objects()) {
-                val key = FortAccountKey(a.getString("fort"), a.getString("account"))
+                val key = FortAccountKey(a.getString("fort"), a.getString("account"), a.service())
+                val without = a.optJSONArray("without") ?: JSONArray()
                 val held = a.getJSONArray("held")
                 val cutoffs = a.getJSONObject("cutoffs")
                 accounts[key] = FortAccount(
@@ -543,6 +605,7 @@ class FortAccounts(private val vault: Vault) {
                         PushRoute(it.getString("id"), it.getLong("generation"), it.getLong("expires_at"), it.getString("sender_key_id"), it.getString("session"), it.getBoolean("confirmed"))
                     },
                     a.optString("label"),
+                    (0 until without.length()).mapTo(LinkedHashSet()) { without.getString(it) },
                 )
             }
             return State(
@@ -553,7 +616,7 @@ class FortAccounts(private val vault: Vault) {
                     PushProof(it.getBoolean("rotation"), it.getString("handle"), it.getString("token_hash"), it.getLong("expires_at"), it.getInt("tries"))
                 },
                 json.getJSONArray("cleanup").objects().map {
-                    PushCleanup(it.getString("route"), it.getString("server_url"), it.text("session_token"), it.getLong("expires_at"), it.getBoolean("relay_done"), it.getBoolean("fort_done"))
+                    PushCleanup(it.getString("route"), it.getString("server_url"), it.text("session_token"), it.getLong("expires_at"), it.getBoolean("relay_done"), it.getBoolean("fort_done"), it.service())
                 },
             )
         }

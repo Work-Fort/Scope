@@ -120,8 +120,11 @@ class PushRelayClient internal constructor(private val http: OkHttpClient, priva
 /** The key with which a fort signs its wakes. */
 class PushSender(val publicX: String, val keyId: String)
 
-/** `workfort.sharkfin.v1`'s `push_api.proto`, with the user's session at one fort. */
+/** The `push_api.proto` of `workfort.sharkfin.v1` and `workfort.flow.v1`, with the user's session at one fort. */
 class PushFortClient(private val http: OkHttpClient, private val relayOrigin: String = PushRelayClient.ORIGIN) {
+    /** The two differ only in where they are. */
+    private fun api(service: String) = if (service == FortNotificationStreams.SHARKFIN) "api/v1" else "v1"
+
     private fun request(server: String, token: String, path: String, query: HttpUrl.Builder.() -> Unit = {}): Request.Builder {
         val base = server.toHttpUrlOrNull() ?: throw IOException("the fort has no usable address")
         val url = base.newBuilder().addPathSegments(path).apply(query).build()
@@ -129,11 +132,11 @@ class PushFortClient(private val http: OkHttpClient, private val relayOrigin: St
     }
 
     /** `null` when the fort sends no wakes through our relay, or its key can't be used. */
-    fun sender(server: String, token: String): PushSender? {
+    fun sender(server: String, token: String, service: String = FortNotificationStreams.SHARKFIN): PushSender? {
         val info = try {
-            http.ask(request(server, token, "api/v1/push/sender-info").build())
+            http.ask(request(server, token, "${api(service)}/push/sender-info").build())
         } catch (e: PushRefused) {
-            if (e.status == 404) return null // an earlier Sharkfin
+            if (e.status == 404) return null // an earlier version
             throw e
         }
         if (NotificationProtocol.optStringOrNull(info, "relay_origin")?.trimEnd('/') != relayOrigin) return null
@@ -143,19 +146,26 @@ class PushFortClient(private val http: OkHttpClient, private val relayOrigin: St
         return PushSender(x, NotificationProtocol.optStringOrNull(info, "sender_key_id") ?: x)
     }
 
-    fun register(server: String, token: String, grant: PushRelayClient.Grant, label: String) {
+    fun register(server: String, token: String, grant: PushRelayClient.Grant, label: String, service: String = FortNotificationStreams.SHARKFIN) {
         val relay = JSONObject().put("registration_id", grant.id).put("generation", grant.generation)
             .put("wake_token", grant.wakeToken).put("expires_at", grant.expires).put("device_label", label)
-        http.ask(request(server, token, "api/v1/me/push-registrations").post(body(JSONObject().put("relay", relay))).build())
+        http.ask(request(server, token, "${api(service)}/me/push-registrations").post(body(JSONObject().put("relay", relay))).build())
     }
 
-    fun unregister(server: String, token: String, id: String) {
-        http.ask(request(server, token, "api/v1/me/push-registrations") { addPathSegment(id) }.delete().build())
+    /** Whether the fort still has the registration [id]: it drops one that the relay refused for good. */
+    fun registered(server: String, token: String, id: String, service: String): Boolean {
+        val list = http.ask(request(server, token, "${api(service)}/me/push-registrations").build()).optJSONArray("registrations")
+            ?: return false // ProtoJSON leaves out an empty list
+        return (0 until list.length()).any { list.optJSONObject(it)?.optString("registration_id") == id }
+    }
+
+    fun unregister(server: String, token: String, id: String, service: String = FortNotificationStreams.SHARKFIN) {
+        http.ask(request(server, token, "${api(service)}/me/push-registrations") { addPathSegment(id) }.delete().build())
     }
 
     /** Without a cursor the fort only says where to start. */
     fun notifications(ticket: ReplayTicket, limit: Int): NotificationPage {
-        val request = request(ticket.serverUrl, ticket.sessionToken, "api/v1/me/notifications") {
+        val request = request(ticket.serverUrl, ticket.sessionToken, "${api(ticket.key.service)}/me/notifications") {
             addQueryParameter("surface", NotificationProtocol.DEFAULT_SURFACE)
             if (ticket.cursor >= 0) addQueryParameter("since", ticket.cursor.toString())
             addQueryParameter("limit", limit.toString())

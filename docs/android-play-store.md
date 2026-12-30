@@ -137,9 +137,9 @@ over the normal manifest. Other builds keep both permissions.
 | `REQUEST_INSTALL_PACKAGES` | Play allows it only when installing packages is a core function | Tapping a downloaded `.apk` opens the Downloads list; the user installs it from there |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Play accepts it for chat apps only if they can't use Firebase Cloud Messaging (FCM), and Play builds do | "Disable battery optimization" opens Android's list, where the user picks WorkFort |
 
-Don't ask for the battery permission: FCM wakes the app in Doze ([Push](#push)). What has no
-push, such as Flow's notifications and forts that don't use the relay, may be late in Doze
-until the user makes the exemption in the settings.
+Don't ask for the battery permission: FCM wakes the app in Doze ([Push](#push)), for chat and for
+Flow's requests. What has no push, such as other services and forts that don't use the relay, may be
+late in Doze until the user makes the exemption in the settings.
 
 ## Push
 
@@ -172,13 +172,13 @@ description, the effect of an interruption, and a link to a video.
   doesn't describe this service.
 - **Description:** "While the user is signed in, the WorkFort application keeps a
   connection to the user's own WorkFort server (their fort) to receive chat messages,
-  mentions and approval requests, and shows them as notifications. A permanent
-  notification shows the connection. Push messages wake the app for new chat messages
-  where the server supports it. They don't cover approval requests and other services'
-  notifications, or servers that don't use the push service."
+  mentions and approval requests, and shows them as notifications, if that server doesn't
+  use the push service. A permanent notification shows the connection. Where the server
+  uses the push service for chat and approval requests, push messages wake the app and this
+  service doesn't run in the background."
 - **If deferred or interrupted:** "Messages and urgent approval requests arrive late or
   not at all until the user opens the app."
-- **Video:**
+- **Video:** with a fort that doesn't use the push relay, or the service isn't there.
   1. Open the app, sign in, and allow notifications.
   2. Pull down the notification shade: the connection notification is there.
   3. Go to the home screen and lock the phone.
@@ -188,8 +188,8 @@ description, the effect of an interruption, and a link to a video.
 
 > **Risk:** Play describes this type as continuing text messaging between a user's
 > devices, which is narrower than what the service does. If the review refuses it, the
-> alternatives are the `specialUse` type with a written reason, or no service in Play builds:
-> chat messages would still come through [push](#push), approval requests only while the app is open.
+> alternatives are the `specialUse` type with a written reason, or no service in Play builds: chat
+> messages and approval requests would still come through [push](#push), but only from forts that use the relay.
 
 ### `dataSync`: `MediaDownloadService`
 
@@ -222,7 +222,7 @@ permission, a library or a new kind of data.
 | Messages, files and other content | Exchanged with the fort. Downloads are saved to the phone |
 | Notification settings, sounds and read positions | On the device |
 | Push token of this installation (a device ID), only once the user is signed in to a fort that uses the push relay | Sent to `push.wfpn.net`, which passes it to Google's FCM to deliver a push. Never sent to a fort |
-| Push metadata: a random name per fort, the fort's public push key, the network address, and when a fort sends a wake | `push.wfpn.net` and, for the delivery, Google's FCM. No message content, names or fort addresses. The random name, its send-only key and the phone's model go to that fort |
+| Push metadata: a random name for each of a fort's two services that send wakes, their public push keys, the network address, and when a fort sends a wake | `push.wfpn.net` and, for the delivery, Google's FCM. No message content, names or fort addresses. The random name, its send-only key and the phone's model go to that fort |
 
 - **Who runs the server:** the user or their organization chooses the fort. The only server that is built in
   is the push relay, `push.wfpn.net`: the developer receives the push token and metadata above, and
@@ -326,6 +326,9 @@ automated tests.
       requires. Other builds still let people choose HTTP for a self-hosted fort.
 - [ ] **Push on a real phone:** with two forts signed in, a message at each wakes the app and shows the
       right fort's notification. After signing out of one, only the other's still arrive.
+- [ ] **No lasting notification:** with a fort whose Sharkfin and Flow use the relay, there is no connection
+      notification, with the app open or closed. A `sudo` request still arrives with the app closed and
+      Sharkfin stopped, can be approved from the notification, and goes away when it is answered elsewhere.
 - [ ] **Reviewer sign-in:** the reviewer login works on a phone that never had the app
       (see [App access for reviewers](#app-access-for-reviewers)).
 - [ ] **Single sign-on (SSO) registration audit:** go through every sign-in page that the app opens and
