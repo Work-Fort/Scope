@@ -126,7 +126,7 @@ Do not return `503` for a healthy API-only service: Pylon's prober rejects it an
 
 - Scope knows no service's prefixes, icon or slash commands by itself: a service that declares none has none.
 - Only fort-wide services may claim a prefix. When two claim the same one, Scope asks neither, also while one of them is disconnected.
-- Icon keys Scope knows: `gauge`, `git-branch`, `hexagon`, `message-circle`, `network`, `package`, `rocket`, `server`, `shield`, `workflow`. Any other key, or none, shows the generic grid.
+- Icon keys Scope knows: `gauge`, `git-branch`, `hexagon`, `mail`, `message-circle`, `network`, `package`, `rocket`, `server`, `shield`, `workflow`. Any other key, or none, shows the generic grid.
 
 ### Slash commands
 

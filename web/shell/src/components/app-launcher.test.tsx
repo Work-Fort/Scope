@@ -70,6 +70,16 @@ describe('App launcher icons', () => {
     expect(iconOf('Mystery').getAttribute('data-icon')).toBe('workflow');
   });
 
+  it('draws the mail icon for a service that names it', () => {
+    setServices([{ ...service('mystery', 'Mystery'), icon: 'mail' }]);
+    flush();
+    const icon = iconOf('Mystery');
+    expect(icon.getAttribute('data-icon')).toBe('mail');
+    expect(icon.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(icon.querySelectorAll('rect')).toHaveLength(1);
+    expect(icon.querySelectorAll('path')).toHaveLength(1);
+  });
+
   it('draws the package icon for a service that names it', () => {
     setServices([{ ...service('mystery', 'Mystery'), icon: 'package' }]);
     flush();
