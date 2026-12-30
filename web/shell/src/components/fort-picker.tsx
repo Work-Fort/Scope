@@ -96,7 +96,7 @@ const FortPicker: Component = () => {
           <Match when={forts().length > 1}>
             <div class="fort-picker">
               <h2 class="fort-picker__title">Select a Fort</h2>
-              <void-list dividers>
+              <void-list dividers aria-label="Select a Fort">
                 <For each={forts()}>
                   {(fort) => (
                     <void-list-item

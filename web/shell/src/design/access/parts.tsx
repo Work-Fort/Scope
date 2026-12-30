@@ -99,20 +99,19 @@ export const HolderPicker: Component<{
   const from = () => props.from ?? HOLDERS;
   const found = createMemo(() => (query().trim() ? findHolders(query(), from()) : []));
   const chosen = () => HOLDERS.find((h) => h.id === props.value);
+  const hint = () => {
+    if (!query().trim()) return `Type a name to search ${number(from().length)}${props.optional ? '. Optional.' : '.'}`;
+    if (found().length > SHORT) return `${SHORT} of ${number(found().length)} matches. Keep typing to narrow it down.`;
+    return found().length ? undefined : `Nobody matches “${query()}”.`;
+  };
   return (
     <Show
       when={chosen()}
       fallback={
         <div class="holder-picker">
-          <void-field
-            label={props.label}
-            helper={query().trim()
-              ? found().length > SHORT
-                ? `${SHORT} of ${number(found().length)} matches. Keep typing to narrow it down.`
-                : found().length ? undefined : `Nobody matches “${query()}”.`
-              : `Type a name to search ${number(from().length)}${props.optional ? '. Optional.' : '.'}`}
-          >
+          <void-field label={props.label}>
             <void-input type="search" ref={voidOn('void-input', 'void-input', (e) => setQuery(e.detail.value))} />
+            <Show when={hint()}>{(text) => <void-field-helper>{text()}</void-field-helper>}</Show>
           </void-field>
           <Show when={found().length}>
             <void-list aria-label={`Matches for ${query()}`}>

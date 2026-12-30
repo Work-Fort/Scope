@@ -82,6 +82,22 @@ describe('ShellLayout mobile sidebar', () => {
     expect(back).not.toHaveBeenCalled();
   });
 
+  it('closes when an interactive list row in it is pressed', async () => {
+    stubViewport(true);
+    render();
+    const row = document.createElement('void-list-item');
+    row.setAttribute('interactive', '');
+    row.textContent = 'general';
+    document.querySelector('aside.shell-sidebar')!.append(row);
+    await vi.waitFor(() => expect(row.getAttribute('role')).toBe('button'));
+
+    toggleSidebar();
+    flush();
+    row.click();
+    flush();
+    expect(sidebarOpen()).toBe(false);
+  });
+
   it('on a phone: swipe is attached to the sidebar and enabled only while open', () => {
     stubViewport(true);
     render();

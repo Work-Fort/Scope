@@ -222,15 +222,18 @@ const AppDetailDialog: Component<Props> = (props) => {
                 <void-alert color="warning"><void-alert-description>{oidcError()}</void-alert-description></void-alert>
               </Show>
               <div class="custom-app-form__pair">
-                <void-field label="OIDC issuer" helper="WORKFORT_OIDC_ISSUER">
+                <void-field label="OIDC issuer">
                   <void-input type="url" autocapitalize="none" prop:value={oidc().issuer ?? ''} ref={voidOn('void-input', 'void-input', (e) => setOidcField('issuer', e.detail.value))} data-oidc="issuer" />
+                  <void-field-helper>WORKFORT_OIDC_ISSUER</void-field-helper>
                 </void-field>
-                <void-field label="OIDC audience" helper="WORKFORT_OIDC_AUDIENCE">
+                <void-field label="OIDC audience">
                   <void-input autocapitalize="none" prop:value={oidc().audience ?? ''} ref={voidOn('void-input', 'void-input', (e) => setOidcField('audience', e.detail.value))} data-oidc="audience" />
+                  <void-field-helper>WORKFORT_OIDC_AUDIENCE</void-field-helper>
                 </void-field>
               </div>
-              <void-field label="JWKS URL" helper="WORKFORT_OIDC_JWKS_URL, reachable from inside the container">
+              <void-field label="JWKS URL">
                 <void-input type="url" autocapitalize="none" prop:value={oidc().jwksUrl ?? ''} ref={voidOn('void-input', 'void-input', (e) => setOidcField('jwksUrl', e.detail.value))} data-oidc="jwksUrl" />
+                <void-field-helper>WORKFORT_OIDC_JWKS_URL, reachable from inside the container</void-field-helper>
               </void-field>
             </Show>
 
@@ -238,7 +241,6 @@ const AppDetailDialog: Component<Props> = (props) => {
               {(env) => (
                 <void-field
                   label={env.name}
-                  helper={env.generate === 'random32' ? generatedHelp(env.description) : env.description}
                   error={errors()[`env:${env.name}`]}
                   required={env.required}
                 >
@@ -264,6 +266,7 @@ const AppDetailDialog: Component<Props> = (props) => {
                       </void-button>
                     </Show>
                   </div>
+                  <void-field-helper>{env.generate === 'random32' ? generatedHelp(env.description) : env.description}</void-field-helper>
                 </void-field>
               )}
             </For>
@@ -280,7 +283,6 @@ const AppDetailDialog: Component<Props> = (props) => {
                 >
                   <void-field
                     label={`Host path for ${vol.name} (${vol.mount_path}${vol.read_only ? ', read-only' : ''})`}
-                    helper={vol.description}
                     error={errors()[`bind:${vol.name}`]}
                     required={vol.required}
                   >
@@ -298,6 +300,7 @@ const AppDetailDialog: Component<Props> = (props) => {
                         </void-button>
                       </Show>
                     </div>
+                    <void-field-helper>{vol.description}</void-field-helper>
                   </void-field>
                 </Show>
               )}
@@ -369,8 +372,9 @@ const AppDetailDialog: Component<Props> = (props) => {
               when={props.canManage}
               fallback={<p class="app-detail__hint">A fort operator registers the running app.</p>}
             >
-              <void-field label="Host" helper={`Host name Pylon reaches the app on; registers ${registerUrl()}`}>
+              <void-field label="Host">
                 <void-input autocapitalize="none" placeholder={props.app.name} prop:value={host()} ref={voidOn('void-input', 'void-input', (e) => setHost(e.detail.value))} data-register-host />
+                <void-field-helper>Host name Pylon reaches the app on; registers {registerUrl()}</void-field-helper>
               </void-field>
               <div>
                 <void-button variant="filled" prop:disabled={props.issues.length > 0} ref={voidOn('void-button', 'void-click', () => props.onRegister(props.app, registerUrl()))} data-action="register-instance">

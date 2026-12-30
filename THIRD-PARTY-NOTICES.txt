@@ -61,9 +61,9 @@ In the web interface:
   @solidjs/router 2.0.1
   @solidjs/signals 2.0.5
   @solidjs/web 2.0.5
-  @voidable/highlight 0.76.0
-  @voidable/theme 0.76.0
-  @voidable/ui 0.76.0
+  @voidable/highlight 0.79.0
+  @voidable/theme 0.79.0
+  @voidable/ui 0.79.0
   @workfort/proto 0.137.0
   @workfort/proto 0.155.0
   @workfort/ui 0.68.1
@@ -701,7 +701,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-@voidable/highlight 0.76.0
+@voidable/highlight 0.79.0
 --------------------------------------------------------------------------------
 
 THIRD-PARTY NOTICES OF @voidable/highlight
@@ -1334,9 +1334,9 @@ CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 
 ================================================================================
-@voidable/highlight 0.76.0
-@voidable/theme 0.76.0
-@voidable/ui 0.76.0
+@voidable/highlight 0.79.0
+@voidable/theme 0.79.0
+@voidable/ui 0.79.0
 --------------------------------------------------------------------------------
 
 The MIT License (MIT)

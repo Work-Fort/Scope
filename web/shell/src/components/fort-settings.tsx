@@ -134,7 +134,7 @@ const FortSettings: Component = () => {
           }
         >
           <form class="fort-settings__form" data-form="add-fort" onSubmit={add}>
-            <void-field label="Fort address" helper="A host name or URL. You sign in next." required>
+            <void-field label="Fort address" required>
               <void-input
                 type="text"
                 inputmode="url"
@@ -145,8 +145,9 @@ const FortSettings: Component = () => {
                 prop:value={address()}
                 ref={voidOn('void-input', 'void-input', (e) => setAddress(e.detail.value))}
               />
+              <void-field-helper>A host name or URL. You sign in next.</void-field-helper>
             </void-field>
-            <void-field label="Name" helper="What you call it, on this device only. Without one, its address is shown.">
+            <void-field label="Name">
               <void-input
                 type="text"
                 name="fort_name"
@@ -154,6 +155,7 @@ const FortSettings: Component = () => {
                 prop:value={name()}
                 ref={voidOn('void-input', 'void-input', (e) => setName(e.detail.value))}
               />
+              <void-field-helper>What you call it, on this device only. Without one, its address is shown.</void-field-helper>
             </void-field>
             <void-actions>
               <Button variant="ghost" onPress={() => { setAdding(false); setError(''); }}>Cancel</Button>
