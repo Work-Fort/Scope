@@ -89,13 +89,21 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 	if !services(s.services(u.ctx, fort)) {
 		return
 	}
-	badges := u.hub.badgeCounts()
-	for name := range badges {
-		if !visible[name] {
-			delete(badges, name)
+	// held: a count wasn't sent, as its service isn't visible. The badge can overtake
+	// the news of its service, and the hub doesn't repeat it.
+	held := false
+	badges := func() bool {
+		all := u.hub.badgeCounts()
+		held = false
+		for name := range all {
+			if !visible[name] {
+				delete(all, name)
+				held = true
+			}
 		}
+		return send(shellFrame{Type: "service_badges", Data: all})
 	}
-	if !send(shellFrame{Type: "service_badges", Data: badges}) {
+	if !badges() {
 		return
 	}
 
@@ -128,7 +136,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 			role, sent = s.recheck(u, c)
 		case v, ok := <-changes:
 			all, _ := v.(fortServices)
-			sent = ok && (all.fort != fort || services(all.services))
+			sent = ok && (all.fort != fort || services(all.services) && (!held || badges()))
 		case v, ok := <-events:
 			e, _ := v.(domain.NotificationEvent)
 			switch {
@@ -138,7 +146,9 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 				sent = send(shellFrame{Type: "notification", Data: e.Notification})
 			case e.Read != nil:
 				sent = send(shellFrame{Type: "notifications_read", Data: e.Read})
-			case e.Badge != nil && (e.Badge.Count == 0 || visible[e.Badge.Service]):
+			case e.Badge != nil && e.Badge.Count != 0 && !visible[e.Badge.Service]:
+				held = true
+			case e.Badge != nil:
 				sent = send(shellFrame{Type: "service_badge", Data: e.Badge})
 			}
 		}

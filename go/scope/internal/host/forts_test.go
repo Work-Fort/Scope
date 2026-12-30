@@ -407,8 +407,21 @@ func TestRemovedFortsBadges(t *testing.T) {
 	f, a := testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))
 	a.signIn(f, "default")
 	c, _ := a.shell("default")
+	if c == nil {
+		t.Fatal("no shell")
+	}
 	a.notify(f, `{"type":"badge","count":3}`)
-	a.hear(c, "service_badge")
+	// The shell may connect or learn of the service after the badge came: then it is
+	// among all counts, and no frame of its own follows.
+	for {
+		_, b, err := c.ReadMessage()
+		if err != nil {
+			t.Fatalf("waiting for the badge: %v", err)
+		}
+		if s := string(b); strings.Contains(s, `"type":"service_badge`) && strings.Contains(s, `"sharkfin"`) {
+			break
+		}
+	}
 	a.call(200, "remove_fort", map[string]string{"fort": "default"})
 	if c, _ = a.shell("default"); c == nil {
 		t.Fatal("no shell")
