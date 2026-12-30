@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.workfort.app
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -43,14 +45,58 @@ class PageRulesTest {
     @Test
     fun `a signed link to a file is saved, one to a page or picture is opened`() {
         val storage = "https://bucket.storage.example/k?X-Amz-Signature=1"
-        val asked = "response-content-disposition=attachment%3B%20filename%3D%22report.pdf%22"
         assertEquals(Action.Download, PageRules.leaving("$storage&$asked"))
         assertEquals("attachment; filename=\"report.pdf\"", PageRules.disposition("$storage&$asked"))
         assertEquals(Action.Leave, PageRules.leaving("$storage&response-content-disposition=inline"))
         assertEquals(Action.Leave, PageRules.leaving(storage))
         assertNull(PageRules.disposition("$storage&response-content-disposition=%ZZ".replace("%ZZ", "%")))
-        // Never over plain HTTP.
-        assertEquals(Action.Leave, PageRules.leaving("http://bucket.storage.example/k?$asked"))
+    }
+
+    private val asked = "response-content-disposition=attachment%3B%20filename%3D%22report.pdf%22"
+
+    @Test
+    fun `a fort on plain HTTP saves files from storage on plain HTTP`() {
+        for (host in listOf("192.168.1.20:9000", "minio.lan:9000", "127.0.0.1:9000", "bucket.storage.example")) {
+            val url = "http://$host/k?X-Amz-Signature=1&$asked"
+            assertEquals(url, Action.Download, PageRules.leaving(url, plainHttp = true))
+            assertEquals(url, Action.Download, PageRules.navigation(origin, url, plainHttp = true))
+            assertTrue(url, PageRules.isSavable(url, plainHttp = true))
+        }
+        assertEquals(Action.Download, PageRules.leaving("https://bucket.storage.example/k?$asked", plainHttp = true))
+        // Only files: a page still opens in the browser.
+        assertEquals(Action.Leave, PageRules.leaving("http://192.168.1.20:9000/k", plainHttp = true))
+    }
+
+    @Test
+    fun `a fort on HTTPS never saves a file over plain HTTP`() {
+        val url = "http://bucket.storage.example/k?X-Amz-Signature=1&$asked"
+        assertEquals(Action.Leave, PageRules.leaving(url, plainHttp = false))
+        assertEquals(Action.Leave, PageRules.navigation(origin, url, plainHttp = false))
+        assertEquals("the default", Action.Leave, PageRules.leaving(url))
+        assertFalse(PageRules.isSavable(url, plainHttp = false))
+        assertTrue(PageRules.isSavable("https://bucket.storage.example/k?$asked", plainHttp = false))
+    }
+
+    @Test
+    fun `no fort saves a file from any other scheme`() {
+        for (plainHttp in listOf(false, true)) {
+            for (url in listOf(
+                "file:///data/data/app/scope.db?$asked", "file://host/x?$asked", "javascript:alert(1)", "javascript://host/x?$asked",
+                "content://x/y?$asked", "intent://x?$asked", "ftp://host/x?$asked", "data:text/html,x", "blob:http://host/x",
+                "http:///x?$asked", "", "x", "$origin/x?$asked", "http://wf-9999.localhost:1/x?$asked",
+            )) {
+                assertFalse(url, PageRules.isSavable(url, plainHttp))
+                assertEquals(url, Action.Refuse, PageRules.leaving(url, plainHttp))
+            }
+        }
+    }
+
+    @Test
+    fun `the fort that the app shows decides about plain HTTP`() {
+        fun account(main: Boolean, plain: Boolean) = JSONObject().put("main", main).put("plain_http", plain)
+        assertTrue(HostAuth.isMainOnPlainHttp(JSONArray(listOf(account(main = false, plain = false), account(main = true, plain = true)))))
+        assertFalse(HostAuth.isMainOnPlainHttp(JSONArray(listOf(account(main = true, plain = false), account(main = false, plain = true)))))
+        assertFalse(HostAuth.isMainOnPlainHttp(JSONArray()))
     }
 
     @Test

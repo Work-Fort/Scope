@@ -256,7 +256,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
-            when (PageRules.navigation(origin, url)) {
+            when (PageRules.navigation(origin, url, HostAuth.plainHttp)) {
                 PageRules.Action.Load -> return false
                 PageRules.Action.Download -> downloads.start(origin, url)
                 PageRules.Action.Leave -> if (request.isForMainFrame) ExternalLinks.open(this@MainActivity, url)
@@ -315,7 +315,7 @@ class MainActivity : AppCompatActivity() {
 
     /** A link that the page's external-link handler gave to `open_external_url`. */
     fun openLink(url: String) = runOnUiThread {
-        when (PageRules.leaving(url)) {
+        when (PageRules.leaving(url, HostAuth.plainHttp)) {
             PageRules.Action.Download -> downloads.start(origin, url)
             PageRules.Action.Leave -> ExternalLinks.open(this, url)
             else -> Log.w(TAG, "refused a link")

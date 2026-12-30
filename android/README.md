@@ -43,7 +43,8 @@ A release is signed with `WORKFORT_KEYSTORE`, `WORKFORT_KEYSTORE_PASSWORD`, `WOR
 - **Notifications:** `SharkfinNotificationService` has the connections and gives each frame to Go for the bell. Go opens
   none of its own here.
 - **Push**, in Google Play builds only: [below](#push-in-google-play-builds).
-- **Files** are saved by Android's `DownloadManager`, straight from the storage's signed HTTPS link. For a link below
+- **Files** are saved by Android's `DownloadManager`, straight from the storage's signed link: HTTPS, or
+  plain HTTP if the fort itself is on plain HTTP. For a link below
   `/forts/{fort}/api/`, Go finds that address (`DownloadLink`) and reads none of the file. A file without one can't be saved.
 - **Certificates** that the user installed count in the WebView (`network_security_config.xml`) and in Go (`UserCaExporter`).
 - **Time:** the clock format goes to the page at its start and when the app comes back. Android's WebView follows the
