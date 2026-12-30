@@ -205,7 +205,9 @@ func TestPCBCheckout(t *testing.T) {
 	for browser, launch := range browsers {
 		for name, check := range checks {
 			t.Run(browser+"/"+name, func(t *testing.T) {
-				t.Parallel()
+				if browser == "mock" { // several browsers at once would slow down other packages' tests
+					t.Parallel()
+				}
 				check(bench{t, newPortal(t), GrantFile{filepath.Join(t.TempDir(), "grants.json")}, launch})
 			})
 		}
