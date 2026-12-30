@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onSettled, type Component } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack, type Component } from 'solid-js';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import {
   AdminApiError,
@@ -16,11 +16,13 @@ import {
   compatibilityIssues,
   fetchCatalog,
   getCatalogUrl,
+  isDelisted,
   isHttpUrl,
   setCatalogUrl,
   type CatalogApp,
   type ParsedCatalog,
 } from '../lib/app-catalog';
+import { catalogInstalls, forgetCatalogInstall, recordCatalogInstall } from '../lib/catalog-installs';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
 import { refreshServices, services } from '../stores/services';
 import { hostedServices } from '../lib/hosted-services';
@@ -85,6 +87,9 @@ const AppStore: Component = () => {
   const [customApp, setCustomApp] = createSignal<CustomAppInitial | null>(null);
   const [pendingDelete, setPendingDelete] = createSignal<ServiceRecord | null>(null);
   const [deleting, setDeleting] = createSignal(false);
+
+  /** The services this device registered from a catalog. */
+  const [installs, setInstalls] = createSignal(catalogInstalls(untrack(() => params.fort)));
 
   const canManage = () => recordsLoaded() && !forbidden();
 
@@ -186,6 +191,29 @@ const AppStore: Component = () => {
         (!q || [a.label, a.name, a.tagline, a.description, a.author.name].some((s) => s.toLowerCase().includes(q))),
     );
   });
+
+  // --- Delisted apps: only a catalog that loaded cleanly can tell ---
+  const loadedCatalog = () => (catalogLoading() || catalogError() ? null : catalog());
+  /** Every local container was installed from the catalog. */
+  const localDelisted = (app: LocalAppStatus) => {
+    const parsed = loadedCatalog();
+    return !!parsed && isDelisted(parsed, { name: app.name });
+  };
+  /** A registered service counts only if it is known to come from the current catalog. */
+  const recordDelisted = (rec: ServiceRecord) => {
+    const parsed = loadedCatalog();
+    const install = installs().find((i) => i.service === rec.id && i.catalog === catalogUrl());
+    return !!parsed && !!install && isDelisted(parsed, install);
+  };
+  const delistedText = (rec: ServiceRecord | undefined, app: LocalAppStatus | undefined): string => {
+    if (app) {
+      if (!localDelisted(app)) return '';
+      return app.state === 'running' || app.state === 'starting'
+        ? 'No longer listed in the catalog. It is still running until you uninstall it.'
+        : 'No longer listed in the catalog. Uninstall it if you no longer need it.';
+    }
+    return rec && recordDelisted(rec) ? 'No longer listed in the catalog. It stays registered until you remove it.' : '';
+  };
   const installedNames = createMemo(() => new Set(records().map((r) => r.name).filter(Boolean)));
 
   // --- Deep links: `?q=<query>` pre-fills the search, `?install=<id>` opens the app,
@@ -288,6 +316,7 @@ const AppStore: Component = () => {
         } catch (e) {
           if (!(e instanceof AdminApiError && e.status === 404)) throw e;
         }
+        setInstalls(forgetCatalogInstall(params.fort, pending.record.id));
       }
       await backend.uninstall(pending.name, removeData());
       addToast('success', `${pending.label} uninstalled`);
@@ -307,6 +336,8 @@ const AppStore: Component = () => {
 
   async function handleSaved(record: ServiceRecord) {
     const editing = !!customApp()?.record;
+    const source = customApp()?.source;
+    if (source) setInstalls(recordCatalogInstall(params.fort, { ...source, service: record.id }));
     setCustomApp(null);
     closeDetail();
     addToast('success', `${record.label || record.name || 'App'} ${editing ? 'updated' : 'registered'}`);
@@ -320,6 +351,7 @@ const AppStore: Component = () => {
     setDeleting(true);
     try {
       await deleteService(params.fort, rec.id);
+      setInstalls(forgetCatalogInstall(params.fort, rec.id));
       addToast('success', `${rec.label || rec.name} removed`);
       setPendingDelete(null);
       await afterChange();
@@ -332,6 +364,7 @@ const AppStore: Component = () => {
 
   const registerFromCatalog = (app: CatalogApp, url: string) => {
     setCustomApp({
+      source: { catalog: catalogUrl(), id: app.id, name: app.name },
       spec: {
         name: app.name,
         label: app.label,
@@ -340,6 +373,21 @@ const AppStore: Component = () => {
       },
     });
   };
+
+  /** An installed app's name, with the badge of a delisted one. */
+  const RowLabel: Component<{ label: string; delisted: boolean }> = (p) => (
+    <span class="app-store__row-label">
+      {p.label}
+      <Show when={p.delisted}>
+        <void-badge size="sm" color="warning" data-delisted>Delisted</void-badge>
+      </Show>
+    </span>
+  );
+  const DelistedNote: Component<{ text: string }> = (p) => (
+    <Show when={p.text}>
+      <span data-void-type="caption" class="app-store__row-delisted" data-delisted-note>{p.text}</span>
+    </Show>
+  );
 
   /** Container status and Start / Stop / Logs / Uninstall of a Local WorkFort app. */
   const LocalControls: Component<{ app: LocalAppStatus; label: string; record?: ServiceRecord }> = (p) => {
@@ -580,11 +628,13 @@ const AppStore: Component = () => {
                   {(rec) => {
                     const local = () => localByName().get(rec().name ?? '');
                     const label = () => rec().label || rec().name || rec().id;
+                    const delisted = () => delistedText(rec(), local());
                     return (
                       <void-row data-installed={rec().id}>
                         <void-row-text>
-                          <span>{label()}</span>
+                          <RowLabel label={label()} delisted={!!delisted()} />
                           <span data-void-type="caption" class="app-store__row-meta">{[rec().name, rec().url].filter(Boolean).join(' · ')}</span>
+                          <DelistedNote text={delisted()} />
                         </void-row-text>
                         <void-actions>
                           <Show
@@ -612,8 +662,9 @@ const AppStore: Component = () => {
                   {(app) => (
                     <void-row data-local-app={app().name}>
                       <void-row-text>
-                        <span>{app().label || app().name}</span>
+                        <RowLabel label={app().label || app().name} delisted={!!delistedText(undefined, app())} />
                         <span data-void-type="caption" class="app-store__row-meta">{app().name} · not registered with the fort</span>
+                        <DelistedNote text={delistedText(undefined, app())} />
                       </void-row-text>
                       <void-actions>
                         <LocalControls app={app()} label={app().label || app().name} />

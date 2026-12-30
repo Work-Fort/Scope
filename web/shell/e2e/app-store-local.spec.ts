@@ -191,6 +191,13 @@ for (const theme of ['dark', 'light'] as const) {
 
     await expect(page.locator('[data-installed="svc_1"] [data-local-state]')).toHaveText('Running');
     await expect(page.locator('[data-local-app="beacon"] [data-local-state]')).toHaveText('Stopped');
+    // Beacon is not in the catalog; the app just installed is.
+    const beacon = page.locator('[data-local-app="beacon"]');
+    await expect(page.locator('[data-delisted]')).toHaveCount(1);
+    await expect(beacon.locator('[data-delisted]')).toHaveText('Delisted');
+    await expect(beacon.locator('[data-delisted-note]')).toHaveText('No longer listed in the catalog. Uninstall it if you no longer need it.');
+    await beacon.locator('[data-action="start"]').click();
+    await expect(beacon.locator('[data-delisted-note]')).toHaveText('No longer listed in the catalog. It is still running until you uninstall it.');
     await shot(page, `${theme}-local-installed`);
 
     await page.locator('[data-installed="svc_1"] [data-action="logs"]').click();
@@ -210,5 +217,9 @@ for (const theme of ['dark', 'light'] as const) {
     expect(fort.deletes).toEqual(['svc_1']);
     const un = (await localCalls(page)).find((c) => c.cmd === 'local_app_uninstall');
     expect(un?.args).toEqual({ name: 'example-app', removeData: true });
+
+    await beacon.locator('[data-action="uninstall"]').click();
+    await page.locator('[data-action="confirm-uninstall"]').click();
+    await expect(beacon).toHaveCount(0);
   });
 }

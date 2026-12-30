@@ -260,6 +260,129 @@ describe('App Store', () => {
     expect($<HTMLElement & { value: string }>('[data-field="url"]')!.value).toBe('http://apps.lan:8080');
     expect($<HTMLElement & { value: string }>('[data-field="name"]')!.value).toBe('example-app');
   });
+
+  describe('apps delisted from the catalog', () => {
+    const INSTALLS = 'workfort:app-store:installs:home';
+    const NOTE = 'No longer listed in the catalog. It stays registered until you remove it.';
+    const core = { id: 'svc_c0re', name: 'flow', url: 'http://flow:17200', label: 'Flow' };
+    const installed = { service: 'svc_0a1b', catalog: DEFAULT_CATALOG_URL, id: 'notes-id', name: 'notes' };
+    const remember = (over = {}) => localStorage.setItem(INSTALLS, JSON.stringify([{ ...installed, ...over }]));
+    const flagged = () => document.querySelectorAll('[data-delisted], [data-delisted-note]').length;
+
+    beforeEach(() => {
+      routes['GET /forts/home/api/admin/services'] = () => json({ services: [record, core] });
+    });
+
+    it('warns about an app that came from the catalog, and Remove works', async () => {
+      remember();
+      routes['DELETE /forts/home/api/admin/services/svc_0a1b'] = () => {
+        routes['GET /forts/home/api/admin/services'] = () => json({ services: [core] });
+        return new Response(null, { status: 204 });
+      };
+      await mount();
+      expect($('[data-installed="svc_0a1b"] [data-delisted]')?.textContent).toBe('Delisted');
+      expect($('[data-installed="svc_0a1b"] [data-delisted-note]')?.textContent).toBe(NOTE);
+      expect($('[data-installed="svc_c0re"] [data-delisted]')).toBeNull();
+      expect(calls.some((c) => c.method !== 'GET')).toBe(false);
+
+      click('[data-installed="svc_0a1b"] [data-action="delete"]');
+      click('[data-action="confirm-delete"]');
+      await settle();
+      expect($('[data-installed="svc_0a1b"]')).toBeNull();
+      expect(localStorage.getItem(INSTALLS)).toBeNull();
+    });
+
+    it('never flags core services and custom apps', async () => {
+      await mount();
+      expect(document.querySelectorAll('[data-installed]')).toHaveLength(2);
+      expect(flagged()).toBe(0);
+    });
+
+    it('does not flag an app from another catalog, or a new service with the same name', async () => {
+      remember({ catalog: 'https://apps.example.com/catalog.json' });
+      await mount();
+      expect(flagged()).toBe(0);
+      dispose();
+      remember({ service: 'svc_older' });
+      await mount();
+      expect(flagged()).toBe(0);
+    });
+
+    it('does not flag an app whose entry was renamed or left out as invalid', async () => {
+      remember();
+      routes[`GET ${DEFAULT_CATALOG_URL}`] = () => json(catalogOf([{ ...exampleApp(), id: 'notes-id', name: 'notebook' }]));
+      await mount();
+      expect(flagged()).toBe(0);
+      dispose();
+      routes[`GET ${DEFAULT_CATALOG_URL}`] = () => json(catalogOf([{ ...exampleApp(), id: 'x', name: 'notes', version: 2 }]));
+      await mount();
+      expect($('[data-catalog-warnings]')).not.toBeNull();
+      expect(flagged()).toBe(0);
+    });
+
+    it('shows nothing while the catalog loads or when it fails', async () => {
+      remember();
+      let answer!: (r: Response) => void;
+      routes[`GET ${DEFAULT_CATALOG_URL}`] = () => new Promise<Response>((r) => { answer = r; });
+      await mount();
+      expect($('[data-installed="svc_0a1b"]')).not.toBeNull();
+      expect(flagged()).toBe(0);
+      answer(json({}, 503));
+      await settle();
+      expect($('[data-catalog-error]')).not.toBeNull();
+      expect(flagged()).toBe(0);
+    });
+
+    it('does not judge by the old catalog while another one loads', async () => {
+      const custom = 'https://apps.example.com/catalog.json';
+      remember({ catalog: custom });
+      let answer!: (r: Response) => void;
+      routes[`GET ${custom}`] = () => new Promise<Response>((r) => { answer = r; });
+      await mount();
+      click('[data-action="catalog-source"]');
+      type('[data-catalog-url]', custom);
+      click('[data-action="catalog-url-save"]');
+      await settle();
+      expect(flagged()).toBe(0);
+      answer(json(catalogOf([])));
+      await settle();
+      expect($('[data-installed="svc_0a1b"] [data-delisted]')).not.toBeNull();
+    });
+
+    it('records an app registered from its catalog entry, also under another name, but not a custom app', async () => {
+      const list: unknown[] = [];
+      routes['GET /forts/home/api/admin/services'] = () => json({ services: list });
+      routes['POST /forts/home/api/admin/services?wait=true'] = (_u, init) => {
+        const rec = { id: `svc_${list.length}`, ...JSON.parse(init.body as string) };
+        list.push(rec);
+        return json(rec, 201);
+      };
+      await mount();
+      click('[data-action="add-custom"]');
+      type('[data-field="url"]', 'http://wiki:3000');
+      type('[data-field="name"]', 'wiki');
+      click('[data-action="save"]');
+      await settle();
+      expect(localStorage.getItem(INSTALLS)).toBeNull();
+
+      ($('[data-catalog-app="example-app"] void-card-title button') as HTMLButtonElement).click();
+      flush();
+      click('[data-action="register-instance"]');
+      type('[data-field="name"]', 'team-app');
+      click('[data-action="save"]');
+      await settle();
+      expect(JSON.parse(localStorage.getItem(INSTALLS)!)).toEqual([
+        { service: 'svc_1', catalog: DEFAULT_CATALOG_URL, id: 'example-app', name: 'example-app' },
+      ]);
+      expect(flagged()).toBe(0);
+
+      dispose();
+      routes[`GET ${DEFAULT_CATALOG_URL}`] = () => json(catalogOf([]));
+      await mount();
+      expect($('[data-installed="svc_1"] [data-delisted]')).not.toBeNull();
+      expect($('[data-installed="svc_0"] [data-delisted]')).toBeNull();
+    });
+  });
 });
 
 describe('App Store on Local WorkFort (Phase B)', () => {
@@ -424,6 +547,49 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     await settle();
     expect(calls.some((c) => c.method === 'DELETE' && c.url === '/forts/local/api/admin/services/svc_10ca')).toBe(true);
     expect(backend.uninstall).toHaveBeenCalledWith('example-app', true);
+  });
+
+  it('warns about delisted containers by state, never about other services, and Uninstall works', async () => {
+    const backend = backendMock([
+      status('running'),
+      status('running', 'up'),
+      status('starting', 'begins'),
+      status('stopped', 'off'),
+      status('unhealthy', 'sick'),
+      status('missing', 'gone'),
+    ]);
+    setAppLauncherBackend(backend);
+    const up = { id: 'svc_up', name: 'up', url: 'http://workfort-app-up:8080', label: 'Up' };
+    routes['GET /forts/local/api/admin/services'] = () => json({ services: [localRecord, up, record] });
+    routes['DELETE /forts/local/api/admin/services/svc_up'] = () => new Response(null, { status: 204 });
+    await mountAt('local');
+
+    const note = (row: string) => $(`${row} [data-delisted-note]`)?.textContent;
+    const running = 'No longer listed in the catalog. It is still running until you uninstall it.';
+    const down = 'No longer listed in the catalog. Uninstall it if you no longer need it.';
+    expect($('[data-installed="svc_up"] [data-delisted]')?.textContent).toBe('Delisted');
+    expect(note('[data-installed="svc_up"]')).toBe(running);
+    expect(note('[data-local-app="begins"]')).toBe(running);
+    for (const name of ['off', 'sick', 'gone']) expect(note(`[data-local-app="${name}"]`)).toBe(down);
+    expect($('[data-installed="svc_10ca"] [data-delisted]')).toBeNull();
+    expect($('[data-installed="svc_0a1b"] [data-delisted]')).toBeNull();
+    expect(backend.stop).not.toHaveBeenCalled();
+    expect(backend.uninstall).not.toHaveBeenCalled();
+
+    click('[data-installed="svc_up"] [data-action="uninstall"]');
+    click('[data-action="confirm-uninstall"]');
+    await settle();
+    expect(backend.uninstall).toHaveBeenCalledWith('up', false);
+  });
+
+  it('shows no delisted warning for containers when the catalog fails', async () => {
+    setAppLauncherBackend(backendMock([status('running', 'up')]));
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    await mountAt('local');
+    expect($('[data-local-app="up"]')).not.toBeNull();
+    expect($('[data-delisted]')).toBeNull();
   });
 
   it('shows Phase A rows for apps that are not local containers', async () => {
