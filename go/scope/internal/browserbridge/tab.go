@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,10 @@ const (
 	settleTime = 150 * time.Millisecond
 	// loadTime limits the wait for a page that an action set off.
 	loadTime = 10 * time.Second
+	// popupTime is how long an unwanted popup may exist without asking for a page.
+	popupTime = time.Second
+	// announceTime is how long after Page.windowOpen its popup appears at most.
+	announceTime = 2 * time.Second
 
 	isolatedWorld = "workfort-browserbridge"
 )
@@ -38,7 +43,9 @@ type Blocked struct {
 	Origin string
 	URL    string
 
-	request string // the held request of a navigation
+	// request is the held request of a form. A link's or a redirect's has failed
+	// already, and is made anew.
+	request string
 }
 
 func (b *Blocked) err() *Error {
@@ -80,9 +87,12 @@ type tab struct {
 	loading bool
 	// parsed is the loader of the last page whose DOM was complete.
 	parsed string
-	// opens are popups that Chrome announced and has not opened yet; popups are all
-	// of them so far.
-	opens, popups int
+	// popups counts what wanted a window, and announced is when Chrome last said so.
+	popups    int
+	announced time.Time
+	// discarding are the sessions of popups on their way out; the channel gets the
+	// requests that they made.
+	discarding map[string]chan string
 
 	// Only one action runs at a time, and only actions use these.
 	refs      map[string]int64
@@ -93,7 +103,7 @@ type tab struct {
 // openTab makes the one tab of the browser, with every gate closed before it
 // goes anywhere.
 func openTab(ctx context.Context, tr transport, policy tabPolicy) (*tab, error) {
-	t := &tab{policy: policy, closed: make(chan struct{}), changed: make(chan struct{})}
+	t := &tab{policy: policy, closed: make(chan struct{}), changed: make(chan struct{}), discarding: map[string]chan string{}}
 	t.cdp = newCDP(tr, t.event)
 	go func() {
 		<-t.cdp.closed
@@ -215,10 +225,11 @@ func (t *tab) event(session, method string, params json.RawMessage) {
 			return
 		}
 		if e.TargetInfo.Type == "page" && e.TargetInfo.OpenerID == t.target {
-			go t.discard(e.SessionID, e.TargetInfo.TargetID)
-			if t.opens > 0 {
-				t.opens--
-			} else {
+			requests := make(chan string, 100)
+			t.discarding[e.SessionID] = requests
+			go t.discard(e.SessionID, e.TargetInfo.TargetID, requests)
+			// A frame of another website opens popups without Page.windowOpen.
+			if time.Since(t.announced) > announceTime {
 				t.popup(e.TargetInfo.URL)
 			}
 			return
@@ -231,13 +242,21 @@ func (t *tab) event(session, method string, params json.RawMessage) {
 		if json.Unmarshal(params, &e) == nil && e.SessionID == t.session {
 			t.end()
 		}
+	case t.discarding[session] != nil && method == "Fetch.requestPaused":
+		var e struct{ RequestID string }
+		if json.Unmarshal(params, &e) == nil {
+			select {
+			case t.discarding[session] <- e.RequestID:
+			default: // still held
+			}
+		}
 	case session != t.session:
 	case method == "Inspector.targetCrashed":
 		t.end()
 	case method == "Page.windowOpen":
 		var e struct{ URL string }
 		if json.Unmarshal(params, &e) == nil {
-			t.opens++
+			t.announced = time.Now()
 			t.popup(e.URL)
 		}
 	case method == "Page.javascriptDialogOpening":
@@ -249,10 +268,10 @@ func (t *tab) event(session, method string, params json.RawMessage) {
 		var e struct {
 			RequestID string
 			FrameID   string
-			Request   struct{ URL string }
+			Request   struct{ URL, Method string }
 		}
 		if json.Unmarshal(params, &e) == nil {
-			t.document(e.RequestID, e.FrameID, e.Request.URL)
+			t.document(e.RequestID, e.FrameID, e.Request.URL, e.Request.Method)
 		}
 	case method == "Page.lifecycleEvent":
 		var e struct{ FrameID, LoaderID, Name string }
@@ -271,21 +290,31 @@ func (t *tab) event(session, method string, params json.RawMessage) {
 
 // discard closes a popup before it has sent anything. The page that opened it
 // waits inside window.open until the popup runs, and for ever if it is closed
-// before that; so it runs, with every request held, and then goes.
-func (t *tab) discard(session, target string) {
-	ctx, cancel := context.WithTimeout(context.Background(), loadTime)
+// before that; so it runs, and goes once its request has failed. Holding the request is
+// not enough: Chrome lets go what is held when the popup closes.
+func (t *tab) discard(session, target string, requests <-chan string) {
+	ctx, cancel := context.WithTimeout(context.Background(), popupTime)
 	defer cancel()
 	everything := object{"patterns": []object{{"urlPattern": "*"}}}
-	if t.cdp.invoke(ctx, session, "Fetch.enable", everything, nil) == nil {
-		_ = t.cdp.invoke(ctx, session, "Runtime.runIfWaitingForDebugger", nil, nil)
+	if t.cdp.invoke(ctx, session, "Fetch.enable", everything, nil) == nil &&
+		t.cdp.invoke(ctx, session, "Runtime.runIfWaitingForDebugger", nil, nil) == nil {
+		select {
+		case request := <-requests:
+			_ = t.cdp.invoke(ctx, session, "Fetch.failRequest", object{"requestId": request, "errorReason": "Aborted"}, nil)
+		case <-ctx.Done(): // it wants nothing, as about:blank
+		case <-t.closed:
+		}
 	}
 	t.cdp.post("", "Target.closeTarget", object{"targetId": target})
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.discarding, session)
 }
 
 // document decides about a page before its request leaves. The main frame's ID is
 // that of the target. Frames inside the page may be of any website, as payment
 // forms are; actions don't reach into them.
-func (t *tab) document(request, frame, url string) {
+func (t *tab) document(request, frame, url, method string) {
 	if frame != t.target {
 		t.cdp.post(t.session, "Fetch.continueRequest", object{"requestId": request})
 		return
@@ -298,7 +327,14 @@ func (t *tab) document(request, frame, url string) {
 		t.cdp.post(t.session, "Fetch.continueRequest", object{"requestId": request})
 		return
 	}
-	t.block(Blocked{Kind: BlockedNavigation, Origin: origin, URL: url, request: request})
+	b := Blocked{Kind: BlockedNavigation, Origin: origin, URL: url, request: request}
+	if method == http.MethodGet {
+		// Chrome lets go what is held when the tab closes, so hold only what can't be
+		// made again.
+		t.abort(b)
+		b.request = ""
+	}
+	t.block(b)
 }
 
 // popup is about a page that wants a window of its own. An approved one opens in
@@ -348,6 +384,20 @@ func (t *tab) abort(b Blocked) {
 	}
 }
 
+// shut closes the connection to the browser, after a held form has failed.
+func (t *tab) shut() {
+	t.mu.Lock()
+	b := t.held
+	t.held = nil
+	t.mu.Unlock()
+	if b != nil && b.request != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), popupTime)
+		defer cancel()
+		_ = t.cdp.invoke(ctx, t.session, "Fetch.failRequest", object{"requestId": b.request, "errorReason": "Aborted"}, nil)
+	}
+	t.cdp.close()
+}
+
 func (t *tab) heldNow() (Blocked, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -373,7 +423,7 @@ func (t *tab) decide(id string, approved bool) error {
 	switch {
 	case !approved:
 		t.abort(b)
-	case b.Kind == BlockedNavigation:
+	case b.request != "":
 		t.loading = true
 		t.cdp.post(t.session, "Fetch.continueRequest", object{"requestId": b.request})
 	default:

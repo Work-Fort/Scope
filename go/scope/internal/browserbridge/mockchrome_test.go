@@ -4,6 +4,7 @@ package browserbridge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -44,7 +45,7 @@ type mockChrome struct {
 	seen     map[string]bool // origins with something in localStorage
 }
 
-type mockElement struct{ tag, kind, name, label, href, target, popup, value, file string }
+type mockElement struct{ tag, kind, name, label, href, target, popup, action, value, file string }
 
 type mockRequest struct {
 	url, method, kind string
@@ -234,7 +235,7 @@ func (m *mockChrome) command(c cdpMessage) (result any, wait bool) {
 func (m *mockChrome) request(r *mockRequest) {
 	id := newID("")
 	m.held[id] = r
-	m.event(mockSession, "Fetch.requestPaused", object{"requestId": id, "frameId": mockTarget, "request": object{"url": r.url}})
+	m.event(mockSession, "Fetch.requestPaused", object{"requestId": id, "frameId": mockTarget, "request": object{"url": r.url, "method": r.method}})
 }
 
 func (m *mockChrome) load(r *mockRequest) {
@@ -284,7 +285,7 @@ func (m *mockChrome) show(at *url.URL, body string) {
 			a[attr[1]] = html.UnescapeString(attr[2])
 		}
 		m.elements = append(m.elements, &mockElement{tag: tag[1], kind: a["type"], name: a["name"], label: a["aria-label"], href: a["href"],
-			target: a["target"], popup: a["data-popup"]})
+			target: a["target"], popup: a["data-popup"], action: a["formaction"]})
 	}
 }
 
@@ -339,6 +340,6 @@ func (m *mockChrome) click(e *mockElement) {
 			}
 		}
 		w.Close()
-		m.request(&mockRequest{url: at("/cart"), method: "POST", kind: w.FormDataContentType(), body: b.Bytes()})
+		m.request(&mockRequest{url: at(cmp.Or(e.action, "/cart")), method: "POST", kind: w.FormDataContentType(), body: b.Bytes()})
 	}
 }

@@ -120,7 +120,7 @@ func (m *Manager) Attach(ctx context.Context, grantID, address string) (*Session
 			s.end(errTabClosed())
 		case <-s.done:
 		}
-		t.cdp.close()
+		t.shut()
 		if err := browser.Close(); err != nil {
 			m.options.Log.Warn("browser bridge: could not clean up", "error", err)
 		}
@@ -163,7 +163,7 @@ func (m *Manager) open(ctx context.Context, grantID, address string) (*Session, 
 	// A page that redirects elsewhere waits for the owner; the session is open.
 	_, err = t.perform(ctx, &ActionRequest{Navigate: &NavigateAction{URL: address}})
 	if _, held := t.heldNow(); err != nil && !held {
-		t.cdp.close()
+		t.shut()
 		return nil, nil, nil, errors.Join(err, browser.Close())
 	}
 	s := newSession(m.Grants, grant, m.options.Codec, t)

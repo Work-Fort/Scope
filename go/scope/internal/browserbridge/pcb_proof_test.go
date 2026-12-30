@@ -40,7 +40,7 @@ func newPortal(t *testing.T) *portal {
 			return
 		}
 		p.paymentHits.Add(1)
-		page(w, "payment page "+html.EscapeString(r.URL.Path)+` <input type="file" name="gerber" aria-label="Gerber">`)
+		page(w, "payment page "+html.EscapeString(r.URL.Path+r.FormValue("amount"))+` <input type="file" name="gerber" aria-label="Gerber">`)
 	}))
 	p.other = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		p.otherHits.Add(1)
@@ -73,7 +73,9 @@ func newPortal(t *testing.T) *portal {
 		page(w, fmt.Sprintf(`cart: %s, %x, layers %s, quantity %s
 			<a href="/pay" aria-label="Pay">Pay</a>
 			<button type="button" data-popup="%s/help" onclick="window.open(this.dataset.popup)" aria-label="Help">Help</button>
-			<a href="%s/ad" target="_blank" aria-label="Offer">Offer</a>`,
+			<a href="%s/ad" target="_blank" aria-label="Offer">Offer</a>
+			<form method="post" enctype="multipart/form-data"><input type="text" name="amount" aria-label="Amount">
+			<button type="submit" formaction="%[5]s/charge" aria-label="Charge">Charge</button></form>`,
 			html.EscapeString(h.Filename), sha256.Sum256(content), html.EscapeString(r.FormValue("layers")), html.EscapeString(r.FormValue("quantity")),
 			p.payment.URL, p.other.URL))
 	})
@@ -195,6 +197,7 @@ func TestPCBCheckout(t *testing.T) {
 	checks := map[string]func(bench){
 		"1 isolated profiles":     proveIsolation,
 		"2 redirects and popups":  proveGates,
+		"2 forms":                 proveForms,
 		"3 upload":                proveUpload,
 		"4 stop":                  proveStop,
 		"5 restart and tab close": proveRestart,
@@ -332,6 +335,41 @@ func proveGates(b bench) {
 	u.sees("cart: gerber.zip")
 	if n := b.portal.otherHits.Load(); n != 0 {
 		b.t.Errorf("%d requests to a website that was never approved", n)
+	}
+}
+
+// proveForms is about what can't be asked for again: a form to another website
+// waits with all that is in it, and goes nowhere when the session ends.
+func proveForms(b bench) {
+	m := b.manager()
+	charge := func() (string, *Session, *user) {
+		b.t.Helper()
+		grant := b.grant(m, Policy{})
+		s, u := b.attach(m, grant)
+		b.fill(m, grant, u)
+		u.do(ActionRequest{Type: &TypeAction{Ref: u.ref("Amount"), Text: "42"}}, "")
+		u.do(click(u.ref("Charge")), CodeOriginNotApproved)
+		return grant, s, u
+	}
+	grant, s, _ := charge()
+	if err := m.Revoke(b.t.Context(), grant); err != nil {
+		b.t.Fatal(err)
+	}
+	within(b.t, "the session", s.Done())
+	for end := time.Now().Add(patience); m.Session(grant) != nil && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := b.portal.paymentHits.Load(); n != 0 {
+		b.t.Errorf("%d requests got out when the grant was revoked", n)
+	}
+	_, s, u := charge()
+	held, _ := s.Blocked()
+	if err := s.Approve(b.t.Context(), held.ID); err != nil {
+		b.t.Fatal(err)
+	}
+	u.sees("payment page /charge42")
+	if n := b.portal.paymentHits.Load(); n != 1 {
+		b.t.Errorf("%d requests after the approval", n)
 	}
 }
 
