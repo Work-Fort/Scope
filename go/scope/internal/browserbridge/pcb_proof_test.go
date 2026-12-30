@@ -492,6 +492,7 @@ func proveRestart(b bench) {
 	}
 	u.sees("visitor new")
 	u.ask("flying", waitFor(60_000))
+	running(b.t, s, "flying")
 	tab.cdp.post("", "Target.closeTarget", object{"targetId": tab.target})
 	u.result("flying", CodeTargetClosed)
 	u.ends(CodeTargetClosed)
