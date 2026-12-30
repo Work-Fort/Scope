@@ -26,10 +26,10 @@ var (
 	wiring = []string{"cmd", "internal/native"}
 	// adapters are the providers. Only wiring imports them.
 	adapters = []string{"internal/browserbridge", "internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/serialbridge", "internal/store",
-		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/providersignin", "internal/sudoapproval", "internal/sudoapprover"}
+		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/providersignin", "internal/sudoapproval", "internal/sudoapprover"}
 	// parts are the desktop's adapters. They get what they need as options, so one
 	// that approves or lends can be read by itself: none knows another.
-	parts = []string{"internal/browserbridge", "internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/providersignin", "internal/serialbridge", "internal/sudoapproval"}
+	parts = []string{"internal/browserbridge", "internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/providersignin", "internal/serialbridge", "internal/sudoapproval"}
 	// core must not reach an adapter or its tools, not even through another package.
 	core = []string{"internal/account", "internal/clock", "internal/domain", "internal/host", "internal/server", "internal/webview"}
 	// tools of the adapters: outgoing connections and the Proto messages.
@@ -245,6 +245,9 @@ func TestTheRulesBite(t *testing.T) {
 		{"internal/sudoapproval/a.go", "internal/loopback", true},
 		{"internal/hardwarekey/screen/a.go", "internal/webview", true},
 		{"internal/server/a.go", "internal/hardwarekey", true},
+		{"internal/host/a.go", "internal/nativemessaging", true},
+		{"internal/nativemessaging/a.go", "internal/loopback", true},
+		{"internal/nativemessaging/a.go", "internal/wire", false},
 		{"internal/hardwarekey/screen/a.go", "internal/hardwarekey/screen/screentest", true},
 		{"internal/local/apps/a.go", "internal/local/stack", false},
 		{"internal/local/apps/a.go", "internal/wire", false},

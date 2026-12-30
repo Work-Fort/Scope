@@ -17,6 +17,7 @@ Rust server before it made.
 | `internal/browserbridge` | an isolated Chrome for agents, in typed steps that the owner allows, over `workfort.scope.v1`; not wired in yet |
 | `internal/devicebridge` | phones on USB and serial ports for the fort's Nexus, and their loans |
 | `internal/serialbridge` | serial ports: finding and opening them, and RFC 2217 over any byte stream |
+| `internal/nativemessaging` | the desktop app's side of the Chrome co-pilot ([`PROTOCOL.md`](../../extensions/chrome/PROTOCOL.md)): frames, messages, shares and sessions, and the host manifest for the browsers; not wired up yet |
 | `internal/providersignin` | signs an agent account in to ChatGPT for Hive ([`docs/frontend/provider-sign-in.md`](../../docs/frontend/provider-sign-in.md)) |
 | `internal/webdist` | the built shell inside the programs, with the tag `embed_web` |
 | `internal/downloads` | files saved straight from the storage |
