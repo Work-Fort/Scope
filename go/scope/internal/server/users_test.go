@@ -288,6 +288,29 @@ func TestStreamsResumeFromTheUsersOwnCursor(t *testing.T) {
 	}
 }
 
+// TestBadgeBeforeItsService: a badge that comes before the shell knows of its service is
+// shown with the service. The hub passes a count on only once.
+func TestBadgeBeforeItsService(t *testing.T) {
+	w := newWorld(t, time.Hour)
+	c := w.shell(w.alice)
+	all := w.s.state("one").Services()
+	w.s.hub.services("one", nil)
+	w.next(c, "services_changed")
+	w.s.users.mu.Lock()
+	var u *user
+	for _, u = range w.s.users.connected {
+	}
+	w.s.users.mu.Unlock()
+	u.hub.event(domain.NotificationEvent{Badge: &domain.Badge{Service: "sharkfin", Count: 3}})
+	u.hub.event(domain.NotificationEvent{Read: &domain.NotificationsRead{ReadIDs: []int64{1}}})
+	w.next(c, "notifications_read") // so the shell is past the badge, which it didn't send
+	w.s.hub.services("one", all)
+	w.next(c, "services_changed")
+	if got := w.next(c, "service_badges"); !reflect.DeepEqual(got, map[string]any{"sharkfin": 3.0}) {
+		t.Errorf("badges: %v", got)
+	}
+}
+
 // TestStop: nothing of a user goes on after the server, and nobody comes in.
 func TestStop(t *testing.T) {
 	w := newWorld(t, time.Hour)
