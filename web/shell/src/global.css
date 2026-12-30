@@ -293,7 +293,21 @@ void-nav-bar {
   }
 }
 
+.device-bridge__heading {
+  margin: 0;
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text-muted);
+}
+
 /* --- Lending a shared phone --- */
+.lend-dialog__custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+
 .lend-dialog__stack {
   display: flex;
   flex-direction: column;

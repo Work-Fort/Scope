@@ -234,16 +234,25 @@ export interface DeviceBridgeLease {
   leased_at?: string;
   /** When it ends by itself (RFC 3339). */
   expires_at?: string;
-  /** The phone's owner, when they lent it. */
+  /** The device's owner, when they lent it. */
   lent_by?: string;
+  /** It has no end of its own. With neither this nor `expires_at` the end is unknown. */
+  until_revoked?: boolean;
+  /** Lent to containers on this computer, not through Nexus. */
+  local?: boolean;
 }
 
-/** One USB device the desktop device bridge sees. */
+/** How long a loan runs: exactly one of the two. */
+export type LoanDuration = { seconds: number } | { untilRevoked: true };
+
+/** A phone (`adb`) or serial port (`serial`) that the desktop device bridge sees. */
 export interface DeviceBridgeDevice {
   local_id: string;
   kind: string;
   serial: string;
   label: string;
+  /** `serial` is made up and ends with this session: nothing may be stored under it. */
+  session_only?: boolean;
   /** Nexus device id (`rdev_...`) once registered. */
   device_id: string | null;
   lease: DeviceBridgeLease | null;
@@ -298,12 +307,18 @@ export type DeviceBridgeRequest =
 export const DEVICE_BRIDGE_REQUEST_EVENT = 'workfort://device-bridge-request';
 
 /** Lends a shared phone to an agent's VM or a job. Rejects with a sentence for the user. */
-export const lendDevice = (deviceId: string, to: { vmId?: string; jobId?: string }, seconds: number): Promise<void> =>
-  invokeHost('lend_device', { deviceId, vmId: to.vmId ?? null, jobId: to.jobId ?? null, seconds });
+export const lendDevice = (deviceId: string, to: { vmId?: string; jobId?: string }, duration: LoanDuration): Promise<void> =>
+  invokeHost('lend_device', { deviceId, vmId: to.vmId ?? null, jobId: to.jobId ?? null, ...duration });
 
-/** Adds `seconds` to a phone's loan, up to 7 days from now. */
-export const extendDeviceLoan = (deviceId: string, leaseId: string, seconds: number): Promise<void> =>
-  invokeHost('extend_device_loan', { deviceId, leaseId, seconds });
+/** Adds time to a loan, or takes its end away. */
+export const extendDeviceLoan = (deviceId: string, leaseId: string, duration: LoanDuration): Promise<void> =>
+  invokeHost('extend_device_loan', { deviceId, leaseId, ...duration });
+
+/** Lends a phone to the containers on this computer, which reach it at `local_listen`. */
+export const lendDeviceLocally = (localId: string, duration: LoanDuration): Promise<void> =>
+  invokeHost('lend_device_locally', { localId, ...duration });
+
+export const takeBackLocalDevice = (localId: string): Promise<void> => invokeHost('take_back_local_device', { localId });
 
 /** Ends a phone's loan at once. */
 export const takeBackDevice = (deviceId: string): Promise<void> => invokeHost('take_back_device', { deviceId });
