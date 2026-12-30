@@ -57,6 +57,13 @@ const RING_PAD = 8;
 /** Fewer changed pixels than this can't be seen. */
 const MIN_RING_PIXELS = 8;
 const MAX_RING_SHOTS = 5;
+/** Between two looks at a page that may be scrolling to the focus. */
+const SCROLL_SAMPLE_MS = 80;
+/** Looks in a row without a change after which the page rests. */
+const RESTING_SAMPLES = 2;
+/** The same for a control that can't be seen: on a busy machine a smooth scroll to it starts late. */
+const UNSEEN_SAMPLES = 6;
+const MAX_SCROLL_MS = 2000;
 
 const passed = (measured: unknown, screenshots: CheckResult['screenshots'] = []): CheckResult => ({
   status: 'passed', problems: [], measured, screenshots,
@@ -204,13 +211,14 @@ export class Session {
 
   /** Where the focus is, once the page has stopped scrolling to it. */
   async focused(): Promise<FocusState> {
+    const end = Date.now() + MAX_SCROLL_MS;
     let last = await this.probe.focus();
-    for (let i = 0; i < 20; i++) {
-      await sleep(40);
+    for (let same = 0; Date.now() < end; ) {
+      await sleep(SCROLL_SAMPLE_MS);
       const next = await this.probe.focus();
-      const same = JSON.stringify([next.scroll, next.control]) === JSON.stringify([last.scroll, last.control]);
+      same = JSON.stringify([next.scroll, next.control]) === JSON.stringify([last.scroll, last.control]) ? same + 1 : 0;
       last = next;
-      if (same) break;
+      if (same >= (next.control && !next.control.visible ? UNSEEN_SAMPLES : RESTING_SAMPLES)) break;
     }
     return last;
   }

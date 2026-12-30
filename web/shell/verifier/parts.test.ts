@@ -7,13 +7,14 @@ import {
   VerificationCaseStatus,
   VerificationFindingKind,
 } from '@workfort/proto';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compareReports } from './compare.ts';
 import { lowContrast, requiredContrast } from './contrast.ts';
 import { isDigest } from './digest.ts';
 import { readDeclaration } from './journeys.ts';
 import { changedPixels, crop, decodePng, difference, summary } from './png.ts';
-import type { CheckResult, Warning } from './session.ts';
+import type { FocusState } from './probe.ts';
+import { Session, type CheckResult, type Warning } from './session.ts';
 import { combine, definesVoidable, federated, satisfies, type PackageSample } from './shared.ts';
 import { judge, repeatedWarnings } from './verify.ts';
 
@@ -222,5 +223,41 @@ describe('pictures', () => {
     expect(summary(half, all).varied).toBe(0.5);
     expect(difference(white, half)).toBe(0.5);
     expect(difference(white, plain)).toBe(1);
+  });
+});
+
+describe('the wait for the page to scroll to the focus', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  /** Runs `focused` on a page whose control is at `y(ms)`, in a box that shows what is above 200. */
+  async function focused(y: (ms: number) => number) {
+    const start = Date.now();
+    const focus = async (): Promise<FocusState> => {
+      const at = y(Date.now() - start);
+      const control = { key: 1, selector: 'button', name: '', rect: { x: 0, y: at, width: 50, height: 20 }, visible: at < 200 };
+      return { focusable: 1, inside: true, element: 'button', scroll: `0,${900 - at}`, control };
+    };
+    const found = Session.prototype.focused.call({ probe: { focus } } as unknown as Session);
+    await vi.runAllTimersAsync();
+    const { control } = await found;
+    return { y: control!.rect.y, visible: control!.visible };
+  }
+  async function waited(y: (ms: number) => number) {
+    const start = Date.now();
+    await focused(y);
+    return Date.now() - start;
+  }
+
+  it('waits for a scroll that starts late', async () => {
+    expect(await focused((ms) => (ms < 350 ? 900 : Math.max(100, 900 - (ms - 350) * 2)))).toEqual({ y: 100, visible: true });
+  });
+  it('waits for a scroll whose frames are far apart', async () => {
+    expect(await focused((ms) => Math.max(100, 900 - Math.floor(ms / 150) * 250))).toEqual({ y: 100, visible: true });
+  });
+  it('goes on soon with a control in sight, later with one that stays out of sight, and gives up on endless motion', async () => {
+    expect(await waited(() => 100)).toBe(160);
+    expect(await waited(() => 900)).toBe(480);
+    expect(await waited((ms) => 100 + (ms % 97))).toBe(2000);
   });
 });

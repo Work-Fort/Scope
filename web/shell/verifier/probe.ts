@@ -237,6 +237,33 @@ export class Probe {
           return out.trim();
         };
         const box = control?.getBoundingClientRect();
+        /** More than 1 px of the box is in the viewport and in every box around the element that scrolls or cuts off. */
+        const shows = (e: Element, r: DOMRect): boolean => {
+          let [left, top, right, bottom] = [Math.max(r.left, 0), Math.max(r.top, 0), Math.min(r.right, innerWidth), Math.min(r.bottom, innerHeight)];
+          let { position } = getComputedStyle(e);
+          for (let n = up(e); n; n = up(n)) {
+            // What the page's own two boxes cut off is the viewport's edge.
+            if (n === document.body || n === document.documentElement || !(n instanceof HTMLElement)) continue;
+            const s = getComputedStyle(n);
+            if (s.display === 'contents' || s.display === 'inline') continue;
+            // A positioned element isn't cut off by the boxes between it and the one it is placed in.
+            const holds = [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter].some((v) => v && v !== 'none') ||
+              /paint|layout|strict|content/.test(s.contain);
+            if (!holds && (position === 'fixed' || (position === 'absolute' && s.position === 'static'))) continue;
+            position = s.position;
+            const b = n.getBoundingClientRect();
+            const cuts = /auto|scroll|hidden|clip/;
+            if (cuts.test(s.overflowX)) {
+              left = Math.max(left, b.left + n.clientLeft);
+              right = Math.min(right, b.left + n.clientLeft + n.clientWidth);
+            }
+            if (cuts.test(s.overflowY)) {
+              top = Math.max(top, b.top + n.clientTop);
+              bottom = Math.min(bottom, b.top + n.clientTop + n.clientHeight);
+            }
+          }
+          return right - left > 1 && bottom - top > 1;
+        };
         return {
           focusable,
           inside,
@@ -250,9 +277,7 @@ export class Probe {
                   name: (control.getAttribute('aria-label') ?? control.innerText ?? '').trim().replace(/\s+/g, ' ').slice(0, 60),
                   rect: { x: box.x, y: box.y, width: box.width, height: box.height },
                   // A native control of 1 px or without opacity stands for one that is drawn elsewhere.
-                  visible:
-                    box.width > 1 && box.height > 1 && box.right > 0 && box.bottom > 0 && box.x < innerWidth && box.y < innerHeight &&
-                    control.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+                  visible: shows(control, box) && control.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
                 }
               : null,
         };
