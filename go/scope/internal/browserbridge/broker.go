@@ -431,6 +431,9 @@ func (s *Session) do(sm *stream, t *task) {
 		return
 	}
 	sm.running = nil
+	if sm.ctx.Err() != nil { // the stream is gone, which is why the action failed
+		return
+	}
 	if err != nil {
 		s.sendError(sm, t.id, err)
 	}
