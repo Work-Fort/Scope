@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -334,4 +335,141 @@ func TestUsbfsDriverMeansAProgramHasIt(t *testing.T) {
 	want(true, true)
 	bind("1-4:1.1", "usb-storage")
 	want(false, true)
+}
+
+// fakeProc is a procfs with the given programs.
+type fakeProc struct {
+	t    *testing.T
+	root string
+}
+
+// run adds a program that has files open.
+func (p fakeProc) run(pid, name string, files ...string) {
+	p.t.Helper()
+	fd := filepath.Join(p.root, pid, "fd")
+	if err := os.MkdirAll(fd, 0o755); err != nil {
+		p.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.root, pid, "comm"), []byte(name+"\n"), 0o600); err != nil {
+		p.t.Fatal(err)
+	}
+	for i, file := range files {
+		if err := os.Symlink(file, filepath.Join(fd, strconv.Itoa(i))); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+}
+
+func (p fakeProc) end(pid string) {
+	p.t.Helper()
+	if err := os.RemoveAll(filepath.Join(p.root, pid)); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func TestFindHolder(t *testing.T) {
+	const node = "/dev/bus/usb/001/012"
+	for name, c := range map[string]struct {
+		programs func(fakeProc)
+		want     Holder
+	}{
+		"adb": {func(p fakeProc) {
+			p.run("7", "bash", "/dev/null")
+			p.run("2034697", "adb", "/dev/null", "socket:[1]", node)
+		}, Holder{"adb", 2034697}},
+		"another phone": {func(p fakeProc) {
+			p.run("7", "adb", "/dev/bus/usb/001/013", "/dev/bus/usb/002/012", node+" (deleted)")
+		}, Holder{}},
+		"only ourselves": {func(p fakeProc) { p.run(strconv.Itoa(os.Getpid()), "workfort", node) }, Holder{}},
+		"ourselves too": {func(p fakeProc) {
+			p.run(strconv.Itoa(os.Getpid()), "workfort", node)
+			p.run("8", "scrcpy", node)
+		}, Holder{"scrcpy", 8}},
+		"not a program": {func(p fakeProc) { p.run("self", "adb", node); p.run("bus", "adb", node) }, Holder{}},
+		"no name":       {func(p fakeProc) { p.run("7", "", node) }, Holder{}},
+		// Without its fd folder it reads like a program of another user, also for root.
+		"unreadable": {func(p fakeProc) {
+			p.run("7", "adb")
+			if err := os.Remove(filepath.Join(p.root, "7", "fd")); err != nil {
+				p.t.Fatal(err)
+			}
+		}, Holder{}},
+		"adb and a file manager": {func(p fakeProc) {
+			p.run("7", "gvfsd-mtp", node)
+			p.run("8", "adb", node)
+		}, Holder{"adb", 8}},
+		"several, none is adb": {func(p fakeProc) { p.run("7", "gvfsd-mtp", node); p.run("8", "scrcpy", node) }, Holder{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := fakeProc{t, t.TempDir()}
+			c.programs(p)
+			if got := (&USB{procfs: p.root}).findHolder(node); got != c.want {
+				t.Errorf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
+	if got := (&USB{procfs: filepath.Join(t.TempDir(), "none")}).findHolder(node); got != (Holder{}) {
+		t.Errorf("without procfs: %+v", got)
+	}
+}
+
+func TestHeldPhoneNamesTheProgram(t *testing.T) {
+	root := t.TempDir()
+	u := &USB{sysfs: filepath.Join(root, "sys"), devfs: "/dev/bus/usb", procfs: filepath.Join(root, "proc")}
+	p := fakeProc{t, u.procfs}
+	device := filepath.Join(u.sysfs, "1-4")
+	iface := filepath.Join(device, "1-4:1.1")
+	if err := os.MkdirAll(iface, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"descriptors": string(phoneDescriptors), "bConfigurationValue": "1", "busnum": "1", "devnum": "12", "serial": "B",
+	} {
+		if err := os.WriteFile(filepath.Join(device, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func() {
+		if err := os.Symlink("../../drivers/usbfs", filepath.Join(iface, "driver")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const node = "/dev/bus/usb/001/012"
+	want := func(wantBy Holder, wantHeld bool) {
+		t.Helper()
+		if by, held, known := u.HeldByOther("usb:B"); by != wantBy || held != wantHeld || !known {
+			t.Fatalf("by %+v, held %v, known %v", by, held, known)
+		}
+	}
+	p.run("7", "adb", node)
+	want(Holder{}, false) // open, but not claimed
+	claim()
+	want(Holder{"adb", 7}, true)
+
+	// The next program is found at once, though the last search is recent.
+	p.end("7")
+	p.run("9", "adb", node)
+	want(Holder{"adb", 9}, true)
+
+	busy := usbError("claim ADB interface", unix.EBUSY)
+	if got := openErrorText(u.nameHolder(busy, node)); got != "adb (PID 9) is using this phone. Close it to share the phone." {
+		t.Errorf("got %q", got)
+	}
+	if err := usbError("claim ADB interface", unix.EACCES); u.nameHolder(err, node) != err {
+		t.Error("blamed a program for another error")
+	}
+
+	p.end("9")
+	want(Holder{}, true)
+	if got := openErrorText(u.nameHolder(busy, node)); got != busyText {
+		t.Errorf("got %q", got)
+	}
+	// Letting go forgets the search that found nobody.
+	if err := os.Remove(filepath.Join(iface, "driver")); err != nil {
+		t.Fatal(err)
+	}
+	want(Holder{}, false)
+	p.run("10", "adb", node)
+	claim()
+	want(Holder{"adb", 10}, true)
 }

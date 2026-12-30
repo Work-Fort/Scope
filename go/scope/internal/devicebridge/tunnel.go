@@ -508,7 +508,7 @@ func (s *session) drop(id uint32, st *stream, why CloseReason) {
 func (s *session) onOpened(e opened) {
 	if e.err != nil {
 		s.b.log.Warn("device bridge: cannot open", "device", e.stream.localID, "stream", e.id, "error", e.err)
-		s.b.shared.setError(e.stream.localID, openErrorText(e.err))
+		s.b.shared.setOpenError(e.stream.localID, e.err)
 		s.drop(e.id, e.stream, openCloseReason(e.err))
 		return
 	}
@@ -517,7 +517,7 @@ func (s *session) onOpened(e opened) {
 		return
 	}
 	e.stream.link = e.link
-	s.b.shared.setHeld(e.stream.localID, false)
+	s.b.shared.setHeld(e.stream.localID, Holder{}, false)
 	s.control(streamReady(e.id))
 	s.work.Go(func() { s.forward(e) })
 }
@@ -590,8 +590,8 @@ func plainStatus(devices []LocalDevice) []DeviceStatus {
 // checkHeld marks the phones another program has, before anyone opens a stream.
 func (b *Bridge) checkHeld(devices []LocalDevice) {
 	for _, d := range devices {
-		if held, known := b.transport.HeldByOther(d.LocalID); known {
-			b.shared.setHeld(d.LocalID, held)
+		if by, held, known := b.transport.HeldByOther(d.LocalID); known {
+			b.shared.setHeld(d.LocalID, by, held)
 		}
 	}
 }

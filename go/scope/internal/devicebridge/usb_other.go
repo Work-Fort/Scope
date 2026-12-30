@@ -13,4 +13,6 @@ func NewUSB() *USB { return &USB{} }
 
 func (*USB) List() ([]LocalDevice, error)               { return nil, ErrUnsupported }
 func (*USB) Open(context.Context, string) (Link, error) { return nil, ErrUnsupported }
-func (*USB) HeldByOther(string) (held, known bool)      { return false, false }
+func (*USB) HeldByOther(string) (by Holder, held, known bool) {
+	return Holder{}, false, false
+}

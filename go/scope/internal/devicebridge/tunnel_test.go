@@ -321,16 +321,26 @@ func TestAStalledOpenTimesOut(t *testing.T) {
 }
 
 func TestAPhoneHeldByAnotherProgram(t *testing.T) {
-	for _, canTell := range []bool{true, false} {
+	for _, c := range []struct {
+		canTell bool
+		by      Holder
+		text    string
+	}{
+		{true, Holder{}, busyText},
+		{true, Holder{"adb", 2034697}, adbBusyText},
+		{false, Holder{}, busyText},
+		{false, Holder{"adb", 2034697}, adbBusyText},
+	} {
+		canTell := c.canTell
 		fake := newFake(pixel("A"))
-		fake.held, fake.canTell = true, canTell
+		fake.held, fake.by, fake.canTell = true, c.by, canTell
 		f := setUp(t, fake, nil)
 		free, busy := registerDevice{pixel("A"), false}, registerDevice{pixel("A"), true}
 		f.connect(registerDevice{pixel("A"), canTell})
 		f.send(`{"type":"registered","devices":[{"id":"rdev_a","local_id":"usb:A"}]}`)
 		f.send(`{"type":"stream_open","stream_id":1,"device_id":"rdev_a"}`)
 		f.want(`{"type":"stream_close","stream_id":1,"reason":"busy"}`)
-		if d := f.row(); !d.Busy || *d.LastError != busyText {
+		if d := f.row(); !d.Busy || *d.LastError != c.text {
 			t.Fatalf("%+v", d)
 		}
 		if !canTell {

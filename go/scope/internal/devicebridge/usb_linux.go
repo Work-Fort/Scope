@@ -85,9 +85,26 @@ func ioctl(fd int, request uintptr, arg unsafe.Pointer) error {
 }
 
 // USB is the phones on this computer's USB, through sysfs and usbfs.
-type USB struct{ sysfs, devfs string }
+type USB struct {
+	sysfs, devfs, procfs string
 
-func NewUSB() *USB { return &USB{sysfs: "/sys/bus/usb/devices", devfs: "/dev/bus/usb"} }
+	mu sync.Mutex
+	// holders are the last searches of procfs, by device node.
+	holders map[string]foundHolder
+}
+
+func NewUSB() *USB {
+	return &USB{sysfs: "/sys/bus/usb/devices", devfs: "/dev/bus/usb", procfs: "/proc"}
+}
+
+// searchAgain is how long a search of procfs counts: held phones are checked
+// every second, and a search reads every open file of the user's programs.
+const searchAgain = 10 * time.Second
+
+type foundHolder struct {
+	Holder
+	at time.Time
+}
 
 // sysDevice is a phone found in sysfs.
 type sysDevice struct {
@@ -166,12 +183,87 @@ func (u *USB) List() ([]LocalDevice, error) {
 }
 
 // HeldByOther reads which driver has the interface, which disturbs nobody.
-func (u *USB) HeldByOther(id string) (held, known bool) {
+func (u *USB) HeldByOther(id string) (by Holder, held, known bool) {
 	d, err := u.find(id)
 	if err != nil {
-		return false, false
+		return Holder{}, false, false
 	}
-	return claimedThroughUsbfs(d.path, d.adb.number)
+	held, known = claimedThroughUsbfs(d.path, d.adb.number)
+	if held {
+		return u.holder(u.node(d)), held, known
+	}
+	u.mu.Lock()
+	delete(u.holders, u.node(d))
+	u.mu.Unlock()
+	return Holder{}, held, known
+}
+
+// node is the phone's device file.
+func (u *USB) node(d sysDevice) string {
+	return filepath.Join(u.devfs, fmt.Sprintf("%03d", d.bus), fmt.Sprintf("%03d", d.address))
+}
+
+// holder is findHolder, or its last answer while that is recent and still true.
+func (u *USB) holder(node string) Holder {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	last, ok := u.holders[node]
+	if ok && time.Since(last.at) < searchAgain && (last.PID == 0 || u.hasOpen(last.PID, node)) {
+		return last.Holder
+	}
+	if u.holders == nil {
+		u.holders = map[string]foundHolder{}
+	}
+	by := u.findHolder(node)
+	u.holders[node] = foundHolder{by, time.Now()}
+	return by
+}
+
+// findHolder looks for the program that has the device file open. Programs of
+// other users can't be read. The kernel doesn't tell which program claimed the
+// ADB interface, and others may have the phone open for its files (MTP): adb goes
+// first, and without it several programs are no answer.
+func (u *USB) findHolder(node string) Holder {
+	entries, err := os.ReadDir(u.procfs)
+	if err != nil {
+		return Holder{}
+	}
+	var found []Holder
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == os.Getpid() || !u.hasOpen(pid, node) {
+			continue
+		}
+		comm, _ := os.ReadFile(filepath.Join(u.procfs, e.Name(), "comm"))
+		by := Holder{Name: strings.TrimSpace(string(comm)), PID: pid}
+		if by.Name == "adb" {
+			return by
+		}
+		found = append(found, by)
+	}
+	if len(found) != 1 || found[0].Name == "" {
+		return Holder{}
+	}
+	return found[0]
+}
+
+func (u *USB) hasOpen(pid int, node string) bool {
+	dir := filepath.Join(u.procfs, strconv.Itoa(pid), "fd")
+	fds, _ := os.ReadDir(dir) // none if it has ended or isn't ours to read
+	return slices.ContainsFunc(fds, func(fd fs.DirEntry) bool {
+		file, err := os.Readlink(filepath.Join(dir, fd.Name()))
+		return err == nil && file == node
+	})
+}
+
+// nameHolder adds the program to an ErrHeld, if it can be found.
+func (u *USB) nameHolder(err error, node string) error {
+	if errors.Is(err, ErrHeld) {
+		if by := u.holder(node); by != (Holder{}) {
+			return &heldError{err, by}
+		}
+	}
+	return err
 }
 
 func claimedThroughUsbfs(device string, iface byte) (held, known bool) {
@@ -214,17 +306,17 @@ func (u *USB) Open(ctx context.Context, id string) (Link, error) {
 	if !d.complete {
 		return nil, errors.New("ADB interface lacks bulk endpoints")
 	}
-	node := filepath.Join(u.devfs, fmt.Sprintf("%03d", d.bus), fmt.Sprintf("%03d", d.address))
+	node := u.node(d)
 	fd, err := unix.Open(node, unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, usbError("open USB device", err)
+		return nil, u.nameHolder(usbError("open USB device", err), node)
 	}
 	// Takes the interface from a kernel driver, but not from another program.
 	claim := usbfsDisconnectClaim{iface: uint32(d.adb.number), flags: disconnectClaimExceptDriver}
 	copy(claim.driver[:], "usbfs")
 	if err := ioctl(fd, ioctlDisconnectClaim, unsafe.Pointer(&claim)); err != nil {
 		unix.Close(fd)
-		return nil, usbError("claim ADB interface", err)
+		return nil, u.nameHolder(usbError("claim ADB interface", err), node)
 	}
 	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {

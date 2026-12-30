@@ -27,7 +27,7 @@ func (b *Bridge) openFree(ctx context.Context) (string, Link) {
 			continue // nothing is wrong with the phone
 		}
 		b.log.Warn("device bridge: cannot open", "device", d.LocalID, "error", err)
-		b.shared.setError(d.LocalID, openErrorText(err))
+		b.shared.setOpenError(d.LocalID, err)
 	}
 	return "", nil
 }
@@ -42,7 +42,7 @@ func (b *Bridge) relay(ctx context.Context, tcp net.Conn) {
 	}
 	cut := func() { link.Close(); tcp.Close() }
 	defer context.AfterFunc(ctx, cut)()
-	b.shared.setHeld(id, false)
+	b.shared.setHeld(id, Holder{}, false)
 	b.shared.addLocal(id, 1)
 	defer b.shared.addLocal(id, -1)
 
