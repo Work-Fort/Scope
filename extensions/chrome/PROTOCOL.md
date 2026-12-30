@@ -1,0 +1,174 @@
+# Native Messaging protocol of the Chrome co-pilot
+
+Between the extension and the WorkFort desktop app (`scope-desktop`), version 1.
+
+Actions, answers, error codes and cancel outcomes are the messages of
+`workfort.scope.v1` in
+[`browser_bridge.proto`](https://github.com/Work-Fort/Proto/blob/master/proto/workfort/scope/v1/browser_bridge.proto).
+Their rules are there and aren't repeated here. This file has what is around them:
+the connection, sharing a tab, approvals and files.
+
+    agent <- leased stream, binary Protobuf -> desktop app <- this protocol -> extension -> one tab
+
+## Connection
+
+- The host is `app.workfort.browser_bridge`. The extension starts it with
+  `chrome.runtime.connectNative`. There is no localhost listener. The host manifest
+  must allow only this extension in `allowed_origins`.
+- Frames are Chrome's: a 4-byte length in the byte order of the machine, then one
+  JSON value in UTF-8. The agent's stream has big-endian lengths and binary
+  Protobuf, so the host translates and doesn't copy frames.
+- Chrome closes the connection when the host sends more than 1 MiB in one message.
+  JSON is longer than Protobuf, so check the length of the JSON. The extension sends
+  answers of up to 1 MiB in Protobuf, which are longer in JSON.
+- The host writes nothing but frames to stdout.
+- The extension connects when its popup opens, and stays connected while the popup is
+  open or a tab is shared. It never connects again by itself.
+- Both send `hello` first. If the desktop app isn't running, the host exits without
+  one. The popup shows `WorkFort desktop app is not running.` when there is no
+  `hello` within 5 seconds, when the version is another, or when the host can't start.
+
+## Messages
+
+Every message is an object with exactly one key, the name of the message. Names are in
+snake_case. `workfort.scope.v1` messages are ProtoJSON with proto field names: enums
+by name, `uint64` as a decimal string, `bytes` in base64, default values left out.
+`session_generation` is a decimal string everywhere. Origins are written as in
+`browser_bridge.proto`, for example `https://shop.example`.
+
+The extension refuses unknown messages and unknown fields, in actions too. So a request
+with a debugger command, a path or a tab fails, and doesn't run without that field.
+Within one version, the host sends nothing that isn't in this file.
+
+### Extension to host
+
+| Message | Fields | When |
+| --- | --- | --- |
+| `hello` | `protocol_version`, `extension_version` | first |
+| `share` | `share_id`, `target_origin` | the user pressed **Share this tab**, and the debugger is attached |
+| `session_ready` | `share_id`, `session_generation`, `target_origin` | answer to `session_start`; the origin is empty if it isn't approved |
+| `response` | a `BrowserBridgeResponse` | |
+| `blocked` | `share_id`, `block_id`, `kind`, `origin`, `url` | a step to another website waits for the user |
+| `block_gone` | `share_id`, `block_id` | nobody has to decide about it any more |
+| `file_request` | `transfer_id`, `request_id`, `session_generation`, `file_id`, `origin` | an upload needs the content of a file |
+| `file_cancel` | `transfer_id` | send no more of it |
+| `share_ended` | `share_id`, `reason` | the tab isn't shared any more |
+
+`kind` is `NAVIGATION` or `POPUP`. `reason` is `USER_STOPPED`, `TAB_CLOSED`,
+`HOST_ENDED` (after `share_end`) or `FAILED` (the host broke this protocol).
+
+### Host to extension
+
+| Message | Fields | Meaning |
+| --- | --- | --- |
+| `hello` | `protocol_version` | |
+| `session_start` | `share_id`, `session_generation`, `agent_name`, `policy` | an agent's stream is verified and may begin; `agent_name` is optional, up to 200 characters |
+| `policy` | `share_id`, `policy` | replaces what the user allows, at once |
+| `request` | a `BrowserBridgeRequest` | |
+| `decision` | `share_id`, `block_id`, `approved` | the user's answer to `blocked` |
+| `file_chunk` | `transfer_id`, `name`, `mime_type`, `total_bytes`, `offset`, `data` | a part of a file |
+| `file_refused` | `transfer_id`, `code` | `BROWSER_ERROR_CODE_FILE_NOT_APPROVED` or `BROWSER_ERROR_CODE_FILE_ORIGIN_MISMATCH` |
+| `session_end` | `share_id`, `session_generation` | the agent's stream ended; the tab stays shared |
+| `share_end` | `share_id` | let go of the tab |
+
+`policy` is `{"capabilities": ["BROWSER_CAPABILITY_CLICK", …], "approved_origins":
+["https://shop.example"], "files": [{"file_id": "bf_7Q2", "origins":
+["https://shop.example"]}]}`. What is left out is not allowed. Approval of the page's
+own origin isn't implied by sharing: the host puts it in.
+
+## Sharing and sessions
+
+A **share** is one tab, from **Share this tab** until its end. The user picks the tab
+in the popup. No message can name one, and a share never moves to another tab. A
+**session** is one stream of an agent on that share, with one `session_generation`. A
+share can have several sessions, one after the other.
+
+    extension                                host
+    share {share_id, target_origin}     ->
+                                        <-   session_start {generation 7, agent_name, policy}
+    session_ready {7, target_origin}    ->        host sends BrowserBridgeHello to the agent
+                                        <-   request {…}
+    response {…}                        ->
+                                        <-   session_end {7}      the agent's stream is lost
+                                        <-   session_start {8, …} it is back
+
+- The host makes the generations: each greater than all before it, also after a
+  restart. The extension ignores a `session_start` that isn't greater than the last
+  one of the share, and any message with another `share_id`.
+- `session_start` ends the session before it, without answers. Nothing is replayed, and
+  `element_ref`s of the old session are gone.
+- Requests that arrive without a session get no answer. The host has been told already,
+  or has ended the session itself.
+- `target_origin` of `session_ready` goes into the agent's `BrowserBridgeHello`. The
+  host fills in the rest. Don't offer a `max_screenshot_chunk_bytes` below 524288, as
+  the extension sends chunks of that size.
+- After 100000 requests in one generation, new actions get `QUEUE_FULL`, because used
+  `request_id`s are never forgotten. `cancel` still works. The host then starts a new
+  generation; the user's grant isn't affected.
+- Without a session the page is left alone: nothing is blocked.
+
+**End of a share.** On **Stop sharing**, Cancel in the browser's own bar, or a closed
+tab, the extension sends, in this order: an error for each open request (`CANCELLED` or
+`TARGET_CLOSED`), the same error for the session with an empty `request_id`, and
+`share_ended`. Nothing more happens on the page from the first of these on. Then the
+debugger detaches. After `share_end`, or when the connection is lost, open requests get
+no answers. Whether a standing grant stays is for the desktop app to know.
+
+## Requests
+
+As in `browser_bridge.proto`. What this extension decides itself:
+
+- One action runs at a time and 32 can wait. `timeout_ms` is 30000 by default.
+- Cancel outcomes, one to one: `CANCELLED_BEFORE_EXECUTION`, `CANCELLED_IN_FLIGHT`,
+  `ALREADY_COMPLETED`, `NOT_FOUND`. The cancelled request gets its own `CANCELLED`
+  first.
+- Only the main frame is used. Iframes are left out of snapshots, `visible_text` and
+  screenshots, and take no clicks or files, **even when their origin is approved**.
+  That is narrower than `workfort.scope.v1` allows.
+- In a screenshot, iframes are hidden for a moment. If the extension can't be sure that
+  they were, it refuses with `ORIGIN_APPROVAL_REQUIRED`.
+- `INVALID_REQUEST` is also for an element that is gone, hidden, covered or of the wrong
+  kind, and for a page that didn't load, as there is no code of its own for these.
+- A question of the page (`confirm`) during an action gets "no".
+- A `request` that can't be read ends the session with `INVALID_REQUEST`; the share
+  stays. Any other message that can't be read ends the share (`FAILED`) and the
+  connection.
+
+## Other websites and popups
+
+While a session is live, the main frame can go only to approved origins. That is checked
+before a request leaves, for redirects too, and whoever caused it, the user included.
+Otherwise:
+
+1. The page stays where it is, and the host gets `blocked`. Its `url` is for the user:
+   never pass it on to the agent, or log it.
+2. The action that caused it fails with `ORIGIN_APPROVAL_REQUIRED` or `POPUP_BLOCKED`.
+   Until the decision, further actions fail the same way, with `not_executed`.
+3. `decision` with `approved: true` adds the origin to this session and goes there in
+   the same tab, also for a popup. With `false` the page stays. The action isn't done
+   again. Put the origin into later `policy` messages too, as these replace the list.
+
+A newer block takes the place of an older one, which gets `block_gone`. An address
+without a web origin is refused without `blocked`.
+
+Links and forms that would open a window are stopped inside the page. A window that a
+script opens is closed as soon as the browser reports it, so its first request **may
+already have left**. The extension never attaches to such a window. A form that wants a
+window is just refused, as its fields can't be sent later.
+
+## Files
+
+The host never sends a path, and the extension never asks for one.
+
+1. The extension checks `file_id` and the page's origin against `policy`, then sends
+   `file_request`.
+2. The host checks the approval for `origin` again. It sends `file_refused`, or the
+   content in `file_chunk`s: in order, without gaps, each with the same `total_bytes`,
+   and small enough for the 1 MiB limit (512 KiB before base64 is fine). An empty file
+   is one chunk with empty `data`. `name` is what the website sees: a file name without
+   `/` or `\`.
+3. The extension checks `policy` again, and attaches the file in one step with a last
+   check of the document and its origin.
+
+A file can have at most 32 MiB, because it passes through the extension's memory. A chunk
+that breaks these rules fails the action with `INVALID_REQUEST`.

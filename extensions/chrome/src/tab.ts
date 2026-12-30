@@ -1,0 +1,818 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import { BrowserErrorCode, BrowserImageFormat } from '@workfort/proto';
+import { CommandError, type Command, type Debuggee } from './debuggee';
+import { bounded } from './image';
+import { originOf } from './origin';
+import * as inPage from './page';
+import { MAX_RESPONSE, MAX_SCREENSHOT_CHUNK, type Policy, type Request } from './protocol';
+import { ActionError, type Performer, type Result, type Run } from './session';
+
+/** How long an action waits for what it set off: a page that loads, or a popup. */
+const SETTLE = 150;
+/** Limits the wait for a page that an action set off. */
+const LOAD = 10_000;
+/** How long after Page.windowOpen its tab appears at most. */
+const ANNOUNCED = 2000;
+/** How long the end of sharing waits until the page is as it was. */
+const CLEAN_UP = 1000;
+const MAX_NODES = 5000;
+const MAX_NODE_TEXT = 500;
+/** Leaves room for the rest of the answer. */
+const MAX_SNAPSHOT = MAX_RESPONSE - 64 * 1024;
+const WORLD = 'workfort-copilot';
+const FRAMES = ['IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'FENCEDFRAME'];
+
+export interface ApprovedFile {
+  name: string;
+  mimeType: string;
+  /** The content in base64, each part on its own. */
+  parts: string[];
+}
+
+export interface Blocked {
+  id: string;
+  kind: 'NAVIGATION' | 'POPUP';
+  origin: string;
+  /** For the user only. The agent gets neither this nor the origin. */
+  url: string;
+}
+
+export interface TabHooks {
+  /** The page wants to go where the user has not approved it. */
+  blocked(b: Blocked): void;
+  /** Nobody has to decide about it any more. */
+  blockGone(id: string): void;
+  /** Gets a file from the desktop app, which checks its approval again. */
+  file(request: Request, fileId: string, origin: string, signal: AbortSignal): Promise<ApprovedFile>;
+}
+
+interface Held extends Blocked {
+  /** The held request of a form. A link has failed already, and is made anew. */
+  request?: string;
+}
+
+interface Page {
+  origin: string;
+  loader: string;
+  /** The isolated world of its main frame. */
+  world: number;
+}
+
+interface AXValue {
+  value?: unknown;
+}
+interface AXNode {
+  nodeId: string;
+  ignored: boolean;
+  role?: AXValue;
+  name?: AXValue;
+  value?: AXValue;
+  properties?: { name: string; value: AXValue }[];
+  parentId?: string;
+  childIds?: string[];
+  backendDOMNodeId?: number;
+}
+interface DOMNode {
+  nodeName: string;
+  backendNodeId: number;
+  attributes?: string[];
+  children?: DOMNode[];
+  shadowRoots?: DOMNode[];
+}
+
+const refuse = (code: BrowserErrorCode, message: string) => new ActionError(code, message);
+const gone = () => refuse(BrowserErrorCode.INVALID_REQUEST, 'The element is gone. Take a new snapshot.');
+const notApproved = () => refuse(BrowserErrorCode.ORIGIN_APPROVAL_REQUIRED, 'The user has not approved this website.');
+
+/** Rejects when the signal is aborted, without waiting for the promise. */
+function during<T>(signal: AbortSignal, promise: Promise<T>): Promise<T> {
+  promise.catch(() => {}); // when nobody waits any more
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(new CommandError('aborted'));
+    if (signal.aborted) return stop();
+    signal.addEventListener('abort', stop, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/**
+ * The one tab that the user shares, for as long as it is shared. Everything
+ * happens in the main frame: iframes are never read, clicked, typed into or shown.
+ */
+export class SharedTab implements Performer {
+  /** What the user allows. Null while no agent is connected: then the page is left alone. */
+  private policy: Policy | null = null;
+  private mainFrame = '';
+  private loading = false;
+  /** The loader of the last page whose DOM was complete. */
+  private parsed = '';
+  private held: Held | null = null;
+  /** Counts what was blocked; `blockError` is about the last one. */
+  private blocks = 0;
+  private blockError = notApproved();
+  private announced: { url: string; at: number } | null = null;
+  private acting = false;
+  private closed = false;
+  private readonly watchers = new Set<() => void>();
+  /** What must be undone in the page before the debugger goes. */
+  private readonly undoing = new Set<Promise<unknown>>();
+  private refs = new Map<string, { node: number; loader: string }>();
+  private refOf = new Map<number, string>();
+  private lastRef = 0;
+
+  constructor(
+    private readonly debuggee: Debuggee,
+    private readonly hooks: TabHooks,
+  ) {}
+
+  get tabId(): number {
+    return this.debuggee.tabId;
+  }
+
+  async open(): Promise<void> {
+    await this.debuggee.attach();
+    const { frameTree } = await this.debuggee.send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree');
+    this.mainFrame = frameTree.frame.id;
+    await this.debuggee.send('Page.enable');
+    await this.debuggee.send('Page.setLifecycleEventsEnabled', { enabled: true });
+    await this.debuggee.send('Page.setPrerenderingAllowed', { isAllowed: false });
+    // Every document waits, after each redirect too, before a byte is sent.
+    await this.debuggee.send('Fetch.enable', {
+      patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }],
+    });
+  }
+
+  /** A new session, a change of what is allowed, or, with null, no session. */
+  allow(policy: Policy | null, isNew = false): void {
+    this.policy = policy;
+    if (isNew || !policy) {
+      this.release();
+      this.refs.clear();
+      this.refOf.clear();
+    }
+  }
+
+  /** Lets go of the tab. The caller has aborted what ran. */
+  async close(): Promise<void> {
+    this.closed = true;
+    this.policy = null;
+    // Chrome sends a held request when the debugger goes, so it must fail before that.
+    const failed = this.release();
+    await Promise.race([Promise.allSettled([failed, ...this.undoing]), sleep(CLEAN_UP)]);
+    await this.debuggee.detach();
+  }
+
+  /** The tab, or the debugger on it, is gone already. */
+  lost(): void {
+    this.closed = true;
+    this.policy = null;
+    this.held = null;
+    this.debuggee.gone();
+  }
+
+  /** The origin of the page, only when it is approved. */
+  async origin(): Promise<string> {
+    const page = await this.page().catch(() => null);
+    return page && this.approved(page.origin) ? page.origin : '';
+  }
+
+  // Gates
+
+  onEvent(method: string, params: Record<string, any>): void {
+    if (this.closed) return;
+    switch (method) {
+      case 'Fetch.requestPaused':
+        this.document(params.requestId, params.frameId, params.request.url, params.request.method);
+        break;
+      case 'Page.windowOpen':
+        if (this.policy) {
+          this.announced = { url: params.url, at: Date.now() };
+          this.popup(params.url);
+        }
+        break;
+      case 'Page.javascriptDialogOpening':
+        // "No" to every question that an action set off, as an order may depend on it;
+        // but a page may be left. Other dialogs are for the user.
+        if (this.acting) this.post('Page.handleJavaScriptDialog', { accept: params.type === 'beforeunload' });
+        break;
+      case 'Page.lifecycleEvent':
+        if (params.frameId === this.mainFrame && params.name === 'DOMContentLoaded') {
+          this.parsed = params.loaderId;
+          this.loading = false;
+          this.changed();
+        }
+        break;
+      case 'Page.frameStoppedLoading':
+        if (params.frameId === this.mainFrame) {
+          this.loading = false;
+          this.changed();
+        }
+        break;
+    }
+  }
+
+  /** Is this new tab the popup that the page has just announced? Then it has to go. */
+  isPopup(tab: chrome.tabs.Tab): boolean {
+    const a = this.announced;
+    const url = tab.pendingUrl || tab.url || '';
+    if (this.closed || !a || Date.now() - a.at > ANNOUNCED || !['', 'about:blank', a.url].includes(url)) return false;
+    this.announced = null;
+    return true;
+  }
+
+  /** The user's answer. What was blocked goes on in this same tab; the action behind it isn't done again. */
+  decide(id: string, approved: boolean): void {
+    const b = this.held;
+    if (!b || b.id !== id || !this.policy) return;
+    this.held = null;
+    if (approved) {
+      if (!this.approved(b.origin)) this.policy.approvedOrigins = [...this.policy.approvedOrigins, b.origin];
+      this.loading = true;
+      if (b.request) this.post('Fetch.continueRequest', { requestId: b.request });
+      else this.post('Page.navigate', { url: b.url });
+    } else if (b.request) {
+      this.post('Fetch.failRequest', { requestId: b.request, errorReason: 'Aborted' });
+    }
+    this.changed();
+  }
+
+  private approved(origin: string): boolean {
+    return origin !== '' && !!this.policy?.approvedOrigins.includes(origin);
+  }
+
+  private document(request: string, frame: string, url: string, method: string): void {
+    const main = frame === this.mainFrame;
+    const origin = originOf(url);
+    if (!main || !this.policy || this.approved(origin)) {
+      if (main) {
+        void this.release();
+        this.loading = true;
+        this.changed();
+      }
+      this.post('Fetch.continueRequest', { requestId: request });
+      return;
+    }
+    // Hold only what can't be made again. "Aborted" leaves the page as it is.
+    const hold = method !== 'GET' && origin !== '';
+    if (!hold) this.post('Fetch.failRequest', { requestId: request, errorReason: 'Aborted' });
+    this.block({ kind: 'NAVIGATION', origin, url, ...(hold && { request }) });
+  }
+
+  private popup(url: string): void {
+    this.block({ kind: 'POPUP', origin: originOf(url), url });
+  }
+
+  /** Holds this for the user, in place of what was held before. */
+  private block(b: Omit<Held, 'id'>): void {
+    void this.release();
+    this.blocks++;
+    this.loading = false;
+    this.blockError =
+      b.kind === 'POPUP'
+        ? refuse(BrowserErrorCode.POPUP_BLOCKED, 'The page tried to open another window.')
+        : refuse(BrowserErrorCode.ORIGIN_APPROVAL_REQUIRED, 'The page tried to go to a website that the user has not approved.');
+    // Without a web origin there is nothing to approve.
+    if (b.origin) {
+      this.held = { ...b, id: crypto.randomUUID() };
+      const { id, kind, origin, url } = this.held;
+      this.hooks.blocked({ id, kind, origin, url });
+    }
+    this.changed();
+  }
+
+  /** Gives up what is held. */
+  private async release(): Promise<void> {
+    const b = this.held;
+    this.held = null;
+    if (!b) return;
+    this.hooks.blockGone(b.id);
+    if (b.request) await this.debuggee.send('Fetch.failRequest', { requestId: b.request, errorReason: 'Aborted' }).catch(() => {});
+  }
+
+  private post(command: Command, params: object): void {
+    this.debuggee.send(command, params).catch(() => {});
+  }
+
+  private changed(): void {
+    for (const watcher of [...this.watchers]) watcher();
+  }
+
+  private async until(signal: AbortSignal, condition: () => boolean, ms?: number): Promise<void> {
+    if (condition()) return;
+    let watcher = () => {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await during(
+        signal,
+        new Promise<void>((done) => {
+          watcher = () => condition() && done();
+          this.watchers.add(watcher);
+          if (ms !== undefined) timer = setTimeout(done, ms);
+        }),
+      );
+    } finally {
+      this.watchers.delete(watcher);
+      clearTimeout(timer);
+    }
+  }
+
+  // Actions
+
+  async perform(request: Request, run: Run): Promise<Result[]> {
+    const { action } = request;
+    if (this.held) {
+      throw this.held.kind === 'POPUP'
+        ? refuse(BrowserErrorCode.POPUP_BLOCKED, 'The user has to decide about another window first.')
+        : refuse(BrowserErrorCode.ORIGIN_APPROVAL_REQUIRED, 'The user has to decide about another website first.');
+    }
+    this.acting = true;
+    try {
+      const before = this.blocks;
+      if (action.case === 'navigate') {
+        await this.navigate(run, action.value.url);
+        return [await this.done()];
+      }
+      await this.until(run.signal, () => !this.loading, LOAD);
+      if (this.blocks !== before) throw this.blockError;
+      const page = await during(run.signal, this.page());
+      if (!this.approved(page.origin)) throw notApproved();
+      switch (action.case) {
+        case 'snapshot':
+          return [await this.snapshot(run, page)];
+        case 'screenshot':
+          return await this.screenshot(run, page, action.value);
+        case 'wait':
+          await this.wait(run, action.value.until);
+          return [await this.done()];
+        case 'click':
+          await this.click(run, page, action.value.elementRef);
+          break;
+        case 'type':
+          await this.type(run, page, action.value);
+          break;
+        case 'select':
+          await this.act(run, page, action.value.elementRef, inPage.choose, [action.value.values], 'The list has no such options.');
+          break;
+        case 'scroll':
+          await this.scroll(run, page, action.value);
+          break;
+        case 'uploadApprovedFile':
+          await this.upload(run, page, request, action.value);
+          break;
+        default:
+          throw refuse(BrowserErrorCode.INVALID_REQUEST, 'This is not an action.');
+      }
+      await this.settle(run, before);
+      return [await this.done()];
+    } finally {
+      this.acting = false;
+    }
+  }
+
+  private async done(): Promise<Result> {
+    return { case: 'actionOk', value: { targetOrigin: await this.origin() } };
+  }
+
+  /** Waits for what a finished action set off. */
+  private async settle(run: Run, before: number): Promise<void> {
+    await this.until(run.signal, () => this.blocks !== before, SETTLE);
+    await this.until(run.signal, () => !this.loading || this.blocks !== before, LOAD);
+    if (this.blocks !== before) throw this.blockError;
+  }
+
+  /** What the tab shows now, as the browser says. */
+  private async page(): Promise<Page> {
+    const { frameTree } = await this.debuggee.send<{ frameTree: { frame: { id: string; loaderId: string; securityOrigin: string } } }>(
+      'Page.getFrameTree',
+    );
+    const { id, loaderId, securityOrigin } = frameTree.frame;
+    this.mainFrame = id;
+    const { executionContextId: world } = await this.debuggee.send<{ executionContextId: number }>('Page.createIsolatedWorld', {
+      frameId: id,
+      worldName: WORLD,
+    });
+    // securityOrigin comes from the address. The document itself can be opaque, as in a sandbox.
+    const own = await this.evaluate<string>(world, 'self.origin');
+    return { origin: own === securityOrigin ? originOf(own) : '', loader: loaderId, world };
+  }
+
+  private async evaluate<T>(world: number, expression: string): Promise<T> {
+    const { result } = await this.debuggee.send<{ result: { value: T } }>('Runtime.evaluate', {
+      contextId: world,
+      returnByValue: true,
+      expression,
+    });
+    return result.value;
+  }
+
+  /** Calls a function of page.ts. */
+  private async call<A extends unknown[], R>(
+    on: { objectId: string } | { executionContextId: number },
+    fn: (this: any, ...args: A) => R,
+    args: object[],
+    byValue = true,
+  ): Promise<{ value: R; objectId?: string }> {
+    const { result, exceptionDetails } = await this.debuggee.send<{
+      result: { value: R; objectId?: string };
+      exceptionDetails?: object;
+    }>('Runtime.callFunctionOn', { ...on, functionDeclaration: fn.toString(), arguments: args, returnByValue: byValue });
+    if (exceptionDetails) throw new CommandError('the page did not allow it');
+    return result;
+  }
+
+  /** The element of a ref, still in the document that the snapshot was of. */
+  private async element(run: Run, page: Page, ref: string): Promise<{ objectId: string }> {
+    const known = this.refs.get(ref);
+    if (!known || known.loader !== page.loader) throw gone();
+    try {
+      const { object } = await during(
+        run.signal,
+        this.debuggee.send<{ object: { objectId: string } }>('DOM.resolveNode', {
+          backendNodeId: known.node,
+          executionContextId: page.world,
+        }),
+      );
+      const { objectId } = await during(
+        run.signal,
+        this.call({ objectId: object.objectId }, inPage.present, [{ value: page.origin }], false),
+      );
+      if (objectId) return { objectId };
+    } catch (e) {
+      if (run.signal.aborted || !(e instanceof CommandError)) throw e;
+    }
+    throw gone();
+  }
+
+  /** Does something to an element that is one call in the page. */
+  private async act<A extends unknown[]>(
+    run: Run,
+    page: Page,
+    ref: string,
+    fn: (this: any, ...args: A) => boolean | void,
+    args: A,
+    otherwise: string,
+  ): Promise<{ objectId: string }> {
+    const element = await this.element(run, page, ref);
+    run.touched = true;
+    const { value } = await during(run.signal, this.call(element, fn, args.map((value) => ({ value }))));
+    if (value === false) throw refuse(BrowserErrorCode.INVALID_REQUEST, otherwise);
+    return element;
+  }
+
+  private async navigate(run: Run, url: string): Promise<void> {
+    if (!this.approved(originOf(url))) throw notApproved();
+    const before = this.blocks;
+    run.touched = true;
+    let loader: string | undefined;
+    let failed = false;
+    const going = this.debuggee.send<{ loaderId?: string; errorText?: string }>('Page.navigate', { url }).then((r) => {
+      loader = r.loaderId;
+      failed = !!r.errorText;
+    });
+    const answered = going.then(
+      () => true,
+      () => (failed = true),
+    );
+    let over = false;
+    void answered.then(() => {
+      over = true;
+      this.changed();
+    });
+    try {
+      // The answer comes only when the page does, so not while a redirect is held.
+      await this.until(run.signal, () => over || this.blocks !== before);
+      if (this.blocks !== before) throw this.blockError;
+      if (failed) throw refuse(BrowserErrorCode.INVALID_REQUEST, 'The page did not load.');
+      // Without a loader it is the same page, at another place.
+      if (loader) await this.until(run.signal, () => this.parsed === loader || this.blocks !== before);
+    } catch (e) {
+      if (run.signal.aborted && !this.closed) this.post('Page.stopLoading', {});
+      throw e;
+    }
+    await this.settle(run, before);
+  }
+
+  private async click(run: Run, page: Page, ref: string): Promise<void> {
+    const element = await this.element(run, page, ref);
+    const hidden = () => refuse(BrowserErrorCode.INVALID_REQUEST, 'The element is not visible, is disabled, or something covers it.');
+    run.touched = true; // it can scroll
+    let quads: number[][];
+    try {
+      await during(run.signal, this.debuggee.send('DOM.scrollIntoViewIfNeeded', element));
+      ({ quads } = await during(run.signal, this.debuggee.send<{ quads: number[][] }>('DOM.getContentQuads', element)));
+    } catch (e) {
+      throw run.signal.aborted ? e : hidden();
+    }
+    // Whatever moves under the pointer meanwhile, the click can't land in an iframe.
+    await this.guarded(run, page, 'pointer-events', 'none', async () => {
+      for (const q of quads) {
+        const x = (q[0]! + q[2]! + q[4]! + q[6]!) / 4;
+        const y = (q[1]! + q[3]! + q[5]! + q[7]!) / 4;
+        const { value } = await during(run.signal, this.call(element, inPage.hit, [{ value: x }, { value: y }]));
+        if (value) return this.press(run, page, x, y);
+      }
+      throw hidden();
+    });
+  }
+
+  private async press(run: Run, page: Page, x: number, y: number): Promise<void> {
+    const before = this.blocks;
+    const world = { executionContextId: page.world };
+    // No file dialog of the system opens; the user's own clicks still do that.
+    await during(run.signal, this.debuggee.send('Page.setInterceptFileChooserDialog', { enabled: true }));
+    try {
+      await during(run.signal, this.call(world, inPage.holdLinks, []));
+      // The whole click goes out before anything waits, so that being cancelled never leaves the button down.
+      const all = Promise.all(
+        ['mouseMoved', 'mousePressed', 'mouseReleased'].map((type) =>
+          this.debuggee
+            .send('Input.dispatchMouseEvent', { type, x, y, ...(type !== 'mouseMoved' && { button: 'left', clickCount: 1 }) })
+            .catch(() => {}), // the click has replaced the page already
+        ),
+      );
+      let over = false;
+      void all.then(() => {
+        over = true;
+        this.changed();
+      });
+      await this.until(run.signal, () => over || this.blocks !== before);
+    } finally {
+      // Also after a cancel: the click may still be on its way.
+      await this.undo(
+        this.call(world, inPage.openedLink, [])
+          .then(({ value: url }) => {
+            if (url && this.policy && this.blocks === before) this.popup(url);
+          })
+          .catch(() => {}) // another page
+          .then(() => this.debuggee.send('Page.setInterceptFileChooserDialog', { enabled: false }))
+          .catch(() => {}),
+      );
+    }
+  }
+
+  private async type(run: Run, page: Page, a: { elementRef: string; text: string; replace: boolean; submit: boolean }): Promise<void> {
+    const no = 'The element takes no such text.';
+    const element = await this.element(run, page, a.elementRef);
+    run.touched = true;
+    await during(run.signal, this.debuggee.send('DOM.focus', element)).catch((e) => {
+      if (run.signal.aborted) throw e;
+    });
+    const { value } = await during(run.signal, this.call(element, inPage.insert, [{ value: a.text }, { value: a.replace }]));
+    if (!value) throw refuse(BrowserErrorCode.INVALID_REQUEST, no);
+    if (!a.submit) return;
+    const { value: ready } = await during(run.signal, this.call(element, inPage.focused, []));
+    if (!ready) throw refuse(BrowserErrorCode.INVALID_REQUEST, 'The element has lost the focus.');
+    const before = this.blocks;
+    const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    let over = false;
+    void Promise.allSettled([
+      this.debuggee.send('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', ...key }),
+      this.debuggee.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key }),
+    ]).then(() => {
+      over = true;
+      this.changed();
+    });
+    await this.until(run.signal, () => over || this.blocks !== before);
+  }
+
+  private async scroll(run: Run, page: Page, a: { elementRef: string; deltaX: number; deltaY: number }): Promise<void> {
+    if (a.elementRef) {
+      await this.act(run, page, a.elementRef, inPage.scroll, [a.deltaX, a.deltaY], '');
+      return;
+    }
+    run.touched = true;
+    await during(
+      run.signal,
+      this.evaluate(page.world, `(${inPage.scroll}).call(document.scrollingElement ?? document.documentElement, ${a.deltaX}, ${a.deltaY})`),
+    );
+  }
+
+  private async upload(run: Run, page: Page, request: Request, a: { elementRef: string; fileId: string }): Promise<void> {
+    const check = () => {
+      const origins = this.policy?.files.get(a.fileId);
+      if (!origins) throw refuse(BrowserErrorCode.FILE_NOT_APPROVED, 'The user has not approved this file.');
+      if (!origins.includes(page.origin)) {
+        throw refuse(BrowserErrorCode.FILE_ORIGIN_MISMATCH, 'The user has not approved this file for this website.');
+      }
+      if (!this.approved(page.origin)) throw notApproved();
+    };
+    check();
+    const element = await this.element(run, page, a.elementRef);
+    const noField = 'The element is not a file field.';
+    const { value } = await during(run.signal, this.call(element, inPage.isFileField, []));
+    if (!value) throw refuse(BrowserErrorCode.INVALID_REQUEST, noField);
+    const file = await during(run.signal, this.hooks.file(request, a.fileId, page.origin, run.signal));
+    check(); // again: the user can have changed it meanwhile
+    run.touched = true;
+    const args = [page.origin, file.name, file.mimeType, file.parts].map((value) => ({ value }));
+    // The element belongs to the document that was checked. If that is gone, this fails.
+    const put = await during(run.signal, this.call(element, inPage.attachFile, args)).catch((e) => {
+      throw run.signal.aborted ? e : gone();
+    });
+    if (!put.value) throw refuse(BrowserErrorCode.INVALID_REQUEST, noField);
+  }
+
+  private async wait(run: Run, until: { case?: string; value?: number | string }): Promise<void> {
+    if (until.case === 'durationMs') {
+      await this.until(run.signal, () => this.held !== null, Math.min(until.value as number, 2 ** 31 - 1));
+    }
+    while (!this.held) {
+      if (until.case === 'durationMs') return;
+      // innerText has nothing of iframes. A page that is just changing has no text yet.
+      const page = await during(run.signal, this.page()).catch(() => null);
+      if (run.signal.aborted) throw new CommandError('aborted');
+      if (page) {
+        if (!this.approved(page.origin)) throw notApproved();
+        const text = await during(run.signal, this.evaluate<string>(page.world, 'document.body?.innerText ?? ""')).catch(() => '');
+        if (text.includes(until.value as string)) return;
+      }
+      await this.until(run.signal, () => this.held !== null, 100);
+    }
+    throw this.blockError;
+  }
+
+  // Reading
+
+  private async snapshot(run: Run, page: Page): Promise<Result> {
+    const { nodes } = await during(
+      run.signal,
+      this.debuggee.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree', { frameId: this.mainFrame }),
+    );
+    const { passwords } = await during(run.signal, this.dom());
+    const title = await during(run.signal, this.evaluate<string>(page.world, 'document.title'));
+    const after = await during(run.signal, this.page());
+    // The tree must be of the page that was checked.
+    if (after.loader !== page.loader || after.origin !== page.origin) throw gone();
+    return { case: 'snapshot', value: { targetOrigin: page.origin, title: short(title), ...this.outline(nodes, passwords, page.loader) } };
+  }
+
+  /** The tree in the order of the page, without iframes and what is only layout. */
+  private outline(all: AXNode[], passwords: Set<number>, loader: string) {
+    const nodes = [];
+    const byId = new Map(all.map((n) => [n.nodeId, n]));
+    const roots = all.filter((n) => !n.parentId || !byId.has(n.parentId)).map((n) => n.nodeId);
+    const todo = roots.reverse().map((id) => ({ id, parent: '', parentName: '' }));
+    const encoder = new TextEncoder();
+    let size = 0;
+    for (let step = todo.pop(); step; step = todo.pop()) {
+      const n = byId.get(step.id);
+      if (!n) continue;
+      byId.delete(step.id); // each once, whatever the browser says
+      const role = String(n.role?.value ?? '');
+      if (role === 'Iframe' || role === 'IframePresentational') continue;
+      const name = short(n.name?.value);
+      let { parent } = step;
+      const layout = ['none', 'generic', 'InlineTextBox', ''].includes(role) && !name;
+      const repeated = role === 'StaticText' && (!name || name === step.parentName);
+      if (!n.ignored && !layout && !repeated && role !== 'InlineTextBox' && role !== 'RootWebArea') {
+        const id = n.backendDOMNodeId;
+        const node = {
+          elementRef: id === undefined ? '' : this.ref(id, loader),
+          parentRef: parent,
+          role,
+          name,
+          value: id !== undefined && passwords.has(id) ? '' : short(n.value?.value),
+          states: states(n),
+        };
+        size += encoder.encode(JSON.stringify(node)).length;
+        if (size > MAX_SNAPSHOT || nodes.length === MAX_NODES) return { nodes, truncated: true };
+        nodes.push(node);
+        parent = node.elementRef || parent;
+      }
+      // Below it are the dots of the password, one for each character.
+      if (n.backendDOMNodeId !== undefined && passwords.has(n.backendDOMNodeId)) continue;
+      for (const id of [...(n.childIds ?? [])].reverse()) todo.push({ id, parent, parentName: name || step.parentName });
+    }
+    return { nodes, truncated: false };
+  }
+
+  /** The same element keeps its ref for as long as its document lives. */
+  private ref(node: number, loader: string): string {
+    const old = this.refOf.get(node);
+    if (old && this.refs.get(old)?.loader === loader) return old;
+    const ref = `e${++this.lastRef}`;
+    this.refs.set(ref, { node, loader });
+    this.refOf.set(node, ref);
+    return ref;
+  }
+
+  /** The iframes and the password fields of the page itself, in closed shadow trees too. */
+  private async dom(): Promise<{ frames: number[]; passwords: Set<number> }> {
+    const { root } = await this.debuggee.send<{ root: DOMNode }>('DOM.getDocument', { depth: -1, pierce: true });
+    const frames: number[] = [];
+    const passwords = new Set<number>();
+    const todo = [root];
+    for (let n = todo.pop(); n; n = todo.pop()) {
+      if (FRAMES.includes(n.nodeName.toUpperCase())) frames.push(n.backendNodeId);
+      if (n.nodeName.toUpperCase() === 'INPUT') {
+        const a = n.attributes ?? [];
+        const value = (name: string) => a.find((_, i) => i % 2 === 1 && a[i - 1] === name)?.toLowerCase() ?? '';
+        if (value('type') === 'password' || value('autocomplete').includes('password')) passwords.add(n.backendNodeId);
+      }
+      // Not contentDocument: what is inside an iframe is not of this page.
+      todo.push(...(n.children ?? []), ...(n.shadowRoots ?? []));
+    }
+    return { frames, passwords };
+  }
+
+  /**
+   * Runs fn while all iframes have a style. False when it may not have held for one
+   * of them, also for one that came meanwhile. The page is as before afterwards.
+   */
+  private async guarded(run: Run, page: Page, property: string, value: string, fn: () => Promise<void>): Promise<boolean> {
+    const world = { executionContextId: page.world };
+    const { frames } = await during(run.signal, this.dom());
+    if (frames.length === 0) {
+      await fn();
+      return (await during(run.signal, this.dom())).frames.length === 0;
+    }
+    const objects = await during(
+      run.signal,
+      Promise.all(
+        frames.map((backendNodeId) =>
+          this.debuggee.send<{ object: { objectId: string } }>('DOM.resolveNode', { backendNodeId, executionContextId: page.world }),
+        ),
+      ),
+    );
+    let holds = false;
+    let error: unknown;
+    try {
+      const args = [{ value: property }, { value }, ...objects.map(({ object }) => ({ objectId: object.objectId }))];
+      holds = (await during(run.signal, this.call(world, inPage.guard, args))).value;
+      if (holds) await fn();
+      const now = new Set((await during(run.signal, this.dom())).frames);
+      holds &&= now.size === frames.length && frames.every((f) => now.has(f));
+    } catch (e) {
+      error = e;
+    }
+    // Also after a cancel, and before the debugger goes.
+    const intact = await this.undo(this.call(world, inPage.unguard, []).then((r) => r.value).catch(() => false));
+    if (error) throw error;
+    return holds && intact === true;
+  }
+
+  /** A page that hangs must not hold up the next action, or Stop, for ever. */
+  private undo<T>(promise: Promise<T>): Promise<T | void> {
+    this.undoing.add(promise);
+    return Promise.race([promise, sleep(CLEAN_UP)]).finally(() => this.undoing.delete(promise));
+  }
+
+  private async screenshot(
+    run: Run,
+    page: Page,
+    a: { format: BrowserImageFormat; maxWidth: number; maxHeight: number; maxBytes: number },
+  ): Promise<Result[]> {
+    const jpeg = a.format === BrowserImageFormat.JPEG;
+    let data = '';
+    // Hiding the iframes for a moment is not counted as touching the page.
+    const alone = await this.guarded(run, page, 'visibility', 'hidden', async () => {
+      ({ data } = await during(
+        run.signal,
+        this.debuggee.send<{ data: string }>('Page.captureScreenshot', jpeg ? { format: 'jpeg', quality: 85 } : { format: 'png' }),
+      ));
+    });
+    if (!alone || !data) {
+      throw refuse(BrowserErrorCode.ORIGIN_APPROVAL_REQUIRED, 'The page has a part of another website that can not be left out.');
+    }
+    const after = await during(run.signal, this.page());
+    if (after.loader !== page.loader || after.origin !== page.origin) throw refuse(BrowserErrorCode.INVALID_REQUEST, 'The page changed meanwhile.');
+    const image = await during(run.signal, bounded(data, jpeg ? 'image/jpeg' : 'image/png', a));
+    const format = jpeg ? BrowserImageFormat.JPEG : BrowserImageFormat.PNG;
+    const chunks: Result[] = [];
+    for (let offset = 0; offset < image.bytes.length; offset += MAX_SCREENSHOT_CHUNK) {
+      chunks.push({
+        case: 'screenshot',
+        value: {
+          format,
+          width: image.width,
+          height: image.height,
+          totalBytes: image.bytes.length,
+          offset,
+          data: image.bytes.slice(offset, offset + MAX_SCREENSHOT_CHUNK),
+        },
+      });
+    }
+    return chunks;
+  }
+}
+
+function short(value: unknown): string {
+  const s = [...String(value ?? '').trim()];
+  return s.length > MAX_NODE_TEXT ? `${s.slice(0, MAX_NODE_TEXT).join('')}…` : s.join('');
+}
+
+function states(n: AXNode): string[] {
+  const out: string[] = [];
+  for (const { name, value } of n.properties ?? []) {
+    const v = value.value;
+    if (['disabled', 'checked', 'pressed', 'expanded', 'focused', 'selected', 'required', 'readonly', 'modal'].includes(name)) {
+      if (v === true || v === 'true') out.push(name);
+      else if (v === 'mixed') out.push('mixed');
+      else if (name === 'expanded') out.push('collapsed');
+    } else if (name === 'invalid' && v && v !== 'false') out.push('invalid');
+  }
+  return out;
+}
