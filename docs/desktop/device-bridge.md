@@ -1,4 +1,4 @@
-# Scope Device Bridge (USB phones and serial ports for cluster VMs, phones for local containers)
+# Scope Device Bridge (USB phones, serial ports and browsers for cluster VMs, phones for local containers)
 
 Scope Desktop forwards USB-attached Android phones (ADB) to the fort, so a VM
 or job in the cluster, or a container of a single-host WorkFort, can use the
@@ -48,7 +48,7 @@ sequences (`testdata/lease_fence.json`, copied from
 `contract-tests/nexus_remote_device_lease.json`).
 
 - A device is its kind and serial together. A phone's lease or allow-list never
-  counts for a serial port with the same serial.
+  counts for a serial port or a browser with the same serial.
 - Only `lease_updated` makes a lease current. Its `lease_generation` only goes up;
   a lease that ended, was replaced or lost its device never comes back.
 - `stream_open` must name the kind, lease, generation and recipient of the current
@@ -73,6 +73,57 @@ offer to bind to the USB socket (`PhysicalPortID`) yet.
 On Linux the row names the program that has the port open, such as "screen (PID
 812) is using this serial port." Scope looks every 10 seconds, and when a stream
 can't open the port.
+
+## Browsers
+
+Browsers have the kind `browser` and are lent like phones
+(`go/scope/cmd/scope-desktop/browsers.go`). A stream speaks `workfort.scope.v1`
+(`browser_bridge.proto`) in binary Protobuf; in the VM, `scope-browser` is the other
+end. There are two sorts:
+
+| | Isolated Chrome | Shared tab |
+|---|---|---|
+| What | a Chrome with an empty profile, `internal/browserbridge` | a tab of the user's own Chrome, through the extension ([`PROTOCOL.md`](../../extensions/chrome/PROTOCOL.md)) |
+| Is a device | while its grant holds: for the session, until a time however far away, or until revoked | from "Share this tab" until the share ends |
+| Serial | the grant's ID, so an allow-list lasts | made up for the share (`session_only`): no allow-list, and nobody can open it again after the share |
+| After a lost stream | the next one gets the same tab; Chrome starts again if it was closed | the next one gets the same tab, while it is shared |
+
+The end of a lease cancels what runs at once, and leaves the tab. Every stream has a
+`session_generation` above all before it, also after a restart; for shared tabs
+`browser-generation` in the data directory keeps it. The grants are in
+`browser-grants.json` there.
+
+Sharing a tab allows the actions of the protocol on the website that it shows. Another
+website, a popup or a file needs the user's approval. The approvals exist in Go only
+(`sharedTabs`, `browserbridge.Manager`) until there is a screen for them. They must not
+become commands of the main page, as every service's interface can call those. Until
+then a step to another website stays blocked, and no isolated browser can be set up.
+
+The isolated Chrome doesn't work on Windows yet. On macOS neither sort is there, as the
+bridge is off.
+
+### How Chrome reaches the app
+
+Chrome starts a program named in a manifest and talks to it on stdin and stdout. A
+manifest's `path` can't have arguments, but Chrome, Chromium, Brave and Edge pass the
+extension's origin (`chrome-extension://…/`) as the first one. So the manifest names
+the application itself, without a script in between, and the application looks for that
+argument before anything else. `-native-messaging-host` does the same by hand.
+
+That process opens no window. It connects to the application that runs, over a socket
+(mode 0600, in `$XDG_RUNTIME_DIR` or the config directory) or on Windows a pipe that
+only the user can open, and passes whole messages on. Nothing listens on a TCP port. If
+no application runs, it ends without writing anything, and the extension says so. Its
+log goes to stderr.
+
+The application writes the manifests at each start when the release build names the
+extension (`-ldflags "-X main.extensionID=…"`). For another one, such as an unpacked
+extension:
+
+```sh
+workfort -install-browser-host <extension ID>
+workfort -uninstall-browser-host
+```
 
 ## Lending a phone
 

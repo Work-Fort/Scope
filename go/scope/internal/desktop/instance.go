@@ -29,6 +29,7 @@ type handover struct {
 
 // Instance is the claim to be the only WorkFort of this user, until Close.
 type Instance struct {
+	dir      string
 	listener net.Listener
 	release  func()
 	once     sync.Once
@@ -111,6 +112,39 @@ func (i *Instance) serve(second func([]string)) {
 			conn.Write([]byte("ok\n"))
 			second(h.Args)
 		}()
+	}
+}
+
+// Listen opens a channel to this WorkFort for the user's other programs, and for no
+// other user: a socket next to the instance's, or a pipe. Nothing listens on the
+// network. channel is a short word. Close the listener before the instance.
+func (i *Instance) Listen(channel string) (net.Listener, error) {
+	l, err := listenChannel(i.dir, channel)
+	if err != nil {
+		return nil, err
+	}
+	return sameUserListener{l}, nil
+}
+
+// Dial connects to a channel of the WorkFort that runs. dir is as in Acquire.
+func Dial(dir, channel string) (net.Conn, error) { return dialChannel(dir, channel) }
+
+// sameUserListener drops connections of other users.
+type sameUserListener struct{ net.Listener }
+
+func (l sameUserListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			if closedPipe(err) {
+				err = net.ErrClosed
+			}
+			return nil, err
+		}
+		if sameUser(conn) {
+			return conn, nil
+		}
+		conn.Close()
 	}
 }
 

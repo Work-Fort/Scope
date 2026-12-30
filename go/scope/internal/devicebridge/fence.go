@@ -51,8 +51,8 @@ func (f *fence) keep(still func(id string, d LocalDevice) bool) (ended []string)
 	return ended
 }
 
-// find needs both the kind and the serial: a phone and a serial port may have the
-// same serial, and what is allowed for one says nothing about the other.
+// find needs both the kind and the serial: devices of two kinds may have the same
+// serial, and what is allowed for one says nothing about the other.
 func (f *fence) find(kind, serial string) (LocalDevice, bool) {
 	i := slices.IndexFunc(f.offered, func(d LocalDevice) bool { return d.Kind == kind && d.Serial == serial })
 	if kind == "" || serial == "" || i < 0 {

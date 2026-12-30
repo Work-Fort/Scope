@@ -84,6 +84,10 @@ func serialPort(serial string) LocalDevice {
 	return LocalDevice{LocalID: SerialLocalID(serial), Kind: SerialKind, Serial: serial, Label: "CP2102 (ttyUSB0)"}
 }
 
+func browser(serial string) LocalDevice {
+	return LocalDevice{LocalID: BrowserLocalID(serial), Kind: BrowserKind, Serial: serial, Label: "Chrome", SessionOnly: true}
+}
+
 func TestTheSameSerialOfAnotherKindIsAnotherDevice(t *testing.T) {
 	phone, port := pixel("X1"), serialPort("X1")
 	for _, order := range [][]LocalDevice{{phone, port}, {port, phone}} {
@@ -109,13 +113,23 @@ func TestTheSameSerialOfAnotherKindIsAnotherDevice(t *testing.T) {
 	}
 }
 
-// Over the real tunnel: a phone's lease opens nothing on the serial port with the
-// same serial, and the port needs a full binding.
-func TestSerialStreams(t *testing.T) {
-	phones, ports := newFake(pixel("X1")), newFake(serialPort("X1"))
-	f := setUp(t, phones, func(b *Bridge) { b.transport = newExclusive(withSerial{phones, ports}) })
-	f.connect(registerDevice{LocalDevice: serialPort("X1")}, registerDevice{LocalDevice: pixel("X1")})
-	f.send(`{"type":"registered","devices":[{"id":"rdev_p","kind":"adb","serial":"X1"},{"id":"rdev_s","kind":"serial","serial":"X1"}]}`)
+// Over the real tunnel: the leases of the other kinds open nothing on the device with
+// the same serial, and it needs a full binding.
+func TestStreamsOfAKind(t *testing.T) {
+	t.Run(SerialKind, func(t *testing.T) { testStreamsOfAKind(t, SerialKind, BrowserKind) })
+	t.Run(BrowserKind, func(t *testing.T) { testStreamsOfAKind(t, BrowserKind, SerialKind) })
+}
+
+func testStreamsOfAKind(t *testing.T, kind, other string) {
+	phones := newFake(pixel("X1"))
+	fakes := map[string]*fakeTransport{SerialKind: newFake(serialPort("X1")), BrowserKind: newFake(browser("X1"))}
+	ports := fakes[kind]
+	f := setUp(t, phones, func(b *Bridge) {
+		b.transport = newExclusive(withKind{withKind{phones, serialPrefix, fakes[SerialKind]}, browserPrefix, fakes[BrowserKind]})
+	})
+	f.connect(registerDevice{LocalDevice: browser("X1")}, registerDevice{LocalDevice: serialPort("X1")}, registerDevice{LocalDevice: pixel("X1")})
+	f.send(`{"type":"registered","devices":[{"id":"rdev_p","kind":"adb","serial":"X1"},{"id":"rdev_s","kind":"` + kind + `","serial":"X1"},
+		{"id":"rdev_o","kind":"` + other + `","serial":"X1"}]}`)
 	lease := func(device, id, generation string) string {
 		return `{"type":"lease_updated","device_id":"` + device + `","lease_generation":"` + generation +
 			`","lease":{"lease_id":"` + id + `","device_id":"` + device + `","lessee":"scope-dev","lent_by":"owner","until_revoked":true}}`
@@ -125,15 +139,18 @@ func TestSerialStreams(t *testing.T) {
 		f.send(open)
 		f.want(`{"type":"stream_close","stream_id":1,"reason":"stale_binding"}`)
 	}
-	const bound = `{"type":"stream_open","stream_id":1,"device_id":"rdev_s","lease_id":"l1","lease_generation":"7","kind":"serial","recipient":"scope-dev"}`
+	bound := `{"type":"stream_open","stream_id":1,"device_id":"rdev_s","lease_id":"l1","lease_generation":"7","kind":"` + kind + `","recipient":"scope-dev"}`
 	f.send(lease("rdev_p", "l1", "7"))
+	refused(bound)
+	f.send(lease("rdev_o", "l1", "7"))
 	refused(bound)
 	f.send(lease("rdev_s", "l1", "7"))
 	refused(`{"type":"stream_open","stream_id":1,"device_id":"rdev_s"}`)
-	refused(strings.Replace(bound, `"serial"`, `"adb"`, 1))
+	refused(strings.Replace(bound, `"`+kind+`"`, `"adb"`, 1))
+	refused(strings.Replace(bound, `"`+kind+`"`, `"`+other+`"`, 1))
 	refused(strings.Replace(bound, `"7"`, `"6"`, 1))
 	refused(strings.Replace(bound, "scope-dev", "owner", 1))
-	if len(phones.phones)+len(ports.phones) != 0 {
+	if len(phones.phones)+len(ports.phones)+len(fakes[other].phones) != 0 {
 		t.Fatal("a refused stream opened a device")
 	}
 	f.send(bound)
@@ -145,13 +162,14 @@ func TestSerialStreams(t *testing.T) {
 	receive(t, port.closed, "close")
 	f.want(`{"type":"stream_close","stream_id":1,"reason":"eof"}`)
 	refused(bound)
-	row := f.bridge.Status().Devices[0]
-	if row.Kind != SerialKind || row.Lease == nil || row.Lease.LeaseID != "l2" || !row.Lease.UntilRevoked {
+	devices := f.bridge.Status().Devices
+	row := devices[slices.IndexFunc(devices, func(d DeviceStatus) bool { return d.Kind == kind })]
+	if row.Lease == nil || row.Lease.LeaseID != "l2" || !row.Lease.UntilRevoked {
 		t.Errorf("%+v", row)
 	}
 	// Containers on this computer connect without saying to what.
 	if err := f.bridge.LendLocally(row.LocalID, Duration{UntilRevoked: true}); err == nil {
-		t.Error("lent a serial port to the adb listener")
+		t.Error("lent it to the adb listener")
 	}
 }
 
@@ -162,6 +180,7 @@ func TestSerialPortTexts(t *testing.T) {
 		openErrorText(id, HeldBy(Holder{})):              "Another program is using this serial port. Close it to share the serial port.",
 		openErrorText(id, os.ErrPermission):              "Can't open the serial port: permission denied",
 		linkErrorText(id, "gone"):                        "Lost the connection to the serial port: gone",
+		openErrorText(BrowserLocalID("X1"), ErrHeld):     "Another program is using this browser. Close it to share the browser.",
 	} {
 		if got != want {
 			t.Errorf("got %q, want %q", got, want)

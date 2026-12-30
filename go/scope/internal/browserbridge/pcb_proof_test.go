@@ -492,6 +492,15 @@ func proveRestart(b bench) {
 	}
 	u.sees("visitor new")
 	u.ask("flying", waitFor(60_000))
+	// A request that comes after the end gets no answer.
+	for running, late := false, time.Now().Add(patience); !running; time.Sleep(time.Millisecond) {
+		if time.Now().After(late) {
+			b.t.Fatal("the request doesn't run")
+		}
+		s.mu.Lock()
+		running = s.stream != nil && s.stream.running != nil
+		s.mu.Unlock()
+	}
 	tab.cdp.post("", "Target.closeTarget", object{"targetId": tab.target})
 	u.result("flying", CodeTargetClosed)
 	u.ends(CodeTargetClosed)

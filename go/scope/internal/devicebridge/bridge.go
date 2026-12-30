@@ -44,6 +44,8 @@ type Options struct {
 	Transport Transport
 	// Serial is the serial ports; see SerialLocalID. Optional.
 	Serial Transport
+	// Browsers are the browsers; see BrowserLocalID. Optional.
+	Browsers Transport
 	// Listen is the address of the TCP bridge; ListenEnv by default.
 	Listen string
 	Log    *slog.Logger
@@ -74,7 +76,10 @@ func New(o Options) *Bridge {
 		o.Transport = NewUSB()
 	}
 	if o.Serial != nil {
-		o.Transport = withSerial{o.Transport, o.Serial}
+		o.Transport = withKind{o.Transport, serialPrefix, o.Serial}
+	}
+	if o.Browsers != nil {
+		o.Transport = withKind{o.Transport, browserPrefix, o.Browsers}
 	}
 	if o.Log == nil {
 		o.Log = slog.Default()

@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/browserbridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/clock"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/toast"
@@ -62,6 +63,8 @@ type app struct {
 	updates   *update.Updater
 	downloads *downloads.Downloads
 	bridge    *devicebridge.Bridge // nil without hasDeviceBridge
+	browsers  *browsers            // nil without hasDeviceBridge
+	instance  *desktop.Instance    // nil in tests
 	local     *local.Service
 	apps      *apps.Service
 	sudo      atomic.Pointer[sudoapproval.Service]
@@ -211,7 +214,8 @@ func (a *app) start(launch *update.Launch) error {
 	if hasDeviceBridge {
 		a.bridgeFort.app = a
 		a.bridgeFort.load()
-		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Serial: newSerialPorts(serialbridge.NewSystem()), Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
+		a.browsers = newBrowsers(a.ctx, a.at.data, browserbridge.Launcher{}, func(localID string) string { return a.lessee(localID) })
+		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Serial: newSerialPorts(serialbridge.NewSystem()), Browsers: a.browsers, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
 			Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
 			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
 	}
@@ -309,6 +313,13 @@ func (a *app) open() error {
 	if a.bridge != nil {
 		a.work.Go(func() { a.bridge.Run(a.ctx) })
 	}
+	if a.browsers != nil && a.instance != nil {
+		if l, err := a.instance.Listen(browserChannel); err != nil {
+			slog.Warn("no tabs can be shared from Chrome", "error", err)
+		} else {
+			a.work.Go(func() { a.browsers.serve(a.ctx, l) })
+		}
+	}
 	a.work.Go(a.watchClock)
 	a.startSudo()
 	return nil
@@ -344,6 +355,9 @@ func (a *app) stop() {
 	a.downloads.Close()
 	a.toasts.Close()
 	a.work.Wait()
+	if a.browsers != nil {
+		a.browsers.close()
+	}
 	a.desk.StopTray()
 	if !a.updates.Restarting() { // else WorkFort is back in a moment
 		a.local.OnExit()
@@ -462,6 +476,16 @@ func (m mainWindow) Reload() error {
 	}
 	w.Reload()
 	return nil
+}
+
+// lessee is who has a device of the bridge, or "".
+func (a *app) lessee(localID string) string {
+	for _, d := range a.bridge.Status().Devices {
+		if d.LocalID == localID && d.Lease != nil {
+			return d.Lease.Lessee
+		}
+	}
+	return ""
 }
 
 // phones are the device bridge as the tray's menu needs it.

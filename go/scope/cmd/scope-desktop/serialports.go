@@ -136,100 +136,17 @@ func (s *serialPorts) HeldByOther(localID string) (by devicebridge.Holder, held,
 	return devicebridge.Holder(h.by), h.held, h.held || h.was
 }
 
-// serialLink joins a stream of the device bridge and an RFC 2217 session.
-type serialLink struct {
-	in       chan []byte
-	events   chan devicebridge.LinkEvent
-	released chan struct{}
-	// cut: our side ended the link. done: the session takes and sends nothing more.
-	cut, done         chan struct{}
-	cutOnce, doneOnce sync.Once
-	rest              []byte // of the last chunk from in; only Read uses it
-}
-
-func newSerialLink(port serialbridge.Port) *serialLink {
-	l := &serialLink{
-		in: make(chan []byte), events: make(chan devicebridge.LinkEvent, 64), released: make(chan struct{}),
-		cut: make(chan struct{}), done: make(chan struct{}),
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		<-l.cut
-		cancel()
-	}()
-	go func() {
-		err := serialbridge.Serve(ctx, serialStream{l}, port)
-		// Every call of the port has ended with Serve.
-		close(l.released)
-		last := devicebridge.LinkEvent{Closed: devicebridge.EOF}
+// newSerialLink makes a stream of the device bridge an RFC 2217 session.
+func newSerialLink(port serialbridge.Port) *streamLink {
+	return newStreamLink(func(ctx context.Context, conn io.ReadWriteCloser) error {
+		return serialbridge.Serve(ctx, conn, port)
+	}, func(err error) devicebridge.LinkEvent {
 		switch {
 		case errors.Is(err, serialbridge.ErrNotAttached):
-			last = devicebridge.LinkEvent{Closed: devicebridge.Unplugged, Error: err.Error()}
+			return devicebridge.LinkEvent{Closed: devicebridge.Unplugged, Error: err.Error()}
 		case err != nil:
-			last = devicebridge.LinkEvent{Closed: devicebridge.Failed, Error: err.Error()}
+			return devicebridge.LinkEvent{Closed: devicebridge.Failed, Error: err.Error()}
 		}
-		select {
-		case l.events <- last:
-		case <-l.cut:
-		}
-		close(l.events)
-		l.Close()
-	}()
-	return l
-}
-
-func (l *serialLink) Events() <-chan devicebridge.LinkEvent { return l.events }
-func (l *serialLink) Released() <-chan struct{}             { return l.released }
-func (l *serialLink) Close()                                { l.cutOnce.Do(func() { close(l.cut) }) }
-
-func (l *serialLink) Write(ctx context.Context, p []byte) bool {
-	select {
-	case <-l.cut:
-		return false
-	case <-l.done:
-		return false
-	default:
-	}
-	select {
-	case l.in <- p:
-		return true
-	case <-l.cut:
-	case <-l.done:
-	case <-ctx.Done():
-	}
-	return false
-}
-
-// serialStream is the link as the session sees it.
-type serialStream struct{ l *serialLink }
-
-func (s serialStream) Read(p []byte) (int, error) {
-	l := s.l
-	for len(l.rest) == 0 {
-		select {
-		case l.rest = <-l.in:
-		case <-l.cut:
-			return 0, io.EOF
-		case <-l.done:
-			return 0, io.EOF
-		}
-	}
-	n := copy(p, l.rest)
-	l.rest = l.rest[n:]
-	return n, nil
-}
-
-func (s serialStream) Write(p []byte) (int, error) {
-	select {
-	case s.l.events <- devicebridge.LinkEvent{Data: append([]byte(nil), p...)}:
-		return len(p), nil
-	case <-s.l.cut:
-	case <-s.l.done:
-	}
-	return 0, io.ErrClosedPipe
-}
-
-func (s serialStream) Close() error {
-	s.l.doneOnce.Do(func() { close(s.l.done) })
-	return nil
+		return devicebridge.LinkEvent{Closed: devicebridge.EOF}
+	})
 }

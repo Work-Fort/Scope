@@ -15,6 +15,7 @@ the connection, sharing a tab, approvals and files.
 - The host is `app.workfort.browser_bridge`. The extension starts it with
   `chrome.runtime.connectNative`. There is no localhost listener. The host manifest
   must allow only this extension in `allowed_origins`.
+  How the app is started and registered: `docs/desktop/device-bridge.md`.
 - Frames are Chrome's: a 4-byte length in the byte order of the machine, then one
   JSON value in UTF-8. The agent's stream has big-endian lengths and binary
   Protobuf, so the host translates and doesn't copy frames.
