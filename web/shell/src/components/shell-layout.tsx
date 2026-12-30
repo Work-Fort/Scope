@@ -148,7 +148,7 @@ const ShellLayout: Component<{
             if (!sidebarOpen()) return;
             const target = e.target as HTMLElement | null;
             if (!target || target.closest('input, textarea, [role="dialog"]')) return;
-            const item = target.closest('button, a, [role="listitem"], [role="option"]');
+            const item = target.closest('button, a, [role="button"], [role="listitem"], [role="option"]');
             if (!item) return;
             const label = (item.getAttribute('aria-label') ?? item.textContent ?? '').trim().toLowerCase();
             if (label === '+' || label.startsWith('new ') || label.startsWith('create ')) return;

@@ -257,10 +257,7 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
           ref={voidOn('void-input', 'void-input', (e) => setProxyUser(e.detail.value))}
         />
       </void-field>
-      <void-field
-        label="Password"
-        helper="Agents can read this password because their commands use the proxy too."
-      >
+      <void-field label="Password">
         <void-input
           type="password"
           name="password"
@@ -269,6 +266,7 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
           prop:value={proxyPassword()}
           ref={voidOn('void-input', 'void-input', (e) => setProxyPassword(e.detail.value))}
         />
+        <void-field-helper>Agents can read this password because their commands use the proxy too.</void-field-helper>
       </void-field>
       <void-field label="Certificate file" error={caError() || undefined}>
         <void-input
@@ -844,14 +842,7 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                       )}
                     </Show>
                     <Show when={v().needsInput}>
-                      <void-field
-                        label="Code"
-                        helper={
-                          program()?.id === 'antigravity'
-                            ? 'Paste the code from the sign-in page. The whole address of the last page also works.'
-                            : 'Paste the code from the sign-in page.'
-                        }
-                      >
+                      <void-field label="Code">
                         <void-input
                           name="answer"
                           autocomplete="off"
@@ -859,6 +850,11 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                           prop:value={answer()}
                           ref={voidOn('void-input', 'void-input', (e) => setAnswer(e.detail.value))}
                         />
+                        <void-field-helper>
+                          {program()?.id === 'antigravity'
+                            ? 'Paste the code from the sign-in page. The whole address of the last page also works.'
+                            : 'Paste the code from the sign-in page.'}
+                        </void-field-helper>
                       </void-field>
                       <void-button variant="filled" type="submit" size="lg" disabled={v().busy} data-signin-send>
                         Continue

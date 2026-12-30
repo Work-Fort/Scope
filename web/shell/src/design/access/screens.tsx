@@ -282,7 +282,7 @@ const Checker: Component<{ service: Service }> = (props) => {
   return (
     <div class="stack">
       <div class="question">
-        <void-field label="Capability" helper={c().description}>
+        <void-field label="Capability">
           <void-combobox prop:value={cap()} ref={voidOn('void-combobox', 'void-change', (e) => { if (e.detail.value) { setCap(e.detail.value); reset(); } })}>
             <void-combobox-content>
               <For each={groupsOf(props.service.capabilities)}>
@@ -297,6 +297,7 @@ const Checker: Component<{ service: Service }> = (props) => {
               </For>
             </void-combobox-content>
           </void-combobox>
+          <void-field-helper>{c().description}</void-field-helper>
         </void-field>
         <WhereFields
           service={props.service} value={where()} keys={c().scopes} onChange={(s) => { setWhere(s); reset(); }}
@@ -447,8 +448,9 @@ const ReviewDialog: Component<{
       </>}
     >
       <Lines title={plural(countChanges(props.groups), 'change')} groups={props.groups} empty="Nothing would change." />
-      <void-field label="Note" helper="Shown in the history. Optional.">
+      <void-field label="Note">
         <void-input prop:value={note()} ref={voidOn('void-input', 'void-input', (e) => setNote(e.detail.value))} />
+        <void-field-helper>Shown in the history. Optional.</void-field-helper>
       </void-field>
     </Dialog>
   );
@@ -544,8 +546,9 @@ const RollbackDialog: Component<{ service: Service; number: number; unsaved: num
         title={`${plural(countChanges(groups()), 'change')} for ${plural(groups().length, 'team, person or agent', 'teams, people and agents')}`}
         groups={groups()} empty="Nothing would change."
       />
-      <void-field label="Note" helper="Shown in the history. Optional.">
+      <void-field label="Note">
         <void-input prop:value={note()} ref={voidOn('void-input', 'void-input', (e) => setNote(e.detail.value))} />
+        <void-field-helper>Shown in the history. Optional.</void-field-helper>
       </void-field>
     </Dialog>
   );

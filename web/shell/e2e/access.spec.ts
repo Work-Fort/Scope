@@ -101,7 +101,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.getByRole('heading', { name: 'Version 128' })).toBeVisible();
     await expect(page.getByText('Changed since version 127')).toBeVisible();
     await search(page, /Search 1\d\d versions/).fill(`version ${LONG_VERSION}`);
-    await page.getByRole('listitem').filter({ hasText: `Version ${LONG_VERSION}` }).click();
+    await page.getByRole('button').filter({ hasText: `Version ${LONG_VERSION}` }).click();
     // A group with 1,200 new members is one group of lines, shown a page at a time.
     const long = page.getByRole('region', { name: `Version ${LONG_VERSION}` });
     const lines = long.locator('void-diff-line');
@@ -402,7 +402,7 @@ for (const theme of ['dark', 'light'] as const) {
       });
 
       await page.getByRole('tab', { name: 'History' }).click();
-      await page.getByRole('listitem').filter({ hasText: 'Version 1' }).click();
+      await page.getByRole('button').filter({ hasText: 'Version 1' }).click();
       await page.getByRole('button', { name: 'Roll back to this version' }).click();
       const back = dialogOf(page, 'Roll back Flow to version 1');
       await expect(back).toContainText('Read work items: project website');
@@ -499,7 +499,7 @@ for (const theme of ['dark', 'light'] as const) {
       ]);
 
       await page.getByRole('tab', { name: 'History' }).click();
-      await page.getByRole('listitem').filter({ hasText: 'Version 1' }).click();
+      await page.getByRole('button').filter({ hasText: 'Version 1' }).click();
       await page.getByRole('button', { name: 'Roll back to this version' }).click();
       const back = dialogOf(page, 'Roll back Nexus to version 1');
       await expect(back).toContainText('"max_vcpus": 4');
@@ -550,7 +550,7 @@ test('someone else’s save is never overwritten, and a rollback is its own step
   await page.getByRole('button', { name: 'Keep editing' }).click();
 
   await page.getByRole('tab', { name: 'History' }).click();
-  await page.getByRole('listitem').filter({ hasText: 'Version 126' }).click();
+  await page.getByRole('button').filter({ hasText: 'Version 126' }).click();
   await page.getByRole('button', { name: 'Roll back to this version' }).click();
   const dialog = dialogOf(page, 'Roll back Combine to version 126');
   await expect(dialog).toContainText('Your 1 unsaved change will be lost.');

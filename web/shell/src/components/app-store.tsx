@@ -485,8 +485,9 @@ const AppStore: Component = () => {
 
           <Show when={showSource()}>
             <div class="app-store__source">
-              <void-field label="Catalog URL" helper="Fetched by this browser. Use your own catalog.json v1 to list private apps.">
+              <void-field label="Catalog URL">
                 <void-input type="url" inputmode="url" autocapitalize="none" prop:value={urlDraft()} ref={voidOn('void-input', 'void-input', (e) => setUrlDraft(e.detail.value))} data-catalog-url />
+                <void-field-helper>Fetched by this browser. Use your own catalog.json v1 to list private apps.</void-field-helper>
               </void-field>
               <div class="app-store__source-actions">
                 <void-button size="sm" variant="filled" ref={voidOn('void-button', 'void-click', applyCatalogUrl)} data-action="catalog-url-save">Load</void-button>
