@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "WorkFort Browser Co-Pilot",
+  "version": "0.1.0",
+  "description": "Share this tab with an agent.",
+  "minimum_chrome_version": "125",
+  "permissions": ["debugger", "nativeMessaging", "activeTab", "tabs", "storage"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_title": "WorkFort Browser Co-Pilot",
+    "default_popup": "popup.html",
+    "default_icon": { "32": "icons/32.png", "128": "icons/128.png" }
+  },
+  "icons": { "32": "icons/32.png", "128": "icons/128.png" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  }
+}

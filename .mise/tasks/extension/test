@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Type-check, unit-test and build the Chrome co-pilot extension"
+set -euo pipefail
+
+cd extensions/chrome
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build

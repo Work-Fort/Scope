@@ -231,6 +231,22 @@ jobs:
       actions: read
     uses: ./.github/workflows/go-packages.yml
 
+  chrome-extension:
+    name: Chrome co-pilot extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: extensions/chrome/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: extensions/chrome/pnpm-lock.yaml
+      - name: Typecheck, unit tests and build
+        run: bash .mise/tasks/extension/test
+
   web-shell:
     name: Shell typecheck, unit & real-browser tests
     runs-on: ubuntu-latest

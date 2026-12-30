@@ -4,6 +4,8 @@ Scope is the WorkFort app shell: the WorkFort desktop app (`workfort`), the
 Android app (`android/`) and the headless service shell/proxy
 (`workfort-server`). They share a Go core ([`go/scope`](go/scope/README.md)) and
 the web shell (`web/shell/`). [`packaging/`](packaging/README.md) builds the packages.
+[`extensions/chrome/`](extensions/chrome/README.md) is the browser extension that
+shares one tab with an agent.
 
 ## Install
 

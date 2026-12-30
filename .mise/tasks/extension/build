@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the Chrome co-pilot extension into extensions/chrome/dist, to load as an unpacked extension"
+set -euo pipefail
+
+cd extensions/chrome
+pnpm install --frozen-lockfile
+pnpm build
