@@ -46,6 +46,19 @@ const click = (sel: string) => {
   el.dispatchEvent(new CustomEvent('void-click', { detail: {} }));
   flush();
 };
+/** Chooses an item of a row's three-dot menu. */
+const choose = (sel: string) => {
+  const el = $(sel);
+  if (!el?.matches('void-dropdown-menu-item')) throw new Error(`no menu item ${sel}`);
+  el.dispatchEvent(new CustomEvent('void-select', { bubbles: true, detail: {} }));
+  flush();
+};
+/** What a row shows inline, by accessible name, and what its three-dot menu has. */
+const controls = (row: string) => ({
+  inline: [...document.querySelectorAll(`${row} void-actions void-button`)].map((b) => b.getAttribute('aria-label') ?? b.textContent!.trim()),
+  menu: [...$(`${row} void-dropdown-menu-content`)!.children].map((el) => el.textContent!.trim() || el.localName),
+  destructive: [...document.querySelectorAll(`${row} void-dropdown-menu-item[destructive]`)].map((el) => el.textContent!.trim()),
+});
 const type = (sel: string, value: string) => {
   const el = $(sel);
   if (!el) throw new Error(`no ${sel}`);
@@ -216,7 +229,7 @@ describe('App Store', () => {
     routes['PUT /forts/home/api/admin/services/svc_0a1b?wait=true'] = (_u, init) =>
       json({ ...record, ...JSON.parse(init.body as string) });
     await mount();
-    click('[data-installed="svc_0a1b"] [data-action="edit"]');
+    choose('[data-installed="svc_0a1b"] [data-action="edit"]');
     type('[data-field="label"]', 'Team Notes');
     click('[data-action="save"]');
     await settle();
@@ -225,13 +238,22 @@ describe('App Store', () => {
     expect(put?.body).toMatchObject({ name: 'notes', url: 'http://notes:8080', label: 'Team Notes' });
   });
 
+  it('keeps only the three-dot menu inline for a remote app, with Remove last', async () => {
+    await mount();
+    expect(controls('[data-installed="svc_0a1b"]')).toEqual({
+      inline: ['More actions for Notes'],
+      menu: ['Edit', 'void-dropdown-menu-separator', 'Remove'],
+      destructive: ['Remove'],
+    });
+  });
+
   it('removes an app after confirmation and refreshes', async () => {
     routes['DELETE /forts/home/api/admin/services/svc_0a1b'] = () => {
       routes['GET /forts/home/api/admin/services'] = () => json({ services: [] });
       return new Response(null, { status: 204 });
     };
     await mount();
-    click('[data-installed="svc_0a1b"] [data-action="delete"]');
+    choose('[data-installed="svc_0a1b"] [data-action="delete"]');
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
     click('[data-action="confirm-delete"]');
     await settle();
@@ -285,7 +307,7 @@ describe('App Store', () => {
       expect($('[data-installed="svc_c0re"] [data-delisted]')).toBeNull();
       expect(calls.some((c) => c.method !== 'GET')).toBe(false);
 
-      click('[data-installed="svc_0a1b"] [data-action="delete"]');
+      choose('[data-installed="svc_0a1b"] [data-action="delete"]');
       click('[data-action="confirm-delete"]');
       await settle();
       expect($('[data-installed="svc_0a1b"]')).toBeNull();
@@ -512,6 +534,23 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
   });
 
+  it('keeps at most Start or Stop and the three-dot menu inline for a local app, with Uninstall last', async () => {
+    const states = ['running', 'starting', 'unhealthy', 'stopped', 'missing'] as const;
+    setAppLauncherBackend(backendMock([status('running'), ...states.map((s) => status(s, s))]));
+    routes['GET /forts/local/api/admin/services'] = () => json({ services: [localRecord] });
+    await mountAt('local');
+    const menu = { menu: ['Logs', 'void-dropdown-menu-separator', 'Uninstall'], destructive: ['Uninstall'] };
+    expect(controls('[data-installed="svc_10ca"]')).toEqual({ inline: ['Stop', 'More actions for Example App'], ...menu });
+    for (const s of states) {
+      const main = s === 'stopped' || s === 'missing' ? 'Start' : 'Stop';
+      const got = controls(`[data-local-app="${s}"]`);
+      expect(got).toEqual({ inline: [main, expect.stringMatching(/^More actions for /)], ...menu });
+    }
+    // Without a container there are no logs to read.
+    expect($<HTMLElement & { disabled: boolean }>('[data-local-app="missing"] [data-action="logs"]')!.disabled).toBe(true);
+    expect($<HTMLElement & { disabled: boolean }>('[data-local-app="stopped"] [data-action="logs"]')!.disabled).toBe(false);
+  });
+
   it('shows container status and Start/Stop/Logs/Uninstall on the Installed tab', async () => {
     const backend = backendMock([status('running'), status('stopped', 'orphan')]);
     setAppLauncherBackend(backend);
@@ -534,12 +573,12 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     await settle();
     expect(backend.start).toHaveBeenCalledWith('orphan');
 
-    click(`${row} [data-action="logs"]`);
+    choose(`${row} [data-action="logs"]`);
     await settle();
     expect(backend.logs).toHaveBeenCalledWith('example-app', 500);
     expect($('[data-logs]')?.textContent).toContain('listening on :8080');
 
-    click(`${row} [data-action="uninstall"]`);
+    choose(`${row} [data-action="uninstall"]`);
     expect(backend.uninstall).not.toHaveBeenCalled();
     $('[data-remove-data]')!.dispatchEvent(new CustomEvent('void-change', { detail: { checked: true } }));
     flush();
@@ -576,7 +615,7 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     expect(backend.stop).not.toHaveBeenCalled();
     expect(backend.uninstall).not.toHaveBeenCalled();
 
-    click('[data-installed="svc_up"] [data-action="uninstall"]');
+    choose('[data-installed="svc_up"] [data-action="uninstall"]');
     click('[data-action="confirm-uninstall"]');
     await settle();
     expect(backend.uninstall).toHaveBeenCalledWith('up', false);

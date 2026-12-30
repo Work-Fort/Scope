@@ -6,7 +6,7 @@
  * Installed tab, in both colour schemes.
  * Set `APP_STORE_SCREENSHOTS=<dir>` to save review screenshots.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installHostMock } from './harness';
 
 const FORT = 'local';
@@ -158,6 +158,12 @@ const shot = async (page: Page, name: string) => {
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
 };
 
+/** Chooses an item of a row's three-dot menu. */
+const choose = async (row: Locator, action: string) => {
+  await row.getByRole('button', { name: /^More actions for / }).click();
+  await row.locator(`[data-action="${action}"]`).click();
+};
+
 const localCalls = (page: Page) => page.evaluate(() => (window as any).__local.calls as { cmd: string; args: any }[]);
 
 for (const theme of ['dark', 'light'] as const) {
@@ -200,7 +206,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(beacon.locator('[data-delisted-note]')).toHaveText('No longer listed in the catalog. It is still running until you uninstall it.');
     await shot(page, `${theme}-local-installed`);
 
-    await page.locator('[data-installed="svc_1"] [data-action="logs"]').click();
+    await choose(page.locator('[data-installed="svc_1"]'), 'logs');
     await expect(page.locator('[data-logs]')).toContainText('listening on :8080');
     await shot(page, `${theme}-local-logs`);
     await page.keyboard.press('Escape');
@@ -209,7 +215,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('[data-installed="svc_1"] [data-local-state]')).toHaveText('Stopped');
     await expect(page.locator('[data-installed="svc_1"] [data-action="start"]')).toBeVisible();
 
-    await page.locator('[data-installed="svc_1"] [data-action="uninstall"]').click();
+    await choose(page.locator('[data-installed="svc_1"]'), 'uninstall');
     await page.locator('[data-remove-data]').click();
     await shot(page, `${theme}-local-uninstall`);
     await page.locator('[data-action="confirm-uninstall"]').click();
@@ -218,7 +224,7 @@ for (const theme of ['dark', 'light'] as const) {
     const un = (await localCalls(page)).find((c) => c.cmd === 'local_app_uninstall');
     expect(un?.args).toEqual({ name: 'example-app', removeData: true });
 
-    await beacon.locator('[data-action="uninstall"]').click();
+    await choose(beacon, 'uninstall');
     await page.locator('[data-action="confirm-uninstall"]').click();
     await expect(beacon).toHaveCount(0);
   });

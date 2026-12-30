@@ -19,6 +19,36 @@ export const Button: Component<{
   </void-button>
 );
 
+/** The three-dot menu for a row's other actions. Its items are the children; one that deletes comes last, after a separator. */
+export const MoreActions: Component<{ name: string; children: JSX.Element }> = (props) => (
+  <void-dropdown-menu align="end">
+    <void-dropdown-menu-trigger>
+      <void-button size="sm" variant="ghost" aria-label={props.name ? `More actions for ${props.name}` : 'More actions'}>
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+          <circle cx="3" cy="8" r="1.25" />
+          <circle cx="8" cy="8" r="1.25" />
+          <circle cx="13" cy="8" r="1.25" />
+        </svg>
+      </void-button>
+    </void-dropdown-menu-trigger>
+    <void-dropdown-menu-content>{props.children}</void-dropdown-menu-content>
+  </void-dropdown-menu>
+);
+
+export const MenuAction: Component<{
+  value: string; onSelect: () => void; disabled?: boolean; destructive?: boolean; children: JSX.Element;
+}> = (props) => (
+  <void-dropdown-menu-item
+    value={props.value}
+    data-action={props.value}
+    destructive={props.destructive}
+    prop:disabled={props.disabled ?? false}
+    ref={voidOn('void-dropdown-menu-item', 'void-select', () => { if (!props.disabled) props.onSelect(); })}
+  >
+    {props.children}
+  </void-dropdown-menu-item>
+);
+
 /** A native select in Voidable's frame, for a short, fixed list of plain choices. */
 export const Choice: Component<{
   label: string; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void;
