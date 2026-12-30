@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 import { deflateSync } from 'node:zlib';
-import { VerificationCaseStatus } from '@workfort/proto';
+import { create } from '@bufbuild/protobuf';
+import {
+  MicrofrontendVerificationReportSchema,
+  VerificationCaseOrigin,
+  VerificationCaseStatus,
+  VerificationFindingKind,
+} from '@workfort/proto';
 import { describe, expect, it } from 'vitest';
+import { compareReports } from './compare.ts';
+import { lowContrast, requiredContrast } from './contrast.ts';
 import { isDigest } from './digest.ts';
 import { readDeclaration } from './journeys.ts';
-import { decodePng, difference, summary } from './png.ts';
-import type { CheckResult } from './session.ts';
+import { changedPixels, crop, decodePng, difference, summary } from './png.ts';
+import type { CheckResult, Warning } from './session.ts';
 import { combine, definesVoidable, federated, satisfies, type PackageSample } from './shared.ts';
-import { judge } from './verify.ts';
+import { judge, repeatedWarnings } from './verify.ts';
 
 const files = (entries: Record<string, unknown>) =>
   new Map(Object.entries(entries).map(([path, v]) => [path, Buffer.from(typeof v === 'string' ? v : JSON.stringify(v))]));
@@ -61,6 +69,59 @@ describe('judge', () => {
     ['runs only sometimes', [run('passed'), undefined], INCONCLUSIVE],
   ])('%s', (_, tries, status) => expect(judge(tries)?.status).toBe(status));
   it('is no case if it never ran', () => expect(judge([undefined, undefined])).toBeUndefined());
+});
+
+describe('warnings', () => {
+  const run = (...warnings: Warning[]): CheckResult => ({ status: 'passed', problems: [], warnings, measured: null, screenshots: [] });
+  const [a, b] = [{ code: 'low_contrast', message: 'a' }, { code: 'low_contrast', message: 'b' }];
+  it('count only if every try that ran has them', () => {
+    expect(repeatedWarnings([run(a, b), run(b)])).toEqual([b]);
+    expect(repeatedWarnings([run(a), undefined])).toEqual([a]);
+    expect(repeatedWarnings([undefined])).toEqual([]);
+  });
+  it('leave the status alone', () => expect(judge([run(a)])?.status).toBe(VerificationCaseStatus.PASSED));
+});
+
+describe('contrast', () => {
+  it.each([
+    [16, '400', 4.5], [23.9, '400', 4.5], [24, '400', 3], [18.66, '700', 3], [18.66, 'bold', 3],
+    [18.66, '600', 4.5], [18.6, '900', 4.5],
+  ])('%d px in %s needs %d:1', (size, weight, ratio) => expect(requiredContrast(size, weight)).toBe(ratio));
+  it('warns only between unreadable and enough', () => {
+    const text = (contrast: number, fontSize = 16) => ({ text: 'x', selector: 'p', contrast, fontSize, fontWeight: '400' });
+    const low = lowContrast([text(1.49), text(1.5), text(4.499), text(4.5), text(2.99, 24), text(3, 24)]);
+    expect(low.map((t) => [t.contrast, t.required])).toEqual([[1.5, 4.5], [4.49, 4.5], [2.99, 3]]);
+    expect(lowContrast(Array.from({ length: 30 }, () => text(2)))).toHaveLength(10);
+  });
+});
+
+describe('compareReports', () => {
+  const { PASSED, FAILED, INCONCLUSIVE } = VerificationCaseStatus;
+  const { SUITE, JOURNEY } = VerificationCaseOrigin;
+  const report = (status: VerificationCaseStatus | undefined, codes: string[] = [], origin = JOURNEY) =>
+    create(MicrofrontendVerificationReportSchema, {
+      cases: status === undefined ? [] : [{ id: 'a', check: origin === JOURNEY ? 'journey' : 'mount', origin, status }],
+      findings: codes.map((code) => ({ kind: VerificationFindingKind.REPEATABLE_FAILURE, code, message: code, caseId: 'a' })),
+    });
+  const gone = 'journey_target_not_found';
+  it.each([
+    ['still passes', report(PASSED), {}, 0],
+    ['lost its target', report(FAILED, [gone]), { targetNotFound: [{ id: 'a', why: gone }] }, 2],
+    ['lost its target and has an error', report(FAILED, [gone, 'console_error']), { regressions: [{ id: 'a', why: gone }] }, 1],
+    ['fails in another step', report(FAILED, ['journey_step']), { regressions: [{ id: 'a', why: 'journey_step' }] }, 1],
+    ['is no journey', report(FAILED, [gone], SUITE), { regressions: [{ id: 'a', why: gone }] }, 1],
+    ['fails without a finding', report(FAILED), { regressions: [{ id: 'a' }] }, 1],
+    ['is inconclusive', report(INCONCLUSIVE), { noAnswer: [{ id: 'a' }] }, 2],
+    ['is missing', report(undefined), { noAnswer: [{ id: 'a' }] }, 2],
+  ])('a case that %s', (_, candidate, lists, exitCode) =>
+    expect(compareReports(report(PASSED), candidate)).toEqual({ regressions: [], targetNotFound: [], noAnswer: [], ...lists, exitCode }));
+  it('ignores what did not pass before', () => expect(compareReports(report(FAILED), report(FAILED, ['x'])).exitCode).toBe(0));
+  it('puts a regression before the rest', () => {
+    const [base, next] = [report(PASSED), report(FAILED, [gone])];
+    base.cases.push({ ...base.cases[0]!, id: 'b' });
+    next.cases.push({ ...next.cases[0]!, id: 'b' });
+    expect(compareReports(base, next)).toMatchObject({ regressions: [{ id: 'b' }], targetNotFound: [{ id: 'a' }], exitCode: 1 });
+  });
 });
 
 describe('shared packages', () => {
@@ -138,6 +199,21 @@ describe('pictures', () => {
     ['average', [[0, 10, 20, 30, 20, 30, 40], [3, 5, 10, 15, 5, 5, 5]]],
     ['paeth', [[0, 10, 20, 30, 20, 30, 40], [4, 0, 0, 0, 0, 0, 0]]],
   ])('undoes the filter %s', (_, lines) => expect([...decodePng(png(2, 2, lines)).rgb]).toEqual([...plain.rgb]));
+  it('cuts out a part, as far as it is inside', () => {
+    const p = decodePng(png(3, 2, [[0, 1, 1, 1, 2, 2, 2, 3, 3, 3], [0, 4, 4, 4, 5, 5, 5, 6, 6, 6]]));
+    expect(crop(p, { x: 1, y: 0, width: 1, height: 2 })).toEqual({ width: 1, height: 2, rgb: new Uint8Array([2, 2, 2, 5, 5, 5]) });
+    expect(crop(p, { x: 1.5, y: 1, width: 9, height: 9 })).toEqual({ width: 2, height: 1, rgb: new Uint8Array([5, 5, 5, 6, 6, 6]) });
+    expect(crop(p, { x: -5, y: -5, width: 6, height: 6 }).rgb).toEqual(new Uint8Array([1, 1, 1]));
+    expect(crop(p, { x: 7, y: 7, width: 2, height: 2 })).toEqual({ width: 0, height: 0, rgb: new Uint8Array() });
+  });
+  it('counts changed pixels', () => {
+    const a = decodePng(png(3, 1, [[0, 9, 9, 9, 9, 9, 9, 9, 9, 9]]));
+    const b = decodePng(png(3, 1, [[0, 9, 9, 25, 9, 26, 9, 99, 99, 99]]));
+    expect(changedPixels(a, a)).toBe(0);
+    // A channel has to differ by more than 16.
+    expect(changedPixels(a, b)).toBe(2);
+    expect(changedPixels(a, plain)).toBe(4);
+  });
   it('sees a blank part and a change', () => {
     const white = decodePng(png(2, 1, [[0, 255, 255, 255, 255, 255, 255]]));
     const half = decodePng(png(2, 1, [[0, 255, 255, 255, 0, 0, 0]]));

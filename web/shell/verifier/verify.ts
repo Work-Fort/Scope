@@ -32,7 +32,7 @@ import { HOME, type AppInfo } from './fort.ts';
 import { readDeclaration, type Declaration } from './journeys.ts';
 import { decodePng, difference } from './png.ts';
 import { encode, parseReport, reportOutcome } from './report.ts';
-import { runDiagnostics, runJourney, runSuite, type CheckResult, type Problem, type SessionInput } from './session.ts';
+import { runDiagnostics, runJourney, runSuite, type CheckResult, type Problem, type SessionInput, type Warning } from './session.ts';
 import { readShellBuild, satisfies, type PackageUse, type ShellBuild } from './shared.ts';
 import { caseId, CHECK_NAMES, PROFILES, SHARED_PACKAGES, verificationSuite, type Profile } from './suite.ts';
 
@@ -145,6 +145,13 @@ export function judge(tries: (CheckResult | undefined)[]): Judged | undefined {
   return repeated.length > 0 ? status(VerificationCaseStatus.FAILED, repeated) : status(VerificationCaseStatus.INCONCLUSIVE);
 }
 
+/** The warnings that every try had, as the last one has them. */
+export function repeatedWarnings(tries: (CheckResult | undefined)[]): Warning[] {
+  const ran = tries.filter((t) => t !== undefined);
+  const same = (a: Warning, b: Warning) => a.code === b.code && a.selector === b.selector && a.message === b.message;
+  return (ran.at(-1)?.warnings ?? []).filter((w) => ran.every((t) => t.warnings?.some((v) => same(v, w))));
+}
+
 /** Voidable's development checks, as a script for a page; undefined if they are for another version than the shell's. */
 function devScript(build: ShellBuild): string | undefined {
   const require = createRequire(import.meta.url);
@@ -216,11 +223,17 @@ export async function verify(o: VerifyOptions): Promise<MicrofrontendVerificatio
         route: last.route,
       }),
     );
-    const details = tries.map((t) => t && { status: t.status, problems: t.problems, measured: t.measured });
+    const details = tries.map((t) => t && {
+      status: t.status, problems: t.problems, warnings: t.warnings?.map(({ shot: _, ...w }) => w), measured: t.measured,
+    });
     const ids = [keep(`${id}/log.json`, 'log', 'application/json', Buffer.from(`${JSON.stringify(details, null, 1)}\n`), id)];
     for (const shot of last.screenshots) ids.push(keep(`${id}/${shot.name}.png`, 'screenshot', 'image/png', shot.png, id));
     for (const p of judged.problems.slice(0, 5)) {
       finding(VerificationFindingKind.REPEATABLE_FAILURE, p, { caseId: id, tries: judged.tries, evidenceIds: ids });
+    }
+    for (const { shot, ...w } of repeatedWarnings(tries)) {
+      const own = shot ? [keep(`${id}/${shot.name}.png`, 'screenshot', 'image/png', shot.png, id)] : [];
+      finding(VerificationFindingKind.VISUAL_SUGGESTION, w, { caseId: id, evidenceIds: [...own, ...ids] });
     }
     if (judged.status !== VerificationCaseStatus.PASSED) log(`${VerificationCaseStatus[judged.status]} ${id}: ${last.problems[0]?.message ?? 'see its log'}`);
     return true;
