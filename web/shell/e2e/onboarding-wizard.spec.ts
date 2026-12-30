@@ -358,7 +358,14 @@ const ran = async (page: Page) => (await names(page)).filter((c) => c !== 'local
 
 const newFlow = (): Flow => ({ providers: [], tests: [], testResult: 'ok' });
 const wizard = (page: Page) => page.locator('[data-onboarding-wizard]');
-const screenIs = (page: Page, name: string) => expect(wizard(page)).toHaveAttribute('data-screen', name);
+/**
+ * The wizard is on this screen and at rest. While one screen replaces another, both take up
+ * room and the wizard scrolls, so the footer's buttons move. Clicks wait until that is over.
+ */
+async function screenIs(page: Page, name: string) {
+  await expect(wizard(page)).toHaveAttribute('data-screen', name);
+  await expect(page.locator('void-deck-item[motion]')).toHaveCount(0);
+}
 /** Chooses a provider and then how to connect it. */
 async function choose(page: Page, provider: string, method: 'subscription' | 'key') {
   await page.locator(`void-row[data-provider="${provider}"]`).click();
@@ -518,6 +525,8 @@ test.describe('onboarding wizard, desktop app with no fort', () => {
     await page.locator('void-row[data-provider="openai"]').click();
     await screenIs(page, 'connect-key');
     await page.locator('[data-wizard-key] input').fill(KEY);
+    // The status beside the button changes when setup is done, which moves the button.
+    await expect(wizard(page)).toHaveAttribute('data-stack', 'ready');
     await page.locator('footer .wizard__proxy-btn').click();
     await screenIs(page, 'proxy');
     await shot(page, 'proxy', 'dark');
