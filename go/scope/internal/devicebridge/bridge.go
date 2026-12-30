@@ -33,7 +33,7 @@ type Options struct {
 	// RefreshServices fetches the fort's services again after failed connects, as
 	// Nexus may have moved. Optional.
 	RefreshServices func(ctx context.Context)
-	// ConfigDir has device-bridge.json, shared with the Tauri app.
+	// ConfigDir has device-bridge.json.
 	ConfigDir string
 	// Emit sends the page StatusEvent.
 	Emit func(event string, detail any)
