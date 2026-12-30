@@ -135,7 +135,7 @@ ok(await cur() === 'starting', 'Try again goes to starting');
 ok(dirs.includes('forward'), `6: deck direction set to forward (saw ${JSON.stringify(dirs)})`);
 await page.waitForTimeout(100);
 await open('?screen=fix-network');
-ok(await page.locator('void-deck-item[name=fix-network] void-field[helper*="Agents can read this password"]').count() === 1 && await page.locator('void-deck-item[name=proxy] void-field[helper*="Agents can read this password"]').count() === 1, 'password sentence on fix-network and proxy');
+ok(await page.locator('void-deck-item[name=fix-network] void-field-helper', { hasText: 'Agents can read this password' }).count() === 1 && await page.locator('void-deck-item[name=proxy] void-field-helper', { hasText: 'Agents can read this password' }).count() === 1, 'password sentence on fix-network and proxy');
 
 // Proxy settings button: only on provider, connect screens and starting.
 
