@@ -64,7 +64,7 @@ html[data-theme='light'] .wizard {
 .wizard .ic.big { width: 3rem; height: 3rem; }
 .wizard .ic.ok { color: var(--void-color-text); }
 
-.wizard void-deck { flex: 1; width: 100%; display: block; }
+.wizard void-deck { flex: 1; width: 100%; }
 .wizard void-deck-item {
   min-height: calc(100vh - 5rem);
   min-height: calc(100dvh - 5rem);
