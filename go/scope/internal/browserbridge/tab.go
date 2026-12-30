@@ -7,9 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/wire/browserv1"
 )
 
 const (
@@ -50,9 +51,9 @@ type Blocked struct {
 
 func (b *Blocked) err() *Error {
 	if b.Kind == BlockedPopup {
-		return &Error{Code: CodePopupBlocked, Origin: b.Origin, Message: "the page tried to open a popup; the owner has to approve it"}
+		return fail(CodePopupBlocked, "the page tried to open a popup; the owner has to approve it")
 	}
-	return &Error{Code: CodeOriginNotApproved, Origin: b.Origin, Message: "the page tried to go to a website that the owner has not approved"}
+	return fail(CodeOriginApprovalRequired, "the page tried to go to a website that the owner has not approved")
 }
 
 // tabPolicy is what the tab asks the grant.
@@ -93,17 +94,22 @@ type tab struct {
 	// discarding are the sessions of popups on their way out; the channel gets the
 	// requests that they made.
 	discarding map[string]chan string
+	// frames counts the changes to the frames of the page.
+	frames int
 
-	// Only one action runs at a time, and only actions use these.
-	refs      map[string]int64
-	refLoader string
-	snapshots int
+	// Only one action runs at a time, and only actions use these. An element keeps
+	// its ref as long as its document is there, over all streams; no ref is ever
+	// used for another element.
+	refs    map[string]node
+	refOf   map[node]string
+	lastRef int
 }
 
 // openTab makes the one tab of the browser, with every gate closed before it
 // goes anywhere.
 func openTab(ctx context.Context, tr transport, policy tabPolicy) (*tab, error) {
-	t := &tab{policy: policy, closed: make(chan struct{}), changed: make(chan struct{}), discarding: map[string]chan string{}}
+	t := &tab{policy: policy, closed: make(chan struct{}), changed: make(chan struct{}), discarding: map[string]chan string{},
+		refs: map[string]node{}, refOf: map[node]string{}}
 	t.cdp = newCDP(tr, t.event)
 	go func() {
 		<-t.cdp.closed
@@ -206,7 +212,7 @@ func (t *tab) finishUnless(ctx context.Context, answer <-chan cdpMessage, result
 }
 
 func errTabClosed() *Error {
-	return fail(CodeTabClosed, "the tab was closed; the owner has to start a new browser session")
+	return fail(CodeTargetClosed, "the tab was closed; the owner has to start a new browser session")
 }
 
 func (t *tab) event(session, method string, params json.RawMessage) {
@@ -273,6 +279,8 @@ func (t *tab) event(session, method string, params json.RawMessage) {
 		if json.Unmarshal(params, &e) == nil {
 			t.document(e.RequestID, e.FrameID, e.Request.URL, e.Request.Method)
 		}
+	case method == "Page.frameAttached", method == "Page.frameNavigated", method == "Page.frameDetached":
+		t.frames++
 	case method == "Page.lifecycleEvent":
 		var e struct{ FrameID, LoaderID, Name string }
 		if json.Unmarshal(params, &e) == nil && e.FrameID == t.target && e.Name == "DOMContentLoaded" {
@@ -313,7 +321,7 @@ func (t *tab) discard(session, target string, requests <-chan string) {
 
 // document decides about a page before its request leaves. The main frame's ID is
 // that of the target. Frames inside the page may be of any website, as payment
-// forms are; actions don't reach into them.
+// forms are; actions reach only into those of approved websites.
 func (t *tab) document(request, frame, url, method string) {
 	if frame != t.target {
 		t.cdp.post(t.session, "Fetch.continueRequest", object{"requestId": request})
@@ -433,25 +441,7 @@ func (t *tab) decide(id string, approved bool) error {
 	return nil
 }
 
-// page is what the tab shows now, as Chrome says, not as events told.
-type page struct {
-	origin, loader string
-}
-
-func (t *tab) page(ctx context.Context) (page, error) {
-	var tree struct {
-		FrameTree struct {
-			Frame struct{ LoaderID, SecurityOrigin string }
-		}
-	}
-	if err := t.cdp.invoke(ctx, t.session, "Page.getFrameTree", nil, &tree); err != nil {
-		return page{}, err
-	}
-	f := tree.FrameTree.Frame
-	return page{originOrNone(f.SecurityOrigin), f.LoaderID}, nil
-}
-
-// origin is "" when the tab is on no website.
+// origin is where the tab is, or "" when it is on no website.
 func (t *tab) origin(ctx context.Context) string {
 	p, err := t.page(ctx)
 	if err != nil {
@@ -463,73 +453,113 @@ func (t *tab) origin(ctx context.Context) string {
 // perform runs one action. When ctx ends it returns at once with ctx's error; the
 // browser may still do what it was told already. An action whose effect is
 // complete succeeds, whatever ctx says.
-func (t *tab) perform(ctx context.Context, r *ActionRequest) (*ActionResult, error) {
-	res := &ActionResult{}
-	err := t.run(ctx, r, res)
-	select {
-	case <-t.closed:
-		if err != nil {
-			e := errTabClosed()
-			e.MayHaveExecuted = true
-			return nil, e
-		}
-	default:
+func (t *tab) perform(ctx context.Context, r *Request) (*result, error) {
+	res := &result{}
+	run, err := t.admit(ctx, r)
+	if err == nil {
+		err = run(res)
 	}
 	if err != nil {
-		return nil, err
+		select {
+		case <-t.closed:
+			return nil, errTabClosed()
+		default:
+			return nil, err
+		}
 	}
 	return res, nil
 }
 
-func (t *tab) run(ctx context.Context, r *ActionRequest, res *ActionResult) error {
+func (t *tab) approved(origin string) bool { return origin != "" && t.policy.origin(origin) }
+
+// blocking is the held step of the page, if there is one. A popup doesn't hold up
+// the page that wanted it.
+func (t *tab) blocking() error {
+	if held, ok := t.heldNow(); ok && held.Kind == BlockedNavigation {
+		e := held.err()
+		e.NotExecuted = true
+		return e
+	}
+	return nil
+}
+
+func (t *tab) blocksNow() int {
 	t.mu.Lock()
-	held, before := t.held, t.blocks
-	t.mu.Unlock()
-	if held != nil {
-		return held.err()
+	defer t.mu.Unlock()
+	return t.blocks
+}
+
+// admit decides whether an action may touch the page, right before it does. run
+// does it. Until then nothing has happened to the page.
+func (t *tab) admit(ctx context.Context, r *Request) (run func(*result) error, err error) {
+	if a := r.GetNavigate(); a != nil {
+		origin, err := OriginOf(a.GetUrl())
+		if err != nil {
+			return nil, refuse(CodeInvalidRequest, "%s", err)
+		}
+		if !t.approved(origin) {
+			return nil, refuse(CodeOriginApprovalRequired, "the owner has not approved this website")
+		}
+		return func(*result) error { return t.navigate(ctx, a.GetUrl()) }, nil
 	}
-	if r.Navigate != nil {
-		return t.navigate(ctx, r.Navigate.URL, before)
+	if err := t.blocking(); err != nil {
+		return nil, err
 	}
+	before := t.blocksNow()
 	loading, cancel := context.WithTimeout(ctx, loadTime)
 	defer cancel()
 	_ = t.until(loading, func() bool { return !t.loading || t.blocks != before })
-	if err := t.blockedBefore(before); err != nil {
-		return err
+	if err := t.blockedSince(before); err != nil {
+		var e *Error
+		if errors.As(err, &e) {
+			e.NotExecuted = true
+		}
+		return nil, err
 	}
 	now, err := t.page(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !t.policy.origin(now.origin) {
-		return &Error{Code: CodeOriginNotApproved, Origin: now.origin, Message: "the tab is not on a website that the owner has approved"}
+	if !t.approved(now.origin) {
+		return nil, refuse(CodeOriginApprovalRequired, "the tab is not on a website that the owner has approved")
 	}
-	switch {
-	case r.Snapshot != nil:
-		res.Snapshot, err = t.snapshot(ctx, now)
-		return err
-	case r.Screenshot != nil:
-		res.Screenshot, err = t.screenshot(ctx)
-		return err
-	case r.Wait != nil:
-		return t.wait(ctx, r.Wait)
-	case r.Click != nil:
-		err = t.click(ctx, now, r.Click.Ref)
-	case r.Type != nil:
-		err = t.typeText(ctx, now, r.Type)
-	case r.Select != nil:
-		err = t.choose(ctx, now, r.Select)
-	case r.Scroll != nil:
-		err = t.scroll(ctx, now, r.Scroll)
-	case r.UploadApprovedFile != nil:
-		err = t.upload(ctx, now, r.UploadApprovedFile)
-	default:
-		return fail(CodeInvalidRequest, "unknown action")
+	var el *element
+	if ref := elementOf(r); ref != "" {
+		if el, err = t.element(ctx, ref); err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return err
+	act := func(do func() error) func(*result) error {
+		return func(*result) error {
+			if err := do(); err != nil {
+				return err
+			}
+			return t.settle(ctx, before)
+		}
 	}
-	return t.settle(ctx, before)
+	switch a := r.GetAction().(type) {
+	case *browserv1.BrowserBridgeRequest_Snapshot:
+		return func(res *result) (err error) { res.snapshot, err = t.snapshot(ctx); return err }, nil
+	case *browserv1.BrowserBridgeRequest_Screenshot:
+		return func(res *result) (err error) { res.picture, err = t.screenshot(ctx, a.Screenshot); return err }, nil
+	case *browserv1.BrowserBridgeRequest_Wait:
+		return func(*result) error { return t.wait(ctx, a.Wait) }, nil
+	case *browserv1.BrowserBridgeRequest_Click:
+		return act(func() error { return t.click(ctx, el) }), nil
+	case *browserv1.BrowserBridgeRequest_Type:
+		return act(func() error { return t.typeText(ctx, el, a.Type) }), nil
+	case *browserv1.BrowserBridgeRequest_Select:
+		return act(func() error { return t.choose(ctx, el, a.Select.GetValues()) }), nil
+	case *browserv1.BrowserBridgeRequest_Scroll:
+		return act(func() error { return t.scroll(ctx, el, a.Scroll) }), nil
+	case *browserv1.BrowserBridgeRequest_UploadApprovedFile:
+		path, err := t.policy.file(a.UploadApprovedFile.GetFileId(), el.origin)
+		if err != nil {
+			return nil, err
+		}
+		return act(func() error { return t.upload(ctx, el, path) }), nil
+	}
+	return nil, refuse(CodeInvalidRequest, "unknown action")
 }
 
 // settle waits for what a finished action set off. The action is done, so ctx
@@ -544,15 +574,6 @@ func (t *tab) settle(ctx context.Context, before int) error {
 	return t.blockedSince(before)
 }
 
-// blockedBefore is for an action that has not begun.
-func (t *tab) blockedBefore(before int) error {
-	err := t.blockedSince(before)
-	if e, ok := err.(*Error); ok {
-		e.MayHaveExecuted = false
-	}
-	return err
-}
-
 func (t *tab) blockedSince(before int) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -560,18 +581,13 @@ func (t *tab) blockedSince(before int) error {
 		return nil
 	}
 	e := *t.blockErr
-	e.MayHaveExecuted = true
 	return &e
 }
 
-func (t *tab) navigate(ctx context.Context, url string, before int) error {
-	origin, err := OriginOf(url)
-	if err != nil {
-		return fail(CodeInvalidRequest, "%s", err)
-	}
-	if !t.policy.origin(origin) {
-		return &Error{Code: CodeOriginNotApproved, Origin: origin, Message: "the owner has not approved this website"}
-	}
+// navigate has no check of its own: document checks every address, and also those
+// of redirects.
+func (t *tab) navigate(ctx context.Context, url string) error {
+	before := t.blocksNow()
 	answer, err := t.cdp.start(t.session, "Page.navigate", object{"url": url})
 	if err != nil {
 		return err
@@ -584,7 +600,7 @@ func (t *tab) navigate(ctx context.Context, url string, before int) error {
 			return err
 		}
 		if nav.ErrorText != "" {
-			return fail(CodeNavigationFailed, "the page did not load: %s", nav.ErrorText)
+			return fail(CodeInvalidRequest, "the page did not load")
 		}
 	}
 	if err == nil && nav.LoaderID != "" { // empty: the same page, at another #place
@@ -599,24 +615,23 @@ func (t *tab) navigate(ctx context.Context, url string, before int) error {
 	return t.settle(ctx, before)
 }
 
-func (t *tab) wait(ctx context.Context, w *WaitAction) error {
-	total := time.Duration(w.Milliseconds) * time.Millisecond
-	end := time.NewTimer(total)
-	defer end.Stop()
+// wait lasts until ctx ends, if what it waits for doesn't come.
+func (t *tab) wait(ctx context.Context, w *browserv1.BrowserWaitAction) error {
+	var end <-chan time.Time
+	if d := w.GetDurationMs(); d != 0 {
+		timer := time.NewTimer(time.Duration(d) * time.Millisecond)
+		defer timer.Stop()
+		end = timer.C
+	}
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		if w.Text != "" {
-			// A page that is just changing has no text yet.
-			if text, err := t.text(ctx); err == nil && strings.Contains(text, w.Text) {
-				return nil
-			}
+		// A page that is just changing has no text yet.
+		if end == nil && t.shows(ctx, w.GetVisibleText()) {
+			return nil
 		}
 		select {
-		case <-end.C:
-			if w.Text != "" {
-				return fail(CodeTimeout, "the text did not appear")
-			}
+		case <-end:
 			return nil
 		case <-poll.C:
 		case <-t.closed:
@@ -624,8 +639,8 @@ func (t *tab) wait(ctx context.Context, w *WaitAction) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		if held, ok := t.heldNow(); ok {
-			return held.err()
+		if err := t.blocking(); err != nil {
+			return err
 		}
 	}
 }

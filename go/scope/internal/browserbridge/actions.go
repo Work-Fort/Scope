@@ -4,100 +4,15 @@ package browserbridge
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"slices"
-	"strings"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/wire/browserv1"
 )
-
-const (
-	maxNodes    = 5000
-	maxNodeText = 500
-	// maxSnapshotBytes leaves room in a frame for the rest of the result.
-	maxSnapshotBytes = MaxFrameBytes - 64<<10
-)
-
-// world is where this package's own functions run: the page can't change what
-// they use, or see them.
-func (t *tab) world(ctx context.Context) (int64, error) {
-	var w struct{ ExecutionContextID int64 }
-	err := t.cdp.invoke(ctx, t.session, "Page.createIsolatedWorld", object{"frameId": t.target, "worldName": isolatedWorld}, &w)
-	return w.ExecutionContextID, err
-}
-
-type evaluated struct {
-	Result           struct{ Value json.RawMessage }
-	ExceptionDetails *struct{ Text string }
-}
-
-func (e evaluated) into(result any) error {
-	if e.ExceptionDetails != nil {
-		return fail(CodeNotActionable, "the page did not allow it")
-	}
-	if result == nil {
-		return nil
-	}
-	return json.Unmarshal(e.Result.Value, result)
-}
-
-func (t *tab) text(ctx context.Context) (string, error) {
-	world, err := t.world(ctx)
-	if err != nil {
-		return "", err
-	}
-	var e evaluated
-	if err := t.cdp.invoke(ctx, t.session, "Runtime.evaluate", object{"contextId": world, "returnByValue": true,
-		"expression": `document.body ? document.body.innerText : ""`}, &e); err != nil {
-		return "", err
-	}
-	var text string
-	return text, e.into(&text)
-}
-
-// element is an element of the last snapshot, still on the same page.
-type element struct {
-	node   int64  // backendNodeId
-	object string // in the isolated world
-}
-
-func (t *tab) element(ctx context.Context, now page, ref string) (element, error) {
-	stale := fail(CodeStaleRef, "this ref is not from the last snapshot of this page; take a new one")
-	node, ok := t.refs[ref]
-	if !ok || t.refLoader != now.loader {
-		return element{}, stale
-	}
-	world, err := t.world(ctx)
-	if err != nil {
-		return element{}, err
-	}
-	var resolved struct{ Object struct{ ObjectID string } }
-	err = t.cdp.invoke(ctx, t.session, "DOM.resolveNode", object{"backendNodeId": node, "executionContextId": world}, &resolved)
-	var refused *cdpError
-	if errors.As(err, &refused) {
-		return element{}, stale
-	}
-	return element{node, resolved.Object.ObjectID}, err
-}
-
-// apply calls one of the functions below on an element.
-func (t *tab) apply(ctx context.Context, el element, function string, result any, args ...any) error {
-	arguments := make([]object, 0, len(args))
-	for _, a := range args {
-		arguments = append(arguments, object{"value": a})
-	}
-	var e evaluated
-	if err := t.cdp.invoke(ctx, t.session, "Runtime.callFunctionOn", object{"objectId": el.object, "functionDeclaration": function,
-		"arguments": arguments, "returnByValue": true}, &e); err != nil {
-		return err
-	}
-	return e.into(result)
-}
 
 const (
 	// hitJS: does a click at x, y reach this element? Not when something covers it,
-	// and not when it lands in a frame, whose website nobody checked.
+	// and not when it lands in a frame, unless this is the element of that frame:
+	// see reaches.
 	hitJS = `function(x, y) {
 		if (this.disabled) return false;
 		let hit = document.elementFromPoint(x, y);
@@ -106,28 +21,38 @@ const (
 			if (!inner || inner === hit) break;
 			hit = inner;
 		}
-		if (!hit || ['IFRAME', 'FRAME', 'OBJECT', 'EMBED'].includes(hit.tagName)) return false;
+		if (!hit) return false;
+		if (['IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'FENCEDFRAME'].includes(hit.tagName)) return hit === this;
 		if (hit.closest('label') && hit.closest('label').control === this) return true;
 		for (let n = hit; n; n = n.parentNode || n.host) if (n === this) return true;
 		return false;
 	}`
-	// editJS: does typing go to this element? clear selects what it has.
-	editJS = `function(clear) {
+	// editJS: does typing go to this element? replace empties it; otherwise the text
+	// goes after what is there. Some types of <input> have no place for that.
+	editJS = `function(replace) {
 		const root = this.getRootNode();
 		const field = this.tagName === 'TEXTAREA' || this.isContentEditable ||
 			this.tagName === 'INPUT' && !['file', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range', 'color', 'hidden'].includes(this.type);
 		if (!field || this.disabled || this.readOnly || root.activeElement !== this) return false;
-		if (clear) {
-			if (this.select) this.select(); else getSelection().selectAllChildren(this);
-			document.execCommand('delete');
+		if (this.select) this.select(); else getSelection().selectAllChildren(this);
+		if (replace) document.execCommand('delete');
+		else if (!this.select) getSelection().collapseToEnd();
+		else try { this.setSelectionRange(this.value.length, this.value.length); } catch {
+			const type = this.type;
+			this.type = 'text';
+			this.setSelectionRange(this.value.length, this.value.length);
+			this.type = type;
 		}
-		return true;
+		return root.activeElement === this;
 	}`
-	selectJS = `function(values) {
+	// focusedJS: does a key go to this element?
+	focusedJS = `function() { return this.isConnected && this.getRootNode().activeElement === this; }`
+	selectJS  = `function(values) {
 		if (this.tagName !== 'SELECT' || this.disabled || values.length > 1 && !this.multiple) return false;
 		const chosen = values.map(v => [...this.options].find(o => !o.disabled && (o.value === v || o.label.trim() === v)));
 		if (chosen.includes(undefined)) return false;
-		for (const o of this.options) o.selected = chosen.includes(o);
+		if (!values.length) this.selectedIndex = -1;
+		else for (const o of this.options) o.selected = chosen.includes(o);
 		this.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
 		this.dispatchEvent(new Event('change', {bubbles: true}));
 		return true;
@@ -137,43 +62,49 @@ const (
 	scrollRoot = `document.scrollingElement || document.documentElement`
 )
 
-func (t *tab) click(ctx context.Context, now page, ref string) error {
-	el, err := t.element(ctx, now, ref)
+func (t *tab) click(ctx context.Context, el *element) error {
+	hidden := fail(CodeInvalidRequest, "the element is not visible, is disabled, or something covers it")
+	if err := t.show(ctx, el, hidden); err != nil {
+		return err
+	}
+	quads, err := t.quads(ctx, object{"objectId": el.object})
 	if err != nil {
 		return err
 	}
-	hidden := fail(CodeNotActionable, "the element is not visible, is disabled, or something covers it")
-	var refused *cdpError
-	if err := t.cdp.invoke(ctx, t.session, "DOM.scrollIntoViewIfNeeded", object{"backendNodeId": el.node}, nil); errors.As(err, &refused) {
-		return hidden
-	} else if err != nil {
-		return err
-	}
-	var boxes struct{ Quads [][]float64 }
-	if err := t.cdp.invoke(ctx, t.session, "DOM.getContentQuads", object{"backendNodeId": el.node}, &boxes); errors.As(err, &refused) {
-		return hidden
-	} else if err != nil {
-		return err
-	}
-	for _, q := range boxes.Quads {
+	for _, q := range quads {
 		if len(q) != 8 {
 			continue
 		}
 		x, y := (q[0]+q[2]+q[4]+q[6])/4, (q[1]+q[3]+q[5]+q[7])/4
-		var hit bool
-		if err := t.apply(ctx, el, hitJS, &hit, x, y); err != nil {
+		if hit, err := t.reaches(ctx, el, x, y); err != nil {
 			return err
+		} else if !hit {
+			continue
 		}
-		if hit {
-			return t.press(ctx, x, y)
+		mouse := func(kind string) object {
+			p := object{"type": kind, "x": x, "y": y}
+			if kind != "mouseMoved" {
+				p["button"], p["clickCount"] = "left", 1
+			}
+			return p
 		}
+		return t.input(ctx, "Input.dispatchMouseEvent", mouse("mouseMoved"), mouse("mousePressed"), mouse("mouseReleased"))
 	}
 	return hidden
 }
 
-// press sends the whole click before it waits, so that being cancelled never
-// leaves the button down.
-func (t *tab) press(ctx context.Context, x, y float64) error {
+func (t *tab) show(ctx context.Context, el *element, hidden *Error) error {
+	err := t.cdp.invoke(ctx, t.session, "DOM.scrollIntoViewIfNeeded", object{"objectId": el.object}, nil)
+	var refused *cdpError
+	if errors.As(err, &refused) {
+		return hidden
+	}
+	return err
+}
+
+// input sends all events before it waits, so that being cancelled never leaves a
+// button or a key down.
+func (t *tab) input(ctx context.Context, method string, events ...object) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -181,20 +112,16 @@ func (t *tab) press(ctx context.Context, x, y float64) error {
 	popups := t.popups
 	t.mu.Unlock()
 	var answers []<-chan cdpMessage
-	for _, kind := range []string{"mouseMoved", "mousePressed", "mouseReleased"} {
-		p := object{"type": kind, "x": x, "y": y}
-		if kind != "mouseMoved" {
-			p["button"], p["clickCount"] = "left", 1
-		}
-		answer, err := t.cdp.start(t.session, "Input.dispatchMouseEvent", p)
+	for _, p := range events {
+		answer, err := t.cdp.start(t.session, method, p)
 		if err != nil {
 			return err
 		}
 		answers = append(answers, answer)
 	}
 	for _, answer := range answers {
-		// The page is held inside a click that opens a popup, until that is gone.
-		// A refusal here is a page that the click has already replaced.
+		// The page is held inside an event that opens a popup, until that is gone.
+		// A refusal here is a page that the event has already replaced.
 		var refused *cdpError
 		if err := t.finishUnless(ctx, answer, nil, func() bool { return t.popups != popups }); err != nil && !errors.As(err, &refused) {
 			return err
@@ -203,58 +130,64 @@ func (t *tab) press(ctx context.Context, x, y float64) error {
 	return nil
 }
 
-func (t *tab) typeText(ctx context.Context, now page, a *TypeAction) error {
-	el, err := t.element(ctx, now, a.Ref)
-	if err != nil {
-		return err
-	}
+func (t *tab) typeText(ctx context.Context, el *element, a *browserv1.BrowserTypeAction) error {
 	var refused *cdpError
-	if err := t.cdp.invoke(ctx, t.session, "DOM.focus", object{"backendNodeId": el.node}, nil); err != nil && !errors.As(err, &refused) {
+	if err := t.cdp.invoke(ctx, t.session, "DOM.focus", object{"objectId": el.object}, nil); err != nil && !errors.As(err, &refused) {
 		return err
 	}
 	var ok bool
-	if err := t.apply(ctx, el, editJS, &ok, a.Clear); err != nil {
+	if err := t.apply(ctx, el.object, editJS, &ok, a.GetReplace()); err != nil {
 		return err
 	}
 	if !ok {
-		return fail(CodeNotActionable, "the element takes no text")
+		return fail(CodeInvalidRequest, "the element takes no text")
 	}
-	if a.Text == "" {
+	if a.GetText() != "" {
+		if err := t.cdp.invoke(ctx, t.session, "Input.insertText", object{"text": a.GetText()}, nil); err != nil {
+			return err
+		}
+	}
+	if !a.GetSubmit() {
 		return nil
 	}
-	return t.cdp.invoke(ctx, t.session, "Input.insertText", object{"text": a.Text}, nil)
+	// The page may have moved the focus while it was typed, even into a frame.
+	if ok, err := t.focused(ctx, el); err != nil {
+		return err
+	} else if !ok {
+		return fail(CodeInvalidRequest, "the text is there, but the element lost the focus, so Enter was not pressed")
+	}
+	key := func(kind string) object {
+		p := object{"type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13}
+		if kind == "keyDown" {
+			p["text"] = "\r"
+		}
+		return p
+	}
+	return t.input(ctx, "Input.dispatchKeyEvent", key("keyDown"), key("keyUp"))
 }
 
-func (t *tab) choose(ctx context.Context, now page, a *SelectAction) error {
-	el, err := t.element(ctx, now, a.Ref)
-	if err != nil {
-		return err
+func (t *tab) choose(ctx context.Context, el *element, values []string) error {
+	if values == nil {
+		values = []string{}
 	}
 	var ok bool
-	if err := t.apply(ctx, el, selectJS, &ok, a.Values); err != nil {
+	if err := t.apply(ctx, el.object, selectJS, &ok, values); err != nil {
 		return err
 	}
 	if !ok {
-		return fail(CodeNotActionable, "the element has no such option")
+		return refuse(CodeInvalidRequest, "the element has no such option")
 	}
 	return nil
 }
 
-func (t *tab) scroll(ctx context.Context, now page, a *ScrollAction) error {
-	if a.Ref != "" {
-		el, err := t.element(ctx, now, a.Ref)
-		if err != nil {
+func (t *tab) scroll(ctx context.Context, el *element, a *browserv1.BrowserScrollAction) error {
+	if el != nil {
+		if err := t.show(ctx, el, fail(CodeInvalidRequest, "the element is not visible")); err != nil {
 			return err
 		}
-		var refused *cdpError
-		if err := t.cdp.invoke(ctx, t.session, "DOM.scrollIntoViewIfNeeded", object{"backendNodeId": el.node}, nil); errors.As(err, &refused) {
-			return fail(CodeNotActionable, "the element is not visible")
-		} else if err != nil {
-			return err
-		}
-		return t.apply(ctx, el, scrollJS, nil, a.DeltaX, a.DeltaY)
+		return t.apply(ctx, el.object, scrollJS, nil, a.GetDeltaX(), a.GetDeltaY())
 	}
-	world, err := t.world(ctx)
+	world, err := t.world(ctx, t.target)
 	if err != nil {
 		return err
 	}
@@ -262,160 +195,23 @@ func (t *tab) scroll(ctx context.Context, now page, a *ScrollAction) error {
 	if err := t.cdp.invoke(ctx, t.session, "Runtime.evaluate", object{"contextId": world, "expression": scrollRoot}, &root); err != nil {
 		return err
 	}
-	return t.apply(ctx, element{object: root.Result.ObjectID}, scrollJS, nil, a.DeltaX, a.DeltaY)
+	return t.apply(ctx, root.Result.ObjectID, scrollJS, nil, a.GetDeltaX(), a.GetDeltaY())
 }
 
-func (t *tab) upload(ctx context.Context, now page, a *UploadAction) error {
-	path, err := t.policy.file(a.FileID, now.origin)
-	if err != nil {
-		return err
-	}
-	// The element belongs to the page of now, so the file can't reach another one.
-	el, err := t.element(ctx, now, a.Ref)
-	if err != nil {
-		return err
-	}
+// upload names the field by its object in the document that was checked. That is
+// gone with the document, so the file can't reach another one.
+func (t *tab) upload(ctx context.Context, el *element, path string) error {
 	var ok bool
-	if err := t.apply(ctx, el, fileJS, &ok); err != nil {
+	if err := t.apply(ctx, el.object, fileJS, &ok); err != nil {
 		return err
 	}
 	if !ok {
-		return fail(CodeNotActionable, "the element is not a file field")
+		return refuse(CodeInvalidRequest, "the element is not a file field")
 	}
-	err = t.cdp.invoke(ctx, t.session, "DOM.setFileInputFiles", object{"backendNodeId": el.node, "files": []string{path}}, nil)
+	err := t.cdp.invoke(ctx, t.session, "DOM.setFileInputFiles", object{"objectId": el.object, "files": []string{path}}, nil)
 	var refused *cdpError
 	if errors.As(err, &refused) {
-		return fail(CodeNotActionable, "the page did not take the file") // the browser's words may have the path
+		return fail(CodeInvalidRequest, "the page did not take the file") // the browser's words may have the path
 	}
 	return err
-}
-
-func (t *tab) screenshot(ctx context.Context) (*ScreenshotResult, error) {
-	var shot struct{ Data string }
-	if err := t.cdp.invoke(ctx, t.session, "Page.captureScreenshot", object{"format": "png"}, &shot); err != nil {
-		return nil, err
-	}
-	if base64.StdEncoding.DecodedLen(len(shot.Data)) > maxScreenshotBytes {
-		return nil, fail(CodeTooLarge, "the screenshot is larger than %d bytes", maxScreenshotBytes)
-	}
-	data, err := base64.StdEncoding.DecodeString(shot.Data)
-	if err != nil {
-		return nil, err
-	}
-	return &ScreenshotResult{MIMEType: "image/png", TotalBytes: uint32(len(data)),
-		Chunks: uint32((len(data) + MaxScreenshotChunkBytes - 1) / MaxScreenshotChunkBytes), data: data}, nil
-}
-
-type axValue struct{ Value any }
-
-func (v *axValue) String() string {
-	if v == nil || v.Value == nil {
-		return ""
-	}
-	return short(fmt.Sprint(v.Value))
-}
-
-func short(s string) string {
-	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > maxNodeText {
-		return string(r[:maxNodeText]) + "…"
-	}
-	return s
-}
-
-type axNode struct {
-	NodeID     string
-	Ignored    bool
-	Role, Name *axValue
-	Value      *axValue
-	Properties []struct {
-		Name  string
-		Value axValue
-	}
-	ParentID         string
-	ChildIDs         []string
-	BackendDOMNodeID int64
-}
-
-func (t *tab) snapshot(ctx context.Context, now page) (*SnapshotResult, error) {
-	var tree struct{ Nodes []axNode }
-	if err := t.cdp.invoke(ctx, t.session, "Accessibility.getFullAXTree", nil, &tree); err != nil {
-		return nil, err
-	}
-	// The tree and the refs must be of the page that was checked.
-	if after, err := t.page(ctx); err != nil {
-		return nil, err
-	} else if after != now {
-		return nil, fail(CodeStaleRef, "the page changed meanwhile; take a new snapshot")
-	}
-	t.snapshots++
-	out, refs := outline(tree.Nodes, t.snapshots)
-	t.refs, t.refLoader = refs, now.loader
-	return out, nil
-}
-
-// outline is the tree in the order of the page, without what is only layout.
-func outline(nodes []axNode, snapshot int) (*SnapshotResult, map[string]int64) {
-	out, refs := &SnapshotResult{Nodes: []SnapshotNode{}}, map[string]int64{}
-	byID := make(map[string]*axNode, len(nodes))
-	for i := range nodes {
-		byID[nodes[i].NodeID] = &nodes[i]
-	}
-	type step struct {
-		id, parentName string
-		depth          uint32
-	}
-	var todo []step
-	for i := range nodes {
-		if n := &nodes[i]; n.ParentID == "" || byID[n.ParentID] == nil {
-			todo = append(todo, step{id: n.NodeID})
-		}
-	}
-	slices.Reverse(todo)
-	size := 0
-	for len(todo) > 0 {
-		s := todo[len(todo)-1]
-		todo = todo[:len(todo)-1]
-		n := byID[s.id]
-		if n == nil {
-			continue
-		}
-		delete(byID, s.id) // each once, whatever the browser says
-		role, name, depth := n.Role.String(), n.Name.String(), s.depth
-		plain := role == "none" || role == "generic" || role == "InlineTextBox" || role == ""
-		if !n.Ignored && !(plain && name == "") && role != "InlineTextBox" && !(role == "StaticText" && (name == "" || name == s.parentName)) {
-			node := SnapshotNode{Role: role, Name: name, Value: n.Value.String(), Depth: depth}
-			for _, p := range n.Properties {
-				switch p.Name {
-				case "disabled":
-					node.Disabled = p.Value.Value == true
-				case "checked":
-					node.Checked = p.Value.String() == "true"
-				}
-			}
-			if n.BackendDOMNodeID != 0 && role != "Iframe" && role != "StaticText" && role != "RootWebArea" {
-				node.Ref = fmt.Sprintf("s%de%d", snapshot, len(refs)+1)
-			}
-			b, err := json.Marshal(node)
-			if size += len(b) + 1; err != nil || size > maxSnapshotBytes || len(out.Nodes) == maxNodes {
-				out.Truncated = true
-				break
-			}
-			if node.Ref != "" {
-				refs[node.Ref] = n.BackendDOMNodeID
-			}
-			if role == "RootWebArea" && out.Title == "" {
-				out.Title = name
-			}
-			out.Nodes = append(out.Nodes, node)
-			depth++
-		}
-		if name == "" {
-			name = s.parentName
-		}
-		for _, child := range slices.Backward(n.ChildIDs) {
-			todo = append(todo, step{child, name, depth})
-		}
-	}
-	return out, refs
 }

@@ -67,7 +67,7 @@ func TestOversizedLengthIsRefusedBeforeAllocation(t *testing.T) {
 	result := testing.Benchmark(func(b *testing.B) {
 		b.ReportAllocs()
 		for range b.N {
-			if _, err := ReadFrame(bytes.NewReader(header), MaxFrameBytes); !errors.Is(err, ErrFrameTooLarge) {
+			if _, err := ReadFrame(bytes.NewReader(header), MaxRequestBytes); !errors.Is(err, ErrFrameTooLarge) {
 				b.Fatal(err)
 			}
 		}
@@ -77,35 +77,8 @@ func TestOversizedLengthIsRefusedBeforeAllocation(t *testing.T) {
 	}
 	// Nothing after the header is read either.
 	r := strings.NewReader("\xff\xff\xff\xffrest")
-	_, _ = ReadFrame(r, MaxFrameBytes)
+	_, _ = ReadFrame(r, MaxRequestBytes)
 	if r.Len() != 4 {
 		t.Errorf("%d bytes left, want 4", r.Len())
-	}
-}
-
-func TestCodecRefusesWhatIsNotTyped(t *testing.T) {
-	for _, in := range []string{
-		`{"action":{"request_id":"a","session_generation":1,"cdp":{"method":"Runtime.evaluate"}}}`,
-		`{"action":{"request_id":"a","session_generation":1,"upload_approved_file":{"ref":"s1e1","path":"/etc/passwd"}}}`,
-		`{"action":{"request_id":"a","session_generation":1,"target_id":"other","snapshot":{}}}`,
-		`{"method":"Page.navigate","params":{}}`,
-		`{}`, `{"action":{},"cancel":{"target_request_id":"a"}}`, `{"cancel":{"target_request_id":"a"}} {}`, `nonsense`,
-	} {
-		if m, err := (JSONCodec{}).DecodeClient([]byte(in)); err == nil {
-			t.Errorf("%s was read as %+v", in, m)
-		}
-	}
-	for name, r := range map[string]ActionRequest{
-		"no ID":       {Snapshot: &SnapshotAction{}},
-		"long ID":     {RequestID: strings.Repeat("x", maxRequestID+1), Snapshot: &SnapshotAction{}},
-		"no action":   {RequestID: "a"},
-		"two actions": {RequestID: "a", Snapshot: &SnapshotAction{}, Click: &ClickAction{}},
-		"long wait":   {RequestID: "a", Wait: &WaitAction{Milliseconds: 1 << 31}},
-		"far scroll":  {RequestID: "a", Scroll: &ScrollAction{DeltaY: -maxScroll - 1}},
-		"no choice":   {RequestID: "a", Select: &SelectAction{Ref: "s1e1"}},
-	} {
-		if err := r.check(); err == nil || err.Code != CodeInvalidRequest {
-			t.Errorf("%s: %v", name, err)
-		}
 	}
 }

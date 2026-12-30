@@ -5,11 +5,14 @@ package browserbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/wire/browserv1"
 )
 
 func TestOriginOf(t *testing.T) {
@@ -84,7 +87,7 @@ func TestGrantTerms(t *testing.T) {
 	if !g.controls(forever) || g.controls(long) || !g.orders(long) {
 		t.Error("after 100 years:", g.List())
 	}
-	if _, err := g.attach(ctx, long); !errors.Is(err, ErrExpired) {
+	if err := g.attach(long); !errors.Is(err, ErrExpired) {
 		t.Error("an expired grant opened a browser:", err)
 	}
 
@@ -155,7 +158,11 @@ func TestApprovedFiles(t *testing.T) {
 		"other origin": {"g", id, "https://other.example"}, "no origin": {"g", id, ""}, "other grant": {"h", id, "https://vendor.example"},
 		"raw path": {"g", path, "https://vendor.example"}, "no ID": {"g", "", "https://vendor.example"},
 	} {
-		if got, err := f.resolve(tc[0], tc[1], tc[2]); CodeOf(err) != CodeFileNotApproved || got != "" {
+		want := CodeFileNotApproved
+		if tc[0] == "g" && tc[1] == id {
+			want = CodeFileOriginMismatch
+		}
+		if got, err := f.resolve(tc[0], tc[1], tc[2]); CodeOf(err) != want || got != "" {
 			t.Errorf("%s: %q, %v", name, got, err)
 		}
 	}
@@ -181,24 +188,49 @@ func TestApprovedFiles(t *testing.T) {
 
 func TestOutline(t *testing.T) {
 	text := func(s string) *axValue { return &axValue{Value: s} }
-	out, refs := outline([]axNode{
-		{NodeID: "1", Role: text("RootWebArea"), Name: text("Quote"), ChildIDs: []string{"2", "5", "6"}, BackendDOMNodeID: 1},
+	page, pay, ad := document{frame: "T", loader: "1"}, document{frame: "pay", loader: "2", parent: "T"}, "ad"
+	outlineOf := func(nodes []axNode) *browserv1.BrowserSnapshot {
+		o := &outline{tab: &tab{refs: map[string]node{}, refOf: map[node]string{}}, out: &browserv1.BrowserSnapshot{},
+			docs: map[string]document{"T": page, "pay": pay}, owners: map[int64]string{5: "pay", 7: ad}, passwords: map[int64]bool{8: true},
+			trees: map[string][]axNode{"T": nodes, "pay": {{NodeID: "1", Role: text("textbox"), Name: text("Card"), BackendDOMNodeID: 20}}}}
+		o.add("T", "")
+		return o.out
+	}
+	nodes := []axNode{
+		{NodeID: "1", Role: text("RootWebArea"), Name: text("Quote"), ChildIDs: []string{"2", "5", "6", "7", "8"}, BackendDOMNodeID: 1},
 		{NodeID: "2", ParentID: "1", Ignored: true, ChildIDs: []string{"3"}, BackendDOMNodeID: 2},
 		{NodeID: "3", ParentID: "2", Role: text("button"), Name: text("Order"), ChildIDs: []string{"4"}, BackendDOMNodeID: 3},
 		{NodeID: "4", ParentID: "3", Role: text("StaticText"), Name: text("Order"), BackendDOMNodeID: 4},
-		{NodeID: "5", ParentID: "1", Role: text("Iframe"), Name: text("Pay"), BackendDOMNodeID: 5},
+		{NodeID: "5", ParentID: "1", Role: text("Iframe"), Name: text("Pay"), ChildIDs: []string{"9"}, BackendDOMNodeID: 5},
 		{NodeID: "6", ParentID: "1", Role: text("StaticText"), Name: text("Total"), ChildIDs: []string{"1"}, BackendDOMNodeID: 6},
-	}, 7)
-	want := []SnapshotNode{{Role: "RootWebArea", Name: "Quote"}, {Role: "button", Name: "Order", Depth: 1, Ref: "s7e1"}, {Role: "Iframe", Name: "Pay", Depth: 1},
-		{Role: "StaticText", Name: "Total", Depth: 1}}
-	if !slices.Equal(out.Nodes, want) || len(refs) != 1 || refs["s7e1"] != 3 || out.Title != "Quote" || out.Truncated {
-		t.Errorf("%+v, refs %v", out, refs)
+		{NodeID: "7", ParentID: "1", Role: text("Iframe"), Name: text("Ad"), ChildIDs: []string{"10"}, BackendDOMNodeID: 7},
+		{NodeID: "8", ParentID: "1", Role: text("textbox"), Name: text("PIN"), Value: text("••••"), ChildIDs: []string{"11"}, BackendDOMNodeID: 8},
+		{NodeID: "9", ParentID: "5", Role: text("button"), Name: text("inside, from the wrong tree"), BackendDOMNodeID: 9},
+		{NodeID: "10", ParentID: "7", Role: text("button"), Name: text("inside an ad"), BackendDOMNodeID: 10},
+		{NodeID: "11", ParentID: "8", Role: text("StaticText"), Name: text("••••"), BackendDOMNodeID: 11},
 	}
-	many := []axNode{}
-	for range maxNodes + 1 {
-		many = append(many, axNode{NodeID: newID(""), Role: text("button"), Name: text("x")})
+	nodes[7].Properties = append(nodes[7].Properties, struct {
+		Name  string
+		Value axValue
+	}{"required", axValue{true}}, struct {
+		Name  string
+		Value axValue
+	}{"disabled", axValue{false}})
+	want := &browserv1.BrowserSnapshot{Title: "Quote", Nodes: []*browserv1.BrowserSnapshotNode{
+		{Role: "RootWebArea", Name: "Quote"}, {ElementRef: "e1", Role: "button", Name: "Order"}, {ElementRef: "e2", Role: "Iframe", Name: "Pay"},
+		{ElementRef: "e3", ParentRef: "e2", Role: "textbox", Name: "Card"}, {Role: "StaticText", Name: "Total"},
+		{ElementRef: "e4", Role: "textbox", Name: "PIN", States: []string{"required"}}}}
+	if out := outlineOf(nodes); !browserv1.Equal(out, want) {
+		t.Errorf("got  %v\nwant %v", out, want)
 	}
-	if out, _ := outline(many, 1); len(out.Nodes) != maxNodes || !out.Truncated {
-		t.Errorf("%d nodes, truncated %v", len(out.Nodes), out.Truncated)
+	for size, name := range map[int]string{maxNodes: "x", 0: strings.Repeat("€", maxNodeText)} {
+		var many []axNode
+		for i := range maxNodes + 1 {
+			many = append(many, axNode{NodeID: fmt.Sprint(i), Role: text("button"), Name: text(name)})
+		}
+		out := outlineOf(many)
+		if !out.Truncated || size != 0 && len(out.Nodes) != size || browserv1.Size(out) > maxSnapshotBytes {
+			t.Errorf("%d nodes and %d bytes, truncated %v", len(out.Nodes), browserv1.Size(out), out.Truncated)
+		}
 	}
 }

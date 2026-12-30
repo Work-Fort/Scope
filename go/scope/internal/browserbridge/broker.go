@@ -9,96 +9,115 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/wire/browserv1"
 )
 
 const (
+	// maxQueue is how many actions can wait. With MaxRequestBytes it bounds their size.
 	maxQueue = 32
-	// maxLedger is how many ended requests a session remembers.
+	// maxLedger is how many request IDs a session can use. They are never forgotten
+	// while it lasts; see Session.handle for what happens then.
 	maxLedger = 4096
-	// maxOut is how many frames wait for a slow reader.
-	maxOut = 16
+	// maxOut is how many answers can wait for a slow reader before the next action
+	// begins, and maxUnread before the next request is read.
+	maxOut    = 16
+	maxUnread = 256
 
-	actionTimeout = 90 * time.Second // above maxWait
 	originTimeout = 5 * time.Second
 	// sendTimeout is how long a reader may take nothing before its stream ends.
 	sendTimeout = 15 * time.Second
-	flushTime   = 2 * time.Second
+	// flushTime is how long the last answers may take.
+	flushTime = 5 * time.Second
 )
 
 // performer is the tab.
 type performer interface {
 	// perform returns at once with ctx's error when ctx ends before the action's
 	// effect is complete.
-	perform(ctx context.Context, r *ActionRequest) (*ActionResult, error)
+	perform(ctx context.Context, r *Request) (*result, error)
 	origin(ctx context.Context) string
 }
 
-// Session is one live tab under a grant. Its generation is never used again, and
-// it never gets another tab. Streams may come and go; what they asked for ends
-// with them, and nothing is done again on the next one.
-type Session struct {
-	GrantID    string
-	Generation uint64
+// result is what an action has besides its success.
+type result struct {
+	snapshot *browserv1.BrowserSnapshot
+	picture  *picture
+}
 
-	codec  Codec
+type picture struct {
+	format        browserv1.BrowserImageFormat
+	width, height uint32
+	data          []byte
+}
+
+// Session is one live tab under a grant, and never gets another one. Streams come
+// and go. Each is a session of the protocol: it has a generation of its own, what
+// it asked for ends with it, and nothing is done again on the next one.
+type Session struct {
+	GrantID string
+
 	grants *Grants
 	tab    performer
 	// decide and held are the tab's gate.
 	decide func(id string, approved bool) error
 	held   func() (Blocked, bool)
+	// allowed is what the owner allows now.
+	allowed             func() []Capability
+	maxQueue, maxLedger int
 
-	// turn is held by the one action that runs, over all streams.
-	turn chan struct{}
 	done chan struct{}
+	// opening makes the streams' generations go up in the order that they take over.
+	opening sync.Mutex
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// cond is for every change of what mu guards, and for the end of a stream.
+	cond    *sync.Cond
 	stream  *stream
-	ledger  map[string]*task
-	order   []string // the ledger's requests, oldest first
+	busy    bool // an action is in the tab, of whatever stream
 	stopped bool
 	ended   *Error
 }
 
-func newSession(grants *Grants, grant Grant, codec Codec, tab performer) *Session {
-	return &Session{GrantID: grant.ID, Generation: grant.Generation, codec: codec, grants: grants, tab: tab,
-		turn: make(chan struct{}, 1), done: make(chan struct{}), ledger: map[string]*task{}}
+func newSession(grants *Grants, grantID string, tab performer) *Session {
+	s := &Session{GrantID: grantID, grants: grants, tab: tab, done: make(chan struct{}), maxQueue: maxQueue, maxLedger: maxLedger}
+	s.cond = sync.NewCond(&s.mu)
+	s.allowed = func() []Capability {
+		if grants.controls(grantID) {
+			return everything
+		}
+		return nil
+	}
+	return s
 }
 
-type taskState int
-
-const (
-	queued taskState = iota
-	running
-	ended
-)
-
-// task is a request in the ledger, guarded by Session.mu.
+// task is an action that waits or runs.
 type task struct {
-	req   *ActionRequest
-	state taskState
-	// outcome is what a cancel is told once the state is ended.
-	outcome CancelOutcome
-	// cause is why a running action was cut off.
-	cause  *Error
+	id     string
+	req    *Request
+	ctx    context.Context
 	cancel context.CancelFunc
-	// reported is closed after the result was sent.
-	reported chan struct{}
 }
 
 type stream struct {
-	conn   io.ReadWriteCloser
-	ctx    context.Context
-	cancel context.CancelFunc
-	out    chan []byte
-	// flush is closed when nothing more is to be read, only to be written.
-	flush     chan struct{}
-	flushOnce sync.Once
-	wake      chan struct{}
-	wg        sync.WaitGroup
+	conn       io.ReadWriteCloser
+	ctx        context.Context
+	cancel     context.CancelFunc
+	generation uint64
+	wg         sync.WaitGroup
 
-	// guarded by Session.mu
+	// The rest is guarded by Session.mu.
+
+	// ledger has every request ID that was used, and whether a cancel can name it.
+	ledger  map[string]bool
 	queue   []*task
 	running *task
+	out     []browserv1.Message
+	// draining: the ledger is full. The stream ends after what was accepted.
+	draining bool
+	// closing: nothing more is read or done; out is still sent. why is for Serve.
+	closing bool
+	why     error
 }
 
 // Done is closed when the session has ended.
@@ -107,9 +126,14 @@ func (s *Session) Done() <-chan struct{} { return s.done }
 // Serve speaks the protocol on conn until it closes, and then closes it. A new
 // stream takes the place of the one before it.
 func (s *Session) Serve(ctx context.Context, conn io.ReadWriteCloser) error {
-	sm := &stream{conn: conn, out: make(chan []byte, maxOut), flush: make(chan struct{}), wake: make(chan struct{}, 1)}
+	sm := &stream{conn: conn, ledger: map[string]bool{}}
 	sm.ctx, sm.cancel = context.WithCancel(ctx)
-	stopClosing := context.AfterFunc(sm.ctx, func() { conn.Close() })
+	stopClosing := context.AfterFunc(sm.ctx, func() {
+		conn.Close()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.cond.Broadcast()
+	})
 	defer func() {
 		sm.cancel()
 		if stopClosing() {
@@ -117,378 +141,398 @@ func (s *Session) Serve(ctx context.Context, conn io.ReadWriteCloser) error {
 		}
 		sm.wg.Wait()
 	}()
-
-	asking, cancel := context.WithTimeout(sm.ctx, originTimeout)
-	origin := s.tab.origin(asking)
-	cancel()
-	// Before anyone else can reach the stream: the hello is always first.
-	s.send(sm, ServerMessage{Hello: s.hello(origin)})
-
-	s.mu.Lock()
-	if s.ended != nil {
-		defer s.mu.Unlock()
-		return s.ended
+	if err := s.open(sm); err != nil {
+		return err
 	}
-	if s.stream != nil {
-		s.dismiss(s.stream, fail(CodeCancelled, "another connection has taken over; nothing is done again"))
-	}
-	s.stream = sm
-	s.mu.Unlock()
-
-	sm.wg.Go(func() { sm.write() })
+	sm.wg.Go(func() { s.write(sm) })
 	sm.wg.Go(func() { s.work(sm) })
-
 	err := s.read(sm)
+
 	s.mu.Lock()
-	s.cut(sm, errStreamGone())
+	defer s.mu.Unlock()
+	s.drop(sm)
 	if s.stream == sm {
 		s.stream = nil
 	}
-	s.mu.Unlock()
+	s.cond.Broadcast()
+	if sm.why != nil {
+		return sm.why
+	}
 	return err
 }
 
-func errStreamGone() *Error {
-	return fail(CodeCancelled, "the connection ended; nothing is done again")
-}
+// open makes sm the session's stream. The hello is the first message on it.
+func (s *Session) open(sm *stream) error {
+	asking, cancel := context.WithTimeout(sm.ctx, originTimeout)
+	defer cancel()
+	origin := s.approvedOrigin(asking)
 
-func (s *Session) hello(origin string) *BrowserBridgeHello {
-	caps := []Capability{CapSnapshot, CapScreenshot, CapNavigate, CapClick, CapType, CapSelect, CapScroll, CapUploadApprovedFile, CapWait, CapCancel}
-	if s.grants.orders(s.GrantID) {
-		caps = append(caps, CapUnattendedOrdering)
-	}
-	return &BrowserBridgeHello{ProtocolVersion: ProtocolVersion, SessionGeneration: s.Generation, Capabilities: caps,
-		MaxFrameBytes: MaxFrameBytes, MaxScreenshotChunkBytes: MaxScreenshotChunkBytes, TargetOrigin: origin}
-}
-
-// finish ends the stream once what waits is written, or flushTime is over: the
-// reader may take nothing any more.
-func (sm *stream) finish() {
-	sm.flushOnce.Do(func() {
-		close(sm.flush)
-		time.AfterFunc(flushTime, sm.cancel)
-	})
-}
-
-func (sm *stream) write() {
-	defer sm.cancel()
-	put := func(b []byte) bool { return WriteFrame(sm.conn, b, MaxFrameBytes) == nil }
-	for {
-		select {
-		case b := <-sm.out:
-			if !put(b) {
-				return
-			}
-		case <-sm.flush:
-			for {
-				select {
-				case b := <-sm.out:
-					if !put(b) {
-						return
-					}
-				default:
-					return
-				}
-			}
-		case <-sm.ctx.Done():
-			return
-		}
-	}
-}
-
-// send never runs with Session.mu: a slow reader must not hold up Stop.
-func (s *Session) send(sm *stream, m ServerMessage) {
-	b, err := s.codec.EncodeServer(m)
-	if (err != nil || len(b) > MaxFrameBytes) && m.Result != nil {
-		b, err = s.codec.EncodeServer(ServerMessage{Result: s.failed(m.Result.RequestID, fail(CodeTooLarge, "the result does not fit in a frame"))})
-	}
-	if err != nil {
-		sm.cancel()
-		return
-	}
-	late := time.NewTimer(sendTimeout)
-	defer late.Stop()
-	select {
-	case sm.out <- b:
-	case <-sm.ctx.Done():
-	case <-late.C:
-		sm.cancel()
-	}
-}
-
-func (s *Session) failed(id string, err *Error) *ActionResult {
-	return &ActionResult{RequestID: id, SessionGeneration: s.Generation, Error: err}
-}
-
-func (s *Session) read(sm *stream) error {
-	for {
-		b, err := ReadFrame(sm.conn, MaxFrameBytes)
-		switch {
-		case errors.Is(err, ErrFrameTooLarge), errors.Is(err, ErrEmptyFrame):
-			// Where the next frame begins is unknown, so this is the end.
-			code := CodeInvalidRequest
-			if errors.Is(err, ErrFrameTooLarge) {
-				code = CodeFrameTooLarge
-			}
-			s.send(sm, ServerMessage{Error: fail(code, "%s", err)})
-			sm.finish()
-			<-sm.ctx.Done()
-			return err
-		case errors.Is(err, io.EOF):
-			return nil
-		case err != nil:
-			if sm.ctx.Err() != nil {
-				return s.whyEnded()
-			}
-			return err
-		}
-		m, err := s.codec.DecodeClient(b)
-		switch {
-		case err != nil:
-			s.send(sm, ServerMessage{Error: fail(CodeInvalidRequest, "the message can't be read")})
-		case m.Cancel != nil:
-			s.cancelRequest(sm, m.Cancel.TargetRequestID)
-		default:
-			if err := s.accept(sm, m.Action); err != nil {
-				s.send(sm, ServerMessage{Result: s.failed(m.Action.RequestID, err)})
-			}
-		}
-	}
-}
-
-func (s *Session) whyEnded() error {
+	s.opening.Lock()
+	defer s.opening.Unlock()
+	generation, err := s.grants.nextGeneration(sm.ctx, s.GrantID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ended != nil {
 		return s.ended
 	}
-	return errStreamGone()
-}
-
-// accept queues a request. A refused one is not in the ledger: it never ran, and
-// its ID is still free.
-func (s *Session) accept(sm *stream, r *ActionRequest) *Error {
-	if err := r.check(); err != nil {
-		if len(r.RequestID) > maxRequestID {
-			r.RequestID = ""
-		}
+	if err != nil {
 		return err
 	}
-	if r.SessionGeneration != s.Generation {
-		return fail(CodeStaleSession, "this is session %d, not %d", s.Generation, r.SessionGeneration)
+	sm.generation = generation
+	sm.out = append(sm.out, &Hello{ProtocolVersion: ProtocolVersion, SessionGeneration: generation,
+		Capabilities: &browserv1.BrowserCapabilities{Capabilities: s.allowed()}, MaxFrameBytes: MaxResponseBytes,
+		MaxScreenshotChunkBytes: MaxScreenshotChunkBytes, TargetOrigin: origin})
+	if s.stream != nil {
+		s.finish(s.stream, fail(CodeCancelled, "another connection has taken over; nothing is done again"))
 	}
-	if !s.grants.controls(s.GrantID) {
-		return errNotGranted()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	switch {
-	case s.ended != nil:
-		return s.ended
-	case s.ledger[r.RequestID] != nil:
-		return fail(CodeDuplicateRequest, "this request_id was used before; the action is not done again")
-	case s.stopped:
-		return fail(CodeStopped, "the owner has stopped the browser")
-	case len(sm.queue) >= maxQueue:
-		return fail(CodeQueueFull, "at most %d actions can wait", maxQueue)
-	}
-	t := &task{req: r, reported: make(chan struct{})}
-	s.ledger[r.RequestID] = t
-	s.order = append(s.order, r.RequestID)
-	for i := 0; len(s.order) > maxLedger && i < len(s.order); {
-		if id := s.order[i]; s.ledger[id].state == ended {
-			delete(s.ledger, id)
-			s.order = slices.Delete(s.order, i, i+1)
-		} else {
-			i++
-		}
-	}
-	sm.queue = append(sm.queue, t)
-	select {
-	case sm.wake <- struct{}{}:
-	default:
+	s.stream = sm
+	if s.stopped {
+		s.finish(sm, errStopped())
 	}
 	return nil
 }
 
-func errNotGranted() *Error {
-	return fail(CodeNotGranted, "the owner's permission has ended")
+func errStopped() *Error { return fail(CodeCancelled, "the owner has stopped the browser") }
+
+// approvedOrigin is where the tab is, or "" when the owner didn't approve that.
+func (s *Session) approvedOrigin(ctx context.Context) string {
+	if o := s.tab.origin(ctx); s.grants.allowsOrigin(s.GrantID, o) {
+		return o
+	}
+	return ""
+}
+
+func (s *Session) write(sm *stream) {
+	defer sm.cancel()
+	for {
+		s.mu.Lock()
+		for len(sm.out) == 0 && !sm.closing && sm.ctx.Err() == nil {
+			s.cond.Wait()
+		}
+		if sm.ctx.Err() != nil {
+			s.mu.Unlock()
+			return
+		}
+		if len(sm.out) == 0 {
+			s.mu.Unlock()
+			// Closing with requests unread would make the system throw away what the
+			// client hasn't read yet. So first only this direction ends.
+			if c, ok := sm.conn.(interface{ CloseWrite() error }); ok && c.CloseWrite() == nil {
+				<-sm.ctx.Done()
+			}
+			return
+		}
+		m := sm.out[0]
+		sm.out = sm.out[1:]
+		s.cond.Broadcast()
+		s.mu.Unlock()
+
+		limit := uint32(MaxResponseBytes)
+		if _, ok := m.(*Hello); ok {
+			limit = MaxHelloBytes
+		}
+		late := time.AfterFunc(sendTimeout, sm.cancel)
+		err := WriteMessage(sm.conn, limit, m)
+		late.Stop()
+		if err != nil {
+			return
+		}
+	}
+}
+
+// send never waits, as its caller has the lock: a slow reader must not hold up Stop.
+func (s *Session) send(sm *stream, id string, r *Response) {
+	r.RequestId, r.SessionGeneration = id, sm.generation
+	sm.out = append(sm.out, r)
+	s.cond.Broadcast()
+}
+
+func (s *Session) sendError(sm *stream, id string, e *Error) {
+	s.send(sm, id, &Response{Result: &browserv1.BrowserBridgeResponse_Error{
+		Error: &browserv1.BrowserBridgeError{Code: e.Code, Message: e.Message, NotExecuted: e.NotExecuted}}})
+}
+
+func (s *Session) read(sm *stream) error {
+	for {
+		s.mu.Lock()
+		for len(sm.out) > maxUnread && !sm.closing && sm.ctx.Err() == nil {
+			s.cond.Wait()
+		}
+		closing := sm.closing
+		s.mu.Unlock()
+		if closing {
+			_, _ = io.Copy(io.Discard, sm.conn)
+			return nil
+		}
+		b, err := ReadFrame(sm.conn, MaxRequestBytes)
+		switch {
+		case errors.Is(err, ErrFrameTooLarge), errors.Is(err, ErrEmptyFrame):
+			code := CodeInvalidRequest
+			if errors.Is(err, ErrFrameTooLarge) {
+				code = CodeFrameTooLarge
+			}
+			// Where the next frame begins is unknown, so this is the end.
+			s.mu.Lock()
+			s.breakOff(sm, fail(code, "%s", err))
+			s.mu.Unlock()
+		case errors.Is(err, io.EOF):
+			return nil
+		case err != nil:
+			if sm.ctx.Err() != nil {
+				return errStreamGone
+			}
+			return err
+		default:
+			s.handle(sm, b)
+		}
+	}
+}
+
+var errStreamGone = errors.New("the connection ended; nothing is done again")
+
+// handle takes one message of the client.
+//
+// Every request ID stays in the ledger as long as the stream lasts, so that none
+// can ever be used twice. When the ledger is full the stream drains: new actions
+// are refused with QUEUE_FULL, cancel and get_capabilities still work, and once
+// the accepted actions have ended the stream closes, between two frames and
+// without an error. The client goes on with a new stream, which has a new
+// generation under the same grant.
+func (s *Session) handle(sm *stream, message []byte) {
+	r := &Request{}
+	malformed := browserv1.Unmarshal(message, r) != nil
+	capabilities := s.allowed()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sm.closing {
+		return
+	}
+	id := r.GetRequestId()
+	_, used := sm.ledger[id]
+	switch {
+	case malformed:
+		s.breakOff(sm, fail(CodeInvalidRequest, "%s", ErrMalformed))
+		return
+	case id == "" || len(id) > MaxRequestID:
+		s.breakOff(sm, fail(CodeInvalidRequest, "request_id must have 1 to %d bytes", MaxRequestID))
+		return
+	case used:
+		s.breakOff(sm, fail(CodeInvalidRequest, "this request_id was used before; nothing is done again"))
+		return
+	}
+	isAction := r.GetGetCapabilities() == nil && r.GetCancel() == nil
+	full := len(sm.ledger) >= s.maxLedger
+	if !full {
+		sm.ledger[id] = isAction
+	}
+	if err := problem(r, sm.generation); err != nil {
+		s.sendError(sm, id, err)
+		return
+	}
+	switch {
+	case r.GetGetCapabilities() != nil:
+		s.send(sm, id, &Response{Result: &browserv1.BrowserBridgeResponse_Capabilities{
+			Capabilities: &browserv1.BrowserCapabilities{Capabilities: capabilities}}})
+	case r.GetCancel() != nil:
+		target := r.GetCancel().GetTargetRequestId()
+		outcome := s.cancelTask(sm, target)
+		s.send(sm, id, &Response{Result: &browserv1.BrowserBridgeResponse_CancelResult{
+			CancelResult: &CancelResult{TargetRequestId: target, Outcome: outcome}}})
+		s.drained(sm)
+	case full:
+		sm.draining = true
+		s.sendError(sm, id, refuse(CodeQueueFull, "this connection has used up its request IDs; connect again after the open requests have ended"))
+		s.drained(sm)
+	case len(sm.queue) >= s.maxQueue:
+		s.sendError(sm, id, refuse(CodeQueueFull, "at most %d actions can wait", s.maxQueue))
+	default:
+		sm.queue = append(sm.queue, &task{id: id, req: r})
+		s.cond.Broadcast()
+	}
+}
+
+// drained ends a stream that drains, once nothing is open. The caller has the lock.
+func (s *Session) drained(sm *stream) {
+	if sm.draining && sm.running == nil && len(sm.queue) == 0 {
+		s.shut(sm, nil)
+	}
+}
+
+// cancelTask is final at once: what the tab still says about the action is not
+// sent any more. The caller has the lock.
+func (s *Session) cancelTask(sm *stream, id string) browserv1.BrowserCancelOutcome {
+	cause := "cancelled on request"
+	if t := sm.running; t != nil && t.id == id {
+		t.cancel()
+		sm.running = nil
+		s.sendError(sm, id, fail(CodeCancelled, "%s", cause))
+		return CancelledInFlight
+	}
+	for i, t := range sm.queue {
+		if t.id == id {
+			sm.queue = slices.Delete(sm.queue, i, i+1)
+			s.sendError(sm, id, refuse(CodeCancelled, "%s", cause))
+			return CancelledBeforeExecution
+		}
+	}
+	if sm.ledger[id] {
+		return AlreadyCompleted
+	}
+	return CancelNotFound
 }
 
 func (s *Session) work(sm *stream) {
 	for {
-		select {
-		case <-sm.wake:
-		case <-sm.ctx.Done():
+		s.mu.Lock()
+		var t *task
+		for !sm.closing && sm.ctx.Err() == nil {
+			if len(sm.out) <= maxOut {
+				if t = s.take(sm); t != nil {
+					break
+				}
+			}
+			s.cond.Wait()
+		}
+		s.mu.Unlock()
+		if t == nil {
 			return
 		}
-		for s.workOne(sm) {
-		}
+		s.do(sm, t)
 	}
 }
 
-// workOne runs the next action of the queue, if there is one.
-func (s *Session) workOne(sm *stream) bool {
-	select {
-	case s.turn <- struct{}{}:
-		defer func() { <-s.turn }()
-	case <-sm.ctx.Done():
-		return false
-	}
-	ctx, cancel := context.WithTimeout(sm.ctx, actionTimeout)
-	defer cancel()
-	s.mu.Lock()
-	if len(sm.queue) == 0 {
-		s.mu.Unlock()
-		return false
+// take makes the next action the running one, if there is one and the tab is
+// free. The caller has the lock.
+func (s *Session) take(sm *stream) *task {
+	if s.busy || len(sm.queue) == 0 {
+		return nil
 	}
 	t := sm.queue[0]
 	sm.queue = sm.queue[1:]
-	sm.running, t.state, t.cancel = t, running, cancel
-	s.mu.Unlock()
-
-	var res *ActionResult
-	var err error
-	if s.grants.controls(s.GrantID) {
-		if res, err = s.tab.perform(ctx, t.req); err == nil {
-			res.TargetOrigin = s.tab.origin(ctx)
-		}
-	} else {
-		err = errNotGranted()
+	timeout := DefaultTimeout
+	if ms := t.req.GetTimeoutMs(); ms != 0 {
+		timeout = time.Duration(ms) * time.Millisecond
 	}
+	t.ctx, t.cancel = context.WithTimeout(sm.ctx, timeout)
+	s.busy, sm.running = true, t
+	return t
+}
+
+func (s *Session) do(sm *stream, t *task) {
+	defer t.cancel()
+	responses, err := s.perform(t)
 
 	s.mu.Lock()
-	sm.running, t.state, t.outcome = nil, ended, AlreadyCompleted
+	defer s.mu.Unlock()
+	s.busy = false
+	s.cond.Broadcast()
+	if sm.running != t { // it was cancelled, and that has been answered
+		return
+	}
+	sm.running = nil
 	if err != nil {
-		var e *Error
-		switch {
-		case errors.As(err, &e):
-		case errors.Is(err, context.DeadlineExceeded) && t.cause == nil:
-			e = &Error{Code: CodeTimeout, Message: "the action took too long", MayHaveExecuted: true}
-		case ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
-			t.outcome = CancelledInFlight
-			if t.cause == nil {
-				t.cause = errStreamGone()
-			}
-			cut := *t.cause
-			cut.MayHaveExecuted = true
-			e = &cut
-		case errors.Is(err, errBrowserGone):
-			e = errTabClosed()
-			e.MayHaveExecuted = true
-		default:
-			e = &Error{Code: CodeInternal, Message: "the browser could not do this", MayHaveExecuted: true}
-		}
-		res = s.failed("", e)
+		s.sendError(sm, t.id, err)
 	}
-	s.mu.Unlock()
-
-	res.RequestID, res.SessionGeneration = t.req.RequestID, s.Generation
-	if res.Screenshot != nil {
-		s.sendChunks(sm, res)
+	for _, r := range responses {
+		s.send(sm, t.id, r)
 	}
-	s.send(sm, ServerMessage{Result: res})
-	close(t.reported)
-	return true
+	s.drained(sm)
 }
 
-func (s *Session) sendChunks(sm *stream, res *ActionResult) {
-	data := res.Screenshot.data
-	total := len(data)
-	for i, offset := uint32(0), 0; offset < total; i++ {
-		size := min(MaxScreenshotChunkBytes, total-offset)
-		s.send(sm, ServerMessage{ScreenshotChunk: &ScreenshotChunk{RequestID: res.RequestID, SessionGeneration: s.Generation, Index: i,
-			Offset: uint32(offset), TotalBytes: uint32(total), Last: offset+size == total, Data: data[offset : offset+size]}})
-		offset += size
+func (s *Session) perform(t *task) ([]*Response, *Error) {
+	if !slices.Contains(s.allowed(), capabilityOf(t.req)) {
+		return nil, refuse(CodeCapabilityDenied, "the owner doesn't allow this")
 	}
-}
-
-// cancelRequest answers what really became of the action.
-func (s *Session) cancelRequest(sm *stream, id string) {
-	answer := func(o CancelOutcome) {
-		s.send(sm, ServerMessage{CancelResult: &CancelResult{TargetRequestID: id, Outcome: o}})
-	}
-	cause := fail(CodeCancelled, "cancelled on request")
-	s.mu.Lock()
-	t := s.ledger[id]
+	res, err := s.tab.perform(t.ctx, t.req)
+	var e *Error
 	switch {
-	case t == nil:
-		s.mu.Unlock()
-		if len(id) > maxRequestID {
-			id = ""
-		}
-		answer(CancelNotFound)
-	case t.state == ended:
-		outcome := t.outcome
-		s.mu.Unlock()
-		answer(outcome)
-	case t.state == queued:
-		// Only a stream that has ended has others, and its queue is empty.
-		sm.queue = slices.DeleteFunc(sm.queue, func(other *task) bool { return other == t })
-		t.state, t.outcome = ended, CancelledBeforeExecution
-		s.mu.Unlock()
-		s.report(sm, []*task{t}, cause)
-		answer(CancelledBeforeExecution)
+	case err == nil:
+	case errors.As(err, &e):
+		return nil, e
+	case errors.Is(err, context.DeadlineExceeded):
+		return nil, fail(CodeTimeout, "the action took too long")
+	case errors.Is(err, errBrowserGone):
+		return nil, errTabClosed()
 	default:
-		if t.cause == nil {
-			t.cause = cause
-		}
-		t.cancel()
-		s.mu.Unlock()
-		// It may still turn out that the action was done. Meanwhile others can be cancelled.
-		sm.wg.Go(func() {
-			select {
-			case <-t.reported:
-			case <-sm.ctx.Done():
-				return
-			}
-			s.mu.Lock()
-			outcome := t.outcome
-			s.mu.Unlock()
-			answer(outcome)
-		})
+		return nil, fail(CodeInvalidRequest, "the browser could not do this")
 	}
+	switch {
+	case res.snapshot != nil:
+		return []*Response{{Result: &browserv1.BrowserBridgeResponse_Snapshot{Snapshot: res.snapshot}}}, nil
+	case res.picture != nil:
+		return res.picture.chunks(), nil
+	}
+	return []*Response{{Result: &browserv1.BrowserBridgeResponse_ActionOk{
+		ActionOk: &browserv1.BrowserActionOk{TargetOrigin: s.approvedOrigin(t.ctx)}}}}, nil
 }
 
-// cut ends everything that sm asked for, and returns what had not begun, for
-// report. The caller has the lock.
-func (s *Session) cut(sm *stream, cause *Error) []*task {
-	waiting := sm.queue
-	sm.queue = nil
-	for _, t := range waiting {
-		t.state, t.outcome = ended, CancelledBeforeExecution
+func (p *picture) chunks() (out []*Response) {
+	offset := 0
+	for part := range slices.Chunk(p.data, MaxScreenshotChunkBytes) {
+		out = append(out, &Response{Result: &browserv1.BrowserBridgeResponse_Screenshot{Screenshot: &browserv1.BrowserScreenshotChunk{
+			Format: p.format, Width: p.width, Height: p.height, TotalBytes: uint32(len(p.data)), Offset: uint32(offset), Data: part}}})
+		offset += len(part)
 	}
-	if t := sm.running; t != nil {
-		if t.cause == nil {
-			t.cause = cause
-		}
-		t.cancel()
-	}
-	return waiting
+	return out
 }
 
-func (s *Session) report(sm *stream, cut []*task, cause *Error) {
-	for _, t := range cut {
-		s.send(sm, ServerMessage{Result: s.failed(t.req.RequestID, cause)})
-		close(t.reported)
+// The caller of the following four has the lock.
+
+// drop ends everything that sm asked for, without an answer.
+func (s *Session) drop(sm *stream) {
+	if sm.running != nil {
+		sm.running.cancel()
 	}
+	sm.running, sm.queue = nil, nil
 }
 
-// Stop cancels everything that waits or runs, and refuses more until Resume. The
-// tab and the grant stay.
+// shut lets sm send what is in out, and no more.
+func (s *Session) shut(sm *stream, why error) {
+	if sm.closing {
+		return
+	}
+	sm.closing, sm.why = true, why
+	time.AfterFunc(flushTime, sm.cancel)
+	s.cond.Broadcast()
+}
+
+// breakOff ends a stream that broke the protocol. Its open requests get no answer.
+func (s *Session) breakOff(sm *stream, why *Error) {
+	if sm.closing {
+		return
+	}
+	s.drop(sm)
+	s.sendError(sm, "", why)
+	s.shut(sm, why)
+}
+
+// finish ends a stream for a reason that holds for all its requests: each gets it.
+func (s *Session) finish(sm *stream, why *Error) {
+	if sm.closing {
+		return
+	}
+	if sm.running != nil {
+		s.sendError(sm, sm.running.id, fail(why.Code, "%s", why.Message))
+	}
+	for _, t := range sm.queue {
+		s.sendError(sm, t.id, refuse(why.Code, "%s", why.Message))
+	}
+	s.breakOff(sm, fail(why.Code, "%s", why.Message))
+}
+
+// Stop cancels everything that waits or runs, ends the stream, and refuses more
+// until Resume. The tab and the grant stay.
 func (s *Session) Stop() {
-	cause := fail(CodeCancelled, "the owner has stopped the browser")
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.stopped = true
-	if sm := s.stream; sm != nil {
-		cut := s.cut(sm, cause)
-		// With the lock, as Serve waits for wg once s.stream is another.
-		sm.wg.Go(func() { s.report(sm, cut, cause) })
+	if s.stream != nil {
+		s.finish(s.stream, errStopped())
 	}
-	s.mu.Unlock()
 }
 
-// Resume allows actions again. Nothing that Stop cancelled comes back.
+// Resume allows new streams again. Nothing that Stop cancelled comes back.
 func (s *Session) Resume() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -517,32 +561,13 @@ func (s *Session) Deny(id string) error { return s.decide(id, false) }
 // end is final. It reports why to the stream, and closes that.
 func (s *Session) end(why *Error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.ended != nil {
-		s.mu.Unlock()
 		return
 	}
-	defer s.mu.Unlock()
 	s.ended = why
 	close(s.done)
 	if s.stream != nil {
-		s.dismiss(s.stream, why)
+		s.finish(s.stream, why)
 	}
-}
-
-// dismiss cancels what a stream asked for, tells it why, and closes it. The
-// caller has the lock.
-func (s *Session) dismiss(sm *stream, why *Error) {
-	last := sm.running
-	cut := s.cut(sm, why)
-	sm.wg.Go(func() {
-		s.report(sm, cut, why)
-		if last != nil {
-			select {
-			case <-last.reported:
-			case <-time.After(flushTime):
-			}
-		}
-		s.send(sm, ServerMessage{Error: why})
-		sm.finish()
-	})
 }
