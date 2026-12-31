@@ -32,6 +32,7 @@ type script struct {
 	answers         []Answer
 	shown           []string
 	cancels, system bool
+	failed          bool // the last report was about a failure
 	noKey           error
 	key             hardwarekey.Key
 }
@@ -58,8 +59,10 @@ func (s *script) Wait(text string, cancel *hardwarekey.Cancel, work func(uintptr
 	work(0)
 }
 
-func (s *script) Report(text string, failed, front bool) { s.shown = append(s.shown, text) }
-func (s *script) SystemAsksFIDOPIN() bool                { return s.system }
+func (s *script) Report(text string, failed, front bool) {
+	s.shown, s.failed = append(s.shown, text), failed
+}
+func (s *script) SystemAsksFIDOPIN() bool { return s.system }
 func (s *script) WithKey(fido bool, _ uintptr, work func(hardwarekey.Key) error) error {
 	if s.noKey != nil {
 		return s.noKey
@@ -114,5 +117,24 @@ func TestTheStepsOfARequest(t *testing.T) {
 				t.Errorf("%q, %s", shown, status)
 			}
 		})
+	}
+}
+
+// Waiting for the CAs isn't shown as a failure. Certificates that aren't all uploaded are.
+func TestRenewalReports(t *testing.T) {
+	for _, x := range []struct {
+		err    error
+		text   string
+		failed bool
+	}{
+		{nil, "Done.", false},
+		{hardwarekey.ErrUploaded, "Certificates uploaded. Installing on the CAs can take up to 10 minutes.", false},
+		{hardwarekey.ErrPartialInstall, "Not all certificates are in use yet.", true},
+	} {
+		s := &script{}
+		report(s, x.err, true)
+		if !slices.Equal(s.shown, []string{x.text}) || s.failed != x.failed {
+			t.Errorf("%q, failed %v", s.shown, s.failed)
+		}
 	}
 }
