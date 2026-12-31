@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
+import { crowdedLines, plainWordButtons } from '../lib/settings-rules.fixture';
 import type { AppUpdateState } from '../lib/mobile';
 
 const desktop = vi.hoisted(() => ({
@@ -91,6 +92,14 @@ describe('AppUpdateSettings', () => {
   });
 
   const row = (name: string) => document.querySelector(`[data-app-update-row="${name}"]`);
+
+  it('borders every button with a word, and keeps a line at four controls or fewer', async () => {
+    await mount(updateState({ update_command: { command: 'yay -S workfort', caption: 'Run in a terminal (Arch Linux):' } }));
+    expect(el('notes')!.closest('void-button')).not.toBeNull();
+    expect(document.querySelector('void-button')).not.toBeNull();
+    expect(plainWordButtons(document)).toEqual([]);
+    expect(crowdedLines(document)).toEqual([]);
+  });
 
   it('shows and copies the command and caption that the app found', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);

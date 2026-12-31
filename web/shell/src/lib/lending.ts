@@ -48,7 +48,7 @@ export async function request(method: string, url: string, body?: unknown, signa
     });
   } catch (e) {
     if (signal?.aborted) throw e;
-    throw new LendingError(0, 'Could not reach the fort.');
+    throw new LendingError(0, 'Could not reach the Fort.');
   }
 }
 

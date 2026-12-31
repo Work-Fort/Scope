@@ -52,7 +52,8 @@ type step struct {
 	// origin is the website, and url the whole address: for the user's eyes only.
 	origin, url string
 
-	// at is the website that the tab is on, or "".
+	// at asks the browser which website its tab is on, or gives "". It is nil for a shared
+	// tab: the extension doesn't tell where that is now, and an old answer may be wrong.
 	at                    func(context.Context) string
 	deny, allow, allowAny func(context.Context) error
 }
@@ -91,9 +92,8 @@ func (s *sharedTabs) waiting() (out []step) {
 	for id, t := range s.byID {
 		t.mu.Lock()
 		if t.blocked != nil && !t.ended {
-			b, at := *t.blocked, t.at
+			b := *t.blocked
 			one := step{id: id + "/" + b.BlockID, device: id, shared: true, origin: b.Origin, url: b.URL,
-				at:    func(context.Context) string { return at },
 				deny:  func(context.Context) error { return s.Decide(id, b.BlockID, false) },
 				allow: func(context.Context) error { return s.Decide(id, b.BlockID, true) },
 				allowAny: func(context.Context) error {
@@ -237,7 +237,7 @@ type question struct {
 	// Shared: a tab of the user's own Chrome. Else it is a browser for agents.
 	Shared bool   `json:"shared"`
 	Agent  string `json:"agent"`
-	// Current is the website that the tab is on, or "".
+	// Current is the website that the tab is on, or "" when that isn't certain, as in a shared tab.
 	Current string `json:"current"`
 	Origin  string `json:"origin"`
 	URL     string `json:"url"`
@@ -257,9 +257,13 @@ func (r *browserRequest) invoke(ctx context.Context, command string, args json.R
 		if s.id == "" {
 			return nil, nil
 		}
-		ctx, cancel := context.WithTimeout(ctx, whereTime)
-		defer cancel()
-		return question{ID: s.id, Shared: s.shared, Agent: s.agent, Current: s.at(ctx), Origin: s.origin, URL: s.url}, nil
+		q := question{ID: s.id, Shared: s.shared, Agent: s.agent, Origin: s.origin, URL: s.url}
+		if s.at != nil {
+			ctx, cancel := context.WithTimeout(ctx, whereTime)
+			defer cancel()
+			q.Current = s.at(ctx)
+		}
+		return q, nil
 	}
 	var in struct {
 		ID     string `json:"id"`

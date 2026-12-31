@@ -8,6 +8,7 @@ import { requestOpenSettings } from '../stores/settings-request';
 import { policyBase, servesPolicy } from './api';
 import { Button } from './parts';
 import { AccessSurface } from './surface';
+import SettingsGroup from '../components/settings-group';
 
 const hasHive = () => services().some((s) => s.enabled && s.name === 'hive');
 
@@ -21,11 +22,15 @@ export const AccessSettings: Component<{ onLeave: () => void }> = (props) => {
     navigate(`/forts/${params.fort}/access/${path}`);
   };
   return (
-    <div class="access settings-access"><div class="stack">
+    <div class="access settings-access"><div class="settings-stack">
       <p class="quiet">See who can do what in each service.</p>
-      <section>
-        <h3>Services</h3>
-        <Show when={list().length} fallback={<p class="quiet">No service in this fort shares its permissions with Scope yet.</p>}>
+      <SettingsGroup label="Services" heading>
+        <Show
+          when={list().length}
+          fallback={
+            <void-rows><void-row><span class="quiet">No service in this Fort shares its permissions with WorkFort yet.</span></void-row></void-rows>
+          }
+        >
           <void-rows>
             <For each={list()} keyed={(s) => s.name}>
               {(s) => {
@@ -37,7 +42,7 @@ export const AccessSettings: Component<{ onLeave: () => void }> = (props) => {
                       <span>{s().label}</span>
                       <Show when={problem()}><span data-void-type="caption">{problem()}</span></Show>
                     </void-row-text>
-                    <Button size="sm" label={`Open access to ${s().label}`} disabled={!!problem()} onPress={() => open(`service/${encodeURIComponent(s().name)}`)}>
+                    <Button label={`Open access to ${s().label}`} disabled={!!problem()} onPress={() => open(`service/${encodeURIComponent(s().name)}`)}>
                       Open
                     </Button>
                   </void-row>
@@ -46,20 +51,19 @@ export const AccessSettings: Component<{ onLeave: () => void }> = (props) => {
             </For>
           </void-rows>
         </Show>
-      </section>
+      </SettingsGroup>
       <Show when={hasHive()}>
-        <section>
-          <h3>In every service</h3>
+        <SettingsGroup label="In every service" heading>
           <void-rows>
             <void-row>
               <void-row-text>
                 <span>Bundles</span>
                 <span data-void-type="caption">Sets of access that work in every service. Kept in Hive.</span>
               </void-row-text>
-              <Button size="sm" label="Open bundles" onPress={() => open('bundles')}>Open</Button>
+              <Button label="Open bundles" onPress={() => open('bundles')}>Open</Button>
             </void-row>
           </void-rows>
-        </section>
+        </SettingsGroup>
       </Show>
     </div></div>
   );

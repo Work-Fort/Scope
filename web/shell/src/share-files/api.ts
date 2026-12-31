@@ -18,7 +18,7 @@ export interface SharedFiles {
   tab: string;
   /** Empty when no agent is there yet, or the app doesn't know its name. */
   agent: string;
-  /** The tab's website first, then the others that the agent may work on. */
+  /** The websites that the user approved for the tab: first the one it was shared on. */
   origins: string[];
   any: boolean;
   /** Files were shared already when the window opened. */

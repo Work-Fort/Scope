@@ -12,6 +12,7 @@ import {
 } from '../stores/local-stack';
 import { formatCheckedAt } from './app-update-settings';
 import { voidOn } from '../lib/void-events';
+import SettingsGroup from './settings-group';
 
 const KIND_CAPTION: Record<LocalStackComponent['kind'], string> = {
   service: 'Service container',
@@ -39,27 +40,19 @@ function stepIcon(status: string | undefined) {
       return <void-spinner size="sm" label="Running" />;
     case 'done':
       return (
-        <void-badge size="sm" color="success" variant="outline">
-          Done
-        </void-badge>
+        <void-state color="success">Done</void-state>
       );
     case 'error':
       return (
-        <void-badge size="sm" color="error" variant="outline">
-          Failed
-        </void-badge>
+        <void-state color="error">Failed</void-state>
       );
     case 'waiting':
       return (
-        <void-badge size="sm" color="warning" variant="outline">
-          Waiting
-        </void-badge>
+        <void-state color="warning">Waiting</void-state>
       );
     default:
       return (
-        <span data-void-type="caption" class="local-stack__not-started">
-          Not started
-        </span>
+        <void-state>Not started</void-state>
       );
   }
 }
@@ -82,9 +75,9 @@ const LocalStackSettings: Component = () => {
 
   return (
     <div class="local-stack" data-local-stack>
-      <div class="about-settings__actions">
+      <div class="settings-actions">
         <void-button
-          size="sm"
+          variant="filled"
           data-local-stack="apply"
           prop:disabled={localStack().applying || !localStack().updates?.pending}
           ref={voidOn('void-button', 'void-click', () => void applyUpdates())}
@@ -92,7 +85,6 @@ const LocalStackSettings: Component = () => {
           Update containers
         </void-button>
         <void-button
-          size="sm"
           variant="outline"
           data-local-stack="check"
           prop:disabled={localStack().applying || localStack().checking}
@@ -119,7 +111,6 @@ const LocalStackSettings: Component = () => {
             </void-alert-description>
             <void-alert-actions>
               <void-button
-                size="sm"
                 variant="outline"
                 data-local-stack="wait"
                 ref={voidOn('void-button', 'void-click', () => cancelConfirm())}
@@ -127,7 +118,7 @@ const LocalStackSettings: Component = () => {
                 Wait
               </void-button>
               <void-button
-                size="sm"
+                variant="filled"
                 color="warning"
                 data-local-stack="confirm"
                 ref={voidOn('void-button', 'void-click', () => void applyUpdates(true))}
@@ -140,28 +131,29 @@ const LocalStackSettings: Component = () => {
       </Show>
 
       <Show when={showSteps()}>
-        <section class="about-settings__group" aria-labelledby="local-stack-progress" data-local-stack-progress>
-          <h3 class="about-settings__heading" id="local-stack-progress">Progress</h3>
-          <void-rows>
-            <For each={UPDATE_STEPS}>
-              {(s) => {
-                const state = () => localStack().steps[s.step];
-                return (
-                  <void-row data-local-stack-step={s.step} data-status={state()?.status ?? 'pending'}>
-                    <void-row-text>
-                      <span>{s.label}</span>
-                      <Show when={state()?.message}>
-                        <span data-void-type="caption" class="about-settings__caption">
-                          {state()?.message}
-                        </span>
-                      </Show>
-                    </void-row-text>
-                    {stepIcon(state()?.status)}
-                  </void-row>
-                );
-              }}
-            </For>
-          </void-rows>
+        <section class="settings-stack" data-local-stack-progress>
+          <SettingsGroup label="Progress" heading>
+            <void-rows>
+              <For each={UPDATE_STEPS}>
+                {(s) => {
+                  const state = () => localStack().steps[s.step];
+                  return (
+                    <void-row data-local-stack-step={s.step} data-status={state()?.status ?? 'pending'}>
+                      <void-row-text>
+                        <span>{s.label}</span>
+                        <Show when={state()?.message}>
+                          <span data-void-type="caption" class="about-settings__caption">
+                            {state()?.message}
+                          </span>
+                        </Show>
+                      </void-row-text>
+                      {stepIcon(state()?.status)}
+                    </void-row>
+                  );
+                }}
+              </For>
+            </void-rows>
+          </SettingsGroup>
           <For each={localStack().warnings}>
             {(w) => (
               <void-alert color="caution" data-local-stack-warning>
@@ -172,11 +164,10 @@ const LocalStackSettings: Component = () => {
         </section>
       </Show>
 
-      <section class="about-settings__group" aria-labelledby="local-stack-containers">
-        <h3 class="about-settings__heading" id="local-stack-containers">Containers</h3>
+      <SettingsGroup label="Containers" heading>
         <Show
           when={localStack().updates?.components.length}
-          fallback={<p class="about-settings__empty">{statusText()}</p>}
+          fallback={<void-rows><void-row>{statusText()}</void-row></void-rows>}
         >
           <void-rows>
             <For each={localStack().updates?.components ?? []} keyed={(c: LocalStackComponent) => c.id}>
@@ -206,21 +197,19 @@ const LocalStackSettings: Component = () => {
                         {versionText(c().target)}
                       </span>
                     </Show>
-                    <void-badge
-                      size="sm"
-                      variant="filled"
+                    <void-state
                       color={c().pending ? 'warning' : 'success'}
                       data-local-stack-badge={c().pending ? 'pending' : 'current'}
                     >
                       {c().pending ? 'Update' : 'Up to date'}
-                    </void-badge>
+                    </void-state>
                   </span>
                 </void-row>
               )}
             </For>
           </void-rows>
         </Show>
-      </section>
+      </SettingsGroup>
 
     </div>
   );

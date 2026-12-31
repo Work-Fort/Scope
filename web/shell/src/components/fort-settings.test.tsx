@@ -5,6 +5,7 @@ import { render } from '@solidjs/web';
 import FortSettings from './fort-settings';
 import { leave, resetFortsForTests } from '../lib/forts';
 import { LOCAL_FORT } from '../lib/local-onboarding';
+import { crowdedLines, plainWordButtons, variantOf } from '../lib/settings-rules.fixture';
 import { enterNative, leaveNative } from '../lib/native.fixture';
 
 vi.mock('../lib/host', async (original) => (await import('../lib/native.fixture')).hostWithNative(original));
@@ -76,6 +77,28 @@ describe('Settings > Forts', () => {
     expect(inline('down')).toEqual(['Try again to connect to Lab', 'More actions for Lab']);
     expect(inline('out')).toEqual(['More actions for Outpost']);
     expect(inline(LOCAL_FORT)).toEqual(['More actions for This computer']);
+  });
+
+  it('borders every button with a word, and keeps a line at four controls or fewer', async () => {
+    await mount();
+    const retry = [...row('down').querySelectorAll('void-button')].find((b) => b.textContent!.trim() === 'Try again')!;
+    expect(variantOf(retry)).toBe('outline');
+    expect(plainWordButtons(document)).toEqual([]);
+    expect(crowdedLines(document)).toEqual([]);
+    await choose('acme', 'Rename');
+    expect(plainWordButtons(document)).toEqual([]);
+    expect(crowdedLines(document)).toEqual([]);
+  });
+
+  it('says how each fort is as a dot and a word', async () => {
+    await mount();
+    const state = (fort: string) => {
+      const el = row(fort).querySelector('void-state[data-fort-state]')!;
+      return [el.getAttribute('color'), el.textContent!.trim()];
+    };
+    expect(state('acme')).toEqual(['success', 'Connected']);
+    expect(state('down')).toEqual(['error', "Can't connect"]);
+    expect(state('out')).toEqual(['default', 'Signed out']);
   });
 
   it('has Rename, Sign out and Remove in the menu, with Remove last and destructive', async () => {

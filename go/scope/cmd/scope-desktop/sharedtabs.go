@@ -5,7 +5,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -65,10 +64,8 @@ type sharedTab struct {
 	mu      sync.Mutex
 	policy  nativemessaging.Policy
 	blocked *nativemessaging.Blocked
-	// at is the website that the tab showed when the extension last told, or "".
-	at    string
-	live  *tabStream
-	ended bool
+	live    *tabStream
+	ended   bool
 }
 
 // tabCapabilities are what sharing a tab allows an agent to whom the user lends it.
@@ -146,7 +143,7 @@ func (x *extension) stream(generation uint64) *tabStream {
 }
 
 func (x *extension) Shared(m nativemessaging.Share) {
-	t := &sharedTab{id: "tab_" + rand.Text(), shareID: m.ShareID, bridge: x.bridge, at: m.TargetOrigin,
+	t := &sharedTab{id: "tab_" + rand.Text(), shareID: m.ShareID, bridge: x.bridge,
 		policy: nativemessaging.Policy{Capabilities: slices.Clone(tabCapabilities), ApprovedOrigins: []string{m.TargetOrigin}}}
 	x.mu.Lock()
 	x.tab = t
@@ -158,7 +155,6 @@ func (x *extension) Shared(m nativemessaging.Share) {
 
 func (x *extension) SessionReady(_ string, generation uint64, origin string) {
 	if s := x.stream(generation); s != nil {
-		x.shared().isAt(origin)
 		s.ready <- origin // it comes once
 	}
 }
@@ -169,17 +165,8 @@ func (x *extension) Response(generation uint64, r *wire.BrowserResponse) {
 			go s.list(r)
 			return
 		}
-		if origin := cmp.Or(r.GetActionOk().GetTargetOrigin(), r.GetSnapshot().GetTargetOrigin()); origin != "" {
-			x.shared().isAt(origin)
-		}
 		s.answer(r)
 	}
-}
-
-func (t *sharedTab) isAt(origin string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.at = origin
 }
 
 func (x *extension) Blocked(b nativemessaging.Blocked) {
@@ -319,7 +306,6 @@ func (s *sharedTabs) Decide(id, block string, approved bool) error {
 	}
 	if approved { // the extension has added it to this session itself, and goes there
 		t.policy.ApprovedOrigins = with(t.policy.ApprovedOrigins, b.Origin)
-		t.at = b.Origin
 	}
 	return nil
 }
@@ -339,9 +325,7 @@ func (s *sharedTabs) ApproveOrigin(id, address string) error {
 func (s *sharedTabs) ApproveAnyOrigin(id string) error {
 	return s.change(id, func(t *sharedTab, p *nativemessaging.Policy) {
 		p.AllowAnyOrigin = true
-		if t.blocked != nil {
-			t.at, t.blocked = t.blocked.Origin, nil
-		}
+		t.blocked = nil
 	})
 }
 
@@ -388,14 +372,9 @@ func (s *sharedTabs) draft(id string) *fileDraft {
 	if !there || t == nil {
 		return nil
 	}
-	d := &fileDraft{tab: id, agent: agent, origins: []string{}, sizes: map[string]itemSize{}}
+	d := &fileDraft{tab: id, agent: agent, sizes: map[string]itemSize{}}
 	t.mu.Lock()
-	if t.at != "" {
-		d.origins = append(d.origins, t.at)
-	}
-	for _, o := range t.policy.ApprovedOrigins {
-		d.origins = with(d.origins, o)
-	}
+	d.origins = slices.Clone(t.policy.ApprovedOrigins)
 	t.mu.Unlock()
 	for _, i := range t.files.Items() {
 		d.sharing = true
