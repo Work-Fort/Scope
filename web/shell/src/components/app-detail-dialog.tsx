@@ -201,7 +201,7 @@ const AppDetailDialog: Component<Props> = (props) => {
                 <For each={props.app.commands}>
                   {(cmd) => (
                     <li class="app-detail__command" data-app-command={cmd.name} title={cmd.usage ?? `/${cmd.name}`}>
-                      <void-badge size="sm" variant="outline" class="app-detail__mono">/{cmd.name}</void-badge>
+                      <void-badge size="sm" variant="outline">/{cmd.name}</void-badge>
                       <span class="app-detail__command-description">{cmd.description}</span>
                     </li>
                   )}
