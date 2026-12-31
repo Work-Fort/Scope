@@ -280,7 +280,7 @@ const Usage: Component<{ setting: Setting<Telemetry> }> = (props) => (
                         text="What gets sent"
                         name="preview"
                         title="What gets sent"
-                        note={s().previewIsExample ? 'Example values — nothing is sent while this is off.' : 'Live preview of your next report.'}
+                        note={s().previewIsExample ? 'Example values. Nothing is sent while this is off.' : 'Live preview of your next report.'}
                         report={report()}
                       />
                     )}

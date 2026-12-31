@@ -98,12 +98,12 @@ export function pendingComponents(u: LocalStackUpdates | null): LocalStackCompon
   return u?.components.filter((c) => c.pending) ?? [];
 }
 
-/** `v0.41.0`, else a short digest (`sha256:2c51bad7`), else `—`. */
+/** `v0.41.0`, else a short digest (`sha256:2c51bad7`), else `Not available`. */
 export function versionText(v: { version: string | null; digest: string | null } | null | undefined): string {
-  if (!v) return '—';
+  if (!v) return 'Not available';
   if (v.version) return v.version;
   if (v.digest) return v.digest.slice(0, 15);
-  return '—';
+  return 'Not available';
 }
 
 /** `Hive v0.41.0 → v0.42.0` */

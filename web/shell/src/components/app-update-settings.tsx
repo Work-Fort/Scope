@@ -67,7 +67,7 @@ const AppUpdateSettings: Component = () => {
                 </void-row-text>
                 <span class="about-settings__update-version">
                   <span data-void-type="code" data-app-update="latest">
-                    {state().latest?.version ?? '—'}
+                    {state().latest?.version ?? 'Not available'}
                   </span>
                   <Show when={state().latest}>
                     <void-badge

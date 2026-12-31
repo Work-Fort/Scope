@@ -219,7 +219,7 @@ function mdEscape(text: string): string {
 
 /** Markdown fallback of an `/armory` result for readers without the card. */
 export function armoryMarkdown(result: Pick<ArmoryResult, 'query' | 'apps' | 'storeRoute'>): string {
-  const head = result.query ? `**Armory** — apps matching “${mdEscape(result.query)}”` : '**Armory** — WorkFort apps';
+  const head = result.query ? `**Armory:** apps matching “${mdEscape(result.query)}”` : '**Armory:** WorkFort apps';
   const lines = [head, ''];
   if (result.apps.length === 0) {
     lines.push(result.query ? 'No apps match.' : 'The catalog has no apps yet.');
@@ -227,7 +227,7 @@ export function armoryMarkdown(result: Pick<ArmoryResult, 'query' | 'apps' | 'st
   for (const app of result.apps) {
     const parts = [`v${mdEscape(app.version)}`, app.status === 'installed' ? 'installed' : 'available'];
     if (!app.compatible) parts.push('upgrade required');
-    lines.push(`- **${mdEscape(app.label)}** — ${mdEscape(app.tagline)} (${parts.join(' · ')})`);
+    lines.push(`- **${mdEscape(app.label)}:** ${mdEscape(app.tagline)} (${parts.join(' · ')})`);
   }
   lines.push('', `Open the App Store: ${result.storeRoute}`);
   return lines.join('\n');
@@ -310,7 +310,7 @@ function helpBody(listed: SlashCommandDescriptor[]): string {
   const lines = ['Available slash commands:', ''];
   for (const cmd of listed) {
     const aliases = cmd.aliases?.length ? ` (alias ${cmd.aliases.map((a) => `/${a}`).join(', ')})` : '';
-    lines.push(`- \`${cmd.usage ?? `/${cmd.name}`}\`${aliases} — ${cmd.description}`);
+    lines.push(`- \`${cmd.usage ?? `/${cmd.name}`}\`${aliases}: ${cmd.description}`);
   }
   return lines.join('\n');
 }
