@@ -187,7 +187,7 @@ func TestContractMessages(t *testing.T) {
 	for _, c := range v.Requests {
 		r := &Request{}
 		check(c, r, &Request{})
-		if err := problem(r, r.GetSessionGeneration()); err != nil {
+		if err := problem(r, r.GetSessionGeneration()); (err == nil) != browserv1.Supported(r) {
 			t.Errorf("%s: %v", c.ID, err)
 		}
 	}
@@ -222,7 +222,11 @@ func TestContractRequestChecks(t *testing.T) {
 		}
 	}
 	for _, c := range v.RequestChecks {
-		check(c.ID, fromJSON(t, c.Body, &Request{}), c.Code)
+		r, code := fromJSON(t, c.Body, &Request{}), c.Code
+		if !browserv1.Supported(r) {
+			code = "BROWSER_ERROR_CODE_INVALID_REQUEST"
+		}
+		check(c.ID, r, code)
 	}
 	for _, c := range v.UnknownValues {
 		if strings.HasSuffix(c.Type, "Request") {
@@ -437,6 +441,11 @@ func TestContractSessions(t *testing.T) {
 	for _, c := range contract(t).Sessions {
 		t.Run(c.ID, func(t *testing.T) {
 			t.Parallel()
+			for _, step := range c.Steps {
+				if step.Op == "request" && !browserv1.Supported(fromJSON(t, step.Request, &Request{})) {
+					t.Skip("Scope refuses these requests: see TestContractRequestChecks")
+				}
+			}
 			st := newStage(t)
 			st.approve(c.ApprovedOrigins, c.Files)
 			var s *Session

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/wire"
+	"github.com/Work-Fort/Scope/go/scope/internal/wire/browserv1"
 )
 
 // HelloTimeout is how long either side waits for the other's hello.
@@ -481,6 +482,9 @@ func (b *Bridge) Request(generation uint64, r *wire.BrowserRequest) error {
 	s := b.current(Generation(generation))
 	if s == nil || !s.ready {
 		return ErrNoSession
+	}
+	if !browserv1.Supported(r) {
+		return fmt.Errorf("%w: the extension can't do this", ErrInvalidRequest)
 	}
 	err := b.send(&Request{r})
 	if errors.Is(err, ErrProtocol) || errors.Is(err, ErrFrameTooLarge) {

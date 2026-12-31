@@ -99,6 +99,12 @@ var (
 	BrowserImageFormat_name = scopev1.BrowserImageFormat_name
 )
 
+// Supported tells whether Scope does all that a request asks for. Proto also has lists of
+// approved files and uploads of several. Scope has neither, and must not do only a part.
+func Supported(r *BrowserBridgeRequest) bool {
+	return r.GetListApprovedFiles() == nil && len(r.GetUploadApprovedFile().GetFileIds()) == 0
+}
+
 func Marshal(m Message) ([]byte, error)   { return proto.Marshal(m) }
 func Unmarshal(b []byte, m Message) error { return proto.Unmarshal(b, m) }
 func Equal(a, b Message) bool             { return proto.Equal(a, b) }

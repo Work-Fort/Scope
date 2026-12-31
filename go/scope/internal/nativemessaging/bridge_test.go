@@ -310,6 +310,9 @@ func TestRequestsThatCanNotGo(t *testing.T) {
 	}
 	for name, r := range map[string]*wire.BrowserRequest{
 		"unknown field":             unknown,
+		"list of files":             request(t, `{"request_id":"r1","session_generation":"7","list_approved_files":{}}`),
+		"several files":             request(t, `{"request_id":"r1","session_generation":"7","upload_approved_file":{"element_ref":"e1","file_ids":["bf_1","bf_2"]}}`),
+		"one file and others":       request(t, `{"request_id":"r1","session_generation":"7","upload_approved_file":{"element_ref":"e1","file_id":"bf_1","file_ids":["bf_2"]}}`),
 		"over 256 KiB":              typing(strings.Repeat("x", MaxRequest)),
 		"over 1 MiB, but only JSON": typing(strings.Repeat("\x01", MaxRequest-100)),
 	} {
