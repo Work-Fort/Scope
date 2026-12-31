@@ -36,6 +36,7 @@ import {
   getCatalogUrl,
   type ParsedCatalog,
 } from './app-catalog';
+import { sanitizeIconKey } from './service-metadata';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from './version';
 import { decodeWire } from './wire';
 
@@ -62,6 +63,8 @@ export interface SlashCommandDescriptor {
   service: string;
   /** Display label of the owning service, when it has one. */
   serviceLabel?: string;
+  /** Symbolic icon key of the owning service (`ServiceInfo.icon`), when it has a valid one. Never markup or a URL. */
+  serviceIcon?: string;
   aliases?: string[];
   argPlaceholder?: string;
   hasCompletions?: boolean;
@@ -721,8 +724,10 @@ function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
     if (aliases.length) descriptor.aliases = aliases;
     const usage = rewriteUsage(def.descriptor.usage, name, descriptor.name);
     if (usage) descriptor.usage = usage;
-    const label = connected(list, service)?.label;
-    if (label) descriptor.serviceLabel = label;
+    const owner = connected(list, service);
+    if (owner?.label) descriptor.serviceLabel = owner.label;
+    const icon = sanitizeIconKey(owner?.icon);
+    if (icon) descriptor.serviceIcon = icon;
     if (!bare && !coreNames.has(name)) ambiguous.set(name, [...(ambiguous.get(name) ?? []), canonical]);
     serviceResolved.push({ r: { def, descriptor }, bare, aliases });
   }
