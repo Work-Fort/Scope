@@ -232,11 +232,7 @@ export const DeviceAccessDialog: Component<{
 };
 
 /** `active`: Settings is showing. The list is read again each time it opens. */
-export const DeviceAccessRow: Component<{
-  device: DeviceBridgeDevice; active: boolean; signedIn: boolean;
-  /** Goes after the button, such as a menu. */
-  more?: JSX.Element;
-}> = (props) => {
+export const DeviceAccessRow: Component<{ device: DeviceBridgeDevice; active: boolean; signedIn: boolean }> = (props) => {
   const [grants, setGrants] = createSignal<Loaded<Grantee[]>>({ state: 'loading' });
   const [editing, setEditing] = createSignal(false);
   /** Counts up when names arrive, so that the caption uses them. */
@@ -286,7 +282,6 @@ export const DeviceAccessRow: Component<{
           >
             Edit access…
           </Button>
-          {props.more}
         </void-actions>
       </void-row>
       <Show when={editing()}>

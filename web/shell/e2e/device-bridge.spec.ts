@@ -321,7 +321,10 @@ test.describe('isolated browsers', () => {
       await page.clock.setSystemTime(new Date('2026-12-31T12:00:00Z'));
       const devices = [
         port('session:k3', 'USB Serial (ttyUSB1)', { session_only: true }),
-        isolated('bgr_1', { origins: ['https://shop.example', 'https://pay.example'], allow_any_origin: false, term: 'session' }),
+        {
+          ...isolated('bgr_1', { origins: ['https://shop.example', 'https://pay.example'], allow_any_origin: false, term: 'session' }),
+          lease: { lease_id: 'l2', lessee: 'hive', vm_id: 'vm-0', lent_by: 'kazw' },
+        },
         isolated('bgr_2', { origins: [], allow_any_origin: true, term: 'until', expires_at: '2027-02-01T01:30:00Z' }),
         isolated('bgr_3', { origins: ['https://shop.example'], allow_any_origin: false, term: 'until_revoked' }),
       ];
@@ -354,21 +357,42 @@ test.describe('isolated browsers', () => {
 
       // The heading at the top, so that every browser below it shows.
       await page.getByRole('heading', { name: 'Browsers for agents' }).evaluate((h) => h.scrollIntoView({ block: 'start' }));
-      const row2 = access(page, 'bgr_2', 'browser');
-      await row2.getByRole('button', { name: 'More actions for Isolated browser' }).click();
-      const remove = row2.locator('[data-action="remove"]');
+      const browser = (id: string) => page.locator(`[data-device-bridge-device="browser:${id}"]`);
+      await expect(browser('bgr_1').locator('void-state')).toHaveText('In use by Scope Lead');
+      await expect(browser('bgr_2').locator('void-state')).toHaveText('Ready');
+      const more = browser('bgr_2').getByRole('button', { name: 'More actions for Isolated browser' });
+      const remove = browser('bgr_2').locator('[data-action="remove"]');
+      await more.click();
       await expect(remove).toBeVisible();
       await expect(remove).toHaveText('Remove');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await shot(page, `browsers-1-menu-${scheme}-${width}`);
+      await page.keyboard.press('Escape');
+      await expect(remove).toBeHidden();
+
+      // An agent may be working in it, so it asks first.
+      const removeCalls = () => page.evaluate(() => (window as any).__host.calls.filter((c: any) => c.cmd === 'remove_browser'));
+      const warning = page.locator('[data-dialog="remove-browser"]');
+      await browser('bgr_1').getByRole('button', { name: 'More actions for Isolated browser' }).click();
+      await browser('bgr_1').locator('[data-action="remove"]').click();
+      await expect(warning.getByText('Remove this browser?')).toBeVisible();
+      await expect(warning).toContainText(/This browser can open shop\.example, pay\.example\.\s+It closes right away, and agents can't use it anymore\./);
+      await shot(page, `browsers-2-warning-${scheme}-${width}`);
+      await warning.getByRole('button', { name: 'Cancel' }).click();
+      await expect(warning.getByText('Remove this browser?')).toBeHidden();
+      await expect(summaries).toHaveCount(3);
+      expect(await removeCalls()).toHaveLength(0);
+      await more.click();
       await remove.click();
+      await expect(warning).toContainText('This browser can open any website.');
+      await warning.getByRole('button', { name: 'Remove' }).click();
       await expect(summaries).toHaveText(['shop.example, pay.example. Until the browser closes.', 'shop.example. Until you remove it.']);
-      const calls = await page.evaluate(() => (window as any).__host.calls.filter((c: any) => c.cmd === 'remove_browser'));
+      const calls = await removeCalls();
       expect(calls).toHaveLength(1);
       expect(JSON.stringify(calls[0])).toContain('browser:bgr_2');
       // Settings stays open.
       await expect(page.getByRole('heading', { name: 'Browsers for agents' })).toBeVisible();
-      await shot(page, `browsers-2-removed-${scheme}-${width}`);
+      await shot(page, `browsers-3-removed-${scheme}-${width}`);
     });
   }
 });

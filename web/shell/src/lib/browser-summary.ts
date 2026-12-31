@@ -9,7 +9,8 @@ const NAMED = 3;
 /** Up to here a day and month say which one is meant, also over New Year. */
 const NEAR_MS = 330 * 24 * 60 * 60 * 1000;
 
-function websites(b: BrowserAccess): string {
+/** Such as "shop.example, pay.example and 2 more". */
+export function websites(b: BrowserAccess): string {
   if (b.allow_any_origin) return 'Any website';
   const names = b.origins.slice(0, NAMED).map(websiteLabel);
   const more = b.origins.length - names.length;

@@ -222,7 +222,8 @@ describe('DeviceBridgeSettings', () => {
   });
 
   const used = () => pixel({ lease: { lease_id: 'l1', lessee: 'scope-dev', lent_by: 'kazw', expires_at: '2099-01-01T00:00:00Z' } });
-  const buttons = () => [...document.querySelectorAll('void-button')].map((b) => b.getAttribute('aria-label') ?? b.textContent!.trim());
+  /** Without those of the closed warning. */
+  const buttons = () => [...document.querySelectorAll('void-button:not([data-dialog] *)')].map((b) => b.getAttribute('aria-label') ?? b.textContent!.trim());
   const serial = (over: Partial<DeviceBridgeDevice> = {}) =>
     pixel({ local_id: 'serial:X', kind: 'serial', serial: 'X', label: 'CP2102 (ttyUSB0)', device_id: 'rdev_2', ...over });
 
@@ -332,7 +333,32 @@ describe('DeviceBridgeSettings', () => {
     local_id: `browser:${id}`, kind: 'browser', serial: id, label: 'Isolated browser', device_id: `rdev_${id}`,
     browser: { origins: [`https://${id}.example`], allow_any_origin: false, term: 'session' }, ...over,
   });
-  const menuOf = (id: string) => document.querySelector(`[data-device-access="browser:${id}"] void-dropdown-menu, [data-device-bridge-device="browser:${id}"] void-dropdown-menu`);
+  const menuOf = (id: string) => document.querySelector(`[data-device-bridge-device="browser:${id}"] void-dropdown-menu`);
+  const warning = () => document.querySelector('[data-dialog="remove-browser"]') as (HTMLElement & { open: boolean }) | null;
+  const pick = async (id: string) => {
+    menuOf(id)!.querySelector('[data-action="remove"]')!.dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
+    await settle();
+  };
+  const answer = async (text: string) => {
+    [...warning()!.querySelectorAll('void-button')].find((b) => b.textContent!.trim() === text)!
+      .dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    await settle();
+  };
+
+  it('says on a browser’s own row whether it is in use, beside its menu', async () => {
+    const state = () => document.querySelector('[data-device-bridge-device="browser:one"] void-actions void-state')!;
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(isolated('one'));
+    expect([state().textContent!.trim(), state().getAttribute('color')]).toEqual(['Ready', 'success']);
+    await show(isolated('one', { lease: { lease_id: 'l', lessee: 'scope-dev' } }));
+    expect([state().textContent!.trim(), state().getAttribute('color')]).toEqual(['In use by scope-dev', 'info']);
+    await show(isolated('one', { device_id: null }));
+    expect([state().textContent!.trim(), state().getAttribute('color')]).toEqual(['Not shared', 'default']);
+    expect(document.querySelectorAll('[data-device-bridge-use]')).toHaveLength(1);
+    expect(document.querySelector('[data-device-access="browser:one"] void-dropdown-menu')).toBeNull();
+  });
+
 
   it('tells isolated browsers apart, and lets each have an allow-list, also until it closes', async () => {
     await mount();
@@ -352,23 +378,41 @@ describe('DeviceBridgeSettings', () => {
     expect(buttons()).toEqual(['New browser']);
   });
 
-  it('removes an isolated browser from its menu, and says why when it can’t', async () => {
-    const remove = async (id: string) => {
-      menuOf(id)!.querySelector('[data-action="remove"]')!.dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
-      await settle();
-    };
+  it('removes an isolated browser from its menu after a warning, and says why when it can’t', async () => {
     desktop.hasBrowsers = true;
     await mount();
     await show(isolated('one'), isolated('two'), pixel());
     expect(document.querySelectorAll('void-dropdown-menu')).toHaveLength(2);
     expect(menuOf('two')!.querySelector('[data-action="remove"]')!.textContent!.trim()).toBe('Remove');
-    await remove('two');
+    await pick('two');
+    expect(warning()!.open).toBe(true);
+    expect(warning()!.querySelector('void-dialog-title')!.textContent).toBe('Remove this browser?');
+    expect(warning()!.querySelector('void-dialog-description')!.textContent!.replace(/\s+/g, ' ').trim())
+      .toBe("This browser can open two.example. It closes right away, and agents can't use it anymore.");
+    await answer('Cancel');
+    expect(warning()!.open).toBe(false);
+    expect(desktop.removeBrowser).not.toHaveBeenCalled();
+    await pick('two');
+    await answer('Remove');
+    expect(warning()!.open).toBe(false);
     expect(desktop.removeBrowser).toHaveBeenCalledExactlyOnceWith('browser:two');
     await show(isolated('one'), pixel());
     expect(menuOf('two')).toBeNull();
     desktop.removeBrowser.mockRejectedValue('The disk is full.');
-    await remove('one');
+    await pick('one');
+    await answer('Remove');
     expect(toasts().some((t) => t.message === 'Could not remove Isolated browser. The disk is full.')).toBe(true);
+  });
+
+  it('closes the warning when its browser has ended by itself', async () => {
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(isolated('one', { browser: { origins: [], allow_any_origin: true, term: 'session' } }));
+    await pick('one');
+    expect(warning()!.textContent).toContain('This browser can open any website.');
+    await show(pixel());
+    expect(warning()!.open).toBe(false);
+    expect(desktop.removeBrowser).not.toHaveBeenCalled();
   });
 
   it('can remove a browser while another fort has it, and not in an app without the command', async () => {

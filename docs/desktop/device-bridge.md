@@ -118,7 +118,8 @@ Each isolated Chrome's row says which websites it may open and until when
 (`browser` in the status, `web/shell/src/lib/browser-summary.ts`). This stays on the
 computer: Nexus gets neither. Every isolated Chrome has an allow-list, also one until
 the browser closes, as its ID stays the same for as long as it is there. "Remove" in
-the row's menu calls `remove_browser`, which revokes the grant and closes the browser.
+the row's menu asks first, as an agent may be working in the browser, and then calls
+`remove_browser`, which revokes the grant and closes the browser.
 The main page may have this command because it only takes away: an interface of a
 service could at most end a browser, never allow one anything.
 
