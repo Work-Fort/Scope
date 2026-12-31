@@ -69,6 +69,8 @@
   font-family: var(--void-font-mono);
   font-size: var(--void-text-sm);
   color: var(--void-color-text-secondary);
+  /* JetBrains Mono draws some pairs as one sign, such as the // in https://. */
+  font-variant-ligatures: none;
 }
 
 .browser-request__warning {

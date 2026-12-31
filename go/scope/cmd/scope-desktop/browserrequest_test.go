@@ -186,7 +186,7 @@ func TestBrowserRequestOfASharedTab(t *testing.T) {
 	// "Don't allow".
 	block("b1", pay+"/checkout?order=1", nativemessaging.BlockNavigation)
 	q := d.asks(pay + "/checkout?order=1")
-	if want := (question{ID: id + "/b1", Shared: true, Agent: "Ada", Current: shop, Origin: pay, URL: pay + "/checkout?order=1"}); q != want {
+	if want := (question{ID: id + "/b1", Shared: true, Agent: "Ada", Origin: pay, URL: pay + "/checkout?order=1"}); q != want {
 		t.Errorf("%+v", q)
 	}
 	if err := d.answer("browser_request_deny", q.ID); err != nil {
@@ -228,10 +228,10 @@ func TestBrowserRequestOfASharedTab(t *testing.T) {
 	decided("b5", true)
 	d.closes()
 
-	// The tab is on the allowed website now. "Allow any website" lets the step go on.
+	// Nobody told where the tab is now. "Allow any website" lets the step go on.
 	block("b6", "https://news.example/", nativemessaging.BlockPopup)
-	if q = d.asks("https://news.example/"); q.Current != pay {
-		t.Errorf("the tab is on %q", q.Current)
+	if q = d.asks("https://news.example/"); q.Current != "" {
+		t.Errorf("claims that the tab is on %q", q.Current)
 	}
 	if err := d.answer("browser_request_allow_any", q.ID); err != nil {
 		t.Fatal(err)
@@ -367,7 +367,7 @@ func (f *fake) add(id, device string) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.list = append(f.list, step{id: id, device: device, url: id, at: func(context.Context) string { return "" },
+	f.list = append(f.list, step{id: id, device: device, url: id,
 		deny: answer("deny"), allow: answer("allow"), allowAny: answer("any")})
 }
 
