@@ -12,6 +12,8 @@ object StorePush {
 
     fun accountsChanged() {}
 
+    fun directChanged() {}
+
     fun resumed() {}
 
     fun left() {}

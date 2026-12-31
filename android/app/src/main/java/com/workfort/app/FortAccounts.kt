@@ -459,6 +459,9 @@ class FortAccounts(private val vault: Vault) {
 
     fun dropRoute(account: FortAccount, route: String): Boolean = keepRoutes(account) { it.takeIf { it.id != route } }
 
+    /** The user wants no more wakes for [account]. Its grants are up for [cleanups]. */
+    fun dropRoutes(account: FortAccount): Boolean = keepRoutes(account) { null }
+
     private fun keepRoutes(account: FortAccount, keep: (PushRoute) -> PushRoute?): Boolean {
         var found = false
         update { s ->
