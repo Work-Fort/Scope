@@ -199,7 +199,7 @@ describe('/armory', () => {
     expect('openRoute' in res.apps[1]).toBe(false);
     expect('incompatibleReason' in res.apps[1]).toBe(false);
     expect(res.apps[2]).toMatchObject({ compatible: false, status: 'available' });
-    expect(res.apps[2].incompatibleReason).toContain('Needs Scope 9.0.0 or later');
+    expect(res.apps[2].incompatibleReason).toContain('Needs WorkFort 9.0.0 or later');
     // Installed but headless: no open route.
     expect(res.apps[3]).toMatchObject({ status: 'installed' });
     expect('openRoute' in res.apps[3]).toBe(false);
