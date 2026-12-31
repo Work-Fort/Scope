@@ -228,6 +228,7 @@ test('the Forts tab imports renewal pins and opens the renewal of the open Fort'
   await expect(issuers).toHaveCount(1);
   await expect(issuers).toContainText('test-ca');
   await expect(issuers).toContainText('Test key');
+  await expect(page.locator('void-toast').filter({ hasText: 'Imported renewal pins: test-ca' })).toBeVisible();
 
   await page.evaluate(() => {
     (window as any).__host.commands.certificate_renewal_import = () => {

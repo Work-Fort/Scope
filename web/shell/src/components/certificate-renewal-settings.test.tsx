@@ -100,5 +100,6 @@ describe('CertificateRenewalSettings', () => {
     host.importRenewalPins.mockResolvedValue([{ ...HOME, issuer: 'test-ca' }]);
     await press('Import renewal pins');
     expect(issuers()).toEqual(['test-ca']);
+    expect(toasts().filter((t) => t.variant === 'success').map((t) => t.message)).toEqual(['Imported renewal pins: test-ca']);
   });
 });

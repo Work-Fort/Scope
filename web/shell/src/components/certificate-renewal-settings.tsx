@@ -45,7 +45,9 @@ const CertificateRenewalSettings: Component = () => {
   const importPins = () =>
     run(async () => {
       const list = await importRenewalPins();
-      if (list) setPins(list); // null: no file was chosen
+      if (!list) return; // no file was chosen
+      setPins(list);
+      addToast('success', `Imported renewal pins: ${list.map((p) => p.issuer).join(', ')}`);
     });
 
   return (
