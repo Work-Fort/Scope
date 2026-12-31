@@ -43,7 +43,7 @@ func (r *review) open(focus bool) {
 }
 
 func (r *review) create(focus bool) (err error) {
-	r.server, err = loopback.StartApproval(loopback.ApprovalPage(r.app.web), func(ctx context.Context, command string, args json.RawMessage) (any, error) {
+	r.server, err = loopback.StartApproval(loopback.ApprovalPage(r.app.web, sudoapproval.WindowPage), func(ctx context.Context, command string, args json.RawMessage) (any, error) {
 		return r.app.sudo.Load().InvokeReview(ctx, command, args)
 	}, sudoapproval.ReviewCommands...)
 	if err != nil {

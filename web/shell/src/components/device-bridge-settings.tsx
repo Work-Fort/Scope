@@ -1,13 +1,15 @@
 import { For, Show, createEffect, createSignal, onSettled, type Component } from 'solid-js';
 import { Button } from '../access/parts';
-import { isSerial, knowsHolder, loadAgents, phoneCaption, sharesLocally } from '../lib/lending';
+import { isBrowser, isSerial, knowsHolder, loadAgents, phoneCaption, sharesLocally } from '../lib/lending';
 import {
   DEVICE_BRIDGE_REQUEST_EVENT,
   DEVICE_BRIDGE_STATUS_EVENT,
   getDeviceBridgeStatus,
+  OPEN_NEW_BROWSER,
   hostHas,
   isDesktopApp,
   listenHost,
+  openNewBrowser,
   setDeviceBridgeEnabled,
   shareDeviceLocally,
   takeBackDevice,
@@ -45,7 +47,7 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
 
 /**
  * Settings > General (desktop only): the device bridge kill-switch and the
- * attached USB phones and serial ports, each with who is using it, Disconnect
+ * attached USB phones, serial ports and browsers for agents, each with who is using it, Disconnect
  * while someone is, and under it the agents and teams that may use it. Hidden in the browser, on Android and in
  * an app without the bridge. `open`: Settings is showing.
  */
@@ -118,6 +120,16 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
     }
   }
 
+  /** The window is the app's: this page also runs the fort's services, so it never sets up a browser itself. */
+  async function newBrowser() {
+    try {
+      await openNewBrowser();
+    } catch (e) {
+      console.error('new browser:', e);
+      addToast('error', 'Something went wrong.');
+    }
+  }
+
   /** Without this fort, a phone can still be shared with the containers on this computer. */
   const canShareLocally = (d: DeviceBridgeDevice) => !d.lease && (!d.device_id || elsewhere()) && sharesLocally(d, status()?.local_listen);
   const canDisconnect = (d: DeviceBridgeDevice) => !!d.lease && !d.lease.local && !!d.device_id && !elsewhere();
@@ -177,39 +189,56 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   return (
     <Show when={status()}>
       {(s) => (
-        <SettingsGroup label="Share USB phones with the Fort">
-          <void-rows>
-            <void-row data-device-bridge>
-              <void-row-text>
-                <span>Share USB phones with the Fort</span>
-                <span data-void-type="caption" data-device-bridge-caption>{deviceBridgeCaption(s())}</span>
-              </void-row-text>
-              <void-switch
-                size="sm"
-                aria-label="Share USB phones with the Fort"
-                prop:checked={s().enabled}
-                ref={voidOn('void-switch', 'void-change', (e) => void change(e.detail.checked))}
-              />
-            </void-row>
-            <Show when={s().enabled}>
-              <Show when={elsewhere()}>
-                <void-row data-device-bridge-elsewhere>
-                  <void-row-text>
-                    <span>Phones are shared with {s().fort_name || s().fort}</span>
-                    <span data-void-type="caption">Open that Fort to change who can use them. To share them with this Fort instead, turn sharing off and on again.</span>
-                  </void-row-text>
-                </void-row>
+        <>
+          <SettingsGroup label="Share USB phones with the Fort">
+            <void-rows>
+              <void-row data-device-bridge>
+                <void-row-text>
+                  <span>Share USB phones with the Fort</span>
+                  <span data-void-type="caption" data-device-bridge-caption>{deviceBridgeCaption(s())}</span>
+                </void-row-text>
+                <void-switch
+                  size="sm"
+                  aria-label="Share USB phones with the Fort"
+                  prop:checked={s().enabled}
+                  ref={voidOn('void-switch', 'void-change', (e) => void change(e.detail.checked))}
+                />
+              </void-row>
+              <Show when={s().enabled}>
+                <Show when={elsewhere()}>
+                  <void-row data-device-bridge-elsewhere>
+                    <void-row-text>
+                      <span>Phones are shared with {s().fort_name || s().fort}</span>
+                      <span data-void-type="caption">Open that Fort to change who can use them. To share them with this Fort instead, turn sharing off and on again.</span>
+                    </void-row-text>
+                  </void-row>
+                </Show>
+                <For each={s().devices.filter((d) => !isSerial(d) && !isBrowser(d))} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
               </Show>
-              <For each={s().devices.filter((d) => !isSerial(d))} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
-              <Show when={s().devices.some(isSerial)}>
-                <void-row data-device-bridge-serial>
-                  <h3 class="device-bridge__heading">Serial ports</h3>
-                </void-row>
+            </void-rows>
+          </SettingsGroup>
+          <Show when={s().enabled && s().devices.some(isSerial)}>
+            <SettingsGroup label="Serial ports" heading name="serial-ports">
+              <void-rows>
                 <For each={s().devices.filter(isSerial)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
-              </Show>
-            </Show>
-          </void-rows>
-        </SettingsGroup>
+              </void-rows>
+            </SettingsGroup>
+          </Show>
+          <Show when={s().enabled && (hostHas(OPEN_NEW_BROWSER) || s().devices.some(isBrowser))}>
+            <SettingsGroup label="Browsers for agents" heading name="browsers">
+              <void-rows>
+                <For each={s().devices.filter(isBrowser)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
+                <Show when={hostHas(OPEN_NEW_BROWSER)}>
+                  <void-row data-new-browser>
+                    <void-actions>
+                      <Button onPress={() => void newBrowser()}>New browser</Button>
+                    </void-actions>
+                  </void-row>
+                </Show>
+              </void-rows>
+            </SettingsGroup>
+          </Show>
+        </>
       )}
     </Show>
   );

@@ -176,7 +176,7 @@ func (b *Bridge) serveLocal(ctx context.Context, l net.Listener) {
 		if err != nil {
 			if ctx.Err() == nil {
 				b.log.Warn("device bridge: local accept failed", "error", err)
-				sleep(ctx, 200*time.Millisecond, nil)
+				sleep(ctx, 200*time.Millisecond, nil, nil)
 			}
 			continue
 		}
@@ -190,13 +190,13 @@ func (b *Bridge) runLocal(ctx context.Context, addr string) {
 	for ctx.Err() == nil {
 		on, changed := b.shared.enabled()
 		if on.Err() != nil {
-			sleep(ctx, time.Hour, changed)
+			sleep(ctx, time.Hour, changed, nil)
 			continue
 		}
 		l, err := net.Listen("tcp", addr)
 		if err != nil {
 			b.log.Warn("device bridge: cannot listen", "address", addr, "error", err)
-			sleep(ctx, notReadyRecheck, changed)
+			sleep(ctx, notReadyRecheck, changed, nil)
 			continue
 		}
 		at := l.Addr().String()
