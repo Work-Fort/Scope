@@ -6,7 +6,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -32,7 +34,7 @@ import (
 // The owner's side, which decides what is blocked and approves files, is isolated and
 // the methods of tabs. None of it may become a command of the main page: every
 // service's interface can call those. The user makes a grant in a window of its own
-// (newbrowser.go).
+// (newbrowser.go). The one exception is removeBrowser, as it only takes away.
 type browsers struct {
 	isolated *browserbridge.Manager // nil when its grants can't be read
 	tabs     *sharedTabs
@@ -41,6 +43,9 @@ type browsers struct {
 const (
 	grantsFile      = "browser-grants.json"
 	generationsFile = "browser-generation"
+
+	// removeBrowser is the main page's command to revoke the grant of an isolated browser.
+	removeBrowser = "remove_browser"
 
 	isolatedLabel = "Isolated browser"
 	tabLabel      = "Shared browser tab"
@@ -110,10 +115,35 @@ func (b *browsers) List() ([]devicebridge.LocalDevice, error) {
 	}
 	for _, g := range b.isolated.Grants.List() {
 		if g.Control.Active(time.Now()) {
-			out = append(out, browserDevice(g.ID, isolatedLabel, g.Control.Term == browserbridge.TermSession))
+			d := browserDevice(g.ID, isolatedLabel, false)
+			d.Browser = &devicebridge.BrowserAccess{Origins: append([]string{}, g.Origins...), AllowAnyOrigin: g.AllowAnyOrigin,
+				Term: string(g.Control.Term), ExpiresAt: g.Control.ExpiresAt}
+			out = append(out, d)
 		}
 	}
 	return out, nil
+}
+
+// remove revokes the grant of an isolated browser and closes it. When that can't be
+// saved, the browser is gone until the next start of the app, and the error says so.
+func (b *browsers) remove(ctx context.Context, localID string) error {
+	id, ok := strings.CutPrefix(localID, devicebridge.BrowserLocalID(""))
+	if !ok || b.isolated == nil {
+		return browserbridge.ErrNoGrant
+	}
+	return b.isolated.Revoke(ctx, id)
+}
+
+// removeBrowser answers the main page.
+func (a *app) removeBrowser(ctx context.Context, _ string, args json.RawMessage) (any, error) {
+	var in struct {
+		LocalID string `json:"localId"`
+	}
+	if json.Unmarshal(args, &in) != nil || in.LocalID == "" {
+		return nil, fmt.Errorf("%s needs %q", removeBrowser, "localId")
+	}
+	defer a.bridge.Rescan() // also after an error: the browser is closed
+	return nil, a.browsers.remove(ctx, in.LocalID)
 }
 
 func browserDevice(id, label string, sessionOnly bool) devicebridge.LocalDevice {

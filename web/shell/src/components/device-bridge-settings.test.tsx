@@ -8,6 +8,7 @@ const desktop = vi.hoisted(() => ({
   hasBridge: true,
   hasBrowsers: false,
   openNewBrowser: vi.fn(),
+  removeBrowser: vi.fn(),
   status: null as DeviceBridgeStatus | null,
   getDeviceBridgeStatus: vi.fn(),
   setDeviceBridgeEnabled: vi.fn(),
@@ -21,8 +22,9 @@ const desktop = vi.hoisted(() => ({
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isDesktopApp: () => desktop.isDesktop,
-  hostHas: (command: string) => (command === 'new_browser_open' ? desktop.hasBrowsers : desktop.hasBridge),
+  hostHas: (command: string) => (['new_browser_open', 'remove_browser'].includes(command) ? desktop.hasBrowsers : desktop.hasBridge),
   openNewBrowser: desktop.openNewBrowser,
+  removeBrowser: desktop.removeBrowser,
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
   setDeviceBridgeEnabled: desktop.setDeviceBridgeEnabled,
   takeBackDevice: desktop.takeBackDevice,
@@ -121,6 +123,7 @@ describe('DeviceBridgeSettings', () => {
     desktop.hasBridge = true;
     desktop.hasBrowsers = false;
     desktop.openNewBrowser.mockReset().mockResolvedValue(undefined);
+    desktop.removeBrowser.mockReset().mockResolvedValue(undefined);
     desktop.listeners = [];
     desktop.requests = [];
     desktop.takeBackDevice.mockReset().mockResolvedValue(undefined);
@@ -323,6 +326,66 @@ describe('DeviceBridgeSettings', () => {
     expect(document.querySelector('[data-device-bridge-session]')!.textContent).toBe('No unique hardware ID. Access lasts for this session only.');
     expect(document.querySelector('[data-device-access="serial:X"]')).toBeNull();
     expect(buttons()).toEqual([]);
+  });
+
+  const isolated = (id: string, over: Partial<DeviceBridgeDevice> = {}) => pixel({
+    local_id: `browser:${id}`, kind: 'browser', serial: id, label: 'Isolated browser', device_id: `rdev_${id}`,
+    browser: { origins: [`https://${id}.example`], allow_any_origin: false, term: 'session' }, ...over,
+  });
+  const menuOf = (id: string) => document.querySelector(`[data-device-access="browser:${id}"] void-dropdown-menu, [data-device-bridge-device="browser:${id}"] void-dropdown-menu`);
+
+  it('tells isolated browsers apart, and lets each have an allow-list, also until it closes', async () => {
+    await mount();
+    await show(isolated('one'), isolated('two', { browser: { origins: [], allow_any_origin: true, term: 'until_revoked' } }), pixel());
+    expect([...document.querySelectorAll('[data-browser-summary]')].map((e) => e.textContent)).toEqual([
+      'one.example. Until the browser closes.', 'Any website. Until you remove it.',
+    ]);
+    expect(document.querySelector('[data-device-bridge-session]')).toBeNull();
+    for (const id of ['one', 'two']) expect(document.querySelector(`[data-device-access="browser:${id}"]`)!.textContent).toContain('Edit access…');
+  });
+
+  it('says nothing of hardware under a shared tab, which has no allow-list and is not removed here', async () => {
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(pixel({ local_id: 'browser:tab_1', kind: 'browser', serial: 'tab_1', label: 'Shared browser tab', session_only: true }));
+    expect(document.body.textContent).not.toContain('hardware');
+    expect(buttons()).toEqual(['New browser']);
+  });
+
+  it('removes an isolated browser from its menu, and says why when it can’t', async () => {
+    const remove = async (id: string) => {
+      menuOf(id)!.querySelector('[data-action="remove"]')!.dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
+      await settle();
+    };
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(isolated('one'), isolated('two'), pixel());
+    expect(document.querySelectorAll('void-dropdown-menu')).toHaveLength(2);
+    expect(menuOf('two')!.querySelector('[data-action="remove"]')!.textContent!.trim()).toBe('Remove');
+    await remove('two');
+    expect(desktop.removeBrowser).toHaveBeenCalledExactlyOnceWith('browser:two');
+    await show(isolated('one'), pixel());
+    expect(menuOf('two')).toBeNull();
+    desktop.removeBrowser.mockRejectedValue('The disk is full.');
+    await remove('one');
+    expect(toasts().some((t) => t.message === 'Could not remove Isolated browser. The disk is full.')).toBe(true);
+  });
+
+  it('can remove a browser while another fort has it, and not in an app without the command', async () => {
+    shown.fort = 'home';
+    desktop.hasBrowsers = true;
+    await mount();
+    desktop.listeners.forEach((l) => l(base({ fort: 'another', fort_name: 'Another', devices: [isolated('one')] })));
+    await settle();
+    expect(buttons()).not.toContain('Edit access to Isolated browser');
+    expect(menuOf('one')).not.toBeNull();
+    dispose?.();
+    document.body.innerHTML = '';
+    shown.fort = '';
+    desktop.hasBrowsers = false;
+    await mount();
+    await show(isolated('one'));
+    expect(buttons()).toEqual(['Edit access to Isolated browser']);
   });
 
   it('shares a phone with local containers without a fort, and stops', async () => {

@@ -162,6 +162,10 @@ void-nav-bar {
   user-select: text;
 }
 
+.device-bridge__browser {
+  overflow-wrap: anywhere;
+}
+
 .device-bridge__error {
   color: var(--void-color-error, var(--void-color-text));
   overflow-wrap: anywhere;

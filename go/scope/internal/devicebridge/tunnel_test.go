@@ -706,3 +706,24 @@ func TestRescan(t *testing.T) {
 	g.bridge.Rescan()
 	listed(2)
 }
+
+// The websites of a browser are for the user only. The transport makes the details anew
+// at each look, which is no change to tell the fort.
+func TestTheFortDoesNotLearnABrowsersWebsites(t *testing.T) {
+	isolated := browser("bgr_1")
+	fake := newFake(isolated)
+	fake.devices[0].Browser = &BrowserAccess{Origins: []string{"https://shop.example"}, Term: "session"}
+	f := setUp(t, fake, nil)
+	f.connect(registerDevice{LocalDevice: isolated}) // compares the whole frame
+	fake.mu.Lock()
+	fake.devices[0].Browser = &BrowserAccess{Origins: []string{"https://shop.example"}, Term: "until_revoked"}
+	fake.mu.Unlock()
+	eventually(t, "the new term", func() bool {
+		d := f.bridge.Status().Devices
+		return len(d) == 1 && d[0].Browser != nil && d[0].Browser.Term == "until_revoked"
+	})
+	fake.mu.Lock()
+	fake.devices = append(fake.devices, pixel("A"))
+	fake.mu.Unlock()
+	f.wantRegister(registerDevice{LocalDevice: isolated}, registerDevice{LocalDevice: pixel("A")})
+}

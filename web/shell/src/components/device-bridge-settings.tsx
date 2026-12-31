@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createSignal, onSettled, type Component } from 'solid-js';
-import { Button } from '../access/parts';
+import { Button, MenuAction, MoreActions } from '../access/parts';
+import { browserSummary } from '../lib/browser-summary';
 import { isBrowser, isSerial, knowsHolder, loadAgents, phoneCaption, sharesLocally } from '../lib/lending';
 import {
   DEVICE_BRIDGE_REQUEST_EVENT,
@@ -10,6 +11,8 @@ import {
   isDesktopApp,
   listenHost,
   openNewBrowser,
+  REMOVE_BROWSER,
+  removeBrowser,
   setDeviceBridgeEnabled,
   shareDeviceLocally,
   takeBackDevice,
@@ -133,13 +136,34 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   const canShareLocally = (d: DeviceBridgeDevice) => !d.lease && (!d.device_id || elsewhere()) && sharesLocally(d, status()?.local_listen);
   const canDisconnect = (d: DeviceBridgeDevice) => !!d.lease && !d.lease.local && !!d.device_id && !elsewhere();
 
+  /** The user's own tab isn't removed here: they stop sharing it in Chrome. */
+  const canRemove = (d: DeviceBridgeDevice) => !!d.browser && hostHas(REMOVE_BROWSER);
+  /** Nothing can be stored for a device without a lasting ID, nor for another fort here. */
+  const hasAccessRow = (d: DeviceBridgeDevice) => !elsewhere() && !d.session_only;
+
+  const browserMenu = (d: () => DeviceBridgeDevice) => (
+    <Show when={canRemove(d())}>
+      <MoreActions name={d().label}>
+        <MenuAction
+          value="remove" destructive disabled={busy().includes(d().local_id)}
+          onSelect={() => void act(d(), 'remove', () => removeBrowser(d().local_id))}
+        >
+          Remove
+        </MenuAction>
+      </MoreActions>
+    </Show>
+  );
+
   const deviceRow = (d: () => DeviceBridgeDevice) => (
     <>
       <void-row class="device-bridge__phone" data-device-bridge-device={d().local_id}>
         <void-row-text>
           <span>{d().label}</span>
+          <Show when={d().browser}>
+            {(browser) => <span data-void-type="caption" class="device-bridge__browser" data-browser-summary>{browserSummary(browser())}</span>}
+          </Show>
           <span data-void-type="caption" data-device-bridge-use>{(named(), phoneCaption(d()))}</span>
-          <Show when={d().session_only}>
+          <Show when={d().session_only && isSerial(d())}>
             <span data-void-type="caption" data-device-bridge-session>No unique hardware ID. Access lasts for this session only.</span>
           </Show>
           <Show when={d().last_error}>
@@ -178,9 +202,12 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             </Button>
           </void-actions>
         </Show>
+        <Show when={canRemove(d()) && !hasAccessRow(d())}>
+          <void-actions>{browserMenu(d)}</void-actions>
+        </Show>
       </void-row>
-      <Show when={!elsewhere() && !d().session_only}>
-        <DeviceAccessRow device={d()} active={!!props.open} signedIn={status()?.connection !== 'no_session'} />
+      <Show when={hasAccessRow(d())}>
+        <DeviceAccessRow device={d()} active={!!props.open} signedIn={status()?.connection !== 'no_session'} more={browserMenu(d)} />
       </Show>
     </>
   );

@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -420,7 +421,7 @@ func TestASharedTabOverTheBridge(t *testing.T) {
 	f := newFort(t, b)
 	id := f.device(true)
 	devices, _ := b.List()
-	if len(devices) != 1 || !devices[0].SessionOnly {
+	if len(devices) != 1 || !devices[0].SessionOnly || devices[0].Browser != nil {
 		t.Fatalf("%+v", devices)
 	}
 
@@ -739,7 +740,7 @@ func TestAnIsolatedBrowserOverTheBridge(t *testing.T) {
 	if id := f.device(true); id != grant.ID {
 		t.Fatal(id)
 	}
-	if d, _ := b.List(); d[0].SessionOnly {
+	if d, _ := b.List(); d[0].SessionOnly || d[0].Browser == nil {
 		t.Error("a standing grant can't have an allow-list")
 	}
 	begin := func() (*browserbridge.Client, *agentConn) {
@@ -789,7 +790,7 @@ func TestAnIsolatedBrowserOverTheBridge(t *testing.T) {
 	if b.isolated.Session(grant.ID) == session {
 		t.Error("the old tab")
 	}
-	if err := b.isolated.Revoke(t.Context(), grant.ID); err != nil {
+	if err := b.remove(t.Context(), devicebridge.BrowserLocalID(grant.ID)); err != nil {
 		t.Fatal(err)
 	}
 	ended(browserbridge.CodeCancelled, devicebridge.EOF)
@@ -808,7 +809,7 @@ func TestGrantsAsDevices(t *testing.T) {
 		}
 		id := devicebridge.BrowserLocalID(g.ID)
 		d, _ := b.List()
-		if (len(d) == 1) != (want != "over") || len(d) == 1 && (d[0].LocalID != id || d[0].SessionOnly != (want == "for this session")) {
+		if (len(d) == 1) != (want != "over") || len(d) == 1 && (d[0].LocalID != id || d[0].SessionOnly || d[0].Browser.Term != string(control.Term) || !d[0].Browser.ExpiresAt.Equal(control.ExpiresAt)) {
 			t.Errorf("%s: %+v", want, d)
 		}
 		_, err = b.Open(t.Context(), id)
@@ -821,6 +822,75 @@ func TestGrantsAsDevices(t *testing.T) {
 	}
 	if _, err := b.Open(t.Context(), devicebridge.BrowserLocalID("tab_x")); !errors.Is(err, devicebridge.ErrNotAttached) {
 		t.Error(err)
+	}
+}
+
+// The list tells the browsers apart, and the page can remove one of them.
+func TestThePageListsAndRemovesBrowsers(t *testing.T) {
+	a := parts(t)
+	if slices.Contains(a.host.Bootstrap().Capabilities, removeBrowser) != hasIsolatedBrowsers {
+		t.Errorf("%s offered: %t", removeBrowser, !hasIsolatedBrowsers)
+	}
+	if !hasIsolatedBrowsers {
+		return
+	}
+	grants := a.browsers.isolated.Grants
+	create := func(n browserbridge.NewGrant) string {
+		t.Helper()
+		g, err := grants.Create(t.Context(), n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return devicebridge.BrowserLocalID(g.ID)
+	}
+	end := time.Date(2099, 1, 31, 18, 30, 0, 0, time.UTC)
+	want := map[string]string{
+		create(browserbridge.NewGrant{Origins: []string{shop, pay}}):                                   `{"origins":["https://shop.example","https://pay.example"],"allow_any_origin":false,"term":"session"}`,
+		create(browserbridge.NewGrant{AllowAnyOrigin: true, Control: browserbridge.UntilTime(end)}):    `{"origins":[],"allow_any_origin":true,"term":"until","expires_at":"2099-01-31T18:30:00Z"}`,
+		create(browserbridge.NewGrant{Origins: []string{shop}, Control: browserbridge.UntilRevoked()}): `{"origins":["https://shop.example"],"allow_any_origin":false,"term":"until_revoked"}`,
+	}
+	list := func() []devicebridge.LocalDevice {
+		t.Helper()
+		devices, err := a.browsers.List()
+		if err != nil || len(devices) != len(want) {
+			t.Fatalf("%+v, %v", devices, err)
+		}
+		return devices
+	}
+	for _, d := range list() {
+		if got, _ := json.Marshal(d.Browser); string(got) != want[d.LocalID] || d.SessionOnly {
+			t.Errorf("%s, session only %t, want %s", got, d.SessionOnly, want[d.LocalID])
+		}
+	}
+
+	remove := func(args string) error {
+		_, err := a.answer(t.Context(), removeBrowser, json.RawMessage(args))
+		return err
+	}
+	for _, args := range []string{``, `{}`, `{"localId":"browser:bgr_x"}`, `{"localId":"usb:A"}`, `{"localId":"browser:tab_1"}`} {
+		if remove(args) == nil {
+			t.Errorf("removed %s", args)
+		}
+	}
+	list()
+	for id := range want {
+		args := fmt.Sprintf(`{"localId":%q}`, id)
+		if err := remove(args); err != nil {
+			t.Fatal(err)
+		}
+		delete(want, id)
+		for _, d := range list() {
+			if want[d.LocalID] == "" {
+				t.Errorf("%s is still there", d.LocalID)
+			}
+		}
+		if remove(args) == nil {
+			t.Error("removed twice")
+		}
+	}
+	// Also after a restart.
+	if saved, err := (browserbridge.GrantFile{Path: filepath.Join(a.at.data, grantsFile)}).Load(t.Context()); err != nil || len(saved) != 0 {
+		t.Errorf("%+v, %v", saved, err)
 	}
 }
 
