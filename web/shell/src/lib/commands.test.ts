@@ -7,6 +7,7 @@ type Svc = {
   ui: boolean;
   route?: string;
   label?: string;
+  icon?: string;
   commands_path?: string;
   ui_hash?: string;
   version?: string;
@@ -323,6 +324,30 @@ describe('service command manifests', () => {
     });
     expect(await completeCommand('status', '')).toEqual([]);
   });
+
+  it('exposes the icon key of the owning service as serviceIcon, on bare and prefixed commands', async () => {
+    state.services = [beacon({ icon: 'chat-bubble' }), svc('relay', { icon: 'git-branch', commands_path: '/v1/commands' })];
+    routes[MANIFEST] = manifest([status, { ...status, name: 'ping' }]);
+    routes['/forts/home/api/relay/v1/commands'] = manifest([status]);
+    const icons = (await settledList()).map((c) => [c.name, c.serviceIcon]);
+    expect(icons).toEqual([
+      ['help', undefined],
+      ['armory', undefined],
+      ['beacon:status', 'chat-bubble'],
+      ['ping', 'chat-bubble'],
+      ['relay:status', 'git-branch'],
+    ]);
+  });
+
+  it.each([undefined, '', '<svg/>', 'https://icons.example/beacon.svg', 'Chat Bubble'])(
+    'leaves serviceIcon out when the icon is %j',
+    async (icon) => {
+      state.services = [beacon({ icon })];
+      const declared = (await settledList()).find((c) => c.name === 'status');
+      expect(declared).toMatchObject({ serviceLabel: 'Beacon' });
+      expect(declared).not.toHaveProperty('serviceIcon');
+    },
+  );
 
   it('caches per (fort, service, commands_path, ui_hash || version)', async () => {
     await settledList();
