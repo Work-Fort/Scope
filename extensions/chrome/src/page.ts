@@ -83,18 +83,45 @@ export function scroll(this: Element, x: number, y: number): void {
   this.scrollBy({ left: x, top: y, behavior: 'instant' });
 }
 
-export function isFileField(this: HTMLInputElement): boolean {
-  return this.tagName === 'INPUT' && this.type === 'file' && !this.disabled;
+export function isFileField(this: HTMLInputElement, several: boolean): boolean {
+  return this.tagName === 'INPUT' && this.type === 'file' && !this.disabled && (this.multiple || !several);
 }
 
-/** Checks the document once more and puts the file into the field, with nothing in between. */
-export function attachFile(this: HTMLInputElement, origin: string, name: string, type: string, parts: string[]): boolean {
+interface Parts {
+  upload: string;
+  files: Blob[][];
+}
+
+/**
+ * Keeps a part of a file for `attachFiles`. The browser can move blobs out of its memory, so
+ * a file can be large. `this` is the global object of the isolated world.
+ */
+export function keepPart(this: typeof globalThis, upload: string, index: number, part: string): void {
+  const world = this as typeof globalThis & { workfortParts?: Parts };
+  if (world.workfortParts?.upload !== upload) world.workfortParts = { upload, files: [] };
+  const text = atob(part);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  (world.workfortParts.files[index] ??= []).push(new Blob([bytes]));
+}
+
+/** Forgets what `keepPart` has kept. */
+export function dropParts(this: typeof globalThis, upload: string): void {
+  const world = this as typeof globalThis & { workfortParts?: Parts };
+  if (world.workfortParts?.upload === upload) delete world.workfortParts;
+}
+
+/** Checks the document once more and puts all files into the field, with nothing in between. */
+export function attachFiles(this: HTMLInputElement, origin: string, upload: string, files: { name: string; mimeType: string }[]): boolean {
+  const world = globalThis as typeof globalThis & { workfortParts?: Parts };
+  const parts = world.workfortParts;
+  delete world.workfortParts;
   if (!this.isConnected || this.ownerDocument !== document || self.origin !== origin) return false;
-  if (this.tagName !== 'INPUT' || this.type !== 'file' || this.disabled) return false;
-  const bytes = parts.map((p) => Uint8Array.from(atob(p), (c) => c.charCodeAt(0)));
-  const files = new DataTransfer();
-  files.items.add(new File(bytes, name, { type }));
-  this.files = files.files;
+  if (this.tagName !== 'INPUT' || this.type !== 'file' || this.disabled || (files.length > 1 && !this.multiple)) return false;
+  if (parts?.upload !== upload) return false;
+  const all = new DataTransfer();
+  files.forEach(({ name, mimeType }, i) => all.items.add(new File(parts.files[i] ?? [], name, { type: mimeType })));
+  this.files = all.files;
   this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   this.dispatchEvent(new Event('change', { bubbles: true }));
   return true;

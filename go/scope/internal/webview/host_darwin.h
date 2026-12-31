@@ -24,4 +24,4 @@ void wf_resize(void *window, int width, int height);
 void wf_set_title(void *window, const char *title);
 int wf_status(void *window);
 void wf_attention(int on);
-void wf_pick_folder(const char *title);
+void wf_pick(const char *title, int folder);

@@ -108,8 +108,22 @@ then allows every website: for a shared tab until the share ends, for an isolate
 as long as its grant lasts. Each answer names the step that the user saw, so it never
 counts for another one. The window closes when the step is gone, shows a newer step of the
 same browser in its place, and asks about several browsers one after the other. An agent's
-own `navigate` to a website that isn't approved fails at once and asks nobody. There is
-no window for files yet.
+own `navigate` to a website that isn't approved fails at once and asks nobody.
+
+"Share files" in the extension's popup opens the window "Share Files - WorkFort" for the
+shared tab (`go/scope/cmd/scope-desktop/sharefiles.go`, `web/shell/src/share-files`), with
+a server, a cookie, a token and `share_files_*` commands of its own, like the one above. The
+user adds files and folders with the system's own dialog and says where they may go: to the
+websites that are approved for the tab now, or to every `http` and `https` one. Nothing is
+shared before the user presses the button, and closing the window changes nothing. Files
+stay shared until the share ends, or the user takes them out in the same window.
+
+A folder is shared as it is when the agent asks, with its subfolders and with files that
+are new in it (`browserbridge.FileSet`). A file that was chosen by itself must still be the
+one that the user saw. Links in a folder are neither listed nor followed, also when one
+takes the place of a file later. The agent gets opaque IDs, sizes and paths that begin with
+the name of the folder (`scope-browser files`), and no path of the computer. Isolated
+Chromes have the same lists and uploads, but no window for them yet.
 
 The window says which website the tab is on. For a shared tab that is what the extension
 told last, with the start of a session or an answer to the agent, so it can be out of date
@@ -142,7 +156,7 @@ service could at most end a browser, never allow one anything.
 The user can also allow every `http` and `https` website for a shared tab
 (`sharedTabs.ApproveAnyOrigin`), until the share ends. What waits for an approval then
 goes on at once, and a popup opens in the same tab. Other schemes and addresses with a
-password are still refused, and a file still goes only to its own websites.
+password are still refused, and a file still goes only where its own approval says.
 
 A grant for an isolated Chrome allows the listed websites only, and no downloads. The
 owner can choose otherwise when making it (`browserbridge.NewGrant`); each choice is

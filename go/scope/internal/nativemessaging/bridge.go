@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/wire"
-	"github.com/Work-Fort/Scope/go/scope/internal/wire/browserv1"
 )
 
 // HelloTimeout is how long either side waits for the other's hello.
@@ -63,6 +63,8 @@ type Events interface {
 	// SessionEnded: the session is over, though nobody here ended it. Not called after
 	// EndSession, EndShare, or a StartSession that took its place.
 	SessionEnded(shareID string, generation uint64, reason EndReason)
+	// ShareFiles: the user wants to choose files for this share.
+	ShareFiles(shareID string)
 	// ShareEnded comes once for every Shared, after SessionEnded.
 	ShareEnded(shareID string, reason EndReason)
 }
@@ -80,7 +82,8 @@ type File struct {
 	// Name is a file name, never a path.
 	Name     string
 	MIMEType string
-	// Size must be the exact length of Content.
+	// Size must be the exact length of Content. Reading Content must fail at its end if the
+	// file has changed meanwhile.
 	Size    int64
 	Content io.ReadCloser
 }
@@ -118,14 +121,18 @@ type session struct {
 	generation Generation
 	ready      bool
 	policy     Policy
-	block      string            // the open question
-	uploads    map[string]string // file_id by the request_id of an open upload
+	block      string              // the open question
+	uploads    map[string][]string // the file IDs by the request_id of an open upload
 	transfers  map[string]*transfer
 }
 
 type transfer struct {
 	fileID, origin string
 	cancel         context.CancelFunc
+	// sent and received are the bytes that went out, and those that the page has already.
+	sent, received int64
+	// taken has room for one signal: received is greater.
+	taken chan struct{}
 }
 
 // NewBridge makes the bridge between the extension, at the other end of in and out, and
@@ -348,6 +355,15 @@ func (b *Bridge) receive(ctx context.Context, m Message) error {
 				delete(b.share.session.transfers, m.TransferID)
 			}
 		}
+	case *FileReceived:
+		return b.fileReceived(m)
+	case *ShareFiles:
+		b.mu.Lock()
+		ok := b.shared(m.ShareID) != nil
+		b.mu.Unlock()
+		if ok {
+			b.events.ShareFiles(m.ShareID)
+		}
 	case *ShareEnded:
 		b.mu.Lock()
 		ours := b.share != nil && b.share.id == m.ShareID
@@ -437,7 +453,7 @@ func (b *Bridge) StartSession(shareID string, gen uint64, agentName string, p Po
 	}
 	b.lastGen = Generation(gen)
 	s.drop()
-	s.session = &session{generation: Generation(gen), policy: p, uploads: map[string]string{}, transfers: map[string]*transfer{}}
+	s.session = &session{generation: Generation(gen), policy: p, uploads: map[string][]string{}, transfers: map[string]*transfer{}}
 	return nil
 }
 
@@ -483,9 +499,6 @@ func (b *Bridge) Request(generation uint64, r *wire.BrowserRequest) error {
 	if s == nil || !s.ready {
 		return ErrNoSession
 	}
-	if !browserv1.Supported(r) {
-		return fmt.Errorf("%w: the extension can't do this", ErrInvalidRequest)
-	}
 	err := b.send(&Request{r})
 	if errors.Is(err, ErrProtocol) || errors.Is(err, ErrFrameTooLarge) {
 		return fmt.Errorf("%w: %w", ErrInvalidRequest, err)
@@ -494,7 +507,7 @@ func (b *Bridge) Request(generation uint64, r *wire.BrowserRequest) error {
 		return err
 	}
 	if upload := r.GetUploadApprovedFile(); upload != nil {
-		s.uploads[r.GetRequestId()] = upload.GetFileId()
+		s.uploads[r.GetRequestId()] = append(slices.Clone(upload.GetFileIds()), upload.GetFileId())
 	}
 	return nil
 }
@@ -554,7 +567,7 @@ func (b *Bridge) fileRequest(ctx context.Context, m *FileRequest) error {
 	}
 	code := s.policy.refusal(m.FileID, m.Origin)
 	// Only for an upload that the agent asked for.
-	if fileID, asked := s.uploads[m.RequestID]; !asked || fileID != m.FileID || len(s.transfers) >= maxTransfers {
+	if !slices.Contains(s.uploads[m.RequestID], m.FileID) || len(s.transfers) >= maxTransfers {
 		code = wire.BrowserErrorFileNotApproved.String()
 	}
 	if code != "" {
@@ -562,7 +575,7 @@ func (b *Bridge) fileRequest(ctx context.Context, m *FileRequest) error {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	t := &transfer{fileID: m.FileID, origin: m.Origin, cancel: cancel}
+	t := &transfer{fileID: m.FileID, origin: m.Origin, cancel: cancel, taken: make(chan struct{}, 1)}
 	s.transfers[m.TransferID] = t
 	b.work.Go(func() {
 		defer cancel()
@@ -571,25 +584,57 @@ func (b *Bridge) fileRequest(ctx context.Context, m *FileRequest) error {
 	return nil
 }
 
-// transfer sends the file, or why not.
+// fileReceived lets more of a large file go out.
+func (b *Bridge) fileReceived(m *FileReceived) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.share == nil || b.share.session == nil {
+		return nil
+	}
+	t := b.share.session.transfers[m.TransferID]
+	if t == nil {
+		return nil // it is over
+	}
+	if m.Offset > t.sent {
+		return fmt.Errorf("%w: more was received than sent", ErrProtocol)
+	}
+	t.received = max(t.received, m.Offset)
+	select {
+	case t.taken <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// transfer sends the file, or why not. The page gets nothing before the last chunk, so a
+// file that turns out to be another one meanwhile never reaches it.
 func (b *Bridge) transfer(ctx context.Context, s *session, id string, t *transfer) {
-	file, content, err := b.load(ctx, t)
-	for offset := 0; ; {
+	file, err := b.files.Open(ctx, t.fileID, t.origin)
+	shut := func() {}
+	if err == nil {
+		shut = sync.OnceFunc(func() { file.Content.Close() })
+		if file.Size < 0 {
+			err = errors.New("file has no size")
+		}
+	}
+	defer shut()
+	defer context.AfterFunc(ctx, shut)()
+	for {
+		var data []byte
+		if err == nil {
+			data, err = nextChunk(file, t.sent)
+		}
 		b.mu.Lock()
 		// Cancelled, refused by a new policy, or the session is over.
 		if s.transfers[id] != t || ctx.Err() != nil {
 			b.mu.Unlock()
 			return
 		}
-		var chunk *FileChunk
 		if err == nil {
-			end := min(offset+MaxFileChunk, len(content))
-			chunk = &FileChunk{TransferID: id, Name: file.Name, MIMEType: file.MIMEType, TotalBytes: len(content),
-				Offset: offset, Data: content[offset:end]}
-			err = b.send(chunk)
-			offset = end
+			err = b.send(&FileChunk{TransferID: id, Name: file.Name, MIMEType: file.MIMEType, TotalBytes: file.Size, Offset: t.sent, Data: data})
+			t.sent += int64(len(data))
 		}
-		done := err != nil || offset == len(content)
+		done := err != nil || t.sent == file.Size
 		if done {
 			delete(s.transfers, id)
 		}
@@ -601,31 +646,40 @@ func (b *Bridge) transfer(ctx context.Context, s *session, id string, t *transfe
 			b.send(&FileRefused{TransferID: id, Code: code.String()})
 		}
 		b.mu.Unlock()
-		if done {
+		if done || !b.waitForRoom(ctx, t, file.Size) {
 			return
 		}
 	}
 }
 
-// load reads the whole file first, so a website gets all of it or nothing.
-func (b *Bridge) load(ctx context.Context, t *transfer) (*File, []byte, error) {
-	file, err := b.files.Open(ctx, t.fileID, t.origin)
-	if err != nil {
-		return nil, nil, err
+// waitForRoom keeps a large file from piling up in the browser's memory. It is false when
+// nobody needs the file any more.
+func (b *Bridge) waitForRoom(ctx context.Context, t *transfer, size int64) bool {
+	for {
+		b.mu.Lock()
+		room := size <= MaxUnasked || t.sent-t.received < FileWindow
+		b.mu.Unlock()
+		if room {
+			return true
+		}
+		select {
+		case <-t.taken:
+		case <-ctx.Done():
+			return false
+		}
 	}
-	var once sync.Once
-	shut := func() { once.Do(func() { file.Content.Close() }) }
-	defer shut()
-	defer context.AfterFunc(ctx, shut)()
-	if file.Size < 0 || file.Size > MaxFile {
-		return nil, nil, errors.New("file is too long")
+}
+
+// nextChunk reads what comes at offset. With the last one it makes sure that there is no more.
+func nextChunk(f *File, offset int64) ([]byte, error) {
+	data := make([]byte, min(MaxFileChunk, f.Size-offset))
+	if _, err := io.ReadFull(f.Content, data); err != nil {
+		return nil, err
 	}
-	content := make([]byte, file.Size)
-	if _, err := io.ReadFull(file.Content, content); err != nil {
-		return nil, nil, err
+	if offset+int64(len(data)) == f.Size {
+		if n, err := io.ReadFull(f.Content, make([]byte, 1)); n != 0 || err != io.EOF {
+			return nil, errors.New("file is not as it was")
+		}
 	}
-	if n, err := io.ReadFull(file.Content, make([]byte, 1)); n != 0 || err != io.EOF {
-		return nil, nil, errors.New("file is not as long as it was")
-	}
-	return file, content, nil
+	return data, nil
 }

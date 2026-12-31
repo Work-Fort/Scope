@@ -103,22 +103,30 @@ func (w *Window) look() (l C.wf_look) {
 	return l
 }
 
-func pickFolder(title string, done func(string, error)) {
-	if !startPick(done) {
-		return
-	}
+func showPicker(title string, folder bool) {
+	pickedPaths = nil
 	c := C.CString(title)
 	defer C.free(unsafe.Pointer(c))
-	C.wf_pick_folder(c)
+	var one C.int
+	if folder {
+		one = 1
+	}
+	C.wf_pick(c, one)
 }
 
+var pickedPaths []string // main thread only, while a dialog is closing
+
+// wfPicked comes once for each path, and then with NULL.
+//
 //export wfPicked
 func wfPicked(path *C.char) {
-	if path == nil {
-		endPick("", nil)
+	if path != nil {
+		pickedPaths = append(pickedPaths, C.GoString(path))
 		return
 	}
-	endPick(C.GoString(path), nil)
+	paths := pickedPaths
+	pickedPaths = nil
+	endPick(paths, nil)
 }
 
 //export wfClosing

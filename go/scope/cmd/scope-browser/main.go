@@ -2,7 +2,8 @@
 
 // scope-browser is how an agent in a VM or job uses the browser tab that a user
 // lends it. It speaks workfort.scope.v1 to Scope on the user's computer, over the
-// address in NEXUS_DEVICE_BROWSER. Each run is one connection with one action.
+// address in NEXUS_DEVICE_BROWSER. Each run is one connection with one action;
+// only "files" asks once per page of its list.
 package main
 
 import (
@@ -56,11 +57,13 @@ const usage = `Usage: scope-browser [--endpoint <ip>:<port>] <command> [options]
   type       --ref <ref> (--text <text> | --text-stdin) [--replace] [--submit]
   select     --ref <ref> [--value <value>]...
   scroll     [--ref <ref>] [--dx <pixels>] [--dy <pixels>]
-  upload     --ref <ref> --file-id <id>      a file that the user approved in Scope
+  files                                      the files that the user shares, with their IDs
+  upload     --ref <ref> --file-id <id>...   shared files; several only into a field that takes several
   wait       (--duration <time> | --text <text>)
   cancel     --target <request id>
 
-Every command also takes --timeout <time> and --request-id <id>.
+Every command also takes --timeout <time> and --request-id <id>. Large files need
+a longer time than the default, such as --timeout 10m.
 
 The result is one JSON object on stdout; with "screenshot --output -" the picture
 is there instead, and the JSON on stderr. "effects" says what is known about the
@@ -92,6 +95,7 @@ type output struct {
 	Capabilities      *[]string       `json:"capabilities,omitempty"`
 	Snapshot          json.RawMessage `json:"snapshot,omitempty"`
 	Screenshot        *screenshot     `json:"screenshot,omitempty"`
+	Files             *[]sharedFile   `json:"files,omitempty"`
 	CancelResult      *cancelResult   `json:"cancel_result,omitempty"`
 	Error             *failure        `json:"error,omitempty"`
 }
@@ -102,6 +106,13 @@ type screenshot struct {
 	Height uint32 `json:"height"`
 	Bytes  int    `json:"bytes"`
 	Output string `json:"output"`
+}
+
+// sharedFile is one file that the user shares. Its path starts at what they chose.
+type sharedFile struct {
+	FileID       string `json:"file_id"`
+	RelativePath string `json:"relative_path"`
+	SizeBytes    int64  `json:"size_bytes"`
 }
 
 type cancelResult struct {
@@ -272,13 +283,25 @@ func parse(args []string, env func(string) string, stdin io.Reader) (*command, e
 		a := &browserv1.BrowserUploadApprovedFileAction{}
 		r.Action = &browserv1.BrowserBridgeRequest_UploadApprovedFile{UploadApprovedFile: a}
 		need(&a.ElementRef, "ref")
-		need(&a.FileId, "file-id")
+		var ids list
+		f.Var(&ids, "file-id", "")
+		required = append(required, "file-id")
 		finish = func() error {
-			if strings.ContainsAny(a.FileId, `/\`) {
-				return errors.New("--file-id is the ID of a file that the user approved in Scope, never a path")
+			for _, id := range ids {
+				if id == "" || strings.ContainsAny(id, `/\`) {
+					return errors.New("--file-id is the ID of a file that the user approved in Scope, never a path")
+				}
+			}
+			// Scope before v0.189 of the contract knows only the one ID.
+			if len(ids) == 1 {
+				a.FileId = ids[0]
+			} else {
+				a.FileIds = ids
 			}
 			return nil
 		}
+	case "files":
+		r.Action = &browserv1.BrowserBridgeRequest_ListApprovedFiles{ListApprovedFiles: &browserv1.BrowserListApprovedFilesAction{}}
 	case "wait":
 		a := &browserv1.BrowserWaitAction{}
 		r.Action = &browserv1.BrowserBridgeRequest_Wait{Wait: a}
@@ -371,8 +394,30 @@ func (c *command) perform(ctx context.Context, out *output, stdout io.Writer) in
 	out.SessionGeneration = client.Hello.GetSessionGeneration()
 
 	timeout := cmp.Or(time.Duration(r.TimeoutMs)*time.Millisecond, browserbridge.DefaultTimeout)
-	_ = conn.SetDeadline(time.Now().Add(timeout + answerGrace))
-	answer, err := client.Do(ctx, r)
+	files := []sharedFile{}
+	var answer *browserbridge.Answer
+	for {
+		_ = conn.SetDeadline(time.Now().Add(timeout + answerGrace))
+		answer, err = client.Do(ctx, r)
+		if err != nil {
+			break
+		}
+		page := answer.Response.GetApprovedFiles()
+		if page == nil {
+			break
+		}
+		for _, k := range page.GetFiles() {
+			files = append(files, sharedFile{k.GetFileId(), k.GetRelativePath(), k.GetSizeBytes()})
+		}
+		if page.GetNextCursor() == "" {
+			out.Files = &files
+			break
+		}
+		// A cursor is good only on this connection, so one run reads them all.
+		r = &browserv1.BrowserBridgeRequest{RequestId: rand.Text(), TimeoutMs: r.TimeoutMs, Action: &browserv1.BrowserBridgeRequest_ListApprovedFiles{
+			ListApprovedFiles: &browserv1.BrowserListApprovedFilesAction{Cursor: page.GetNextCursor()},
+		}}
+	}
 	switch {
 	case errors.Is(err, browserbridge.ErrFrameTooLarge) && !errors.Is(err, browserbridge.ErrLost):
 		out.Error = &failure{"FRAME_TOO_LARGE", "the request is too large", true}
@@ -421,6 +466,7 @@ func (c *command) report(client *browserbridge.Client, answer *browserbridge.Ans
 			return exitRefused
 		}
 		out.Snapshot = b
+	case *browserv1.BrowserBridgeResponse_ApprovedFiles:
 	case *browserv1.BrowserBridgeResponse_ActionOk:
 		out.TargetOrigin = &a.ActionOk.TargetOrigin
 	case *browserv1.BrowserBridgeResponse_CancelResult:

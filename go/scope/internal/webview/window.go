@@ -143,24 +143,43 @@ func (w *Window) do(f func()) {
 // PickFolder asks the user for a folder, and calls done on the main thread: with ""
 // if they chose none. The page can't choose for them.
 func PickFolder(title string, done func(path string, err error)) {
-	Do(func() { pickFolder(title, done) })
+	Do(func() {
+		pick(title, true, func(paths []string, err error) {
+			if len(paths) == 0 {
+				done("", err)
+				return
+			}
+			done(paths[0], err)
+		})
+	})
 }
 
-var picked func(string, error) // main thread only: one dialog at a time
+// PickFiles is PickFolder for any number of files.
+func PickFiles(title string, done func(paths []string, err error)) {
+	Do(func() { pick(title, false, done) })
+}
 
-func startPick(done func(string, error)) bool {
+func pick(title string, folder bool, done func([]string, error)) {
+	if startPick(done) {
+		showPicker(title, folder)
+	}
+}
+
+var picked func([]string, error) // main thread only: one dialog at a time
+
+func startPick(done func([]string, error)) bool {
 	if picked != nil {
-		done("", errors.New("a folder is being chosen already"))
+		done(nil, errors.New("something is being chosen already"))
 		return false
 	}
 	picked = done
 	return true
 }
 
-func endPick(path string, err error) {
+func endPick(paths []string, err error) {
 	if done := picked; done != nil {
 		picked = nil
-		done(path, err)
+		done(paths, err)
 	}
 }
 

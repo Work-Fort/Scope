@@ -34,8 +34,8 @@ import (
 // The owner's side, which decides what is blocked and approves files, is isolated and
 // the methods of tabs. None of it may become a command of the main page: every
 // service's interface can call those. The user makes a grant in a window of its own
-// (newbrowser.go), and decides what is blocked in another (browserrequest.go). The one
-// exception is removeBrowser, as it only takes away.
+// (newbrowser.go), decides what is blocked in another (browserrequest.go), and shares files
+// in a third (sharefiles.go). The one exception is removeBrowser, as it only takes away.
 type browsers struct {
 	isolated *browserbridge.Manager // nil when its grants can't be read
 	tabs     *sharedTabs

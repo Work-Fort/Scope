@@ -14,7 +14,7 @@
     "@fontsource-variable/inter": "6.0.2",
     "@voidable/theme": "0.82.1",
     "@voidable/ui": "0.82.1",
-    "@workfort/proto": "^0.155.0",
+    "@workfort/proto": "^0.189.0",
     "lit": "^3.3.2"
   },
   "devDependencies": {

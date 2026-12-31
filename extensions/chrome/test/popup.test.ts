@@ -26,13 +26,13 @@ afterEach(() => vi.unstubAllGlobals());
 it.each<[string, View, string, string[]]>([
   ['ready', { status: 'idle' }, SHOP, ['no mark', TITLE, 'Share this tab with an agent.', 'shop.example', 'Share this tab']],
   ['connecting', { status: 'connecting' }, SHOP, ['no mark', TITLE, 'Share this tab with an agent.', 'shop.example', 'Share this tab']],
-  ['shared, no agent yet', shared(''), SHOP, ['blue dot', TITLE, 'Shared, waiting for an agent', 'shop.example', 'Stop sharing']],
-  ['agent at work', shared('sales-helper'), SHOP, ['green dot', TITLE, 'Shared with sales-helper', 'shop.example', 'Stop sharing']],
+  ['shared, no agent yet', shared(''), SHOP, ['blue dot', TITLE, 'Shared, waiting for an agent', 'shop.example', 'Share files', 'Stop sharing']],
+  ['agent at work', shared('sales-helper'), SHOP, ['green dot', TITLE, 'Shared with sales-helper', 'shop.example', 'Share files', 'Stop sharing']],
   [
     'agent without a name',
     { status: 'shared', working: true, agent: '', origin: SHOP },
     SHOP,
-    ['green dot', TITLE, 'Shared with an agent', 'shop.example', 'Stop sharing'],
+    ['green dot', TITLE, 'Shared with an agent', 'shop.example', 'Share files', 'Stop sharing'],
   ],
   [
     'app not running',
@@ -96,6 +96,29 @@ it('asks to share the tab in front, again after a failure, and to stop', async (
     press();
   }
   expect(port.sent).toEqual([{ share: 7 }, { share: 7 }, { stop: true }]);
+});
+
+it('asks for the window with files, from the moment that the tab is shared', async () => {
+  const port = new FakePort('popup');
+  vi.stubGlobal('chrome', {
+    tabs: { query: async () => [{ id: 7, url: `${SHOP}/cart` }] },
+    runtime: { connect: () => port },
+  });
+  await main();
+  for (const view of [{ status: 'idle' }, { status: 'connecting' }, { status: 'failed' }, { status: 'disconnected' }]) {
+    port.onMessage.fire(view);
+    expect(get('files').hidden, view.status).toBe(true);
+  }
+  for (const view of [shared(''), shared('sales-helper')]) {
+    port.onMessage.fire(view);
+    expect(get('files').hidden).toBe(false);
+    expect(['variant', 'color', 'size'].map((a) => get('files').getAttribute(a))).toEqual(
+      ['variant', 'color', 'size'].map((a) => get('button').getAttribute(a)),
+    );
+    get('files').click();
+  }
+  expect(get('files').nextElementSibling).toBe(get('button'));
+  expect(port.sent).toEqual([{ files: true }, { files: true }]);
 });
 
 it('asks for no more than it needs', () => {

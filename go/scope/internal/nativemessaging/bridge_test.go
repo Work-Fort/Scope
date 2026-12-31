@@ -21,7 +21,7 @@ const shop, pay = "https://shop.example", "https://pay.example"
 var shopPolicy = Policy{
 	Capabilities:    Capabilities{wire.BrowserCapabilityClick, wire.BrowserCapabilityUploadApproved},
 	ApprovedOrigins: []string{shop},
-	Files:           []ApprovedFile{{"bf_1", []string{shop}}},
+	Files:           []ApprovedFile{{FileID: "bf_1", Origins: []string{shop}}},
 }
 
 // recorder writes down every event.
@@ -37,6 +37,7 @@ func (r recorder) Response(g uint64, m *wire.BrowserResponse) {
 	r.add("response %d %q %T %s", g, m.GetRequestId(), m.GetResult(), m.GetError().GetCode())
 }
 func (r recorder) Blocked(b Blocked)                 { r.add("blocked %s %s %s", b.BlockID, b.Kind, b.Origin) }
+func (r recorder) ShareFiles(id string)              { r.add("share files %s", id) }
 func (r recorder) BlockGone(_, id string)            { r.add("block gone %s", id) }
 func (r recorder) ShareEnded(id string, e EndReason) { r.add("share ended %s %s", id, e) }
 func (r recorder) SessionEnded(id string, g uint64, e EndReason) {
@@ -310,9 +311,6 @@ func TestRequestsThatCanNotGo(t *testing.T) {
 	}
 	for name, r := range map[string]*wire.BrowserRequest{
 		"unknown field":             unknown,
-		"list of files":             request(t, `{"request_id":"r1","session_generation":"7","list_approved_files":{}}`),
-		"several files":             request(t, `{"request_id":"r1","session_generation":"7","upload_approved_file":{"element_ref":"e1","file_ids":["bf_1","bf_2"]}}`),
-		"one file and others":       request(t, `{"request_id":"r1","session_generation":"7","upload_approved_file":{"element_ref":"e1","file_id":"bf_1","file_ids":["bf_2"]}}`),
 		"over 256 KiB":              typing(strings.Repeat("x", MaxRequest)),
 		"over 1 MiB, but only JSON": typing(strings.Repeat("\x01", MaxRequest-100)),
 	} {
@@ -495,7 +493,7 @@ func TestFileInChunks(t *testing.T) {
 		var got []byte
 		for n := 0; n == 0 || len(got) < size; n++ {
 			c := x.chunk()
-			if c.TransferID != "t1" || c.Name != "photo.png" || c.MIMEType != "image/png" || c.TotalBytes != size || c.Offset != len(got) {
+			if c.TransferID != "t1" || c.Name != "photo.png" || c.MIMEType != "image/png" || c.TotalBytes != int64(size) || c.Offset != int64(len(got)) {
 				t.Fatalf("size %d: chunk %d of %s at %d", size, n, c.TransferID, c.Offset)
 			}
 			got = append(got, c.Data...)
@@ -506,6 +504,89 @@ func TestFileInChunks(t *testing.T) {
 		x.out.Close()
 		x.event("session ended s1 7 DISCONNECTED", "share ended s1 DISCONNECTED")
 		x.end(nil)
+	}
+}
+
+// zeros is a large file that takes no memory.
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) { clear(b); return len(b), nil }
+
+// A file of any size, but never more of it at once than the browser can take.
+func TestALargeFileWaitsForTheExtension(t *testing.T) {
+	const size = MaxUnasked + 3*MaxFileChunk + 7
+	x := uploading(t, filesFunc(func(context.Context, string, string) (*File, error) {
+		return &File{Name: "video.mp4", Size: size, Content: io.NopCloser(io.LimitReader(zeros{}, size))}, nil
+	}))
+	x.say(fileRequest("t1", "u1", "bf_1", shop))
+	var got, most int64
+	for got < size {
+		for got < min(most+FileWindow, size) {
+			c := x.chunk()
+			if c.Offset != got || c.TotalBytes != size {
+				t.Fatalf("a chunk at %d of %d, want %d", c.Offset, c.TotalBytes, got)
+			}
+			got += int64(len(c.Data))
+		}
+		if most == 0 { // it waits now
+			select {
+			case m := <-x.got:
+				t.Fatalf("after %d bytes the host also sent %.80s", got, m)
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		most = got
+		x.say(fmt.Sprintf(`{"file_received":{"transfer_id":"t1","offset":%d}}`, got))
+	}
+	// Late, and about nothing: both are fine.
+	x.say(`{"file_received":{"transfer_id":"t9","offset":1}}`)
+	x.out.Close()
+	x.event("session ended s1 7 DISCONNECTED", "share ended s1 DISCONNECTED")
+	x.end(nil)
+}
+
+func TestMoreReceivedThanSent(t *testing.T) {
+	x := uploading(t, filesFunc(func(context.Context, string, string) (*File, error) {
+		return &File{Name: "a", Size: 2 * MaxUnasked, Content: io.NopCloser(zeros{})}, nil
+	}))
+	x.say(fileRequest("t1", "u1", "bf_1", shop))
+	x.chunk()
+	x.say(fmt.Sprintf(`{"file_received":{"transfer_id":"t1","offset":%d}}`, MaxUnasked))
+	x.event("session ended s1 7 FAILED", "share ended s1 FAILED")
+}
+
+// The user can ask for the window with files at any time, but only for the tab that is shared.
+func TestShareFilesIsForTheSharedTab(t *testing.T) {
+	x := shared(t, nil)
+	x.say(`{"share_files":{"share_id":"s0"}}`)
+	x.say(`{"share_files":{"share_id":"s1"}}`)
+	x.event("share files s1")
+	x.out.Close()
+	x.event("share ended s1 DISCONNECTED")
+}
+
+// Every file of a folder under its own ID, also when several belong to one upload.
+func TestFilesOfOneUpload(t *testing.T) {
+	x := inSession(t, filesFunc(func(_ context.Context, id, _ string) (*File, error) {
+		return &File{Name: id, Size: 1, Content: io.NopCloser(strings.NewReader("x"))}, nil
+	}))
+	x.must(x.bridge.SetPolicy("s1", Policy{Capabilities: shopPolicy.Capabilities, ApprovedOrigins: []string{shop},
+		Files: []ApprovedFile{{FileID: "bfolder_1", Folder: true, AllowAnyOrigin: true}, {FileID: "bf_1", Origins: []string{shop}}}}))
+	next(t, x.got, "policy")
+	const several = `{"request_id":"u1","session_generation":"7","upload_approved_file":{"element_ref":"e1","file_ids":["bfolder_1.a","bf_1"]}}`
+	x.must(x.bridge.Request(7, request(t, several)))
+	next(t, x.got, "request")
+	x.say(fileRequest("t1", "u1", "bfolder_1.a", pay))
+	if c := x.chunk(); c.TransferID != "t1" || c.Name != "bfolder_1.a" {
+		t.Errorf("%+v", c)
+	}
+	x.say(fileRequest("t2", "u1", "bfolder_1.b", shop)) // the agent didn't ask for this one
+	x.host(refused("t2", "NOT_APPROVED"))
+	x.say(fileRequest("t3", "u1", "bf_1", pay))
+	x.host(refused("t3", "ORIGIN_MISMATCH"))
+	x.say(fileRequest("t5", "u1", "bf_1", shop))
+	if c := x.chunk(); c.TransferID != "t5" || string(c.Data) != "x" {
+		t.Errorf("%+v", c)
 	}
 }
 
@@ -531,7 +612,7 @@ func TestFileRefused(t *testing.T) {
 		"no more approved":        {open(nil, ErrFileNotApproved), fileRequest("t1", "u1", "bf_1", shop), "NOT_APPROVED"},
 		"no more for the website": {open(nil, fmt.Errorf("x: %w", ErrFileOriginMismatch)), fileRequest("t1", "u1", "bf_1", shop), "ORIGIN_MISMATCH"},
 		"can't be read":           {open(nil, errors.New("/home/someone/secret")), fileRequest("t1", "u1", "bf_1", shop), "NOT_APPROVED"},
-		"too long":                {file("a", MaxFile+1, ""), fileRequest("t1", "u1", "bf_1", shop), "NOT_APPROVED"},
+		"no size":                 {file("a", -1, ""), fileRequest("t1", "u1", "bf_1", shop), "NOT_APPROVED"},
 		"shorter now":             {file("a", 5, "four"), fileRequest("t1", "u1", "bf_1", shop), "NOT_APPROVED"},
 		"longer now":              {file("a", 3, "four"), fileRequest("t1", "u1", "bf_1", shop), "NOT_APPROVED"},
 		"a path":                  {file("/home/a", 4, "four"), fileRequest("t1", "u1", "bf_1", shop), "NOT_APPROVED"},
@@ -595,7 +676,7 @@ func TestFileInterrupted(t *testing.T) {
 }
 
 func TestCancelBetweenChunks(t *testing.T) {
-	x := uploading(t, fileOf(make([]byte, MaxFile)))
+	x := uploading(t, fileOf(make([]byte, MaxUnasked)))
 	x.say(fileRequest("t1", "u1", "bf_1", shop))
 	x.chunk()
 	x.say(`{"file_cancel":{"transfer_id":"t1"}}`)
@@ -608,7 +689,7 @@ func TestCancelBetweenChunks(t *testing.T) {
 		if strings.HasPrefix(b, `{"decision"`) {
 			break
 		}
-		if i == MaxFile/MaxFileChunk {
+		if i == MaxUnasked/MaxFileChunk {
 			t.Log("the file was faster") // no error, but it doesn't happen with a slow reader
 		}
 	}

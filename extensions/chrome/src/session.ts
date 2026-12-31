@@ -66,6 +66,7 @@ const CAPABILITY: Partial<Record<NonNullable<Request['action']['case']>, Browser
   scroll: BrowserCapability.SCROLL,
   uploadApprovedFile: BrowserCapability.UPLOAD_APPROVED_FILE,
   wait: BrowserCapability.WAIT,
+  listApprovedFiles: BrowserCapability.UPLOAD_APPROVED_FILE,
 };
 
 /** Refuses what no page could make valid. */
@@ -74,6 +75,7 @@ function valid({ action }: Request): boolean {
     case 'getCapabilities':
     case 'snapshot':
     case 'scroll':
+    case 'listApprovedFiles':
       return true;
     case 'screenshot': {
       const { format, maxWidth, maxHeight, maxBytes } = action.value;
@@ -86,7 +88,7 @@ function valid({ action }: Request): boolean {
     case 'select':
       return action.value.elementRef !== '';
     case 'uploadApprovedFile':
-      return action.value.elementRef !== '' && action.value.fileId !== '';
+      return action.value.elementRef !== '' && (action.value.fileId !== '') !== action.value.fileIds.length > 0;
     case 'wait':
       return action.value.until.case !== undefined && !!action.value.until.value;
     case 'cancel':

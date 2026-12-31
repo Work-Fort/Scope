@@ -63,7 +63,11 @@ type Session struct {
 	decide func(id string, approved bool) error
 	held   func() (Blocked, bool)
 	// allowed is what the owner allows now.
-	allowed             func() []Capability
+	allowed func() []Capability
+	// shared are the files that the owner shares now.
+	shared func() fileSource
+	// maxFrame is the longest answer.
+	maxFrame            int
 	maxQueue, maxLedger int
 
 	done chan struct{}
@@ -80,7 +84,8 @@ type Session struct {
 }
 
 func newSession(grants *Grants, grantID string, tab performer) *Session {
-	s := &Session{GrantID: grantID, grants: grants, tab: tab, done: make(chan struct{}), maxQueue: maxQueue, maxLedger: maxLedger}
+	s := &Session{GrantID: grantID, grants: grants, tab: tab, done: make(chan struct{}), maxQueue: maxQueue, maxLedger: maxLedger, maxFrame: MaxResponseBytes,
+		shared: func() fileSource { return new(FileSet).list }}
 	s.cond = sync.NewCond(&s.mu)
 	s.allowed = func() []Capability {
 		if grants.controls(grantID) {
@@ -104,6 +109,7 @@ type stream struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	generation uint64
+	listing    *Listing
 	wg         sync.WaitGroup
 
 	// The rest is guarded by Session.mu.
@@ -179,6 +185,7 @@ func (s *Session) open(sm *stream) error {
 		return err
 	}
 	sm.generation = generation
+	sm.listing = &Listing{generation: generation, source: s.shared()}
 	sm.out = append(sm.out, &Hello{ProtocolVersion: ProtocolVersion, SessionGeneration: generation,
 		Capabilities: &browserv1.BrowserCapabilities{Capabilities: s.allowed()}, MaxFrameBytes: MaxResponseBytes,
 		MaxScreenshotChunkBytes: MaxScreenshotChunkBytes, TargetOrigin: origin})
@@ -421,7 +428,7 @@ func (s *Session) take(sm *stream) *task {
 
 func (s *Session) do(sm *stream, t *task) {
 	defer t.cancel()
-	responses, err := s.perform(t)
+	responses, err := s.perform(sm, t)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -443,11 +450,18 @@ func (s *Session) do(sm *stream, t *task) {
 	s.drained(sm)
 }
 
-func (s *Session) perform(t *task) ([]*Response, *Error) {
+func (s *Session) perform(sm *stream, t *task) ([]*Response, *Error) {
 	if !slices.Contains(s.allowed(), capabilityOf(t.req)) {
 		return nil, refuse(CodeCapabilityDenied, "the owner doesn't allow this")
 	}
-	res, err := s.tab.perform(t.ctx, t.req)
+	var res *result
+	var page *Response
+	var err error
+	if list := t.req.GetListApprovedFiles(); list != nil { // it has nothing to do with the tab
+		page, err = sm.listing.Page(t.ctx, t.id, list.GetCursor(), s.maxFrame)
+	} else {
+		res, err = s.tab.perform(t.ctx, t.req)
+	}
 	var e *Error
 	switch {
 	case err == nil:
@@ -461,6 +475,8 @@ func (s *Session) perform(t *task) ([]*Response, *Error) {
 		return nil, fail(CodeInvalidRequest, "the browser could not do this")
 	}
 	switch {
+	case page != nil:
+		return []*Response{page}, nil
 	case res.snapshot != nil:
 		return []*Response{{Result: &browserv1.BrowserBridgeResponse_Snapshot{Snapshot: res.snapshot}}}, nil
 	case res.picture != nil:
