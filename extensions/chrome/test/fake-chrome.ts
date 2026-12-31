@@ -104,6 +104,24 @@ export class FakePage {
   }
 }
 
+/** Remembers the color that a circle was filled with. */
+class FakeCanvas {
+  private dot: string | null = null;
+  getContext() {
+    const canvas = this;
+    return {
+      fillStyle: '',
+      drawImage() {},
+      beginPath() {},
+      arc() {},
+      fill() {
+        canvas.dot = this.fillStyle;
+      },
+      getImageData: () => ({ dot: canvas.dot }),
+    };
+  }
+}
+
 export function fakeChrome() {
   const page = new FakePage();
   const commands: Sent[] = [];
@@ -114,7 +132,12 @@ export function fakeChrome() {
     [1, { id: 1, active: true, url: page.url }],
     [2, { id: 2, active: false, url: 'https://bank.example/' }],
   ]);
+  /** The dots of the toolbar icon, one after the other; null is the icon without one. */
+  const dots: (string | null)[] = [];
   const chrome = {
+    action: {
+      setIcon: vi.fn(async ({ imageData }: { imageData: Record<number, { dot: string | null }> }) => void dots.push(imageData[32]!.dot)),
+    },
     debugger: {
       onEvent: new FakeEvent(),
       onDetach: new FakeEvent(),
@@ -154,5 +177,7 @@ export function fakeChrome() {
     },
   };
   vi.stubGlobal('chrome', chrome);
-  return { chrome, page, commands, attached, hosts, stored, tabs };
+  vi.stubGlobal('createImageBitmap', async () => ({ close() {} }));
+  vi.stubGlobal('OffscreenCanvas', FakeCanvas);
+  return { chrome, dots, page, commands, attached, hosts, stored, tabs };
 }
