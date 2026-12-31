@@ -205,6 +205,15 @@ func (us *users) checkCookie(cookie string) {
 	}
 }
 
+// checkOwner is check for whoever is connected as o.
+func (us *users) checkOwner(o domain.Owner) {
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	if u := us.connected[o]; u != nil {
+		us.checkLocked(u)
+	}
+}
+
 // close ends everyone for good and waits for their streams, which still store
 // what they received.
 func (us *users) close() {
@@ -298,8 +307,9 @@ func (s *Server) recheck(u *user, c *conn) (role string, ok bool) {
 
 // authRequest is called before a request goes to the sign-in service, and what
 // it returns after. Signing out ends the user's shells and streams before the
-// session goes, and again after, for one that connected in between. Any other
-// change may have revoked sessions: check them.
+// session goes. One that connected in between with the ended session goes after,
+// but another session of the user may have connected again by then: that one is
+// only checked. Any other change may have revoked sessions: check them.
 func (s *Server) authRequest(r *http.Request, fort, path string) (after func()) {
 	cookie := r.Header.Get("Cookie")
 	if s.App || fort != s.main() || cookie == "" || r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -312,7 +322,11 @@ func (s *Server) authRequest(r *http.Request, fort, path string) (after func()) 
 	if c, err := s.session(r.Context(), fort, r.Header); err == nil {
 		owner = &c.Owner
 	}
-	end := func() { s.endUser(owner, cookie) }
-	end()
-	return end
+	s.endUser(owner, cookie)
+	return func() {
+		s.endUser(nil, cookie)
+		if owner != nil { // the ended session may have come with other cookies beside it
+			s.users.checkOwner(*owner)
+		}
+	}
 }

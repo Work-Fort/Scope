@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -96,6 +97,8 @@ func (w *world) quiet(c *websocket.Conn) {
 	c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 	if _, b, err := c.ReadMessage(); err == nil {
 		w.t.Errorf("an event of someone else: %s", b)
+	} else if e, ok := err.(net.Error); !ok || !e.Timeout() {
+		w.t.Errorf("not open any more: %v", err)
 	}
 }
 
@@ -205,6 +208,38 @@ func TestOtherSessionConnectsAgain(t *testing.T) {
 	w.closed(a2)
 	w.shell(second)
 	w.streams("alice.2", 1)
+}
+
+// TestConnectedDuringSignOut: who connects while a sign-out is under way stays, unless
+// it is with the session that ends.
+func TestConnectedDuringSignOut(t *testing.T) {
+	for name, x := range map[string]struct {
+		cookie func(w *world) string
+		stays  bool
+	}{
+		"another session":                        {func(w *world) string { return w.f.SignIn("alice.2") }, true},
+		"the ended session":                      {func(w *world) string { return w.alice }, false},
+		"the ended session, with another cookie": {func(w *world) string { return w.alice + "; other=1" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, time.Hour)
+			r := httptest.NewRequest("POST", "/", nil)
+			r.Header.Set("Cookie", w.alice)
+			a := w.shell(w.alice)
+			after := w.s.authRequest(r, "one", "/v1/sign-out")
+			w.closed(a)
+			c := w.shell(x.cookie(w))
+			w.f.EndSession("alice")
+			after()
+			if !x.stays {
+				w.closed(c)
+				w.streams("alice", 0)
+				return
+			}
+			w.streams("alice.2", 1)
+			w.quiet(c)
+		})
+	}
 }
 
 func TestUnavailableSignInService(t *testing.T) {
