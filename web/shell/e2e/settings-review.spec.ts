@@ -20,16 +20,18 @@ const OTHERS = [
 ];
 const BRIDGE = {
   enabled: true,
+  phones_enabled: true,
+  serial_enabled: true,
   connection: 'connected',
   error: null,
   local_listen: null,
   devices: [
     {
-      local_id: 'usb:A', kind: 'adb', serial: 'A', label: 'Pixel 5', device_id: 'rdev_A', streaming: false, last_error: null, busy: false,
+      local_id: 'usb:A', kind: 'adb', serial: 'A', label: 'Pixel 5', enabled: true, device_id: 'rdev_A', streaming: false, last_error: null, busy: false,
       lease: { lease_id: 'l1', lessee: 'hive', vm_id: 'vm-0', lent_by: 'kazw', expires_at: '2099-01-01T00:00:00Z' },
     },
-    { local_id: 'serial:S', kind: 'serial', serial: 'S', label: 'CP2102 (ttyUSB0)', device_id: 'rdev_S', streaming: false, last_error: null, busy: false },
-    { local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_B', streaming: false, last_error: null, busy: false },
+    { local_id: 'serial:S', kind: 'serial', serial: 'S', label: 'CP2102 (ttyUSB0)', enabled: true, device_id: 'rdev_S', streaming: false, last_error: null, busy: false },
+    { local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', enabled: true, device_id: 'rdev_B', streaming: false, last_error: null, busy: false },
   ],
 };
 const POLICY = { capabilities: ['workfort.policy.v1'], capability_base_paths: { 'workfort.policy.v1': '/v1/policy' } };
@@ -177,7 +179,7 @@ test('phones, serial ports and browsers have a frame each, beside a thin scroll 
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSettings(page, 'dark');
   await show(page, 'general');
-  for (const [name, device] of [['serial-ports', 'serial:S'], ['browsers', 'browser:bgr_1']]) {
+  for (const [name, device] of [['phones', 'usb:A'], ['serial-ports', 'serial:S'], ['browsers', 'browser:bgr_1']]) {
     await expect(dialog(page).locator(`[data-group="${name}"] > void-panel [data-device-bridge-device]`)).toHaveAttribute('data-device-bridge-device', device!);
   }
   const bar = await dialog(page).locator('void-tabs-content[active] > .settings-panel').evaluate((panel) => {
