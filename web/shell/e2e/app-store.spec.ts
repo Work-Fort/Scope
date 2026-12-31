@@ -154,6 +154,15 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
 /** Saves a review screenshot (resting state: no focus ring). */
 const shot = async (page: Page, name: string) => {
   if (!SHOTS) return;
+  // Only icons on screen: WebKit's decode() never settles for a lazy image it has not started loading.
+  await page.locator('[data-catalog-app] img').evaluateAll((imgs) => {
+    const onScreen = (imgs as HTMLImageElement[]).filter((img) => {
+      const box = img.getBoundingClientRect();
+      return box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth;
+    });
+    const decoded = Promise.all(onScreen.map((img) => img.decode().catch(() => {})));
+    return Promise.race([decoded, new Promise((done) => setTimeout(done, 2000))]).then(() => {});
+  });
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.waitForTimeout(400); // let colour transitions settle
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
@@ -181,7 +190,6 @@ for (const theme of ['dark', 'light'] as const) {
 
       await expect(page.locator('[data-catalog-app]')).toHaveCount(3);
       await expect(page.locator('[data-catalog-app="ledger"] [data-compat]')).toBeVisible();
-      await page.locator('[data-catalog-app]').first().locator('img').evaluate((img: HTMLImageElement) => img.decode().catch(() => {}));
       await shot(page, `${theme}-catalog-desktop`);
 
       await page.locator('[data-catalog-app="example-app"] void-card-title button').click();
@@ -352,7 +360,6 @@ for (const theme of ['dark', 'light'] as const) {
           expect(more.x - tag.x - tag.width, name).toBeGreaterThan(8);
           expect(Math.abs(more.y + more.height / 2 - tag.y - tag.height / 2), name).toBeLessThanOrEqual(1);
         }
-        await page.locator('[data-catalog-app] img').evaluateAll((imgs) => Promise.all(imgs.map((i) => (i as HTMLImageElement).decode().catch(() => {}))));
         await shot(page, `${theme}-store-${width}`);
 
         const all = card.locator('[data-all-tags]');
