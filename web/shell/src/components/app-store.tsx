@@ -28,6 +28,7 @@ import { refreshServices, services } from '../stores/services';
 import { hostedServices } from '../lib/hosted-services';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
+import { MenuAction, MoreActions } from '../access/parts';
 import AppIcon, { GenericAppIcon } from './app-icon';
 import AppDetailPage, { AllAppsLink } from './app-detail-page';
 import AppInstallDialog from './app-install-dialog';
@@ -431,7 +432,7 @@ const AppStore: Component = () => {
     </Show>
   );
 
-  /** Container status and Start / Stop / Logs / Uninstall of a Local WorkFort app. */
+  /** Container status, Start / Stop, and a menu with Logs and Uninstall, of a Local WorkFort app. */
   const LocalControls: Component<{ app: LocalAppStatus; label: string; record?: ServiceRecord }> = (p) => {
     const view = () => STATE_VIEW[p.app.state] ?? STATE_VIEW.stopped;
     const up = () => p.app.state === 'running' || p.app.state === 'starting' || p.app.state === 'unhealthy';
@@ -451,12 +452,11 @@ const AppStore: Component = () => {
             Stop
           </void-button>
         </Show>
-        <void-button size="sm" variant="ghost" prop:disabled={p.app.state === 'missing'} ref={voidOn('void-button', 'void-click', () => void openLogs(p.app.name, p.label))} data-action="logs">
-          Logs
-        </void-button>
-        <void-button size="sm" variant="ghost" color="error" prop:disabled={disabled()} ref={voidOn('void-button', 'void-click', () => askUninstall(p.app.name, p.label, p.record))} data-action="uninstall">
-          Uninstall
-        </void-button>
+        <MoreActions name={p.label}>
+          <MenuAction value="logs" disabled={p.app.state === 'missing'} onSelect={() => void openLogs(p.app.name, p.label)}>Logs</MenuAction>
+          <void-dropdown-menu-separator />
+          <MenuAction value="uninstall" destructive disabled={disabled()} onSelect={() => askUninstall(p.app.name, p.label, p.record)}>Uninstall</MenuAction>
+        </MoreActions>
       </>
     );
   };
@@ -681,12 +681,11 @@ const AppStore: Component = () => {
                               fallback={
                                 <>
                                   <void-state color={connected(rec().name) ? 'success' : 'default'}>{connected(rec().name) ? 'Online' : 'Offline'}</void-state>
-                                  <void-button size="sm" variant="ghost" ref={voidOn('void-button', 'void-click', () => setCustomApp({ record: rec() }))} data-action="edit">
-                                    Edit
-                                  </void-button>
-                                  <void-button size="sm" variant="ghost" color="error" ref={voidOn('void-button', 'void-click', () => setPendingDelete(rec()))} data-action="delete">
-                                    Remove
-                                  </void-button>
+                                  <MoreActions name={label()}>
+                                    <MenuAction value="edit" onSelect={() => setCustomApp({ record: rec() })}>Edit</MenuAction>
+                                    <void-dropdown-menu-separator />
+                                    <MenuAction value="delete" destructive onSelect={() => setPendingDelete(rec())}>Remove</MenuAction>
+                                  </MoreActions>
                                 </>
                               }
                             >

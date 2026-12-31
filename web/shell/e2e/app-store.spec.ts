@@ -288,6 +288,7 @@ for (const theme of ['dark', 'light'] as const) {
       await page.setViewportSize({ width: 390, height: 844 });
       await shot(page, `${theme}-delisted-remote-mobile`);
 
+      await row.getByRole('button', { name: 'More actions for Beacon' }).click();
       await row.locator('[data-action="delete"]').click();
       await page.locator('[data-action="confirm-delete"]').click();
       await expect(row).toHaveCount(0);
