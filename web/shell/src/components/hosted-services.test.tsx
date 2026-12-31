@@ -105,7 +105,7 @@ describe('Hosted services in the 9-dot menu', () => {
     search('prj_00');
     const more = document.querySelector<HTMLElement>('[data-action="hosted-all"]')!;
     expect(more.textContent).toContain('See all 100 matches');
-    more.click();
+    more.dispatchEvent(new CustomEvent('void-click'));
     flush();
     expect(history.get()).toBe('/forts/home/apps?hosted=prj_00');
   });

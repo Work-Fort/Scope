@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderAtRoute } from '../test-router';
-import AppLauncher from './app-launcher';
+import AppLauncher, { FORTS_SHOWN, TILES_SHOWN } from './app-launcher';
+import { leave, loadForts, resetFortsForTests } from '../lib/forts';
+import { onOpenSettingsRequest } from '../stores/settings-request';
 import { handleShellWsMessage } from '../stores/services';
 import { clearServiceBadges, setServiceBadge } from '../stores/service-badges';
 import { flush } from 'solid-js';
@@ -161,5 +163,93 @@ describe('App launcher badges', () => {
     setServiceBadge('ghost', 5);
     flush();
     expect(document.querySelector('.app-launcher__trigger-badge')).toBeNull();
+  });
+});
+
+describe('App launcher menu', () => {
+  let dispose: () => void;
+  let history: ReturnType<typeof renderAtRoute>['history'];
+  const forts = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({ name: `f${i}`, label: `Fort ${i}`, local: false }));
+  const mount = async (fortCount: number, services: unknown[]) => {
+    vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(new Response(
+      JSON.stringify(String(url).endsWith('/api/forts') ? forts(fortCount) : { services: [service('hive', 'Hive')] }),
+    ))));
+    await loadForts();
+    setServices(services);
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose, history } = renderAtRoute('/forts/f0/hive', () => <AppLauncher />, root));
+    flush();
+  };
+  const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
+  const press = (selector: string, type = 'void-click', detail?: unknown) => {
+    document.querySelector(selector)!.dispatchEvent(new CustomEvent(type, { detail }));
+    flush();
+  };
+  const isOpen = () => (document.querySelector('void-popover') as HTMLElement & { open: boolean }).open;
+
+  afterEach(() => {
+    dispose();
+    setServices([]);
+    resetFortsForTests();
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('opens another fort in one click and says how each one is', async () => {
+    const to = vi.spyOn(leave, 'to').mockImplementation(() => {});
+    await mount(3, [service('hive', 'Hive')]);
+    press('void-popover', 'void-open');
+    expect(all('.app-launcher__other-fort-name').map((e) => e.textContent)).toEqual(['Fort 1', 'Fort 2']);
+    await vi.waitFor(() => expect(document.querySelector('[data-other-fort="f1"]')!.textContent).toContain('Connected'));
+    document.querySelector<HTMLElement>('[data-other-fort="f1"]')!.click();
+    flush();
+    expect(to).toHaveBeenCalledWith('/forts/f1');
+    await vi.waitFor(() => expect(isOpen()).toBe(false));
+  });
+
+  it('stays short with 1,000 forts and 1,000 apps, and asks only the forts it shows', async () => {
+    await mount(1000, Array.from({ length: 1000 }, (_, i) => service(`app${i}`, `App ${i}`)));
+    vi.mocked(fetch).mockClear();
+    press('void-popover', 'void-open');
+    expect(all('.app-launcher__other-fort')).toHaveLength(FORTS_SHOWN);
+    expect(fetch).toHaveBeenCalledTimes(FORTS_SHOWN);
+    expect(all('.app-launcher__tile')).toHaveLength(TILES_SHOWN);
+    expect(document.querySelector('[data-action="apps-all"]')!.textContent).toContain('See all 1000 apps');
+    press('.app-launcher void-input', 'void-input', { value: 'app 777' });
+    expect(all('.app-launcher__tile').map((t) => t.dataset.service)).toEqual(['app777']);
+    press('.app-launcher void-input', 'void-input', { value: 'zzz' });
+    expect(document.querySelector('.app-launcher__empty')?.textContent).toBe('No app or project matches');
+  });
+
+  it('opens the App Store, Storage and Service status, and closes', async () => {
+    await mount(1, [service('hive', 'Hive')]);
+    for (const [action, page] of [['app-store', 'apps'], ['storage', 'storage'], ['status', 'status']]) {
+      press('void-popover', 'void-open');
+      expect(isOpen()).toBe(true);
+      press(`[data-action="${action}"]`);
+      await vi.waitFor(() => expect(history.get()).toBe(`/forts/f0/${page}`));
+      await vi.waitFor(() => expect(isOpen()).toBe(false));
+    }
+  });
+
+  it('has bordered buttons, at most 4 on a line, with the apps and in the list of forts', async () => {
+    await mount(2, [service('hive', 'Hive')]);
+    const check = () => {
+      expect(all('.app-launcher void-button').length).toBeGreaterThan(1);
+      for (const b of all('.app-launcher void-button')) expect(b.getAttribute('variant')).toBe('outline');
+      expect(document.querySelector('.app-launcher__footer')!.children.length).toBeLessThanOrEqual(4);
+    };
+    check();
+    document.querySelector<HTMLElement>('[data-action="forts"]')!.click();
+    flush();
+    check();
+    const tabs: string[] = [];
+    const stop = onOpenSettingsRequest((tab) => tabs.push(tab));
+    press('[data-action="manage-forts"]');
+    stop();
+    expect(tabs).toEqual(['forts']);
   });
 });

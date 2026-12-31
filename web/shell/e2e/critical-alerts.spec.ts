@@ -59,9 +59,10 @@ test('an alert stays until it is dismissed, also after the bell was opened', asy
   await expect(alerts(page)).toHaveCount(1);
   await expect(alerts(page)).toContainText('Approval link expires');
 
-  // Opening the bell marks everything else read.
+  // Opening the bell reads nothing, and "Mark all read" isn't for a critical one.
   await page.locator('.notification-bell').click();
   await expect(page.locator('.notification-dropdown')).toBeVisible();
+  await expect(page.locator('[data-action="mark-all-read"]')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(alerts(page)).toHaveCount(1);
   await expect(page.locator('.notification-badge')).toHaveText('1');

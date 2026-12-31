@@ -1,12 +1,17 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flush } from 'solid-js';
 import { renderAtRoute } from '../test-router';
 import NotificationBell from './notification-bell';
 import {
   addNotification,
   notificationPanelOpen,
   notifications,
+  notificationPrefs,
   openNotificationPanel,
+  setBellFort,
+  setNotificationsMuted,
 } from '../stores/notifications';
+import { onOpenSettingsRequest } from '../stores/settings-request';
 import { clearPendingDeepLink } from '../lib/deep-link';
 
 function mount(path: string) {
@@ -105,5 +110,84 @@ describe('NotificationBell', () => {
       dispose();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Notification panel actions', () => {
+  let root: HTMLElement;
+  let dispose: () => void;
+  const fetchMock = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(new Response('{}')));
+  const note = (id: number, extra: object = {}) => addNotification({
+    id, service: 'chat', title: `n${id}`, urgency: 'active', route: `/chat?channel=ops&seq=${id}`,
+    read: false, created_at: '2026-12-14T00:00:00Z', ...extra,
+  });
+  const press = (selector: string, type = 'void-click') => {
+    root.querySelector(selector)!.dispatchEvent(new CustomEvent(type));
+    flush();
+  };
+  const isRead = (id: number) => notifications().find((n) => n.id === id)!.read;
+
+  beforeEach(() => {
+    // Another fort's bell starts empty.
+    setBellFort('first');
+    setBellFort(`fort-${Math.random()}`);
+    fetchMock.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+    note(11);
+    note(12);
+    note(13, { urgency: 'critical' });
+    ({ root, dispose } = mount('/forts/home/chat'));
+  });
+  afterEach(() => {
+    dispose();
+    setNotificationsMuted(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps notifications unread when the panel opens', () => {
+    press('void-popover', 'void-open');
+    expect(notificationPanelOpen()).toBe(true);
+    expect(root.querySelectorAll('.notification-item--unread')).toHaveLength(3);
+    expect(fetchMock).not.toHaveBeenCalled();
+    press('void-popover', 'void-close');
+    expect(notificationPanelOpen()).toBe(false);
+  });
+
+  it('dismisses one notification and leaves the others', () => {
+    press('[data-notification="11"] .notification-item__dismiss');
+    expect([11, 12, 13].map(isRead)).toEqual([true, false, false]);
+    expect(root.querySelector('[data-notification="11"] .notification-item__dismiss')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith('/api/notifications/11/read', { method: 'POST' });
+  });
+
+  it('marks all read except critical ones, and then has nothing left to offer', () => {
+    press('[data-action="mark-all-read"]');
+    expect([11, 12, 13].map(isRead)).toEqual([true, true, false]);
+    expect(root.querySelector('[data-action="mark-all-read"]')).toBeNull();
+  });
+
+  it('opens the notification settings and mutes', () => {
+    const tabs: string[] = [];
+    const stop = onOpenSettingsRequest((tab) => tabs.push(tab));
+    openNotificationPanel();
+    press('[data-action="notification-settings"]');
+    stop();
+    expect(tabs).toEqual(['notifications']);
+    expect(notificationPanelOpen()).toBe(false);
+    root.querySelector('.notification-controls void-switch')!
+      .dispatchEvent(new CustomEvent('void-change', { detail: { checked: true } }));
+    flush();
+    expect(notificationPrefs().muted).toBe(true);
+    expect(root.querySelector('.notification-dropdown__header void-badge')?.textContent).toContain('Muted');
+  });
+
+  it('has bordered text buttons, named icon buttons and at most 4 controls in the header', () => {
+    const buttons = [...root.querySelectorAll('.notification-dropdown void-button')];
+    expect(buttons.length).toBeGreaterThan(3);
+    for (const b of buttons) {
+      if (b.textContent?.trim()) expect(b.getAttribute('variant')).toBe('outline');
+      else expect(b.getAttribute('aria-label')).toBeTruthy();
+    }
+    expect(root.querySelectorAll('.notification-dropdown__header void-button').length).toBeLessThanOrEqual(4);
   });
 });

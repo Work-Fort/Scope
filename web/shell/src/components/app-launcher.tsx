@@ -5,9 +5,10 @@ import { closeNotificationPanel } from '../stores/notifications';
 import { canOpen, findHosted, groupByProject, isHosted, loadProjectNames, matchesWords, openHosted, opensIn, projectName } from '../lib/hosted-services';
 import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
 import ExternalLinkIcon from './external-link-icon';
+import FortButton, { FortInitial } from './fort-button';
 import FortList from './fort-list';
 import ServiceIcon from './service-icon';
-import { fortLabel } from '../lib/forts';
+import { FORT_STATE_TEXT, checkForts, fortLabel, fortState, forts, requestFort, unsavedWork } from '../lib/forts';
 import { services } from '../stores/services';
 import { closeSidebar } from '../stores/theme';
 import { voidOn } from '../lib/void-events';
@@ -15,6 +16,12 @@ import { formatBadgeCount, serviceBadge, totalServiceBadges } from '../stores/se
 
 /** Hosted services shown at once, searched or not: the menu never scrolls through hundreds. */
 const HOSTED_SHOWN = 6;
+/** App tiles shown at once; the search and the App Store have the rest. */
+export const TILES_SHOWN = 24;
+/** From more apps than this on, the menu has a search field. */
+export const APP_SEARCH_MIN = 12;
+/** Other forts that open right from the menu; the list has all of them. */
+export const FORTS_SHOWN = 3;
 
 const AppLauncher: Component = () => {
   const navigate = useNavigate();
@@ -24,6 +31,7 @@ const AppLauncher: Component = () => {
   /** The list of forts is in place of the apps. */
   const [showForts, setShowForts] = createSignal(false);
   let fortRow: HTMLButtonElement | undefined;
+  let menu: HTMLDivElement | undefined;
   const closeForts = () => {
     setShowForts(false);
     // Back where the user came from, once it is there again.
@@ -39,9 +47,11 @@ const AppLauncher: Component = () => {
   // The fort's own apps are tiles; projects' hosted services are listed below.
   const hosted = createMemo(() => appServices().filter(isHosted));
   const [query, setQuery] = createSignal('');
-  const searching = () => hosted().length > 0 && query().trim() !== '';
+  const searchable = () => hosted().length > 0 || appServices().length > APP_SEARCH_MIN;
+  const searching = () => searchable() && query().trim() !== '';
   const tiles = createMemo(() =>
     appServices().filter((s) => !isHosted(s) && (!searching() || matchesWords(query().trim(), [s.label, s.name]))));
+  const otherForts = createMemo(() => forts().filter((f) => f.name !== params.fort).slice(0, FORTS_SHOWN));
   const nameOf = (id: string) => projectName(params.fort, id);
   const found = createMemo(() => findHosted(hosted(), searching() ? query().trim() : '', nameOf));
   const groups = createMemo(() => groupByProject(found().slice(0, HOSTED_SHOWN), nameOf));
@@ -69,6 +79,8 @@ const AppLauncher: Component = () => {
     closeSidebar();
     closeNotificationPanel();
     if (hosted().length > 0) void loadProjectNames(params.fort);
+    // Only the ones it shows.
+    void checkForts(otherForts());
   };
 
   const handleClose = () => {
@@ -92,6 +104,13 @@ const AppLauncher: Component = () => {
     // First, while the click still counts for the browser.
     void openHosted(params.fort, svc);
     onFlush(() => setOpen(false));
+  };
+
+  const handleSelectFort = (fort: string) => {
+    // The menu's own search field is nothing to lose.
+    const unsaved = unsavedWork(menu);
+    onFlush(() => setOpen(false));
+    requestFort(fort, undefined, unsaved);
   };
 
   const handleAppStoreClick = () => {
@@ -155,21 +174,24 @@ const AppLauncher: Component = () => {
       </void-popover-trigger>
 
       <void-popover-content class="app-launcher">
+        <div class="app-launcher__menu" ref={(el) => (menu = el)}>
         <Show when={!showForts()} fallback={<FortList current={params.fort} onBack={closeForts} onDone={() => setOpen(false)} />}>
-        <button
-          type="button"
-          class="app-launcher__fort"
-          data-action="forts"
-          aria-label={`Fort: ${fortLabel(params.fort)}. Switch fort`}
-          ref={(el) => (fortRow = el)}
-          onClick={() => setShowForts(true)}
-        >
-          <span class="app-launcher__fort-kind">Fort</span>
-          <span class="app-launcher__fort-name" title={fortLabel(params.fort)}>{fortLabel(params.fort)}</span>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="6 3.5 10.5 8 6 12.5" />
-          </svg>
-        </button>
+        <FortButton fort={params.fort} ref={(el) => (fortRow = el)} onOpen={() => setShowForts(true)} />
+        <Show when={otherForts().length > 0}>
+          <div class="app-launcher__forts" role="group" aria-label="Forts">
+            <For each={otherForts()} keyed={(f) => f.name}>
+              {(f) => (
+                <button type="button" class="app-launcher__other-fort" data-other-fort={f().name} onClick={() => handleSelectFort(f().name)}>
+                  <FortInitial label={fortLabel(f().name)} />
+                  <span class="app-launcher__other-fort-name" title={fortLabel(f().name)}>{fortLabel(f().name)}</span>
+                  <span class={['fort-list__state', { 'fort-list__state--down': fortState(f().name) === 'unreachable' }]}>
+                    {FORT_STATE_TEXT[fortState(f().name)]}
+                  </span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <div class="app-launcher__header">
           <span class="app-launcher__title">{brandLabel()} Apps</span>
           <Show when={appServices().length > 0}>
@@ -179,7 +201,7 @@ const AppLauncher: Component = () => {
           </Show>
         </div>
 
-        <Show when={hosted().length > 0}>
+        <Show when={searchable()}>
           <div class="app-launcher__search">
             <void-input
               type="search"
@@ -192,13 +214,14 @@ const AppLauncher: Component = () => {
           </div>
         </Show>
 
+        <div class="app-launcher__body">
         <Show
           when={appServices().length > 0}
           fallback={<div class="app-launcher__empty">No apps available</div>}
         >
           <Show when={tiles().length > 0}>
           <div class="app-launcher__grid">
-            <For each={tiles()}>
+            <For each={tiles().slice(0, TILES_SHOWN)}>
               {(svc) => (
                 <button
                   type="button"
@@ -229,6 +252,14 @@ const AppLauncher: Component = () => {
             </For>
           </div>
           </Show>
+          <Show when={tiles().length > TILES_SHOWN}>
+            <void-button class="app-launcher__all" size="sm" variant="outline" data-action="apps-all" ref={voidOn('void-button', 'void-click', handleAppStoreClick)}>
+              {`See all ${appServices().length - hosted().length} apps`}
+            </void-button>
+          </Show>
+          <Show when={hosted().length === 0 && searching() && tiles().length === 0}>
+            <div class="app-launcher__empty" aria-live="polite">No app or project matches</div>
+          </Show>
           <Show when={hosted().length > 0}>
             <div class="app-launcher__hosted" role="group" aria-label="Hosted services">
               <For each={groups()} keyed={(g) => g.id}>
@@ -258,47 +289,29 @@ const AppLauncher: Component = () => {
                 <div class="app-launcher__empty" aria-live="polite">No app or project matches</div>
               </Show>
               <Show when={found().length > HOSTED_SHOWN}>
-                <button type="button" class="app-launcher__footer-btn" data-action="hosted-all" onClick={handleSeeAll}>
-                  <span>{searching() ? `See all ${found().length} matches` : `See all ${found().length} hosted services`}</span>
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="6 3.5 10.5 8 6 12.5" />
-                  </svg>
-                </button>
+                <void-button class="app-launcher__all" size="sm" variant="outline" data-action="hosted-all" ref={voidOn('void-button', 'void-click', handleSeeAll)}>
+                  {searching() ? `See all ${found().length} matches` : `See all ${found().length} hosted services`}
+                </void-button>
               </Show>
             </div>
           </Show>
         </Show>
 
+        </div>
+
         <div class="app-launcher__footer">
-          <button
-            type="button"
-            class="app-launcher__footer-btn"
-            onClick={handleAppStoreClick}
-            data-action="app-store"
-          >
-            <span>App Store · Manage apps</span>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="6 3.5 10.5 8 6 12.5" />
-            </svg>
-          </button>
-          <button type="button" class="app-launcher__footer-btn" onClick={handleStorageClick} data-action="storage">
-            <span>Storage</span>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="6 3.5 10.5 8 6 12.5" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="app-launcher__footer-btn"
-            onClick={handleStatusClick}
-          >
-            <span>Service status</span>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="6 3.5 10.5 8 6 12.5" />
-            </svg>
-          </button>
+          <void-button size="sm" variant="outline" data-action="app-store" ref={voidOn('void-button', 'void-click', handleAppStoreClick)}>
+            App Store · Manage apps
+          </void-button>
+          <void-button size="sm" variant="outline" data-action="storage" ref={voidOn('void-button', 'void-click', handleStorageClick)}>
+            Storage
+          </void-button>
+          <void-button size="sm" variant="outline" data-action="status" ref={voidOn('void-button', 'void-click', handleStatusClick)}>
+            Service status
+          </void-button>
         </div>
         </Show>
+        </div>
       </void-popover-content>
     </void-popover>
   );
