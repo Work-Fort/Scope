@@ -74,7 +74,8 @@ request ID `certificate-renewal`, and can say nothing else about it. Then:
 | The key was asked, and no certificate is on disk | Nothing: `outcome_unknown`, until the issuer has ended the operation. Then the user can start a new one |
 | The app was closed after a signature | Asks the issuer, checks the pins and the saved certificates again, and goes on with the next entry |
 | The answer to the delivery got lost | Reads the status. If nothing arrived, it sends the same certificates again |
-| The issuer installed only some (`partial_install`) | Sends the same certificates again, then `retry-install`. The key isn't used |
+| The upload of a certificate failed (`partial_install`) | Sends the same certificates again, then `retry-install`. The key isn't used |
+| Nothing: all are uploaded, and the CAs pick them up within about 10 minutes (`installing`) | Reads the status, and sends nothing |
 
 Status words for the page, besides those of every request: `pending` (unfinished), `installing` (the issuer has everything),
 `partial_install`. Only `completed` means that the issuer has seen every certificate in use.
