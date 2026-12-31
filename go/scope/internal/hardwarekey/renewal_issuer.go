@@ -143,9 +143,9 @@ func ReadRenewalIssuers(text []byte) ([]RenewalIssuer, error) {
 // whose they are, the keys that may sign, and the keys that get a certificate. replaces:
 // the app has other pins now, and all of them go.
 func ReviewRenewalIssuers(title string, issuers []RenewalIssuer, replaces bool) Review {
-	r := Review{Title: title, Intro: "These pins will be added for CA certificate renewal."}
+	r := Review{Title: title, Intro: "WorkFort has no pins yet. These will be added."}
 	if replaces {
-		r.Intro = "These pins replace the ones the WorkFort application uses now."
+		r.Intro = "These pins replace all the pins WorkFort uses now."
 	}
 	for n, i := range issuers {
 		r.Lines = append(r.Lines, Line{Name: "Issuer", Value: visible(i.Issuer), Apart: n > 0}, Line{Name: "Fort", Value: visible(i.Fort)})

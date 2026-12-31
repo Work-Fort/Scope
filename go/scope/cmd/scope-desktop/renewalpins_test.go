@@ -208,7 +208,7 @@ func TestRenewalPinImportRequiresNativeConfirm(t *testing.T) {
 	if _, err := a.choose(before); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.asked) != 1 || a.asked[0].Intro != "These pins will be added for CA certificate renewal." {
+	if len(a.asked) != 1 || a.asked[0].Intro != "WorkFort has no pins yet. These will be added." {
 		t.Errorf("without earlier pins: %+v", a.asked)
 	}
 	path := filepath.Join(config, renewalSettings)
@@ -254,7 +254,7 @@ func TestRenewalPinImportRequiresNativeConfirm(t *testing.T) {
 		{Name: "Hardware key", Value: "Spare"}, {Name: "Fingerprint", Value: sha(next.Keys[0].PublicKey), Code: true},
 		{Name: "Certificate for", Value: "online"}, {Name: "Fingerprint", Value: sha(next.Profiles[0].SubjectPublicKey), Code: true},
 	}
-	if len(a.asked) != 1 || !slices.Equal(a.asked[0].Lines, want) || a.asked[0].Intro != "These pins replace the ones the WorkFort application uses now." {
+	if len(a.asked) != 1 || !slices.Equal(a.asked[0].Lines, want) || a.asked[0].Intro != "These pins replace all the pins WorkFort uses now." {
 		t.Errorf("shown: %+v", a.asked)
 	}
 
