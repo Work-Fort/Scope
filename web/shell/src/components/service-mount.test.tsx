@@ -66,6 +66,48 @@ describe('ServiceMount', () => {
     expect(mod.unmount).toHaveBeenCalledWith(container);
   });
 
+  it('names the app while its remote loads, and clears that once it is there', async () => {
+    const mod = fakeModule();
+    let arrive!: (m: ServiceModule) => void;
+    vi.mocked(loadServiceModule).mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
+    start();
+    await vi.waitFor(() => expect(document.querySelector('.loading-view__text')?.textContent).toBe('Loading Chat…'));
+    arrive(mod);
+    await vi.waitFor(() => expect(document.body.textContent).toContain('remote'));
+    expect(document.querySelector('[data-loading-view]')).toBeNull();
+  });
+
+  it('shows the next app as loading, not the last one as if frozen, and mounts it', async () => {
+    const chat = fakeModule();
+    const next: ServiceModule = {
+      ...fakeModule(),
+      mount: vi.fn((el: HTMLElement) => el.append('drive page')),
+      manifest: { name: 'drive', label: 'Drive', route: '/drive', display: 'nav' },
+    };
+    let arrive!: (m: ServiceModule) => void;
+    vi.mocked(loadServiceModule).mockImplementation((name) =>
+      name === 'chat' ? Promise.resolve(chat) : new Promise((resolve) => { arrive = resolve; }));
+    const [svc, setSvc] = createSignal({ name: 'chat', label: 'Chat' });
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute(
+      '/forts/home/chat',
+      () => <ServiceMount name={svc().name} label={svc().label} connected />,
+      root,
+    ));
+    await vi.waitFor(() => expect(root.textContent).toContain('remote'));
+
+    setSvc({ name: 'drive', label: 'Drive' });
+    flush();
+    await vi.waitFor(() => expect(root.querySelector('.loading-view__text')?.textContent).toBe('Loading Drive…'));
+    expect(root.textContent).not.toContain('remote');
+
+    arrive(next);
+    await vi.waitFor(() => expect(root.textContent).toBe('drive page'));
+    expect(chat.unmount).toHaveBeenCalledTimes(1);
+    expect(next.mount).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the unavailable fallback when the remote fails to load', async () => {
     vi.mocked(loadServiceModule).mockRejectedValue(new Error('offline'));
     start();

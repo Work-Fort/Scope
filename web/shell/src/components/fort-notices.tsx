@@ -277,7 +277,7 @@ const Usage: Component<{ setting: Setting<Telemetry> }> = (props) => (
                         text="What gets sent"
                         name="preview"
                         title="What gets sent"
-                        note={s().previewIsExample ? 'Example values — nothing is sent while this is off.' : 'Live preview of your next report.'}
+                        note={s().previewIsExample ? 'Example values. Nothing is sent while this is off.' : 'Live preview of your next report.'}
                         report={report()}
                       />
                     )}
@@ -349,7 +349,7 @@ export const FortNoticeSetup: Component<{ fort: string; onDone: () => void }> = 
   const saving = () => notices.updates.saving() || notices.usage.saving();
   createEffect(() => settled() && !usable(), (skip) => { if (skip) props.onDone(); });
   return (
-    <Show when={settled() && usable()} fallback={<FortLoading />}>
+    <Show when={settled() && usable()} fallback={<FortLoading fort={props.fort} />}>
       <div class="fort-notices fort-notices--setup" data-fort-notice-setup>
         <h1>Before you start</h1>
         <p>

@@ -174,7 +174,7 @@ describe('local stack update store', () => {
   });
 
   it('formats versions and changes', () => {
-    expect(store.versionText(null)).toBe('—');
+    expect(store.versionText(null)).toBe('Not available');
     expect(store.versionText({ version: null, digest: 'sha256:2c51bad761e88cac4904' })).toBe('sha256:2c51bad7');
     const [, , hive] = stackUpdates().components;
     expect(store.changeText(hive)).toBe('Hive v0.41.0 → v0.42.0');

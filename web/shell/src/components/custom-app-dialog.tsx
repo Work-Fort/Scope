@@ -190,7 +190,7 @@ const CustomAppDialog: Component<Props> = (props) => {
                   </div>
                   <div>
                     <dt>Status code</dt>
-                    <dd data-probe="status_code">{r().status_code ?? '—'}</dd>
+                    <dd data-probe="status_code">{r().status_code ?? 'Not available'}</dd>
                   </div>
                   <Show when={r().connected}>
                     <div>

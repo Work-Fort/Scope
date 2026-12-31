@@ -12,7 +12,7 @@ import AppUpdateSettings from './app-update-settings';
 export type Runtime = 'Desktop' | 'Android' | 'Web';
 export type LoadState = 'no-ui' | 'not-loaded' | 'loaded' | 'update-pending';
 
-const NONE = '—';
+const NONE = 'Not available';
 const HASH_CHARS = 12;
 const FEEDBACK_MS = 2000;
 
@@ -47,7 +47,7 @@ const LOAD_COLORS: Record<LoadState, 'default' | 'success' | 'warning'> = {
 const shortHash = (hash: string) => hash.slice(0, HASH_CHARS);
 const clean = (s?: string) => s?.trim() || undefined;
 
-/** `v0.83.0 · 3f9a1c2b7d4e` style summary of a build, or `—`. */
+/** `v0.83.0 · 3f9a1c2b7d4e` style summary of a build, or `Not available`. */
 function buildText(info: { version?: string; ui_hash?: string }, full = false): string {
   const version = clean(info.version);
   const hash = clean(info.ui_hash);
