@@ -84,7 +84,7 @@ func (n *newBrowser) create() (err error) {
 // serve starts the server of one window.
 func (n *newBrowser) serve() (*loopback.Server, error) {
 	s := &browserSetup{grants: n.app.browsers.isolated.Grants, now: time.Now, theme: n.app.host.Theme,
-		created: n.app.bridge.Rescan, close: n.close}
+		adding: n.app.beforeNewBrowser, created: n.app.bridge.Rescan, close: n.close}
 	return loopback.StartApproval(loopback.ApprovalPage(n.app.web, newBrowserPage), s.invoke, newBrowserCommands...)
 }
 
@@ -105,9 +105,11 @@ func (n *newBrowser) close() {
 
 // browserSetup answers one setup window, which makes one browser at most.
 type browserSetup struct {
-	grants  *browserbridge.Grants
-	now     func() time.Time
-	theme   func(context.Context) string
+	grants *browserbridge.Grants
+	now    func() time.Time
+	theme  func(context.Context) string
+	// adding is called before the browser is made, which its error prevents.
+	adding  func() error
 	created func()
 	close   func()
 
@@ -148,6 +150,9 @@ func (s *browserSetup) create(ctx context.Context, args json.RawMessage) error {
 	defer s.mu.Unlock()
 	if s.done {
 		return errors.New("this window has made its browser")
+	}
+	if err := s.adding(); err != nil {
+		return err
 	}
 	if _, err := s.grants.Create(ctx, grant); err != nil {
 		return err

@@ -372,7 +372,7 @@ func TestTrayTexts(t *testing.T) {
 			t.Errorf("got %q, want %q", got, c.want)
 		}
 	}
-	if TraySummary(Status{Enabled: true}) != "Device bridge: no phone attached" || TraySummary(Status{}) != "Device bridge: off" {
+	if TraySummary(Status{Enabled: true}) != "Phone & serial sharing: no phone attached" || TraySummary(Status{}) != "Phone & serial sharing: off" {
 		t.Error("wrong summary")
 	}
 }

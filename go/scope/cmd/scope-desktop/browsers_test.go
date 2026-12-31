@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -919,6 +920,45 @@ func TestGrantsAsDevices(t *testing.T) {
 	if _, err := b.Open(t.Context(), devicebridge.BrowserLocalID("tab_x")); !errors.Is(err, devicebridge.ErrNotAttached) {
 		t.Error(err)
 	}
+}
+
+// Settings tells isolated browsers apart by a number that stays with each.
+func TestIsolatedBrowsersHaveNumbers(t *testing.T) {
+	data := t.TempDir()
+	start := func() *browsers {
+		return newBrowsers(t.Context(), data, browserbridge.Launcher{Binary: filepath.Join(t.TempDir(), "missing"), Dir: filepath.Join(t.TempDir(), "sessions")}, nil)
+	}
+	b := start()
+	add := func() string {
+		t.Helper()
+		g, err := b.isolated.Grants.Create(t.Context(), browserbridge.NewGrant{Origins: []string{shop}, Control: browserbridge.UntilRevoked()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.ID
+	}
+	check := func(want map[string]string) {
+		t.Helper()
+		got := map[string]string{}
+		devices, _ := b.List()
+		for _, d := range devices {
+			got[d.Serial] = d.Label
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+	}
+	first, second, third := add(), add(), add()
+	check(map[string]string{first: "Isolated browser 1", second: "Isolated browser 2", third: "Isolated browser 3"})
+	if err := b.isolated.Revoke(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	b.close()
+	b = start()
+	defer func() { b.close() }()
+	check(map[string]string{second: "Isolated browser 2", third: "Isolated browser 3"})
+	fourth := add()
+	check(map[string]string{fourth: "Isolated browser 1", second: "Isolated browser 2", third: "Isolated browser 3"})
 }
 
 func TestRegisterHost(t *testing.T) {

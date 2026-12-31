@@ -39,13 +39,15 @@ type sharedTabs struct {
 	// changed: what waits for the user may be another. It is called without a lock, also
 	// during an event of a bridge, so it must not wait for anything.
 	changed func()
+	// adding is called before a new tab is listed, under the same conditions.
+	adding func()
 
 	mu   sync.Mutex
 	byID map[string]*sharedTab
 }
 
 func newSharedTabs(generationsPath string, lessee func(string) string) *sharedTabs {
-	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, changed: func() {}, byID: map[string]*sharedTab{}}
+	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, changed: func() {}, adding: func() {}, byID: map[string]*sharedTab{}}
 }
 
 // sharedTab is one share, from the user's click until its end.
@@ -143,6 +145,7 @@ func (x *extension) stream(generation uint64) *tabStream {
 func (x *extension) Shared(m nativemessaging.Share) {
 	t := &sharedTab{id: "tab_" + rand.Text(), shareID: m.ShareID, bridge: x.bridge, files: map[string]tabFile{},
 		policy: nativemessaging.Policy{Capabilities: slices.Clone(tabCapabilities), ApprovedOrigins: []string{m.TargetOrigin}}}
+	x.tabs.adding()
 	x.mu.Lock()
 	x.tab = t
 	x.mu.Unlock()

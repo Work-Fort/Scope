@@ -125,9 +125,9 @@ func TrayPhoneLabel(d DeviceStatus) string {
 // TraySummary is the tray menu's line while it lists no phones.
 func TraySummary(s Status) string {
 	if s.Enabled {
-		return "Device bridge: no phone attached"
+		return "Phone & serial sharing: no phone attached"
 	}
-	return "Device bridge: off"
+	return "Phone & serial sharing: off"
 }
 
 // phoneError is why a phone can't be used.

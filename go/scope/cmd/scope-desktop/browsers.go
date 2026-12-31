@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -44,7 +45,7 @@ const (
 	grantsFile      = "browser-grants.json"
 	generationsFile = "browser-generation"
 
-	isolatedLabel = "Isolated browser"
+	isolatedLabel = "Isolated browser" // and its number
 	tabLabel      = "Shared browser tab"
 
 	// attachGrace is how long a stream's open waits to say why no browser starts. It is
@@ -114,7 +115,7 @@ func (b *browsers) List() ([]devicebridge.LocalDevice, error) {
 	}
 	for _, g := range b.isolated.Grants.List() {
 		if g.Control.Active(time.Now()) {
-			out = append(out, browserDevice(g.ID, isolatedLabel, g.Control.Term == browserbridge.TermSession))
+			out = append(out, browserDevice(g.ID, fmt.Sprintf("%s %d", isolatedLabel, g.Number), g.Control.Term == browserbridge.TermSession))
 		}
 	}
 	return out, nil
