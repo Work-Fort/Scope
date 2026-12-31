@@ -37,6 +37,19 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
+ * For the notification streams. A redirect between HTTPS and plain HTTP is never followed: the
+ * network security config allows both, and the user agreed to plain HTTP for one fort only.
+ */
+internal fun notificationStreamClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(30, TimeUnit.SECONDS)
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .writeTimeout(30, TimeUnit.SECONDS)
+    .pingInterval(60, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(true)
+    .followSslRedirects(false)
+    .build()
+
+/**
  * Foreground service that maintains a persistent Sharkfin `/notifications/subscribe`
  * WebSocket across Android Doze and high-latency/intermittent VPN+Starlink links,
  * plus one stream per other discovered fort service that advertises a
@@ -102,15 +115,7 @@ class SharkfinNotificationService : Service() {
     private val criticalCheck = Runnable { remindCritical() }
     private val openHeartbeat = Runnable { handleDozeHeartbeat() }
 
-    private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .pingInterval(60, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
-    }
+    private val client: OkHttpClient by lazy { notificationStreamClient() }
 
     /** Main-thread only. Sharkfin's stream is keyed [FortNotificationStreams.SHARKFIN]. */
     private val streams = LinkedHashMap<String, Stream>()
