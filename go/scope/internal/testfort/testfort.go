@@ -37,6 +37,12 @@ type Seen struct {
 	Leaked bool
 }
 
+// MediaSeen is a request for signed media, with its Sec- headers.
+type MediaSeen struct {
+	Path, Bearer, Cookie string
+	Fetch                map[string]string
+}
+
 const Cookie = "better-auth.session_token="
 
 type Fort struct {
@@ -50,6 +56,7 @@ type Fort struct {
 	cookies   map[string]bool
 	refresh   map[string]bool
 	requests  []Seen
+	media     []MediaSeen
 	paths     []string // see Asked
 	streams   map[*stream]bool
 	origins   []string
@@ -369,6 +376,26 @@ func New(t *testing.T) *Fort {
 	mux.HandleFunc("GET /sf/api/v1/moved", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://storage.example/f?sig=1", http.StatusFound)
 	})
+	// Signed media: the page of a file, whose sandbox lets scripts run in a frame that
+	// asked for them, and never in a page of its own.
+	mux.HandleFunc("GET /sf/media/", func(w http.ResponseWriter, r *http.Request) {
+		s := MediaSeen{Path: r.URL.RequestURI(), Bearer: r.Header.Get("Authorization"), Cookie: r.Header.Get("Cookie"), Fetch: map[string]string{}}
+		for name, values := range r.Header {
+			if strings.HasPrefix(name, "Sec-") {
+				s.Fetch[name] = strings.Join(values, ",")
+			}
+		}
+		f.mu.Lock()
+		f.media = append(f.media, s)
+		f.mu.Unlock()
+		policy := "sandbox"
+		if r.URL.Query().Get("interactive") == "1" && s.Fetch["Sec-Fetch-Dest"] == "iframe" {
+			policy = "sandbox allow-scripts"
+		}
+		w.Header().Set("Content-Security-Policy", policy+"; default-src 'none'")
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, "<p>preview")
+	})
 	mux.HandleFunc("/sf/", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		seen := string(body)
@@ -484,6 +511,15 @@ func (f *Fort) Take() (out []Seen) {
 		}
 	}
 	f.requests = nil
+	return out
+}
+
+// TakeMedia returns the requests for signed media since the last call.
+func (f *Fort) TakeMedia() []MediaSeen {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.media
+	f.media = nil
 	return out
 }
 
