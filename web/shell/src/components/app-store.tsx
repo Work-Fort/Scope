@@ -462,8 +462,10 @@ const AppStore: Component = () => {
   // --- On a phone the sections are a row that scrolls sideways: the current one stays in view ---
   // Voidable does this with `scroll-initial-target`, which WebKit doesn't have.
   let sections: HTMLElement | undefined;
-  const revealSection = () =>
+  const revealSection = () => {
+    // No return value: newer browsers give a promise, which an effect would take for its cleanup.
     sections?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  };
   /** Counts and web fonts that arrive later make the links wider, and Sources itself comes later. */
   const sectionSizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(revealSection);
   onCleanup(() => sectionSizes?.disconnect());
