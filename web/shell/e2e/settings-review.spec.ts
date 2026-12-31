@@ -2,7 +2,8 @@
 /**
  * Settings in the desktop app with several forts, a shared phone and a Local
  * WorkFort: every button with a word has a border and the normal height, no line
- * has more than four controls, and the groups are as wide as the line under the tabs.
+ * has more than four controls, the groups are as wide as the line under the tabs,
+ * and the scroll bar is thin and beside them.
  *
  * `SETTINGS_REVIEW_SHOTS=<dir>` saves each tab at 1440x900 in both colour schemes, and General on a phone.
  */
@@ -27,6 +28,8 @@ const BRIDGE = {
       local_id: 'usb:A', kind: 'adb', serial: 'A', label: 'Pixel 5', device_id: 'rdev_A', streaming: false, last_error: null, busy: false,
       lease: { lease_id: 'l1', lessee: 'hive', vm_id: 'vm-0', lent_by: 'kazw', expires_at: '2099-01-01T00:00:00Z' },
     },
+    { local_id: 'serial:S', kind: 'serial', serial: 'S', label: 'CP2102 (ttyUSB0)', device_id: 'rdev_S', streaming: false, last_error: null, busy: false },
+    { local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_B', streaming: false, last_error: null, busy: false },
   ],
 };
 const POLICY = { capabilities: ['workfort.policy.v1'], capability_base_paths: { 'workfort.policy.v1': '/v1/policy' } };
@@ -51,6 +54,8 @@ const FORT_API: Record<string, unknown> = {
       { kind: 'team', id: 'team-0', created_by: 'kazw' },
     ],
   },
+  '/hive/v1/me/devices/serial/S/grants': { owner: 'kazw', kind: 'serial', serial: 'S', grants: [{ kind: 'agent', id: 'agent-1', created_by: 'kazw' }] },
+  '/hive/v1/me/devices/browser/bgr_1/grants': { owner: 'kazw', kind: 'browser', serial: 'bgr_1' },
 };
 
 // Headless Chromium hides scrollbars, and with them the space they take from the groups.
@@ -74,7 +79,7 @@ async function openSettings(page: Page, scheme: 'dark' | 'light', down = ''): Pr
   await page.addInitScript(
     ([updates, bridge, unreachable]) => {
       const w = window as any;
-      w.__WORKFORT_HOST__.capabilities.push('switch_fort', 'add_fort', 'rename_fort', 'remove_fort', 'check_fort');
+      w.__WORKFORT_HOST__.capabilities.push('switch_fort', 'add_fort', 'rename_fort', 'remove_fort', 'check_fort', 'new_browser_open');
       Object.assign(w.__host.commands, {
         switch_fort: () => null,
         check_fort: ({ fort }: { fort: string }) => ({ reachable: fort !== unreachable }),
@@ -100,7 +105,7 @@ async function show(page: Page, value: string): Promise<void> {
   await dialog(page).locator(`void-tabs-trigger[value="${value}"]`).click();
   await expect(dialog(page).locator(`void-tabs-content[value="${value}"]`)).toBeVisible();
   if (value === 'general') await expect(page.locator('[data-tray-settings]')).toBeVisible();
-  if (value === 'general') await expect(page.locator('[data-device-access-caption]')).toContainText('Nexus team');
+  if (value === 'general') await expect(page.locator('[data-device-access="usb:A"]')).toContainText('Nexus team');
   if (value === 'forts') await expect(page.locator('.fort-settings [data-fort-state]').first()).toContainText('Connected');
 }
 
@@ -139,7 +144,7 @@ test('every tab has bordered buttons and at most four controls on a line', async
   await expect(staging.locator('void-button', { hasText: 'Try again' })).toHaveJSProperty('variant', 'outline');
 });
 
-/** How far the groups' sides are from those of the line under the tabs, and the panel's inside from the scroll bar. */
+/** How far the groups' sides are from those of the line under the tabs, and how much space is between them and the scroll bar. */
 const sides = (page: Page) =>
   dialog(page).evaluate((root) => {
     const strip = root.querySelector('void-tabs-list')!.getBoundingClientRect();
@@ -147,7 +152,7 @@ const sides = (page: Page) =>
     const scrollBar = panel.getBoundingClientRect().left + panel.clientLeft + panel.clientWidth;
     return [...panel.querySelectorAll('.settings-group > void-panel')].map((group) => {
       const box = group.getBoundingClientRect();
-      return { left: Math.abs(box.left - strip.left), right: Math.abs(box.right - strip.right), past: Math.max(0, box.right - scrollBar) };
+      return { left: Math.abs(box.left - strip.left), right: Math.abs(box.right - strip.right), room: scrollBar - box.right };
     });
   });
 
@@ -159,14 +164,33 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await show(page, value);
       const groups = await sides(page);
       expect(groups.length, value).toBeGreaterThan(0);
-      for (const { left, right, past } of groups) {
+      for (const { left, right, room } of groups) {
         expect(left, `${value}: left`).toBeLessThanOrEqual(1);
         expect(right, `${value}: right`).toBeLessThanOrEqual(1);
-        expect(past, `${value}: clear of the scroll bar`).toBeLessThanOrEqual(0);
+        expect(room, `${value}: space before the scroll bar`).toBeGreaterThanOrEqual(3);
       }
     }
   });
 }
+
+test('phones, serial ports and browsers have a frame each, beside a thin scroll bar', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSettings(page, 'dark');
+  await show(page, 'general');
+  for (const [name, device] of [['serial-ports', 'serial:S'], ['browsers', 'browser:bgr_1']]) {
+    await expect(dialog(page).locator(`[data-group="${name}"] > void-panel [data-device-bridge-device]`)).toHaveAttribute('data-device-bridge-device', device!);
+  }
+  const bar = await dialog(page).locator('void-tabs-content[active] > .settings-panel').evaluate((panel) => {
+    const part = (name: string) => getComputedStyle(panel, `::-webkit-scrollbar-${name}`);
+    return {
+      scrolls: panel.scrollHeight > panel.clientHeight,
+      width: (panel as HTMLElement).offsetWidth - panel.clientWidth,
+      arrows: part('button').display,
+      track: part('track').backgroundColor,
+    };
+  });
+  expect(bar).toEqual({ scrolls: true, width: 10, arrows: 'none', track: 'rgba(0, 0, 0, 0)' });
+});
 
 for (const scheme of ['dark', 'light'] as const) {
   test(`screenshots (${scheme})`, async ({ page }) => {
@@ -178,6 +202,10 @@ for (const scheme of ['dark', 'light'] as const) {
       await page.waitForTimeout(400);
       await page.screenshot({ path: `${SHOTS}/settings-${value}-1440-${scheme}.png` });
     }
+    await show(page, 'general');
+    await dialog(page).locator('[data-new-browser]').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOTS}/settings-general-devices-1440-${scheme}.png` });
   });
 }
 

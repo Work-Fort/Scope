@@ -118,10 +118,42 @@ void-nav-bar {
   gap: var(--void-gap-inside);
   overflow-y: auto;
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--void-color-border-control) transparent;
   /* Out to the dialog's edge, so that no focus ring is cut off, and the scroll
      bar is in that space, beside the groups. */
   margin-inline: calc(-1 * var(--void-container-padding));
   padding-inline-start: var(--void-container-padding);
+}
+
+/* Chromium draws arrows on a thin scroll bar. Only its own parts can leave them
+   out, and those count only without the standard properties. Touch screens keep
+   the system's bar, which lies over the content. */
+@media (pointer: fine) {
+  @supports selector(::-webkit-scrollbar) {
+    .settings-panel {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+
+    .settings-panel::-webkit-scrollbar {
+      inline-size: 10px;
+    }
+
+    .settings-panel::-webkit-scrollbar-button {
+      display: none;
+    }
+
+    .settings-panel::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .settings-panel::-webkit-scrollbar-thumb {
+      border: 2px solid transparent;
+      border-radius: 5px;
+      background: var(--void-color-border-control) content-box;
+    }
+  }
 }
 
 /* Groups keep their height: the panel scrolls. They are as wide as the tab
@@ -218,13 +250,6 @@ void-nav-bar {
   .device-bridge__phone {
     flex-wrap: wrap;
   }
-}
-
-.device-bridge__heading {
-  margin: 0;
-  font-size: var(--void-text-sm);
-  font-weight: var(--void-weight-semibold);
-  color: var(--void-color-text-muted);
 }
 
 /* --- Dialogs about a shared device --- */
