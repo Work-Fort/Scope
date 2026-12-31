@@ -40,10 +40,10 @@ test.afterAll(() => {
 });
 
 const SHARED = {
-  id: 'tab_1/b1', shared: true, agent: 'sales-helper', current: 'https://shop.example',
+  id: 'tab_1/b1', shared: true, agent: 'sales-helper', current: '',
   origin: 'https://pay.example', url: 'https://pay.example/checkout?order=1042',
 };
-const ISOLATED = { ...SHARED, id: 'bgr_1/b1', shared: false, agent: '' };
+const ISOLATED = { ...SHARED, id: 'bgr_1/b1', shared: false, agent: '', current: 'https://shop.example' };
 
 /** Opens the window, which gets the height that the page asks for, as in the app. */
 async function open(page: Page, question: object, scheme = 'dark'): Promise<string[]> {
@@ -93,6 +93,9 @@ for (const scheme of ['dark', 'light'] as const) {
     await expect(page).toHaveTitle('Browser Request - WorkFort');
     await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
     await fits(page);
+    await expect(page.locator('.browser-request__lead')).toHaveText('The tab you share with sales-helper wants to go to:');
+    // Every character of the address shows as it is.
+    await expect(page.locator('.browser-request__url')).toHaveCSS('font-variant-ligatures', 'none');
     expect(await page.locator('.browser-request__lead').evaluate((e) => getComputedStyle(e).fontSize)).toBe('16px');
     for (const b of await page.locator('.browser-request__footer void-button').all()) expect((await b.boundingBox())!.height).toBe(40);
     await shot(page, `browser-request-1-question-${scheme}`);
@@ -124,6 +127,7 @@ for (const scheme of ['dark', 'light'] as const) {
 
   test(`asks about a browser for agents (${scheme})`, async ({ page }) => {
     const problems = await open(page, ISOLATED, scheme);
+    await expect(page.locator('.browser-request__lead')).toHaveText('The browser for agents is on shop.example. It wants to go to:');
     await fits(page);
     await shot(page, `browser-request-4-separate-${scheme}`);
     await page.getByRole('button', { name: 'More options' }).click();

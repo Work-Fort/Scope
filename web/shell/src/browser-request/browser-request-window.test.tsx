@@ -19,10 +19,10 @@ vi.stubGlobal('ResizeObserver', class {
 const { default: BrowserRequestWindow, SETTLE_MS } = await import('./browser-request-window');
 
 const SHARED: BrowserQuestion = {
-  id: 'tab_1/b1', shared: true, agent: 'sales-helper', current: 'https://shop.example',
+  id: 'tab_1/b1', shared: true, agent: 'sales-helper', current: '',
   origin: 'https://pay.example', url: 'https://pay.example/checkout?order=1042',
 };
-const ISOLATED: BrowserQuestion = { ...SHARED, id: 'bgr_1/b1', shared: false, agent: '' };
+const ISOLATED: BrowserQuestion = { ...SHARED, id: 'bgr_1/b1', shared: false, agent: '', current: 'https://shop.example' };
 
 const settle = async () => {
   for (let i = 0; i < 4; i += 1) await new Promise((done) => setTimeout(done));
@@ -66,7 +66,7 @@ describe('BrowserRequestWindow', () => {
   it('asks about a shared tab', async () => {
     await open(SHARED);
     expect(text('h1')).toBe('Open another website?');
-    expect(text('.browser-request__lead')).toBe('The tab you share with sales-helper is on shop.example. It wants to go to:');
+    expect(text('.browser-request__lead')).toBe('The tab you share with sales-helper wants to go to:');
     expect(text('.browser-request__website')).toBe('pay.example');
     expect(text('.browser-request__url')).toBe('https://pay.example/checkout?order=1042');
     expect(text('.browser-request__note')).toBe('If you allow it, sales-helper can also work on this website until you stop sharing the tab.');
@@ -82,7 +82,7 @@ describe('BrowserRequestWindow', () => {
 
   it('says "an agent" when the name is unknown', async () => {
     await open({ ...SHARED, agent: '' });
-    expect(text('.browser-request__lead')).toBe('The tab you share with an agent is on shop.example. It wants to go to:');
+    expect(text('.browser-request__lead')).toBe('The tab you share with an agent wants to go to:');
     expect(text('.browser-request__note')).toBe('If you allow it, an agent can also work on this website until you stop sharing the tab.');
     await chooseAny();
     expect(text('.browser-request__lead')).toBe("An agent can open every website in this tab until you stop sharing it. You won't be asked again.");

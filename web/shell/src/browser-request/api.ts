@@ -9,7 +9,7 @@ export interface BrowserQuestion {
   shared: boolean;
   /** Empty when the app doesn't know it. */
   agent: string;
-  /** The website that the tab is on, or empty. */
+  /** The website that the tab is on. Empty when that isn't certain, as in a shared tab. */
   current: string;
   origin: string;
   url: string;
