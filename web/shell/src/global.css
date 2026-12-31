@@ -56,44 +56,13 @@
     "content";
 }
 
-/* Shell banners (update ready, service disconnected, conflicts) float as
-   cards over the top of the screen instead of taking a grid row, so showing
-   or dismissing one never moves the nav bar or the app below it (#scope#1270).
-   Above the mobile sidebar (105) and the text zoom
-   HUD (120); below Voidable modals (300) and toasts (400). Only the cards take
-   pointer events: the space around them stays usable. */
+/* Shell banners (update ready, service disconnected, conflicts) and critical
+   alerts are toasts that stay, at the top centre. They float in the top layer,
+   so showing or dismissing one never moves the nav bar or the app below it
+   (#scope#1270). Only their place is set here: below a phone's status bar. */
 .shell-banners {
-  position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + var(--void-space-3, 0.75rem));
-  left: calc(env(safe-area-inset-left, 0px) + var(--void-space-3, 0.75rem));
-  right: calc(env(safe-area-inset-right, 0px) + var(--void-space-3, 0.75rem));
-  z-index: 200;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--void-space-2, 0.5rem);
-  pointer-events: none;
-}
-
-.shell-banners:empty {
-  display: none;
-}
-
-/* The stock alert's tint is translucent, so each one lies on a card of the page's
-   colour: the app below must not show through its text. */
-.shell-banner {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 34rem;
-  pointer-events: auto;
-  border-radius: var(--void-radius-md);
-  background: var(--void-color-page, var(--void-color-bg));
-  box-shadow: var(--void-shadow-lg);
+  margin-top: env(safe-area-inset-top, 0px);
   overflow-wrap: anywhere;
-}
-
-.shell-banner:empty {
-  display: none;
 }
 
 .critical-alert__more {

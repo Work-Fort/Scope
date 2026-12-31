@@ -81,7 +81,6 @@
   cursor: pointer;
 }
 .wizard__quiet:hover { color: var(--void-color-text); text-decoration: underline; }
-.wizard__choices { cursor: pointer; }
 .wizard__screen > void-button,
 form.wizard__screen > void-button { align-self: stretch; }
 .wizard__screen--center > void-button { align-self: center; }

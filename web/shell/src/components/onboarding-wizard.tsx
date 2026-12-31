@@ -208,11 +208,6 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
     e.preventDefault();
     form.requestSubmit();
   };
-  const rowKeys = (e: KeyboardEvent) => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    e.preventDefault();
-    (e.currentTarget as HTMLElement).click();
-  };
 
   let fileInput: HTMLInputElement | undefined;
   const pickCertificate = async () => {
@@ -420,33 +415,22 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                 <h1 data-void-type="title">Run Locally</h1>
                 <p class="wizard__muted">Choose how to run WorkFort on this computer.</p>
               </div>
-              <void-rows class="wizard__choices">
-                <void-row
-                  role="button"
-                  tabindex="0"
-                  data-wizard-secure-start
-                  onClick={() => ctl.startLocal()}
-                  onKeyDown={rowKeys}
-                >
+              <void-rows>
+                <void-row data-wizard-secure-start>
                   <svg class="ic lead" aria-hidden="true"><use href="#wz-shield" /></svg>
                   <void-row-text>
                     <span class="wizard__label">
-                      Secure Start <void-badge size="sm">Recommended</void-badge>
+                      <button type="button" onClick={() => ctl.startLocal()}>Secure Start</button>
+                      <void-badge size="sm">Recommended</void-badge>
                     </span>
                     <span data-void-type="caption">Runs in Podman or Docker so AI agents can't access files on your computer.</span>
                   </void-row-text>
                   <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
                 </void-row>
-                <void-row
-                  role="button"
-                  tabindex="0"
-                  data-wizard-quick-start
-                  onClick={() => setQuickConfirm(true)}
-                  onKeyDown={rowKeys}
-                >
+                <void-row data-wizard-quick-start>
                   <svg class="ic lead" aria-hidden="true"><use href="#wz-bolt" /></svg>
                   <void-row-text>
-                    <span>Quick Start</span>
+                    <button type="button" onClick={() => setQuickConfirm(true)}>Quick Start</button>
                     <span data-void-type="caption">Runs directly on this computer without containers.</span>
                   </void-row-text>
                   <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
@@ -462,33 +446,21 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                 <h1 data-void-type="title">New or Existing Fort</h1>
                 <p class="wizard__muted">Create a hosted Fort or connect to one you already have.</p>
               </div>
-              <void-rows class="wizard__choices">
+              <void-rows>
                 <Show when={st().cloudCreate}>
-                  <void-row
-                    role="button"
-                    tabindex="0"
-                    data-wizard-cloud-create
-                    onClick={() => ctl.createCloudFort()}
-                    onKeyDown={rowKeys}
-                  >
+                  <void-row data-wizard-cloud-create>
                     <svg class="ic lead" aria-hidden="true"><use href="#wz-cloud" /></svg>
                     <void-row-text>
-                      <span>Create a WorkFort Cloud Fort</span>
+                      <button type="button" onClick={() => ctl.createCloudFort()}>Create a WorkFort Cloud Fort</button>
                       <span data-void-type="caption">Set up a hosted Fort on workfort.app.</span>
                     </void-row-text>
                     <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
                   </void-row>
                 </Show>
-                <void-row
-                  role="button"
-                  tabindex="0"
-                  data-wizard-existing-fort
-                  onClick={() => ctl.teamFort()}
-                  onKeyDown={rowKeys}
-                >
+                <void-row data-wizard-existing-fort>
                   <svg class="ic lead" aria-hidden="true"><use href="#wz-server" /></svg>
                   <void-row-text>
-                    <span>Sign in to an Existing Fort</span>
+                    <button type="button" onClick={() => ctl.teamFort()}>Sign in to an Existing Fort</button>
                     <span data-void-type="caption">Connect to a WorkFort Cloud or self-hosted Fort by address.</span>
                   </void-row-text>
                   <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
@@ -501,21 +473,15 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
           <void-deck-item name="provider">
             <section class="wizard__screen">
               <h1 data-void-type="title">Choose an AI provider</h1>
-              <void-rows class="wizard__choices">
+              <void-rows>
                 <For each={st().rows} keyed={(p) => p.id}>
                   {(p) => (
-                    <void-row
-                      role="button"
-                      tabindex="0"
-                      data-provider={p().id}
-                      onClick={() => ctl.choose(p().id)}
-                      onKeyDown={rowKeys}
-                    >
+                    <void-row data-provider={p().id}>
                       <svg class="ic lead" aria-hidden="true">
                         <use href={`#wz-${p().icon}`} />
                       </svg>
                       <void-row-text>
-                        <span>{p().label}</span>
+                        <button type="button" onClick={() => ctl.choose(p().id)}>{p().label}</button>
                         <Show when={p().tag}>
                           <span data-void-type="caption">{p().tag}</span>
                         </Show>
@@ -535,33 +501,21 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
           <void-deck-item name="connect-method">
             <section class="wizard__screen">
               <h1 data-void-type="title">How do you want to connect?</h1>
-              <void-rows class="wizard__choices">
+              <void-rows>
                 <Show when={row()?.subscription}>
-                  <void-row
-                    role="button"
-                    tabindex="0"
-                    data-method="subscription"
-                    onClick={() => ctl.connectWith('subscription')}
-                    onKeyDown={rowKeys}
-                  >
+                  <void-row data-method="subscription">
                     <svg class="ic lead" aria-hidden="true"><use href="#wz-person" /></svg>
                     <void-row-text>
-                      <span>Subscription</span>
+                      <button type="button" onClick={() => ctl.connectWith('subscription')}>Subscription</button>
                       <span data-void-type="caption">{`Sign in with your ${row()?.account ?? ''} account`}</span>
                     </void-row-text>
                     <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
                   </void-row>
                 </Show>
-                <void-row
-                  role="button"
-                  tabindex="0"
-                  data-method="key"
-                  onClick={() => ctl.connectWith('key')}
-                  onKeyDown={rowKeys}
-                >
+                <void-row data-method="key">
                   <svg class="ic lead" aria-hidden="true"><use href="#wz-key" /></svg>
                   <void-row-text>
-                    <span>API key</span>
+                    <button type="button" onClick={() => ctl.connectWith('key')}>API key</button>
                     <span data-void-type="caption">{`Paste a key from ${row()?.keyFrom ?? ''}`}</span>
                   </void-row-text>
                   <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>
@@ -953,19 +907,13 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
                 Found {st().scan.servers.length} {st().scan.servers.length === 1 ? 'server' : 'servers'} on this
                 computer.
               </p>
-              <void-rows class="wizard__choices">
+              <void-rows>
                 <For each={st().scan.servers} keyed={(s) => `${s.kind}:${s.port}`}>
                   {(server) => (
-                    <void-row
-                      role="button"
-                      tabindex="0"
-                      data-server={server().kind}
-                      onClick={() => ctl.chooseServer(server())}
-                      onKeyDown={rowKeys}
-                    >
+                    <void-row data-server={server().kind}>
                       <svg class="ic lead" aria-hidden="true"><use href="#wz-server" /></svg>
                       <void-row-text>
-                        <span>{SERVER_NAMES[server().kind]}</span>
+                        <button type="button" onClick={() => ctl.chooseServer(server())}>{SERVER_NAMES[server().kind]}</button>
                         <span data-void-type="caption">{serverCaption(server())}</span>
                       </void-row-text>
                       <svg class="ic chev" aria-hidden="true"><use href="#wz-chevron" /></svg>

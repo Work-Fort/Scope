@@ -687,7 +687,7 @@ test.describe('onboarding wizard, the first choices', () => {
     const screen = page.locator('void-deck-item[name="fort-choice"]');
     await expect(screen.locator('h1')).toHaveText('New or Existing Fort');
     await expect(screen.locator('p')).toHaveText('Create a hosted Fort or connect to one you already have.');
-    await expect(screen.locator('void-row-text > span')).toHaveText([
+    await expect(screen.locator('void-row-text > *')).toHaveText([
       'Create a WorkFort Cloud Fort',
       'Set up a hosted Fort on workfort.app.',
       'Sign in to an Existing Fort',
@@ -708,6 +708,38 @@ test.describe('onboarding wizard, the first choices', () => {
     await page.locator('[data-wizard-existing-fort]').click();
     await expect.poll(() => page.url()).toContain('/forts/default');
     expect(await ran(page)).toEqual([]);
+  });
+
+  test('a choice is one real button over its whole row: pointer, hover, focus ring and keys', async ({ page }) => {
+    await setup(page, newFlow());
+    await page.goto('/');
+    const open = async () => {
+      await page.locator('[data-wizard-fort]').click();
+      await screenIs(page, 'fort-choice');
+    };
+    await open();
+    const row = page.locator('[data-wizard-cloud-create]');
+    const button = row.getByRole('button', { name: 'Create a WorkFort Cloud Fort' });
+    const opened = () =>
+      page.evaluate(() => (window as any).__host.calls.filter((c: any) => c.cmd === 'open_external_url').length);
+    const background = () => row.evaluate((e) => getComputedStyle(e).backgroundColor);
+
+    await expect(row).toHaveCSS('cursor', 'pointer');
+    await page.mouse.move(0, 0);
+    const rest = await background();
+    // The far corner, past the text and the chevron.
+    const box = (await row.boundingBox())!;
+    await row.hover({ position: { x: box.width - 3, y: box.height - 3 } });
+    await expect.poll(background).not.toBe(rest);
+    await row.click({ position: { x: box.width - 3, y: box.height - 3 } });
+    await expect.poll(opened).toBe(1);
+
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(opened).toBe(2);
+    await page.keyboard.press('Space');
+    await expect.poll(opened).toBe(3);
+    expect(await button.evaluate((e) => getComputedStyle(e, '::after').outlineStyle)).toBe('solid');
   });
 
   test('moving between screens: both share one place, the page does not grow or jump', async ({ page }) => {
@@ -763,7 +795,7 @@ test.describe('onboarding wizard, the first choices', () => {
     const screen = page.locator('void-deck-item[name="local-choice"]');
     await expect(screen.locator('h1')).toHaveText('Run Locally');
     await expect(screen.locator('p')).toHaveText('Choose how to run WorkFort on this computer.');
-    await expect(screen.locator('void-row-text > span')).toHaveText([
+    await expect(screen.locator('void-row-text > *')).toHaveText([
       /^\s*Secure Start\s*Recommended\s*$/,
       "Runs in Podman or Docker so AI agents can't access files on your computer.",
       'Quick Start',
@@ -829,7 +861,7 @@ test.describe('onboarding wizard, subscription or API key', () => {
   test('one row per provider, in order', async ({ page }) => {
     await toList(page, newHive());
     const rows = page.locator('void-row[data-provider]');
-    await expect(rows.locator('void-row-text > span:first-child')).toHaveText([
+    await expect(rows.locator('void-row-text > button')).toHaveText([
       'OpenAI',
       'Antigravity',
       'Claude',
