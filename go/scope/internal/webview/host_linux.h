@@ -20,7 +20,7 @@ typedef struct {
 
 int wf_init(int *guard);
 void wf_post(uintptr_t id);
-wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy, const char *extensions);
+wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy, const char *extensions, const char *preview, const char *preview_key, const char *preview_script);
 void wf_eval(WebKitWebView *view, const char *script);
 void wf_load(WebKitWebView *view);
 void wf_reload(WebKitWebView *view);

@@ -51,6 +51,9 @@ type Options struct {
 	// ServicesChanged tells native code that the main fort's services changed; nil
 	// is fine. It is called on a goroutine of its own.
 	ServicesChanged func()
+	// Previews shows Live Design previews in an app's page; the web server has none, as
+	// there Pylon serves them.
+	Previews Previews
 	// Lookup finds a fort's configuration. Without it, that is the store's.
 	Lookup func(ctx context.Context, name string) (domain.Fort, error)
 	// List answers /api/forts.
@@ -73,6 +76,8 @@ type Server struct {
 	mu    sync.Mutex
 	fort  string // see main
 	forts map[string]*fortState
+
+	preview previewState
 }
 
 type fortState struct {
@@ -138,6 +143,7 @@ func (s *Server) Switch(fort string) {
 	if same || !s.App {
 		return
 	}
+	s.dropPreview("")
 	s.Renew()
 	select {
 	case s.switched <- struct{}{}:
@@ -151,7 +157,10 @@ func (s *Server) Switch(fort string) {
 
 // Renew ends the shells, streams and badge counts of an app's user, and begins new ones:
 // of another fort, or of one that was signed out for good.
-func (s *Server) Renew() { s.users.switchLocal(domain.Owner{Fort: s.main()}, !s.OwnStreams) }
+func (s *Server) Renew() {
+	s.dropPreview("")
+	s.users.switchLocal(domain.Owner{Fort: s.main()}, !s.OwnStreams)
+}
 
 // reachLimit is how long a fort may take to show that it is there.
 const reachLimit = 4 * time.Second
@@ -252,6 +261,7 @@ func (s *Server) Wake() {
 }
 
 func (s *Server) Forget(fort string) {
+	s.dropPreview(fort)
 	f := s.state(fort)
 	f.Clear()
 	f.mu.Lock()
@@ -404,6 +414,9 @@ func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if info, err := fs.Stat(s.Web, name); name == "" || name == "index.html" || err != nil || info.IsDir() {
+		s.framePolicy(w, r)
+	}
 	if name == "" || name == "index.html" {
 		// ServeFileFS redirects /index.html to ./
 		r = r.Clone(r.Context())

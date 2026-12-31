@@ -70,6 +70,9 @@ class MainActivity : AppCompatActivity() {
     /** The page's address; empty until Go runs. */
     @Volatile private var origin = ""
 
+    /** Where the page's Live Design previews are. */
+    @Volatile private var previewOrigin = ""
+
     /** Guards what waits for the page. Once it [listens], it gets events instead. */
     private val pendingLock = Any()
     private var listens = false
@@ -167,6 +170,7 @@ class MainActivity : AppCompatActivity() {
         }
         closePage()
         origin = boot.getString("origin")
+        previewOrigin = boot.optString("preview_origin")
         val view = WebView(this)
         WebView.setWebContentsDebuggingEnabled(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
         view.setBackgroundColor(Color.TRANSPARENT)
@@ -257,6 +261,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
+            if (PageRules.isPreviewFrame(previewOrigin, url, request.isForMainFrame)) return false
             when (PageRules.navigation(origin, url)) {
                 PageRules.Action.Load -> return false
                 PageRules.Action.Download -> downloads.start(origin, url)

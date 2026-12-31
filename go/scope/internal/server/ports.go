@@ -23,6 +23,20 @@ type Ports struct {
 	// CeremonyOrigins turns Pylon's service list into the answer to the shell's
 	// question for the origins of hardware-key ceremonies.
 	CeremonyOrigins func(serviceList []byte) ([]byte, error)
+	// PreviewRequest is the body with which Pylon opens a preview, and Preview reads the
+	// answer. Without parentOrigin the preview is read through Pylon's relay.
+	PreviewRequest func(ref, parentOrigin string) ([]byte, error)
+	Preview        func(answer []byte) (domain.Preview, error)
+}
+
+// Previews shows one preview at a time in an app's page, on an origin of its own.
+type Previews interface {
+	Origin() string
+	// Open serves the preview id with next until then, and ends the one before. The
+	// launch address is a secret that works once.
+	Open(id string, until time.Time, next http.Handler) (launch string, err error)
+	// End ends the preview id, or with "" any, with all its connections.
+	End(id string)
 }
 
 // Proxy passes requests on to a fort's services and its Pylon.
@@ -34,6 +48,9 @@ type Proxy interface {
 	Forward(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget) *domain.ProxyError
 	// WebSocket connects the caller to t until one side ends.
 	WebSocket(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget, service string)
+	// Relay passes r and its answer on for a page that isn't trusted, WebSockets too,
+	// until r's context ends. No cookie goes either way.
+	Relay(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget)
 	// Dial connects native code itself to t.
 	Dial(ctx context.Context, t domain.ProxyTarget) (*websocket.Conn, error)
 }
@@ -45,6 +62,8 @@ type Discovery interface {
 	Hosted(ctx context.Context, f domain.Fort, token string) []domain.TrackedService
 	// Refresh reads the services now. signIn comes with DiscoveryAuthRequired.
 	Refresh(ctx context.Context, f domain.Fort, token string) (changed bool, outcome domain.DiscoveryOutcome, signIn string)
+	// PreviewSource is the CSP source of the fort's previews that its Pylon declared, or "".
+	PreviewSource() string
 	// Clear forgets everything, on sign-out.
 	Clear()
 	// Errors counts failed refreshes.

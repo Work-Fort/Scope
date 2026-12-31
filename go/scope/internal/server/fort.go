@@ -61,6 +61,16 @@ func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest stri
 		if allow(w, r, "POST") {
 			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.launchApp(w, r, fort) })
 		}
+	case rest == "previews":
+		if allow(w, r, "POST") {
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.openPreview(w, r, fort) })
+		}
+	case strings.HasPrefix(rest, "previews/"):
+		if allow(w, r, "DELETE") {
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError {
+				return s.endPreview(w, r, fort, strings.TrimPrefix(rest, "previews/"))
+			})
+		}
 	case rest == "admin/services" || strings.HasPrefix(rest, "admin/services/"):
 		s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError {
 			return s.adminServices(w, r, fort, strings.TrimPrefix(rest, "admin"))

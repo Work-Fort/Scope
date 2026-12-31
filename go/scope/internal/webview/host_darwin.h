@@ -14,7 +14,7 @@ typedef struct {
 void wf_run(void);
 void wf_quit(void);
 void wf_post(uintptr_t id);
-void *wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script);
+void *wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *preview, const char *preview_key, const char *preview_script);
 void wf_eval(void *window, const char *script);
 void wf_close(void *window);
 void wf_show(void *window);

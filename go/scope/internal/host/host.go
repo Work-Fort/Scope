@@ -100,8 +100,13 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 	if o.Secret != nil {
 		h.account.Secret = o.Secret
 	}
+	previews, err := loopback.StartPreviews()
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 	h.server = server.New(server.Options{Ports: o.Ports, Store: db, Auth: h.account, Fort: o.Fort, Web: o.Web, App: true, Lookup: h.fort, List: h.forts,
-		OwnStreams: o.OwnStreams, ServicesChanged: o.AuthChanged})
+		Previews: previews, OwnStreams: o.OwnStreams, ServicesChanged: o.AuthChanged})
 	h.account.Changed = func(fort string) {
 		h.server.Forget(fort)
 		if o.AuthChanged != nil {
@@ -109,7 +114,8 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 		}
 		h.fortsChanged() // a fort without a name goes by its address, known since the sign-in
 	}
-	if h.page, err = loopback.Start(h.server, h.invoke, slices.Concat(commands, fortCommands, o.Commands)...); err != nil {
+	if h.page, err = previews.StartPage(h.server, h.invoke, slices.Concat(commands, fortCommands, o.Commands)...); err != nil {
+		previews.Close()
 		db.Close()
 		return nil, err
 	}
