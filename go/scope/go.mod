@@ -6,7 +6,7 @@ require (
 	filippo.io/age v1.4.0
 	fyne.io/systray v1.12.2
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/Work-Fort/Proto v0.155.0
+	github.com/Work-Fort/Proto v0.188.0
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/gorilla/websocket v1.5.3

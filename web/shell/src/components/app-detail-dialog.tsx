@@ -10,6 +10,7 @@ import {
   type DeployInputs,
   type FortOidcContext,
 } from '../lib/app-deploy';
+import type { CatalogSource } from '../lib/catalog-sources';
 import { voidOn } from '../lib/void-events';
 import AppIcon from './app-icon';
 import { shellStorage } from '../lib/shell-storage';
@@ -17,6 +18,8 @@ import { shellStorage } from '../lib/shell-storage';
 interface Props {
   fort: string;
   app: CatalogApp;
+  /** The fort's source that lists the app. */
+  source: CatalogSource;
   open: boolean;
   issues: CompatibilityIssue[];
   installed: boolean;
@@ -108,7 +111,7 @@ const AppDetailDialog: Component<Props> = (props) => {
     setLaunching(true);
     setLaunchError('');
     try {
-      const { url } = await backend.launch(props.app, inputs());
+      const { url } = await backend.launch(props.app, inputs(), props.source.id);
       if (props.onLocalInstalled) await props.onLocalInstalled(props.app, url);
       else props.onRegister(props.app, url);
     } catch (e) {
@@ -177,6 +180,7 @@ const AppDetailDialog: Component<Props> = (props) => {
 
           <p class="app-detail__description">{props.app.description}</p>
           <dl class="app-detail__meta">
+            <div data-info="source"><dt>Source</dt><dd>{props.source.name}</dd></div>
             <div><dt>Author</dt><dd>
               <Show when={props.app.author.url} fallback={props.app.author.name}>
                 <a href={props.app.author.url} target="_blank" rel="noopener noreferrer">{props.app.author.name}</a>
@@ -187,7 +191,7 @@ const AppDetailDialog: Component<Props> = (props) => {
             <div><dt>Image</dt><dd class="app-detail__mono">{props.app.container.image}</dd></div>
             <div><dt>Platforms</dt><dd>{props.app.container.platforms.join(', ')}</dd></div>
             <Show when={props.app.repo_url}>
-              <div><dt>Source</dt><dd><a href={props.app.repo_url} target="_blank" rel="noopener noreferrer">Repository</a></dd></div>
+              <div><dt>Code</dt><dd><a href={props.app.repo_url} target="_blank" rel="noopener noreferrer">Repository</a></dd></div>
             </Show>
             <Show when={props.app.docs_url}>
               <div><dt>Docs</dt><dd><a href={props.app.docs_url} target="_blank" rel="noopener noreferrer">Documentation</a></dd></div>

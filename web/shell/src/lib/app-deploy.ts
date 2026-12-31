@@ -216,7 +216,7 @@ export interface AppLauncherBackend {
    * to the URL Pylon should register. Empty `secret` values are generated
    * (`random32`) or kept from the last install by the backend, never returned.
    */
-  launch(app: CatalogApp, inputs: DeployInputs): Promise<{ url: string }>;
+  launch(app: CatalogApp, inputs: DeployInputs, source: string): Promise<{ url: string }>;
   /** The fort's own `${WORKFORT_OIDC_*}` values. */
   oidcContext(): Promise<FortOidcContext>;
   /** A native folder picker; `null` when cancelled. */
