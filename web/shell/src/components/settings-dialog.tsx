@@ -24,6 +24,7 @@ import ThemeSettings from './theme-settings';
 import AboutSettings from './about-settings';
 import CriticalAlertSettings from './critical-alert-settings';
 import NotificationSoundSettings from './notification-sound-settings';
+import CatalogSourceSettings from './catalog-source-settings';
 import TraySettings from './tray-settings';
 import DeviceBridgeSettings from './device-bridge-settings';
 import SudoDeviceSettings from './sudo-device-settings';
@@ -168,6 +169,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                     <void-segmented-control-item value="right">Right</void-segmented-control-item>
                   </void-segmented-control>
                 </void-row>
+                <CatalogSourceSettings />
                 <TraySettings />
                 <DeviceBridgeSettings open={props.open} />
                 <SudoDeviceSettings open={props.open} />

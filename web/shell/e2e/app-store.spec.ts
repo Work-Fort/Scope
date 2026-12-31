@@ -238,9 +238,9 @@ for (const theme of ['dark', 'light'] as const) {
       await stub(page, fort, theme);
       await page.setViewportSize({ width: 1280, height: 860 });
       await page.goto(`/forts/${FORT}/apps`);
-      const installedTab = page.locator('void-tabs-trigger[value="installed"]');
+      const installedLink = page.locator('[data-view-link="installed"]');
       for (const [i, name] of ['example-app', 'beacon'].entries()) {
-        await page.locator('void-tabs-trigger[value="catalog"]').click();
+        await page.locator('[data-view-link="catalog"]').click();
         await page.locator(`[data-catalog-app="${name}"] void-card-title button`).click();
         await page.locator('[data-action="register-instance"]').click();
         await page.locator('[data-action="save"]').click();
@@ -251,15 +251,16 @@ for (const theme of ['dark', 'light'] as const) {
       // Offline: the rows are there, without a warning.
       fort.offline = true;
       await page.reload();
+      await page.locator('[data-view-link="catalog"]').click();
       await expect(page.locator('[data-catalog-error]')).toBeVisible();
-      await installedTab.click();
+      await installedLink.click();
       await expect(page.locator('[data-installed]')).toHaveCount(3);
       await expect(page.locator('[data-delisted]')).toHaveCount(0);
 
       fort.offline = false;
       fort.apps = CATALOG_APPS.filter((a) => a.name !== 'beacon');
       await page.reload();
-      await installedTab.click();
+      await installedLink.click();
       const row = page.locator('[data-installed="svc_2"]');
       await expect(row.locator('[data-delisted]')).toHaveText('Delisted');
       await expect(row.locator('[data-delisted-note]')).toHaveText('No longer listed in the catalog. It stays registered until you remove it.');
@@ -289,26 +290,47 @@ for (const theme of ['dark', 'light'] as const) {
         await page.goto(`/forts/${FORT}/apps`);
         await expect(page.locator('[data-catalog-app]')).toHaveCount(8);
 
-        // The page fills the window, whatever its width, inside the page margins.
-        const view = page.locator('void-page.app-store[width="full"]');
-        expect((await view.boundingBox())!.width).toBe(width);
+        // The sidebar is beside the page, or a row above it on a phone; the page fills the rest, inside its margins.
+        const phone = width < 768;
+        const bar = (await page.locator('.app-store > void-sidebar').boundingBox())!;
+        const links = await page.locator('[data-view-link]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect));
+        if (phone) {
+          expect(bar.width).toBe(width);
+          expect(new Set(links.map((l) => l.top)).size).toBe(1);
+          for (const l of links) expect(l.height).toBeGreaterThanOrEqual(44);
+        } else {
+          expect(new Set(links.map((l) => l.left)).size).toBe(1);
+          expect(bar.y + bar.height).toBeCloseTo(height, 0);
+        }
+        await expect(page.locator('[data-view-link][aria-current="page"]')).toHaveText('Catalog');
+        await expect(page.locator('[data-view-link="installed"]')).toHaveText('Installed5');
+        await expect(page.locator('.app-store void-tabs, [data-action="catalog-source"]')).toHaveCount(0);
+        await expect(page.locator('.app-store')).not.toContainText(CATALOG);
+        await expect(page.locator('void-page-head p')).toBeVisible({ visible: !phone });
+        const left = phone ? 0 : bar.width;
+        const view = page.locator('.app-store void-page[width="full"]');
+        expect((await view.boundingBox())!.width).toBeCloseTo(width - left, 0);
         const margin = await view.evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
         expect(margin).toBeGreaterThanOrEqual(16);
         const grid = (await page.locator('.app-store__grid').boundingBox())!;
-        expect(grid.x).toBeCloseTo(margin, 0);
-        expect(grid.width).toBeCloseTo(width - 2 * margin, 0);
+        expect(grid.x).toBeCloseTo(left + margin, 0);
+        expect(grid.width).toBeCloseTo(width - left - 2 * margin, 0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        expect(await page.locator('.app-store__main').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
         const columns = await page.locator('.app-store__grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length);
         if (width === 390) expect(columns).toBe(1);
-        if (width === 1440) expect(columns).toBe(4);
-        const tops = await Promise.all(
-          ['[data-catalog-search]', '.app-store__category', '[data-action="catalog-source"]'].map(async (s) => {
-            const box = (await page.locator(s).first().boundingBox())!;
-            return Math.round(box.y + box.height / 2);
-          }),
+        if (width === 1440) expect(columns).toBe(3);
+        if (width === 2560) expect(columns).toBeGreaterThan(4);
+        const [search, category] = await Promise.all(
+          ['[data-catalog-search]', '.app-store__category'].map(async (sel) => (await page.locator(sel).boundingBox())!),
         );
-        expect(Math.abs(tops[1]! - tops[2]!)).toBeLessThanOrEqual(1);
-        if (width > 640) expect(Math.abs(tops[0]! - tops[1]!)).toBeLessThanOrEqual(1);
+        if (phone) {
+          expect(category!.y).toBeGreaterThanOrEqual(search!.y + search!.height);
+          const controls = ['[data-catalog-search]', '[data-catalog-category]', '[data-action="add-custom"]', '[data-catalog-app="sharkfin"] [data-action="all-tags"]'];
+          for (const sel of controls) expect((await page.locator(sel).boundingBox())!.height, sel).toBeGreaterThanOrEqual(44);
+        } else {
+          expect(Math.abs(search!.y + search!.height / 2 - category!.y - category!.height / 2)).toBeLessThanOrEqual(1);
+        }
 
         const card = page.locator('[data-catalog-app="sharkfin"]');
         await expect(card.locator('[data-app-meta]')).toHaveText('v0.104.0 by WorkFort');
@@ -338,6 +360,65 @@ for (const theme of ['dark', 'light'] as const) {
         await card.locator('[data-app-meta]').click({ position: { x: 5, y: 5 }, force: true });
         await expect(page.locator('.app-store-dialog')).toBeVisible();
       }
+    });
+
+    test('sidebar sections and links to them', async ({ page }) => {
+      const fort: Fort = { operator: true, apps: WORKFORT_APPS, records: [{ id: 'svc_a1', name: 'notes', url: 'http://notes.lan:8080', label: 'Notes' }], posts: [] };
+      await stub(page, fort, theme);
+      const current = page.locator('[data-view-link][aria-current="page"]');
+      for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+        await page.setViewportSize({ width, height });
+        await page.goto(`/forts/${FORT}/apps?hosted=ledger`);
+        await expect(current).toHaveText('Hosted services');
+        await expect(current).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.hosted-services input')).toHaveValue('ledger');
+        await page.locator('[data-view-link="installed"]').click();
+        await expect(current).toHaveText('Installed1');
+        await expect(page).toHaveURL(/\/apps\?installed=$/);
+        await expect(page.locator('[data-installed="svc_a1"]')).toBeVisible();
+        await expect(page.locator('[data-catalog-search]')).toBeHidden();
+        await page.locator('[data-view-link="catalog"]').focus();
+        await page.keyboard.press('Enter');
+        await expect(page.locator('[data-catalog-app="flow"]')).toBeVisible();
+        await expect(page).toHaveURL(/\/apps$/);
+        await page.goBack();
+        await expect(page.locator('[data-installed="svc_a1"]')).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      }
+    });
+
+    test('a catalog that cannot be loaded leads to its source in Settings', async ({ page }) => {
+      const fort: Fort = { operator: true, apps: WORKFORT_APPS, records: [], posts: [], offline: true };
+      await stub(page, fort, theme);
+      await page.route('http://apps.lan/catalog.json', (r) =>
+        r.fulfill({ json: { schema_version: 1, updated_at: '2026-12-20T06:20:00Z', apps: [app()] }, headers: { 'access-control-allow-origin': '*' } }),
+      );
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`/forts/${FORT}/apps`);
+      const error = page.locator('[data-catalog-error]');
+      await expect(error).toBeVisible();
+      expect((await error.boundingBox())!.y).toBeLessThan((await page.locator('[data-catalog-search]').boundingBox())!.y);
+      await shot(page, `${theme}-store-error`);
+      await error.getByRole('button', { name: 'Change catalog source' }).click();
+      const row = page.locator('[data-catalog-source]');
+      await expect(row).toBeVisible();
+      await expect(row).toContainText(CATALOG);
+      await row.getByRole('button', { name: 'Change catalog source' }).click();
+      await row.getByLabel('Catalog source').fill('http://apps.lan/catalog.json');
+      await shot(page, `${theme}-settings-source-edit`);
+      await row.getByRole('button', { name: 'Save' }).click();
+      await expect(row).toContainText('http://apps.lan/catalog.json');
+      await expect(row).toContainText(/Last updated .*2026/);
+      await expect(page.locator('[data-catalog-app="example-app"]')).toHaveCount(1);
+
+      fort.offline = false;
+      await row.getByRole('button', { name: 'Change catalog source' }).click();
+      await row.getByRole('button', { name: 'Use default' }).click();
+      await expect(row).toContainText(CATALOG);
+      await expect(row).toContainText(/Last updated .*2026/);
+      await shot(page, `${theme}-settings-source`);
+      await expect(page.locator('[data-catalog-app]')).toHaveCount(8);
+      await expect(error).toHaveCount(0);
     });
 
     test('mobile, empty catalog and non-operator', async ({ page }) => {
