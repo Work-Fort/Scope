@@ -25,6 +25,48 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Thin scrollbars on a clear track, where desktop web views draw wide ones on a
+     solid track. The colour inherits, the width does not. */
+  :root {
+    --shell-scrollbar-thumb: color-mix(in srgb, var(--void-color-text-muted) 45%, transparent);
+    scrollbar-color: var(--shell-scrollbar-thumb) transparent;
+  }
+
+  * {
+    scrollbar-width: thin;
+  }
+
+  /* Chromium (WebView2) and WebKitGTK: the standard properties leave Chromium's
+     arrows, and turn these pseudo-elements off when set. Not on Apple's systems
+     (the only ones with that font) or touch screens: there this would replace
+     scrollbars that hide themselves with ones that always take up room. */
+  @supports selector(::-webkit-scrollbar) and (not (font: -apple-system-body)) {
+    @media (pointer: fine) {
+      :root {
+        scrollbar-color: auto;
+      }
+
+      * {
+        scrollbar-width: auto;
+      }
+
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+
+      ::-webkit-scrollbar-track,
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+
+      ::-webkit-scrollbar-thumb {
+        border-radius: 4px;
+        background: var(--shell-scrollbar-thumb);
+      }
+    }
+  }
+
   /* Else the browser's own monospace font. */
   code {
     font-family: var(--void-font-mono);
