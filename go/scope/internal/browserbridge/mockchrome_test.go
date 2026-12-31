@@ -14,6 +14,7 @@ import (
 	"image/png"
 	"io"
 	"math/rand/v2"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
@@ -48,6 +49,8 @@ type mockChrome struct {
 	held     map[string]*mockRequest
 	targets  int
 	seen     map[string]bool // origins with something in localStorage
+	// downloads is where files are saved, or "" while downloads are denied.
+	downloads string
 }
 
 // mockFrame is a frame in the page. remote: it runs in another process.
@@ -81,7 +84,7 @@ func launchMock(t *testing.T) func(context.Context) (*Browser, error) {
 		go m.serve()
 		exited := make(chan struct{})
 		close(exited)
-		return &Browser{transport: m, exited: exited, kill: func() {}, cleanup: func() error { return nil }}, nil
+		return &Browser{Profile: t.TempDir(), transport: m, exited: exited, kill: func() {}, cleanup: func() error { return nil }}, nil
 	}
 }
 
@@ -149,6 +152,7 @@ func (m *mockChrome) serve() {
 
 type mockParams struct {
 	FrameID, URL, TargetID, RequestID, Expression, ObjectID, FunctionDeclaration, Type, Text string
+	Behavior, DownloadPath                                                                   string
 	BackendNodeID, ContextID                                                                 int
 	X                                                                                        float64
 	Files                                                                                    []string
@@ -173,6 +177,10 @@ func (m *mockChrome) command(c cdpMessage) (result any, wait bool) {
 		_, _ = fmt.Sscan(p.ObjectID, &p.BackendNodeID)
 	}
 	switch c.Method {
+	case "Browser.setDownloadBehavior":
+		if m.downloads = ""; p.Behavior == "allow" {
+			m.downloads = p.DownloadPath
+		}
 	case "Target.createTarget":
 		m.targets++
 		return object{"targetId": fmt.Sprintf("T%d", m.targets)}, false
@@ -306,6 +314,18 @@ func (m *mockChrome) load(r *mockRequest) {
 		return
 	}
 	body, _ := io.ReadAll(res.Body)
+	if _, params, err := mime.ParseMediaType(res.Header.Get("Content-Disposition")); err == nil {
+		if m.downloads != "" {
+			if err := os.WriteFile(filepath.Join(m.downloads, params["filename"]), body, 0o600); err != nil {
+				m.t.Error(err)
+			}
+		}
+		m.event(mockSession, "Page.frameStoppedLoading", object{"frameId": mockTarget})
+		if r.answer != 0 {
+			m.answer(r.answer, object{"loaderId": "download", "errorText": "net::ERR_ABORTED", "isDownload": true})
+		}
+		return
+	}
 	m.show(req.URL, string(body))
 	loader := fmt.Sprint("L", m.loader)
 	m.event(mockSession, "Page.lifecycleEvent", object{"frameId": mockTarget, "loaderId": loader, "name": "DOMContentLoaded"})

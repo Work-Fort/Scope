@@ -61,6 +61,9 @@ type tabPolicy struct {
 	origin func(origin string) bool
 	popup  func(origin string) bool
 	file   func(id, origin string) (path string, err error)
+	// downloads is the absolute path of the directory for downloads. When it is
+	// empty, there are none.
+	downloads string
 	// blocked tells the owner; it must not block.
 	blocked func(Blocked)
 }
@@ -136,11 +139,15 @@ func (t *tab) open(ctx context.Context) error {
 	t.mu.Lock()
 	t.target, t.session, t.ready = target.TargetID, attached.SessionID, true
 	t.mu.Unlock()
+	downloads := object{"behavior": "deny"}
+	if t.policy.downloads != "" {
+		downloads = object{"behavior": "allow", "downloadPath": t.policy.downloads}
+	}
 	for _, c := range []struct {
 		session, method string
 		params          object
 	}{
-		{"", "Browser.setDownloadBehavior", object{"behavior": "deny"}},
+		{"", "Browser.setDownloadBehavior", downloads},
 		// New pages wait until event has looked at them.
 		{"", "Target.setAutoAttach", object{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}},
 		{t.session, "Page.enable", nil},
@@ -593,11 +600,17 @@ func (t *tab) navigate(ctx context.Context, url string) error {
 		return err
 	}
 	// The answer comes only when the page does, so not while a redirect is held.
-	var nav struct{ LoaderID, ErrorText string }
+	var nav struct {
+		LoaderID, ErrorText string
+		IsDownload          bool
+	}
 	err = t.finishUnless(ctx, answer, &nav, func() bool { return t.blocks != before })
 	if err == nil {
 		if err := t.blockedSince(before); err != nil {
 			return err
+		}
+		if nav.IsDownload && t.policy.downloads != "" { // no page comes; the tab stays
+			return t.settle(ctx, before)
 		}
 		if nav.ErrorText != "" {
 			return fail(CodeInvalidRequest, "the page did not load")

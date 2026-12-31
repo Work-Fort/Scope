@@ -99,6 +99,19 @@ website, a popup or a file needs the user's approval. The approvals exist in Go 
 become commands of the main page, as every service's interface can call those. Until
 then a step to another website stays blocked, and no isolated browser can be set up.
 
+A grant for an isolated Chrome allows the listed websites only, and no downloads. The
+owner can choose otherwise when making it (`browserbridge.NewGrant`); each choice is
+kept with the grant and ends when it is revoked:
+
+- `AllowAnyOrigin` (`allow_any_origin`): the tab and its popups may go to every `http`
+  and `https` website without asking, and frames of every website count as approved.
+  The list of websites may then be empty; the browser starts on an empty page. Other
+  schemes, such as `file:` and `chrome:`, and addresses with a password are still
+  refused, and an approved file still goes only to its own websites.
+- `AllowDownloads` (`allow_downloads`): files are saved to `Downloads` in the
+  temporary profile, and are deleted with it when the browser closes. The protocol has
+  no action to fetch them.
+
 The isolated Chrome doesn't work on Windows yet. On macOS neither sort is there, as the
 bridge is off.
 
