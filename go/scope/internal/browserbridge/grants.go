@@ -79,6 +79,12 @@ type Grant struct {
 	// open, in the same tab.
 	Origins      []string `json:"origins"`
 	PopupOrigins []string `json:"popup_origins,omitempty"`
+	// AllowAnyOrigin is the owner's choice to let the tab, and its popups, go to
+	// every http and https website without asking. Origins may then be empty.
+	AllowAnyOrigin bool `json:"allow_any_origin,omitempty"`
+	// AllowDownloads is the owner's choice to let the browser save files, in its own
+	// profile only: they are deleted with it.
+	AllowDownloads bool `json:"allow_downloads,omitempty"`
 	// Control is about using the browser at all.
 	Control Policy `json:"control,omitzero"`
 	// Ordering is about placing orders without asking the owner first. It is told
@@ -143,11 +149,14 @@ func OpenGrants(ctx context.Context, storage GrantStorage, now func() time.Time)
 }
 
 // NewGrant is what the owner chooses. Control is for this session by default;
-// Ordering is not allowed by default.
+// Ordering, other websites than Origins, and downloads are not allowed by default.
 type NewGrant struct {
 	Origins  []string
 	Control  Policy
 	Ordering Policy
+
+	AllowAnyOrigin bool
+	AllowDownloads bool
 }
 
 func (g *Grants) Create(ctx context.Context, n NewGrant) (Grant, error) {
@@ -155,7 +164,7 @@ func (g *Grants) Create(ctx context.Context, n NewGrant) (Grant, error) {
 	if err != nil {
 		return Grant{}, err
 	}
-	if len(list) == 0 {
+	if len(list) == 0 && !n.AllowAnyOrigin {
 		return Grant{}, errors.New("a browser grant needs a website")
 	}
 	if n.Control.Term == TermNone {
@@ -164,7 +173,8 @@ func (g *Grants) Create(ctx context.Context, n NewGrant) (Grant, error) {
 	if err := errors.Join(n.Control.check(), n.Ordering.check()); err != nil {
 		return Grant{}, err
 	}
-	grant := Grant{ID: newID("bgr_"), Origins: list, Control: n.Control, Ordering: n.Ordering}
+	grant := Grant{ID: newID("bgr_"), Origins: list, Control: n.Control, Ordering: n.Ordering,
+		AllowAnyOrigin: n.AllowAnyOrigin, AllowDownloads: n.AllowDownloads}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return grant.clone(), g.put(ctx, grant)
@@ -273,12 +283,17 @@ func (g *Grants) orders(id string) bool {
 
 func (g *Grants) allowsOrigin(id, origin string) bool {
 	grant, err := g.Get(id)
-	return err == nil && origin != "" && slices.Contains(grant.Origins, origin)
+	return err == nil && grant.allows(grant.Origins, origin)
 }
 
 func (g *Grants) allowsPopup(id, origin string) bool {
 	grant, err := g.Get(id)
-	return err == nil && origin != "" && slices.Contains(grant.PopupOrigins, origin)
+	return err == nil && grant.allows(grant.PopupOrigins, origin)
+}
+
+// allows is never true for what has no web origin, such as file: and chrome:.
+func (g Grant) allows(list []string, origin string) bool {
+	return origin != "" && (slices.Contains(list, origin) || g.AllowAnyOrigin && originOrNone(origin) == origin)
 }
 
 func (g *Grants) update(ctx context.Context, id string, change func(*Grant) error) error {
