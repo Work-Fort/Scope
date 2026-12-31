@@ -295,8 +295,10 @@ func (a *Account) Logout(ctx context.Context, fort string) error {
 }
 
 // Remove is Logout that also forgets the fort's addresses. It holds the lock of the
-// refreshes, so that none of them stores the sign-in again.
-func (a *Account) Remove(ctx context.Context, fort string) error {
+// refreshes, so that none of them stores the sign-in again. It doesn't wait for the
+// server to end the session: ended does, for revokeLimit at most.
+func (a *Account) Remove(ctx context.Context, fort string) (ended func(), err error) {
+	ended = func() {}
 	defer a.Changed(fort) // after the locks are free
 	a.mu.Lock()
 	delete(a.pending, fort)
@@ -306,10 +308,12 @@ func (a *Account) Remove(ctx context.Context, fort string) error {
 	defer a.leave(fort)()
 	s, err := a.store.OIDCSession(ctx, fort)
 	if err != nil || s == nil {
-		return err
+		return ended, err
 	}
-	a.revoke(ctx, s)
-	return a.store.DeleteOIDCSession(ctx, fort)
+	var asking sync.WaitGroup
+	// Even if the caller left: the token is forgotten here, so nobody can end it later.
+	asking.Go(func() { a.revoke(context.WithoutCancel(ctx), s) })
+	return asking.Wait, a.store.DeleteOIDCSession(ctx, fort)
 }
 
 // revoke ends the session at the server. That may be gone for good: the user signs out
