@@ -225,12 +225,13 @@ default, and none changes who may use a device:
   all devices of that kind off at once: their streams are cut, they leave the list
   that Nexus has (which ends their leases), and nobody looks for them. Without
   phones the local listener stops too.
-- **The switch on a phone's or port's row** does the same for that device. It is
-  remembered while the switch of its kind is off.
-- The tray menu's "Turn Off Device Bridge" turns off phones and serial ports.
+- **The switch on a device's row** does the same for that phone, port or browser. It
+  is remembered while the switch of its kind is off.
+- The tray menu's "Turn Off Phone & Serial Sharing" turns off phones and serial ports.
 
-Browsers for agents have no switch and don't depend on these. The WebSocket closes
-when phones and serial ports are off and there is no browser.
+Browsers for agents only have the switch on their row, and don't depend on the others.
+A new one is on. The WebSocket closes when phones and serial ports are off and no
+browser is on.
 
 The choices are in `device-bridge.json` in the app config directory:
 
@@ -238,14 +239,18 @@ The choices are in `device-bridge.json` in the app config directory:
 |---|---|
 | `phones_enabled`, `serial_enabled` | The switch of each kind. Without one, `enabled` counts |
 | `disabled_devices` | The `local_id` of each device that is off. A port without an ID of its own (`session_only`) isn't saved, and is off until Scope quits |
-| `enabled` | The only switch of older versions. Now written as on only if both kinds are, so that an older version doesn't share what is off |
+| `enabled` | The only switch of older versions. Now written as on only if both kinds are and no device is saved as off, so that an older version doesn't share what is off |
 
 There is one fort for all devices: the one that was shown when phones or serial
 ports were last turned on (`device-bridge-fort` in the same directory; at first
 `default`). Opening another fort changes nothing about that: turn sharing off and
 on there to move it, which cuts every connection to the earlier fort first, and
-moves the other kinds too. Removing the fort turns phones and serial ports off, and
-the fort is `default` again.
+moves the other kinds too. While nothing is shared, turning on a browser chooses the
+fort that is shown as well. Removing the fort turns off phones, serial ports and the
+browsers that are there, and the fort is `default` again.
+
+A file of an older version with `enabled` off and without the newer keys also turns off
+the browsers that are there at the first start: that switch was for them too.
 
 Commands: `get_device_bridge_status`, `set_device_kind_enabled` (`kind`: `adb` or
 `serial`), `set_device_sharing_enabled` (`localId`), `set_device_bridge_enabled`

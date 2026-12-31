@@ -626,6 +626,7 @@ func (b *Bridge) supervise(ctx context.Context) {
 			idle := time.Hour
 			if b.browsers != nil {
 				idle = b.timing.poll // a tab may be shared at any time
+				_ = b.showLocal()    // a browser that is off can be turned on
 			}
 			sleep(ctx, idle, changed, b.rescan)
 			continue

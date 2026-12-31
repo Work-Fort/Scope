@@ -128,6 +128,9 @@ async function openSettings(page: Page, scheme: 'light' | 'dark'): Promise<void>
     }),
     '/hive/v1/me/devices/adb/B/grants': () => ({ owner: 'kazw', kind: 'adb', serial: 'B' }),
     '/hive/v1/me/devices/browser/bgr_1/grants': () => ({ owner: 'kazw', kind: 'browser', serial: 'bgr_1' }),
+    '/hive/v1/me/devices/browser/bgr_2/grants': () => ({
+      owner: 'kazw', kind: 'browser', serial: 'bgr_2', grants: [{ kind: 'agent', id: 'agent-61', created_by: 'kazw' }],
+    }),
     '/hive/v1/me/devices/serial/10c4%3Aea60%3AAB12/grants': () => ({ owner: 'kazw', kind: 'serial', serial: '10c4:ea60:AB12' }),
   };
   await page.route(
@@ -264,6 +267,50 @@ test.describe('switches', () => {
     await expect(devices).toHaveCount(3);
     await expect(use(page, 'B')).toHaveText('Not shared');
     await expect(use(page, 'A')).toHaveText('In use by Scope Lead');
+  });
+});
+
+test.describe('switches of browsers', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  test('turn one browser off, whatever phones and serial ports are', async ({ page }) => {
+    await page.addInitScript(() => {
+      let boot: any;
+      Object.defineProperty(window, '__WORKFORT_HOST__', {
+        configurable: true, get: () => boot,
+        set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open'] }; },
+      });
+    });
+    await openSettings(page, 'dark');
+    const browser = (id: string, over: object = {}) => phone(id, 'Isolated browser', { local_id: `browser:${id}`, kind: 'browser', ...over });
+    await page.evaluate((devices) => (window as any).__host.commands.show_devices(devices), [
+      STATUS.devices[1], STATUS.devices[3],
+      browser('bgr_1', { lease: { lease_id: 'l2', lessee: 'hive', vm_id: 'vm-0' } }), browser('bgr_2'),
+    ]);
+    const frame = page.locator('[data-group="browsers"]');
+    const of = (id: string) => frame.locator(`[data-device-bridge-device="browser:${id}"]`);
+    await expect(of('bgr_1')).toContainText('In use by Scope Lead');
+    await of('bgr_2').getByRole('switch').click();
+    await expect(of('bgr_2')).toContainText('Not shared');
+    await expect(access(page, 'bgr_2', 'browser').getByRole('button', { name: 'Edit access to Isolated browser' })).toBeEnabled();
+    await expect(access(page, 'bgr_2', 'browser')).toContainText('Nexus Lead 2');
+
+    // The same column as the other switches, and Disconnect to the left on the same line.
+    const box = async (l: ReturnType<Page['locator']>) => (await l.boundingBox())!;
+    const edge = async (l: ReturnType<Page['locator']>) => { const b = await box(l); return Math.round(b.x + b.width); };
+    const all = await edge(page.locator('[data-device-bridge="adb"] void-switch'));
+    for (const id of ['bgr_1', 'bgr_2']) expect(await edge(of(id).locator('void-switch')), id).toBe(all);
+    const [button, own] = [await box(of('bgr_1').getByRole('button', { name: 'Disconnect Isolated browser' })), await box(of('bgr_1').locator('void-switch'))];
+    expect(button.x + button.width).toBeLessThan(own.x);
+    expect(Math.abs(own.y + own.height / 2 - button.y - button.height / 2)).toBeLessThan(4);
+    await frame.getByRole('button', { name: 'New browser' }).scrollIntoViewIfNeeded();
+    await shot(page, 'settings-browsers-toggles-1440-dark');
+
+    for (const name of ['Share USB phones with the Fort', 'Share serial ports with the Fort']) await page.getByRole('switch', { name, exact: true }).click();
+    await expect(page.locator('[data-device-bridge-device]')).toHaveCount(2);
+    await expect(of('bgr_1')).toContainText('In use by Scope Lead');
+    await expect(of('bgr_2')).toContainText('Not shared');
+    await of('bgr_2').getByRole('switch').click();
+    await expect(of('bgr_2')).toContainText('Ready');
   });
 });
 

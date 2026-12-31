@@ -311,7 +311,7 @@ export async function getDeviceBridgeStatus(): Promise<DeviceBridgeStatus | null
 export const setDeviceKindEnabled = (kind: 'adb' | 'serial', enabled: boolean): Promise<DeviceBridgeStatus> =>
   invokeHost('set_device_kind_enabled', { kind, enabled });
 
-/** Turns one phone or serial port on or off, at once. Who may use it stays as it is. */
+/** Turns one phone, serial port or browser on or off, at once. Who may use it stays as it is. */
 export const setDeviceSharingEnabled = (localId: string, enabled: boolean): Promise<DeviceBridgeStatus> =>
   invokeHost('set_device_sharing_enabled', { localId, enabled });
 

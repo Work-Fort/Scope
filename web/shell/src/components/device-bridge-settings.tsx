@@ -53,7 +53,7 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus, kind: 'adb' | 'serial
  * Settings > General (desktop only): a frame for the USB phones and one for the
  * serial ports, each with a switch for all of them, and one for the browsers for
  * agents, which don't depend on those. Each device has who is using it, Disconnect
- * while someone is, its own switch (not a browser), and under it the agents and
+ * while someone is, its own switch, and under it the agents and
  * teams that may use it. Hidden in the browser, on Android and in
  * an app without the bridge. `open`: Settings is showing.
  */
@@ -193,14 +193,12 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             </Button>
           </void-actions>
         </Show>
-        <Show when={!isBrowser(d())}>
-          <void-switch
-            size="sm"
-            aria-label={`Share ${d().label} with the Fort`}
-            prop:checked={d().enabled}
-            ref={voidOn('void-switch', 'void-change', (e) => void changeDevice(d().local_id, e.detail.checked))}
-          />
-        </Show>
+        <void-switch
+          size="sm"
+          aria-label={`Share ${d().label} with the Fort`}
+          prop:checked={d().enabled}
+          ref={voidOn('void-switch', 'void-change', (e) => void changeDevice(d().local_id, e.detail.checked))}
+        />
       </void-row>
       <Show when={!elsewhere() && !d().session_only}>
         <DeviceAccessRow device={d()} active={!!props.open} signedIn={status()?.connection !== 'no_session'} />

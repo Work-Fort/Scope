@@ -190,7 +190,7 @@ func TestMenu(t *testing.T) {
 -
 [Not signed in to a fort]
 [Device bridge: off]
-Turn On Device Bridge
+Turn On Phone & Serial Sharing
 -
 Open Settings…
 Reload window
@@ -221,7 +221,7 @@ Pixel 6: not shared
   [unauthorized]
 Pixel 7: in use by local containers
   Disconnect
-Turn Off Device Bridge
+Turn Off Phone & Serial Sharing
 -
 Update available (v0.46.0)…
 Restart WorkFort (updated)
@@ -235,7 +235,7 @@ Quit WorkFort
 -
 [Forts: 2 signed in]
 [Device bridge: no phone attached]
-Turn Off Device Bridge
+Turn Off Phone & Serial Sharing
 -
 Sudo Requests…
 Open Settings…

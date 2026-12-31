@@ -150,12 +150,78 @@ func TestBrowsersGoOnWithoutPhonesAndSerialPorts(t *testing.T) {
 	k.connect(offered(tab("C"))...)
 	k.stop()
 
-	// The same after a restart, also from the file of an older version.
+	// The same after a restart.
+	k = setUpKinds(t, dir, nil, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, []LocalDevice{tab("B")})
+	k.connect(offered(tab("B"))...)
+}
+
+// The only switch of an older version was for browsers too.
+func TestBrowsersStayOffAfterAnUpdate(t *testing.T) {
+	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, prefsFile), []byte(`{"enabled":false}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	k = setUpKinds(t, dir, nil, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, []LocalDevice{tab("B")})
+	k := setUpKinds(t, dir, nil, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, []LocalDevice{tab("B")})
+	// Off, but listed, so that it can be turned on.
+	eventually(t, "the browser's row", func() bool { return k.device("browser:B").Label != "" })
+	if s := k.bridge.Status(); s.Connection != Disabled || s.Enabled || k.device("browser:B").Enabled || k.bridge.Shares() {
+		t.Fatalf("%+v", s)
+	}
+	// One made later is on, and the earlier one still isn't.
+	k.tabs.set(func() { k.tabs.devices = []LocalDevice{tab("B"), tab("C")} })
+	k.connect(offered(tab("C"))...)
+	k.stop()
+
+	k = setUpKinds(t, dir, nil, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, []LocalDevice{tab("B"), tab("C")})
+	k.connect(offered(tab("C"))...)
+	k.do("set_device_sharing_enabled", `{"localId":"browser:B","enabled":true}`)
+	k.wantRegister(offered(tab("B"), tab("C"))...)
+}
+
+func TestOneBrowserOff(t *testing.T) {
+	dir := t.TempDir()
+	k := setUpKinds(t, dir, nil, []LocalDevice{pixel("A")}, nil, []LocalDevice{tab("B"), tab("C")})
+	k.nexus.lease = func(method, path, _ string) (int, string) {
+		t.Errorf("asked the fort: %s %s", method, path)
+		return 500, ""
+	}
+	k.connect(offered(tab("B"), tab("C"), pixel("A"))...)
+	k.send(`{"type":"registered","devices":[{"id":"rdev_b","kind":"browser","serial":"B"},{"id":"rdev_c","kind":"browser","serial":"C"},{"id":"rdev_p","kind":"adb","serial":"A"}]}`)
+	b, c := k.use(k.tabs, tab("B"), "rdev_b", 1), k.use(k.tabs, tab("C"), "rdev_c", 2)
+	k.do("set_device_sharing_enabled", `{"localId":"browser:B","enabled":false}`)
+	receive(t, b.closed, "cut")
+	k.wantRegister(offered(tab("C"), pixel("A"))...)
+	k.want(`{"type":"stream_close","stream_id":1,"reason":"eof"}`)
+	open(t, c, "the other browser")
+	if d := k.device("browser:B"); d.Enabled || d.Lease != nil || d.DeviceID != nil {
+		t.Fatalf("%+v", d)
+	}
+	// Without phones and serial ports, the last browser's switch closes the tunnel.
+	k.do("set_device_bridge_enabled", `{"enabled":false}`)
+	k.wantRegister(offered(tab("C"))...)
+	if s := k.do("set_device_sharing_enabled", `{"localId":"browser:C","enabled":false}`); s.Connection != Disabled || k.bridge.Shares() {
+		t.Fatalf("%+v", s)
+	}
+	receive(t, c.closed, "cut")
+	k.do("set_device_sharing_enabled", `{"localId":"browser:B","enabled":true}`)
 	k.connect(offered(tab("B"))...)
+}
+
+func TestStopSharingTurnsOffWhatIsThere(t *testing.T) {
+	dir := t.TempDir()
+	session := tab("tab")
+	session.SessionOnly = true
+	k := setUpKinds(t, dir, nil, []LocalDevice{pixel("A")}, nil, []LocalDevice{tab("B"), session})
+	k.connect(offered(tab("B"), session, pixel("A"))...)
+	if err := k.bridge.StopSharing(); err != nil {
+		t.Fatal(err)
+	}
+	if s := k.bridge.Status(); s.Connection != Disabled || s.Enabled || k.device("browser:B").Enabled || k.device("browser:tab").Enabled || k.bridge.Shares() {
+		t.Fatalf("%+v", s)
+	}
+	if w, _ := readSwitches(dir); w.phones || w.serial || !reflect.DeepEqual(w.off, map[string]bool{"browser:B": true}) {
+		t.Errorf("saved %+v", w)
+	}
 }
 
 func TestOneDeviceOff(t *testing.T) {
@@ -196,7 +262,7 @@ func TestOneDeviceOff(t *testing.T) {
 	k.do("set_device_sharing_enabled", `{"localId":"usb:A","enabled":true}`)
 	k.wantRegister(offered(port("S"), pixel("A"), pixel("B"))...)
 
-	for _, args := range []string{`{"localId":"usb:A"}`, `{"localId":"usb:gone","enabled":false}`, `{"localId":"browser:B","enabled":false}`} {
+	for _, args := range []string{`{"localId":"usb:A"}`, `{"localId":"usb:gone","enabled":false}`, `{"localId":"browser:gone","enabled":false}`} {
 		if _, err := k.bridge.Invoke(t.Context(), "set_device_sharing_enabled", json.RawMessage(args)); err == nil {
 			t.Errorf("took %s", args)
 		}
@@ -286,7 +352,7 @@ func TestSwitchesFile(t *testing.T) {
 		for _, id := range off {
 			want.off[id] = true
 		}
-		if got := readSwitches(dir); !reflect.DeepEqual(got, want) {
+		if got, _ := readSwitches(dir); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %+v, want %+v", what, got, want)
 		}
 	}
@@ -299,6 +365,12 @@ func TestSwitchesFile(t *testing.T) {
 	want := "{\n  \"enabled\": false,\n  \"phones_enabled\": false,\n  \"serial_enabled\": true,\n  \"disabled_devices\": [\n    \"usb:A\",\n    \"usb:B\"\n  ]\n}"
 	if got, _ := os.ReadFile(path); string(got) != want {
 		t.Errorf("got %s", got)
+	}
+	if err := writeSwitches(dir, switches{true, true, map[string]bool{"usb:A": true}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); !strings.Contains(string(got), `"enabled": false`) {
+		t.Errorf("an older version would share a device that is off: %s", got)
 	}
 	for text, on := range map[string][2]bool{
 		`{}`: {true, true}, `nonsense`: {true, true}, `{"enabled":true}`: {true, true},
@@ -321,7 +393,7 @@ func TestASessionOnlyPortIsOffForThisSession(t *testing.T) {
 	k.connect(offered(p)...)
 	k.do("set_device_sharing_enabled", `{"localId":"serial:session:1","enabled":false}`)
 	k.wantRegister()
-	if k.device(p.LocalID).Enabled || len(readSwitches(dir).off) != 0 {
+	if w, _ := readSwitches(dir); k.device(p.LocalID).Enabled || len(w.off) != 0 {
 		t.Error("on, or saved")
 	}
 }

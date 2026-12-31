@@ -335,8 +335,25 @@ describe('DeviceBridgeSettings', () => {
     expect(rowOf('serial:X')!.querySelector('[data-device-bridge-use]')!.textContent).toBe('Not shared');
     await flip(true, 'Share Pixel 5 with the Fort');
     expect(toggle('Share Pixel 5 with the Fort')!.checked).toBe(true);
-    // A browser has none.
-    expect(rowOf('browser:bgr_1')!.querySelector('void-switch')).toBeNull();
+  });
+
+  it('turns one browser off and on, with phones and serial ports off', async () => {
+    const other = { ...browser(), local_id: 'browser:bgr_2', label: 'Second browser' };
+    desktop.status = base({ enabled: false, phones_enabled: false, serial_enabled: false, devices: [{ ...browser(), lease: used().lease }, other] });
+    await mount();
+    const last = () => rowOf('browser:bgr_1')!.lastElementChild!;
+    const caption = (id: string) => rowOf(id)!.querySelector('[data-device-bridge-use]')!.textContent;
+    expect(last().localName).toBe('void-switch');
+    expect(last().getAttribute('size')).toBe('sm');
+    expect(last().previousElementSibling!.textContent!.trim()).toBe('Disconnect');
+    await flip(false, 'Share Isolated browser with the Fort');
+    expect(desktop.setDeviceSharingEnabled).toHaveBeenCalledExactlyOnceWith('browser:bgr_1', false);
+    expect([caption('browser:bgr_1'), caption('browser:bgr_2')]).toEqual(['Not shared', 'Ready']);
+    expect(button('Disconnect Isolated browser')).toBeUndefined();
+    expect(button('Edit access to Isolated browser')!.disabled).toBeFalsy();
+    await flip(true, 'Share Isolated browser with the Fort');
+    expect(toggle('Share Isolated browser with the Fort')!.checked).toBe(true);
+    expect([toggle()!.checked, toggle(PORTS)!.checked]).toEqual([false, false]);
   });
 
   it('shows what the app says after a switch failed', async () => {

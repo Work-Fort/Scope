@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/devicebridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/sudoapproval"
 )
 
@@ -76,7 +77,8 @@ func (a *app) title() string {
 }
 
 // bridgeFort is the fort that all devices are shared with: the one that was shown when the
-// user last turned on phones or serial ports. Looking at another fort shares nothing with it.
+// user last turned on phones or serial ports, or a browser while nothing else was shared.
+// Looking at another fort shares nothing with it.
 type bridgeFort struct {
 	app *app
 
@@ -97,14 +99,14 @@ func (b *bridgeFort) load() {
 	}
 }
 
-// unshareRemoved ends the sharing of phones and serial ports with a fort that was removed, before another
-// one can get its name.
+// unshareRemoved turns off phones, serial ports and the browsers that are there when their
+// fort was removed: neither another fort of that name nor the default one gets them.
 func (a *app) unshareRemoved() {
 	if fort := a.bridgeFort.get(); fort == bridgeFortBefore || a.host.Has(a.ctx, fort) {
 		return
 	}
 	err := a.bridge.Move(func() error {
-		if _, err := a.bridge.SetEnabled(false); err != nil {
+		if err := a.bridge.StopSharing(); err != nil {
 			return err // it goes on being for the name that is gone
 		}
 		return a.bridgeFort.set(bridgeFortBefore)
@@ -156,12 +158,15 @@ func (a *app) shareWithShown() error {
 }
 
 // invokeBridge answers the page's commands about devices. Turning on phones or serial
-// ports shares with the fort that is shown.
+// ports shares with the fort that is shown, and so does a browser when nothing else is shared.
 func (a *app) invokeBridge(ctx context.Context, command string, args json.RawMessage) (any, error) {
 	var in struct {
-		Enabled bool `json:"enabled"`
+		Enabled bool   `json:"enabled"`
+		LocalID string `json:"localId"`
 	}
-	if (command == "set_device_bridge_enabled" || command == "set_device_kind_enabled") && json.Unmarshal(args, &in) == nil && in.Enabled {
+	on := json.Unmarshal(args, &in) == nil && in.Enabled
+	browser := command == "set_device_sharing_enabled" && strings.HasPrefix(in.LocalID, devicebridge.BrowserLocalID(""))
+	if on && (command == "set_device_bridge_enabled" || command == "set_device_kind_enabled" || browser && !a.bridge.Shares()) {
 		if err := a.shareWithShown(); err != nil {
 			return nil, err
 		}

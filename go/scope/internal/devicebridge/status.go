@@ -99,7 +99,7 @@ type Status struct {
 	Enabled       bool `json:"enabled"`
 	PhonesEnabled bool `json:"phones_enabled"`
 	SerialEnabled bool `json:"serial_enabled"`
-	// Connection is Disabled while both are off and there is no browser.
+	// Connection is Disabled while both are off and no browser is on.
 	Connection ConnectionState `json:"connection"`
 	Error      *string         `json:"error"`
 	Devices    []DeviceStatus  `json:"devices"`
@@ -156,8 +156,8 @@ type shared struct {
 	// gates are those of the devices that are on, by local ID, once asked for.
 	gates  map[string]gate
 	phones gate
-	// browsers: there is one. pauses counts the calls of Move.
-	browsers bool
+	// browsers are the local IDs of those that are there. pauses counts the calls of Move.
+	browsers []string
 	pauses   int
 	// on is the time that a tunnel is wanted. It ends the moment that is over, also
 	// when it is wanted again at once. changed is closed on every update.

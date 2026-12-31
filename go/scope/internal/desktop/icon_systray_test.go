@@ -50,7 +50,7 @@ func TestTheIconOnTheBus(t *testing.T) {
 	}
 	i.render(s.menu())
 	got, before := labels()
-	if want := "[Show WorkFort Not signed in to a fort sdk__phone: ready Edit access… Turn Off Device Bridge Open Settings… Reload window Quit WorkFort]"; fmt.Sprint(got) != want {
+	if want := "[Show WorkFort Not signed in to a fort sdk__phone: ready Edit access… Turn Off Phone & Serial Sharing Open Settings… Reload window Quit WorkFort]"; fmt.Sprint(got) != want {
 		t.Errorf("got  %v\nwant %v", got, want)
 	}
 	s.visible = true

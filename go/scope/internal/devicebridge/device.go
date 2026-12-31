@@ -8,10 +8,10 @@
 // A container on this computer can use a phone over TCP once it is lent to local
 // containers (local.go).
 //
-// Phones and serial ports have a switch each, and so has every device of them
+// Phones and serial ports have a switch each, and so has every device
 // (switches.go). Off cuts what uses them at once, takes them out of the registration,
 // so that Nexus revokes their leases, and is remembered. Without any of them and
-// without a browser there is no socket.
+// without a browser that is on there is no socket.
 package devicebridge
 
 import (

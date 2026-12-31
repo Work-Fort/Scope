@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -16,9 +17,9 @@ import (
 
 const prefsFile = "device-bridge.json"
 
-// switches are what the owner turned off. Phones and serial ports have a switch for
-// their kind and one for each device, which is remembered while the kind is off.
-// Browsers have neither: each is there because the owner made or shared it.
+// switches are what the owner turned off. Each device has one, and phones and serial
+// ports also have one for their kind; while that is off, those of the devices are
+// remembered.
 type switches struct {
 	phones, serial bool
 	// off has the devices that are turned off, by local ID; the value tells whether
@@ -64,15 +65,17 @@ type prefs struct {
 }
 
 // readSwitches has everything on without a readable file: the bridge is on by default.
-func readSwitches(dir string) switches {
-	w := switches{phones: true, serial: true, off: map[string]bool{}}
+// allOff: the file is of an older version and its only switch, which counted for
+// browsers too, is off.
+func readSwitches(dir string) (w switches, allOff bool) {
+	w = switches{phones: true, serial: true, off: map[string]bool{}}
 	data, err := os.ReadFile(filepath.Join(dir, prefsFile))
 	if err != nil {
-		return w
+		return w, false
 	}
 	var p prefs
 	if json.Unmarshal(data, &p) != nil {
-		return w
+		return w, false
 	}
 	or := func(b *bool, otherwise bool) bool {
 		if b == nil {
@@ -85,20 +88,47 @@ func readSwitches(dir string) switches {
 	for _, id := range p.Disabled {
 		w.off[id] = true
 	}
+	return w, !legacy && p.Phones == nil && p.Serial == nil
+}
+
+// loadSwitches keeps the browsers off that are there when an older version had
+// everything off. That is saved, so that it doesn't count for those made later.
+func loadSwitches(dir string, browsers Transport, log *slog.Logger) switches {
+	w, allOff := readSwitches(dir)
+	if !allOff || browsers == nil {
+		return w
+	}
+	err := w.turnOff(browsers)
+	if err == nil {
+		err = writeSwitches(dir, w)
+	}
+	if err != nil {
+		log.Warn("device bridge: the switches of an older version were not converted", "error", err)
+	}
 	return w
+}
+
+// turnOff turns off each device that is there now.
+func (w switches) turnOff(t Transport) error {
+	devices, err := t.List()
+	for _, d := range devices {
+		w.off[d.LocalID] = !d.SessionOnly
+	}
+	return err
 }
 
 func writeSwitches(dir string, w switches) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
-	all := w.phones && w.serial
-	p := prefs{Enabled: &all, Phones: &w.phones, Serial: &w.serial}
+	p := prefs{Phones: &w.phones, Serial: &w.serial}
 	for _, id := range slices.Sorted(maps.Keys(w.off)) {
 		if w.off[id] {
 			p.Disabled = append(p.Disabled, id)
 		}
 	}
+	all := w.phones && w.serial && len(p.Disabled) == 0
+	p.Enabled = &all
 	path := filepath.Join(dir, prefsFile)
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
@@ -194,7 +224,7 @@ func (s *shared) update(f func()) {
 		s.phones.end()
 		s.phones = gate{}
 	}
-	switch run := s.pauses == 0 && (s.switches.phones || s.switches.serial || s.browsers); {
+	switch run := s.pauses == 0 && (s.switches.phones || s.switches.serial || slices.ContainsFunc(s.browsers, s.switches.shares)); {
 	case !run:
 		s.off()
 	case s.on.Err() != nil:
@@ -206,7 +236,7 @@ func (s *shared) update(f func()) {
 	s.change(func(*Status) {})
 }
 
-// lookForBrowsers keeps the tunnel up for browsers alone, and only while there are any.
+// lookForBrowsers keeps the tunnel up for browsers alone, and only while one is on.
 func (b *Bridge) lookForBrowsers() {
 	if b.browsers == nil {
 		return
@@ -215,11 +245,15 @@ func (b *Bridge) lookForBrowsers() {
 	if err != nil {
 		return
 	}
+	var ids []string
+	for _, d := range devices {
+		ids = append(ids, d.LocalID)
+	}
 	b.shared.mu.Lock()
-	same := b.shared.browsers == (len(devices) > 0)
+	same := slices.Equal(b.shared.browsers, ids)
 	b.shared.mu.Unlock()
 	if !same {
-		b.shared.update(func() { b.shared.browsers = len(devices) > 0 })
+		b.shared.update(func() { b.shared.browsers = ids })
 	}
 }
 
@@ -255,6 +289,27 @@ func (b *Bridge) SetEnabled(on bool) (Status, error) {
 	return b.set(on, func(w *switches) { w.phones, w.serial = on, on })
 }
 
+// StopSharing turns off phones, serial ports and each browser that is there now.
+func (b *Bridge) StopSharing() error {
+	var listed error
+	_, err := b.set(false, func(w *switches) {
+		w.phones, w.serial = false, false
+		if b.browsers != nil {
+			listed = w.turnOff(b.browsers)
+		}
+	})
+	return errors.Join(listed, err)
+}
+
+// Shares tells whether phones, serial ports or a browser are on.
+func (b *Bridge) Shares() bool {
+	b.lookForBrowsers()
+	b.shared.mu.Lock()
+	defer b.shared.mu.Unlock()
+	w := b.shared.switches
+	return w.phones || w.serial || slices.ContainsFunc(b.shared.browsers, w.shares)
+}
+
 // SetKindEnabled turns all phones ("adb") or all serial ports ("serial") on or off. The
 // switches of the devices stay as they are.
 func (b *Bridge) SetKindEnabled(kind string, on bool) (Status, error) {
@@ -270,15 +325,12 @@ func (b *Bridge) SetKindEnabled(kind string, on bool) (Status, error) {
 	})
 }
 
-// SetDeviceEnabled turns one phone or serial port on or off. Who may use it stays as it
+// SetDeviceEnabled turns one device on or off. Who may use it stays as it
 // is in the fort.
 func (b *Bridge) SetDeviceEnabled(localID string, on bool) (Status, error) {
 	s := b.Status()
 	i := slices.IndexFunc(s.Devices, func(d DeviceStatus) bool { return d.LocalID == localID })
-	switch {
-	case kindOf(localID) == BrowserKind:
-		return s, errors.New("browsers have no switch")
-	case i < 0:
+	if i < 0 {
 		return s, ErrNotAttached
 	}
 	lasting := !s.Devices[i].SessionOnly

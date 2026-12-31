@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/browserbridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
 	"github.com/Work-Fort/Scope/go/scope/internal/devicebridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/sudoapproval"
@@ -160,6 +162,73 @@ func TestPhonesStayWithTheirFort(t *testing.T) {
 	shared("default")
 	if do("get_device_bridge_status", "{}").(devicebridge.Status).Enabled {
 		t.Error("still shared")
+	}
+}
+
+// Browsers of a fort that was removed wait until the user shares them again.
+func TestBrowsersOfARemovedFort(t *testing.T) {
+	if !hasDeviceBridge {
+		t.Skip("no device bridge here")
+	}
+	a := parts(t)
+	ctx := context.Background()
+	do := func(command, args string) devicebridge.Status {
+		t.Helper()
+		got, err := a.answer(ctx, command, json.RawMessage(args))
+		if err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+		return got.(devicebridge.Status)
+	}
+	for _, name := range []string{"default", "other", "team"} {
+		if err := a.host.SaveSignIn(ctx, name, "http://127.0.0.1:1", "http://127.0.0.1:2", "scope", "http://127.0.0.1:0/cb"); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.host.Show(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant, err := a.browsers.isolated.Grants.Create(ctx, browserbridge.NewGrant{Origins: []string{"https://shop.example"}, Control: browserbridge.UntilRevoked()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	do("set_device_bridge_enabled", `{"enabled":true}`)
+	if s := do("set_device_bridge_enabled", `{"enabled":false}`); s.Fort != "team" || !a.bridge.Shares() {
+		t.Fatalf("%+v", s)
+	}
+	a.ready.Store(true)
+	defer a.ready.Store(false)
+	if err := a.host.ForgetSignIn(ctx, "team"); err != nil {
+		t.Fatal(err)
+	}
+	if s := do("get_device_bridge_status", "{}"); s.Fort != "default" || a.bridge.Shares() {
+		t.Fatalf("still shared: %+v", s)
+	}
+	// Turned on again, it is for the fort that is shown.
+	if err := a.host.Show(ctx, "other"); err != nil {
+		t.Fatal(err)
+	}
+	a.work.Go(func() { a.bridge.Run(a.ctx) })
+	args := `{"localId":"` + devicebridge.BrowserLocalID(grant.ID) + `","enabled":true}`
+	for deadline := time.Now().Add(5 * time.Second); len(do("get_device_bridge_status", "{}").Devices) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the browser that is off isn't listed")
+		}
+	}
+	if s := do("set_device_sharing_enabled", args); s.Fort != "other" || !s.Devices[0].Enabled || s.Enabled {
+		t.Errorf("%+v", s)
+	}
+	// While something is shared, the switch of a browser moves nothing.
+	if err := a.host.Show(ctx, "default"); err != nil {
+		t.Fatal(err)
+	}
+	do("set_device_kind_enabled", `{"kind":"serial","enabled":true}`)
+	if err := a.host.Show(ctx, "other"); err != nil {
+		t.Fatal(err)
+	}
+	do("set_device_sharing_enabled", strings.Replace(args, "true", "false", 1))
+	if s := do("set_device_sharing_enabled", args); s.Fort != "default" {
+		t.Errorf("moved to %q", s.Fort)
 	}
 }
 

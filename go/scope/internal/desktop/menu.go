@@ -81,9 +81,9 @@ func (s menuState) menu() []Item {
 			phones = []Item{{ID: menuDeviceStatus, Title: title, Disabled: true}}
 		}
 		items = append(items, phones...)
-		title := "Turn On Device Bridge"
+		title := "Turn On Phone & Serial Sharing"
 		if b.Enabled {
-			title = "Turn Off Device Bridge"
+			title = "Turn Off Phone & Serial Sharing"
 		}
 		items = append(items, Item{ID: menuDeviceToggle, Title: title})
 	}
