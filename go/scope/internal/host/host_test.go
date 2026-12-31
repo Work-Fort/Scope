@@ -520,6 +520,7 @@ func TestLiveThroughLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.hear(shell, "service_badges") // from here on it hears of every change: see live
 	for end := time.Now().Add(15 * time.Second); f.Notify(`{"type":"ping"}`) == 0; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("no notification stream within 15 s")

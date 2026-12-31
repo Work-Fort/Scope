@@ -16,7 +16,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
 	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
 )
 
@@ -183,30 +182,11 @@ func TestOwnStreams(t *testing.T) {
 	a.signIn(f, "default")
 	a.want(200, "/api/services") // the services are known
 
-	dial, host := a.addr()
-	h := a.header()
-	h.Del(loopback.TokenHeader)
-	h.Set("Host", host)
-	d := websocket.Dialer{Subprotocols: []string{loopback.Protocol, loopback.TokenProtocol + a.boot.Token}, HandshakeTimeout: 10 * time.Second}
-	shell, _, err := d.Dial("ws://"+dial+"/ws/shell", h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer shell.Close()
-	shell.SetReadDeadline(time.Now().Add(15 * time.Second))
+	shell := a.live("default")
 	hear := func(kind, part string) {
 		t.Helper()
-		for {
-			_, b, err := shell.ReadMessage()
-			if err != nil {
-				t.Fatalf("waiting for %s: %v", kind, err)
-			}
-			if strings.Contains(string(b), `"type":"`+kind+`"`) {
-				if !strings.Contains(string(b), part) {
-					t.Errorf("%s: %s", kind, b)
-				}
-				return
-			}
+		if s := a.hear(shell, kind); !strings.Contains(s, part) {
+			t.Errorf("%s: %s", kind, s)
 		}
 	}
 	frame := []byte(`{"id":"800","channel":"ops","title":"Türe 🚪","urgency":"critical","sent_at":"2026-12-28T05:00:00Z"}`)
