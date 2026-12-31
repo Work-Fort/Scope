@@ -13,6 +13,8 @@
 //   - [SignCertificate]: a P-384 PIV signature over a checked TBSCertificate.
 //   - [Unlock]: a P-256 PIV key agreement that re-seals one secret.
 //
+// A [Renewal] uses the second one for the CA certificates of a fort, one after the other.
+//
 // Web content can only name a request ([RequestID]) and read its [Status].
 //
 // Buffers with a PIN, a shared secret or decrypted data are overwritten after use.

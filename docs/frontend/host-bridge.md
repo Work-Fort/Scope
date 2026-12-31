@@ -87,7 +87,7 @@ and the desktop commands. Each part of the host lists its own:
 | `local`, `local/apps` | `local_*`, `get_local_stack_updates`, `apply_local_stack_updates` |
 | `scope-desktop` | `new_browser_open`: shows the window to set up a browser for agents, and nothing else ([Browsers](../desktop/device-bridge.md#browsers)). Only where the app can run one |
 | `sudoapproval` | `sudo_approval_summary`, `sudo_approval_open`, `sudo_approval_can_sign`, `sudo_approval_open_device`, `sudo_approval_open_jobs`, `sudo_approval_chimed` |
-| `hardwarekey` (in `cmd/scope-desktop`) | `hardware_key_open` (`requestId`; `null`, opens the native window), `hardware_key_status` (`requestId`; one word) |
+| `hardwarekey` (in `cmd/scope-desktop`) | `hardware_key_open` (`requestId`; `null`, opens the native window), `hardware_key_status` (`requestId`; one word). `certificate-renewal` is the renewal of the fort's [CA certificates](../hardware-key.md#renewing-ca-certificates) |
 
 `start_media_download` takes `url`, the path of a service's file below `/forts/{fort}/api/`, and optionally `filename`. The host asks
 the service for the signed link and saves the file from the storage itself. The page never gets the link.
