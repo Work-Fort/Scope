@@ -154,10 +154,7 @@ const Problem: Component<{ text: string }> = (props) => (
 const ReportDialog: Component<{ name: string; title: string; note?: string; report: Report; open: boolean; onClose: () => void }> = (props) => {
   let data: HTMLElementTagNameMap['void-collapsible'] | undefined;
   createEffect(() => props.open, (open) => {
-    if (!open) return;
-    if (data) data.open = false;
-    // Colours every <void-code> from now on; without it the text is plain.
-    void import('../lib/highlight').catch(() => {});
+    if (open && data) data.open = false;
   });
   return (
     <Portal>
