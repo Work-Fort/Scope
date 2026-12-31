@@ -5,7 +5,9 @@
 package screen
 
 import (
+	"bytes"
 	"fmt"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,7 +78,7 @@ func TestAReviewIsReadAndAgreedTo(t *testing.T) {
 	w, answer := ask(t, r, true)
 	for _, l := range r.Lines { // as it is, markup too
 		if !w.Shows(l.Name) || !w.Shows(l.Value) {
-			t.Errorf("%q isn't shown", l)
+			t.Errorf("%+v isn't shown", l)
 		}
 	}
 	if !w.Type("123456") || !w.Click("Unlock") {
@@ -132,6 +134,110 @@ func TestAnotherKeyOrNone(t *testing.T) {
 			t.Errorf("%+v", a)
 		}
 		w.Wait(false)
+	}
+}
+
+// importReview is for a file with this many issuers.
+func importReview(issuers int, replaces bool) hardwarekey.Review {
+	key := func(n int) []byte { return bytes.Repeat([]byte{byte(n)}, 97) }
+	var all []hardwarekey.RenewalIssuer
+	for i := range issuers {
+		name := []string{"home", "office", "lab", "studio"}[i]
+		all = append(all, hardwarekey.RenewalIssuer{Issuer: name + "-ca", Fort: "https://" + name + ".example",
+			Keys:     []hardwarekey.RenewalKey{{Label: "YubiKey 1", PublicKey: key(3*i + 1)}, {Label: "Spare key", PublicKey: key(3*i + 2)}},
+			Profiles: []hardwarekey.Profile{{Name: "online-ca", SubjectPublicKey: key(3*i + 3)}}})
+	}
+	return hardwarekey.ReviewRenewalIssuers("Import renewal pins", all, replaces)
+}
+
+// However many issuers a file has, the window with its buttons fits on a small screen.
+func TestManyIssuersScroll(t *testing.T) {
+	heights := map[int]int{}
+	for _, issuers := range []int{2, 4} {
+		r := importReview(issuers, issuers == 4)
+		w, answer := ask(t, r, false)
+		time.Sleep(300 * time.Millisecond)
+		if !w.Shows(r.Intro) || !w.Shows("office-ca") {
+			t.Error("not all of it is there")
+		}
+		picture(t, w, fmt.Sprintf("import-%d-issuers", issuers))
+		if runtime.GOOS == "linux" { // elsewhere a picture has other pixels, or there is none
+			file := filepath.Join(t.TempDir(), "window.png")
+			if !w.Save(file) {
+				t.Fatal("no picture")
+			}
+			f, err := os.Open(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size, err := png.DecodeConfig(f)
+			f.Close()
+			if err != nil || size.Height > 768 {
+				t.Errorf("%d issuers: %d pixels high, %v", issuers, size.Height, err)
+			}
+			heights[issuers] = size.Height
+		}
+		w.Click("Cancel")
+		if a := got(t, answer); a.Kind != Closed {
+			t.Errorf("%+v", a)
+		}
+		w.Wait(false)
+	}
+	if heights[2] != heights[4] {
+		t.Errorf("the window grows with the issuers: %v", heights)
+	}
+}
+
+// The import of renewal pins: nothing to choose or type, only to read and agree to.
+func TestAQuestionWithoutAKey(t *testing.T) {
+	r := importReview(1, true)
+	for _, x := range []struct {
+		agreed bool
+		end    func(screentest.Window) bool
+	}{
+		{true, func(w screentest.Window) bool { return w.Click(r.Title) }},
+		{false, func(w screentest.Window) bool { return w.Click("Cancel") }},
+		{false, screentest.Window.Close},
+	} {
+		answer := make(chan [2]bool, 1)
+		go func() {
+			agreed, asked := Confirm(Native{}, r)
+			answer <- [2]bool{agreed, asked}
+		}()
+		w := screentest.Window(r.Title + " - WorkFort")
+		if !w.Wait(true) {
+			t.Fatal("no window")
+		}
+		if !w.Shows(r.Intro) {
+			t.Error("it doesn't say what happens")
+		}
+		for _, l := range r.Lines {
+			if !w.Shows(l.Name) || !w.Shows(l.Value) {
+				t.Errorf("%q isn't shown", l.Value)
+			}
+		}
+		if w.Shows(pinLabel) || w.Shows(systemPIN) || w.Type("1") || w.Choose(0) {
+			t.Error("it asks for a key")
+		}
+		if _, asked := Confirm(Native{}, r); asked {
+			t.Error("two questions at once")
+		}
+		if x.agreed {
+			time.Sleep(pauseForTest + 300*time.Millisecond)
+			picture(t, w, "import-renewal-pins")
+		}
+		x.end(w)
+		select {
+		case got := <-answer:
+			if got != [2]bool{x.agreed, true} {
+				t.Errorf("%v, want agreed %v", got, x.agreed)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no answer")
+		}
+		if !w.Wait(false) || Open() {
+			t.Error("the window stays")
+		}
 	}
 }
 

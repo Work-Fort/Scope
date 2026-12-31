@@ -191,7 +191,7 @@ func (a *app) start(launch *update.Launch) error {
 
 	// Only certificate renewals have a service. Every other hardware-key request is refused.
 	renewals := openRenewals(a.ctx, renewalOptions{Config: a.at.config, Data: a.at.data, Browse: webview.Browse,
-		Fort: func(ctx context.Context) string { return a.host.Address(ctx, a.host.Main()) }, Pick: pickRenewalPins, Busy: screen.Open})
+		Fort: func(ctx context.Context) string { return a.host.Address(ctx, a.host.Main()) }, Pick: pickRenewalPins, Confirm: confirmRenewalPins(screen.Native{}), Busy: screen.Open})
 	keys, err := hardwareKeys(a.at.data, renewals.shown, hardwarekey.NotConnected{}, showHardwareKey, showRenewal)
 	if err != nil {
 		slog.Warn("no hardware keys", "error", err)

@@ -331,13 +331,15 @@ export interface RenewalPins {
   issuer: string;
   /** What the hardware keys that may sign are called. */
   keys: string[];
-  /** It is the issuer of the fort that the app shows. */
+  /** It is the issuer of the fort that the app shows, and can renew. */
   shown: boolean;
+  /** Its fort is the one that the app shows. If not `shown`, the app can't renew. Older apps don't say. */
+  open?: boolean;
 }
 
 export const getRenewalPins = (): Promise<RenewalPins[]> => invokeHost('certificate_renewal_pins');
 
-/** The user chooses the file in the system's dialog. `null`: they chose none. */
+/** The user chooses the file in the system's dialog and confirms it in a native window. `null`: they did not. */
 export const importRenewalPins = (): Promise<RenewalPins[] | null> => invokeHost(CERTIFICATE_RENEWAL_IMPORT);
 
 /** Opens the app's native window for the renewal of the fort that it shows. */

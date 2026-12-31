@@ -216,6 +216,7 @@ test('the Forts tab imports renewal pins and opens the renewal of the open Fort'
   // Only the open Fort's certificates can be renewed.
   const renew = group.getByRole('button', { name: 'Renew CA certificates' });
   await expect(renew).toHaveCount(1);
+  await expect(group.locator('[data-renewal-closed]')).toHaveText(['Open this Fort to renew its CA certificates.']);
   const calls = (cmd: string) => page.evaluate((c) => (window as any).__host.calls.filter((x: any) => x.cmd === c), cmd);
   await renew.click();
   await expect.poll(() => calls('hardware_key_open')).toEqual([{ cmd: 'hardware_key_open', args: { requestId: 'certificate-renewal' } }]);
@@ -232,11 +233,11 @@ test('the Forts tab imports renewal pins and opens the renewal of the open Fort'
 
   await page.evaluate(() => {
     (window as any).__host.commands.certificate_renewal_import = () => {
-      throw "The request was refused: the renewal settings can't be read.";
+      throw "The file wasn't imported: it isn't valid JSON. Your existing pins are still in use.";
     };
   });
   await importPins.click();
-  await expect(page.locator('void-toast').filter({ hasText: "the renewal settings can't be read" })).toBeVisible();
+  await expect(page.locator('void-toast').filter({ hasText: "it isn't valid JSON. Your existing pins are still in use." })).toBeVisible();
   await expect(issuers).toContainText('test-ca');
 });
 

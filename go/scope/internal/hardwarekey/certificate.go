@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -272,16 +273,16 @@ func checkCertificate(request CertificateRequest, profile *Profile, now uint64) 
 		return nil, err
 	}
 	return &checkedCertificate{tbs: tbs.raw, issuer: issuer, root: root, lines: []Line{
-		{"Certificate for", subjectName},
-		{"Signed by", issuerName},
-		{"Valid from", tbs.notBefore.Format(time.RFC3339)},
-		{"Valid until", tbs.notAfter.Format(time.RFC3339)},
-		{"May issue", mayIssue},
-		{"Key usage", "sign certificates and revocation lists"},
-		{"Public key", fingerprint(tbs.publicKey)},
-		{"Serial number", hex.EncodeToString(tbs.serial)},
-		{"Name limits", limits},
-		{"Checked against", profile.Name},
+		{Name: "Certificate for", Value: subjectName},
+		{Name: "Signed by", Value: issuerName},
+		{Name: "Valid from", Value: tbs.notBefore.Format(time.RFC3339)},
+		{Name: "Valid until", Value: tbs.notAfter.Format(time.RFC3339)},
+		{Name: "May issue", Value: mayIssue},
+		{Name: "Key usage", Value: "sign certificates and revocation lists"},
+		{Name: "Fingerprint", Value: fingerprint(tbs.publicKey)},
+		{Name: "Serial number", Value: hex.EncodeToString(tbs.serial)},
+		{Name: "Name limits", Value: limits},
+		{Name: "Checked against", Value: profile.Name},
 	}}, nil
 }
 
@@ -555,4 +556,12 @@ func generalName(tag byte, value []byte) string {
 	return fmt.Sprintf("name of type %#x: %x", tag, value)
 }
 
-func fingerprint(b []byte) string { return fmt.Sprintf("SHA-256 %x", sha256.Sum256(b)) }
+// fingerprint is in groups of four letters, which are easier to compare by eye.
+func fingerprint(b []byte) string {
+	sum := sha256.Sum256(b)
+	text := "SHA-256"
+	for pair := range slices.Chunk(sum[:], 2) {
+		text += fmt.Sprintf(" %x", pair)
+	}
+	return text
+}

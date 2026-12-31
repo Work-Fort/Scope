@@ -10,19 +10,23 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey"
+	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey/screen"
 )
 
 const openRenewal = `{"requestId":"certificate-renewal"}`
@@ -66,6 +70,26 @@ type renewalApp struct {
 	busy  bool
 	shows int
 	keys  invoke
+	// asked is every confirmation. The user agrees, unless answer says something else.
+	asked  []hardwarekey.Review
+	answer func() screen.AnswerKind
+}
+
+// confirmation is the native windows, with only the one that these tests need.
+type confirmation struct {
+	screen.Screen
+	a *renewalApp
+}
+
+func (c confirmation) Ask(r hardwarekey.Review, asksPIN, _ bool) screen.Answer {
+	c.a.asked = append(c.a.asked, r)
+	if asksPIN || len(r.Keys) > 0 {
+		c.a.t.Error("the confirmation asks for a key")
+	}
+	if c.a.answer != nil {
+		return screen.Answer{Kind: c.a.answer()}
+	}
+	return screen.Answer{Kind: screen.Agreed}
 }
 
 func newRenewalApp(t *testing.T, config string) *renewalApp {
@@ -80,7 +104,8 @@ func newRenewalApp(t *testing.T, config string) *renewalApp {
 			}
 			return []string{a.pick}, nil
 		},
-		Busy: func() bool { return a.busy }})
+		Confirm: confirmRenewalPins(confirmation{a: a}),
+		Busy:    func() bool { return a.busy }})
 	keys, err := hardwareKeys(a.Data, a.shown, hardwarekey.NotConnected{},
 		func(*hardwarekey.Ceremony, hardwarekey.RequestID) {}, func(*hardwarekey.Renewal) { a.shows++ })
 	if err != nil {
@@ -148,8 +173,8 @@ func TestImportedPinsCountAtOnceAndArePrivate(t *testing.T) {
 	// Also the layout of the file stays.
 	text := append(settingsText(t, issuer, elsewhere), '\n')
 	answer, err := a.choose(text)
-	want := `[{"fort":"https://fort.test.invalid/","issuer":"synthetic","keys":["One"],"shown":true},` +
-		`{"fort":"https://other.test.invalid","issuer":"other","keys":["One"],"shown":false}]`
+	want := `[{"fort":"https://fort.test.invalid/","issuer":"synthetic","keys":["One"],"shown":true,"open":true},` +
+		`{"fort":"https://other.test.invalid","issuer":"other","keys":["One"],"shown":false,"open":false}]`
 	if err != nil || answer != want {
 		t.Fatalf("%s, %v", answer, err)
 	}
@@ -173,6 +198,88 @@ func TestImportedPinsCountAtOnceAndArePrivate(t *testing.T) {
 	}
 	if files, _ := os.ReadDir(config); len(files) != 1 {
 		t.Errorf("left over: %v", files)
+	}
+}
+
+func TestRenewalPinImportRequiresNativeConfirm(t *testing.T) {
+	config, old := t.TempDir(), syntheticIssuer(t)
+	a := newRenewalApp(t, config)
+	before := settingsText(t, old)
+	if _, err := a.choose(before); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.asked) != 1 || a.asked[0].Intro != "WorkFort has no pins yet. These will be added." {
+		t.Errorf("without earlier pins: %+v", a.asked)
+	}
+	path := filepath.Join(config, renewalSettings)
+	saved := func() string {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Error(err)
+		}
+		return string(text)
+	}
+	inUse := func() string { return a.pins(t.Context())[0].Issuer }
+
+	next := syntheticIssuer(t)
+	next.Issuer, next.Keys[0].Label = "next\u202e", "Spare"
+	after := settingsText(t, next)
+	a.answer = func() screen.AnswerKind {
+		if saved() != string(before) || inUse() != "synthetic" {
+			t.Error("the pins changed before the user confirmed")
+		}
+		// No hardware-key request can open behind the question.
+		if !screen.Open() {
+			t.Error("the question isn't on the screen")
+		}
+		return screen.Closed
+	}
+	a.asked = nil
+	if answer, err := a.choose(after); err != nil || answer != "null" {
+		t.Errorf("cancelled: %s, %v", answer, err)
+	}
+	if saved() != string(before) || inUse() != "synthetic" || !a.dispatched() {
+		t.Error("cancelling changed the pins")
+	}
+	sha := func(key []byte) string {
+		sum := sha256.Sum256(key)
+		text := "SHA-256"
+		for pair := range slices.Chunk(sum[:], 2) {
+			text += fmt.Sprintf(" %x", pair)
+		}
+		return text
+	}
+	want := []hardwarekey.Line{
+		{Name: "Issuer", Value: "next⟨U+202E⟩"}, {Name: "Fort", Value: next.Fort},
+		{Name: "Hardware key", Value: "Spare"}, {Name: "Fingerprint", Value: sha(next.Keys[0].PublicKey), Code: true},
+		{Name: "Certificate for", Value: "online"}, {Name: "Fingerprint", Value: sha(next.Profiles[0].SubjectPublicKey), Code: true},
+	}
+	if len(a.asked) != 1 || !slices.Equal(a.asked[0].Lines, want) || a.asked[0].Intro != "These pins replace all the pins WorkFort uses now." {
+		t.Errorf("shown: %+v", a.asked)
+	}
+
+	// A request that opens right after the question keeps the pins that it showed.
+	a.answer = func() screen.AnswerKind { a.busy = true; return screen.Agreed }
+	if _, err := a.choose(after); err == nil || saved() != string(before) || inUse() != "synthetic" {
+		t.Errorf("busy: %v", err)
+	}
+	a.busy = false
+
+	// The user confirmed what they saw, whatever is in the file by now.
+	a.answer = func() screen.AnswerKind {
+		if err := os.WriteFile(a.pick, []byte("[]"), 0o600); err != nil {
+			t.Error(err)
+		}
+		return screen.Agreed
+	}
+	if _, err := a.choose(after); err != nil {
+		t.Fatal(err)
+	}
+	if saved() != string(after) || inUse() != next.Issuer || !a.dispatched() {
+		t.Error("the confirmed pins aren't in use")
+	}
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("%v, %v", info.Mode(), err)
 	}
 }
 
@@ -214,7 +321,16 @@ func TestARefusedImportChangesNothing(t *testing.T) {
 		if err == nil || answer != "null" || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), a.pick) {
 			t.Errorf("%s: %s, %v", name, answer, err)
 		}
+		if err != nil && (!strings.HasPrefix(err.Error(), "The file wasn't imported: ") || !strings.HasSuffix(err.Error(), ". Your existing pins are still in use.")) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if len(a.asked) != 1 { // only for the good file
+			t.Errorf("%s: the user was asked", name)
+		}
 		unchanged(name)
+	}
+	if _, err := newRenewalApp(t, t.TempDir()).choose(nil); err == nil || err.Error() != "The file wasn't imported: it isn't valid JSON." {
+		t.Errorf("without earlier pins: %v", err)
 	}
 
 	issuer.Issuer = "another"

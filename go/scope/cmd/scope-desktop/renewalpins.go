@@ -17,18 +17,22 @@ import (
 	"sync"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey"
+	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey/screen"
 	"github.com/Work-Fort/Scope/go/scope/internal/oidc"
 	"github.com/Work-Fort/Scope/go/scope/internal/webview"
 )
 
 // renewalSettings is a file next to the app's other settings, with the issuers of CA
 // certificates and all that the app trusts about them (docs/hardware-key.md). Only the
-// user can replace it, with a file chosen in the system's own dialog. A page can open that
-// dialog, but can't say which file.
+// user can replace it, with a file chosen in the system's own dialog and confirmed in a
+// native window. A page can open that dialog, but can't say which file, or confirm it.
 const renewalSettings = "certificate-renewal.json"
 
 // renewalSettingsLimit is far more than the certificates of many forts need.
 const renewalSettingsLimit = 4 << 20
+
+// importTitle is of the file dialog and of the confirmation, also on its button.
+const importTitle = "Import renewal pins"
 
 const (
 	renewalPins       = "certificate_renewal_pins"
@@ -45,6 +49,10 @@ type renewalOptions struct {
 	// Pick asks the user for the file to import. The dialog also lets the user choose none
 	// or several.
 	Pick func(context.Context) ([]string, error)
+	// Confirm shows the user the issuers of the file, outside of all web content, and asks
+	// whether to use them. replaces: in place of the pins in use. Not asked: a hardware-key
+	// window is open.
+	Confirm func(issuers []hardwarekey.RenewalIssuer, replaces bool) (agreed, asked bool)
 	// Busy: a hardware-key request is on the screen.
 	Busy func() bool
 }
@@ -67,6 +75,8 @@ type pinnedIssuer struct {
 	Keys   []string `json:"keys"`
 	// Shown: it is the one of the fort on the screen, and can renew.
 	Shown bool `json:"shown"`
+	// Open: its fort is the one on the screen. Without Shown, it can't renew.
+	Open bool `json:"open"`
 }
 
 func fortKey(address string) string { return strings.TrimRight(address, "/") }
@@ -139,15 +149,15 @@ func (r *renewals) invoke(ctx context.Context, command string, _ json.RawMessage
 		paths, err := r.Pick(ctx)
 		if err != nil {
 			slog.Warn("no file for the certificate renewal", "error", err)
-			return nil, errors.New("the file couldn't be opened")
+			return nil, r.notImported("it couldn't be opened")
 		}
 		if len(paths) == 0 {
 			return nil, nil
 		}
 		if len(paths) > 1 { // each would replace the one before
-			return nil, hardwarekey.Rejected("choose only one file")
+			return nil, r.notImported("only one file can be chosen")
 		}
-		if err := r.replace(paths[0]); err != nil {
+		if replaced, err := r.replace(paths[0]); err != nil || !replaced {
 			return nil, err
 		}
 	}
@@ -159,7 +169,8 @@ func (r *renewals) pins(ctx context.Context) []pinnedIssuer {
 	defer r.mu.RUnlock()
 	shown, all := fortKey(r.Fort(ctx)), []pinnedIssuer{}
 	for _, i := range r.issuers {
-		p := pinnedIssuer{Fort: i.Fort, Issuer: i.Issuer, Shown: fortKey(i.Fort) == shown && r.byFort[shown] != nil}
+		p := pinnedIssuer{Fort: i.Fort, Issuer: i.Issuer, Open: fortKey(i.Fort) == shown}
+		p.Shown = p.Open && r.byFort[shown] != nil
 		for _, k := range i.Keys {
 			p.Keys = append(p.Keys, k.Label)
 		}
@@ -168,37 +179,79 @@ func (r *renewals) pins(ctx context.Context) []pinnedIssuer {
 	return all
 }
 
-// replace takes over the settings in the file at path, or changes nothing. The page sees
-// the errors, so they say nothing about a file that isn't one with settings.
-func (r *renewals) replace(path string) error {
+// notImported is for the user to read, but the page sees it too: why says nothing about a
+// file that isn't one with settings.
+func (r *renewals) notImported(why string) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	text := "The file wasn't imported: " + why + "."
+	if len(r.issuers) > 0 {
+		text += " Your existing pins are still in use."
+	}
+	return errors.New(text)
+}
+
+// replace takes over the settings in the file at path once the user has confirmed them, or
+// changes nothing.
+func (r *renewals) replace(path string) (bool, error) {
+	const busy = "a hardware key window is still open"
 	text, err := readSettings(path)
-	if err != nil {
+	if errors.Is(err, errTooLarge) {
+		return false, r.notImported("it is too large")
+	} else if err != nil {
 		slog.Warn("the certificate renewal settings weren't imported", "error", err)
-		return errors.New("the renewal settings can't be read")
+		return false, r.notImported("it can't be read")
 	}
 	issuers, err := hardwarekey.ReadRenewalIssuers(text)
 	if err != nil {
-		return err
+		var e hardwarekey.Error
+		errors.As(err, &e)
+		return false, r.notImported(e.Why)
 	}
 	forts := map[string]bool{}
 	for _, i := range issuers {
 		forts[fortKey(i.Fort)] = true
 	}
-	if len(issuers) == 0 || len(forts) != len(issuers) {
-		return hardwarekey.Rejected("the renewal settings aren't complete")
+	if len(issuers) == 0 {
+		return false, r.notImported("it has no issuers")
 	}
+	if len(forts) != len(issuers) {
+		return false, r.notImported("it has more than one issuer for the same Fort")
+	}
+	r.mu.RLock()
+	replaces := len(r.issuers) > 0
+	r.mu.RUnlock()
+	// Not under the lock: the user may take their time.
+	if agreed, asked := r.Confirm(issuers, replaces); !asked {
+		return false, r.notImported(busy)
+	} else if !agreed {
+		return false, nil
+	}
+	if done, err := r.save(text, issuers); err != nil {
+		slog.Warn("the certificate renewal settings weren't saved", "error", err)
+		return false, r.notImported("it couldn't be saved")
+	} else if !done {
+		return false, r.notImported(busy)
+	}
+	return true, nil
+}
+
+// save writes and uses what the user confirmed. Not done: a request opened since then,
+// with the pins that it showed.
+func (r *renewals) save(text []byte, issuers []hardwarekey.RenewalIssuer) (done bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.Busy() { // with the pins that it showed
-		return hardwarekey.Rejected("another renewal isn't finished yet")
+	if r.Busy() {
+		return false, nil
 	}
 	if err := writeSettings(r.Config, text); err != nil {
-		slog.Warn("the certificate renewal settings weren't saved", "error", err)
-		return hardwarekey.ErrStorage
+		return false, err
 	}
 	r.use(issuers)
-	return nil
+	return true, nil
 }
+
+var errTooLarge = errors.New("the file is too large")
 
 func readSettings(path string) ([]byte, error) {
 	if info, err := os.Stat(path); err != nil {
@@ -213,7 +266,7 @@ func readSettings(path string) ([]byte, error) {
 	defer f.Close()
 	text, err := io.ReadAll(io.LimitReader(f, renewalSettingsLimit+1))
 	if err == nil && len(text) > renewalSettingsLimit {
-		err = errors.New("the file is too large")
+		err = errTooLarge
 	}
 	return text, err
 }
@@ -244,5 +297,11 @@ func writeSettings(folder string, text []byte) error {
 }
 
 func pickRenewalPins(ctx context.Context) ([]string, error) {
-	return picked(ctx, "Import renewal pins", webview.PickFiles)
+	return picked(ctx, importTitle, webview.PickFiles)
+}
+
+func confirmRenewalPins(s screen.Screen) func([]hardwarekey.RenewalIssuer, bool) (agreed, asked bool) {
+	return func(issuers []hardwarekey.RenewalIssuer, replaces bool) (agreed, asked bool) {
+		return screen.Confirm(s, hardwarekey.ReviewRenewalIssuers(importTitle, issuers, replaces))
+	}
 }
