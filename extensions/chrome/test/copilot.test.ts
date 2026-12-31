@@ -681,7 +681,15 @@ describe('approved files', () => {
     await startSession();
     field = await ref('Gerber');
   });
-  const attached = () => did('Runtime.callFunctionOn').filter((p) => p.functionDeclaration.startsWith('function attachFile'));
+  const attached = () => did('Runtime.callFunctionOn').filter((p) => p.functionDeclaration.startsWith('function attachFiles'));
+  /** What the page has got: which file, and which part of it. */
+  const parts = () =>
+    did('Runtime.callFunctionOn')
+      .filter((p) => p.functionDeclaration.startsWith('function keepPart'))
+      .map((p) => p.arguments.slice(1).map((a: any) => a.value));
+  const dropped = () => did('Runtime.callFunctionOn').filter((p) => p.functionDeclaration.startsWith('function dropParts'));
+  const upload = (id: string, ...file_ids: string[]) => act(id, { upload_approved_file: { element_ref: field, file_ids } });
+  const share = (...files: object[]) => say({ policy: { share_id: shareId, policy: { ...policy(), files } } });
 
   it('go into the field as content', async () => {
     act('a', { upload_approved_file: { element_ref: field, file_id: 'bf_shop' } });
@@ -691,7 +699,13 @@ describe('approved files', () => {
     say(chunk(wanted.transfer_id));
     await tick(200);
     expect(answers('a')[0].action_ok).toBeDefined();
-    expect(attached()[0].arguments).toEqual([{ value: SHOP }, { value: 'board.zip' }, { value: 'application/zip' }, { value: ['AQID'] }]);
+    expect(parts()).toEqual([[0, 'AQID']]);
+    expect(attached()[0].arguments).toEqual([
+      { value: SHOP },
+      { value: expect.any(String) },
+      { value: [{ name: 'board.zip', mimeType: 'application/zip' }] },
+    ]);
+    expect(dropped()).toEqual([]);
   });
 
   it('are refused when unknown, or for another website', async () => {
@@ -713,13 +727,147 @@ describe('approved files', () => {
     expect(attached()).toEqual([]);
   });
 
-  it.each([{ offset: 1 }, { total_bytes: 2 }, { total_bytes: 2 ** 31 }, { data: '' }])('refuses a wrong chunk %j', async (more) => {
+  it.each([{ offset: 1 }, { total_bytes: 2 }, { data: '' }])('refuses a wrong chunk %j', async (more) => {
     act('a', { upload_approved_file: { element_ref: field, file_id: 'bf_shop' } });
     await tick();
     say(chunk(sent('file_request')[0].transfer_id, more));
     await tick();
     expect(answers('a')[0].error.not_executed).toBe(true);
     expect(attached()).toEqual([]);
+  });
+
+  it('go into the field together', async () => {
+    share({ file_id: 'bf_1', origins: [SHOP] }, { file_id: 'bf_2', origins: [SHOP] });
+    upload('a', 'bf_1', 'bf_2');
+    await tick();
+    expect(sent('file_request').map((r) => r.file_id)).toEqual(['bf_1']);
+    say(chunk(sent('file_request')[0].transfer_id));
+    await tick();
+    expect(attached()).toEqual([]);
+    expect(sent('file_request').map((r) => r.file_id)).toEqual(['bf_1', 'bf_2']);
+    say(chunk(sent('file_request')[1].transfer_id, { name: 'empty.txt', total_bytes: 0, data: '', mime_type: 'text/plain' }));
+    await tick(200);
+    expect(answers('a')[0].action_ok).toBeDefined();
+    expect(parts()).toEqual([[0, 'AQID']]);
+    expect(attached()).toHaveLength(1);
+    expect(attached()[0].arguments[2].value).toEqual([
+      { name: 'board.zip', mimeType: 'application/zip' },
+      { name: 'empty.txt', mimeType: 'text/plain' },
+    ]);
+  });
+
+  it.each([
+    ['not approved', 'bf_none', 'FILE_NOT_APPROVED'],
+    ['for another website', 'bf_other', 'FILE_ORIGIN_MISMATCH'],
+  ])('are all refused when one is %s', async (_, bad, code) => {
+    upload('a', 'bf_shop', bad);
+    upload('b', bad, 'bf_shop');
+    await tick();
+    for (const id of ['a', 'b']) expect(answers(id)).toMatchObject([{ error: { code: `BROWSER_ERROR_CODE_${code}`, not_executed: true } }]);
+    expect(sent('file_request')).toEqual([]);
+    expect(parts()).toEqual([]);
+  });
+
+  it('are all left out when one is taken back meanwhile', async () => {
+    share({ file_id: 'bf_1', origins: [SHOP] }, { file_id: 'bf_2', origins: [SHOP] });
+    upload('a', 'bf_1', 'bf_2');
+    await tick();
+    say(chunk(sent('file_request')[0].transfer_id));
+    await tick();
+    share({ file_id: 'bf_2', origins: [SHOP] });
+    say(chunk(sent('file_request')[1].transfer_id));
+    await tick();
+    expect(answers('a')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_FILE_NOT_APPROVED', not_executed: true } }]);
+    expect(attached()).toEqual([]);
+    expect(dropped()).toHaveLength(1);
+  });
+
+  it('only go several into a field for several', async () => {
+    share({ file_id: 'bf_1', origins: [SHOP] }, { file_id: 'bf_2', origins: [SHOP] });
+    env.page.override = (c, p) =>
+      c === 'Runtime.callFunctionOn' && p.functionDeclaration.startsWith('function isFileField')
+        ? { result: { value: !p.arguments[0].value } }
+        : undefined;
+    upload('a', 'bf_1', 'bf_2');
+    upload('b', 'bf_2');
+    await tick();
+    expect(answers('a')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_INVALID_REQUEST', not_executed: true } }]);
+    expect(sent('file_request').map((r) => r.file_id)).toEqual(['bf_2']);
+  });
+
+  it('come from a shared folder, also those that are new in it', async () => {
+    share({ file_id: 'bfolder_1', folder: true, origins: [SHOP] });
+    for (const [id, file] of [['a', 'bfolder_1'], ['b', 'bfolder_1.'], ['c', 'bfolder_2.ab'], ['d', 'bfolder_12.ab']]) {
+      upload(id!, file!);
+      await tick();
+      expect(answers(id!), file).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_FILE_NOT_APPROVED' } }]);
+    }
+    upload('e', 'bfolder_1.ab');
+    await tick();
+    expect(sent('file_request')).toMatchObject([{ file_id: 'bfolder_1.ab', origin: SHOP }]);
+  });
+
+  it('go to any website only when the user says so', async () => {
+    share({ file_id: 'bf_any', origins: [], allow_any_origin: true }, { file_id: 'bf_other', origins: ['https://other.example'] });
+    upload('a', 'bf_other');
+    upload('b', 'bf_any');
+    await tick();
+    expect(answers('a')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_FILE_ORIGIN_MISMATCH' } }]);
+    expect(sent('file_request')).toMatchObject([{ file_id: 'bf_any', origin: SHOP }]);
+  });
+
+  it('can be large: each part is asked for only when the page has the ones before', async () => {
+    const total_bytes = 32 * 1024 * 1024 + 3;
+    upload('a', 'bf_shop');
+    await tick();
+    const { transfer_id } = sent('file_request')[0];
+    const part = btoa('x'.repeat(512 * 1024 + 1));
+    const size = 512 * 1024 + 1;
+    let has = () => {};
+    env.page.override = (c, p) =>
+      c === 'Runtime.callFunctionOn' && p.functionDeclaration.startsWith('function keepPart')
+        ? (new Promise((done) => (has = () => done({ result: {} }))) as any)
+        : undefined;
+    say(chunk(transfer_id, { total_bytes, data: part }));
+    await tick();
+    expect(sent('file_received')).toEqual([]);
+    has();
+    await tick();
+    expect(sent('file_received')).toEqual([{ transfer_id, offset: size }]);
+    say(chunk(transfer_id, { total_bytes, offset: size, data: part }));
+    await tick();
+    act('b', { cancel: { target_request_id: 'a' } });
+    has();
+    await tick();
+    expect(sent('file_cancel')).toEqual([{ transfer_id }]);
+    expect(sent('file_received')).toHaveLength(1);
+    expect(attached()).toEqual([]);
+    expect(dropped()).toHaveLength(1);
+  });
+
+  it('are listed by the desktop app: the extension only says when, and from where', async () => {
+    act('a', { list_approved_files: {} });
+    act('b', { list_approved_files: { cursor: 'bc_7_1' } });
+    await tick();
+    expect(answers('a')).toEqual([{ request_id: 'a', session_generation: '7', approved_files: {} }]);
+    expect(answers('b')).toEqual([{ request_id: 'b', session_generation: '7', approved_files: { next_cursor: 'bc_7_1' } }]);
+  });
+});
+
+describe('the window with files', () => {
+  it('is asked for while a tab is shared, also without an agent', async () => {
+    popup.onMessage.fire({ files: true });
+    await tick();
+    expect(sent('share_files')).toEqual([]);
+    await shareTab();
+    popup.onMessage.fire({ files: true });
+    await startSession();
+    popup.onMessage.fire({ files: true });
+    expect(sent('share_files')).toEqual([{ share_id: shareId }, { share_id: shareId }]);
+    popup.onMessage.fire({ stop: true });
+    await tick();
+    popup.onMessage.fire({ files: true });
+    expect(sent('share_files')).toHaveLength(2);
   });
 });
 

@@ -651,17 +651,20 @@ func (w *Window) report() {
 	moved(w.id, Geometry{X: int(r.left), Y: int(r.top), Width: int(r.right - r.left), Height: int(r.bottom - r.top), Maximized: zoomed != 0})
 }
 
-// The methods of IFileOpenDialog and IShellItem by their place in the table (ShObjIdl.h).
+// The methods of IFileOpenDialog, IShellItemArray and IShellItem by their place in the table (ShObjIdl.h).
 const (
 	dialogShow       = 3
 	dialogSetOptions = 9
 	dialogGetOptions = 10
 	dialogSetTitle   = 17
-	dialogGetResult  = 20
+	dialogGetResults = 27
+	itemsGetCount    = 7
+	itemsGetItemAt   = 8
 	itemGetName      = 5
 
-	onlyFolders   = 0x20 | 0x40 // FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM
-	fileName      = 0x80058000  // SIGDN_FILESYSPATH
+	onlyFolders   = 0x20 | 0x40           // FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM
+	severalFiles  = 0x200 | 0x40 | 0x1000 // FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_FILEMUSTEXIST
+	fileName      = 0x80058000            // SIGDN_FILESYSPATH
 	userCancelled = 0x800704C7
 	inProcess     = 1
 )
@@ -674,32 +677,55 @@ var (
 	iidFileOpenDialog   = windows.GUID{Data1: 0xD57C7288, Data2: 0xD4AD, Data3: 0x4768, Data4: [8]byte{0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60}}
 )
 
-func pickFolder(title string, done func(string, error)) {
-	if startPick(done) {
-		endPick(askFolder(title)) // the dialog runs the event loop until it closes
-	}
+func showPicker(title string, folder bool) {
+	endPick(askPaths(title, folder)) // the dialog runs the event loop until it closes
 }
 
-func askFolder(title string) (string, error) {
-	var dialog, item *object
+func askPaths(title string, folder bool) ([]string, error) {
+	var dialog, items *object
 	if r, _, _ := createInstance.Call(uintptr(unsafe.Pointer(&clsidFileOpenDialog)), 0, inProcess,
 		uintptr(unsafe.Pointer(&iidFileOpenDialog)), uintptr(unsafe.Pointer(&dialog))); int32(r) < 0 || dialog == nil {
-		return "", fmt.Errorf("no folder dialog: %#x", uint32(r))
+		return nil, fmt.Errorf("no file dialog: %#x", uint32(r))
 	}
 	defer dialog.release()
+	kind := uint32(severalFiles)
+	if folder {
+		kind = onlyFolders
+	}
 	var options uint32
 	if err := errors.Join(dialog.call(dialogGetOptions, uintptr(unsafe.Pointer(&options))),
-		dialog.call(dialogSetOptions, uintptr(options|onlyFolders)),
+		dialog.call(dialogSetOptions, uintptr(options|kind)),
 		dialog.call(dialogSetTitle, uintptr(unsafe.Pointer(wide(title))))); err != nil {
-		return "", err
+		return nil, err
 	}
 	if r, _, _ := syscall.SyscallN(dialog.methods[dialogShow], uintptr(unsafe.Pointer(dialog)), 0); int32(r) < 0 {
 		if uint32(r) == userCancelled {
-			return "", nil
+			return nil, nil
 		}
-		return "", fmt.Errorf("the folder dialog failed: %#x", uint32(r))
+		return nil, fmt.Errorf("the file dialog failed: %#x", uint32(r))
 	}
-	if err := dialog.call(dialogGetResult, uintptr(unsafe.Pointer(&item))); err != nil {
+	if err := dialog.call(dialogGetResults, uintptr(unsafe.Pointer(&items))); err != nil {
+		return nil, err
+	}
+	defer items.release()
+	var count uint32
+	if err := items.call(itemsGetCount, uintptr(unsafe.Pointer(&count))); err != nil {
+		return nil, err
+	}
+	var paths []string
+	for i := range count {
+		path, err := pathAt(items, i)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+func pathAt(items *object, i uint32) (string, error) {
+	var item *object
+	if err := items.call(itemsGetItemAt, uintptr(i), uintptr(unsafe.Pointer(&item))); err != nil {
 		return "", err
 	}
 	defer item.release()

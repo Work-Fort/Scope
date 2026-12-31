@@ -249,16 +249,24 @@ void wf_show(GtkWidget *window) {
 	gtk_window_present_with_time(GTK_WINDOW(window), GDK_CURRENT_TIME);
 }
 
-static void folder_picked(GtkNativeDialog *dialog, int response, gpointer data) {
-	char *path = response == GTK_RESPONSE_ACCEPT ? gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog)) : NULL;
+static void path_picked(gpointer path, gpointer data) {
 	wfPicked(path);
-	g_free(path);
+}
+
+static void picker_closed(GtkNativeDialog *dialog, int response, gpointer data) {
+	GSList *paths = response == GTK_RESPONSE_ACCEPT ? gtk_file_chooser_get_filenames(GTK_FILE_CHOOSER(dialog)) : NULL;
+	g_slist_foreach(paths, path_picked, NULL);
+	g_slist_free_full(paths, g_free);
+	wfPicked(NULL);
 	g_object_unref(dialog);
 }
 
-void wf_pick_folder(const char *title) {
-	GtkFileChooserNative *dialog = gtk_file_chooser_native_new(title, NULL, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, NULL, NULL);
-	g_signal_connect(dialog, "response", G_CALLBACK(folder_picked), NULL);
+// wf_pick asks for one folder, or for any number of files.
+void wf_pick(const char *title, int folder) {
+	GtkFileChooserNative *dialog = gtk_file_chooser_native_new(title, NULL,
+		folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER : GTK_FILE_CHOOSER_ACTION_OPEN, NULL, NULL);
+	gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), !folder);
+	g_signal_connect(dialog, "response", G_CALLBACK(picker_closed), NULL);
 	gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
 }
 

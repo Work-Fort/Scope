@@ -5,7 +5,7 @@ import { fromJson, type JsonValue } from '@bufbuild/protobuf';
 import { BrowserBridgeRequestSchema, BrowserBridgeResponseSchema, BrowserCapabilitiesSchema, BrowserErrorCode, toWireJson } from '@workfort/proto';
 import { describe, expect, it } from 'vitest';
 import { originOf } from '../src/origin';
-import { decodeHostMessage, type Response } from '../src/protocol';
+import { approvalOf, decodeHostMessage, type ApprovedFile, type Request, type Response } from '../src/protocol';
 import { ActionError, Session, type Performer, type Result } from '../src/session';
 import vectors from './fixtures/scope_browser_bridge_v1.json';
 
@@ -52,30 +52,82 @@ interface Step {
   request?: JsonValue;
   error?: string;
   page_origin?: string;
+  iframe?: string;
+  origin?: string;
+  approved_origins?: string[];
+  files?: Record<string, string[]>;
   sends: JsonValue[];
+}
+
+/** A document of the page with its elements. */
+interface Doc {
+  origin: string;
+  elements: string[];
+}
+
+const approvals = (files: object): Map<string, ApprovedFile> =>
+  new Map(Object.entries(files as Record<string, string[]>).map(([id, origins]) => [id, { origins, folder: false, allowAnyOrigin: false }]));
+
+/**
+ * What the extension itself sends for a list of files: the desktop app fills in the page that
+ * begins at this cursor, or refuses it. Its tests run the same cases.
+ */
+function beforeTheHost(sends: JsonValue[], request: Request | undefined): JsonValue[] {
+  if (request?.action.case !== 'listApprovedFiles') return sends;
+  const { cursor } = request.action.value;
+  return sends.map((s) => {
+    const { request_id, session_generation, error } = s as Record<string, any>;
+    if (request_id !== request.requestId || (error && error.code !== 'BROWSER_ERROR_CODE_INVALID_REQUEST')) return s;
+    return { request_id, session_generation, approved_files: cursor ? { next_cursor: cursor } : {} } as JsonValue;
+  });
 }
 
 describe('sessions', () => {
   it.each(vectors.sessions)('$id', async (c) => {
     let sent: JsonValue[] = [];
     let session: Stepped | null = null;
-    let page = c.page_origin;
+    let page: Doc = { origin: c.page_origin, elements: c.elements };
+    let iframes = new Map<string, Doc>(Object.entries(c.iframes));
+    let origins = c.approved_origins;
+    let files = approvals(c.files);
+    const several = 'multiple' in c ? (c.multiple as string[]) : [];
     const executed: string[] = [];
+    let asked: Request | undefined;
     let complete = (_: Step): void => {};
-    const approved = (o: string) => c.approved_origins.includes(o);
+    const approved = (o: string) => o !== '' && originOf(o) === o && origins.includes(o);
+    /** What the shared tab checks, in its order. */
+    const admit = ({ action }: Request) => {
+      const refuse = (name: string) => {
+        throw new ActionError(code(name), '');
+      };
+      if (!approved(action.case === 'navigate' ? originOf(action.value.url) : page.origin)) refuse('ORIGIN_APPROVAL_REQUIRED');
+      const ref = (action.value as { elementRef?: string }).elementRef;
+      if (!ref) return;
+      const doc = [page, ...iframes.values()].find((d) => d.elements.includes(ref));
+      if (!doc) return refuse('INVALID_REQUEST');
+      if (!approved(doc.origin)) refuse('ORIGIN_APPROVAL_REQUIRED');
+      if (action.case !== 'uploadApprovedFile') return;
+      const ids = action.value.fileIds.length ? action.value.fileIds : [action.value.fileId];
+      const all = ids.map((id) => approvalOf(files, id));
+      if (all.some((f) => !f)) refuse('FILE_NOT_APPROVED');
+      if (all.some((f) => !f!.origins.includes(doc.origin))) refuse('FILE_ORIGIN_MISMATCH');
+      if (ids.length > 1 && !several.includes(ref)) refuse('INVALID_REQUEST');
+    };
     const performer: Performer = {
-      async perform({ requestId, action }, run) {
-        if (!approved(action.case === 'navigate' ? originOf(action.value.url) : page)) {
-          throw new ActionError(BrowserErrorCode.ORIGIN_APPROVAL_REQUIRED, '');
-        }
+      async perform(request, run) {
+        const { requestId, action } = request;
+        asked = request;
+        if (action.case === 'listApprovedFiles') return [{ case: 'approvedFiles', value: { nextCursor: action.value.cursor } }];
+        admit(request);
         run.touched = true;
         executed.push(requestId);
         return new Promise<Result[]>((resolve, reject) => {
           run.signal.addEventListener('abort', () => reject(new Error('aborted')));
           complete = (step) => {
-            page = step.page_origin ?? (action.case === 'navigate' ? originOf(action.value.url) : page);
+            const next = step.page_origin ?? (action.case === 'navigate' ? originOf(action.value.url) : undefined);
+            if (next !== undefined) [page, iframes] = [{ origin: next, elements: [] }, new Map()];
             if (step.error) reject(new ActionError(code(step.error), ''));
-            else resolve([{ case: 'actionOk', value: { targetOrigin: approved(page) ? page : '' } }]);
+            else resolve([{ case: 'actionOk', value: { targetOrigin: approved(page.origin) ? page.origin : '' } }]);
           };
         });
       },
@@ -87,6 +139,7 @@ describe('sessions', () => {
     };
     for (const step of c.steps as Step[]) {
       sent = [];
+      asked = undefined;
       switch (step.op) {
         case 'open': {
           const { capabilities } = fromJson(BrowserCapabilitiesSchema, { capabilities: c.capabilities });
@@ -103,6 +156,12 @@ describe('sessions', () => {
         case 'complete':
           complete(step);
           break;
+        case 'load_iframe':
+          iframes.set(step.iframe!, { origin: step.origin!, elements: [] });
+          break;
+        case 'set_approvals':
+          [origins, files] = [step.approved_origins!, approvals(step.files!)];
+          break;
         case 'stop':
           session?.end(BrowserErrorCode.CANCELLED);
           break;
@@ -116,7 +175,7 @@ describe('sessions', () => {
           throw new Error(step.op);
       }
       await settle();
-      expect(sent, step.op).toEqual(step.sends);
+      expect(sent, step.op).toEqual(beforeTheHost(step.sends, asked));
     }
     expect(executed).toEqual(c.executed);
     expect(!!session && !session.ended).toBe(c.open);

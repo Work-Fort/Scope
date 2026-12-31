@@ -58,7 +58,7 @@ const (
 		return true;
 	}`
 	scrollJS   = `function(x, y) { this.scrollBy({left: x, top: y, behavior: 'instant'}); }`
-	fileJS     = `function() { return this.tagName === 'INPUT' && this.type === 'file' && !this.disabled; }`
+	fileJS     = `function(several) { return this.tagName === 'INPUT' && this.type === 'file' && !this.disabled && (this.multiple || !several); }`
 	scrollRoot = `document.scrollingElement || document.documentElement`
 )
 
@@ -199,19 +199,19 @@ func (t *tab) scroll(ctx context.Context, el *element, a *browserv1.BrowserScrol
 }
 
 // upload names the field by its object in the document that was checked. That is
-// gone with the document, so the file can't reach another one.
-func (t *tab) upload(ctx context.Context, el *element, path string) error {
+// gone with the document, so the files can't reach another one.
+func (t *tab) upload(ctx context.Context, el *element, paths []string) error {
 	var ok bool
-	if err := t.apply(ctx, el.object, fileJS, &ok); err != nil {
+	if err := t.apply(ctx, el.object, fileJS, &ok, len(paths) > 1); err != nil {
 		return err
 	}
 	if !ok {
-		return refuse(CodeInvalidRequest, "the element is not a file field")
+		return refuse(CodeInvalidRequest, "the element is not a file field, or not one for several files")
 	}
-	err := t.cdp.invoke(ctx, t.session, "DOM.setFileInputFiles", object{"objectId": el.object, "files": []string{path}}, nil)
+	err := t.cdp.invoke(ctx, t.session, "DOM.setFileInputFiles", object{"objectId": el.object, "files": paths}, nil)
 	var refused *cdpError
 	if errors.As(err, &refused) {
-		return fail(CodeInvalidRequest, "the page did not take the file") // the browser's words may have the path
+		return fail(CodeInvalidRequest, "the page did not take the files") // the browser's words may have the path
 	}
 	return err
 }

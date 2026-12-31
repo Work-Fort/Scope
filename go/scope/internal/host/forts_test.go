@@ -485,6 +485,52 @@ func TestStuckFortHoldsNothingUp(t *testing.T) {
 
 const revokeLimit = 5 * time.Second // account's
 
+// TestRemovingDoesNotWaitForTheFort: everything on this device is done while the fort is
+// still being asked to end the session, so a slow disk doesn't add to a slow fort.
+func TestRemovingDoesNotWaitForTheFort(t *testing.T) {
+	asked, answer := make(chan struct{}), make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			close(asked)
+			select {
+			case <-answer:
+			case <-r.Context().Done():
+				t.Error("gave up on the fort before it answered")
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(s.Close)
+	changed := make(chan struct{}, 8)
+	a := launchWith(t, filepath.Join(t.TempDir(), "scope.db"), func(o *Options) { o.FortsChanged = func() { changed <- struct{}{} } })
+	signedInAt(a, "bad", s.URL)
+
+	removed := make(chan error, 1)
+	go func() {
+		_, err := a.removeFort(context.Background(), "bad")
+		removed <- err
+	}()
+	<-asked
+	deadline := time.After(soon)
+	for slices.ContainsFunc(a.listed(), func(s string) bool { return strings.HasPrefix(s, "bad|") }) {
+		select {
+		case <-changed:
+		case <-deadline:
+			t.Fatal("still there while the fort is asked")
+		}
+	}
+	a.within(soon, "adding another", func() { a.add("Other", "https://other.example.com") })
+	select {
+	case err := <-removed:
+		t.Fatalf("didn't wait for the fort to end the session: %v", err)
+	default:
+	}
+	close(answer)
+	if err := <-removed; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckFort(t *testing.T) {
 	f, a := testfort.New(t), launch(t, filepath.Join(t.TempDir(), "scope.db"))
 	gone := httptest.NewServer(nil)

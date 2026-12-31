@@ -183,7 +183,7 @@ func (m *Manager) open(ctx context.Context, grant Grant, address string) (*Sessi
 		return nil, nil, nil, errors.Join(err, browser.Close())
 	}
 	s := newSession(m.Grants, grantID, t)
-	s.decide, s.held = t.decide, t.heldNow
+	s.decide, s.held, s.shared = t.decide, t.heldNow, func() fileSource { return m.files.of(grantID).list }
 	return s, browser, t, nil
 }
 
@@ -211,7 +211,16 @@ func (m *Manager) RegisterFile(grantID, path string, origins ...string) (fileID 
 	if _, err := m.Grants.Get(grantID); err != nil {
 		return "", err
 	}
-	return m.files.register(grantID, path, origins)
+	return m.files.register(grantID, path, false, origins)
+}
+
+// RegisterFolder is RegisterFile for all files that are in a folder and its subfolders when
+// the agent asks. The ID that it returns is no file's: the agent has to list them.
+func (m *Manager) RegisterFolder(grantID, path string, origins ...string) (folderID string, err error) {
+	if _, err := m.Grants.Get(grantID); err != nil {
+		return "", err
+	}
+	return m.files.register(grantID, path, true, origins)
 }
 
 func errRevoked() *Error { return fail(CodeCancelled, "the owner has revoked the permission") }

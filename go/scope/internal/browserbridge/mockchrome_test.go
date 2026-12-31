@@ -64,8 +64,10 @@ type mockFrame struct {
 const mockOwner = 1000
 
 type mockElement struct {
-	frame                                                            string // empty: the page
-	tag, kind, name, label, href, target, popup, action, value, file string
+	frame                                                      string // empty: the page
+	tag, kind, name, label, href, target, popup, action, value string
+	multiple                                                   bool
+	files                                                      []string
 }
 
 type mockRequest struct {
@@ -272,7 +274,7 @@ func (m *mockChrome) command(c cdpMessage) (result any, wait bool) {
 			e.value = p.Arguments[0].Value.([]any)[0].(string)
 			return value(e.tag == "select"), false
 		case fileJS:
-			return value(e.kind == "file"), false
+			return value(e.kind == "file" && (e.multiple || p.Arguments[0].Value == false)), false
 		case scrollJS:
 			return value(nil), false
 		}
@@ -280,7 +282,7 @@ func (m *mockChrome) command(c cdpMessage) (result any, wait bool) {
 	case "Input.insertText":
 		m.focused.value += p.Text
 	case "DOM.setFileInputFiles":
-		m.element(p.BackendNodeID).file = p.Files[0]
+		m.element(p.BackendNodeID).files = p.Files
 	case "Input.dispatchMouseEvent":
 		if p.Type == "mouseReleased" {
 			m.click(m.element(int(p.X)))
@@ -359,7 +361,7 @@ func (m *mockChrome) show(at *url.URL, body string) {
 			a[attr[1]] = html.UnescapeString(attr[2])
 		}
 		m.elements = append(m.elements, &mockElement{tag: tag[1], kind: a["type"], name: a["name"], label: a["aria-label"], href: a["href"],
-			target: a["target"], popup: a["data-popup"], action: a["formaction"]})
+			target: a["target"], popup: a["data-popup"], action: a["formaction"], multiple: strings.Contains(tag[2], " multiple")})
 	}
 }
 
@@ -477,14 +479,15 @@ func (m *mockChrome) click(e *mockElement) {
 		var b bytes.Buffer
 		w := multipart.NewWriter(&b)
 		for _, field := range m.elements {
-			if field.file != "" {
-				content, err := os.ReadFile(field.file)
+			for _, file := range field.files {
+				content, err := os.ReadFile(file)
 				if err != nil {
 					m.t.Error(err)
 				}
-				part, _ := w.CreateFormFile(field.name, filepath.Base(field.file))
+				part, _ := w.CreateFormFile(field.name, filepath.Base(file))
 				_, _ = part.Write(content)
-			} else if field.name != "" {
+			}
+			if field.kind != "file" && field.name != "" {
 				_ = w.WriteField(field.name, field.value)
 			}
 		}

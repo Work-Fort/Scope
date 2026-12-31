@@ -164,7 +164,7 @@ func TestApprovedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var f files
-	id, err := f.register("g", link, []string{"https://vendor.example/upload"})
+	id, err := f.register("g", link, false, []string{"https://vendor.example/upload"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestApprovedFiles(t *testing.T) {
 		path    string
 		origins []string
 	}{{dir, []string{"https://vendor.example"}}, {path, nil}, {path + "x", []string{"https://vendor.example"}}, {path, []string{"file:///"}}} {
-		if _, err := f.register("g", bad.path, bad.origins); err == nil {
+		if _, err := f.register("g", bad.path, false, bad.origins); err == nil {
 			t.Errorf("registered %+v", bad)
 		}
 	}
@@ -198,9 +198,10 @@ func TestApprovedFiles(t *testing.T) {
 	if _, err := f.resolve("g", id, "https://vendor.example"); CodeOf(err) != CodeFileNotApproved {
 		t.Error("a changed file is still approved:", err)
 	}
+	set := f.of("g")
 	f.forget("g")
-	if len(f.byID) != 0 {
-		t.Error("still there:", f.byID)
+	if f.sets["g"] != nil || len(set.Items()) != 0 {
+		t.Error("still there:", f.sets)
 	}
 }
 

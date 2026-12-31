@@ -481,10 +481,14 @@ func TestASharedTabOverTheBridge(t *testing.T) {
 	if err := os.WriteFile(path, []byte("gerber"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	file, err := b.tabs.ApproveFile(id, path, shop+"/cart")
+	item, err := browserbridge.NewSharedItem(path, false)
+	if err == nil {
+		err = errors.Join(item.Allow([]string{shop + "/cart"}, false), b.tabs.ShareFiles(id, []browserbridge.SharedItem{item}))
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
+	file := item.ID
 	if p := hears[*nativemessaging.PolicyChange](x).Policy; len(p.Files) != 1 || p.Files[0].FileID != file || len(p.ApprovedOrigins) != 2 {
 		t.Fatalf("%+v", p)
 	}
@@ -498,7 +502,7 @@ func TestASharedTabOverTheBridge(t *testing.T) {
 		r = hears[*nativemessaging.Request](x)
 		x.say(&nativemessaging.FileRequest{TransferID: fmt.Sprint("t", i), RequestID: r.GetRequestId(), SessionGeneration: start.SessionGeneration, FileID: file, Origin: shop})
 		if want != "" {
-			if k := hears[*nativemessaging.FileChunk](x); string(k.Data) != want || k.Name != "board.txt" || k.TotalBytes != len(want) {
+			if k := hears[*nativemessaging.FileChunk](x); string(k.Data) != want || k.Name != "board.txt" || k.TotalBytes != int64(len(want)) {
 				t.Fatalf("%+v", k)
 			}
 			x.answer(r.BrowserRequest, ok)
@@ -598,7 +602,11 @@ func TestASharedTabForEveryWebsite(t *testing.T) {
 	}
 
 	// It holds with later approvals and in the next session.
-	if _, err := b.tabs.ApproveFile(id, path, shop); err != nil {
+	item, err := browserbridge.NewSharedItem(path, false)
+	if err == nil {
+		err = errors.Join(item.Allow([]string{shop}, false), b.tabs.ShareFiles(id, []browserbridge.SharedItem{item}))
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	if p := hears[*nativemessaging.PolicyChange](x).Policy; !p.AllowAnyOrigin || len(p.Files) != 1 || len(p.Files[0].Origins) != 1 || p.Files[0].Origins[0] != shop {

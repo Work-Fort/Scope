@@ -41,13 +41,15 @@ type sharedTabs struct {
 	changed func()
 	// adding is called before a new tab is listed, under the same conditions.
 	adding func()
+	// chooseFiles: the user wants to share files in this tab. It must not wait either.
+	chooseFiles func(id string)
 
 	mu   sync.Mutex
 	byID map[string]*sharedTab
 }
 
 func newSharedTabs(generationsPath string, lessee func(string) string) *sharedTabs {
-	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, changed: func() {}, adding: func() {}, byID: map[string]*sharedTab{}}
+	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, changed: func() {}, adding: func() {}, chooseFiles: func(string) {}, byID: map[string]*sharedTab{}}
 }
 
 // sharedTab is one share, from the user's click until its end.
@@ -55,6 +57,7 @@ type sharedTab struct {
 	// id is ours: the extension's could come twice.
 	id, shareID string
 	bridge      *nativemessaging.Bridge
+	files       browserbridge.FileSet
 
 	// deciding is held over a whole change of the policy, so that none gets lost. Take
 	// it before mu, and never during an event of the bridge.
@@ -62,7 +65,6 @@ type sharedTab struct {
 
 	mu      sync.Mutex
 	policy  nativemessaging.Policy
-	files   map[string]tabFile
 	blocked *nativemessaging.Blocked
 	live    *tabStream
 	ended   bool
@@ -143,7 +145,7 @@ func (x *extension) stream(generation uint64) *tabStream {
 }
 
 func (x *extension) Shared(m nativemessaging.Share) {
-	t := &sharedTab{id: "tab_" + rand.Text(), shareID: m.ShareID, bridge: x.bridge, files: map[string]tabFile{},
+	t := &sharedTab{id: "tab_" + rand.Text(), shareID: m.ShareID, bridge: x.bridge,
 		policy: nativemessaging.Policy{Capabilities: slices.Clone(tabCapabilities), ApprovedOrigins: []string{m.TargetOrigin}}}
 	x.tabs.adding()
 	x.mu.Lock()
@@ -162,6 +164,10 @@ func (x *extension) SessionReady(_ string, generation uint64, origin string) {
 
 func (x *extension) Response(generation uint64, r *wire.BrowserResponse) {
 	if s := x.stream(generation); s != nil {
+		if r.GetApprovedFiles() != nil {
+			go s.list(r)
+			return
+		}
 		s.answer(r)
 	}
 }
@@ -192,6 +198,12 @@ func (x *extension) BlockGone(_, block string) {
 		}
 		t.mu.Unlock()
 		x.tabs.changed()
+	}
+}
+
+func (x *extension) ShareFiles(string) {
+	if t := x.shared(); t != nil {
+		x.tabs.chooseFiles(t.id)
 	}
 }
 
@@ -312,7 +324,7 @@ func (s *sharedTabs) ApproveOrigin(id, address string) error {
 
 // ApproveAnyOrigin lets the tab go to every http and https website without asking, until
 // the share ends, and a popup opens in the same tab. What waits for the user goes on at
-// once. A file still goes only to the websites that it was approved for.
+// once. A file still goes only to the websites that it was shared for.
 func (s *sharedTabs) ApproveAnyOrigin(id string) error {
 	return s.change(id, func(t *sharedTab, p *nativemessaging.Policy) {
 		p.AllowAnyOrigin = true
@@ -330,22 +342,52 @@ func (s *sharedTabs) Allow(id string, c ...wire.BrowserCapability) error {
 	return s.change(id, func(_ *sharedTab, p *nativemessaging.Policy) { p.Capabilities = slices.Clone(c) })
 }
 
-// ApproveFile lets an agent upload one file of this computer to these websites, under
-// the ID that it returns, until the share ends. The agent never gets the path.
-func (s *sharedTabs) ApproveFile(id, path string, addresses ...string) (fileID string, err error) {
-	f, err := newTabFile(path, addresses)
-	if err != nil {
-		return "", err
-	}
-	fileID = "bfile_" + rand.Text()
-	err = s.change(id, func(t *sharedTab, p *nativemessaging.Policy) {
-		t.files[fileID] = f
-		p.Files = append(slices.Clone(p.Files), nativemessaging.ApprovedFile{FileID: fileID, Origins: f.origins})
+// ShareFiles replaces the files and folders that an agent may upload, until the share ends.
+// The agent never gets a path.
+func (s *sharedTabs) ShareFiles(id string, items []browserbridge.SharedItem) error {
+	return s.change(id, func(t *sharedTab, p *nativemessaging.Policy) {
+		t.files.Set(items)
+		p.Files = nil
+		for _, i := range items {
+			p.Files = append(p.Files, nativemessaging.ApprovedFile{FileID: i.ID, Folder: i.Folder, Origins: i.Origins, AllowAnyOrigin: i.AnyOrigin})
+		}
 	})
-	if err != nil {
-		return "", err
+}
+
+// agent is the name of the one that uses the tab, or "". there: the tab is still shared.
+func (s *sharedTabs) agent(id string) (name string, there bool) {
+	t := s.get(id)
+	if t == nil {
+		return "", false
 	}
-	return fileID, nil
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.live != nil {
+		name = t.live.agent
+	}
+	return name, true
+}
+
+// draft is what is shared in a tab now, to change it. It is nil without the tab.
+func (s *sharedTabs) draft(id string) *fileDraft {
+	agent, there := s.agent(id)
+	t := s.get(id)
+	if !there || t == nil {
+		return nil
+	}
+	d := &fileDraft{tab: id, agent: agent, sizes: map[string]itemSize{}}
+	t.mu.Lock()
+	d.origins = slices.Clone(t.policy.ApprovedOrigins)
+	t.mu.Unlock()
+	for _, i := range t.files.Items() {
+		d.sharing = true
+		d.any = d.any || i.AnyOrigin
+		// What the user sees and saves is the file as it is now.
+		if i, err := i.Again(); err == nil {
+			d.items = append(d.items, i)
+		}
+	}
+	return d
 }
 
 // change is for f with the lock of the tab. The running session gets the new policy too.
@@ -374,77 +416,20 @@ func with(list []string, s string) []string {
 	return append(slices.Clone(list), s)
 }
 
-// tabFile is a file as the user approved it.
-type tabFile struct {
-	path    string
-	info    fs.FileInfo
-	origins []string
-}
-
-func newTabFile(path string, addresses []string) (f tabFile, err error) {
-	for _, a := range addresses {
-		o, err := browserbridge.OriginOf(a)
-		if err != nil {
-			return f, err
-		}
-		f.origins = with(f.origins, o)
-	}
-	if len(f.origins) == 0 {
-		return f, errors.New("a file needs a website that it may go to")
-	}
-	if path, err = filepath.Abs(path); err != nil {
-		return f, err
-	}
-	// What the user sees now is what is uploaded, not what a link leads to later.
-	if f.path, err = filepath.EvalSymlinks(path); err != nil {
-		return f, err
-	}
-	if f.info, err = os.Lstat(f.path); err != nil {
-		return f, err
-	}
-	switch {
-	case !f.info.Mode().IsRegular():
-		return f, fmt.Errorf("%s is not a file", f.path)
-	case f.info.Size() > nativemessaging.MaxFile:
-		return f, fmt.Errorf("%s is larger than %d MiB", f.path, nativemessaging.MaxFile>>20)
-	}
-	return f, nil
-}
-
-// same: it is still the file that the user approved.
-func (f tabFile) same(now fs.FileInfo) bool {
-	return os.SameFile(now, f.info) && now.Mode().IsRegular() && now.Size() == f.info.Size() && now.ModTime().Equal(f.info.ModTime())
-}
-
 func (x *extension) Open(_ context.Context, fileID, origin string) (*nativemessaging.File, error) {
 	t := x.shared()
 	if t == nil {
 		return nil, nativemessaging.ErrFileNotApproved
 	}
-	t.mu.Lock()
-	f, ok := t.files[fileID]
-	t.mu.Unlock()
+	content, err := t.files.Open(fileID, origin)
 	switch {
-	case !ok:
-		return nil, nativemessaging.ErrFileNotApproved
-	case !slices.Contains(f.origins, origin):
+	case browserbridge.CodeOf(err) == browserbridge.CodeFileOriginMismatch:
 		return nil, nativemessaging.ErrFileOriginMismatch
-	}
-	// Before it is opened, which could wait for ever for something else; and after, as it
-	// may have been replaced in between.
-	if now, err := os.Lstat(f.path); err != nil || !f.same(now) {
+	case err != nil:
 		return nil, nativemessaging.ErrFileNotApproved
 	}
-	content, err := os.Open(f.path)
-	if err != nil {
-		return nil, nativemessaging.ErrFileNotApproved
-	}
-	if now, err := content.Stat(); err != nil || !f.same(now) {
-		content.Close()
-		return nil, nativemessaging.ErrFileNotApproved
-	}
-	kind, _, _ := strings.Cut(mime.TypeByExtension(filepath.Ext(f.path)), ";")
-	return &nativemessaging.File{Name: filepath.Base(f.path), MIMEType: kind, Size: f.info.Size(), Content: content}, nil
+	kind, _, _ := strings.Cut(mime.TypeByExtension(filepath.Ext(content.Name)), ";")
+	return &nativemessaging.File{Name: content.Name, MIMEType: kind, Size: content.Size, Content: content}, nil
 }
 
 // An agent's stream.
@@ -472,6 +457,10 @@ type tabStream struct {
 	// changed has room for one signal: out or closing is different.
 	changed chan struct{}
 
+	// ctx ends with the stream.
+	ctx     context.Context
+	listing *browserbridge.Listing
+
 	mu     sync.Mutex
 	out    []browserv1.Message
 	unsent int
@@ -489,11 +478,14 @@ type tabStream struct {
 // conn. The tab stays shared.
 func (s *sharedTabs) stream(ctx context.Context, t *sharedTab, conn io.ReadWriteCloser) error {
 	defer conn.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	generation, err := s.generations.next()
 	if err != nil {
 		return fmt.Errorf("count the browser sessions: %w", err)
 	}
-	st := &tabStream{generation: generation, ready: make(chan string, 1), changed: make(chan struct{}, 1), open: map[string]bool{}}
+	st := &tabStream{generation: generation, ready: make(chan string, 1), changed: make(chan struct{}, 1), open: map[string]bool{},
+		ctx: ctx, listing: browserbridge.NewListing(&t.files, generation)}
 	agent := s.lessee(devicebridge.BrowserLocalID(t.id))
 	if !utf8.ValidString(agent) || len(agent) > 200 {
 		agent = ""
@@ -513,6 +505,7 @@ func (s *sharedTabs) stream(ctx context.Context, t *sharedTab, conn io.ReadWrite
 	}
 	err = t.bridge.StartSession(t.shareID, generation, agent, policy)
 	t.deciding.Unlock()
+	s.changed()
 	defer func() {
 		// Cancels what still runs. It is no error when the session is over already.
 		_ = t.bridge.EndSession(t.shareID, generation)
@@ -624,6 +617,24 @@ func (st *tabStream) put(r *browserbridge.Response) {
 		st.out = append(st.out, r)
 	}
 	st.signal()
+}
+
+// list answers list_approved_files. The extension says when it is the request's turn, with a
+// page that has only the cursor in it: the files are known here.
+func (st *tabStream) list(r *wire.BrowserResponse) {
+	ctx, cancel := context.WithTimeout(st.ctx, browserbridge.DefaultTimeout)
+	defer cancel()
+	id := r.GetRequestId()
+	page, err := st.listing.Page(ctx, id, r.GetApprovedFiles().GetNextCursor(), browserbridge.MaxResponseBytes)
+	var told *browserbridge.Error
+	switch {
+	case err == nil:
+	case errors.As(err, &told):
+		page = st.refusal(id, told.Code, told.Message, true)
+	default:
+		page = st.refusal(id, browserbridge.CodeTimeout, "the files could not be listed in time", true)
+	}
+	st.answer(page)
 }
 
 // answer is from the extension.
