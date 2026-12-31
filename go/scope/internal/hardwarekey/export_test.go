@@ -11,3 +11,5 @@ func CheckCSR(csr, tbs []byte, profile *Profile) error {
 	}
 	return checkCSR(csr, t, profile)
 }
+
+var Fingerprint = fingerprint

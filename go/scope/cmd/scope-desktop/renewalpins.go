@@ -50,8 +50,9 @@ type renewalOptions struct {
 	// or several.
 	Pick func(context.Context) ([]string, error)
 	// Confirm shows the user the issuers of the file, outside of all web content, and asks
-	// whether to use them. Not asked: a hardware-key window is open.
-	Confirm func([]hardwarekey.RenewalIssuer) (agreed, asked bool)
+	// whether to use them. replaces: in place of the pins in use. Not asked: a hardware-key
+	// window is open.
+	Confirm func(issuers []hardwarekey.RenewalIssuer, replaces bool) (agreed, asked bool)
 	// Busy: a hardware-key request is on the screen.
 	Busy func() bool
 }
@@ -217,8 +218,11 @@ func (r *renewals) replace(path string) (bool, error) {
 	if len(forts) != len(issuers) {
 		return false, r.notImported("it has more than one issuer for the same Fort")
 	}
+	r.mu.RLock()
+	replaces := len(r.issuers) > 0
+	r.mu.RUnlock()
 	// Not under the lock: the user may take their time.
-	if agreed, asked := r.Confirm(issuers); !asked {
+	if agreed, asked := r.Confirm(issuers, replaces); !asked {
 		return false, r.notImported(busy)
 	} else if !agreed {
 		return false, nil
@@ -296,8 +300,8 @@ func pickRenewalPins(ctx context.Context) ([]string, error) {
 	return picked(ctx, importTitle, webview.PickFiles)
 }
 
-func confirmRenewalPins(s screen.Screen) func([]hardwarekey.RenewalIssuer) (agreed, asked bool) {
-	return func(issuers []hardwarekey.RenewalIssuer) (agreed, asked bool) {
-		return screen.Confirm(s, hardwarekey.ReviewRenewalIssuers(importTitle, issuers))
+func confirmRenewalPins(s screen.Screen) func([]hardwarekey.RenewalIssuer, bool) (agreed, asked bool) {
+	return func(issuers []hardwarekey.RenewalIssuer, replaces bool) (agreed, asked bool) {
+		return screen.Confirm(s, hardwarekey.ReviewRenewalIssuers(importTitle, issuers, replaces))
 	}
 }

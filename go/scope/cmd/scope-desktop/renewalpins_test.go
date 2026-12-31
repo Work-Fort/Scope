@@ -208,6 +208,9 @@ func TestRenewalPinImportRequiresNativeConfirm(t *testing.T) {
 	if _, err := a.choose(before); err != nil {
 		t.Fatal(err)
 	}
+	if len(a.asked) != 1 || a.asked[0].Intro != "These pins will be added for CA certificate renewal." {
+		t.Errorf("without earlier pins: %+v", a.asked)
+	}
 	path := filepath.Join(config, renewalSettings)
 	saved := func() string {
 		text, err := os.ReadFile(path)
@@ -238,13 +241,20 @@ func TestRenewalPinImportRequiresNativeConfirm(t *testing.T) {
 	if saved() != string(before) || inUse() != "synthetic" || !a.dispatched() {
 		t.Error("cancelling changed the pins")
 	}
-	sha := func(key []byte) string { return fmt.Sprintf("SHA-256 %x", sha256.Sum256(key)) }
+	sha := func(key []byte) string {
+		sum := sha256.Sum256(key)
+		text := "SHA-256"
+		for pair := range slices.Chunk(sum[:], 2) {
+			text += fmt.Sprintf(" %x", pair)
+		}
+		return text
+	}
 	want := []hardwarekey.Line{
 		{Name: "Issuer", Value: "next⟨U+202E⟩"}, {Name: "Fort", Value: next.Fort},
 		{Name: "Hardware key", Value: "Spare"}, {Name: "Fingerprint", Value: sha(next.Keys[0].PublicKey), Code: true},
-		{Name: "Certificate for", Value: "online"}, {Name: "Public key", Value: sha(next.Profiles[0].SubjectPublicKey), Code: true},
+		{Name: "Certificate for", Value: "online"}, {Name: "Fingerprint", Value: sha(next.Profiles[0].SubjectPublicKey), Code: true},
 	}
-	if len(a.asked) != 1 || !slices.Equal(a.asked[0].Lines, want) {
+	if len(a.asked) != 1 || !slices.Equal(a.asked[0].Lines, want) || a.asked[0].Intro != "These pins replace the ones the WorkFort application uses now." {
 		t.Errorf("shown: %+v", a.asked)
 	}
 

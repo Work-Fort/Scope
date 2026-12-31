@@ -10,14 +10,15 @@ enum {
 	OTHER_KEY = 1, // a response: another key was chosen in the list
 	PAUSE = 1000,  // ms. A click or key press meant for something else can't agree this soon.
 	WIDTH = 560,
+	APART = 16,
 	MAX_DETAILS = 480, // so that the whole window fits on a screen with 768 lines
 };
 
 struct hk_review {
 	uintptr_t id;
-	char *title, *key_label, *pin_label;
+	char *title, *intro, *key_label, *pin_label;
 	GPtrArray *names, *values, *keys;
-	GArray *codes; // of each value: whether it is monospaced
+	GArray *codes, *aparts; // of each line: whether its value is monospaced, and whether it has more space above
 	int key, asks_pin, front;
 	// Once it is shown.
 	GtkWidget *dialog, *list, *pin;
@@ -25,22 +26,25 @@ struct hk_review {
 	guint timer;
 };
 
-hk_review *hk_review_new(const char *title, const char *key_label, const char *pin_label) {
+hk_review *hk_review_new(const char *title, const char *intro, const char *key_label, const char *pin_label) {
 	hk_review *r = g_new0(hk_review, 1);
 	r->title = g_strdup(title);
+	r->intro = g_strdup(intro);
 	r->key_label = g_strdup(key_label);
 	r->pin_label = g_strdup(pin_label);
 	r->names = g_ptr_array_new_with_free_func(g_free);
 	r->values = g_ptr_array_new_with_free_func(g_free);
 	r->keys = g_ptr_array_new_with_free_func(g_free);
 	r->codes = g_array_new(FALSE, FALSE, sizeof(int));
+	r->aparts = g_array_new(FALSE, FALSE, sizeof(int));
 	return r;
 }
 
-void hk_review_line(hk_review *r, const char *name, const char *value, int code) {
+void hk_review_line(hk_review *r, const char *name, const char *value, int code, int apart) {
 	g_ptr_array_add(r->names, g_strdup(name));
 	g_ptr_array_add(r->values, g_strdup(value));
 	g_array_append_val(r->codes, code);
+	g_array_append_val(r->aparts, apart);
 }
 
 void hk_review_key(hk_review *r, const char *label) { g_ptr_array_add(r->keys, g_strdup(label)); }
@@ -54,7 +58,9 @@ static gboolean end_review(gpointer data) {
 	g_ptr_array_unref(r->values);
 	g_ptr_array_unref(r->keys);
 	g_array_unref(r->codes);
+	g_array_unref(r->aparts);
 	g_free(r->title);
+	g_free(r->intro);
 	g_free(r->key_label);
 	g_free(r->pin_label);
 	g_free(r);
@@ -172,6 +178,10 @@ static gboolean ask(gpointer data) {
 		if (g_array_index(r->codes, int, i))
 			gtk_style_context_add_class(gtk_widget_get_style_context(value), "monospace");
 		attach(details, names, i, r->names->pdata[i], value);
+		if (g_array_index(r->aparts, int, i)) {
+			gtk_widget_set_margin_top(gtk_grid_get_child_at(GTK_GRID(details), 0, i), APART);
+			gtk_widget_set_margin_top(value, APART);
+		}
 	}
 	GtkWidget *fields = grid();
 	if (r->keys->len > 0) {
@@ -200,6 +210,11 @@ static gboolean ask(gpointer data) {
 	GtkBox *content = GTK_BOX(gtk_dialog_get_content_area(dialog));
 	// Not only the window's default width: GTK would choose the height for a narrower one.
 	gtk_widget_set_size_request(scroll, WIDTH, -1);
+	if (r->intro[0] != '\0') {
+		GtkWidget *intro = label(r->intro);
+		g_object_set(intro, "margin", 16, "margin-bottom", 0, NULL);
+		gtk_box_pack_start(content, intro, FALSE, FALSE, 0);
+	}
 	gtk_box_pack_start(content, scroll, TRUE, TRUE, 0);
 	gtk_box_pack_start(content, fields, FALSE, FALSE, 0);
 	if (r->keys->len == 0 && !r->asks_pin)

@@ -36,6 +36,7 @@ const (
 	namesWidth   = 140
 	valuesWidth  = windowWidth - 3*margin - namesWidth - 24 // 24: the scroll bar
 	rowGap       = 8
+	apart        = 16 // more, above a line that is apart
 	fieldHeight  = 26
 	buttonHeight = 30
 	maxDetails   = 480 // so that the whole window fits on a screen with 768 lines
@@ -347,8 +348,9 @@ func (s *shown) text(parent uintptr, text string, id, x, y, width, height int32)
 	return s.add(parent, "STATIC", text, ssEditControl|ssNoPrefix, id, x, y, width, height)
 }
 
-// addDetails adds the rows of the review and returns their height. Only they scroll.
-func (s *shown) addDetails(lines []hardwarekey.Line) int32 {
+// addDetails adds the rows of the review below top and returns where they end. Only they
+// scroll.
+func (s *shown) addDetails(lines []hardwarekey.Line, top int32) int32 {
 	names, values, gap, edge := s.px(namesWidth), s.px(valuesWidth), s.px(rowGap), s.px(margin)
 	all := 2*edge - gap
 	var heights []int32
@@ -362,20 +364,26 @@ func (s *shown) addDetails(lines []hardwarekey.Line) int32 {
 		h := max(s.height(l.Name, s.font, names), s.height(l.Value, font(l), values))
 		heights = append(heights, h)
 		all += h + gap
+		if l.Apart {
+			all += s.px(apart)
+		}
 	}
 	visible := min(all, s.px(maxDetails))
-	s.details = s.add(s.window, detailsClassName, "", wsVScroll|wsClipChildren, 0, 0, 0, s.px(windowWidth), visible)
+	s.details = s.add(s.window, detailsClassName, "", wsVScroll|wsClipChildren, 0, 0, top, s.px(windowWidth), visible)
 	// The bar hides if everything fits.
 	i := scrollInfo{mask: sifRange | sifPage, max: all - 1, page: uint32(visible)}
 	i.size = uint32(unsafe.Sizeof(i))
 	call(setScrollInfo, s.details, sbVert, uintptr(unsafe.Pointer(&i)), 1)
 	y := edge
 	for n, l := range lines {
+		if l.Apart {
+			y += s.px(apart)
+		}
 		s.text(s.details, l.Name, nameID, edge, y, names, heights[n])
 		call(sendMessage, s.text(s.details, l.Value, 0, 2*edge+names, y, values, heights[n]), wmSetFont, font(l), 0)
 		y += heights[n] + gap
 	}
-	return visible
+	return top + visible
 }
 
 type button struct {
@@ -489,7 +497,14 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 	s := create(r.Title)
 	defer s.close()
 	edge, names, field, values := s.px(margin), s.px(namesWidth), s.px(fieldHeight), s.px(valuesWidth)
-	x, y := 2*edge+names, s.addDetails(r.Lines)+edge
+	top := int32(0)
+	if r.Intro != "" {
+		width := s.px(windowWidth) - 2*edge
+		height := s.height(r.Intro, s.font, width)
+		s.text(s.window, r.Intro, 0, edge, edge, width, height)
+		top = edge + height
+	}
+	x, y := 2*edge+names, s.addDetails(r.Lines, top)+edge
 
 	var keys uintptr
 	if len(r.Keys) > 0 {

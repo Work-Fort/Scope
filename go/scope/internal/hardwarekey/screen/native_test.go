@@ -7,6 +7,7 @@ package screen
 import (
 	"bytes"
 	"fmt"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -136,12 +137,60 @@ func TestAnotherKeyOrNone(t *testing.T) {
 	}
 }
 
+// importReview is for a file with this many issuers.
+func importReview(issuers int, replaces bool) hardwarekey.Review {
+	key := func(n int) []byte { return bytes.Repeat([]byte{byte(n)}, 97) }
+	var all []hardwarekey.RenewalIssuer
+	for i := range issuers {
+		name := []string{"home", "office", "lab", "studio"}[i]
+		all = append(all, hardwarekey.RenewalIssuer{Issuer: name + "-ca", Fort: "https://" + name + ".example",
+			Keys:     []hardwarekey.RenewalKey{{Label: "YubiKey 1", PublicKey: key(3*i + 1)}, {Label: "Spare key", PublicKey: key(3*i + 2)}},
+			Profiles: []hardwarekey.Profile{{Name: "online-ca", SubjectPublicKey: key(3*i + 3)}}})
+	}
+	return hardwarekey.ReviewRenewalIssuers("Import renewal pins", all, replaces)
+}
+
+// However many issuers a file has, the window with its buttons fits on a small screen.
+func TestManyIssuersScroll(t *testing.T) {
+	heights := map[int]int{}
+	for _, issuers := range []int{2, 4} {
+		r := importReview(issuers, issuers == 4)
+		w, answer := ask(t, r, false)
+		time.Sleep(300 * time.Millisecond)
+		if !w.Shows(r.Intro) || !w.Shows("office-ca") {
+			t.Error("not all of it is there")
+		}
+		picture(t, w, fmt.Sprintf("import-%d-issuers", issuers))
+		if runtime.GOOS == "linux" { // elsewhere a picture has other pixels, or there is none
+			file := filepath.Join(t.TempDir(), "window.png")
+			if !w.Save(file) {
+				t.Fatal("no picture")
+			}
+			f, err := os.Open(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size, err := png.DecodeConfig(f)
+			f.Close()
+			if err != nil || size.Height > 768 {
+				t.Errorf("%d issuers: %d pixels high, %v", issuers, size.Height, err)
+			}
+			heights[issuers] = size.Height
+		}
+		w.Click("Cancel")
+		if a := got(t, answer); a.Kind != Closed {
+			t.Errorf("%+v", a)
+		}
+		w.Wait(false)
+	}
+	if heights[2] != heights[4] {
+		t.Errorf("the window grows with the issuers: %v", heights)
+	}
+}
+
 // The import of renewal pins: nothing to choose or type, only to read and agree to.
 func TestAQuestionWithoutAKey(t *testing.T) {
-	key := func(n byte) []byte { return bytes.Repeat([]byte{n}, 97) }
-	r := hardwarekey.ReviewRenewalIssuers("Import renewal pins", []hardwarekey.RenewalIssuer{{Issuer: "home-ca", Fort: "https://home.example",
-		Keys:     []hardwarekey.RenewalKey{{Label: "YubiKey 1", PublicKey: key(1)}, {Label: "Spare key", PublicKey: key(2)}},
-		Profiles: []hardwarekey.Profile{{Name: "online-ca", SubjectPublicKey: key(3)}}}})
+	r := importReview(1, true)
 	for _, x := range []struct {
 		agreed bool
 		end    func(screentest.Window) bool
@@ -158,6 +207,9 @@ func TestAQuestionWithoutAKey(t *testing.T) {
 		w := screentest.Window(r.Title + " - WorkFort")
 		if !w.Wait(true) {
 			t.Fatal("no window")
+		}
+		if !w.Shows(r.Intro) {
+			t.Error("it doesn't say what happens")
 		}
 		for _, l := range r.Lines {
 			if !w.Shows(l.Name) || !w.Shows(l.Value) {

@@ -7,7 +7,7 @@
 
 // A click or key press meant for something else can't agree this soon.
 static const NSTimeInterval PAUSE = 1;
-static const CGFloat WIDTH = 560, MARGIN = 20, NAMES = 140, ROW_GAP = 8, FIELD = 26, BUTTON = 32;
+static const CGFloat WIDTH = 560, MARGIN = 20, NAMES = 140, ROW_GAP = 8, APART = 16, FIELD = 26, BUTTON = 32;
 static const CGFloat VALUES = 560 - 3 * 20 - 140;
 static const CGFloat MAX_DETAILS = 480; // so that the whole window fits on a screen with 768 lines
 
@@ -15,9 +15,9 @@ static NSString *text(const char *s) { return [NSString stringWithUTF8String:s] 
 
 // HKReview is a review being put together.
 @interface HKReview : NSObject
-@property(nonatomic, copy) NSString *title, *keyLabel, *pinLabel;
+@property(nonatomic, copy) NSString *title, *intro, *keyLabel, *pinLabel;
 @property(nonatomic, strong) NSMutableArray<NSString *> *names, *values, *keys;
-@property(nonatomic, strong) NSMutableArray<NSNumber *> *codes; // of each value: whether it is monospaced
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *codes, *aparts; // of each line: whether its value is monospaced, and whether it has more space above
 @end
 
 @implementation HKReview
@@ -133,11 +133,14 @@ static NSScrollView *details(HKReview *r) {
 		CGFloat a, b;
 		NSTextField *name = label(r.names[i], NAMES, YES, NO, &a), *value = label(r.values[i], VALUES, NO, r.codes[i].boolValue, &b);
 		[rows addObject:@[name, value, @(a), @(b)]];
-		all += MAX(a, b) + ROW_GAP;
+		all += MAX(a, b) + ROW_GAP + (r.aparts[i].boolValue ? APART : 0);
 	}
 	NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, WIDTH, all)];
 	CGFloat y = MARGIN;
-	for (NSArray *row in rows) {
+	for (NSUInteger i = 0; i < rows.count; i++) {
+		NSArray *row = rows[i];
+		if (r.aparts[i].boolValue)
+			y += APART;
 		CGFloat a = [row[2] doubleValue], b = [row[3] doubleValue];
 		place(content, row[0], MARGIN, y, NAMES, a);
 		place(content, row[1], 2 * MARGIN + NAMES, y, VALUES, b);
@@ -196,36 +199,46 @@ static void show(HKWindow *w, BOOL front) {
 	}
 }
 
-hk_review *hk_review_new(const char *title, const char *key_label, const char *pin_label) {
+hk_review *hk_review_new(const char *title, const char *intro, const char *key_label, const char *pin_label) {
 	HKReview *r = [HKReview new];
 	r.title = text(title);
+	r.intro = text(intro);
 	r.keyLabel = text(key_label);
 	r.pinLabel = text(pin_label);
 	r.names = [NSMutableArray array];
 	r.values = [NSMutableArray array];
 	r.keys = [NSMutableArray array];
 	r.codes = [NSMutableArray array];
+	r.aparts = [NSMutableArray array];
 	return (hk_review *)CFBridgingRetain(r);
 }
 
-void hk_review_line(hk_review *review, const char *name, const char *value, int code) {
+void hk_review_line(hk_review *review, const char *name, const char *value, int code, int apart) {
 	HKReview *r = (__bridge HKReview *)(void *)review;
 	[r.names addObject:text(name)];
 	[r.values addObject:text(value)];
 	[r.codes addObject:@(code != 0)];
+	[r.aparts addObject:@(apart != 0)];
 }
 
 void hk_review_key(hk_review *review, const char *key) { [((__bridge HKReview *)(void *)review).keys addObject:text(key)]; }
 
 static void ask(uintptr_t number, HKReview *r, int key, BOOL asks_pin, BOOL front) {
 	NSScrollView *scroll = details(r);
-	CGFloat shown = scroll.frame.size.height, x = 2 * MARGIN + NAMES;
+	CGFloat shown = scroll.frame.size.height, x = 2 * MARGIN + NAMES, top = 0, height;
+	NSTextField *intro = nil;
+	if (r.intro.length > 0) {
+		intro = label(r.intro, WIDTH - 2 * MARGIN, NO, NO, &height);
+		top = MARGIN + height;
+	}
 	CGFloat fields = ((r.keys.count > 0) + asks_pin) * (FIELD + ROW_GAP);
-	HKWindow *w = make(number, r.title, WIDTH, shown + MARGIN + fields + BUTTON + 2 * MARGIN);
+	HKWindow *w = make(number, r.title, WIDTH, top + shown + MARGIN + fields + BUTTON + 2 * MARGIN);
 	w.key = key;
 	NSView *content = w.window.contentView;
-	place(content, scroll, 0, 0, WIDTH, shown);
-	CGFloat y = shown + MARGIN, height;
+	if (intro != nil)
+		place(content, intro, MARGIN, MARGIN, WIDTH - 2 * MARGIN, top - MARGIN);
+	place(content, scroll, 0, top, WIDTH, shown);
+	CGFloat y = top + shown + MARGIN;
 
 	if (r.keys.count > 0) {
 		NSTextField *name = label(r.keyLabel, NAMES, YES, NO, &height);

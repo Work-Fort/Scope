@@ -140,16 +140,20 @@ func ReadRenewalIssuers(text []byte) ([]RenewalIssuer, error) {
 }
 
 // ReviewRenewalIssuers is what a person has to see before the app trusts these issuers:
-// whose they are, the keys that may sign, and the keys that get a certificate.
-func ReviewRenewalIssuers(title string, issuers []RenewalIssuer) Review {
-	r := Review{Title: title}
-	for _, i := range issuers {
-		r.Lines = append(r.Lines, Line{Name: "Issuer", Value: visible(i.Issuer)}, Line{Name: "Fort", Value: visible(i.Fort)})
+// whose they are, the keys that may sign, and the keys that get a certificate. replaces:
+// the app has other pins now, and all of them go.
+func ReviewRenewalIssuers(title string, issuers []RenewalIssuer, replaces bool) Review {
+	r := Review{Title: title, Intro: "These pins will be added for CA certificate renewal."}
+	if replaces {
+		r.Intro = "These pins replace the ones the WorkFort application uses now."
+	}
+	for n, i := range issuers {
+		r.Lines = append(r.Lines, Line{Name: "Issuer", Value: visible(i.Issuer), Apart: n > 0}, Line{Name: "Fort", Value: visible(i.Fort)})
 		for _, k := range i.Keys {
 			r.Lines = append(r.Lines, Line{Name: "Hardware key", Value: visible(k.Label)}, Line{Name: "Fingerprint", Value: fingerprint(k.PublicKey), Code: true})
 		}
 		for _, p := range i.Profiles { // the same fingerprint as in the review of the certificate
-			r.Lines = append(r.Lines, Line{Name: "Certificate for", Value: visible(p.Name)}, Line{Name: "Public key", Value: fingerprint(p.SubjectPublicKey), Code: true})
+			r.Lines = append(r.Lines, Line{Name: "Certificate for", Value: visible(p.Name)}, Line{Name: "Fingerprint", Value: fingerprint(p.SubjectPublicKey), Code: true})
 		}
 	}
 	return r

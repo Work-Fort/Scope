@@ -703,7 +703,14 @@ func TestAnApprovalNeedsThePINTheTouchAndAFreshCounter(t *testing.T) {
 	}
 }
 
-func fingerprint(text string) string { return fmt.Sprintf("SHA-256 %x", sha([]byte(text))) }
+func fingerprint(text string) string { return Fingerprint([]byte(text)) }
+
+func TestAFingerprintIsInGroupsOfFour(t *testing.T) {
+	const want = "SHA-256 ba78 16bf 8f01 cfea 4141 40de 5dae 2223 b003 61a3 9617 7a9c b410 ff61 f200 15ad"
+	if got := fingerprint("abc"); got != want {
+		t.Errorf("%q", got)
+	}
+}
 
 func TestTheReviewShowsTheCheckedContent(t *testing.T) {
 	t.Parallel()
@@ -727,7 +734,7 @@ func TestTheReviewShowsTheCheckedContent(t *testing.T) {
 		}
 	}
 	contains(shown(newBench(t, sign, byCard)), "Certificate for: CN=Synthetic Online CA,O=WorkFort Tests\n", "Signed by: CN=Synthetic Offline CA 0,O=WorkFort Tests\n",
-		"synthetic-host", "tester@test.invalid", "no further CAs", "only agents.test.invalid", "Valid from: 2027-01-15T07:59:30Z\n")
+		"synthetic-host", "tester@test.invalid", "no further CAs", "only agents.test.invalid", "Valid from: 2027-01-15T07:59:30Z\n", "Fingerprint: SHA-256 ")
 	b := newBench(t, unlock, byCard)
 	text := shown(b)
 	// Short enough to read, and the fingerprint tells recipients apart.

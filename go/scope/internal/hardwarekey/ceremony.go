@@ -58,11 +58,15 @@ type Line struct {
 	Name, Value string
 	// Code: the value is for comparing letter by letter, in a monospaced font.
 	Code bool
+	// Apart: more space above it, because something else begins here.
+	Apart bool
 }
 
 // Review is what the native screen shows: all of it, as plain text.
 type Review struct {
 	Title string
+	// Intro is a sentence above the lines, if there is one. It doesn't scroll with them.
+	Intro string
 	Lines []Line
 	// Keys are the labels of the enrolled keys, and Key which of them this review is for.
 	// Without any, it is only a question.
