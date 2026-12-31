@@ -6,8 +6,11 @@ package webview
 
 import (
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
@@ -57,8 +60,17 @@ func TestEmbeddedAndFlowWorkerLiveDesignHMR(t *testing.T) {
 	if leaks := f.Previews.Leaks(); len(leaks) > 0 {
 		t.Errorf("Pylon's relay got %q", leaks)
 	}
-	a.want("no other frame", "const n = violations.length; for (const u of ['https://example.com/', preview.origin.replace(/\\d+$/, '1')]) document.body.appendChild(document.createElement('iframe')).src = u;"+
-		"await new Promise(r => setTimeout(r, 500)); return violations.slice(n).filter(v => v.startsWith('frame-src')).length", "2")
+	// Another program of this computer, at the preview's host. Its port is a usual one: WebKit
+	// before 2.54 drops a frame at a restricted port, such as 1, without a word of the policy.
+	var reached atomic.Int32
+	neighbour := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+	defer neighbour.Close()
+	_, port, _ := net.SplitHostPort(neighbour.Listener.Addr().String())
+	a.want("no other frame", "const n = violations.length; for (const u of ['https://example.com/', preview.origin.replace(/\\d+$/, "+quote(port)+"), preview.origin.replace('://', '://x')]) document.body.appendChild(document.createElement('iframe')).src = u;"+
+		"await new Promise(r => setTimeout(r, 500)); return violations.slice(n).filter(v => v.startsWith('frame-src')).length", "3")
+	if n := reached.Load(); n != 0 {
+		t.Errorf("a frame reached another port: %d requests", n)
+	}
 
 	f.Previews.Lose()
 	a.want("the end of the access", "return until('closed')", "yes")
