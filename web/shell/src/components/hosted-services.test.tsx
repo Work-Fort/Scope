@@ -228,27 +228,17 @@ describe('Hosted services elsewhere', () => {
     expect(document.querySelector('[data-hosted-note] a')!.getAttribute('href')).toBe('/forts/home/apps?hosted=');
   });
 
-  it('shows how many hosted services run as a progress bar on the status page, and follows them', () => {
-    type Bar = HTMLElement & { value: number; max: number };
-    const bar = () => document.querySelector<Bar>('.service-status void-progress');
-    const note = () => document.querySelector('[data-hosted-note]')!.textContent;
+  it('says how many hosted services run in one plain line on the status page, and follows them', () => {
+    const note = () => document.querySelector('[data-hosted-note]')?.textContent;
     show(() => <ServiceStatus />);
     // Every seventh of the 600 is stopped.
-    expect([bar()!.value, bar()!.max]).toEqual([514, 600]);
-    expect(note()).toContain('514 of 600 hosted services running.');
-    expect(bar()!.hasAttribute('color')).toBe(false);
-
+    expect(note()).toBe('514 of 600 hosted services running. See them by project');
     push([...fortWide, ...hosted.slice(0, 3)]);
-    expect([bar()!.value, bar()!.max]).toEqual([2, 3]);
-    expect(note()).toContain('2 of 3 hosted services running.');
-  });
-
-  it('has no progress bar on the status page without hosted services', () => {
-    push(fortWide);
-    show(() => <ServiceStatus />);
-    expect(all('.service-status__table tbody tr')).toHaveLength(2);
+    expect(note()).toBe('2 of 3 hosted services running. See them by project');
     expect(document.querySelector('.service-status void-progress')).toBeNull();
-    expect(document.querySelector('[data-hosted-note]')).toBeNull();
+    push(fortWide);
+    expect(all('.service-status__table tbody tr')).toHaveLength(2);
+    expect(note()).toBeUndefined();
   });
 
   it('keeps them when a fort-wide list is pushed, and drops them with a full one', () => {
