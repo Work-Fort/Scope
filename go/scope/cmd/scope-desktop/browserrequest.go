@@ -28,7 +28,7 @@ const (
 	// The height until the page has told its own, and what it can ask for.
 	browserRequestHeight    = 430
 	browserRequestMinHeight = 160
-	browserRequestMaxHeight = 4000
+	browserRequestMaxHeight = 720
 	browserRequestMinWidth  = 360
 
 	// browserRequestChanged tells the page to ask again what waits.
