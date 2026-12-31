@@ -313,7 +313,7 @@ test.describe('isolated browsers', () => {
   test.use({ locale: 'en-US', timezoneId: 'America/Denver' });
   for (const [scheme, width] of [['light', 1000], ['dark', 1000], ['dark', 390]] as const) {
     test(`tells them apart, and changes or removes each (${scheme}, ${width})`, async ({ page }) => {
-      await page.setViewportSize({ width, height: width < 500 ? 844 : 1100 });
+      await page.setViewportSize({ width, height: 844 });
       await page.addInitScript(() => localStorage.setItem('wf-clock', 'h12'));
       await withBrowsers(page);
       await openSettings(page, scheme);
@@ -352,7 +352,8 @@ test.describe('isolated browsers', () => {
       await dialog.getByRole('button', { name: 'Cancel' }).click();
       await expect(dialog).toHaveCount(0);
 
-      await page.getByRole('button', { name: 'New browser' }).scrollIntoViewIfNeeded();
+      // The heading at the top, so that every browser below it shows.
+      await page.getByRole('heading', { name: 'Browsers for agents' }).evaluate((h) => h.scrollIntoView({ block: 'start' }));
       const row2 = access(page, 'bgr_2', 'browser');
       await row2.getByRole('button', { name: 'More actions for Isolated browser' }).click();
       const remove = row2.locator('[data-action="remove"]');
