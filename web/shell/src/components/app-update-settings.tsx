@@ -55,7 +55,7 @@ const AppUpdateSettings: Component = () => {
       {(state) => {
         const available = () => (state().update_available ? state().latest : null);
         return (
-          <div class="settings-stack" data-app-update>
+          <section class="settings-stack" data-app-update>
             <SettingsGroup label="Updates" heading>
               <void-rows>
                 <void-row data-app-update-row="version">
@@ -164,7 +164,7 @@ const AppUpdateSettings: Component = () => {
                 {checkStatusText(state())}
               </span>
             </div>
-          </div>
+          </section>
         );
       }}
     </Show>

@@ -45,7 +45,7 @@ const Updates: Component = () => {
   const downloaded = () => Boolean(state()?.downloaded);
   const available = () => Boolean(state()?.available) && !downloaded();
   return (
-    <div class="settings-stack" data-store-update>
+    <section class="settings-stack" data-store-update>
       <SettingsGroup label="Updates" heading>
         <void-rows>
           <void-row>
@@ -96,7 +96,7 @@ const Updates: Component = () => {
           </void-button>
         </Show>
       </div>
-    </div>
+    </section>
   );
 };
 

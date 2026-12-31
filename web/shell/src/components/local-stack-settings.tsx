@@ -135,7 +135,7 @@ const LocalStackSettings: Component = () => {
       </Show>
 
       <Show when={showSteps()}>
-        <div class="settings-stack" data-local-stack-progress>
+        <section class="settings-stack" data-local-stack-progress>
           <SettingsGroup label="Progress" heading>
             <void-rows>
               <For each={UPDATE_STEPS}>
@@ -165,7 +165,7 @@ const LocalStackSettings: Component = () => {
               </void-alert>
             )}
           </For>
-        </div>
+        </section>
       </Show>
 
       <SettingsGroup label="Containers" heading>
