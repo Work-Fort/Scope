@@ -1381,9 +1381,6 @@ void-nav-bar {
   margin-top: var(--void-space-md);
   mask-image: linear-gradient(to bottom, #000 50%, transparent);
 }
-.loading-view__rows void-skeleton {
-  background: var(--void-color-bg-active);
-}
 .loading-view__row {
   display: flex;
   align-items: center;
