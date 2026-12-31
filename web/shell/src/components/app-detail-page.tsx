@@ -119,7 +119,7 @@ const AppDetailPage: Component<Props> = (props) => (
               <div data-info="tags">
                 <dt>Tags</dt>
                 <dd>
-                  <span class="app-page__values">
+                  <span class="app-page__values app-page__values--tags">
                     <For each={props.tags}>{(tag) => <void-badge size="sm" variant="outline" data-app-tag>{tag}</void-badge>}</For>
                   </span>
                 </dd>

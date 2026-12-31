@@ -1979,6 +1979,9 @@ void-nav-bar {
 .app-page__info {
   --void-description-list-rule: none;
   --void-description-list-rule-edge: none;
+}
+/* On the labels alone: badges read the same tokens. */
+.app-page__info dt {
   --void-type-label-family: var(--void-font-sans);
   --void-type-label-size: var(--void-type-body-size);
   --void-type-label-weight: var(--void-type-body-weight, var(--void-weight-normal, 400));
@@ -1997,7 +2000,10 @@ void-nav-bar {
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
-  gap: var(--void-space-1) var(--void-space-3);
+  gap: var(--void-space-1) var(--void-space-4);
+}
+.app-page__values--tags {
+  gap: var(--void-space-2);
 }
 
 @media (max-width: 48rem) {
