@@ -803,6 +803,11 @@ describe('App Store deep links', () => {
     expect(history.get()).toBe('/forts/home/apps/beacon-id');
   });
 
+  it('shows only the app on its page, whatever section the link also names', async () => {
+    await mountAt('/forts/home/apps/beacon-id?installed=');
+    expect([...document.querySelectorAll<HTMLElement>('[data-view]')].filter((v) => !v.hidden).map((v) => v.dataset.view)).toEqual(['app']);
+  });
+
   it('leaves out Links for an app without any', async () => {
     await mountAt('/forts/home/apps/beacon-id');
     expect($('[data-info="links"]')).toBeNull();

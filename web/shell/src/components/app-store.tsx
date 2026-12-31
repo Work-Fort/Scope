@@ -89,7 +89,8 @@ const CardTags: Component<{ label: string; tags: string[] }> = (props) => {
 
 /**
  * The App Store (`/forts/:fort/apps`): the `catalog.json` v1 browser with a
- * page for each app (`/forts/:fort/apps/:app`, by its catalog ID), the fort's registered apps (Pylon `/api/admin/services`) and the custom app form.
+ * page for each app (`/forts/:fort/apps/:app`, by its catalog ID), the fort's
+ * registered apps (Pylon `/api/admin/services`) and the custom app form.
  * A non-operator (403) gets the catalog read-only.
  */
 const AppStore: Component = () => {
@@ -100,7 +101,8 @@ const AppStore: Component = () => {
   // --- Views: `?installed` and `?hosted=[query]` ("See all" in the 9-dot menu), else the catalog ---
   const search = createMemo(() => new URLSearchParams(location.search));
   const hostedParam = () => search().get('hosted');
-  const view = (): View => (hostedParam() !== null ? 'hosted' : search().has('installed') ? 'installed' : 'catalog');
+  const view = (): View =>
+    params.app ? 'catalog' : hostedParam() !== null ? 'hosted' : search().has('installed') ? 'installed' : 'catalog';
   const appPath = (app: CatalogApp) => `/forts/${params.fort}/apps/${encodeURIComponent(app.id)}`;
   const viewPath = (v: View) => `/forts/${params.fort}/apps${v === 'catalog' ? '' : `?${v}=`}`;
   const show = (v: View) => { if (view() !== v || params.app) navigate(viewPath(v)); };
