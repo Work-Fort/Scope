@@ -11,6 +11,8 @@ init({ name: 'shell', remotes: [] });
 
 const registeredEntries = new Map<string, string>();
 const loadedNames = new Set<string>();
+/** Resolved modules, for `loadedServiceModule`. */
+const loadedModules = new Map<string, ServiceModule>();
 /** Services of the current list whose UI must not run in this page. */
 let refusedNames: ReadonlySet<string> = new Set();
 
@@ -38,8 +40,9 @@ export function loadedRemoteInfo(serviceName: string): RemoteInfo | undefined {
   return loadedInfo().get(serviceName);
 }
 
-/** Forget loaded remote builds (tests). */
+/** Forget loaded remote builds and modules (tests). */
 export function resetLoadedRemoteInfo(): void {
+  loadedModules.clear();
   setLoadedInfo(new Map());
 }
 
@@ -114,6 +117,18 @@ export interface ServiceModule {
   unmountSidebar?(el: HTMLElement): void;
 }
 
+/**
+ * The module of a UI that `loadServiceModule` already loaded, without a
+ * promise, so that returning to it doesn't suspend. `undefined` if it hasn't
+ * loaded or may not run in this page (any more).
+ *
+ * Kept across fort switches, as Module Federation keeps the loaded remote too;
+ * the refused names are always those of the current service list.
+ */
+export function loadedServiceModule(serviceName: string): ServiceModule | undefined {
+  return refusedNames.has(serviceName) ? undefined : loadedModules.get(serviceName);
+}
+
 export async function loadServiceModule(
   serviceName: string,
 ): Promise<ServiceModule> {
@@ -130,6 +145,7 @@ export async function loadServiceModule(
     );
   }
   loadedNames.add(serviceName);
+  loadedModules.set(serviceName, mod);
   // Snapshot the build that loaded once: later loads hit the MF cache.
   const info = registeredInfo.get(serviceName);
   if (info && !loadedInfo().has(serviceName)) {

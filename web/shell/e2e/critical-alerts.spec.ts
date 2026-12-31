@@ -9,7 +9,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness, type Mode } from './harness';
 
-const alerts = (page: Page) => page.locator('.critical-alert');
+const alerts = (page: Page) => page.locator('[data-critical-alert]');
 const repeatInput = (page: Page) => page.locator('[data-critical-settings] void-number-input');
 const prefs = (page: Page) =>
   page.evaluate(() => JSON.parse(localStorage.getItem('wf-notification-prefs') ?? '{}'));
@@ -181,6 +181,9 @@ for (const scheme of ['dark', 'light'] as const) {
     await page.locator('void-switch[aria-label="Allow critical alerts while muted"]').click();
     await page.screenshot({ path: `${dir}/critical-settings-${scheme}.png` });
     await page.keyboard.press('Escape');
+    // Gone, not still fading out behind the alert.
+    await expect(page.locator('[data-critical-settings]')).toBeHidden();
+    await page.waitForTimeout(500);
     await h.sendCritical('#human-needed: infrastructure', 'Approval link for the new agent expires in 15 minutes');
     await expect(alerts(page)).toHaveCount(1);
     await page.screenshot({ path: `${dir}/critical-alert-${scheme}.png` });

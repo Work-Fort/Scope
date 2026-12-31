@@ -228,6 +228,19 @@ describe('Hosted services elsewhere', () => {
     expect(document.querySelector('[data-hosted-note] a')!.getAttribute('href')).toBe('/forts/home/apps?hosted=');
   });
 
+  it('says how many hosted services run in one plain line on the status page, and follows them', () => {
+    const note = () => document.querySelector('[data-hosted-note]')?.textContent;
+    show(() => <ServiceStatus />);
+    // Every seventh of the 600 is stopped.
+    expect(note()).toBe('514 of 600 hosted services running. See them by project');
+    push([...fortWide, ...hosted.slice(0, 3)]);
+    expect(note()).toBe('2 of 3 hosted services running. See them by project');
+    expect(document.querySelector('.service-status void-progress')).toBeNull();
+    push(fortWide);
+    expect(all('.service-status__table tbody tr')).toHaveLength(2);
+    expect(note()).toBeUndefined();
+  });
+
   it('keeps them when a fort-wide list is pushed, and drops them with a full one', () => {
     push(fortWide.slice(0, 1), { fort_wide: true });
     expect(services()).toHaveLength(601);

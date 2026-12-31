@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, onSettled, untrack, type Component } from 'solid-js';
-import { compatibilityIssueText, type CatalogApp, type CompatibilityIssue } from '../lib/app-catalog';
+import type { CatalogApp } from '../lib/app-catalog';
 import {
   appLauncherBackend,
   applyOidcContext,
@@ -10,6 +10,7 @@ import {
   type DeployInputs,
   type FortOidcContext,
 } from '../lib/app-deploy';
+import type { CatalogSource } from '../lib/catalog-sources';
 import { voidOn } from '../lib/void-events';
 import AppIcon from './app-icon';
 import { shellStorage } from '../lib/shell-storage';
@@ -17,8 +18,9 @@ import { shellStorage } from '../lib/shell-storage';
 interface Props {
   fort: string;
   app: CatalogApp;
+  /** The fort's source that lists the app. */
+  source: CatalogSource;
   open: boolean;
-  issues: CompatibilityIssue[];
   installed: boolean;
   /** False for a non-operator: the register step is hidden. */
   canManage: boolean;
@@ -53,15 +55,11 @@ function saveOidc(fort: string, ctx: Partial<FortOidcContext>): void {
   }
 }
 
-export function issueText(issue: CompatibilityIssue): string {
-  return compatibilityIssueText(issue);
-}
-
 /**
- * Catalog app detail: one-click install on Local WorkFort (desktop app, Phase
+ * Setup window of a catalog app: one-click install on Local WorkFort (desktop app, Phase
  * B) or the remote deploy helper (Compose + `.env`) for any other fort.
  */
-const AppDetailDialog: Component<Props> = (props) => {
+const AppInstallDialog: Component<Props> = (props) => {
   const usesOidc = () => props.app.container.env.some((e) => /\$\{WORKFORT_OIDC_/.test(e.default ?? ''));
   // The dialog is created per app (keyed by the caller), so initial reads are deliberate.
   const backend = untrack(() => (props.canManage ? appLauncherBackend(props.fort) : null));
@@ -108,7 +106,7 @@ const AppDetailDialog: Component<Props> = (props) => {
     setLaunching(true);
     setLaunchError('');
     try {
-      const { url } = await backend.launch(props.app, inputs());
+      const { url } = await backend.launch(props.app, inputs(), props.source.id);
       if (props.onLocalInstalled) await props.onLocalInstalled(props.app, url);
       else props.onRegister(props.app, url);
     } catch (e) {
@@ -166,49 +164,12 @@ const AppDetailDialog: Component<Props> = (props) => {
       <void-dialog-description>{props.app.tagline}</void-dialog-description>
       <void-dialog-body>
         <div class="app-detail">
-          <For each={props.issues}>
-            {(issue) => (
-              <void-alert color="warning" data-compat-issue>
-                <void-alert-title>Upgrade required</void-alert-title>
-                <void-alert-description>{issueText(issue)}</void-alert-description>
-              </void-alert>
-            )}
-          </For>
-
-          <p class="app-detail__description">{props.app.description}</p>
-          <dl class="app-detail__meta">
-            <div><dt>Author</dt><dd>
-              <Show when={props.app.author.url} fallback={props.app.author.name}>
-                <a href={props.app.author.url} target="_blank" rel="noopener noreferrer">{props.app.author.name}</a>
-              </Show>
-            </dd></div>
-            <div><dt>Category</dt><dd>{props.app.category}</dd></div>
-            <div><dt>License</dt><dd>{props.app.license}</dd></div>
-            <div><dt>Image</dt><dd class="app-detail__mono">{props.app.container.image}</dd></div>
-            <div><dt>Platforms</dt><dd>{props.app.container.platforms.join(', ')}</dd></div>
-            <Show when={props.app.repo_url}>
-              <div><dt>Source</dt><dd><a href={props.app.repo_url} target="_blank" rel="noopener noreferrer">Repository</a></dd></div>
-            </Show>
-            <Show when={props.app.docs_url}>
-              <div><dt>Docs</dt><dd><a href={props.app.docs_url} target="_blank" rel="noopener noreferrer">Documentation</a></dd></div>
-            </Show>
-          </dl>
-
-          <Show when={props.app.commands?.length}>
-            <section class="app-detail__commands" data-app-commands aria-label="Slash commands">
-              <h3 class="app-detail__heading">Slash commands</h3>
-              <ul class="app-detail__command-list">
-                <For each={props.app.commands}>
-                  {(cmd) => (
-                    <li class="app-detail__command" data-app-command={cmd.name} title={cmd.usage ?? `/${cmd.name}`}>
-                      <void-badge size="sm" variant="outline">/{cmd.name}</void-badge>
-                      <span class="app-detail__command-description">{cmd.description}</span>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </section>
-          </Show>
+          <void-description-list justify="start" class="app-detail__image" data-app-image>
+            <dl>
+              <div><dt>Image</dt><dd class="app-detail__mono">{props.app.container.image}</dd></div>
+              <div><dt>Platforms</dt><dd>{props.app.container.platforms.join(', ')}</dd></div>
+            </dl>
+          </void-description-list>
 
           <section class="app-detail__section">
             <h3 class="app-detail__heading">1. Configure</h3>
@@ -319,7 +280,7 @@ const AppDetailDialog: Component<Props> = (props) => {
               <div class="app-detail__actions">
                 <void-button
                   variant="filled"
-                  prop:disabled={launching() || !ready() || props.issues.length > 0}
+                  prop:disabled={launching() || !ready()}
                   ref={voidOn('void-button', 'void-click', () => void installLocally())}
                   data-action="install-local"
                 >
@@ -377,7 +338,7 @@ const AppDetailDialog: Component<Props> = (props) => {
                 <void-field-helper>Host name Pylon reaches the app on; registers {registerUrl()}</void-field-helper>
               </void-field>
               <div>
-                <void-button variant="filled" prop:disabled={props.issues.length > 0} ref={voidOn('void-button', 'void-click', () => props.onRegister(props.app, registerUrl()))} data-action="register-instance">
+                <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => props.onRegister(props.app, registerUrl()))} data-action="register-instance">
                   Register running instance…
                 </void-button>
               </div>
@@ -390,4 +351,4 @@ const AppDetailDialog: Component<Props> = (props) => {
   );
 };
 
-export default AppDetailDialog;
+export default AppInstallDialog;

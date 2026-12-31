@@ -11,10 +11,11 @@ describe('Local WorkFort app backend', () => {
     const invoke = vi.fn(async (cmd: string) => (cmd === 'local_app_install' ? { url: 'http://workfort-app-example-app:8080' } : cmd === 'local_app_logs' ? 'log' : null));
     const b = createLocalAppBackend(invoke as never);
     const inputs = { env: { OIDC_ISSUER: 'http://127.0.0.1:16180', MEDIA_SIGNING_KEY: '' }, binds: { library: ' /srv/lib ' } };
-    expect(await b.launch(app, inputs)).toEqual({ url: 'http://workfort-app-example-app:8080' });
+    expect(await b.launch(app, inputs, 'src_1')).toEqual({ url: 'http://workfort-app-example-app:8080' });
     expect(invoke).toHaveBeenCalledWith('local_app_install', {
       spec: { name: 'example-app', label: 'Example App', version: '0.1.0', container: app.container },
       inputs: { env: { OIDC_ISSUER: 'http://127.0.0.1:16180' }, binds: { library: '/srv/lib' } },
+      source: 'src_1',
     });
     await b.oidcContext();
     expect(invoke).toHaveBeenLastCalledWith('local_app_oidc_context', undefined);

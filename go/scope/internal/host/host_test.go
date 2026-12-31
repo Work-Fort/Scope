@@ -61,6 +61,7 @@ func launchWith(t *testing.T, db string, change func(*Options)) *app {
 			NewDiscovery:    func() server.Discovery { return discovery.New() },
 			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
 			CeremonyOrigins: wire.CeremonyOrigins,
+			PreviewRequest:  wire.PreviewRequest, Preview: wire.Preview,
 		},
 		SignedIn: func(_ string, err error) { a.signed <- err }, OpenURL: func(string) error { return nil }}
 	change(&o)

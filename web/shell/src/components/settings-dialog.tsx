@@ -24,6 +24,7 @@ import ThemeSettings from './theme-settings';
 import AboutSettings from './about-settings';
 import CriticalAlertSettings from './critical-alert-settings';
 import DirectNotificationSettings from './direct-notification-settings';
+import NotificationScheduleSettings from './notification-schedule-settings';
 import NotificationSoundSettings from './notification-sound-settings';
 import TraySettings from './tray-settings';
 import DeviceBridgeSettings from './device-bridge-settings';
@@ -170,6 +171,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
             <void-tabs-content value="notifications">
               <div class="settings-panel">
                 <Show when={tab() === 'notifications'}>
+                  <NotificationScheduleSettings />
                   <CriticalAlertSettings />
                   <DirectNotificationSettings />
                   <NotificationSoundSettings />

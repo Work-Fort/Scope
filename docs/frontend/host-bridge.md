@@ -11,9 +11,10 @@ This page is the contract between the shell and a loopback host, **version 1**. 
 
 ## Start
 
-1. Native code calls `host.Start`, then `Bootstrap` for each page it opens. That returns `origin`, `boot`, `token` and `capabilities`.
+1. Native code calls `host.Start`, then `Bootstrap` for each page it opens. That returns `origin`, `boot`, `token`, `capabilities` and `preview_origin`: the only other origin that a frame of the page, and never the window, may go to.
 2. At document start, before any script of the page and in the main frame of `origin` only, native code sets the object below. It must do so for **every** load of the page, reloads included.
 3. It opens `origin` with `boot` in the `X-Workfort-Boot` header. That value works once.
+4. A WebKit host also answers the HTTP Basic sign-in of `preview_origin`, and of no other address, with `Bootstrap.PreviewKey` as the password, and runs `loopback.PreviewScript` at the start of every page in a frame. WebKit keeps no cookie for a frame of another site over http, so this is how the previews' server knows its own WebView. Chromium hosts need neither. The key never goes to a page.
 
 ```ts
 window.__WORKFORT_HOST__ = {
@@ -84,6 +85,7 @@ and the desktop commands. Each part of the host lists its own:
 | `downloads` | `start_media_download`, `list_media_downloads`, `cancel_media_download`, `retry_media_download`, `dismiss_media_download`, `reveal_media_download` |
 | `devicebridge` | `get_device_bridge_status`, `set_device_bridge_enabled`, `lend_device`, `extend_device_loan`, `take_back_device`, `lend_device_locally`, `take_back_local_device` |
 | `local`, `local/apps` | `local_*`, `get_local_stack_updates`, `apply_local_stack_updates` |
+| `scope-desktop` | `new_browser_open`: shows the window to set up a browser for agents, and nothing else ([Browsers](../desktop/device-bridge.md#browsers)). Only where the app can run one |
 | `sudoapproval` | `sudo_approval_summary`, `sudo_approval_open`, `sudo_approval_can_sign`, `sudo_approval_open_device`, `sudo_approval_open_jobs`, `sudo_approval_chimed` |
 | `hardwarekey` (in `cmd/scope-desktop`) | `hardware_key_open` (`requestId`; `null`, opens the native window), `hardware_key_status` (`requestId`; one word) |
 

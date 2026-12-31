@@ -308,6 +308,12 @@ export async function setDeviceBridgeEnabled(enabled: boolean): Promise<DeviceBr
   return invokeHost<DeviceBridgeStatus>('set_device_bridge_enabled', { enabled });
 }
 
+/** Only where the app can run a browser for agents. */
+export const OPEN_NEW_BROWSER = 'new_browser_open';
+
+/** Opens the app's window to set up a browser for agents (`src/new-browser`). */
+export const openNewBrowser = (): Promise<void> => invokeHost(OPEN_NEW_BROWSER);
+
 /** What the tray menu tells the window about a phone. */
 export type DeviceBridgeRequest = { action: 'failed'; message: string };
 

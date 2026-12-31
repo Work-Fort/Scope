@@ -13,6 +13,7 @@ package webview
 import "C"
 
 import (
+	"strings"
 	"unsafe"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
@@ -33,13 +34,14 @@ func Quit() { Do(func() { C.wf_quit() }) }
 func post(id uintptr) { C.wf_post(C.uintptr_t(id)) }
 
 func (w *Window) open() error {
-	args := [...]*C.char{C.CString(w.Title), C.CString(w.Page.Origin + "/"), C.CString(loopback.BootHeader), C.CString(w.Page.Boot), C.CString(w.startScript())}
+	args := [...]*C.char{C.CString(w.Title), C.CString(w.Page.Origin + "/"), C.CString(loopback.BootHeader), C.CString(w.Page.Boot), C.CString(w.startScript()),
+		C.CString(strings.TrimPrefix(w.Page.PreviewOrigin, "http://")), C.CString(w.Page.PreviewKey), C.CString(loopback.PreviewScript(w.Page.PreviewOrigin))}
 	defer func() {
 		for _, c := range args {
 			C.free(unsafe.Pointer(c))
 		}
 	}()
-	w.native.window = C.wf_open(C.uintptr_t(w.id), args[0], w.look(), args[1], args[2], args[3], args[4])
+	w.native.window = C.wf_open(C.uintptr_t(w.id), args[0], w.look(), args[1], args[2], args[3], args[4], args[5], args[6], args[7])
 	return nil
 }
 

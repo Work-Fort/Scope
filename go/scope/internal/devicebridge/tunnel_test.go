@@ -681,3 +681,28 @@ func TestLocalBridge(t *testing.T) {
 		t.Error("still listening")
 	}
 }
+
+// A device that the app itself made is there at once, connected or not.
+func TestRescan(t *testing.T) {
+	fake := newFake(pixel("A"))
+	f := setUp(t, fake, func(b *Bridge) { b.timing.poll = time.Hour })
+	f.connect(registerDevice{LocalDevice: pixel("A")})
+	fake.set(func() { fake.devices = append(fake.devices, pixel("B")) })
+	f.bridge.Rescan()
+	f.wantRegister(registerDevice{LocalDevice: pixel("A")}, registerDevice{LocalDevice: pixel("B")})
+
+	alone := newFake(pixel("A"))
+	g := setUp(t, alone, func(b *Bridge) { b.ready = func(context.Context) ConnectionState { return NoNexus } })
+	listed := func(n int) {
+		t.Helper()
+		for end := time.Now().Add(patience); len(g.bridge.Status().Devices) != n; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("not %d devices: %+v", n, g.bridge.Status())
+			}
+		}
+	}
+	listed(1)
+	alone.set(func() { alone.devices = append(alone.devices, pixel("B")) })
+	g.bridge.Rescan()
+	listed(2)
+}

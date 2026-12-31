@@ -72,6 +72,7 @@ type app struct {
 	// bridgeFort is the fort of bridge.
 	bridgeFort bridgeFort
 	review     review
+	newBrowser newBrowser
 
 	ready    atomic.Bool // the parts are there
 	window   atomic.Pointer[webview.Window]
@@ -83,7 +84,7 @@ type app struct {
 // may approve, sign or return a secret: see docs/frontend/host-bridge.md.
 func (a *app) route(commands []string, f invoke) {
 	for _, c := range commands {
-		if a.commands[c] != nil || slices.Contains(sudoapproval.ReviewCommands, c) {
+		if a.commands[c] != nil || slices.Contains(sudoapproval.ReviewCommands, c) || slices.Contains(newBrowserCommands, c) {
 			panic("command " + c + " can't be the main page's") // a mistake in this program
 		}
 		a.commands[c] = f
@@ -114,6 +115,7 @@ func (a *app) secondInstance(args []string) {
 func (a *app) start(launch *update.Launch) error {
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.commands = map[string]invoke{}
+	a.review, a.newBrowser = review{app: a}, newBrowser{app: a}
 	paths := stack.NewLocalPaths(a.at.config)
 
 	a.toasts = toast.New(toast.Options{Emit: a.emit, ShowWindow: func() { mainWindow{a}.Show() },
@@ -154,6 +156,9 @@ func (a *app) start(launch *update.Launch) error {
 		a.route(devicebridge.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 			return a.invokeBridge(ctx, c, args)
 		})
+	}
+	if hasIsolatedBrowsers {
+		a.route([]string{openNewBrowser}, a.newBrowser.invokeMain)
 	}
 	a.route(local.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 		return a.local.Invoke(ctx, c, args)
@@ -223,7 +228,6 @@ func (a *app) start(launch *update.Launch) error {
 		h.Close()
 		return err
 	}
-	a.review = review{app: a}
 	a.cycle = clock.HourCycle()
 	a.ready.Store(true)
 	return nil
@@ -363,6 +367,7 @@ func (a *app) stop() {
 		a.local.OnExit()
 	}
 	a.review.end()
+	a.newBrowser.end()
 	if err := a.host.Close(); err != nil {
 		slog.Warn("closing", "error", err)
 	}

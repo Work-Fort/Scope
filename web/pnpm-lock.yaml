@@ -13,6 +13,9 @@ importers:
       '@bufbuild/protobuf':
         specifier: ^2.17.0
         version: 2.17.0
+      '@fontsource-variable/inter':
+        specifier: 6.0.2
+        version: 6.0.2
       '@fontsource-variable/jetbrains-mono':
         specifier: 6.0.2
         version: 6.0.2
@@ -38,8 +41,8 @@ importers:
         specifier: 0.82.1
         version: 0.82.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3))
       '@workfort/proto':
-        specifier: ^0.155.0
-        version: 0.155.0
+        specifier: ^0.182.0
+        version: 0.182.0
       '@workfort/ui':
         specifier: 0.70.0
         version: 0.70.0(@solidjs/web@2.0.5(solid-js@2.0.5))(@voidable/theme@0.82.1)(@voidable/ui@0.82.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.2)(solid-js@2.0.5)(svelte@5.53.11)(vue@3.5.30(typescript@5.9.3)))(lit@3.3.2)(solid-js@2.0.5)
@@ -199,6 +202,9 @@ packages:
 
   '@emnapi/wasi-threads@1.2.3':
     resolution: {integrity: sha512-ELEBe8PsLvvJ6QMr0zLt8ffvOHW/dc1m3CEzNMg7aJUv3bMaoDtw2TXyDAwkYBuroxxuHEwhRTLJSe5sya547g==}
+
+  '@fontsource-variable/inter@6.0.2':
+    resolution: {integrity: sha512-uAlj+iKhhJb1UCISBoaEvsUrZXHK/ku2MP63EB9jTkODXic6Huob0PSAkXhWLuGEN7Ug5lpjDtGF/T56ku3tNA==}
 
   '@fontsource-variable/jetbrains-mono@6.0.2':
     resolution: {integrity: sha512-ZtMKYw/1Ls+hGmccjoLraPvM+sYCSMZx5A57ULC6aQJ+ppp1QWZGbas/7rz6a9FOJb6f/FvQBf3rKf/N90eWxw==}
@@ -965,8 +971,8 @@ packages:
   '@workfort/proto@0.137.0':
     resolution: {integrity: sha512-enGV6578QmMuV/EZuuJo/KFMd4hYu0pxPKmFVHDGqW45HijU0JslJoawJnmgWwBmiuvXtSERM5tsdTc0E1iiwg==}
 
-  '@workfort/proto@0.155.0':
-    resolution: {integrity: sha512-zUVMa/fSL5x+5tQygw5rs6ms5dbE/zfU4W4dJvRBDhimimOhPbLfuPNXZD3ALL7qo70rwbXq4w5oJYsrXQCiuw==}
+  '@workfort/proto@0.182.0':
+    resolution: {integrity: sha512-SfGcaUpUaTkJMWPFpC+4xhJvzYA3Rtn+s0mF4NqGXnFu/88DD3CyJWl6WcrRQShy3yj9icXGrifiXZuLvlaaGg==}
 
   '@workfort/ui@0.70.0':
     resolution: {integrity: sha512-T2ybqaMTGPRCLYa1hejWT6kqjHQtKHhdmbOzuU3GVUsNV5bcU8Rr2govcPBwyx56G4tfL0CAF1FrT0Q7p/lL/w==}
@@ -1924,6 +1930,8 @@ snapshots:
       tslib: 2.8.1
     optional: true
 
+  '@fontsource-variable/inter@6.0.2': {}
+
   '@fontsource-variable/jetbrains-mono@6.0.2': {}
 
   '@iconify/types@2.0.0': {}
@@ -2608,7 +2616,7 @@ snapshots:
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 
-  '@workfort/proto@0.155.0':
+  '@workfort/proto@0.182.0':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 

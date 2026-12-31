@@ -6,6 +6,9 @@ package browserbridge
 
 import "context"
 
+// Supported: Launch can work on this system.
+const Supported = false
+
 // Sweep has nothing to delete, as Launch makes nothing.
 func (l Launcher) Sweep() error { return nil }
 

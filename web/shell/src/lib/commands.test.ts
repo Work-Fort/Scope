@@ -7,6 +7,7 @@ type Svc = {
   ui: boolean;
   route?: string;
   label?: string;
+  icon?: string;
   commands_path?: string;
   ui_hash?: string;
   version?: string;
@@ -243,6 +244,31 @@ describe('/armory', () => {
     expect(urls().filter((u) => u === DEFAULT_CATALOG_URL)).toHaveLength(2);
   });
 
+  it('has the apps of all the fort’s sources, and none of a removed one', async () => {
+    const LIST = '/forts/my%20fort/api/catalog-sources';
+    const first = { id: 'src_1', name: 'One', url: 'https://one.example/catalog.json' };
+    const second = { id: 'src_2', name: 'Two', url: 'http://two.lan/catalog.json' };
+    routes[LIST] = () => json({ catalog_sources: [first, second] });
+    routes[first.url] = () => json(catalogOf([notes, beacon]));
+    routes[second.url] = () => json(catalogOf([beacon]));
+    const armory = async () => {
+      const res = await executeCommand('armory', '', { fort: 'my fort' });
+      if (!res.ok || res.kind !== 'armory') throw new Error(JSON.stringify(res));
+      return res.apps.map((a) => a.installRoute.split('?')[1]);
+    };
+    const all = await armory();
+    expect(all).toEqual([`install=${notes.id}`, `install=${beacon.id}&source=src_1`, `install=${beacon.id}&source=src_2`]);
+    expect(urls()).not.toContain(DEFAULT_CATALOG_URL);
+    // The list is read again each time, the catalogs are not.
+    routes[LIST] = () => json({ catalog_sources: [second] });
+    expect(await armory()).toEqual([`install=${beacon.id}`]);
+    routes[LIST] = () => json({});
+    expect(await armory()).toEqual([]);
+    routes[LIST] = () => json({ error: 'no' }, 503);
+    expect((await executeCommand('armory', '', { fort: 'my fort' })).ok).toBe(false);
+    expect(urls()).not.toContain(DEFAULT_CATALOG_URL);
+  });
+
   it('reports an unavailable catalog and does not cache the failure', async () => {
     routes[DEFAULT_CATALOG_URL] = () => new Response('x', { status: 500 });
     expect(await executeCommand('armory', '')).toMatchObject({ ok: false, code: 'unavailable' });
@@ -323,6 +349,30 @@ describe('service command manifests', () => {
     });
     expect(await completeCommand('status', '')).toEqual([]);
   });
+
+  it('exposes the icon key of the owning service as serviceIcon, on bare and prefixed commands', async () => {
+    state.services = [beacon({ icon: 'chat-bubble' }), svc('relay', { icon: 'git-branch', commands_path: '/v1/commands' })];
+    routes[MANIFEST] = manifest([status, { ...status, name: 'ping' }]);
+    routes['/forts/home/api/relay/v1/commands'] = manifest([status]);
+    const icons = (await settledList()).map((c) => [c.name, c.serviceIcon]);
+    expect(icons).toEqual([
+      ['help', undefined],
+      ['armory', undefined],
+      ['beacon:status', 'chat-bubble'],
+      ['ping', 'chat-bubble'],
+      ['relay:status', 'git-branch'],
+    ]);
+  });
+
+  it.each([undefined, '', '<svg/>', 'https://icons.example/beacon.svg', 'Chat Bubble'])(
+    'leaves serviceIcon out when the icon is %j',
+    async (icon) => {
+      state.services = [beacon({ icon })];
+      const declared = (await settledList()).find((c) => c.name === 'status');
+      expect(declared).toMatchObject({ serviceLabel: 'Beacon' });
+      expect(declared).not.toHaveProperty('serviceIcon');
+    },
+  );
 
   it('caches per (fort, service, commands_path, ui_hash || version)', async () => {
     await settledList();

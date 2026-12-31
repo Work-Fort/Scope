@@ -15,7 +15,7 @@ const VIEWPORTS = {
   mobile: { width: 390, height: 844 },
 } as const;
 
-const banner = (page: Page) => page.locator('.shell-banners void-alert');
+const banner = (page: Page) => page.locator('.shell-banners void-toast');
 
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark', path = CHAT_PATH): Promise<ShellHarness> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
@@ -59,8 +59,10 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       await announceUpdate(page);
 
       expect(await tops(page)).toEqual(before);
-      await expect(banner(page)).toHaveAttribute('role', 'status');
-      await expect(banner(page).locator('void-alert-title')).toHaveText('Update ready for Chat');
+      await expect(banner(page)).toHaveAttribute('role', 'group');
+      // The container reads it out, politely.
+      await expect(page.locator('.shell-banners [data-void-announcer="polite"]')).toContainText('Update ready for Chat');
+      await expect(banner(page).locator('void-toast-title')).toHaveText('Update ready for Chat');
 
       const box = (await banner(page).boundingBox())!;
       expect(box.y).toBeLessThan(40);
@@ -72,13 +74,13 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       const stack = await page.evaluate(() => {
         const el = document.querySelector('.shell-banners')!;
         const cs = getComputedStyle(el);
-        const card = document.querySelector('.shell-banners void-alert')!;
+        const card = document.querySelector('.shell-banners void-toast')!;
         const r = card.getBoundingClientRect();
         // The card, not the nav bar, is hit at its own centre.
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         return {
           position: cs.position,
-          zIndex: Number(cs.zIndex),
+          topLayer: el.matches(':popover-open'),
           pointerEvents: cs.pointerEvents,
           cardPointerEvents: getComputedStyle(card).pointerEvents,
           hitInCard: Boolean(hit && card.contains(hit)),
@@ -86,7 +88,7 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       });
       expect(stack).toEqual({
         position: 'fixed',
-        zIndex: 200,
+        topLayer: true,
         pointerEvents: 'none',
         cardPointerEvents: 'auto',
         hitInCard: true,
@@ -125,7 +127,7 @@ test.describe('mobile sidebar', () => {
     await expect.poll(async () => (await page.locator('aside.shell-sidebar').boundingBox())?.x).toBe(0);
     await announceUpdate(page);
     const hitInCard = await page.evaluate(() => {
-      const card = document.querySelector('.shell-banners void-alert')!;
+      const card = document.querySelector('.shell-banners void-toast')!;
       const r = card.getBoundingClientRect();
       const hit = document.elementFromPoint(r.left + 24, r.top + r.height / 2);
       return Boolean(hit && card.contains(hit));

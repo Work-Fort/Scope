@@ -32,10 +32,9 @@ import {
 import {
   compatibilityIssueText,
   compatibilityIssues,
-  fetchCatalog,
-  getCatalogUrl,
-  type ParsedCatalog,
 } from './app-catalog';
+import { listCatalogSources, readSource, type CatalogSource, type SourceCatalog } from './catalog-sources';
+import { sanitizeIconKey } from './service-metadata';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from './version';
 import { decodeWire } from './wire';
 
@@ -62,6 +61,8 @@ export interface SlashCommandDescriptor {
   service: string;
   /** Display label of the owning service, when it has one. */
   serviceLabel?: string;
+  /** Symbolic icon key of the owning service (`ServiceInfo.icon`), when it has a valid one. Never markup or a URL. */
+  serviceIcon?: string;
   aliases?: string[];
   argPlaceholder?: string;
   hasCompletions?: boolean;
@@ -179,19 +180,31 @@ const enc = encodeURIComponent;
 /** How long a fetched catalog is reused; installed state is always read live. */
 export const ARMORY_CATALOG_TTL_MS = 60_000;
 
-let catalogCache: { url: string; at: number; promise: Promise<ParsedCatalog> } | null = null;
+const catalogCache = new Map<string, { at: number; promise: Promise<SourceCatalog> }>();
 
-function loadArmoryCatalog(): Promise<ParsedCatalog> {
-  const url = getCatalogUrl();
+/** The catalog of a source, by its address: another fort can have it under another name. */
+async function loadArmoryCatalog(source: CatalogSource): Promise<SourceCatalog> {
   const now = Date.now();
-  if (catalogCache && catalogCache.url === url && now - catalogCache.at < ARMORY_CATALOG_TTL_MS) return catalogCache.promise;
-  const entry = { url, at: now, promise: fetchCatalog(url) };
-  catalogCache = entry;
+  let entry = catalogCache.get(source.url);
+  if (!entry || now - entry.at >= ARMORY_CATALOG_TTL_MS) {
+    entry = { at: now, promise: readSource(source) };
+    catalogCache.set(source.url, entry);
+  }
+  const read = await entry.promise;
   // A failed fetch is not cached.
-  entry.promise.catch(() => {
-    if (catalogCache === entry) catalogCache = null;
-  });
-  return entry.promise;
+  if (read.error !== undefined && catalogCache.get(source.url) === entry) catalogCache.delete(source.url);
+  return { ...read, source, apps: read.apps.map(({ app }) => ({ app, source })) };
+}
+
+/**
+ * The apps of all the fort's sources. The list itself is always read live, so a
+ * removed source is gone at once; only when no source answers is it a failure.
+ */
+async function loadArmoryApps(fort: string, signal: AbortSignal | undefined) {
+  const { sources } = await listCatalogSources(fort, signal);
+  const read = await Promise.all(sources.map(loadArmoryCatalog));
+  if (read.length > 0 && read.every((r) => r.error !== undefined)) throw new Error(read[0]!.error);
+  return read.flatMap((r) => r.apps);
 }
 
 /** Names Pylon's admin API has registered (operators only; empty otherwise). */
@@ -245,8 +258,8 @@ const armory: CommandDef = {
     if (!fort) return fail('unavailable', 'Open a fort to browse the Armory.');
     const query = args.trim();
     const [catalog, adminNames] = await Promise.all([
-      loadArmoryCatalog().then(
-        (c) => ({ ok: true as const, catalog: c }),
+      loadArmoryApps(fort, signal).then(
+        (listed) => ({ ok: true as const, listed }),
         (err: unknown) => fail('unavailable', `The Armory catalog could not be loaded: ${err instanceof Error ? err.message : String(err)}`),
       ),
       adminServiceNames(fort, signal),
@@ -257,10 +270,11 @@ const armory: CommandDef = {
     const encodedFort = enc(fort);
     const storeBase = `/forts/${encodedFort}/apps`;
     const versions = { scope: SCOPE_VERSION, voidableUi: SHELL_LIBRARIES['@voidable/ui'] };
-    const allApps = catalog.catalog.catalog.apps;
+    const allApps = catalog.listed.map(({ app }) => app);
+    const count = (id: string) => allApps.filter((a) => a.id === id).length;
     const q = query.toLowerCase();
     const apps: ArmoryApp[] = [];
-    for (const app of allApps) {
+    for (const { app, source } of catalog.listed) {
       if (q && ![app.label, app.name, app.tagline, app.description, app.category, app.author.name].some((s) => s.toLowerCase().includes(q))) {
         continue;
       }
@@ -278,7 +292,7 @@ const armory: CommandDef = {
         license: app.license,
         status: installed ? 'installed' : 'available',
         compatible: issues.length === 0,
-        installRoute: `${storeBase}?install=${enc(app.id)}`,
+        installRoute: `${storeBase}?install=${enc(app.id)}${count(app.id) > 1 ? `&source=${enc(source.id)}` : ''}`,
       };
       if (app.icon_url) out.iconUrl = app.icon_url;
       if (issues.length) out.incompatibleReason = issues.map(compatibilityIssueText).join(' ');
@@ -721,8 +735,10 @@ function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
     if (aliases.length) descriptor.aliases = aliases;
     const usage = rewriteUsage(def.descriptor.usage, name, descriptor.name);
     if (usage) descriptor.usage = usage;
-    const label = connected(list, service)?.label;
-    if (label) descriptor.serviceLabel = label;
+    const owner = connected(list, service);
+    if (owner?.label) descriptor.serviceLabel = owner.label;
+    const icon = sanitizeIconKey(owner?.icon);
+    if (icon) descriptor.serviceIcon = icon;
     if (!bare && !coreNames.has(name)) ambiguous.set(name, [...(ambiguous.get(name) ?? []), canonical]);
     serviceResolved.push({ r: { def, descriptor }, bare, aliases });
   }
@@ -824,7 +840,7 @@ export function subscribeCommands(cb: () => void): () => void {
 
 /** Test hook: clears the Armory catalog cache and the manifest cache. */
 export function clearCommandCaches(): void {
-  catalogCache = null;
+  catalogCache.clear();
   manifestCache.clear();
 }
 

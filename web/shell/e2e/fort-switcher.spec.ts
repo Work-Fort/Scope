@@ -38,6 +38,12 @@ const openList = async (page: Page) => {
   await page.locator('.app-launcher [data-action="forts"]').click();
 };
 
+/** Chooses an item of a fort's three-dot menu in Settings. */
+const choose = async (page: Page, fort: string, item: string) => {
+  await page.locator('.fort-settings').getByRole('button', { name: `More actions for ${fort}` }).click();
+  await page.getByRole('menuitem', { name: item }).click();
+};
+
 const SIZES = [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 760 }]] as const;
 
 for (const [size, viewport] of SIZES) {
@@ -121,12 +127,12 @@ test('adds, renames and removes in Settings', async ({ page }, info) => {
   await page.screenshot({ path: info.outputPath('settings-phone.png') });
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  await settings.locator('[data-fort="acme"]').getByRole('button', { name: 'Rename Acme' }).click();
+  await choose(page, 'Acme', 'Rename');
   await settings.locator('[data-form="rename-fort"] input').fill('Acme Inc');
   await settings.locator('[data-form="rename-fort"]').getByRole('button', { name: 'Save' }).click();
   await expect.poll(() => calls(page, 'rename_fort')).toEqual([{ fort: 'acme', name: 'Acme Inc' }]);
 
-  await settings.locator('[data-fort="acme"]').getByRole('button', { name: 'Remove Acme' }).click();
+  await choose(page, 'Acme', 'Remove');
   const dialog = page.locator('[data-dialog="remove-fort"]');
   await expect(dialog).toContainText('signs out of the fort and deletes');
   expect(await calls(page, 'remove_fort')).toEqual([]);
@@ -190,7 +196,7 @@ test('in a browser, Settings says where forts are managed', async ({ page }) => 
   await openList(page);
   await page.locator('[data-action="add-fort"]').click();
   await expect(page.locator('[data-forts-note]')).toBeVisible();
-  await expect(page.locator('.fort-settings').getByRole('button', { name: 'Remove' })).toHaveCount(0);
+  await expect(page.locator('.fort-settings').getByRole('button', { name: /^More actions/ })).toHaveCount(0);
 });
 
 /** One picture per view, theme and size, for a review by eye. */
@@ -226,7 +232,7 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(settings.locator('input[name="fort_address"]')).toBeVisible();
       await shoot('4-settings-add');
       await settings.locator('[data-form="add-fort"]').getByRole('button', { name: 'Cancel' }).click();
-      await settings.getByRole('button', { name: 'Remove Acme' }).click();
+      await choose(page, 'Acme', 'Remove');
       await expect(page.locator('[data-dialog="remove-fort"]')).toContainText('signs out of the fort and deletes');
       await shoot('5-settings-remove');
 
