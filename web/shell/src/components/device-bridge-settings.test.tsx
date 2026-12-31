@@ -6,6 +6,8 @@ import type { DeviceBridgeDevice, DeviceBridgeRequest, DeviceBridgeStatus } from
 const desktop = vi.hoisted(() => ({
   isDesktop: true,
   hasBridge: true,
+  hasBrowsers: false,
+  openNewBrowser: vi.fn(),
   status: null as DeviceBridgeStatus | null,
   getDeviceBridgeStatus: vi.fn(),
   setDeviceBridgeEnabled: vi.fn(),
@@ -19,7 +21,8 @@ const desktop = vi.hoisted(() => ({
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isDesktopApp: () => desktop.isDesktop,
-  hostHas: () => desktop.hasBridge,
+  hostHas: (command: string) => (command === 'new_browser_open' ? desktop.hasBrowsers : desktop.hasBridge),
+  openNewBrowser: desktop.openNewBrowser,
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
   setDeviceBridgeEnabled: desktop.setDeviceBridgeEnabled,
   takeBackDevice: desktop.takeBackDevice,
@@ -116,6 +119,8 @@ describe('DeviceBridgeSettings', () => {
     shown.fort = '';
     desktop.isDesktop = true;
     desktop.hasBridge = true;
+    desktop.hasBrowsers = false;
+    desktop.openNewBrowser.mockReset().mockResolvedValue(undefined);
     desktop.listeners = [];
     desktop.requests = [];
     desktop.takeBackDevice.mockReset().mockResolvedValue(undefined);
@@ -187,6 +192,22 @@ describe('DeviceBridgeSettings', () => {
     expect(toggle()!.checked).toBe(false);
     expect(document.querySelector('[data-device-bridge-caption]')!.textContent).toMatch(/^Off/);
     expect(document.querySelector('[data-device-bridge-device]')).toBeNull();
+  });
+
+  it('opens the window for a new browser, and only where the app has one', async () => {
+    desktop.hasBrowsers = true;
+    await mount();
+    await press('New browser');
+    expect(desktop.openNewBrowser).toHaveBeenCalledExactlyOnceWith();
+    desktop.openNewBrowser.mockRejectedValue(new Error('no grants'));
+    await press('New browser');
+    expect(toasts().some((t) => t.message === 'Something went wrong.')).toBe(true);
+    dispose?.();
+    document.body.innerHTML = '';
+    desktop.hasBrowsers = false;
+    await mount();
+    expect(button('New browser')).toBeUndefined();
+    expect(use()).toBe('In use by scope-dev');
   });
 
   it('reverts and reports a failed change', async () => {

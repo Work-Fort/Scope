@@ -97,7 +97,19 @@ Sharing a tab allows the actions of the protocol on the website that it shows. A
 website, a popup or a file needs the user's approval. The approvals exist in Go only
 (`sharedTabs`, `browserbridge.Manager`) until there is a screen for them. They must not
 become commands of the main page, as every service's interface can call those. Until
-then a step to another website stays blocked, and no isolated browser can be set up.
+then a step to another website stays blocked.
+
+An isolated Chrome is set up in a window of its own, which "New browser" in Settings >
+General opens (`go/scope/cmd/scope-desktop/newbrowser.go`, `web/shell/src/new-browser`).
+The main page's one command for it, `new_browser_open`, only shows the window. Like the
+window for `sudo` requests, it has a server, a cookie and a token of its own and a policy
+under which only the shell's own files run (`loopback.StartApproval`). `new_browser_theme`,
+`new_browser_create` and `new_browser_close` exist there only, and one window makes one
+browser at most. The user chooses the websites, downloads, orders, and how long: until the
+browser closes, until a date (read by the computer's clock) or until it is removed.
+Permission to place orders lasts as long as the browser's own. The bridge then looks for
+devices at once (`Bridge.Rescan`), so the browser is in the list right away. An app that
+can't run an isolated Chrome doesn't offer the command, and the button isn't there.
 
 A grant for an isolated Chrome allows the listed websites only, and no downloads. The
 owner can choose otherwise when making it (`browserbridge.NewGrant`); each choice is

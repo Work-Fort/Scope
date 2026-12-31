@@ -5,9 +5,11 @@ import {
   DEVICE_BRIDGE_REQUEST_EVENT,
   DEVICE_BRIDGE_STATUS_EVENT,
   getDeviceBridgeStatus,
+  OPEN_NEW_BROWSER,
   hostHas,
   isDesktopApp,
   listenHost,
+  openNewBrowser,
   setDeviceBridgeEnabled,
   shareDeviceLocally,
   takeBackDevice,
@@ -117,6 +119,16 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
     }
   }
 
+  /** The window is the app's: this page also runs the fort's services, so it never sets up a browser itself. */
+  async function newBrowser() {
+    try {
+      await openNewBrowser();
+    } catch (e) {
+      console.error('new browser:', e);
+      addToast('error', 'Something went wrong.');
+    }
+  }
+
   /** Without this fort, a phone can still be shared with the containers on this computer. */
   const canShareLocally = (d: DeviceBridgeDevice) => !d.lease && (!d.device_id || elsewhere()) && sharesLocally(d, status()?.local_listen);
   const canDisconnect = (d: DeviceBridgeDevice) => !!d.lease && !d.lease.local && !!d.device_id && !elsewhere();
@@ -204,6 +216,13 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
                 <h3 class="device-bridge__heading">Serial ports</h3>
               </void-row>
               <For each={s().devices.filter(isSerial)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
+            </Show>
+            <Show when={hostHas(OPEN_NEW_BROWSER)}>
+              <void-row data-new-browser>
+                <void-actions>
+                  <Button size="sm" onPress={() => void newBrowser()}>New browser</Button>
+                </void-actions>
+              </void-row>
             </Show>
           </Show>
         </>

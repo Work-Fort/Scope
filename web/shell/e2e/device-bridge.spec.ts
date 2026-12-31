@@ -274,3 +274,23 @@ test.describe('narrow window, allow-list', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 });
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`opens the app's window for a new browser (${scheme})`, async ({ page }) => {
+    // Only this app has the command.
+    await page.addInitScript(() => {
+      let boot: any;
+      Object.defineProperty(window, '__WORKFORT_HOST__', {
+        configurable: true, get: () => boot,
+        set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open'] }; },
+      });
+    });
+    await openSettings(page, scheme);
+    const button = page.getByRole('button', { name: 'New browser' });
+    await button.scrollIntoViewIfNeeded();
+    await shot(page, `new-browser-0-settings-${scheme}`);
+    await button.click();
+    const calls = await page.evaluate(() => (window as any).__host.calls.filter((c: any) => c.cmd.startsWith('new_browser')).map((c: any) => c.cmd));
+    expect(calls).toEqual(['new_browser_open']);
+  });
+}

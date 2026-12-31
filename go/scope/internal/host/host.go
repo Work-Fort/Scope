@@ -307,3 +307,12 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 	}
 	return nil, errors.New("unknown command")
 }
+
+// Theme is the shell's colour scheme, "dark" or "light", for a window with a page of its
+// own. The main page writes it, so nothing else is passed on.
+func (h *Host) Theme(ctx context.Context) string {
+	if p, err := h.db.ShellPreferences(ctx); err == nil && p["wf-theme"] == "light" {
+		return "light"
+	}
+	return "dark"
+}
