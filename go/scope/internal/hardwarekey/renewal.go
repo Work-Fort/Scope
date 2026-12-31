@@ -517,11 +517,16 @@ func stopped(s *wire.RenewalStatus) bool {
 	return false
 }
 
-// uploaded: every certificate is uploaded without an error, so all that is left is that
-// the CAs use them.
+// uploaded: every certificate is uploaded, so all that is left is that the CAs use them.
+// Until they do, the issuer reports that as the entry's install error.
 func uploaded(s *wire.RenewalStatus) bool {
 	for _, e := range s.GetEntries() {
-		if !e.GetUploaded() || e.GetInstallError() != 0 {
+		if !e.GetUploaded() {
+			return false
+		}
+		switch e.GetInstallError() {
+		case 0, wire.RenewalActivationNotObserved:
+		default:
 			return false
 		}
 	}

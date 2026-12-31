@@ -107,8 +107,10 @@ type issuer struct {
 	installs int
 	// unused: the certificates are uploaded, but the CAs don't use them yet.
 	unused bool
-	refuse int // the next calls, with 401
-	change func(*wire.RenewalOperation)
+	// waiting: the install error of a certificate that is uploaded but unused.
+	waiting wire.RenewalErrorCode
+	refuse  int // the next calls, with 401
+	change  func(*wire.RenewalOperation)
 }
 
 func (s *issuer) operation(key string) {
@@ -150,8 +152,11 @@ func (s *issuer) install() {
 		}
 	}
 	if s.unused {
-		for _, e := range s.status.Entries {
+		for i, e := range s.status.Entries {
 			e.Activated, e.ObservedCertificateFingerprints = false, nil
+			if i < s.installs {
+				e.InstallError = s.waiting
+			}
 		}
 	}
 	switch n {
@@ -578,28 +583,36 @@ func TestRenewalNotInstalledYet(t *testing.T) {
 // Until the CAs have picked up what is uploaded, nothing is wrong and nothing is sent again.
 func TestRenewalUploadedButNotInUseYet(t *testing.T) {
 	t.Parallel()
-	b := newRenewalBench(t)
-	b.issuer.unused = true
-	b.sign()
-	b.sign()
-	const calm = "Certificates uploaded. Installing on the CAs can take up to 10 minutes."
-	for range 2 {
-		b.finish(ErrUploaded)
-		if got := ErrUploaded.Error(); got != calm {
-			t.Errorf("says %q", got)
-		}
-		b.word(StatusInstalling)
-		b.restart()
-		b.word(StatusInstalling)
+	for name, waiting := range map[string]wire.RenewalErrorCode{
+		"without an error": 0,
+		"not observed yet": wire.RenewalActivationNotObserved, // what the live issuer reports
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newRenewalBench(t)
+			b.issuer.unused, b.issuer.waiting = true, waiting
+			b.sign()
+			b.sign()
+			const calm = "Certificates uploaded. Installing on the CAs can take up to 10 minutes."
+			for range 2 {
+				b.finish(ErrUploaded)
+				if got := ErrUploaded.Error(); got != calm {
+					t.Errorf("says %q", got)
+				}
+				b.word(StatusInstalling)
+				b.restart()
+				b.word(StatusInstalling)
+			}
+			if b.issuer.count("complete") != 1 || b.issuer.count("retry-install") != 0 {
+				t.Errorf("calls %q", b.issuer.calls)
+			}
+			b.issuer.unused = false
+			b.issuer.install()
+			b.finish(nil)
+			b.word(StatusCompleted)
+			b.uses(2)
+		})
 	}
-	if b.issuer.count("complete") != 1 || b.issuer.count("retry-install") != 0 {
-		t.Errorf("calls %q", b.issuer.calls)
-	}
-	b.issuer.unused = false
-	b.issuer.install()
-	b.finish(nil)
-	b.word(StatusCompleted)
-	b.uses(2)
 }
 
 // One certificate that isn't uploaded, or has an error, is a failure that is tried again.
@@ -608,6 +621,10 @@ func TestRenewalNotUploadedInFull(t *testing.T) {
 	for name, breaks := range map[string]func(*wire.RenewalEntryStatus){
 		"not uploaded":       func(e *wire.RenewalEntryStatus) { e.Uploaded = false },
 		"uploaded, an error": func(e *wire.RenewalEntryStatus) { e.InstallError = wire.RenewalUnavailable },
+		"the upload failed":  func(e *wire.RenewalEntryStatus) { e.InstallError = wire.RenewalUploadFailed },
+		"not uploaded, unobserved": func(e *wire.RenewalEntryStatus) {
+			e.Uploaded, e.InstallError = false, wire.RenewalActivationNotObserved
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
