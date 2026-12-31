@@ -315,7 +315,9 @@ func (b *Bridge) receive(ctx context.Context, m Message) error {
 	case *Blocked:
 		b.mu.Lock()
 		s := b.shared(m.ShareID)
-		ok := s != nil && s.session != nil
+		// Where every website is allowed, the extension sent this before it knew, and goes on
+		// by itself.
+		ok := s != nil && s.session != nil && !s.session.policy.AllowAnyOrigin
 		if ok {
 			s.session.block = m.BlockID
 		}
@@ -439,7 +441,8 @@ func (b *Bridge) StartSession(shareID string, gen uint64, agentName string, p Po
 }
 
 // SetPolicy replaces what the user allows, at once and as a whole. So it has to repeat
-// the origins that the user approved with Decide.
+// the origins that the user approved with Decide. With AllowAnyOrigin it also settles the
+// open question: the extension goes on with what it held, and BlockGone isn't called.
 func (b *Bridge) SetPolicy(shareID string, p Policy) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -455,6 +458,9 @@ func (b *Bridge) SetPolicy(shareID string, p Policy) error {
 		return err
 	}
 	s.session.policy = p
+	if p.AllowAnyOrigin {
+		s.session.block = ""
+	}
 	for id, t := range s.session.transfers {
 		if code := p.refusal(t.fileID, t.origin); code != "" {
 			t.cancel()

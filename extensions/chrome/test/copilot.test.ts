@@ -413,6 +413,143 @@ describe('other websites', () => {
   });
 });
 
+describe('every website', () => {
+  const OTHER = 'https://other.example';
+  const every = { ...policy(), allow_any_origin: true };
+  const allow = () => say({ policy: { share_id: shareId, policy: every } });
+  beforeEach(async () => {
+    await shareTab();
+    await startSession();
+  });
+
+  it('lets the tab go anywhere on the web, without asking', async () => {
+    allow();
+    for (const [i, url] of [`${OTHER}/a`, 'http://192.168.1.4:8080/'].entries()) {
+      act(`n${i}`, { navigate: { url } });
+      await tick();
+      asks(url, 'POST', `F${i}`);
+      env.page.url = url;
+      event('Page.lifecycleEvent', { frameId: 'MAIN', name: 'DOMContentLoaded', loaderId: 'L1' });
+      await tick(200);
+      expect(answers(`n${i}`)).toMatchObject([{ action_ok: { target_origin: new URL(url).origin } }]);
+    }
+    expect(did('Fetch.continueRequest')).toEqual([{ requestId: 'F0' }, { requestId: 'F1' }]);
+    expect(sent('blocked')).toEqual([]);
+  });
+
+  it('opens a popup in the same tab, and the click succeeds', async () => {
+    allow();
+    const go = await ref('Go');
+    env.page.onClick = () => {
+      event('Page.windowOpen', { url: `${OTHER}/pop` });
+      copilot.tabCreated({ id: 50, url: '' } as chrome.tabs.Tab);
+      asks(`${OTHER}/pop`);
+      env.page.url = `${OTHER}/pop`;
+      event('Page.frameStoppedLoading', { frameId: 'MAIN' });
+    };
+    act('a', { click: { element_ref: go } });
+    await tick(300);
+    expect(answers('a')).toMatchObject([{ action_ok: { target_origin: OTHER } }]);
+    expect(did('Page.navigate')).toEqual([{ url: `${OTHER}/pop` }]);
+    expect(env.chrome.tabs.remove.mock.calls).toEqual([[50]]);
+    expect(env.chrome.debugger.attach).toHaveBeenCalledTimes(1);
+    expect(sent('blocked')).toEqual([]);
+  });
+
+  it('goes to one page only when a click opens a window twice', async () => {
+    allow();
+    const go = await ref('Go');
+    env.page.override = (c, p) =>
+      c === 'Runtime.callFunctionOn' && p.functionDeclaration.startsWith('function openedLink') ? { result: { value: `${OTHER}/link` } } : undefined;
+    act('a', { click: { element_ref: go } });
+    await tick(20_000);
+    env.page.onClick = () => event('Page.windowOpen', { url: `${OTHER}/pop` });
+    act('b', { click: { element_ref: go } });
+    await tick(20_000);
+    expect(did('Page.navigate')).toEqual([{ url: `${OTHER}/link` }, { url: `${OTHER}/pop` }]);
+  });
+
+  it.each<[string, () => void, string, object]>([
+    ['a link', () => asks(`${OTHER}/pay`), 'Page.navigate', { url: `${OTHER}/pay` }],
+    ['a form', () => asks(`${OTHER}/pay`, 'POST'), 'Fetch.continueRequest', { requestId: 'F1' }],
+    ['a popup', () => event('Page.windowOpen', { url: `${OTHER}/pay` }), 'Page.navigate', { url: `${OTHER}/pay` }],
+  ])('lets %s that waits go on at once', (_, step, command, params) => {
+    step();
+    const [blocked] = sent('blocked');
+    expect(did(command)).toEqual([]);
+    allow();
+    expect(did(command)).toEqual([params]);
+    expect(sent('block_gone')).toEqual([{ share_id: shareId, block_id: blocked.block_id }]);
+    say({ decision: { share_id: shareId, block_id: blocked.block_id, approved: true } }); // too late
+    allow();
+    expect(did(command)).toHaveLength(1);
+  });
+
+  it.each(['file:///etc/passwd', 'chrome://settings/', 'javascript:alert(1)', 'data:text/html,x', 'about:blank', 'https://user:pw@other.example/'])(
+    'still refuses %s',
+    async (url) => {
+      allow();
+      act('a', { navigate: { url } });
+      await tick();
+      expect(answers('a')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_INVALID_REQUEST', not_executed: true } }]);
+      const go = await ref('Go');
+      env.page.onClick = () => event('Page.windowOpen', { url });
+      act('b', { click: { element_ref: go } });
+      await tick(200);
+      expect(answers('b')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_POPUP_BLOCKED' } }]);
+      asks(url);
+      expect(did('Fetch.failRequest')).toEqual([{ requestId: 'F1', errorReason: 'Aborted' }]);
+      expect(did('Fetch.continueRequest')).toEqual([]);
+      expect(did('Page.navigate')).toEqual([]);
+    },
+  );
+
+  it('does not read a page of another scheme or an opaque one', async () => {
+    allow();
+    env.page.override = (c, p) => (c === 'Runtime.evaluate' && p.expression === 'self.origin' ? { result: { value: 'null' } } : undefined);
+    act('a', { snapshot: {} });
+    await tick();
+    expect(answers('a')[0].error.code).toBe('BROWSER_ERROR_CODE_ORIGIN_APPROVAL_REQUIRED');
+  });
+
+  it('gives a file only to its own website', async () => {
+    allow();
+    env.page.url = 'https://third.example/';
+    act('a', { upload_approved_file: { element_ref: await ref('Gerber'), file_id: 'bf_shop' } });
+    await tick();
+    expect(answers('a')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_FILE_ORIGIN_MISMATCH', not_executed: true } }]);
+    expect(sent('file_request')).toEqual([]);
+  });
+
+  it('ends with a policy without it', () => {
+    allow();
+    say({ policy: { share_id: shareId, policy: policy() } });
+    asks(`${OTHER}/`);
+    expect(sent('blocked')).toHaveLength(1);
+  });
+
+  it('ends with the share', async () => {
+    allow();
+    popup.onMessage.fire({ stop: true });
+    await tick();
+    await shareTab();
+    await startSession('8');
+    asks(`${OTHER}/`);
+    event('Page.windowOpen', { url: `${OTHER}/pop` });
+    expect(sent('blocked').map((b) => [b.share_id, b.kind])).toEqual([
+      [shareId, 'NAVIGATION'],
+      [shareId, 'POPUP'],
+    ]);
+    expect(did('Page.navigate')).toEqual([]);
+  });
+
+  it.each(['true', 1, null])('takes %j for no answer', async (allow_any_origin) => {
+    say({ policy: { share_id: shareId, policy: { ...policy(), allow_any_origin } } });
+    await tick();
+    expect(sent('share_ended')).toEqual([{ share_id: shareId, reason: 'FAILED' }]);
+  });
+});
+
 describe('iframes', () => {
   beforeEach(async () => {
     vi.stubGlobal('createImageBitmap', async () => ({ width: 2, height: 1, close() {} }));
