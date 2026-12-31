@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderAtRoute } from '../test-router';
 import ServiceMount from './service-mount';
-import { loadServiceModule, type ServiceModule } from '../lib/remotes';
-import { createSignal, flush } from 'solid-js';
+import { loadServiceModule, registerNewRemotes, resetLoadedRemoteInfo, type ServiceModule } from '../lib/remotes';
+import { loadRemote } from '@module-federation/runtime';
+import { createSignal, flush, Show } from 'solid-js';
 import {
   clearPendingDeepLink,
   parseDeepLink,
@@ -10,7 +11,11 @@ import {
   setPendingDeepLink,
 } from '../lib/deep-link';
 
-vi.mock('../lib/remotes', () => ({ loadServiceModule: vi.fn() }));
+vi.mock('@module-federation/runtime', () => ({ init: vi.fn(), registerRemotes: vi.fn(), loadRemote: vi.fn() }));
+vi.mock('../lib/remotes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/remotes')>()),
+  loadServiceModule: vi.fn(),
+}));
 
 function fakeModule(): ServiceModule {
   return {
@@ -194,5 +199,130 @@ describe('ServiceMount', () => {
     expect(vi.mocked(mod.mount).mock.calls[0][1].route).toBe('/forts/home/chat?channel=scope&view=feed');
     await new Promise((r) => setTimeout(r, 0));
     expect(history.get()).toBe('/forts/home/chat?channel=scope&view=feed');
+  });
+});
+
+describe('ServiceMount returning to a loaded app', () => {
+  type Services = Parameters<typeof registerNewRemotes>[1];
+  const service = (name: string, extra = {}) => ({
+    name, label: name, route: `/${name}`, enabled: true, connected: true, ui: true, from_pylon: true, ...extra,
+  });
+  const register = (...services: object[]) => registerNewRemotes('home', services as Services);
+  const skeleton = () => document.querySelector('void-skeleton');
+
+  function appModule(name: string): ServiceModule {
+    return {
+      mount: vi.fn((el: HTMLElement) => el.append(Object.assign(document.createElement('p'), { textContent: `${name} app` }))),
+      unmount: vi.fn(),
+      manifest: { name, label: name, route: `/${name}`, display: 'nav' },
+    };
+  }
+
+  let dispose: (() => void) | undefined;
+  let mods: Record<string, ServiceModule>;
+
+  /** Renders ServiceMount for the app that the returned setter chooses; `null` shows another page. */
+  const start = (first: string) => {
+    const [name, setName] = createSignal<string | null>(first);
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute(
+      `/forts/home/${first}`,
+      () => (
+        <Show when={name()} fallback={<p>other page</p>}>
+          {(n) => <ServiceMount name={n()} label={n()} connected />}
+        </Show>
+      ),
+      root,
+    ));
+    // Only what happens synchronously: no microtask runs before it returns.
+    return (next: string | null) => {
+      setName(next);
+      flush();
+    };
+  };
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof import('../lib/remotes')>('../lib/remotes');
+    vi.mocked(loadServiceModule).mockReset().mockImplementation(actual.loadServiceModule);
+    mods = { flow: appModule('flow'), hive: appModule('hive') };
+    vi.mocked(loadRemote).mockReset().mockImplementation(async (id) => mods[id.split('/')[0]] as never);
+    register(service('flow'), service('hive'));
+  });
+
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    document.body.innerHTML = '';
+    resetLoadedRemoteInfo();
+  });
+
+  it('loads an app asynchronously on the first visit, with the loading fallback', async () => {
+    start('flow');
+    flush();
+    expect(skeleton()).not.toBeNull();
+    expect(mods.flow.mount).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(mods.flow.mount).toHaveBeenCalledTimes(1));
+    expect(loadRemote).toHaveBeenCalledExactlyOnceWith('flow/index');
+    expect(skeleton()).toBeNull();
+  });
+
+  it('mounts a loaded app synchronously on return, without loadRemote or the loading fallback', async () => {
+    const show = start('flow');
+    await vi.waitFor(() => expect(mods.flow.mount).toHaveBeenCalledTimes(1));
+    show('hive');
+    await vi.waitFor(() => expect(mods.hive.mount).toHaveBeenCalledTimes(1));
+    expect(loadRemote).toHaveBeenCalledTimes(2);
+
+    show('flow');
+    expect(skeleton()).toBeNull();
+    expect(mods.hive.unmount).toHaveBeenCalledTimes(1);
+    expect(mods.flow.mount).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toBe('flow app');
+    expect(loadRemote).toHaveBeenCalledTimes(2);
+  });
+
+  it('mounts a loaded app synchronously when ServiceMount itself is created again', async () => {
+    const show = start('flow');
+    await vi.waitFor(() => expect(mods.flow.mount).toHaveBeenCalledTimes(1));
+    show(null);
+    expect(mods.flow.unmount).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toBe('other page');
+
+    show('flow');
+    expect(skeleton()).toBeNull();
+    expect(mods.flow.mount).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toBe('flow app');
+    expect(loadRemote).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns to a loaded app while another one is still loading', async () => {
+    const show = start('flow');
+    await vi.waitFor(() => expect(mods.flow.mount).toHaveBeenCalledTimes(1));
+    let finish!: (mod: ServiceModule) => void;
+    vi.mocked(loadRemote).mockImplementationOnce(() => new Promise((r) => (finish = r as typeof finish)));
+    show('hive');
+    await vi.waitFor(() => expect(loadRemote).toHaveBeenCalledTimes(2));
+    show('flow');
+    finish(mods.hive);
+    await new Promise((r) => setTimeout(r, 0));
+    flush();
+    expect(skeleton()).toBeNull();
+    expect(document.body.textContent).toBe('flow app');
+    expect(mods.hive.mount).not.toHaveBeenCalled();
+  });
+
+  it('blocks a loaded app that became refused, instead of using its loaded module', async () => {
+    const show = start('flow');
+    await vi.waitFor(() => expect(mods.flow.mount).toHaveBeenCalledTimes(1));
+    show('hive');
+    await vi.waitFor(() => expect(mods.hive.mount).toHaveBeenCalledTimes(1));
+
+    register(service('flow', { project_id: 'prj_1' }), service('hive'));
+    show('flow');
+    await vi.waitFor(() => expect(document.querySelector('void-error-fallback')).not.toBeNull());
+    expect(mods.flow.mount).toHaveBeenCalledTimes(1);
+    expect(loadRemote).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).not.toContain('flow app');
   });
 });
