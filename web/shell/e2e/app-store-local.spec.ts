@@ -261,10 +261,25 @@ for (const theme of ['dark', 'light'] as const) {
     await setup.locator('[data-app-image]').scrollIntoViewIfNeeded();
     expect(await setup.locator('void-dialog-body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
     await shot(page, `${theme}-local-install-advanced-390`, false);
+    await setup.locator('[data-action="advanced"]').click();
     await setup.getByRole('button', { name: 'More actions' }).click();
     await shot(page, `${theme}-local-install-menu-390`, false);
     await page.getByRole('menuitem', { name: 'Install on another server' }).click();
     await expect(setup.locator('[data-step]')).toHaveText('Step 1 of 3');
     await expect(setup.locator('[data-browse]')).toHaveCount(0);
+
+    // This computer's addresses are shown with a note, which doesn't block Next.
+    await expect(setup.locator('[data-oidc="issuer"] input')).toHaveValue('http://127.0.0.1:16180');
+    await expect(setup.locator('[data-oidc="jwksUrl"] input')).toHaveValue('http://pylon:18000/.well-known/jwks.json');
+    await expect(setup.locator('[data-address-note]')).toBeVisible();
+    await expect(setup.locator('[data-step-text]')).toHaveCount(0);
+    await expect(setup.locator('[aria-invalid="true"]')).toHaveCount(0);
+    expect(await setup.locator('void-dialog-body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await shot(page, `${theme}-local-another-server-390`, false);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await shot(page, `${theme}-local-another-server`, false);
+    await setup.locator('[data-bind="library"] input').fill('/srv/library');
+    await setup.locator('[data-action="next"]').click();
+    await expect(setup.locator('[data-step]')).toHaveText('Step 2 of 3');
   });
 }

@@ -7,6 +7,7 @@ import {
   generateDeploy,
   initialDeployInputs,
   interpolatePlaceholders,
+  isOwnAddress,
   random32,
   validateDeployInputs,
 } from './app-deploy';
@@ -33,6 +34,13 @@ describe('placeholders', () => {
   });
 });
 
+describe('isOwnAddress', () => {
+  it.each(['http://127.0.0.1:16180', 'http://LOCALHOST:8080/x', 'http://id.localhost', 'http://[::1]:18000', 'http://pylon:18000/.well-known/jwks.json'])(
+    'knows %s as only reachable here', (url) => expect(isOwnAddress(url)).toBe(true));
+  it.each(['https://id.example.com', 'http://192.168.1.5:18000', 'https://pylon.example.com', 'https://localhost.example.com', 'http://127.0.0.1.example.com', 'pylon', ''])(
+    'takes %j as any other', (url) => expect(isOwnAddress(url)).toBe(false));
+});
+
 describe('deploy inputs', () => {
   it('generates secrets and interpolates defaults', () => {
     const inputs = initialDeployInputs(app(), ctx);
@@ -45,6 +53,7 @@ describe('deploy inputs', () => {
     const inputs = initialDeployInputs(app(), {});
     const errors = validateDeployInputs(app(), inputs);
     expect(errors['bind:library']).toBe('Choose a folder');
+    expect(validateDeployInputs(app(), inputs, { typedFolders: true })['bind:library']).toBe('Enter a folder');
     expect(errors['env:OIDC_ISSUER']).toMatch(/placeholder/);
     expect(errors['env:MEDIA_SIGNING_KEY']).toBeUndefined();
 

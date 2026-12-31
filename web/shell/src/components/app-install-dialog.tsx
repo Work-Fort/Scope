@@ -8,6 +8,7 @@ import {
   generateDeploy,
   initialDeployInputs,
   isOidcValue,
+  isOwnAddress,
   needsAnswer,
   oidcKeys,
   random32,
@@ -112,11 +113,15 @@ const AppInstallDialog: Component<Props> = (props) => {
   const [edited, setEdited] = createSignal<Partial<FortOidcContext>>({});
   /** Fort settings that WorkFort could not find out. No fort tells its audience. */
   const [unknown, setUnknown] = createSignal<OidcKey[]>(!backend && !saved.audience ? used.filter((k) => k === 'audience') : []);
+  /** The fort's addresses to ask for on another server, which can't reach them. Stays while the user edits them. */
+  const [ownAddresses, setOwnAddresses] = createSignal<OidcKey[]>([]);
   const [inputs, setInputs] = createSignal<DeployInputs>(initialDeployInputs(app, saved, opts));
   const [oidcError, setOidcError] = createSignal('');
 
   const [remote, setRemote] = createSignal(!backend);
   const [step, setStep] = createSignal(1);
+  /** The fort settings that are not under Advanced settings. */
+  const asked = createMemo(() => used.filter((k) => unknown().includes(k) || (remote() && ownAddresses().includes(k))));
   const steps = () => (props.canManage ? 3 : 2);
   const [advanced, setAdvanced] = createSignal(false);
   const [revealed, setRevealed] = createSignal<Record<string, boolean>>({});
@@ -135,6 +140,19 @@ const AppInstallDialog: Component<Props> = (props) => {
   phoneQuery?.addEventListener('change', onPhone);
   onCleanup(() => phoneQuery?.removeEventListener('change', onPhone));
 
+  const isOwn = (ctx: Partial<FortOidcContext>, key: OidcKey) => key !== 'audience' && isOwnAddress(ctx[key] ?? '');
+  /** The issuer and its keys belong together: with one of them, both are asked for. */
+  const findOwnAddresses = (ctx: Partial<FortOidcContext>) =>
+    setOwnAddresses(used.some((k) => isOwn(ctx, k)) ? used.filter((k) => k !== 'audience') : []);
+  const addressNote = () => {
+    const own = asked().filter((k) => isOwn(oidc(), k));
+    if (!remote() || own.length === 0) return '';
+    const where = backend ? 'this computer' : 'the computer that runs this Fort';
+    return own.length > 1
+      ? `These addresses only work on ${where}. Enter addresses that the other server can reach.`
+      : `The ${OIDC_LABELS[own[0]!]} only works on ${where}. Enter an address that the other server can reach.`;
+  };
+
   /** Fills in what is known of the fort; what the user entered goes first. */
   async function findOidc() {
     if (used.length === 0) return;
@@ -147,6 +165,7 @@ const AppInstallDialog: Component<Props> = (props) => {
     const next = { ...found, ...saved, ...untrack(edited) };
     setOidc(next);
     setInputs((cur) => applyOidcContext(app, cur, next));
+    findOwnAddresses(next);
     setUnknown((cur) => used.filter((k) => cur.includes(k) || !next[k]?.trim()));
   }
   let ready: Promise<void> = Promise.resolve();
@@ -155,7 +174,7 @@ const AppInstallDialog: Component<Props> = (props) => {
   });
 
   const errors = createMemo(() => {
-    const out = validateDeployInputs(app, inputs(), opts);
+    const out = validateDeployInputs(app, inputs(), { ...opts, typedFolders: remote() });
     for (const e of app.container.env) if (isOidcValue(e)) delete out[`env:${e.name}`];
     for (const k of used) {
       const v = oidc()[k]?.trim() ?? '';
@@ -176,7 +195,7 @@ const AppInstallDialog: Component<Props> = (props) => {
   };
   const isTop = (key: string) =>
     key.startsWith('bind:') ||
-    (key.startsWith('oidc:') ? unknown().includes(key.slice(5) as OidcKey) : app.container.env.some((e) => `env:${e.name}` === key && needsAnswer(e)));
+    (key.startsWith('oidc:') ? asked().includes(key.slice(5) as OidcKey) : app.container.env.some((e) => `env:${e.name}` === key && needsAnswer(e)));
   /** Whether the settings can be used. Else it shows why not. */
   function settingsComplete(): boolean {
     const wrong = Object.keys(errors());
@@ -258,6 +277,7 @@ const AppInstallDialog: Component<Props> = (props) => {
       for (const e of app.container.env) if (e.generate === 'random32' && !env[e.name]) env[e.name] = random32();
       return { ...cur, env, binds: Object.fromEntries(Object.keys(cur.binds).map((k) => [k, ''])) };
     });
+    findOwnAddresses(oidc());
     setTouched({});
     setRemote(true);
     goTo(1);
@@ -351,7 +371,10 @@ const AppInstallDialog: Component<Props> = (props) => {
       <Show when={oidcError()}>
         <void-alert color="warning"><void-alert-description>{oidcError()}</void-alert-description></void-alert>
       </Show>
-      <For each={unknown()}>{(key) => <OidcField key={key} />}</For>
+      <For each={asked()}>{(key) => <OidcField key={key} />}</For>
+      <Show when={addressNote()}>
+        <void-alert color="warning" data-address-note><void-alert-description>{addressNote()}</void-alert-description></void-alert>
+      </Show>
       <For each={app.container.env.filter(needsAnswer)}>{(env) => <EnvField env={env} />}</For>
 
       <div>
@@ -370,7 +393,7 @@ const AppInstallDialog: Component<Props> = (props) => {
         </button>
         <div id="app-install-advanced" class="app-install__fields app-install__advanced" hidden={!advanced()} data-advanced>
           <Show when={advanced()}>
-            <For each={used.filter((k) => !unknown().includes(k))}>{(key) => <OidcField key={key} />}</For>
+            <For each={used.filter((k) => !asked().includes(k))}>{(key) => <OidcField key={key} />}</For>
             <For each={app.container.env.filter((e) => !needsAnswer(e) && !isOidcValue(e))}>{(env) => <EnvField env={env} />}</For>
             <void-divider />
             <void-description-list class="app-install__facts" layout={phone() ? 'grid' : 'rows'} columns={phone() ? '1' : undefined} data-app-image>
@@ -454,7 +477,7 @@ const AppInstallDialog: Component<Props> = (props) => {
             </div>
 
             <Show when={step() === 1}>
-              <StepHead title="Settings" text={unknown().length > 0 ? undefined : 'WorkFort fills in the rest.'} />
+              <StepHead title="Settings" text={asked().length > 0 ? undefined : 'WorkFort fills in the rest.'} />
               <Settings />
             </Show>
 

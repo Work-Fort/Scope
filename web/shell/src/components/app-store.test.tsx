@@ -399,7 +399,7 @@ describe('App Store', () => {
       expect(buttons()).toEqual(['Cancel', 'Next']);
 
       leave('[data-bind="library"]');
-      expect(error('[data-bind="library"]')).toBe('Choose a folder');
+      expect(error('[data-bind="library"]')).toBe('Enter a folder');
       expect(error('[data-oidc="audience"]')).toBeNull();
       await press('next');
       expect(error('[data-oidc="audience"]')).toBe('Required');
@@ -433,6 +433,26 @@ describe('App Store', () => {
       type('[data-oidc="issuer"]', 'id.example.com');
       leave('[data-oidc="issuer"]');
       expect(error('[data-oidc="issuer"]')).toBe('Use an http:// or https:// address');
+    });
+
+    it('asks for the one address that only works where the Fort runs, with its key address', async () => {
+      localStorage.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
+      routes[TOKENS] = () => json({ issuer_url: 'https://id.example.com', jwks_url: 'http://pylon:18000/jwks' });
+      await open();
+      expect([...document.querySelectorAll('[data-oidc]')].map((e) => e.getAttribute('data-oidc'))).toEqual(['issuer', 'jwksUrl']);
+      expect($('[data-step-text]')).toBeNull();
+      expect(said('[data-address-note]')).toBe('The JWKS URL only works on the computer that runs this Fort. Enter an address that the other server can reach.');
+      type('[data-bind="library"]', '/srv/library');
+      type('[data-oidc="jwksUrl"]', 'https://id.example.com/jwks');
+      await press('next');
+      expect(said('[data-step]')).toBe('Step 2 of 3');
+
+      // The address entered is kept for the next app.
+      dispose();
+      await open();
+      expect($('[data-oidc]')).toBeNull();
+      expect($('[data-address-note]')).toBeNull();
+      expect(said('[data-step-text]')).toBe('WorkFort fills in the rest.');
     });
 
     it('opens Advanced settings when something there is wrong', async () => {
@@ -812,8 +832,32 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     await settle();
     expect($('[data-step]')?.textContent).toBe('Step 1 of 3');
     expect($('[data-action="browse"]')).toBeNull();
-    expect($('[data-oidc]')).toBeNull();
     expect($('[data-bind="library"]')!.closest('void-field')!.getAttribute('label')).toBe('Library folder on the server');
+
+    // The addresses of this computer are asked for, with a note that doesn't keep anyone from going on.
+    const value = (key: string) => $<HTMLElement & { value: string }>(`[data-oidc="${key}"]`)!.value;
+    expect([...document.querySelectorAll('[data-oidc]')].map((e) => e.getAttribute('data-oidc'))).toEqual(['issuer', 'jwksUrl']);
+    expect(value('issuer')).toBe('http://127.0.0.1:16180');
+    expect(value('jwksUrl')).toBe('http://pylon:18000/.well-known/jwks.json');
+    expect($('[data-step-text]')).toBeNull();
+    expect($('[data-address-note]')?.textContent).toBe('These addresses only work on this computer. Enter addresses that the other server can reach.');
+    click('[data-action="next"]');
+    await settle();
+    expect($('[data-step]')?.textContent).toBe('Step 1 of 3');
+    expect($('[data-bind="library"]')!.closest('void-field')!.getAttribute('error')).toBe('Enter a folder');
+    type('[data-bind="library"]', '/srv/library');
+    click('[data-action="next"]');
+    await settle();
+    expect($('[data-step]')?.textContent).toBe('Step 2 of 3');
+    click('[data-action="back"]');
+    await settle();
+
+    // The note goes once both can be reached; the fields stay.
+    type('[data-oidc="issuer"]', 'https://id.example.com');
+    expect($('[data-address-note]')?.textContent).toMatch(/^The JWKS URL only works on this computer\./);
+    type('[data-oidc="jwksUrl"]', 'https://id.example.com/jwks');
+    expect($('[data-address-note]')).toBeNull();
+    expect(document.querySelectorAll('[data-oidc]')).toHaveLength(2);
   });
 
   it('shows an install failure in the dialog without registering', async () => {

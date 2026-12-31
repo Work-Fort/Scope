@@ -32,6 +32,20 @@ export const isOidcValue = (e: CatalogEnvVar): boolean => {
   return !!name && name in PLACEHOLDERS;
 };
 
+/**
+ * Whether an address only works on the computer that WorkFort itself runs on:
+ * a loopback address, or `pylon`, the name inside its container network.
+ */
+export function isOwnAddress(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url.trim()).hostname;
+  } catch {
+    return false;
+  }
+  return host === 'pylon' || host === '[::1]' || /(^|\.)localhost$/.test(host) || /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
 /** Whether only the user can tell a value: it is not generated, and has no default or one that nothing fills in. */
 export function needsAnswer(e: CatalogEnvVar): boolean {
   if (e.generate) return false;
@@ -85,6 +99,8 @@ export interface DeployOptions {
    * WorkFort): they start empty and are not required here.
    */
   backendGenerates?: boolean;
+  /** Folders are typed, as those of another server can't be chosen here. */
+  typedFolders?: boolean;
 }
 
 /** The starting install values: generated secrets and interpolated defaults. */
@@ -129,7 +145,7 @@ export function validateDeployInputs(
     if (vol.kind !== 'bind') continue;
     const p = (inputs.binds[vol.name] ?? '').trim();
     if (!p) {
-      if (vol.required) errors[`bind:${vol.name}`] = 'Choose a folder';
+      if (vol.required) errors[`bind:${vol.name}`] = opts.typedFolders ? 'Enter a folder' : 'Choose a folder';
     } else if (!p.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(p)) {
       errors[`bind:${vol.name}`] = 'Use the full path of the folder';
     }
