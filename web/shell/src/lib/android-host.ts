@@ -14,6 +14,8 @@ import type { AndroidSoundBridge } from './android-sounds';
 import type { MobileServiceStatus, NotificationPreferences } from './mobile';
 
 export const ANDROID_STATE_EVENT = 'workfort:android-state';
+/** Google Play has downloaded an update. Its detail is a {@link StoreUpdateState}. */
+export const STORE_UPDATE_EVENT = 'workfort:store-update';
 const READ_TIMEOUT_MS = 3000;
 
 interface AndroidState {
@@ -21,10 +23,22 @@ interface AndroidState {
   notificationPreferences: Partial<NotificationPreferences>;
   sudo: { open: number; notices: number };
   is24Hour: boolean;
+  /** The build is for Google Play, which updates it. Older apps don't say. */
+  storeUpdatesSupported?: boolean;
   /** Service → stamp of the sounds that Android has of it. */
   soundSources: Record<string, string>;
   pendingCallbackUrl?: string;
   pendingRoute?: string;
+}
+
+/** An update of the app in Google Play. */
+export interface StoreUpdateState {
+  supported: boolean;
+  available?: boolean;
+  /** It only waits for a restart of the app. */
+  downloaded?: boolean;
+  availableVersionCode?: number;
+  error?: string;
 }
 
 let state: AndroidState | null = null;
@@ -104,6 +118,16 @@ const bridge: NonNullable<Window['WorkFortAndroid']> & AndroidSoundBridge = {
   setNotificationSoundMode: (service, mode) => tell('android_sound_mode', { service, mode }),
   retainNotificationSoundServices: (json) => tell('android_sounds_retain', { services: JSON.parse(json) as string[] }),
 };
+
+/** Whether Google Play updates this app: only in its own builds. */
+export const storeUpdatesSupported = (): boolean =>
+  state?.storeUpdatesSupported === true && hostHas('android_store_update_check');
+
+/** Asks Google Play for an update. */
+export const checkStoreUpdate = (): Promise<StoreUpdateState> => invokeHost<StoreUpdateState>('android_store_update_check');
+
+/** Updates, or restarts into the update that is downloaded. With `listing` it opens the app's page in Google Play. */
+export const openStoreUpdate = (listing = false): void => tell('android_store_update_open', { listing });
 
 /**
  * Sets `window.WorkFortAndroid` in the Android app's loopback host. Await it before

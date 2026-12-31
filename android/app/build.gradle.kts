@@ -145,13 +145,14 @@ val goLibraries = abis.map { abi ->
 
 fun ndkHost(): String = if (System.getProperty("os.name").startsWith("Mac")) "darwin-x86_64" else "linux-x86_64"
 
-// Firebase, and what uses it, is in builds for Google Play only. src/selfhosted has the same class
-// without it.
+// Firebase and In-App Updates, and what uses them, are in builds for Google Play only. src/selfhosted
+// has the same classes without them.
 if (store == "play") {
     for (type in listOf("debug", "release")) {
         android.sourceSets.getByName(type).manifest.srcFile("src/play/AndroidManifest.xml")
     }
     dependencies.add("implementation", "com.google.firebase:firebase-messaging:25.0.1")
+    dependencies.add("implementation", "com.google.android.play:app-update:2.1.0")
 }
 android.sourceSets.getByName("main").java.srcDir(if (store == "play") "src/play/java" else "src/selfhosted/java")
 android.sourceSets {
