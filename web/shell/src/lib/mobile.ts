@@ -271,6 +271,8 @@ export interface DeviceBridgeDevice {
   kind: string;
   serial: string;
   label: string;
+  /** Its own switch, whether its kind is on or not. */
+  enabled: boolean;
   /** `serial` is made up and ends with this session: nothing may be stored under it. */
   session_only?: boolean;
   /** Only an isolated browser has it. */
@@ -296,7 +298,10 @@ export type DeviceBridgeConnection =
 
 /** Desktop device bridge status (`get_device_bridge_status`). */
 export interface DeviceBridgeStatus {
+  /** Phones or serial ports are on. */
   enabled: boolean;
+  phones_enabled: boolean;
+  serial_enabled: boolean;
   connection: DeviceBridgeConnection;
   error: string | null;
   devices: DeviceBridgeDevice[];
@@ -315,11 +320,13 @@ export async function getDeviceBridgeStatus(): Promise<DeviceBridgeStatus | null
   return invokeHost<DeviceBridgeStatus>('get_device_bridge_status');
 }
 
-/** The device bridge kill-switch; resolves to the new status. */
-export async function setDeviceBridgeEnabled(enabled: boolean): Promise<DeviceBridgeStatus | null> {
-  if (!isDesktopApp()) return null;
-  return invokeHost<DeviceBridgeStatus>('set_device_bridge_enabled', { enabled });
-}
+/** Turns all phones or all serial ports on or off, at once; resolves to the new status. */
+export const setDeviceKindEnabled = (kind: 'adb' | 'serial', enabled: boolean): Promise<DeviceBridgeStatus> =>
+  invokeHost('set_device_kind_enabled', { kind, enabled });
+
+/** Turns one phone, serial port or browser on or off, at once. Who may use it stays as it is. */
+export const setDeviceSharingEnabled = (localId: string, enabled: boolean): Promise<DeviceBridgeStatus> =>
+  invokeHost('set_device_sharing_enabled', { localId, enabled });
 
 /** Only where the app can run a browser for agents. */
 export const OPEN_NEW_BROWSER = 'new_browser_open';

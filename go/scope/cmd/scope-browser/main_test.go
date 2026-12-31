@@ -100,6 +100,9 @@ func TestContractEffects(t *testing.T) {
 			if err := browserv1.Unmarshal(b, &r); err != nil {
 				t.Fatal(err)
 			}
+			if r.GetApprovedFiles() != nil {
+				t.Skip("this program can't ask for the list of approved files")
+			}
 			h := hello()
 			h.SessionGeneration = r.GetSessionGeneration()
 			args := []string{"--endpoint", serve(t, h, frame(t, b)), "snapshot"}

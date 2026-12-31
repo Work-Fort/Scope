@@ -1,8 +1,9 @@
 # Hardware keys in the WorkFort application
 
-Approving, signing a CA certificate, and unlocking a secret with a YubiKey, without leaving the app. **Nothing uses this
-yet:** no service hands out such requests, so the app refuses every one (`NotConnected` in
-`go/scope/internal/hardwarekey`). Connecting a service needs a reviewed contract first (`BindingSource`).
+Approving, signing a CA certificate, and unlocking a secret with a YubiKey, without leaving the app. **Only the renewal of
+CA certificates is connected to a service**, on desktop, and only for a fort whose issuer is in the app's settings
+([below](#renewing-ca-certificates)). No service hands out any other request, so the app refuses those (`NotConnected` in
+`go/scope/internal/hardwarekey`). **GAP:** the Android app still refuses all of them (`go/scope/internal/native/hardwarekey.go`).
 
 | Part | What it does |
 |---|---|
@@ -44,8 +45,55 @@ The credential, the signed data and the verifier's check are the same on every s
 
 What is signed is the certificate's `TBSCertificate`, not the CSR. Before the key is used, the app compares every field
 with a profile pinned in the app: issuer and its key, subject, public key, validity, path length, key usage, name limits,
-key identifiers. An unknown extension is refused, also a non-critical one. The CSR must prove possession of the approved
-key. The finished certificate is verified up to the pinned root before it is handed over.
+key identifiers. An unknown extension is refused, also a non-critical one. A CSR must be for the approved subject
+and prove possession of the approved key. The finished certificate is verified up to the pinned root before it is handed
+over.
+
+**The CSR may be empty**, but only if the profile pins both
+`subject` and `subject_public_key` and the certificate has exactly those, byte for byte. Then the pins alone say whose key
+it is, and nothing proves possession: whoever pins the key has to know that it is the right one. A CSR that isn't empty is
+always checked in full, and a wrong one is refused also when an empty one would do.
+
+### Renewing CA certificates
+
+`Renewal` is the client of `workfort.issuer.v1` (`certificate_renewal.proto` in Work-Fort/Proto). A page opens it with the
+request ID `certificate-renewal`, and can say nothing else about it. Then:
+
+1. The user signs in with the browser for the issuer's API only (see below), and the app asks the issuer to **prepare** one
+   certificate for each pinned profile. The idempotency key is on disk first, so a lost answer gives the same operation.
+2. The app checks every entry against its own pins before it shows the first one.
+   An empty `csr_der` counts in the entry's digest as an empty field, `0:\n`: the format stays
+   `workfort.issuer.certificate-renewal-entry.v1`.
+3. Each certificate has its own review, PIN and touch. **It is on disk before the next one is signed**, in the app's private
+   folder, bound to the operation, its generation and the entry's digest. Before each one, the issuer is asked for the
+   operation again: it has to be the same and still open.
+4. All certificates are delivered together (**complete**), and the app follows the issuer's status for about a minute.
+
+| What went wrong | What the next opening does |
+|---|---|
+| The key was asked, and no certificate is on disk | Nothing: `outcome_unknown`, until the issuer has ended the operation. Then the user can start a new one |
+| The app was closed after a signature | Asks the issuer, checks the pins and the saved certificates again, and goes on with the next entry |
+| The answer to the delivery got lost | Reads the status. If nothing arrived, it sends the same certificates again |
+| The issuer installed only some (`partial_install`) | Sends the same certificates again, then `retry-install`. The key isn't used |
+
+Status words for the page, besides those of every request: `pending` (unfinished), `installing` (the issuer has everything),
+`partial_install`. Only `completed` means that the issuer has seen every certificate in use.
+
+**The token** is an access token (`at+jwt`) with the issuer's API as its only audience. The app asks for it with `resource`
+(RFC 8707) and without `openid`, because with `openid` the provider gives a token for the sign-in. The app refuses any other
+token before it is sent, never sends the user's own sign-in there, and keeps the token in memory only.
+
+**The settings** are `certificate-renewal.json` in the app's configuration folder: a list with one object for each fort. DER is
+in base64. Without the file, or with a mistake in it, there are no renewals (the log says why).
+
+| Field | What it is |
+|---|---|
+| `fort` | The fort's address, as the app has it |
+| `api`, `issuer` | The root of the issuer's API, and the name of the certificate issuer |
+| `identity_issuer`, `client_id`, `redirect_uri` | The provider, a public client there, and its `http://127.0.0.1:<port>/<path>` |
+| `audience`, `scopes` | Of the token. `openid` and `offline_access` are refused |
+| `profiles` | `name`, `issuers`, `root`, `subject`, `subject_public_key`, `max_validity_secs`, `path_len`, `name_constraints` (`null`: there must be none) |
+| `keys` | `key_id`, `label`, `serial`, `slot` (a number: 131 is slot 83), `public_key` (SubjectPublicKeyInfo) |
 
 ### Unlocking a secret (PIV, P-256)
 

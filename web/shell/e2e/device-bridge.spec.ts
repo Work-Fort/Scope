@@ -17,6 +17,7 @@ const phone = (id: string, label: string, over: object = {}) => ({
   kind: 'adb',
   serial: id,
   label,
+  enabled: true,
   device_id: `rdev_${id}`,
   lease: null,
   streaming: false,
@@ -30,6 +31,8 @@ const port = (id: string, label: string, over: object = {}) => phone(id, label, 
 
 const STATUS = {
   enabled: true,
+  phones_enabled: true,
+  serial_enabled: true,
   connection: 'connected',
   error: null,
   local_listen: null,
@@ -89,8 +92,20 @@ function mockDeviceBridge(status: typeof STATUS): void {
     w.__leaseCalls.push({ cmd, ...args });
     return run(args);
   };
+  const update = (next: object) => {
+    status = { ...status, ...next };
+    w.__host.emit('workfort://device-bridge-status', status);
+    return status;
+  };
   Object.assign(w.__host.commands, {
+    set_device_kind_enabled: ({ kind, enabled }: any) => update({ [kind === 'adb' ? 'phones_enabled' : 'serial_enabled']: enabled }),
+    // Off ends the use of the device and takes it out of the fort.
+    set_device_sharing_enabled: ({ localId, enabled }: any) => update({
+      devices: status.devices.map((d) =>
+        (d.local_id === localId ? { ...d, enabled, lease: null, last_error: null, busy: false, device_id: enabled ? `rdev_${d.serial}` : null } : d)),
+    }),
     get_device_bridge_status: () => status,
+    show_devices: (devices: typeof status.devices) => update({ devices }),
     lend_device_locally: lease('lend_device_locally', () => null),
     take_back_local_device: lease('take_back_local_device', () => null),
     take_back_device: lease('take_back_device', (args) => change(args.deviceId, () => null)),
@@ -112,9 +127,11 @@ async function openSettings(page: Page, scheme: 'light' | 'dark'): Promise<void>
       ],
     }),
     '/hive/v1/me/devices/adb/B/grants': () => ({ owner: 'kazw', kind: 'adb', serial: 'B' }),
-    ...Object.fromEntries(['bgr_1', 'bgr_2', 'bgr_3'].map((serial) => [
-      `/hive/v1/me/devices/browser/${serial}/grants`, () => ({ owner: 'kazw', kind: 'browser', serial }),
-    ])),
+    '/hive/v1/me/devices/browser/bgr_1/grants': () => ({ owner: 'kazw', kind: 'browser', serial: 'bgr_1' }),
+    '/hive/v1/me/devices/browser/bgr_2/grants': () => ({
+      owner: 'kazw', kind: 'browser', serial: 'bgr_2', grants: [{ kind: 'agent', id: 'agent-61', created_by: 'kazw' }],
+    }),
+    '/hive/v1/me/devices/browser/bgr_3/grants': () => ({ owner: 'kazw', kind: 'browser', serial: 'bgr_3' }),
     '/hive/v1/me/devices/serial/10c4%3Aea60%3AAB12/grants': () => ({ owner: 'kazw', kind: 'serial', serial: '10c4:ea60:AB12' }),
   };
   await page.route(
@@ -132,6 +149,7 @@ async function shot(page: Page, name: string): Promise<void> {
   const dir = process.env.SCREENSHOT_DIR;
   if (!dir) return;
   // Let the dialog's opening animation finish.
+  await page.mouse.move(0, 0);
   await page.waitForTimeout(800);
   await page.screenshot({ path: `${dir}/${name}.png` });
 }
@@ -172,7 +190,7 @@ test.describe('serial ports', () => {
     test(`shows serial ports under the phones (${scheme})`, async ({ page }) => {
       await openSettings(page, scheme);
       const ports = page.locator('[data-device-bridge-device^="serial:"]');
-      await expect(page.getByRole('heading', { name: 'Serial ports' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Serial ports' })).toHaveCount(0);
       await expect(ports).toHaveCount(2);
       await expect(ports.last()).toContainText('No unique hardware ID. Access lasts for this session only.');
       await expect(ports.last()).toContainText(PORT_BUSY);
@@ -191,17 +209,133 @@ test.describe('serial ports', () => {
   }
 });
 
+/** Only an app that can run isolated browsers has these commands. */
+const withBrowsers = (page: Page) => page.addInitScript(() => {
+  let boot: any;
+  Object.defineProperty(window, '__WORKFORT_HOST__', {
+    configurable: true, get: () => boot,
+    set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open', 'remove_browser'] }; },
+  });
+});
+
+test.describe('switches', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  const PHONES = 'Share USB phones with the Fort';
+  const PORTS = 'Share serial ports with the Fort';
+  const flip = (page: Page, name: string) => page.getByRole('switch', { name, exact: true }).click();
+  const right = async (page: Page, selector: string) => {
+    const box = (await page.locator(selector).boundingBox())!;
+    return Math.round(box.x + box.width);
+  };
+
+  test('for all phones, all serial ports and each device', async ({ page }) => {
+    // Only an app with this command has the button for a new browser.
+    await page.addInitScript(() => {
+      let boot: any;
+      Object.defineProperty(window, '__WORKFORT_HOST__', {
+        configurable: true, get: () => boot,
+        set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open'] }; },
+      });
+    });
+    await openSettings(page, 'dark');
+    const devices = page.locator('[data-device-bridge-device]');
+    const browsers = page.locator('[data-group="browsers"]');
+    // The two phones and the port of the picture.
+    await page.evaluate((status) => (window as any).__host.commands.show_devices(status), [STATUS.devices[0], STATUS.devices[1], STATUS.devices[3]]);
+    await expect(devices).toHaveCount(3);
+    await flip(page, 'Share Pixel 8 with the Fort');
+    await expect(use(page, 'B')).toHaveText('Not shared');
+    await expect(access(page, 'B').getByRole('button', { name: 'Edit access to Pixel 8' })).toBeEnabled();
+    await expect(use(page, 'A')).toHaveText('In use by Scope Lead');
+    await expect(access(page, 'A')).toContainText('Scope Lead, Nexus Lead 2');
+
+    // Every switch is in one column, with Disconnect to the left of it on the same line.
+    const edge = await right(page, `void-switch[aria-label="${PHONES}"]`);
+    for (const name of [PORTS, 'Share Pixel 5 with the Fort', 'Share Pixel 8 with the Fort', `Share ${STATUS.devices[3]!.label} with the Fort`]) {
+      expect(await right(page, `void-switch[aria-label="${name}"]`), name).toBe(edge);
+    }
+    const disconnect = (await row(page, 'A').getByRole('button', { name: 'Disconnect Pixel 5' }).boundingBox())!;
+    const own = (await row(page, 'A').locator('void-switch').boundingBox())!;
+    expect(own.x - disconnect.x - disconnect.width).toBeGreaterThan(0);
+    expect(own.x - disconnect.x - disconnect.width).toBeLessThan(32);
+    expect(Math.abs(own.y + own.height / 2 - disconnect.y - disconnect.height / 2)).toBeLessThan(4);
+    await page.locator('[data-group="phones"]').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await shot(page, 'settings-devices-toggles-1440-dark');
+
+    await flip(page, PHONES);
+    await expect(devices).toHaveCount(1);
+    await expect(page.locator('[data-device-bridge="adb"]')).toContainText('Off. USB phones stay on this computer only.');
+    await flip(page, PORTS);
+    await expect(devices).toHaveCount(0);
+    await expect(page.locator('[data-device-bridge="serial"]')).toContainText('Off. Serial ports stay on this computer only.');
+    await expect(browsers.getByRole('button', { name: 'New browser' })).toBeVisible();
+    await browsers.scrollIntoViewIfNeeded();
+    await shot(page, 'settings-devices-both-off-1440-dark');
+
+    await flip(page, PHONES);
+    await flip(page, PORTS);
+    await expect(devices).toHaveCount(3);
+    await expect(use(page, 'B')).toHaveText('Not shared');
+    await expect(use(page, 'A')).toHaveText('In use by Scope Lead');
+  });
+});
+
+test.describe('switches of browsers', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  test('turn one browser off, whatever phones and serial ports are', async ({ page }) => {
+    await withBrowsers(page);
+    await openSettings(page, 'dark');
+    const browser = (id: string, over: object = {}) => phone(id, 'Isolated browser', { local_id: `browser:${id}`, kind: 'browser', browser: { origins: [`https://${id.replace('_', '-')}.example`], allow_any_origin: false, term: 'session' }, ...over });
+    await page.evaluate((devices) => (window as any).__host.commands.show_devices(devices), [
+      STATUS.devices[1], STATUS.devices[3],
+      browser('bgr_1', { lease: { lease_id: 'l2', lessee: 'hive', vm_id: 'vm-0' } }), browser('bgr_2'),
+    ]);
+    const frame = page.locator('[data-group="browsers"]');
+    const of = (id: string) => frame.locator(`[data-device-bridge-device="browser:${id}"]`);
+    await expect(of('bgr_1')).toContainText('In use by Scope Lead');
+    await of('bgr_2').getByRole('switch').click();
+    await expect(of('bgr_2')).toContainText('Not shared');
+    await expect(access(page, 'bgr_2', 'browser').getByRole('button', { name: 'Edit access to Isolated browser' })).toBeEnabled();
+    await expect(access(page, 'bgr_2', 'browser')).toContainText('Nexus Lead 2');
+
+    // The same column as the other switches, and Disconnect to the left on the same line.
+    const box = async (l: ReturnType<Page['locator']>) => (await l.boundingBox())!;
+    const edge = async (l: ReturnType<Page['locator']>) => { const b = await box(l); return Math.round(b.x + b.width); };
+    const all = await edge(page.locator('[data-device-bridge="adb"] void-switch'));
+    for (const id of ['bgr_1', 'bgr_2']) expect(await edge(of(id).locator('void-switch')), id).toBe(all);
+    const [button, own] = [await box(of('bgr_1').getByRole('button', { name: 'Disconnect Isolated browser' })), await box(of('bgr_1').locator('void-switch'))];
+    const menu = await box(of('bgr_1').getByRole('button', { name: 'More actions for Isolated browser' }));
+    expect(button.x + button.width).toBeLessThan(menu.x);
+    expect(menu.x + menu.width).toBeLessThan(own.x);
+    expect(Math.abs(own.y + own.height / 2 - menu.y - menu.height / 2)).toBeLessThan(4);
+    await expect(of('bgr_2').getByRole('button', { name: 'More actions for Isolated browser' })).toBeVisible();
+    expect(Math.abs(own.y + own.height / 2 - button.y - button.height / 2)).toBeLessThan(4);
+    await frame.getByRole('button', { name: 'New browser' }).scrollIntoViewIfNeeded();
+    await shot(page, 'settings-browsers-toggles-1440-dark');
+
+    for (const name of ['Share USB phones with the Fort', 'Share serial ports with the Fort']) await page.getByRole('switch', { name, exact: true }).click();
+    await expect(page.locator('[data-device-bridge-device]')).toHaveCount(2);
+    await expect(of('bgr_1')).toContainText('In use by Scope Lead');
+    await expect(of('bgr_2')).toContainText('Not shared');
+    await of('bgr_2').getByRole('switch').click();
+    await expect(of('bgr_2')).toContainText('Ready');
+  });
+});
+
 test('shares a phone with local containers', async ({ page }) => {
   await openSettings(page, 'dark');
   const local = (over: object) => page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
     ...STATUS, connection: 'no_nexus', local_listen: '172.17.0.1:15555', devices: [phone('B', 'Pixel 8', { device_id: null, ...over })],
   });
   await local({});
-  await row(page, 'B').getByRole('button', { name: 'Share Pixel 8' }).click();
+  await row(page, 'B').getByRole('button', { name: 'Share locally: Pixel 8' }).click();
   await local({ lease: { lease_id: 'local-1', lessee: 'local containers', local: true, until_revoked: true } });
   await expect(use(page, 'B')).toHaveText('In use by local containers');
   await shot(page, 'local-1-dark');
-  await row(page, 'B').getByRole('button', { name: 'Stop sharing Pixel 8' }).click();
+  await row(page, 'B').getByRole('button', { name: 'Stop local share: Pixel 8' }).click();
+  await local({ enabled: false });
+  await expect(use(page, 'B')).toHaveText('Not shared');
+  await expect(row(page, 'B').getByRole('button')).toHaveCount(0);
   expect(await leaseCalls(page)).toEqual([
     { cmd: 'lend_device_locally', localId: 'usb:B', untilRevoked: true },
     { cmd: 'take_back_local_device', localId: 'usb:B' },
@@ -270,20 +404,19 @@ test.describe('narrow window, allow-list', () => {
     await expect(access(page, 'A')).toContainText('Scope Lead, Nexus Lead 2');
     await access(page, 'C').scrollIntoViewIfNeeded();
     await shot(page, 'access-6-settings-narrow-dark');
+    // Disconnect stays beside the switch, which stays at the end of the row.
+    await row(page, 'A').scrollIntoViewIfNeeded();
+    const box = async (selector: string) => (await row(page, 'A').locator(selector).boundingBox())!;
+    const [whole, button, own] = [(await row(page, 'A').boundingBox())!, await box('void-button'), await box('void-switch')];
+    expect(whole.x + whole.width - own.x - own.width).toBeLessThan(2);
+    expect(button.x + button.width).toBeLessThan(own.x);
+    expect(Math.abs(own.y + own.height / 2 - button.y - button.height / 2)).toBeLessThan(4);
+    await shot(page, 'access-8-disconnect-narrow-dark');
     const dialog = await openAccess(page, 'A', 'Pixel 5');
     await expect(dialog.locator('[data-access-count]')).toContainText('Showing 5 of 1,200 agents.');
     await expect(dialog.getByRole('button', { name: 'Save' })).toBeInViewport({ ratio: 1 });
     await shot(page, 'access-7-dialog-narrow-dark');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  });
-});
-
-/** Only an app that can run isolated browsers has these commands. */
-const withBrowsers = (page: Page) => page.addInitScript(() => {
-  let boot: any;
-  Object.defineProperty(window, '__WORKFORT_HOST__', {
-    configurable: true, get: () => boot,
-    set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open', 'remove_browser'] }; },
   });
 });
 
@@ -366,6 +499,10 @@ test.describe('isolated browsers', () => {
       await expect(remove).toBeVisible();
       await expect(remove).toHaveText('Remove');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      // The switches are in one column, also where a browser in use has no room beside its buttons.
+      const ends = await page.locator('[data-group="browsers"] void-switch').evaluateAll((all) => all.map((e) => Math.round(e.getBoundingClientRect().right)));
+      expect(ends).toHaveLength(3);
+      expect(new Set(ends).size).toBe(1);
       await shot(page, `browsers-1-menu-${scheme}-${width}`);
       await page.keyboard.press('Escape');
       await expect(remove).toBeHidden();

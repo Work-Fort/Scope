@@ -14,7 +14,8 @@ import {
   openNewBrowser,
   REMOVE_BROWSER,
   removeBrowser,
-  setDeviceBridgeEnabled,
+  setDeviceKindEnabled,
+  setDeviceSharingEnabled,
   shareDeviceLocally,
   takeBackDevice,
   takeBackLocalDevice,
@@ -28,10 +29,13 @@ import { voidOn } from '../lib/void-events';
 import { DeviceAccessRow, reason } from './device-access';
 import SettingsGroup from './settings-group';
 
-/** Caption under the switch: what the bridge is doing right now. */
-export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
-  if (!s.enabled) return 'Off. USB phones stay on this computer only.';
-  const local = s.local_listen ? ` Local containers: adb connect ${s.local_listen}.` : '';
+/** Caption under the switch of all phones or all serial ports: what the bridge is doing with them right now. */
+export function deviceBridgeCaption(s: DeviceBridgeStatus, kind: 'adb' | 'serial' = 'adb'): string {
+  const what = kind === 'serial' ? 'serial ports' : 'phones';
+  if (!(kind === 'serial' ? s.serial_enabled : s.phones_enabled)) {
+    return kind === 'serial' ? 'Off. Serial ports stay on this computer only.' : 'Off. USB phones stay on this computer only.';
+  }
+  const local = kind === 'adb' && s.local_listen ? ` Local containers: adb connect ${s.local_listen}.` : '';
   const other = s.fort_name ? ` (${s.fort_name})` : '';
   switch (s.connection) {
     case 'connected':
@@ -39,9 +43,9 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
     case 'connecting':
       return `Connecting to the Fort${other}…${local}`;
     case 'no_session':
-      return `Sign in to a Fort to share USB phones.${local}`;
+      return `Sign in to a Fort to share ${kind === 'serial' ? what : 'USB phones'}.${local}`;
     case 'no_nexus':
-      return `${s.fort_name || 'This Fort'} has no Nexus, so phones cannot be shared with VMs.${local}`;
+      return `${s.fort_name || 'This Fort'} has no Nexus, so ${what} cannot be shared with VMs.${local}`;
     case 'offline':
       return `Cannot reach the Fort${other}${s.error ? ` (${s.error})` : ''}; retrying.${local}`;
     default:
@@ -50,9 +54,11 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
 }
 
 /**
- * Settings > General (desktop only): the device bridge kill-switch and the
- * attached USB phones, serial ports and browsers for agents, each with who is using it, Disconnect
- * while someone is, and under it the agents and teams that may use it. Hidden in the browser, on Android and in
+ * Settings > General (desktop only): a frame for the USB phones and one for the
+ * serial ports, each with a switch for all of them, and one for the browsers for
+ * agents, which don't depend on those. Each device has who is using it, Disconnect
+ * while someone is, its own switch, and under it the agents and
+ * teams that may use it. Hidden in the browser, on Android and in
  * an app without the bridge. `open`: Settings is showing.
  */
 const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
@@ -111,18 +117,26 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
     };
   });
 
-  async function change(enabled: boolean) {
+  /** Shows `guess` until the app has answered. */
+  async function change(guess: (s: DeviceBridgeStatus) => DeviceBridgeStatus, run: () => Promise<DeviceBridgeStatus>) {
     const before = status();
     if (!before) return;
-    setStatus({ ...before, enabled });
+    setStatus(guess(before));
     try {
-      const next = await setDeviceBridgeEnabled(enabled);
-      if (next) setStatus(next);
+      setStatus(await run());
     } catch {
-      setStatus(before);
+      // Off cuts even when it can't be saved, so the app says what is so.
+      setStatus((await getDeviceBridgeStatus().catch(() => null)) ?? before);
       addToast('error', 'Could not change the device bridge');
     }
   }
+  const changeKind = (kind: 'adb' | 'serial', on: boolean) =>
+    change((s) => ({ ...s, [kind === 'adb' ? 'phones_enabled' : 'serial_enabled']: on }), () => setDeviceKindEnabled(kind, on));
+  const changeDevice = (id: string, on: boolean) =>
+    change(
+      (s) => ({ ...s, devices: s.devices.map((d) => (d.local_id === id ? { ...d, enabled: on } : d)) }),
+      () => setDeviceSharingEnabled(id, on),
+    );
 
   /** The window is the app's: this page also runs the fort's services, so it never sets up a browser itself. */
   async function newBrowser() {
@@ -135,8 +149,9 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   }
 
   /** Without this fort, a phone can still be shared with the containers on this computer. */
-  const canShareLocally = (d: DeviceBridgeDevice) => !d.lease && (!d.device_id || elsewhere()) && sharesLocally(d, status()?.local_listen);
-  const canDisconnect = (d: DeviceBridgeDevice) => !!d.lease && !d.lease.local && !!d.device_id && !elsewhere();
+  const canShareLocally = (d: DeviceBridgeDevice) => d.enabled && !d.lease && (!d.device_id || elsewhere()) && sharesLocally(d, status()?.local_listen);
+  const stopsLocally = (d: DeviceBridgeDevice) => d.enabled && !!d.lease?.local;
+  const canDisconnect = (d: DeviceBridgeDevice) => d.enabled && !!d.lease && !d.lease.local && !!d.device_id && !elsewhere();
 
   /** The user's own tab isn't removed here: they stop sharing it in Chrome. */
   const canRemove = (d: DeviceBridgeDevice) => !!d.browser && hostHas(REMOVE_BROWSER);
@@ -181,10 +196,10 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             )}
           </Show>
         </void-row-text>
-        <Show when={isBrowser(d()) || canDisconnect(d()) || canShareLocally(d()) || d().lease?.local}>
+        <Show when={isBrowser(d()) || canDisconnect(d()) || canShareLocally(d()) || stopsLocally(d())}>
           <void-actions>
             <Show when={isBrowser(d())}>
-              <void-state color={inUse(d()) ? 'info' : d().device_id ? 'success' : 'default'} data-device-bridge-use>
+              <void-state color={!d().enabled ? 'default' : inUse(d()) ? 'info' : d().device_id ? 'success' : 'default'} data-device-bridge-use>
                 {(named(), phoneCaption(d()))}
               </void-state>
             </Show>
@@ -198,18 +213,18 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             </Show>
             <Show when={canShareLocally(d())}>
               <Button
-                label={`Share ${d().label}`} disabled={busy().includes(d().local_id)}
+                label={`Share locally: ${d().label}`} disabled={busy().includes(d().local_id)}
                 onPress={() => void act(d(), 'share', () => shareDeviceLocally(d().local_id))}
               >
-                Share
+                Share locally
               </Button>
             </Show>
-            <Show when={d().lease?.local}>
+            <Show when={stopsLocally(d())}>
               <Button
-                label={`Stop sharing ${d().label}`} disabled={busy().includes(d().local_id)}
+                label={`Stop local share: ${d().label}`} disabled={busy().includes(d().local_id)}
                 onPress={() => void act(d(), 'stop sharing', () => takeBackLocalDevice(d().local_id))}
               >
-                Stop sharing
+                Stop local share
               </Button>
             </Show>
             <Show when={canRemove(d())}>
@@ -221,6 +236,12 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             </Show>
           </void-actions>
         </Show>
+        <void-switch
+          size="sm"
+          aria-label={`Share ${d().label} with the Fort`}
+          prop:checked={d().enabled}
+          ref={voidOn('void-switch', 'void-change', (e) => void changeDevice(d().local_id, e.detail.checked))}
+        />
       </void-row>
       <Show when={hasAccessRow(d())}>
         <DeviceAccessRow device={d()} active={!!props.open} signedIn={status()?.connection !== 'no_session'} />
@@ -228,45 +249,49 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
     </>
   );
 
+  const kindFrame = (kind: 'adb' | 'serial', s: () => DeviceBridgeStatus) => {
+    const serial = kind === 'serial';
+    const label = serial ? 'Share serial ports with the Fort' : 'Share USB phones with the Fort';
+    const on = () => (serial ? s().serial_enabled : s().phones_enabled);
+    const devices = () => s().devices.filter((d) => !isBrowser(d) && isSerial(d) === serial);
+    return (
+      <SettingsGroup label={label} name={serial ? 'serial-ports' : 'phones'}>
+        <void-rows>
+          <void-row data-device-bridge={kind}>
+            <void-row-text>
+              <span>{label}</span>
+              <span data-void-type="caption" data-device-bridge-caption>{deviceBridgeCaption(s(), kind)}</span>
+            </void-row-text>
+            <void-switch
+              size="sm"
+              aria-label={label}
+              prop:checked={on()}
+              ref={voidOn('void-switch', 'void-change', (e) => void changeKind(kind, e.detail.checked))}
+            />
+          </void-row>
+          <Show when={on()}>
+            <Show when={elsewhere()}>
+              <void-row data-device-bridge-elsewhere>
+                <void-row-text>
+                  <span>{serial ? 'Serial ports' : 'Phones'} are shared with {s().fort_name || s().fort}</span>
+                  <span data-void-type="caption">Open that Fort to change who can use them. To share them with this Fort instead, turn sharing off and on again.</span>
+                </void-row-text>
+              </void-row>
+            </Show>
+            <For each={devices()} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
+          </Show>
+        </void-rows>
+      </SettingsGroup>
+    );
+  };
+
   return (
     <Show when={status()}>
       {(s) => (
         <>
-          <SettingsGroup label="Share USB phones with the Fort">
-            <void-rows>
-              <void-row data-device-bridge>
-                <void-row-text>
-                  <span>Share USB phones with the Fort</span>
-                  <span data-void-type="caption" data-device-bridge-caption>{deviceBridgeCaption(s())}</span>
-                </void-row-text>
-                <void-switch
-                  size="sm"
-                  aria-label="Share USB phones with the Fort"
-                  prop:checked={s().enabled}
-                  ref={voidOn('void-switch', 'void-change', (e) => void change(e.detail.checked))}
-                />
-              </void-row>
-              <Show when={s().enabled}>
-                <Show when={elsewhere()}>
-                  <void-row data-device-bridge-elsewhere>
-                    <void-row-text>
-                      <span>Phones are shared with {s().fort_name || s().fort}</span>
-                      <span data-void-type="caption">Open that Fort to change who can use them. To share them with this Fort instead, turn sharing off and on again.</span>
-                    </void-row-text>
-                  </void-row>
-                </Show>
-                <For each={s().devices.filter((d) => !isSerial(d) && !isBrowser(d))} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
-              </Show>
-            </void-rows>
-          </SettingsGroup>
-          <Show when={s().enabled && s().devices.some(isSerial)}>
-            <SettingsGroup label="Serial ports" heading name="serial-ports">
-              <void-rows>
-                <For each={s().devices.filter(isSerial)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
-              </void-rows>
-            </SettingsGroup>
-          </Show>
-          <Show when={s().enabled && (hostHas(OPEN_NEW_BROWSER) || s().devices.some(isBrowser))}>
+          {kindFrame('adb', s)}
+          {kindFrame('serial', s)}
+          <Show when={hostHas(OPEN_NEW_BROWSER) || s().devices.some(isBrowser)}>
             <SettingsGroup label="Browsers for agents" heading name="browsers">
               <void-rows>
                 <For each={s().devices.filter(isBrowser)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>

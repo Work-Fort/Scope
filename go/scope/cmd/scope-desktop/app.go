@@ -187,8 +187,10 @@ func (a *app) start(launch *update.Launch) error {
 		return signIns.Invoke(a.ctx, c, args)
 	})
 
-	// No service hands out hardware-key requests yet, so each one is refused.
-	keys, err := hardwareKeys(a.at.data, hardwarekey.NotConnected{}, showHardwareKey)
+	// Only certificate renewals have a service. Every other hardware-key request is refused.
+	issuers := openRenewals(a.ctx, a.at.config, a.at.data, webview.Browse)
+	renewal := func(ctx context.Context) *hardwarekey.Renewal { return issuers[a.host.Address(ctx, a.host.Main())] }
+	keys, err := hardwareKeys(a.at.data, renewal, hardwarekey.NotConnected{}, showHardwareKey, showRenewal)
 	if err != nil {
 		slog.Warn("no hardware keys", "error", err)
 	} else {
@@ -506,6 +508,9 @@ func (p phones) TrayStatus() desktop.BridgeStatus {
 	s := p.a.bridge.Status()
 	out := desktop.BridgeStatus{Enabled: s.Enabled}
 	for _, d := range s.Devices {
+		if d.Kind == devicebridge.SerialKind && !s.SerialEnabled || d.Kind != devicebridge.SerialKind && d.Kind != devicebridge.BrowserKind && !s.PhonesEnabled {
+			continue
+		}
 		x := desktop.Phone{LocalID: d.LocalID, Name: d.Label, Label: devicebridge.TrayPhoneLabel(d), Shared: d.DeviceID != nil,
 			InUse: d.Lease != nil}
 		if d.LastError != nil {
@@ -517,7 +522,12 @@ func (p phones) TrayStatus() desktop.BridgeStatus {
 }
 
 func (p phones) SetEnabled(on bool) error {
-	_, err := p.a.shareWithShown(on)
+	if on {
+		if err := p.a.shareWithShown(); err != nil {
+			return err
+		}
+	}
+	_, err := p.a.bridge.SetEnabled(on)
 	return err
 }
 

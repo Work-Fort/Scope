@@ -4,7 +4,8 @@
  * desktop app's Local WorkFort (fort `local`), catalog apps are installed and
  * managed as local containers (Phase B) through {@link AppLauncherBackend}.
  */
-import type { CatalogApp, CatalogEnvVar } from './app-catalog';
+import { fetchServices } from './api';
+import { isHttpUrl, type CatalogApp, type CatalogEnvVar } from './app-catalog';
 
 /** Values for the standard WorkFort placeholders in `env[].default`. */
 export interface FortOidcContext {
@@ -18,6 +19,65 @@ const PLACEHOLDERS: Record<string, keyof FortOidcContext> = {
   WORKFORT_OIDC_AUDIENCE: 'audience',
   WORKFORT_OIDC_JWKS_URL: 'jwksUrl',
 };
+
+/** The fort settings that the app's environment uses, in the order the setup window has them. */
+export function oidcKeys(app: CatalogApp): (keyof FortOidcContext)[] {
+  return Object.entries(PLACEHOLDERS)
+    .filter(([name]) => app.container.env.some((e) => e.default?.includes(`\${${name}}`)))
+    .map(([, key]) => key);
+}
+
+/** Whether a value only repeats one of the fort's settings. */
+export const isOidcValue = (e: CatalogEnvVar): boolean => {
+  const name = /^\$\{(WORKFORT_[A-Z_]+)\}$/.exec(e.default?.trim() ?? '')?.[1];
+  return !!name && name in PLACEHOLDERS;
+};
+
+/**
+ * Whether an address only works on the computer that WorkFort itself runs on:
+ * a loopback address, or `pylon`, the name inside its container network.
+ */
+export function isOwnAddress(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url.trim()).hostname;
+  } catch {
+    return false;
+  }
+  return host === 'pylon' || host === '[::1]' || /(^|\.)localhost$/.test(host) || /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
+/** Whether only the user can tell a value: it is not generated, and has no default or one that nothing fills in. */
+export function needsAnswer(e: CatalogEnvVar): boolean {
+  if (e.generate) return false;
+  const all: FortOidcContext = { issuer: 'x', audience: 'x', jwksUrl: 'x' };
+  return !e.default || hasPlaceholder(interpolatePlaceholders(e.default, all));
+}
+
+/**
+ * The issuer of the fort's tokens and the address of its keys, as far as the
+ * issuer tells it. It has no audience to tell. Scope's server asks the issuer:
+ * a page can't read the answer of another origin.
+ */
+export async function fortTokenSettings(fort: string): Promise<Partial<FortOidcContext>> {
+  const res = await fetch(`/forts/${encodeURIComponent(fort)}/api/token-settings`, { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`token-settings: ${res.status}`);
+  const body = await res.json();
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  return { issuer: text(body?.issuer_url), jwksUrl: text(body?.jwks_url) };
+}
+
+/**
+ * The audience and the address of the keys that the fort's Pylon is set up with.
+ * Only what it tells: an older Pylon, or one that is offline, leaves them out.
+ */
+export async function fortTokenDefaults(fort: string): Promise<Partial<FortOidcContext>> {
+  const { oidc_audience: audience, oidc_jwks_url: jwksUrl } = await fetchServices(fort);
+  const out: Partial<FortOidcContext> = {};
+  if (typeof audience === 'string' && audience.trim()) out.audience = audience.trim();
+  if (typeof jwksUrl === 'string' && isHttpUrl(jwksUrl.trim())) out.jwksUrl = jwksUrl.trim();
+  return out;
+}
 
 /** Operator-supplied install values: env values and bind host paths, by name. */
 export interface DeployInputs {
@@ -48,10 +108,12 @@ export function hasPlaceholder(value: string): boolean {
 
 export interface DeployOptions {
   /**
-   * The backend generates `random32` values itself (Local WorkFort): they
-   * start empty, are not required here, and never reach the page.
+   * The backend keeps the `random32` values of an earlier install (Local
+   * WorkFort): they start empty and are not required here.
    */
   backendGenerates?: boolean;
+  /** Folders are typed, as those of another server can't be chosen here. */
+  typedFolders?: boolean;
 }
 
 /** The starting install values: generated secrets and interpolated defaults. */
@@ -96,9 +158,9 @@ export function validateDeployInputs(
     if (vol.kind !== 'bind') continue;
     const p = (inputs.binds[vol.name] ?? '').trim();
     if (!p) {
-      if (vol.required) errors[`bind:${vol.name}`] = 'Choose a host path';
+      if (vol.required) errors[`bind:${vol.name}`] = opts.typedFolders ? 'Enter a folder' : 'Choose a folder';
     } else if (!p.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(p)) {
-      errors[`bind:${vol.name}`] = 'Use an absolute host path';
+      errors[`bind:${vol.name}`] = 'Use the full path of the folder';
     }
   }
   return errors;

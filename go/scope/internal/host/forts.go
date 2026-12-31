@@ -131,6 +131,15 @@ func (h *Host) Label(ctx context.Context, fort string) string {
 	return defaultLabel(fort, "")
 }
 
+// Address is where a fort's Pylon is, without a trailing slash, or "".
+func (h *Host) Address(ctx context.Context, fort string) string {
+	f, err := h.fort(ctx, fort)
+	if err != nil {
+		return ""
+	}
+	return f.PylonURL()
+}
+
 // Labels are what the user calls the forts with a session, and how many forts there are.
 func (h *Host) Labels(ctx context.Context) (signedIn []string, forts int) {
 	all, _ := h.list(ctx)

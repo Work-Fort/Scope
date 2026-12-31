@@ -12,7 +12,8 @@ const desktop = vi.hoisted(() => ({
   removeBrowser: vi.fn(),
   status: null as DeviceBridgeStatus | null,
   getDeviceBridgeStatus: vi.fn(),
-  setDeviceBridgeEnabled: vi.fn(),
+  setDeviceKindEnabled: vi.fn(),
+  setDeviceSharingEnabled: vi.fn(),
   takeBackDevice: vi.fn(),
   takeBackLocalDevice: vi.fn(),
   shareDeviceLocally: vi.fn(),
@@ -27,7 +28,8 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   openNewBrowser: desktop.openNewBrowser,
   removeBrowser: desktop.removeBrowser,
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
-  setDeviceBridgeEnabled: desktop.setDeviceBridgeEnabled,
+  setDeviceKindEnabled: desktop.setDeviceKindEnabled,
+  setDeviceSharingEnabled: desktop.setDeviceSharingEnabled,
   takeBackDevice: desktop.takeBackDevice,
   takeBackLocalDevice: desktop.takeBackLocalDevice,
   shareDeviceLocally: desktop.shareDeviceLocally,
@@ -57,6 +59,7 @@ const pixel = (over: Partial<DeviceBridgeDevice> = {}): DeviceBridgeDevice => ({
   kind: 'adb',
   serial: 'A',
   label: 'Pixel 5',
+  enabled: true,
   device_id: 'rdev_1',
   lease: null,
   streaming: false,
@@ -67,6 +70,8 @@ const pixel = (over: Partial<DeviceBridgeDevice> = {}): DeviceBridgeDevice => ({
 
 const base = (over: Partial<DeviceBridgeStatus> = {}): DeviceBridgeStatus => ({
   enabled: true,
+  phones_enabled: true,
+  serial_enabled: true,
   connection: 'connected',
   error: null,
   devices: [],
@@ -76,7 +81,12 @@ const base = (over: Partial<DeviceBridgeStatus> = {}): DeviceBridgeStatus => ({
 
 describe('deviceBridgeCaption', () => {
   it('explains the state', () => {
-    expect(deviceBridgeCaption(base({ enabled: false }))).toMatch(/^Off/);
+    expect(deviceBridgeCaption(base({ phones_enabled: false }))).toBe('Off. USB phones stay on this computer only.');
+    expect(deviceBridgeCaption(base({ phones_enabled: false }), 'serial')).toBe("Agents can use them in the Fort's VMs and jobs.");
+    expect(deviceBridgeCaption(base({ serial_enabled: false }), 'serial')).toBe('Off. Serial ports stay on this computer only.');
+    expect(deviceBridgeCaption(base({ connection: 'no_nexus', local_listen: '172.17.0.1:15555' }), 'serial')).toBe(
+      'This Fort has no Nexus, so serial ports cannot be shared with VMs.',
+    );
     expect(deviceBridgeCaption(base())).toBe("Agents can use them in the Fort's VMs and jobs.");
     expect(deviceBridgeCaption(base({ connection: 'offline', error: 'HTTP 502' }))).toMatch(/HTTP 502/);
     expect(deviceBridgeCaption(base({ connection: 'no_nexus', local_listen: '172.17.0.1:15555' }))).toMatch(
@@ -97,7 +107,9 @@ describe('DeviceBridgeSettings', () => {
     dispose = render(() => <DeviceBridgeSettings />, root);
     await settle();
   };
-  const toggle = () => document.querySelector('void-switch') as Switch | null;
+  const PHONES = 'Share USB phones with the Fort';
+  const PORTS = 'Share serial ports with the Fort';
+  const toggle = (name = PHONES) => document.querySelector(`void-switch[aria-label="${name}"]`) as Switch | null;
   const use = () => document.querySelector('[data-device-bridge-device="usb:A"] [data-device-bridge-use]')!.textContent;
   const show = async (...devices: DeviceBridgeDevice[]) => {
     desktop.listeners.forEach((l) => l(base({ devices })));
@@ -113,8 +125,8 @@ describe('DeviceBridgeSettings', () => {
     await settle();
   };
   const dialog = () => document.querySelector('.device-dialog');
-  const flip = async (checked: boolean) => {
-    toggle()!.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { checked } }));
+  const flip = async (checked: boolean, name = PHONES) => {
+    toggle(name)!.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { checked } }));
     await settle();
   };
 
@@ -133,9 +145,16 @@ describe('DeviceBridgeSettings', () => {
     lending.loadAgents.mockReset().mockResolvedValue([]);
     desktop.status = base({ devices: [pixel({ lease: { lease_id: 'l', lessee: 'scope-dev' } })] });
     desktop.getDeviceBridgeStatus.mockReset().mockImplementation(async () => desktop.status);
-    desktop.setDeviceBridgeEnabled
-      .mockReset()
-      .mockImplementation(async (enabled: boolean) => base({ enabled, connection: enabled ? 'connecting' : 'disabled' }));
+    // As the app: a switch changes only what it is for.
+    desktop.setDeviceKindEnabled.mockReset().mockImplementation(async (kind: string, on: boolean) => {
+      desktop.status = { ...desktop.status!, [kind === 'adb' ? 'phones_enabled' : 'serial_enabled']: on };
+      return desktop.status;
+    });
+    desktop.setDeviceSharingEnabled.mockReset().mockImplementation(async (id: string, on: boolean) => {
+      const devices = desktop.status!.devices.map((d) => (d.local_id === id ? { ...d, enabled: on, lease: null, device_id: on ? d.device_id : null } : d));
+      desktop.status = { ...desktop.status!, devices };
+      return desktop.status;
+    });
   });
 
   afterEach(() => {
@@ -149,7 +168,7 @@ describe('DeviceBridgeSettings', () => {
     await mount();
     expect(document.body.textContent).toBe('');
     expect(toggle()).toBeNull();
-    for (const command of [desktop.getDeviceBridgeStatus, desktop.setDeviceBridgeEnabled]) {
+    for (const command of [desktop.getDeviceBridgeStatus, desktop.setDeviceKindEnabled, desktop.setDeviceSharingEnabled]) {
       expect(command).not.toHaveBeenCalled();
     }
     expect([...desktop.listeners, ...desktop.requests]).toEqual([]);
@@ -189,10 +208,10 @@ describe('DeviceBridgeSettings', () => {
     expect(error()).toBeNull();
   });
 
-  it('kill-switch turns the bridge off', async () => {
+  it('turns all phones off at once', async () => {
     await mount();
     await flip(false);
-    expect(desktop.setDeviceBridgeEnabled).toHaveBeenCalledWith(false);
+    expect(desktop.setDeviceKindEnabled).toHaveBeenCalledExactlyOnceWith('adb', false);
     expect(toggle()!.checked).toBe(false);
     expect(document.querySelector('[data-device-bridge-caption]')!.textContent).toMatch(/^Off/);
     expect(document.querySelector('[data-device-bridge-device]')).toBeNull();
@@ -215,7 +234,7 @@ describe('DeviceBridgeSettings', () => {
   });
 
   it('reverts and reports a failed change', async () => {
-    desktop.setDeviceBridgeEnabled.mockRejectedValue(new Error('disk full'));
+    desktop.setDeviceKindEnabled.mockRejectedValue(new Error('disk full'));
     await mount();
     await flip(false);
     expect(toggle()!.checked).toBe(true);
@@ -282,15 +301,90 @@ describe('DeviceBridgeSettings', () => {
     expect(buttons()).toEqual(['Edit access to Pixel 5']);
   });
 
-  it('lists serial ports under their own heading', async () => {
+  const rowOf = (id: string) => document.querySelector(`[data-device-bridge-device="${id}"]`);
+  const listed = () => [...document.querySelectorAll('[data-device-bridge-device]')].map((d) => d.getAttribute('data-device-bridge-device'));
+  const browser = () => pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3' });
+
+  it('has a switch for phones and one for serial ports, which leave the others alone', async () => {
+    desktop.status = base({ devices: [pixel({ enabled: false, device_id: null }), pixel({ local_id: 'usb:B', label: 'Pixel 8' }), serial(), browser()] });
+    await mount();
+    expect(listed()).toEqual(['usb:A', 'usb:B', 'serial:X', 'browser:bgr_1']);
+    await flip(false, PORTS);
+    expect(desktop.setDeviceKindEnabled).toHaveBeenLastCalledWith('serial', false);
+    expect(listed()).toEqual(['usb:A', 'usb:B', 'browser:bgr_1']);
+    expect(document.querySelector('[data-group="serial-ports"] [data-device-bridge-caption]')!.textContent).toBe('Off. Serial ports stay on this computer only.');
+    await flip(false);
+    expect(listed()).toEqual(['browser:bgr_1']);
+    expect([toggle()!.checked, toggle(PORTS)!.checked]).toEqual([false, false]);
+    // On again, each phone has the switch it had.
+    await flip(true);
+    expect(listed()).toEqual(['usb:A', 'usb:B', 'browser:bgr_1']);
+    expect(toggle('Share Pixel 5 with the Fort')!.checked).toBe(false);
+    expect(toggle('Share Pixel 8 with the Fort')!.checked).toBe(true);
+  });
+
+  it('turns one device off and keeps who may use it in view', async () => {
+    desktop.status = base({ devices: [used(), serial(), browser()] });
+    await mount();
+    const last = () => rowOf('usb:A')!.lastElementChild!;
+    expect(last().localName).toBe('void-switch');
+    expect(last().previousElementSibling!.textContent!.trim()).toBe('Disconnect');
+    await flip(false, 'Share Pixel 5 with the Fort');
+    expect(desktop.setDeviceSharingEnabled).toHaveBeenCalledExactlyOnceWith('usb:A', false);
+    expect(use()).toBe('Not shared');
+    expect(last().localName).toBe('void-switch');
+    expect(button('Disconnect Pixel 5')).toBeUndefined();
+    expect(button('Edit access to Pixel 5')!.disabled).toBeFalsy();
+    await flip(false, 'Share CP2102 (ttyUSB0) with the Fort');
+    expect(rowOf('serial:X')!.querySelector('[data-device-bridge-use]')!.textContent).toBe('Not shared');
+    await flip(true, 'Share Pixel 5 with the Fort');
+    expect(toggle('Share Pixel 5 with the Fort')!.checked).toBe(true);
+  });
+
+  it('turns one browser off and on, with phones and serial ports off', async () => {
+    desktop.hasBrowsers = true;
+    const one = { ...browser(), browser: { origins: ['https://shop.example'], allow_any_origin: false, term: 'session' as const } };
+    const other = { ...browser(), local_id: 'browser:bgr_2', label: 'Second browser' };
+    desktop.status = base({ enabled: false, phones_enabled: false, serial_enabled: false, devices: [{ ...one, lease: used().lease }, other] });
+    await mount();
+    const last = () => rowOf('browser:bgr_1')!.lastElementChild!;
+    const caption = (id: string) => rowOf(id)!.querySelector('[data-device-bridge-use]')!.textContent;
+    expect(last().localName).toBe('void-switch');
+    expect(last().getAttribute('size')).toBe('sm');
+    const actions = () => [...last().previousElementSibling!.children].map((e) => (e.localName === 'void-button' ? e.textContent!.trim() : e.localName));
+    expect(actions()).toEqual(['void-state', 'Disconnect', 'void-dropdown-menu']);
+    await flip(false, 'Share Isolated browser with the Fort');
+    expect(desktop.setDeviceSharingEnabled).toHaveBeenCalledExactlyOnceWith('browser:bgr_1', false);
+    expect([caption('browser:bgr_1'), caption('browser:bgr_2')]).toEqual(['Not shared', 'Ready']);
+    // It can still be removed.
+    expect(actions()).toEqual(['void-state', 'void-dropdown-menu']);
+    expect(button('Edit access to Isolated browser')!.disabled).toBeFalsy();
+    await flip(true, 'Share Isolated browser with the Fort');
+    expect(toggle('Share Isolated browser with the Fort')!.checked).toBe(true);
+    expect([toggle()!.checked, toggle(PORTS)!.checked]).toEqual([false, false]);
+  });
+
+  it('shows what the app says after a switch failed', async () => {
+    desktop.status = base({ devices: [pixel()] });
+    await mount();
+    // It is off, but that couldn't be saved.
+    desktop.setDeviceSharingEnabled.mockImplementation(async () => {
+      desktop.status = base({ devices: [pixel({ enabled: false, device_id: null })] });
+      throw new Error('disk full');
+    });
+    await flip(false, 'Share Pixel 5 with the Fort');
+    expect(toggle('Share Pixel 5 with the Fort')!.checked).toBe(false);
+  });
+
+  it('lists serial ports in their own frame, which is there without any', async () => {
     await mount();
     await show(serial(), pixel());
-    const rows = [...document.querySelectorAll('[data-device-bridge-device], .settings-group__title')];
-    expect(rows.map((r) => r.getAttribute('data-device-bridge-device') ?? r.textContent!.trim())).toEqual(['usb:A', 'Serial ports', 'serial:X']);
+    expect(listed()).toEqual(['usb:A', 'serial:X']);
+    expect(document.querySelector('.settings-group__title')).toBeNull();
     expect(document.querySelector('[data-device-bridge-session]')).toBeNull();
     expect(document.querySelector('[data-device-access="serial:X"]')).not.toBeNull();
     await show(pixel());
-    expect(document.querySelector('[data-group="serial-ports"]')).toBeNull();
+    expect(toggle(PORTS)!.checked).toBe(true);
   });
 
   it('lists browsers and the button for a new one under their own heading', async () => {
@@ -301,10 +395,10 @@ describe('DeviceBridgeSettings', () => {
     desktop.hasBrowsers = true;
     await mount();
     await show(browser, serial(), pixel());
-    expect(order()).toEqual(['usb:A', 'Serial ports', 'serial:X', 'Browsers for agents', 'browser:bgr_1', 'New browser']);
+    expect(order()).toEqual(['usb:A', 'serial:X', 'Browsers for agents', 'browser:bgr_1', 'New browser']);
     expect(document.querySelector('[data-new-browser] void-button')!.getAttribute('size')).toBe('md');
     await show(serial());
-    expect(order()).toEqual(['Serial ports', 'serial:X', 'Browsers for agents', 'New browser']);
+    expect(order()).toEqual(['serial:X', 'Browsers for agents', 'New browser']);
   });
 
   it('gives phones, serial ports and browsers a frame each', async () => {
@@ -318,7 +412,7 @@ describe('DeviceBridgeSettings', () => {
     ]);
     expect(frames).toEqual([
       ['Share USB phones with the Fort', 'usb:A'],
-      ['Serial ports', 'serial:X'],
+      ['Share serial ports with the Fort', 'serial:X'],
       ['Browsers for agents', 'browser:bgr_1'],
     ]);
     expect(document.querySelector('[data-group="browsers"] [data-new-browser] void-button')!.getAttribute('variant')).toBe('outline');
@@ -472,15 +566,19 @@ describe('DeviceBridgeSettings', () => {
     await local(pixel());
     expect(button(/^Share/)).toBeUndefined();
     await local(pixel({ device_id: null }));
-    await press('Share Pixel 5');
+    expect(button('Share locally: Pixel 5')!.textContent!.trim()).toBe('Share locally');
+    await press('Share locally: Pixel 5');
     expect(desktop.shareDeviceLocally).toHaveBeenCalledWith('usb:A');
     expect(dialog()).toBeNull();
     await local(pixel({ device_id: null, lease: { lease_id: 'local-1', lessee: 'local containers', local: true, until_revoked: true } }));
     expect(use()).toBe('In use by local containers');
-    expect(button('Share Pixel 5')).toBeUndefined();
-    await press('Stop sharing Pixel 5');
+    expect(button('Share locally: Pixel 5')).toBeUndefined();
+    expect(button('Stop local share: Pixel 5')!.textContent!.trim()).toBe('Stop local share');
+    await press('Stop local share: Pixel 5');
     expect(desktop.takeBackLocalDevice).toHaveBeenCalledWith('usb:A');
     expect(desktop.takeBackDevice).not.toHaveBeenCalled();
+    await local(pixel({ device_id: null, enabled: false }));
+    expect(buttons()).toEqual(['Edit access to Pixel 5']);
   });
 
   it('offers only local containers while the phone is shared with another fort', async () => {
@@ -498,6 +596,6 @@ describe('DeviceBridgeSettings', () => {
     await elsewhere(used(), '127.0.0.1:15555');
     expect(buttons()).toEqual([]);
     await elsewhere(pixel(), '127.0.0.1:15555');
-    expect(buttons()).toEqual(['Share Pixel 5']);
+    expect(buttons()).toEqual(['Share locally: Pixel 5']);
   });
 });

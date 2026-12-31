@@ -39,11 +39,6 @@ export function isAdminRole(role: string | null | undefined): boolean {
   return normalized === 'admin' || normalized === 'super_admin';
 }
 
-/** Only super admins may change what everyone in the fort can install. */
-export function isSuperAdminRole(role: string | null | undefined): boolean {
-  return role?.trim().toLowerCase() === 'super_admin';
-}
-
 export interface Conflict {
   url: string;
   name: string;
@@ -52,13 +47,16 @@ export interface Conflict {
 
 /**
  * `GET /forts/{fort}/api/services`: a `workfort.pylon.v1.ServiceList` wrapped
- * with Scope's BFF fields (`fort`, `conflicts`, `passport_url`).
+ * with Scope's BFF fields (`fort`, `conflicts`, `passport_url`). The `oidc_*`
+ * fields are Pylon's, for signed-in callers; missing from an older Pylon.
  */
 export interface ServicesResponse {
   fort: string;
   services: ServiceEntryWire[];
   conflicts: Conflict[];
   passport_url?: string;
+  oidc_audience?: string;
+  oidc_jwks_url?: string;
 }
 
 export interface ConfigResponse {

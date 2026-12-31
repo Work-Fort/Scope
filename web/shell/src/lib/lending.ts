@@ -174,6 +174,7 @@ export function findTargets<T extends Findable>(all: T[], query: string): T[] {
 
 /** Who has a device now, under its name. */
 export function phoneCaption(d: DeviceBridgeDevice): string {
+  if (!d.enabled) return 'Not shared';
   const holder = d.lease ? holderName(d.lease) : '';
   if (d.lease || d.streaming) return holder ? `In use by ${holder}` : 'In use';
   return d.device_id ? 'Ready' : 'Not shared';

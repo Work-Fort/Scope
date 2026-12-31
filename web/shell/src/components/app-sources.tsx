@@ -118,7 +118,7 @@ export const SourceDialog: Component<{
 
 const appCount = (n: number) => (n === 1 ? '1 app' : `${n} apps`);
 
-/** The fort's app sources, for the super admins who may change them. */
+/** The fort's app sources, for those who may change them. */
 const AppSources: Component<{
   fort: string;
   catalogs: SourceCatalog[];

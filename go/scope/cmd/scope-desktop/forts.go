@@ -76,8 +76,9 @@ func (a *app) title() string {
 	return a.host.Label(a.ctx, a.host.Main()) + " - WorkFort"
 }
 
-// bridgeFort is the fort that the phones are shared with: the one that was shown when the
-// user turned sharing on. Looking at another fort shares nothing with it.
+// bridgeFort is the fort that all devices are shared with: the one that was shown when the
+// user last turned on phones or serial ports, or a browser while nothing else was shared.
+// Looking at another fort shares nothing with it.
 type bridgeFort struct {
 	app *app
 
@@ -98,18 +99,20 @@ func (b *bridgeFort) load() {
 	}
 }
 
-// unshareRemoved ends the sharing of phones with a fort that was removed, before another
-// one can get its name.
+// unshareRemoved turns off phones, serial ports and the browsers that are there when their
+// fort was removed: neither another fort of that name nor the default one gets them.
 func (a *app) unshareRemoved() {
 	if fort := a.bridgeFort.get(); fort == bridgeFortBefore || a.host.Has(a.ctx, fort) {
 		return
 	}
-	if _, err := a.bridge.SetEnabled(false); err != nil {
-		slog.Warn("device bridge: not turned off", "error", err)
-		return // it goes on being for the name that is gone
-	}
-	if err := a.bridgeFort.set(bridgeFortBefore); err != nil {
-		slog.Warn("device bridge: the fort was not saved", "error", err)
+	err := a.bridge.Move(func() error {
+		if err := a.bridge.StopSharing(); err != nil {
+			return err // it goes on being for the name that is gone
+		}
+		return a.bridgeFort.set(bridgeFortBefore)
+	})
+	if err != nil {
+		slog.Warn("device bridge: still for the fort that was removed", "error", err)
 	}
 }
 
@@ -140,28 +143,33 @@ func (b *bridgeFort) Dial(ctx context.Context, service, path string) (*websocket
 	return b.app.host.Port(b.get()).Dial(ctx, service, path)
 }
 
-// shareWithShown turns the bridge on or off. On shares the phones with the fort that is
-// shown; every connection to an earlier one is cut first.
-func (a *app) shareWithShown(on bool) (devicebridge.Status, error) {
-	if fort := a.host.Main(); on && fort != a.bridgeFort.get() {
-		if s, err := a.bridge.SetEnabled(false); err != nil {
-			return s, err
-		}
-		if err := a.bridgeFort.set(fort); err != nil {
-			slog.Warn("device bridge: the fort was not saved", "error", err)
-			return a.bridge.Status(), err
-		}
+// shareWithShown makes the fort that is shown the one that devices are shared with; the
+// connection to an earlier one is cut first.
+func (a *app) shareWithShown() error {
+	fort := a.host.Main()
+	if fort == a.bridgeFort.get() {
+		return nil
 	}
-	return a.bridge.SetEnabled(on)
+	err := a.bridge.Move(func() error { return a.bridgeFort.set(fort) })
+	if err != nil {
+		slog.Warn("device bridge: the fort was not saved", "error", err)
+	}
+	return err
 }
 
-// invokeBridge answers the page's commands about phones.
+// invokeBridge answers the page's commands about devices. Turning on phones or serial
+// ports shares with the fort that is shown, and so does a browser when nothing else is shared.
 func (a *app) invokeBridge(ctx context.Context, command string, args json.RawMessage) (any, error) {
 	var in struct {
-		Enabled bool `json:"enabled"`
+		Enabled bool   `json:"enabled"`
+		LocalID string `json:"localId"`
 	}
-	if command == "set_device_bridge_enabled" && json.Unmarshal(args, &in) == nil && in.Enabled {
-		return a.shareWithShown(true)
+	on := json.Unmarshal(args, &in) == nil && in.Enabled
+	browser := command == "set_device_sharing_enabled" && strings.HasPrefix(in.LocalID, devicebridge.BrowserLocalID(""))
+	if on && (command == "set_device_bridge_enabled" || command == "set_device_kind_enabled" || browser && !a.bridge.Shares()) {
+		if err := a.shareWithShown(); err != nil {
+			return nil, err
+		}
 	}
 	return a.bridge.Invoke(ctx, command, args)
 }

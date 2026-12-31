@@ -1,5 +1,5 @@
 import { createSyncSignal } from '../lib/sync-signal';
-import { fetchServices, fetchFortTheme, checkSession, isAdminRole, isSuperAdminRole, toServiceInfos, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
+import { fetchServices, fetchFortTheme, checkSession, isAdminRole, toServiceInfos, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
 import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
 import { decodeServiceEntries } from '../lib/wire';
 import { addBanner, removeBanner, banners } from './banners';
@@ -497,7 +497,6 @@ export const isAuthRequired = needsAuth;
 export const isSessionChecked = sessionChecked;
 export const currentSessionRole = sessionRole;
 export const isAdminSession = () => isAdminRole(sessionRole());
-export const isSuperAdminSession = () => isSuperAdminRole(sessionRole());
 
 // `window.__WORKFORT_PREFERENCES__` follows the fort, its Hive and the session.
 registerPreferenceSources({
