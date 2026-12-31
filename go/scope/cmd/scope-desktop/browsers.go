@@ -50,7 +50,7 @@ const (
 	// removeBrowser is the main page's command to revoke the grant of an isolated browser.
 	removeBrowser = "remove_browser"
 
-	isolatedLabel = "Isolated browser"
+	isolatedLabel = "Isolated browser" // and its number
 	tabLabel      = "Shared browser tab"
 
 	// attachGrace is how long a stream's open waits to say why no browser starts. It is
@@ -120,7 +120,7 @@ func (b *browsers) List() ([]devicebridge.LocalDevice, error) {
 	}
 	for _, g := range b.isolated.Grants.List() {
 		if g.Control.Active(time.Now()) {
-			d := browserDevice(g.ID, isolatedLabel, false)
+			d := browserDevice(g.ID, fmt.Sprintf("%s %d", isolatedLabel, g.Number), false)
 			d.Browser = &devicebridge.BrowserAccess{Origins: append([]string{}, g.Origins...), AllowAnyOrigin: g.AllowAnyOrigin,
 				Term: string(g.Control.Term), ExpiresAt: g.Control.ExpiresAt}
 			out = append(out, d)

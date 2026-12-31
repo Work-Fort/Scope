@@ -44,6 +44,9 @@ const (
 var (
 	// ErrInstalling: the issuer has the certificates, but isn't known to use them yet.
 	ErrInstalling = Error{Code: string(StatusInstalling)}
+	// ErrUploaded: every certificate is uploaded, and the CAs have yet to pick them up.
+	// Nothing went wrong. For the page it is the same as ErrInstalling.
+	ErrUploaded = Error{Code: string(StatusInstalling), Why: "uploaded"}
 	// ErrPartialInstall: the issuer couldn't put all of the certificates to use.
 	ErrPartialInstall = Error{Code: string(StatusPartialInstall)}
 )
@@ -471,6 +474,9 @@ func (r *Renewal) install(ctx context.Context, rec renewalRecord, s *wire.Renewa
 			state, unfinished = StatusInstalling, ErrInstalling
 		case wire.RenewalPartialInstall:
 			state, unfinished = StatusPartialInstall, ErrPartialInstall
+			if uploaded(s) {
+				state, unfinished = StatusInstalling, ErrUploaded
+			}
 		default:
 			return Service("the issuer's answer isn't known here")
 		}
@@ -498,7 +504,7 @@ func (r *Renewal) install(ctx context.Context, rec renewalRecord, s *wire.Renewa
 // stopped: the issuer doesn't go on by itself.
 func stopped(s *wire.RenewalStatus) bool {
 	if s.GetState() == wire.RenewalPartialInstall {
-		return true
+		return !uploaded(s)
 	}
 	if s.GetState() != wire.RenewalStaged {
 		return false
@@ -509,6 +515,22 @@ func stopped(s *wire.RenewalStatus) bool {
 		}
 	}
 	return false
+}
+
+// uploaded: every certificate is uploaded, so all that is left is that the CAs use them.
+// Until they do, the issuer reports that as the entry's install error.
+func uploaded(s *wire.RenewalStatus) bool {
+	for _, e := range s.GetEntries() {
+		if !e.GetUploaded() {
+			return false
+		}
+		switch e.GetInstallError() {
+		case 0, wire.RenewalActivationNotObserved:
+		default:
+			return false
+		}
+	}
+	return len(s.GetEntries()) > 0
 }
 
 // find is the entry that a ceremony is for.

@@ -30,6 +30,7 @@ import { Button, MenuAction, MoreActions, Search } from '../access/parts';
 import { showsFortNotices } from '../lib/fort-notices';
 import FortNoticeSettings from './fort-notices';
 import SettingsGroup from './settings-group';
+import CertificateRenewalSettings from './certificate-renewal-settings';
 
 const STATE_COLOR = { checking: 'default', connected: 'success', signed_out: 'default', unreachable: 'error' } as const;
 
@@ -254,6 +255,7 @@ const FortSettings: Component = () => {
       <Show when={isAdminSession() && showsFortNotices() && fortName()}>
         {(fort) => <FortNoticeSettings fort={fort()} />}
       </Show>
+      <CertificateRenewalSettings />
       <Portal>
         <void-dialog
           size="sm"

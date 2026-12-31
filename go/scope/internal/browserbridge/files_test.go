@@ -80,7 +80,9 @@ func all(t *testing.T, l *Listing, limit int) (ids map[string]string, paths []st
 }
 
 func TestBrowserListApprovedFilesNoHostPathsOrSymlinkEscape(t *testing.T) {
-	home := t.TempDir()
+	// A name of its own: the last part of TempDir is "001", which a random hex file ID can contain.
+	root := t.TempDir()
+	home := filepath.Join(root, "host-root-xyz")
 	outside, folder := filepath.Join(home, "private"), filepath.Join(home, "Invoices 2026")
 	put(t, outside, map[string]string{"secret.txt": "secret", "deep/key.txt": "key"})
 	put(t, folder, map[string]string{"March/1042.pdf": "a", "March/old/1.pdf": "bb", "empty.txt": "", "z.txt": "z"})
@@ -117,7 +119,7 @@ func TestBrowserListApprovedFilesNoHostPathsOrSymlinkEscape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, hidden := range []string{home, filepath.Base(home), "private", "secret", "key.txt", "..", ":"} {
+	for _, hidden := range []string{root, home, filepath.Base(home), "private", "secret", "key.txt", "..", ":"} {
 		if hidden != ":" && strings.Contains(string(b), hidden) {
 			t.Errorf("%q is in %s", hidden, b)
 		}

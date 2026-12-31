@@ -189,7 +189,7 @@ func TestMenu(t *testing.T) {
 	check(`Show WorkFort
 -
 [Not signed in to a fort]
-[Device bridge: off]
+[Phone & serial sharing: off]
 Turn On Phone & Serial Sharing
 -
 Open Settings…
@@ -234,7 +234,7 @@ Quit WorkFort
 	check(`Show WorkFort
 -
 [Forts: 2 signed in]
-[Device bridge: no phone attached]
+[Phone & serial sharing: no phone attached]
 Turn Off Phone & Serial Sharing
 -
 Sudo Requests…

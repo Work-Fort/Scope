@@ -285,7 +285,7 @@ test.describe('switches of browsers', () => {
   test('turn one browser off, whatever phones and serial ports are', async ({ page }) => {
     await withBrowsers(page);
     await openSettings(page, 'dark');
-    const browser = (id: string, over: object = {}) => phone(id, 'Isolated browser', { local_id: `browser:${id}`, kind: 'browser', browser: { origins: [`https://${id.replace('_', '-')}.example`], allow_any_origin: false, term: 'session' }, ...over });
+    const browser = (id: string, over: object = {}) => phone(id, `Isolated browser ${id.slice(4)}`, { local_id: `browser:${id}`, kind: 'browser', browser: { origins: [`https://${id.replace('_', '-')}.example`], allow_any_origin: false, term: 'session' }, ...over });
     await page.evaluate((devices) => (window as any).__host.commands.show_devices(devices), [
       STATUS.devices[1], STATUS.devices[3],
       browser('bgr_1', { lease: { lease_id: 'l2', lessee: 'hive', vm_id: 'vm-0' } }), browser('bgr_2'),
@@ -295,7 +295,7 @@ test.describe('switches of browsers', () => {
     await expect(of('bgr_1')).toContainText('In use by Scope Lead');
     await of('bgr_2').getByRole('switch').click();
     await expect(of('bgr_2')).toContainText('Not shared');
-    await expect(access(page, 'bgr_2', 'browser').getByRole('button', { name: 'Edit access to Isolated browser' })).toBeEnabled();
+    await expect(access(page, 'bgr_2', 'browser').getByRole('button', { name: 'Edit access to Isolated browser 2' })).toBeEnabled();
     await expect(access(page, 'bgr_2', 'browser')).toContainText('Nexus Lead 2');
 
     // The same column as the other switches, and Disconnect to the left on the same line.
@@ -303,12 +303,12 @@ test.describe('switches of browsers', () => {
     const edge = async (l: ReturnType<Page['locator']>) => { const b = await box(l); return Math.round(b.x + b.width); };
     const all = await edge(page.locator('[data-device-bridge="adb"] void-switch'));
     for (const id of ['bgr_1', 'bgr_2']) expect(await edge(of(id).locator('void-switch')), id).toBe(all);
-    const [button, own] = [await box(of('bgr_1').getByRole('button', { name: 'Disconnect Isolated browser' })), await box(of('bgr_1').locator('void-switch'))];
-    const menu = await box(of('bgr_1').getByRole('button', { name: 'More actions for Isolated browser' }));
+    const [button, own] = [await box(of('bgr_1').getByRole('button', { name: 'Disconnect Isolated browser 1' })), await box(of('bgr_1').locator('void-switch'))];
+    const menu = await box(of('bgr_1').getByRole('button', { name: 'More actions for Isolated browser 1' }));
     expect(button.x + button.width).toBeLessThan(menu.x);
     expect(menu.x + menu.width).toBeLessThan(own.x);
     expect(Math.abs(own.y + own.height / 2 - menu.y - menu.height / 2)).toBeLessThan(4);
-    await expect(of('bgr_2').getByRole('button', { name: 'More actions for Isolated browser' })).toBeVisible();
+    await expect(of('bgr_2').getByRole('button', { name: 'More actions for Isolated browser 2' })).toBeVisible();
     expect(Math.abs(own.y + own.height / 2 - button.y - button.height / 2)).toBeLessThan(4);
     await frame.getByRole('button', { name: 'New browser' }).scrollIntoViewIfNeeded();
     await shot(page, 'settings-browsers-toggles-1440-dark');
@@ -425,7 +425,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await withBrowsers(page);
     await openSettings(page, scheme);
     await page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
-      ...STATUS, devices: [STATUS.devices[3], phone('bgr_1', 'Isolated browser', { local_id: 'browser:bgr_1', kind: 'browser' })],
+      ...STATUS, devices: [STATUS.devices[3], phone('bgr_1', 'Isolated browser 1', { local_id: 'browser:bgr_1', kind: 'browser' })],
     });
     await expect(page.getByRole('heading', { name: 'Browsers for agents' })).toBeVisible();
     await expect(access(page, 'bgr_1', 'browser')).toContainText('None. Only you can use this browser.');
@@ -440,7 +440,7 @@ for (const scheme of ['light', 'dark'] as const) {
   });
 }
 
-const isolated = (id: string, browser: object) => phone(id, 'Isolated browser', { local_id: `browser:${id}`, kind: 'browser', browser });
+const isolated = (id: string, browser: object) => phone(id, `Isolated browser ${id.slice(4)}`, { local_id: `browser:${id}`, kind: 'browser', browser });
 
 test.describe('isolated browsers', () => {
   test.use({ locale: 'en-US', timezoneId: 'America/Denver' });
@@ -482,8 +482,8 @@ test.describe('isolated browsers', () => {
       // The serial port without an ID has no allow-list. The browser has one, though it ends with the session too.
       await expect(page.locator('[data-device-bridge-session]')).toHaveCount(1);
       await expect(page.locator('[data-device-access="serial:session:k3"]')).toHaveCount(0);
-      await access(page, 'bgr_1', 'browser').getByRole('button', { name: 'Edit access to Isolated browser' }).click();
-      const dialog = accessDialog(page, 'Who can use Isolated browser');
+      await access(page, 'bgr_1', 'browser').getByRole('button', { name: 'Edit access to Isolated browser 1' }).click();
+      const dialog = accessDialog(page, 'Who can use Isolated browser 1');
       await expect(dialog.locator('[data-access-count]')).toContainText('of 1,200 agents');
       await dialog.getByRole('button', { name: 'Cancel' }).click();
       await expect(dialog).toHaveCount(0);
@@ -493,7 +493,7 @@ test.describe('isolated browsers', () => {
       const browser = (id: string) => page.locator(`[data-device-bridge-device="browser:${id}"]`);
       await expect(browser('bgr_1').locator('void-state')).toHaveText('In use by Scope Lead');
       await expect(browser('bgr_2').locator('void-state')).toHaveText('Ready');
-      const more = browser('bgr_2').getByRole('button', { name: 'More actions for Isolated browser' });
+      const more = browser('bgr_2').getByRole('button', { name: 'More actions for Isolated browser 2' });
       const remove = browser('bgr_2').locator('[data-action="remove"]');
       await more.click();
       await expect(remove).toBeVisible();
@@ -510,7 +510,7 @@ test.describe('isolated browsers', () => {
       // An agent may be working in it, so it asks first.
       const removeCalls = () => page.evaluate(() => (window as any).__host.calls.filter((c: any) => c.cmd === 'remove_browser'));
       const warning = page.locator('[data-dialog="remove-browser"]');
-      await browser('bgr_1').getByRole('button', { name: 'More actions for Isolated browser' }).click();
+      await browser('bgr_1').getByRole('button', { name: 'More actions for Isolated browser 1' }).click();
       await browser('bgr_1').locator('[data-action="remove"]').click();
       await expect(warning.getByText('Remove this browser?')).toBeVisible();
       await expect(warning).toContainText(/This browser can open shop\.example, pay\.example\.\s+It closes right away, and agents can't use it anymore\./);

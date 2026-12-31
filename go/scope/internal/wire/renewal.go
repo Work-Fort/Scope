@@ -48,4 +48,6 @@ const (
 	RenewalAborted             = issuerv1.CertificateRenewalErrorCode_CERTIFICATE_RENEWAL_ERROR_CODE_ABORTED
 	RenewalUploadFailed        = issuerv1.CertificateRenewalErrorCode_CERTIFICATE_RENEWAL_ERROR_CODE_UPLOAD_FAILED
 	RenewalUnavailable         = issuerv1.CertificateRenewalErrorCode_CERTIFICATE_RENEWAL_ERROR_CODE_UNAVAILABLE
+	// RenewalActivationNotObserved: uploaded, but the CAs don't show it in use (yet).
+	RenewalActivationNotObserved = issuerv1.CertificateRenewalErrorCode_CERTIFICATE_RENEWAL_ERROR_CODE_ACTIVATION_NOT_OBSERVED
 )

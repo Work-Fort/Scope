@@ -75,6 +75,9 @@ func (p Policy) lasting() Policy {
 // says anything about a tab.
 type Grant struct {
 	ID string `json:"id"`
+	// Number tells the owner's browsers apart. It stays the same as long as the grant is
+	// there, and then may be used again.
+	Number int `json:"number,omitempty"`
 	// Origins are where the tab may be. PopupOrigins are those whose popups may
 	// open, in the same tab.
 	Origins      []string `json:"origins"`
@@ -145,7 +148,27 @@ func OpenGrants(ctx context.Context, storage GrantStorage, now func() time.Time)
 		s.Control, s.Ordering = s.Control.lasting(), s.Ordering.lasting()
 		g.grants[s.ID] = s
 	}
+	// Those of an older version have none. It is the same at every start until it is saved.
+	for _, s := range sorted(g.grants) {
+		if s.Number < 1 {
+			s.Number = g.freeNumber()
+			g.grants[s.ID] = s
+		}
+	}
 	return g, nil
+}
+
+// freeNumber is the lowest that no grant has. The caller has the lock.
+func (g *Grants) freeNumber() int {
+	taken := map[int]bool{}
+	for _, grant := range g.grants {
+		taken[grant.Number] = true
+	}
+	n := 1
+	for taken[n] {
+		n++
+	}
+	return n
 }
 
 // NewGrant is what the owner chooses. Control is for this session by default;
@@ -177,6 +200,7 @@ func (g *Grants) Create(ctx context.Context, n NewGrant) (Grant, error) {
 		AllowAnyOrigin: n.AllowAnyOrigin, AllowDownloads: n.AllowDownloads}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	grant.Number = g.freeNumber()
 	return grant.clone(), g.put(ctx, grant)
 }
 

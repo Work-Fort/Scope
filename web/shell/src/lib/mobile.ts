@@ -340,6 +340,28 @@ export const REMOVE_BROWSER = 'remove_browser';
 /** Ends an isolated browser's permission, and closes it. */
 export const removeBrowser = (localId: string): Promise<void> => invokeHost(REMOVE_BROWSER, { localId });
 
+/** Only where the app can renew a fort's CA certificates (`docs/hardware-key.md`). */
+export const CERTIFICATE_RENEWAL_IMPORT = 'certificate_renewal_import';
+
+/** Whose CA certificates this device can renew: names only. */
+export interface RenewalPins {
+  /** The fort's address. */
+  fort: string;
+  issuer: string;
+  /** What the hardware keys that may sign are called. */
+  keys: string[];
+  /** It is the issuer of the fort that the app shows. */
+  shown: boolean;
+}
+
+export const getRenewalPins = (): Promise<RenewalPins[]> => invokeHost('certificate_renewal_pins');
+
+/** The user chooses the file in the system's dialog. `null`: they chose none. */
+export const importRenewalPins = (): Promise<RenewalPins[] | null> => invokeHost(CERTIFICATE_RENEWAL_IMPORT);
+
+/** Opens the app's native window for the renewal of the fort that it shows. */
+export const openCertificateRenewal = (): Promise<void> => invokeHost('hardware_key_open', { requestId: 'certificate-renewal' });
+
 /** What the tray menu tells the window about a phone. */
 export type DeviceBridgeRequest = { action: 'failed'; message: string };
 

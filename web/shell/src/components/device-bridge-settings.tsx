@@ -176,6 +176,10 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
 
   const inUse = (d: DeviceBridgeDevice) => !!d.lease || d.streaming;
 
+  /** By name, so that "Isolated browser 2" is before "Isolated browser 10". The app lists them by ID, which is random. */
+  const browsersOf = (s: DeviceBridgeStatus) =>
+    s.devices.filter(isBrowser).sort((a, b) => a.label.localeCompare(b.label, 'en', { numeric: true }));
+
   const deviceRow = (d: () => DeviceBridgeDevice) => (
     <>
       <void-row class="device-bridge__phone" data-device-bridge-device={d().local_id}>
@@ -294,7 +298,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
           <Show when={hostHas(OPEN_NEW_BROWSER) || s().devices.some(isBrowser)}>
             <SettingsGroup label="Browsers for agents" heading name="browsers">
               <void-rows>
-                <For each={s().devices.filter(isBrowser)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
+                <For each={browsersOf(s())} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
                 <Show when={hostHas(OPEN_NEW_BROWSER)}>
                   <void-row data-new-browser>
                     <void-actions>

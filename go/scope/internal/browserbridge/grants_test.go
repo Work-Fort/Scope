@@ -135,6 +135,24 @@ func TestGrantsThatCannotBeSaved(t *testing.T) {
 	}
 }
 
+func TestGrantsOfAnOlderVersionGetNumbers(t *testing.T) {
+	grant := func(id string, number int) Grant {
+		return Grant{ID: id, Number: number, Origins: []string{"https://vendor.example"}, Control: UntilRevoked()}
+	}
+	saved := &memory{[]Grant{grant("bgr_c", 0), grant("bgr_a", 0), grant("bgr_b", 1)}}
+	for range 2 { // also when nothing was saved in between
+		g, err := OpenGrants(t.Context(), saved, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[string]int{"bgr_a": 2, "bgr_b": 1, "bgr_c": 3} {
+			if got, err := g.Get(id); err != nil || got.Number != want {
+				t.Errorf("%s has the number %d, want %d (%v)", id, got.Number, want, err)
+			}
+		}
+	}
+}
+
 func TestApprovedFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gerber.zip")

@@ -105,6 +105,9 @@ func (e Error) Error() string {
 	case ErrAlreadyDone.Code:
 		return "This request was already completed."
 	case ErrInstalling.Code:
+		if e == ErrUploaded {
+			return "Certificates uploaded. Installing on the CAs can take up to 10 minutes."
+		}
 		return "The certificates were delivered. They aren't in use yet."
 	case ErrPartialInstall.Code:
 		return "Not all certificates are in use yet."

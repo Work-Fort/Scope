@@ -88,6 +88,7 @@ and the desktop commands. Each part of the host lists its own:
 | `scope-desktop` | `new_browser_open`: shows the window to set up a browser for agents, and nothing else; `remove_browser` (`localId`): ends an isolated browser's permission and closes it ([Browsers](../desktop/device-bridge.md#browsers)). Only where the app can run one |
 | `sudoapproval` | `sudo_approval_summary`, `sudo_approval_open`, `sudo_approval_can_sign`, `sudo_approval_open_device`, `sudo_approval_open_jobs`, `sudo_approval_chimed` |
 | `hardwarekey` (in `cmd/scope-desktop`) | `hardware_key_open` (`requestId`; `null`, opens the native window), `hardware_key_status` (`requestId`; one word). `certificate-renewal` is the renewal of the fort's [CA certificates](../hardware-key.md#renewing-ca-certificates) |
+| `scope-desktop` | `certificate_renewal_pins`: `[{ fort, issuer, keys, shown }]`, the pinned issuers with the labels of their keys; `shown`: the one of the fort that the app shows. `certificate_renewal_import`: the user chooses a file with new pins in the system's dialog; the same list, or `null` without a choice. Neither takes an argument |
 
 `start_media_download` takes `url`, the path of a service's file below `/forts/{fort}/api/`, and optionally `filename`. The host asks
 the service for the signed link and saves the file from the storage itself. The page never gets the link.
