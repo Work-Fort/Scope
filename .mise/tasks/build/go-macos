@@ -33,7 +33,7 @@ for name in "$@"; do
   app=$work/$name/WorkFort.app
   mkdir -p "$app/Contents"/{MacOS,Resources}
   (cd go/scope && CGO_ENABLED=1 GOOS=darwin GOARCH=$arch CC="clang -arch $clang" go build -trimpath \
-    -tags desktop,embed_web,direct_download -ldflags "-s -w -X main.version=v$version" -o "$app/Contents/MacOS/workfort" ./cmd/scope-desktop)
+    -tags desktop,embed_web,direct_download -ldflags "-s -w -X main.version=v$version $extension_flag" -o "$app/Contents/MacOS/workfort" ./cmd/scope-desktop)
   bash .mise/tasks/check/go-channel "$app/Contents/MacOS/workfort" direct "$version"
   sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
   plutil -lint "$app/Contents/Info.plist"
