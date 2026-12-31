@@ -97,10 +97,10 @@ const ServiceStatus: Component = () => {
                   </span>
                 </td>
                 <td>
-                  <span class="service-status__indicator">
-                    <void-status-dot status={svc.ui ? 'online' : 'away'} />
-                    {svc.ui ? 'Available' : 'No UI'}
-                  </span>
+                  {/* `ui` only says that the service has one: it can't be opened while the service is away. */}
+                  <void-state color={svc.ui && svc.connected ? 'success' : 'default'}>
+                    {!svc.ui ? 'No UI' : svc.connected ? 'Available' : 'Unavailable'}
+                  </void-state>
                 </td>
                 <td>
                   <span class="service-status__indicator">

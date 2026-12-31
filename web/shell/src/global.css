@@ -1,3 +1,5 @@
+@import './fonts.css';
+
 @layer base {
   /* Fixed: the type scale is in rem, so a root size that followed the text size
      setting would apply it twice (150% drew text at 225%). */
@@ -21,6 +23,11 @@
     color: var(--void-color-text);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Else the browser's own monospace font. */
+  code {
+    font-family: var(--void-font-mono);
   }
 
   #app {
