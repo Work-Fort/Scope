@@ -45,8 +45,14 @@ The credential, the signed data and the verifier's check are the same on every s
 
 What is signed is the certificate's `TBSCertificate`, not the CSR. Before the key is used, the app compares every field
 with a profile pinned in the app: issuer and its key, subject, public key, validity, path length, key usage, name limits,
-key identifiers. An unknown extension is refused, also a non-critical one. The CSR must prove possession of the approved
-key. The finished certificate is verified up to the pinned root before it is handed over.
+key identifiers. An unknown extension is refused, also a non-critical one. A CSR must be for the approved subject
+and prove possession of the approved key. The finished certificate is verified up to the pinned root before it is handed
+over.
+
+**The CSR may be empty**, but only if the profile pins both
+`subject` and `subject_public_key` and the certificate has exactly those, byte for byte. Then the pins alone say whose key
+it is, and nothing proves possession: whoever pins the key has to know that it is the right one. A CSR that isn't empty is
+always checked in full, and a wrong one is refused also when an empty one would do.
 
 ### Renewing CA certificates
 
@@ -56,6 +62,8 @@ request ID `certificate-renewal`, and can say nothing else about it. Then:
 1. The user signs in with the browser for the issuer's API only (see below), and the app asks the issuer to **prepare** one
    certificate for each pinned profile. The idempotency key is on disk first, so a lost answer gives the same operation.
 2. The app checks every entry against its own pins before it shows the first one.
+   An empty `csr_der` counts in the entry's digest as an empty field, `0:\n`: the format stays
+   `workfort.issuer.certificate-renewal-entry.v1`.
 3. Each certificate has its own review, PIN and touch. **It is on disk before the next one is signed**, in the app's private
    folder, bound to the operation, its generation and the entry's digest. Before each one, the issuer is asked for the
    operation again: it has to be the same and still open.

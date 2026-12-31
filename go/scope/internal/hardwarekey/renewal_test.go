@@ -5,6 +5,7 @@ package hardwarekey_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -673,6 +674,128 @@ func TestRenewalOutsideThePinsIsNotShown(t *testing.T) {
 			b := newRenewalBench(t)
 			b.issuer.change = func(o *wire.RenewalOperation) { change(b, o) }
 			b.finish("rejected")
+		})
+	}
+}
+
+// An empty csr_der is a field like any other in the digest: "0:\n". The digests were
+// computed apart from this code, from the examples of the contract without their csr_der.
+func TestRenewalDigestOfAnEmptyCSR(t *testing.T) {
+	t.Parallel()
+	var examples []struct{ Operation json.RawMessage }
+	check(json.Unmarshal(get(os.ReadFile("testdata/renewal_digests.json")), &examples))
+	var o wire.RenewalOperation
+	check(wire.DecodeStrict(examples[0].Operation, &o))
+	for i, want := range []string{
+		"v1:sha256:bc58817fa2d87ab731d057e8971c3378be729385a78d6399a84449f1b666f824",
+		"v1:sha256:e7c657c3226c2186b5e35cee74fd4b99a47322991acf9d2e053e33a8318b67b5",
+	} {
+		o.Entries[i].CsrDer = nil
+		if got := digestOf(&o, o.Entries[i]); got != want {
+			t.Errorf("%s: %s, want %s", o.Entries[i].EntryId, got, want)
+		}
+	}
+}
+
+func TestCertificateRenewalEmptyCSRAllowedWhenSPKIPinned(t *testing.T) {
+	t.Parallel()
+	for name, empty := range map[string][]byte{"absent": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			b := newRenewalBench(t)
+			b.issuer.change = func(o *wire.RenewalOperation) {
+				for _, e := range o.Entries {
+					e.CsrDer = empty
+				}
+			}
+			b.sign()
+			b.sign()
+			b.uses(2)
+			b.finish(nil)
+			b.word(StatusCompleted)
+		})
+	}
+
+	flip := func(b []byte) []byte {
+		b = bytes.Clone(b)
+		b[len(b)-1] ^= 1
+		return b
+	}
+	// The issuer's certificate is as it was: only the pin differs, or isn't there.
+	for name, change := range map[string]func(*Profile){
+		"another key":     func(p *Profile) { p.SubjectPublicKey = flip(p.SubjectPublicKey) },
+		"another subject": func(p *Profile) { p.Subject = flip(p.Subject) },
+		"no subject":      func(p *Profile) { p.Subject = nil },
+		"no key":          func(p *Profile) { p.SubjectPublicKey = nil },
+		"neither":         func(p *Profile) { p.Subject, p.SubjectPublicKey = nil, nil },
+	} {
+		t.Run("pinned "+name, func(t *testing.T) {
+			b := newRenewalBench(t)
+			b.issuer.change = func(o *wire.RenewalOperation) { o.Entries[1].CsrDer = nil }
+			tbs := b.pkis[1].tbs(0, b.piv.signPoint()).der()
+			pinned := &b.settings.Profiles[1]
+			b.want(CheckCSR(nil, tbs, pinned), nil)
+			change(pinned)
+			b.want(CheckCSR(nil, tbs, pinned), "rejected")
+			if len(pinned.SubjectPublicKey) == 0 {
+				b.want(b.settings.Check(), "rejected") // such settings don't even load
+				return
+			}
+			b.restart()
+			b.finish("rejected")
+			b.uses(0)
+		})
+	}
+	// The pins are as they were: the issuer's certificate differs.
+	for name, change := range map[string]func(*tbs){
+		"another key":     func(t *tbs) { t.publicKey = flip(t.publicKey) },
+		"another subject": func(t *tbs) { t.subject = flip(t.subject) },
+	} {
+		t.Run("prepared "+name, func(t *testing.T) {
+			b := newRenewalBench(t)
+			tbs := b.pkis[1].tbs(0, b.piv.signPoint()).with(change)
+			b.want(CheckCSR(nil, tbs, &b.settings.Profiles[1]), "rejected")
+			b.issuer.change = func(o *wire.RenewalOperation) { o.Entries[1].CsrDer, o.Entries[1].TbsDer = nil, tbs }
+			b.finish("rejected")
+			b.uses(0)
+		})
+	}
+}
+
+// A certificate request that is there has to be right, although an empty one would do.
+func TestCertificateRenewalMalformedOrMismatchedCSRRejected(t *testing.T) {
+	t.Parallel()
+	// csr is signed by key, whatever it says.
+	csr := func(p Profile, key *ecdsa.PrivateKey) []byte { return (&pki{profile: p}).csr(key) }
+	for name, change := range map[string]func(*pki) []byte{
+		"one byte":      func(*pki) []byte { return []byte{0} },
+		"no DER":        func(*pki) []byte { return []byte("not a request") },
+		"empty DER":     func(*pki) []byte { return []byte{0x30, 0x00} },
+		"cut off":       func(p *pki) []byte { der := p.csr(p.subjectKey); return der[:len(der)-1] },
+		"trailing data": func(p *pki) []byte { return append(p.csr(p.subjectKey), 0) },
+		"bad signature": func(p *pki) []byte {
+			der := p.csr(p.subjectKey)
+			der[len(der)-1] ^= 1
+			return der
+		},
+		"signed by another key": func(p *pki) []byte { return p.csr(p384()) },
+		"wrong subject": func(p *pki) []byte {
+			other := p.profile
+			other.Subject = name("Someone else", tests)
+			return csr(other, p.subjectKey)
+		},
+		"wrong key": func(p *pki) []byte {
+			other, key := p.profile, p384()
+			other.SubjectPublicKey = spki(get(key.PublicKey.Bytes()))
+			return csr(other, key)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newRenewalBench(t)
+			tbs := b.pkis[1].tbs(0, b.piv.signPoint()).der()
+			b.want(CheckCSR(nil, tbs, &b.settings.Profiles[1]), nil) // the pins fit
+			b.issuer.change = func(o *wire.RenewalOperation) { o.Entries[1].CsrDer = change(b.pkis[1]) }
+			b.finish("rejected")
+			b.uses(0)
 		})
 	}
 }
