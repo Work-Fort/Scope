@@ -91,6 +91,8 @@ interface Fort {
   offline?: boolean;
   /** Pylon's list of app sources; a Pylon without it answers 404. */
   sources?: { id: string; name: string; url: string }[];
+  /** Whether Pylon lets this person change the sources. */
+  sourcesEditable?: boolean;
   /** The session's role; by default `admin` for an operator, else `user`. */
   role?: string;
 }
@@ -130,7 +132,8 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
       if (path === '/token-settings') return route.fulfill({ json: { issuer_url: 'https://fort.example', jwks_url: 'https://fort.example/jwks.json' } });
       if (fort.sources && path === '/catalog-sources') return route.fulfill({ json: { catalog_sources: fort.sources } });
       if (fort.sources && path.startsWith('/admin/catalog-sources')) {
-        if (fort.role !== 'super_admin') return route.fulfill({ status: 403, json: { error: 'super_admin role required' } });
+        if (!fort.sourcesEditable) return route.fulfill({ status: 403, json: { error: 'operator role required' } });
+        if (req.method() === 'GET') return route.fulfill({ json: { catalog_sources: fort.sources } });
         const id = path.split('/')[3];
         const body = req.postDataJSON();
         fort.posts.push({ url: `${req.method()} ${url.pathname}`, body });
@@ -675,11 +678,12 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(count).toHaveText('5');
     });
 
-    test('a super admin manages the sources of the fort', async ({ page }) => {
+    test('an admin manages the sources of the fort', async ({ page }) => {
       const COMPANY = 'https://apps.example.com/catalog.json';
       const fort: Fort = {
         operator: true,
-        role: 'super_admin',
+        role: 'admin',
+        sourcesEditable: true,
         apps: WORKFORT_APPS,
         records: ['sharkfin', 'flow', 'hive', 'combine', 'nexus'].map((name, i) => ({ id: `svc_${i}`, name, url: `http://${name}.lan:8080`, label: name })),
         posts: [],
@@ -784,11 +788,11 @@ for (const theme of ['dark', 'light'] as const) {
       }
     });
 
-    test('only super admins see Sources', async ({ page }) => {
+    test('only those whom Pylon lets change the sources see Sources', async ({ page }) => {
       const fort: Fort = { operator: true, role: 'admin', apps: WORKFORT_APPS, records: [], posts: [], offline: true, sources: [{ id: 'workfort-official', name: 'WorkFort', url: CATALOG }] };
       await stub(page, fort, theme);
       await page.setViewportSize({ width: 1440, height: 900 });
-      for (const role of ['admin', 'user']) {
+      for (const role of ['super_admin', 'admin', 'user']) {
         fort.role = role;
         await page.goto(`/forts/${FORT}/apps?sources=`);
         await expect(page.locator('[data-catalog-error]')).toContainText('Could not load WorkFort');

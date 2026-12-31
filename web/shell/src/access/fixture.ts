@@ -149,7 +149,7 @@ const flowVersions = [
   { revision: '2', created_by: 'ada-chen', note: 'Kaia reads the website’s items', created_at: '2026-12-22T09:30:00Z' },
   { revision: '1', created_by: 'ada-chen', note: 'First version', created_at: '2026-12-20T09:30:00Z' },
 ];
-/** Flow's answer to `validate`. The delegated admin who asks may not change who has a privileged permission. */
+/** Flow's answer to `validate`. The admin who asks may change everything but who is a super admin. */
 export function flowReport(policy: { rules?: { grants: { permission: string; scope?: Record<string, string> }[] }[]; bundle_assignments?: unknown[] }) {
   const bundles = policy.bundle_assignments ?? [];
   if (bundles.length) {
@@ -168,10 +168,10 @@ export function flowReport(policy: { rules?: { grants: { permission: string; sco
       message: `rules[${i}]: a Flow rule has one scope, so this one is saved as ${scopes} rules`,
     }];
   });
-  if (!rules.some((r) => r.grants.some((g) => g.permission === 'flow:audit:read'))) return { valid: true, issues };
+  if (!rules.some((r) => r.grants.some((g) => g.permission === 'flow:policy:super_admin'))) return { valid: true, issues };
   return { issues: [...issues, { severity: 'error', code: 'policy_admin_required', message: FLOW_REFUSAL }] };
 }
-export const FLOW_REFUSAL = 'permission denied: only policy:super_admin may change who holds a privileged permission (flow:audit:read)';
+export const FLOW_REFUSAL = 'permission denied: only policy:super_admin may change who holds a privileged permission (flow:policy:super_admin)';
 function answerFlowRead(path: string): unknown {
   if (path === '') return { snapshot: { revision: flowVersions[0], policy: flowPolicyBody, hujson: '{}' }, can_replace: true };
   if (path === '/capabilities') return flowCapabilitiesBody;

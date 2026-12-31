@@ -39,11 +39,6 @@ export function isAdminRole(role: string | null | undefined): boolean {
   return normalized === 'admin' || normalized === 'super_admin';
 }
 
-/** Only super admins may change what everyone in the fort can install. */
-export function isSuperAdminRole(role: string | null | undefined): boolean {
-  return role?.trim().toLowerCase() === 'super_admin';
-}
-
 export interface Conflict {
   url: string;
   name: string;

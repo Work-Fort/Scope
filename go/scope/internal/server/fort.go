@@ -410,7 +410,7 @@ func (s *Server) adminSetting(w http.ResponseWriter, r *http.Request, fort, path
 }
 
 // adminCatalogSources passes on a change of the fort's app sources. Pylon keeps
-// the list and lets only super admins change it.
+// the list and lets Fort admins change it.
 func (s *Server) adminCatalogSources(w http.ResponseWriter, r *http.Request, fort, rest string) *domain.ProxyError {
 	id, one := strings.CutPrefix(rest, "admin/catalog-sources/")
 	methods := []string{"GET", "POST"}

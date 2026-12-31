@@ -373,16 +373,16 @@ for (const theme of ['dark', 'light'] as const) {
       const review = dialogOf(page, 'Review changes to Flow');
       const save = review.getByRole('button', { name: 'Save changes' });
 
-      await give(/^Read the audit trail/);
+      await give(/^Administer permissions/);
       await page.getByRole('button', { name: 'Review and save' }).click();
       await expect(review).toContainText('You don’t have permission to save this.');
-      await expect(review).toContainText('Only policy:super_admin may change who holds a privileged permission (flow:audit:read)');
+      await expect(review).toContainText('Only policy:super_admin may change who holds a privileged permission (flow:policy:super_admin)');
       await expect(review).not.toContainText('Good to know');
       await expect(save).toBeDisabled();
       expect(await noSideways(page)).toBe(true);
       await picture('refused');
       await review.getByRole('button', { name: 'Keep editing' }).click();
-      await page.getByRole('button', { name: 'Remove Read the audit trail' }).click();
+      await page.getByRole('button', { name: 'Remove Administer permissions' }).click();
 
       await give(/^Read workflow templates/);
       await picture('draft');

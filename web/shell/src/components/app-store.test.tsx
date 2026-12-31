@@ -989,19 +989,21 @@ describe('App Store sources', () => {
   const entry = (name: string) => ({ ...exampleApp(), id: name, name, label: name });
   let dispose: (() => void) | undefined;
   let history: ReturnType<typeof renderAtRoute>['history'];
-  let role: string;
+  /** Whether Pylon lets this person change the sources. */
+  let allowed: boolean;
   let sources: Source[];
 
   beforeEach(() => {
     calls = [];
     registered = [];
-    role = 'super_admin';
+    allowed = true;
     sources = [OFFICIAL, COMPANY];
     routes = {
       [LIST]: () => json({ catalog_sources: sources }),
       [`GET ${OFFICIAL.url}`]: () => json(catalogOf([entry('flow'), entry('hive')])),
       [`GET ${COMPANY.url}`]: () => json(catalogOf([entry('payroll')])),
-      'GET /forts/home/api/session': () => json({ authenticated: true, role }),
+      'GET /forts/home/api/session': () => json({ authenticated: true, role: 'admin' }),
+      [`GET ${ADMIN}`]: () => (allowed ? json({ catalog_sources: sources }) : json({ error: 'operator role required' }, 403)),
       'GET /forts/home/api/admin/services': () => json({ services: [] }),
     };
     stubFetch();
@@ -1034,23 +1036,70 @@ describe('App Store sources', () => {
   const fieldError = (name: string) => $(`[data-source-field="${name}"]`)!.closest('void-field')!.getAttribute('error') ?? '';
   const writes = () => calls.filter((c) => c.method !== 'GET');
 
-  it('shows Sources to super admins only: nobody else can change them', async () => {
-    await open('/forts/home/apps?sources=');
-    expect([...document.querySelectorAll('[data-view-link]')].map((a) => a.getAttribute('data-view-link'))).toEqual(['catalog', 'installed', 'hosted', 'sources']);
-    expect(text('h1')).toBe('Sources');
-    expect(text('void-page-head p')).toBe('Where this Fort gets its apps. Only Fort admins can change this.');
-    expect($('[data-action="add-custom"]')).toBeNull();
-    for (role of ['admin', 'operator', 'user']) {
+  it('lets change the sources exactly when Pylon does, whatever the role of the session', async () => {
+    for (const role of ['super_admin', 'admin', 'user']) {
+      routes['GET /forts/home/api/session'] = () => json({ authenticated: true, role });
+      await open('/forts/home/apps?sources=');
+      expect([...document.querySelectorAll('[data-view-link]')].map((a) => a.getAttribute('data-view-link')), role).toEqual(['catalog', 'installed', 'hosted', 'sources']);
+      expect(text('h1'), role).toBe('Sources');
+      expect(text('void-page-head p')).toBe('Where this Fort gets its apps. Only Fort admins can change this.');
+      expect($('[data-action="add-custom"]')).toBeNull();
+      expect($('[data-action="add-source"]'), role).not.toBeNull();
+      expect(document.querySelectorAll('[data-action="source-menu"]'), role).toHaveLength(2);
       dispose!();
       stopPolling();
       document.body.innerHTML = '';
-      await open('/forts/home/apps?sources=');
-      expect($('[data-view-link="sources"]'), role).toBeNull();
-      expect($('[data-view="sources"]'), role).toBeNull();
-      expect($('[data-action="add-source"]'), role).toBeNull();
-      expect($('[data-view-link="catalog"]')!.getAttribute('aria-current'), role).toBe('page');
-      expect(names(), role).toEqual(['flow', 'hive', 'payroll']);
     }
+    routes['GET /forts/home/api/session'] = () => json({ authenticated: true, role: 'super_admin' });
+    const refusals: [string, () => Response][] = [
+      ['401', () => json({ error: 'sign in' }, 401)],
+      ['403', () => json({ error: 'super_admin role required' }, 403)],
+      ['404', () => json({}, 404)],
+      ['500', () => json({}, 500)],
+      ['unreachable', () => { throw new TypeError('Failed to fetch'); }],
+      ['not Pylon', () => new Response('<!doctype html>')],
+    ];
+    for (const [name, answer] of refusals) {
+      routes[`GET ${ADMIN}`] = answer;
+      await open('/forts/home/apps?sources=');
+      expect($('[data-view-link="sources"]'), name).toBeNull();
+      expect($('[data-view="sources"]'), name).toBeNull();
+      expect($('[data-action="add-source"], [data-action="source-menu"]'), name).toBeNull();
+      expect($('[data-view-link="catalog"]')!.getAttribute('aria-current'), name).toBe('page');
+      expect(names(), name).toEqual(['flow', 'hive', 'payroll']);
+      dispose!();
+      stopPolling();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('asks Pylon again for another fort and when the sources load again', async () => {
+    routes['GET /forts/lab/api/catalog-sources'] = () => json({ catalog_sources: [COMPANY] });
+    routes['GET /forts/lab/api/admin/services'] = () => json({ services: [] });
+    let answer!: (r: Response) => void;
+    routes['GET /forts/lab/api/admin/catalog-sources'] = () => new Promise<Response>((r) => { answer = r; });
+    await open('/forts/home/apps?sources=');
+    expect($('[data-action="add-source"]')).not.toBeNull();
+    history.set({ value: '/forts/lab/apps?sources=' });
+    flush();
+    await settle();
+    // Nothing of the last fort's permission stays while this one hasn't answered.
+    expect($('[data-action="add-source"], [data-action="source-menu"]')).toBeNull();
+    answer(json({ catalog_sources: [COMPANY] }));
+    await settle();
+    expect($('[data-action="add-source"]')).not.toBeNull();
+
+    history.set({ value: '/forts/home/apps?sources=' });
+    flush();
+    await settle();
+    routes[`DELETE ${ADMIN}/src_1`] = () => {
+      allowed = false;
+      return new Response(null, { status: 204 });
+    };
+    await choose('src_1', 'remove');
+    click('[data-action="confirm-remove-source"]');
+    await settle();
+    expect($('[data-action="add-source"], [data-action="source-menu"]')).toBeNull();
   });
 
   it('lists each source with its address and number of apps, and Catalog has the apps of all', async () => {
@@ -1115,10 +1164,10 @@ describe('App Store sources', () => {
     await settle();
     expect(writes()[0]!.body).toEqual({ name: 'Lab', url: 'http://lab.lan/c.json' });
     expect(fieldError('url')).toBe('that address is taken');
-    routes[`POST ${ADMIN}`] = () => json({ error: 'super_admin role required' }, 403);
+    routes[`POST ${ADMIN}`] = () => json({ error: 'operator role required' }, 403);
     click('[data-action="save-source"]');
     await settle();
-    expect(text('[data-source-refused]')).toContain('super_admin role required');
+    expect(text('[data-source-refused]')).toContain('operator role required');
   });
 
   it('edits only what changed', async () => {
@@ -1172,7 +1221,7 @@ describe('App Store sources', () => {
     expect(calls.some((c) => c.url.startsWith('http'))).toBe(false);
   });
 
-  it('keeps the apps of the other sources when one fails, and links super admins to Sources', async () => {
+  it('keeps the apps of the other sources when one fails, and links those who may change them to Sources', async () => {
     routes[`GET ${COMPANY.url}`] = () => json({}, 503);
     await open();
     expect(names()).toEqual(['flow', 'hive']);
@@ -1187,7 +1236,7 @@ describe('App Store sources', () => {
     dispose!();
     stopPolling();
     document.body.innerHTML = '';
-    role = 'admin';
+    allowed = false;
     await open();
     expect(buttons()).toEqual([['Retry', 'outline']]);
   });
