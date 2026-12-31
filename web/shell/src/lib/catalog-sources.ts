@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Where a fort's App Store gets its apps: a list that Pylon keeps for the fort
- * (`workfort.pylon.v1` catalog_source.proto). Every member reads it, only super
- * admins change it. An empty list is a decision, never a reason to use a default.
+ * (`workfort.pylon.v1` catalog_source.proto). Every member reads it, only the
+ * fort's admins change it. An empty list is a decision, never a reason to use a default.
  */
 import { create, type DescMessage, type MessageShape } from '@bufbuild/protobuf';
 import {
@@ -88,6 +88,19 @@ export async function listCatalogSources(fort: string, signal?: AbortSignal): Pr
     throw e;
   }
   return { sources: decode(ListCatalogSourcesResponseSchema, json).catalogSources.map(plain), managed: true };
+}
+
+/**
+ * Whether Pylon lets this person change the fort's sources. Pylon has its own
+ * grants, which the session's role doesn't tell. Any failure is a no.
+ */
+export async function canManageCatalogSources(fort: string): Promise<boolean> {
+  try {
+    decode(ListCatalogSourcesResponseSchema, await ask('GET', `${api(fort)}/admin/catalog-sources`));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function addCatalogSource(fort: string, source: Omit<CatalogSource, 'id'>): Promise<CatalogSource> {

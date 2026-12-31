@@ -19,6 +19,7 @@ import {
   type CatalogApp,
 } from '../lib/app-catalog';
 import {
+  canManageCatalogSources,
   installedFrom,
   listCatalogSources,
   readSource,
@@ -28,7 +29,7 @@ import {
 } from '../lib/catalog-sources';
 import { catalogInstalls, forgetCatalogInstall, recordCatalogInstall } from '../lib/catalog-installs';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
-import { isSessionChecked, isSuperAdminSession, refreshServices, services } from '../stores/services';
+import { refreshServices, services } from '../stores/services';
 import { hostedServices } from '../lib/hosted-services';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
@@ -110,13 +111,14 @@ const AppStore: Component = () => {
   const searchParam = (key: string) => search().get(key)?.trim() ?? '';
   /** False for a fort whose Pylon has no list of sources to change. */
   const [managed, setManaged] = createSignal(true);
-  /** Pylon lets only super admins change the sources; an ordinary admin's changes would fail. */
-  const canChangeSources = () => managed() && isSuperAdminSession();
+  /** Pylon's own answer to who may change the sources, which the session's role doesn't tell; undefined until it is there. */
+  const [mayChange, setMayChange] = createSignal<boolean | undefined>(undefined);
+  const canChangeSources = () => managed() && mayChange() === true;
   const view = (): View => {
     if (params.app) return 'catalog';
     if (hostedParam() !== null) return 'hosted';
     if (search().has('installed')) return 'installed';
-    return search().has('sources') && (canChangeSources() || !isSessionChecked()) ? 'sources' : 'catalog';
+    return search().has('sources') && managed() && mayChange() !== false ? 'sources' : 'catalog';
   };
   const viewPath = (v: View) => `/forts/${params.fort}/apps${v === 'catalog' ? '' : `?${v}=`}`;
   const show = (v: View) => { if (view() !== v || params.app) navigate(viewPath(v)); };
@@ -189,11 +191,17 @@ const AppStore: Component = () => {
 
   async function loadSources() {
     const request = ++sourcesRequest;
+    const fort = untrack(() => params.fort);
     setSourcesError('');
     try {
-      const list = await listCatalogSources(untrack(() => params.fort));
+      const list = await listCatalogSources(fort);
       if (request !== sourcesRequest) return;
       setManaged(list.managed);
+      if (list.managed) {
+        void canManageCatalogSources(fort).then((may) => {
+          if (request === sourcesRequest) setMayChange(may);
+        });
+      }
       setCatalogs(list.sources.map((source) => ({ source, apps: [] })));
       await readSources(request, list.sources);
     } catch (e) {
@@ -232,6 +240,7 @@ const AppStore: Component = () => {
     (fort) => {
       setCatalogs(null);
       setManaged(true);
+      setMayChange(undefined);
       setSetup(null);
       setEditing(undefined);
       setRecords([]);
