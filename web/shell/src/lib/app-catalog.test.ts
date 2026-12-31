@@ -5,6 +5,7 @@ import {
   CatalogFetchError,
   appTags,
   compareVersions,
+  compatibilityIssueText,
   compatibilityIssues,
   fetchCatalog,
   isPinnedImage,
@@ -50,6 +51,9 @@ describe('parseCatalog', () => {
 
   it('refuses a catalog of another schema version or shape', () => {
     expect(() => parseCatalog({ ...catalog([]), schema_version: 2 })).toThrow(CatalogError);
+    expect(() => parseCatalog({ ...catalog([]), schema_version: 2 })).toThrow(
+      'Unsupported catalog schema_version 2: this version of WorkFort reads version 1.',
+    );
     expect(() => parseCatalog({ ...catalog([]), schema_version: '1' })).toThrow(CatalogError);
     expect(() => parseCatalog({ schema_version: 1, updated_at: 'nope', apps: [] })).toThrow(CatalogError);
     expect(() => parseCatalog({ schema_version: 1, updated_at: '2026-12-18T00:00:00Z' })).toThrow(CatalogError);
@@ -209,6 +213,15 @@ describe('versions', () => {
     ]);
     expect(compatibilityIssues(app, { scope: 'dev', voidableUi: undefined })).toEqual([]);
     expect(compatibilityIssues({}, { scope: '0.1.0', voidableUi: '0.1.0' })).toEqual([]);
+  });
+
+  it('explains issues without internal names', () => {
+    expect(compatibilityIssueText({ kind: 'scope', required: '0.40.0', current: '0.39.2' })).toBe(
+      'Needs WorkFort 0.40.0 or later (this is 0.39.2). Upgrade WorkFort to use it.',
+    );
+    expect(compatibilityIssueText({ kind: 'voidable-ui', required: '0.37.0', current: '0.36.1' })).toBe(
+      'Needs a newer version of WorkFort. Upgrade WorkFort to use it.',
+    );
   });
 });
 
