@@ -22,7 +22,8 @@ import (
 func parts(t *testing.T) *app {
 	dir := t.TempDir()
 	a := &app{at: places{config: filepath.Join(dir, "c"), data: filepath.Join(dir, "d"), database: filepath.Join(dir, "scope.db")},
-		web: fstest.MapFS{"index.html": {Data: []byte("shell")}, "sudo-approval.html": {Data: []byte("review")}, "new-browser.html": {Data: []byte("setup")}}}
+		web: fstest.MapFS{"index.html": {Data: []byte("shell")}, "sudo-approval.html": {Data: []byte("review")}, "new-browser.html": {Data: []byte("setup")},
+			"browser-request.html": {Data: []byte("request")}}}
 	if err := a.start(update.Record(true)); err != nil {
 		t.Fatal(err)
 	}

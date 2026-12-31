@@ -183,6 +183,8 @@ var (
 	isVisible       = user32.NewProc("IsWindowVisible")
 	getForeground   = user32.NewProc("GetForegroundWindow")
 	flashWindow     = user32.NewProc("FlashWindowEx")
+	setWindowPos    = user32.NewProc("SetWindowPos")
+	getDPI          = user32.NewProc("GetDpiForWindow")
 	setDPIAwareness = user32.NewProc("SetProcessDpiAwarenessContext")
 
 	className  = windows.StringToUTF16Ptr("WorkFort")
@@ -589,6 +591,26 @@ func (w *Window) hide() { showWindow.Call(w.native.hwnd, swHide) }
 
 func (w *Window) setTitle(title string) {
 	setWindowText.Call(w.native.hwnd, uintptr(unsafe.Pointer(wide(title))))
+}
+
+func (w *Window) resize(width, height int) {
+	if zoomed, _, _ := isZoomed.Call(w.native.hwnd); zoomed != 0 {
+		return
+	}
+	dpi := uintptr(96)
+	if getDPI.Find() == nil { // Windows 10 1607 and later
+		if d, _, _ := getDPI.Call(w.native.hwnd); d != 0 {
+			dpi = d
+		}
+	}
+	var outer, inner rect
+	getWindowRect.Call(w.native.hwnd, uintptr(unsafe.Pointer(&outer)))
+	getClientRect.Call(w.native.hwnd, uintptr(unsafe.Pointer(&inner)))
+	pixels := func(css int) int32 { return int32((css*int(dpi) + 95) / 96) }
+	cx := pixels(width) + (outer.right - outer.left) - inner.right
+	cy := pixels(height) + (outer.bottom - outer.top) - inner.bottom
+	const noMove, noOrder, noActivate = 0x0002, 0x0004, 0x0010
+	setWindowPos.Call(w.native.hwnd, 0, 0, 0, uintptr(cx), uintptr(cy), noMove|noOrder|noActivate)
 }
 
 func (w *Window) reload() {

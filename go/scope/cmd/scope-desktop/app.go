@@ -73,6 +73,7 @@ type app struct {
 	bridgeFort bridgeFort
 	review     review
 	newBrowser newBrowser
+	request    browserRequest
 
 	ready    atomic.Bool // the parts are there
 	window   atomic.Pointer[webview.Window]
@@ -84,7 +85,8 @@ type app struct {
 // may approve, sign or return a secret: see docs/frontend/host-bridge.md.
 func (a *app) route(commands []string, f invoke) {
 	for _, c := range commands {
-		if a.commands[c] != nil || slices.Contains(sudoapproval.ReviewCommands, c) || slices.Contains(newBrowserCommands, c) {
+		if a.commands[c] != nil || slices.Contains(sudoapproval.ReviewCommands, c) || slices.Contains(newBrowserCommands, c) ||
+			slices.Contains(browserRequestCommands, c) {
 			panic("command " + c + " can't be the main page's") // a mistake in this program
 		}
 		a.commands[c] = f
@@ -116,6 +118,7 @@ func (a *app) start(launch *update.Launch) error {
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.commands = map[string]invoke{}
 	a.review, a.newBrowser = review{app: a}, newBrowser{app: a}
+	a.request.init(a)
 	paths := stack.NewLocalPaths(a.at.config)
 
 	a.toasts = toast.New(toast.Options{Emit: a.emit, ShowWindow: func() { mainWindow{a}.Show() },
@@ -220,6 +223,7 @@ func (a *app) start(launch *update.Launch) error {
 		a.bridgeFort.app = a
 		a.bridgeFort.load()
 		a.browsers = newBrowsers(a.ctx, a.at.data, browserbridge.Launcher{}, func(localID string) string { return a.lessee(localID) })
+		a.browsers.onChange(a.request.refresh)
 		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Serial: newSerialPorts(serialbridge.NewSystem()), Browsers: a.browsers, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
 			Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
 			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
@@ -368,6 +372,7 @@ func (a *app) stop() {
 	}
 	a.review.end()
 	a.newBrowser.end()
+	a.request.end()
 	if err := a.host.Close(); err != nil {
 		slog.Warn("closing", "error", err)
 	}
