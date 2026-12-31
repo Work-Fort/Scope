@@ -173,7 +173,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   });
 }
 
-test('phones, serial ports and browsers have a frame each, beside a thin scroll bar', async ({ page }) => {
+test('phones, serial ports and browsers have a frame each, beside a thin scroll bar', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSettings(page, 'dark');
   await show(page, 'general');
@@ -189,7 +189,10 @@ test('phones, serial ports and browsers have a frame each, beside a thin scroll 
       track: part('track').backgroundColor,
     };
   });
-  expect(bar).toEqual({ scrolls: true, width: 10, arrows: 'none', track: 'rgba(0, 0, 0, 0)' });
+  expect(bar.scrolls).toBe(true);
+  expect(bar.width).toBeLessThanOrEqual(12);
+  // Not every browser tells how the parts of a scroll bar look.
+  if (browserName === 'chromium') expect(bar).toMatchObject({ width: 10, arrows: 'none', track: 'rgba(0, 0, 0, 0)' });
 });
 
 for (const scheme of ['dark', 'light'] as const) {
