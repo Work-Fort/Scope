@@ -134,6 +134,11 @@ func (h *Host) DownloadLink(ctx context.Context, path string) (string, error) {
 	return h.server.DownloadLink(ctx, path)
 }
 
+// PlainHTTPFile: see server.Server.
+func (h *Host) PlainHTTPFile(ctx context.Context, path string) bool {
+	return h.server.PlainHTTPFile(ctx, path)
+}
+
 // Call asks a service of the main fort as the user: see server.Server.
 func (h *Host) Call(ctx context.Context, service, method, path string, body []byte) (status int, answer []byte, err error) {
 	return h.server.Call(ctx, service, method, path, body)

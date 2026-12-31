@@ -216,7 +216,7 @@ func (a *app) start(launch *update.Launch) error {
 	}
 	a.host = h
 
-	a.downloads = downloads.New(downloads.Options{Link: h.DownloadLink, Emit: a.emit, Announce: a.announce,
+	a.downloads = downloads.New(downloads.Options{Link: h.DownloadLink, PlainHTTP: h.PlainHTTPFile, Emit: a.emit, Announce: a.announce,
 		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: netx.TLSConfig(), TLSHandshakeTimeout: 10 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true}})
 	if hasDeviceBridge {

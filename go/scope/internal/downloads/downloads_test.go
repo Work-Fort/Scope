@@ -413,6 +413,106 @@ func TestLinks(t *testing.T) {
 	}
 }
 
+// onFort is an app whose attachment belongs to a fort on plain http, or on https.
+func onFort(t *testing.T, plainHTTP bool, rt http.RoundTripper, link string) *app {
+	a := newApp(t, rt, func() (string, error) { return link, nil }, 2)
+	a.opts.PlainHTTP = func(_ context.Context, path string) bool {
+		if path != attachment {
+			t.Errorf("asked about %q", path)
+		}
+		return plainHTTP
+	}
+	return a
+}
+
+// newPlainStorage is a storage on plain http.
+func newPlainStorage(t *testing.T) *storageStub {
+	s := &storageStub{}
+	s.Server = httptest.NewServer(s)
+	s.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, 0)
+	t.Cleanup(s.Close)
+	return s
+}
+
+// TestPlainHTTPFortDownloadsFromPlainHTTPStorage: the user agreed to plain http when
+// they signed in to the fort.
+func TestPlainHTTPFortDownloadsFromPlainHTTPStorage(t *testing.T) {
+	for mode, name := range map[string]string{"whole": "whole.apk", "drop": "drop.apk", "hop": "whole.apk"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newPlainStorage(t)
+			a := onFort(t, true, nil, s.URL+"/"+mode+"?"+secret)
+			a.start()
+			if d := a.end(); d.State != Finished {
+				t.Fatalf("%+v %s", d, a.log)
+			}
+			a.wantFile(name)
+			for _, r := range s.requests() {
+				for _, h := range []string{"Cookie", "Authorization", "Referer", "Origin"} {
+					if v := r.Header.Get(h); v != "" {
+						t.Errorf("%s sent to the storage: %q", h, v)
+					}
+				}
+			}
+		})
+	}
+	t.Run("https storage", func(t *testing.T) {
+		s := newStorage(t)
+		a := onFort(t, true, s.Client().Transport, s.URL+"/whole?"+secret)
+		a.start()
+		if d := a.end(); d.State != Finished {
+			t.Errorf("%+v", d)
+		}
+	})
+}
+
+// TestHTTPSFortRefusesPlainHTTPStorage: neither the link nor a redirect may leave https.
+func TestHTTPSFortRefusesPlainHTTPStorage(t *testing.T) {
+	plain := newPlainStorage(t)
+	a := onFort(t, false, nil, plain.URL+"/whole?"+secret)
+	a.start()
+	if d := a.end(); d.State != Failed || *d.Reason != "File not available" {
+		t.Errorf("a plain http link: %+v", d)
+	}
+
+	secure := httptest.NewTLSServer(http.RedirectHandler(plain.URL+"/whole?"+secret, http.StatusFound))
+	t.Cleanup(secure.Close)
+	a = onFort(t, false, secure.Client().Transport, secure.URL+"/f?"+secret)
+	a.start()
+	if d := a.end(); d.State != Failed || len(a.links) != 1 {
+		t.Errorf("a redirect to plain http: %+v after %d links", d, len(a.links))
+	}
+	if n := len(plain.requests()); n != 0 {
+		t.Errorf("%d requests over plain http", n)
+	}
+	if files := names(t, a.dir); len(files) != 0 {
+		t.Errorf("files: %q", files)
+	}
+}
+
+// TestUnsafeAddressesAreRefusedOnEveryFort: as the link, and as a redirect.
+func TestUnsafeAddressesAreRefusedOnEveryFort(t *testing.T) {
+	for _, plainHTTP := range []bool{false, true} {
+		for _, to := range []string{"file:///etc/passwd", "file://storage.example/x", "javascript:alert(1)", "data:text/html,x",
+			"ftp://storage.example/x", "http:///x", "http://user:pw@storage.example/x", "https://user:pw@storage.example/x"} {
+			for _, redirect := range []bool{false, true} {
+				link, requests := to, 0
+				if redirect {
+					link = "https://storage.example/f"
+				}
+				a := onFort(t, plainHTTP, roundTrip(func(r *http.Request) (*http.Response, error) {
+					requests++
+					return &http.Response{StatusCode: 302, Header: http.Header{"Location": {to}}, Body: http.NoBody, Request: r}, nil
+				}), link)
+				a.start()
+				d := a.end()
+				if want := map[bool]int{false: 0, true: 1}[redirect]; d.State != Failed || requests != want || len(a.links) != 1 {
+					t.Errorf("%q, plain http %v, redirect %v: %+v after %d requests", to, plainHTTP, redirect, d, requests)
+				}
+			}
+		}
+	}
+}
+
 func TestInvokeRefuses(t *testing.T) {
 	a := newStorage(t).app(t, "whole", 0)
 	for _, c := range [][2]string{
@@ -456,7 +556,7 @@ func TestSpeedAndSilence(t *testing.T) {
 				named:    func(string) {},
 				progress: func(p progress) { seen = append(seen, p) },
 			}
-			tr.client = newClient(roundTrip(func(r *http.Request) (*http.Response, error) {
+			tr.transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 				requests++
 				start := 0
 				fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &start)
@@ -478,7 +578,7 @@ func TestSpeedAndSilence(t *testing.T) {
 					in.Close()
 				}()
 				return resp, nil
-			}))
+			})
 			path, serr := tr.run(t.Context())
 			if serr != nil {
 				t.Fatal(serr)
