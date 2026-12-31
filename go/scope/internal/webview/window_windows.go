@@ -660,8 +660,10 @@ const (
 	dialogGetResult  = 20
 	itemGetName      = 5
 
-	onlyFolders   = 0x20 | 0x40 // FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM
-	fileName      = 0x80058000  // SIGDN_FILESYSPATH
+	onlyFolders   = 0x20       // FOS_PICKFOLDERS
+	onlyPaths     = 0x40       // FOS_FORCEFILESYSTEM
+	mustExist     = 0x1000     // FOS_FILEMUSTEXIST
+	fileName      = 0x80058000 // SIGDN_FILESYSPATH
 	userCancelled = 0x800704C7
 	inProcess     = 1
 )
@@ -674,22 +676,26 @@ var (
 	iidFileOpenDialog   = windows.GUID{Data1: 0xD57C7288, Data2: 0xD4AD, Data3: 0x4768, Data4: [8]byte{0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60}}
 )
 
-func pickFolder(title string, done func(string, error)) {
+func pick(title string, folder bool, done func(string, error)) {
 	if startPick(done) {
-		endPick(askFolder(title)) // the dialog runs the event loop until it closes
+		endPick(askPath(title, folder)) // the dialog runs the event loop until it closes
 	}
 }
 
-func askFolder(title string) (string, error) {
+func askPath(title string, folder bool) (string, error) {
 	var dialog, item *object
 	if r, _, _ := createInstance.Call(uintptr(unsafe.Pointer(&clsidFileOpenDialog)), 0, inProcess,
 		uintptr(unsafe.Pointer(&iidFileOpenDialog)), uintptr(unsafe.Pointer(&dialog))); int32(r) < 0 || dialog == nil {
-		return "", fmt.Errorf("no folder dialog: %#x", uint32(r))
+		return "", fmt.Errorf("no file dialog: %#x", uint32(r))
 	}
 	defer dialog.release()
 	var options uint32
+	kind := uint32(onlyPaths | mustExist)
+	if folder {
+		kind = onlyPaths | onlyFolders
+	}
 	if err := errors.Join(dialog.call(dialogGetOptions, uintptr(unsafe.Pointer(&options))),
-		dialog.call(dialogSetOptions, uintptr(options|onlyFolders)),
+		dialog.call(dialogSetOptions, uintptr(options|kind)),
 		dialog.call(dialogSetTitle, uintptr(unsafe.Pointer(wide(title))))); err != nil {
 		return "", err
 	}
@@ -697,7 +703,7 @@ func askFolder(title string) (string, error) {
 		if uint32(r) == userCancelled {
 			return "", nil
 		}
-		return "", fmt.Errorf("the folder dialog failed: %#x", uint32(r))
+		return "", fmt.Errorf("the file dialog failed: %#x", uint32(r))
 	}
 	if err := dialog.call(dialogGetResult, uintptr(unsafe.Pointer(&item))); err != nil {
 		return "", err

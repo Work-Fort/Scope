@@ -34,6 +34,10 @@ const BRIDGE = {
 };
 const POLICY = { capabilities: ['workfort.policy.v1'], capability_base_paths: { 'workfort.policy.v1': '/v1/policy' } };
 const SOUNDS = { notification_path: '/n', notification_sounds: { default: '/ui/sounds/chime.wav' } };
+const RENEWAL_PINS = [
+  { fort: 'https://home.example', issuer: 'home-ca', keys: ['YubiKey 1', 'Spare key'], shown: true },
+  { fort: 'https://staging.example', issuer: 'staging-ca', keys: ['Spare key'], shown: false },
+];
 /** Apps with and without a sound of their own, and services that share their permissions. */
 const APPS = [
   { name: 'hive', label: 'Hive', route: '/hive', connected: true, ui: true, version: '0.148.0', display: 'nav', ...POLICY },
@@ -77,18 +81,19 @@ async function openSettings(page: Page, scheme: 'dark' | 'light', down = ''): Pr
     (route) => route.fulfill({ json: FORT_API[new URL(route.request().url()).pathname.replace('/forts/default/api', '')] }),
   );
   await page.addInitScript(
-    ([updates, bridge, unreachable]) => {
+    ([updates, bridge, unreachable, pins]) => {
       const w = window as any;
-      w.__WORKFORT_HOST__.capabilities.push('switch_fort', 'add_fort', 'rename_fort', 'remove_fort', 'check_fort', 'new_browser_open');
+      w.__WORKFORT_HOST__.capabilities.push('switch_fort', 'add_fort', 'rename_fort', 'remove_fort', 'check_fort', 'new_browser_open', 'certificate_renewal_import');
       Object.assign(w.__host.commands, {
         switch_fort: () => null,
         check_fort: ({ fort }: { fort: string }) => ({ reachable: fort !== unreachable }),
         get_local_stack_updates: () => updates,
         get_device_bridge_status: () => bridge,
+        certificate_renewal_pins: () => pins,
         desktop_prefs_get: () => ({ close_to_tray: true, tray: true, background: false }),
       });
     },
-    [stackUpdates({}), BRIDGE, down] as const,
+    [stackUpdates({}), BRIDGE, down, RENEWAL_PINS] as const,
   );
   await page.goto(CHAT_PATH);
   await h.waitForShell();
@@ -196,6 +201,42 @@ test('phones, serial ports and browsers have a frame each, beside a thin scroll 
   if (browserName === 'chromium') expect(bar).toMatchObject({ width: 8, standard: ['auto', 'auto'], track: 'rgba(0, 0, 0, 0)' });
 });
 
+test('the Forts tab imports renewal pins and opens the renewal of the open Fort', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSettings(page, 'dark');
+  await show(page, 'forts');
+  const group = dialog(page).locator('[data-group="certificate-renewal"]');
+  const issuers = group.locator('[data-renewal-issuer]');
+  await expect(group.getByRole('heading', { name: 'Certificate renewal' })).toBeVisible();
+  await expect(issuers).toHaveCount(2);
+  await expect(issuers.first()).toContainText('home-ca');
+  await expect(issuers.first().locator('[data-renewal-keys]')).toHaveText('YubiKey 1, Spare key');
+  // Only the open Fort's certificates can be renewed.
+  const renew = group.getByRole('button', { name: 'Renew CA certificates' });
+  await expect(renew).toHaveCount(1);
+  const calls = (cmd: string) => page.evaluate((c) => (window as any).__host.calls.filter((x: any) => x.cmd === c), cmd);
+  await renew.click();
+  await expect.poll(() => calls('hardware_key_open')).toEqual([{ cmd: 'hardware_key_open', args: { requestId: 'certificate-renewal' } }]);
+
+  const importPins = group.getByRole('button', { name: 'Import renewal pins' });
+  await page.evaluate(() => {
+    (window as any).__host.commands.certificate_renewal_import = () => [{ fort: 'https://home.example', issuer: 'test-ca', keys: ['Test key'], shown: true }];
+  });
+  await importPins.click();
+  await expect(issuers).toHaveCount(1);
+  await expect(issuers).toContainText('test-ca');
+  await expect(issuers).toContainText('Test key');
+
+  await page.evaluate(() => {
+    (window as any).__host.commands.certificate_renewal_import = () => {
+      throw "The request was refused: the renewal settings can't be read.";
+    };
+  });
+  await importPins.click();
+  await expect(page.locator('void-toast').filter({ hasText: "the renewal settings can't be read" })).toBeVisible();
+  await expect(issuers).toContainText('test-ca');
+});
+
 for (const scheme of ['dark', 'light'] as const) {
   test(`screenshots (${scheme})`, async ({ page }) => {
     test.skip(!SHOTS, 'SETTINGS_REVIEW_SHOTS not set');
@@ -206,6 +247,10 @@ for (const scheme of ['dark', 'light'] as const) {
       await page.waitForTimeout(400);
       await page.screenshot({ path: `${SHOTS}/settings-${value}-1440-${scheme}.png` });
     }
+    await show(page, 'forts');
+    await dialog(page).locator('[data-renewal-import]').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOTS}/settings-certificate-renewal-1440-${scheme}.png` });
     await show(page, 'general');
     await dialog(page).locator('[data-new-browser]').scrollIntoViewIfNeeded();
     await page.waitForTimeout(400);

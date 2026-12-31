@@ -143,14 +143,19 @@ func (w *Window) do(f func()) {
 // PickFolder asks the user for a folder, and calls done on the main thread: with ""
 // if they chose none. The page can't choose for them.
 func PickFolder(title string, done func(path string, err error)) {
-	Do(func() { pickFolder(title, done) })
+	Do(func() { pick(title, true, done) })
+}
+
+// PickFile is PickFolder for one file that exists.
+func PickFile(title string, done func(path string, err error)) {
+	Do(func() { pick(title, false, done) })
 }
 
 var picked func(string, error) // main thread only: one dialog at a time
 
 func startPick(done func(string, error)) bool {
 	if picked != nil {
-		done("", errors.New("a folder is being chosen already"))
+		done("", errors.New("another dialog is open already"))
 		return false
 	}
 	picked = done

@@ -103,13 +103,17 @@ func (w *Window) look() (l C.wf_look) {
 	return l
 }
 
-func pickFolder(title string, done func(string, error)) {
+func pick(title string, folder bool, done func(string, error)) {
 	if !startPick(done) {
 		return
 	}
 	c := C.CString(title)
 	defer C.free(unsafe.Pointer(c))
-	C.wf_pick_folder(c)
+	var folders C.int
+	if folder {
+		folders = 1
+	}
+	C.wf_pick(c, folders)
 }
 
 //export wfPicked

@@ -71,6 +71,9 @@ type Screen interface {
 
 var open atomic.Bool
 
+// Open: a request is on the screen.
+func Open() bool { return open.Load() }
+
 // Show shows a request and returns at once. One request at a time: another one is
 // ignored, and can be opened again afterwards.
 func Show(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID) {

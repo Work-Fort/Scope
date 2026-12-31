@@ -278,13 +278,13 @@ void wf_hide(void *window) {
 	}
 }
 
-void wf_pick_folder(const char *title) {
+void wf_pick(const char *title, int folder) {
 	@autoreleasepool {
 		NSOpenPanel *panel = [NSOpenPanel openPanel];
 		panel.message = text(title);
-		panel.canChooseFiles = NO;
-		panel.canChooseDirectories = YES;
-		panel.canCreateDirectories = YES;
+		panel.canChooseFiles = !folder;
+		panel.canChooseDirectories = folder != 0;
+		panel.canCreateDirectories = folder != 0;
 		[panel beginWithCompletionHandler:^(NSModalResponse response) {
 			wfPicked(response == NSModalResponseOK ? (char *)panel.URL.fileSystemRepresentation : NULL);
 		}];

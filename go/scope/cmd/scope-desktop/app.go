@@ -28,6 +28,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/devicebridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/downloads"
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey"
+	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey/screen"
 	"github.com/Work-Fort/Scope/go/scope/internal/host"
 	"github.com/Work-Fort/Scope/go/scope/internal/local"
 	"github.com/Work-Fort/Scope/go/scope/internal/local/apps"
@@ -187,13 +188,14 @@ func (a *app) start(launch *update.Launch) error {
 	})
 
 	// Only certificate renewals have a service. Every other hardware-key request is refused.
-	issuers := openRenewals(a.ctx, a.at.config, a.at.data, webview.Browse)
-	renewal := func(ctx context.Context) *hardwarekey.Renewal { return issuers[a.host.Address(ctx, a.host.Main())] }
-	keys, err := hardwareKeys(a.at.data, renewal, hardwarekey.NotConnected{}, showHardwareKey, showRenewal)
+	renewals := openRenewals(a.ctx, renewalOptions{Config: a.at.config, Data: a.at.data, Browse: webview.Browse,
+		Fort: func(ctx context.Context) string { return a.host.Address(ctx, a.host.Main()) }, Pick: pickRenewalPins, Busy: screen.Open})
+	keys, err := hardwareKeys(a.at.data, renewals.shown, hardwarekey.NotConnected{}, showHardwareKey, showRenewal)
 	if err != nil {
 		slog.Warn("no hardware keys", "error", err)
 	} else {
-		a.route(hardwareKeyCommands, keys)
+		a.route(hardwareKeyCommands, renewals.guard(keys))
+		a.route(renewalCommands, renewals.invoke)
 	}
 
 	var names []string
@@ -439,23 +441,29 @@ func pickFolder(ctx context.Context, _ string, args json.RawMessage) (any, error
 	if strings.TrimSpace(in.Title) == "" {
 		in.Title = "Choose a folder"
 	}
+	path, err := picked(ctx, in.Title, webview.PickFolder)
+	if err != nil {
+		return nil, fmt.Errorf("folder picker: %w", err)
+	}
+	if path == "" {
+		return nil, nil
+	}
+	return path, nil
+}
+
+// picked waits for the user's choice in a dialog of the system: "" is none.
+func picked(ctx context.Context, title string, dialog func(title string, done func(path string, err error))) (string, error) {
 	type choice struct {
 		path string
 		err  error
 	}
 	c := make(chan choice, 1)
-	webview.PickFolder(in.Title, func(path string, err error) { c <- choice{path, err} })
+	dialog(title, func(path string, err error) { c <- choice{path, err} })
 	select {
 	case got := <-c:
-		if got.err != nil {
-			return nil, fmt.Errorf("folder picker: %w", got.err)
-		}
-		if got.path == "" {
-			return nil, nil
-		}
-		return got.path, nil
+		return got.path, got.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return "", ctx.Err()
 	}
 }
 

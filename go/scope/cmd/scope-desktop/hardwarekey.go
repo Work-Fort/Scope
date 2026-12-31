@@ -8,15 +8,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
-	"log/slog"
-	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey"
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey/screen"
-	"github.com/Work-Fort/Scope/go/scope/internal/oidc"
 )
 
 // hardwareKeyCommands are all that the page can do with hardware keys: name a request,
@@ -68,54 +63,3 @@ func showHardwareKey(c *hardwarekey.Ceremony, id hardwarekey.RequestID) {
 }
 
 func showRenewal(r *hardwarekey.Renewal) { screen.ShowRenewal(screen.Native{}, r) }
-
-// renewalSettings is a file next to the app's other settings, with the issuers of CA
-// certificates and all that the app trusts about them (docs/hardware-key.md). Nothing that
-// a page or a fort sends can change it.
-const renewalSettings = "certificate-renewal.json"
-
-// renewals are the settings' issuers by the address of their fort.
-type renewals map[string]*hardwarekey.Renewal
-
-// openRenewals returns none if there are no settings, or if they aren't right. ctx ends
-// all calls.
-func openRenewals(ctx context.Context, config, data string, browse func(url string) error) renewals {
-	text, err := os.ReadFile(filepath.Join(config, renewalSettings))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	var issuers []hardwarekey.RenewalIssuer
-	if err == nil {
-		issuers, err = hardwarekey.ReadRenewalIssuers(text)
-	}
-	if err != nil {
-		slog.Warn("no certificate renewal: its settings weren't read", "error", err)
-		return nil
-	}
-	journal, err := hardwarekey.OpenFileJournal(filepath.Join(data, "hardware-key"))
-	if err != nil {
-		slog.Warn("no certificate renewal", "error", err)
-		return nil
-	}
-	all, client := renewals{}, oidc.New()
-	for _, i := range issuers {
-		if strings.HasPrefix(i.API, "http://") || strings.HasPrefix(i.IdentityIssuer, "http://") {
-			slog.Warn("the certificate renewal of a fort isn't encrypted", "fort", i.Fort)
-		}
-		api := oidc.Resource{IssuerURL: i.IdentityIssuer, ClientID: i.ClientID, RedirectURI: i.RedirectURI, Audience: i.Audience, Scopes: i.Scopes}
-		r, err := hardwarekey.NewRenewal(ctx, hardwarekey.RenewalOptions{Issuer: i, Journal: journal, Clock: hardwarekey.SystemClock,
-			Token: func(ctx context.Context) (string, error) {
-				token, err := client.ResourceToken(ctx, api, browse)
-				if err != nil {
-					slog.Warn("no sign-in for the certificate renewal", "error", err)
-				}
-				return token, err
-			}})
-		if err != nil {
-			slog.Warn("no certificate renewal", "fort", i.Fort, "error", err)
-			continue
-		}
-		all[strings.TrimRight(i.Fort, "/")] = r
-	}
-	return all
-}

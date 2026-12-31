@@ -249,16 +249,17 @@ void wf_show(GtkWidget *window) {
 	gtk_window_present_with_time(GTK_WINDOW(window), GDK_CURRENT_TIME);
 }
 
-static void folder_picked(GtkNativeDialog *dialog, int response, gpointer data) {
+static void path_picked(GtkNativeDialog *dialog, int response, gpointer data) {
 	char *path = response == GTK_RESPONSE_ACCEPT ? gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog)) : NULL;
 	wfPicked(path);
 	g_free(path);
 	g_object_unref(dialog);
 }
 
-void wf_pick_folder(const char *title) {
-	GtkFileChooserNative *dialog = gtk_file_chooser_native_new(title, NULL, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, NULL, NULL);
-	g_signal_connect(dialog, "response", G_CALLBACK(folder_picked), NULL);
+void wf_pick(const char *title, int folder) {
+	GtkFileChooserAction action = folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER : GTK_FILE_CHOOSER_ACTION_OPEN;
+	GtkFileChooserNative *dialog = gtk_file_chooser_native_new(title, NULL, action, NULL, NULL);
+	g_signal_connect(dialog, "response", G_CALLBACK(path_picked), NULL);
 	gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
 }
 
