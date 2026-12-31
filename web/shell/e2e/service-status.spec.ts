@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The Service Status page: what it says about each service's UI, and its typeface for code.
+ * The Service Status page: what it says about each service's UI, and the page's typefaces.
  *
  * Set `SCREENSHOT_DIR` to also save the page in both colour schemes.
  */
@@ -54,4 +54,20 @@ test("routes use the theme's typeface for code, which the shell brings along", a
   expect(fonts.used).toEqual([fonts.mono]);
   // A face of the page's own has loaded: it doesn't matter what the device has installed.
   await expect.poll(() => page.evaluate(() => [...document.fonts].some((f) => /^["']?JetBrains Mono["']?$/.test(f.family) && f.status === 'loaded'))).toBe(true);
+});
+
+test("text uses the theme's typeface, which the shell brings along", async ({ page }) => {
+  await open(page);
+  const fonts = await page.locator('.service-status__table').evaluate((el) => {
+    const probe = document.createElement('span');
+    probe.style.fontFamily = 'var(--void-font-sans)';
+    document.body.append(probe);
+    const sans = getComputedStyle(probe).fontFamily;
+    probe.remove();
+    return { sans, used: getComputedStyle(el).fontFamily };
+  });
+  expect(fonts.sans).toMatch(/^["']?Inter["']?,/);
+  expect(fonts.used).toBe(fonts.sans);
+  // As above: one of the page's own faces, not the device's.
+  await expect.poll(() => page.evaluate(() => [...document.fonts].some((f) => /^["']?Inter["']?$/.test(f.family) && f.status === 'loaded'))).toBe(true);
 });
