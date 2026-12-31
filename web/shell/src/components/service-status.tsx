@@ -31,6 +31,7 @@ const ServiceStatus: Component = () => {
   const params = useParams<{ fort: string }>();
   const navigate = useNavigate();
   const hostedPath = () => `/forts/${params.fort}/apps?hosted=`;
+  const hostedRunning = () => hostedServices().filter((s) => s.connected).length;
   const [mobileStatus, setMobileStatus] = createSignal<MobileServiceStatus | null>(null);
   const [oidcSession, setOidcSession] = createSignal<OidcSessionView | null>(null);
 
@@ -117,10 +118,18 @@ const ServiceStatus: Component = () => {
         </table>
       </div>
       <Show when={hostedServices().length > 0}>
-        <p class="service-status__subtitle" data-hosted-note>
-          {hostedServices().filter((s) => s.connected).length} of {hostedServices().length} hosted services running.{' '}
-          <a href={hostedPath()} onClick={(e) => { e.preventDefault(); navigate(hostedPath()); }}>See them by project</a>
-        </p>
+        <div class="service-status__hosted">
+          <p class="service-status__subtitle" data-hosted-note>
+            {hostedRunning()} of {hostedServices().length} hosted services running.{' '}
+            <a href={hostedPath()} onClick={(e) => { e.preventDefault(); navigate(hostedPath()); }}>See them by project</a>
+          </p>
+          <void-progress
+            prop:max={hostedServices().length}
+            prop:value={hostedRunning()}
+            aria-label="Hosted services running"
+            data-hosted-progress
+          />
+        </div>
       </Show>
 
       <div style="margin-top: var(--void-space-xl); padding-top: var(--void-space-lg); border-top: 1px solid var(--void-color-border);">
