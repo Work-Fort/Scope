@@ -134,8 +134,8 @@ describe('/help', () => {
     const res = await executeCommand('/HELP', '');
     expect(res).toMatchObject({ ok: true, kind: 'markdown', title: 'WorkFort commands', shareable: true });
     const body = (res as { body: string }).body;
-    expect(body).toContain('- `/help` — ');
-    expect(body).toContain('- `/armory [query]` — ');
+    expect(body).toContain('- `/help`: ');
+    expect(body).toContain('- `/armory [query]`: ');
     expect(body.match(/^- /gm)).toHaveLength(2);
   });
 });
@@ -203,8 +203,8 @@ describe('/armory', () => {
     // Installed but headless: no open route.
     expect(res.apps[3]).toMatchObject({ status: 'installed' });
     expect('openRoute' in res.apps[3]).toBe(false);
-    expect(res.markdown).toContain('**Notes** — Write things (v0.1.0 · installed)');
-    expect(res.markdown).toContain('**Future**');
+    expect(res.markdown).toContain('**Notes:** Write things (v0.1.0 · installed)');
+    expect(res.markdown).toContain('**Future:**');
     expect(res.markdown).toContain('upgrade required');
     expect(res.markdown).toContain('/forts/home/apps');
   });
@@ -902,7 +902,7 @@ describe('service command manifests', () => {
     routes[MANIFEST] = manifest([{ ...status, aliases: ['st'] }]);
     await settledList();
     const res = (await executeCommand('help', '')) as { body: string; shareable?: boolean };
-    expect(res.body).toContain('`/status [host]` (alias /st) — Show Beacon status');
+    expect(res.body).toContain('`/status [host]` (alias /st): Show Beacon status');
     expect(res.shareable).toBe(true);
   });
 });

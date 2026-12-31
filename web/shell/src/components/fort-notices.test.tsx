@@ -62,7 +62,7 @@ describe('fort notices', () => {
     mount(Settings);
     await ready();
     expect([toggle('updates').checked, toggle('usage').checked]).toEqual([false, false]);
-    expect(report('preview')!.textContent).toContain('Example values — nothing is sent while this is off.');
+    expect(report('preview')!.textContent).toContain('Example values. Nothing is sent while this is off.');
     expect(json('preview')).toBe(JSON.stringify(TELEMETRY_OFF.settings.preview, null, 2));
     expect(report('last-sent')).toBeNull();
     expect(pylon.patches).toEqual([]);
