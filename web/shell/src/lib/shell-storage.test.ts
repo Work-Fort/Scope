@@ -85,6 +85,24 @@ describe('on a loopback host', () => {
     expect(s.preferences.getPreference('scope')).toEqual({ sidebarWidths: { chat: 312 } });
   });
 
+  it('keeps the touch interface over a restart, and sets it as the settings load', async () => {
+    const attribute = () => document.documentElement.getAttribute('data-void-touch');
+    await launch();
+    let { theme } = await shell();
+    expect([theme.touchInterface(), attribute()]).toEqual([false, null]);
+    theme.applyTouchInterface(true);
+    await saved('wf-touch', 'on');
+    expect([localStorage.length, sessionStorage.getItem('wf-touch')]).toEqual([0, null]);
+
+    document.documentElement.removeAttribute('data-void-touch');
+    await launch();
+    ({ theme } = await shell());
+    expect([theme.touchInterface(), attribute()]).toEqual([true, 'on']);
+    theme.applyTouchInterface(false);
+    expect(attribute()).toBeNull();
+    await saved('wf-touch', undefined);
+  });
+
   it.each([['h12', 'h12'], ['h23', 'h23'], ['system', 'h12']] as const)('clock format %s gives %s', async (choice, shown) => {
     await launch({ hourCycle: 'h12' });
     const { clock } = await shell();

@@ -100,6 +100,8 @@ function change(key: string, value: string | null): void {
 
 /** `localStorage` is null in an Android WebView without DOM storage: the window of `sudo` requests. */
 export const shellStorage = {
+  /** Whether the app's host keeps the settings, and not the browser. */
+  onHost: (): boolean => values !== null,
   getItem(key: string): string | null {
     if (values) return values.get(key) ?? null;
     return typeof localStorage === 'undefined' ? null : (localStorage?.getItem(key) ?? null);

@@ -9,6 +9,7 @@ export type Handedness = 'left' | 'right';
 const STORAGE_KEY = 'wf-theme';
 const HANDEDNESS_KEY = 'wf-handedness';
 const TEXT_SCALE_KEY = 'wf-text-scale';
+const TOUCH_KEY = 'wf-touch';
 export const MIN_TEXT_SCALE = 0.8;
 export const MAX_TEXT_SCALE = 1.8;
 export const TEXT_SCALE_STEP = 0.05;
@@ -43,6 +44,34 @@ export function applyHandedness(next: Handedness): void {
 }
 
 export { handedness };
+
+// --- Touch interface ---
+
+/**
+ * Where the main pointer is a finger (a phone, a tablet), Voidable draws the
+ * touch sizes by itself, so the switch would change nothing.
+ */
+export const TOUCH_BY_DEFAULT_QUERY = '(pointer: coarse)';
+
+const [touchInterface, setTouchInterface] = createSyncSignal<boolean>(
+  shellStorage.onHost() && shellStorage.getItem(TOUCH_KEY) === 'on',
+);
+
+/**
+ * Voidable reads the attribute on `<html>`, so every mounted app follows it at once.
+ * Kept only in the settings of the app's host, never in the browser's storage: in a
+ * browser the choice lasts until the page is loaded again.
+ */
+export function applyTouchInterface(on: boolean, persist = true): void {
+  setTouchInterface(on);
+  if (on) document.documentElement.setAttribute('data-void-touch', 'on');
+  else document.documentElement.removeAttribute('data-void-touch');
+  if (!persist || !shellStorage.onHost()) return;
+  if (on) shellStorage.setItem(TOUCH_KEY, 'on');
+  else shellStorage.removeItem(TOUCH_KEY);
+}
+
+export { touchInterface };
 
 // --- Mobile sidebar toggle ---
 const [sidebarOpen, setSidebarOpen] = createSyncSignal(false);
@@ -108,6 +137,7 @@ export function applyTextScale(next: number, persist = true, showHud = false): v
 
 export { textScale, textScaleHudVisible };
 
-// Apply saved theme and text scale on load.
+// Apply saved theme, touch interface and text scale on load, before the shell renders.
 applyTheme(getInitialTheme(), false);
+applyTouchInterface(touchInterface(), false);
 applyTextScale(getInitialTextScale(), false, false);

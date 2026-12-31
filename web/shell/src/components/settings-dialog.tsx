@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, type Component } from 'solid-js';
+import { For, Show, createEffect, createSignal, onCleanup, type Component } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import {
   CLOCK_OPTIONS,
@@ -10,13 +10,16 @@ import {
   MAX_TEXT_SCALE,
   MIN_TEXT_SCALE,
   TEXT_SCALE_STEP,
+  TOUCH_BY_DEFAULT_QUERY,
   applyHandedness,
   applyTextScale,
   applyTheme,
+  applyTouchInterface,
   handedness,
   snapTextScale,
   textScale,
   theme,
+  touchInterface,
   type Handedness,
   type Theme,
 } from '../stores/theme';
@@ -38,6 +41,7 @@ import { AccessSettings } from '../access/pages';
 import { MenuAction, MoreActions } from '../access/parts';
 import type { OpenDeviceAccess } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
+import { watchMediaQuery } from '../lib/mobile-back';
 
 const percent = (scale: number) => Math.round(scale * 100);
 
@@ -59,6 +63,9 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
   /** The dialog is on the screen: another one that opens from now on is in front of it. */
   const [settled, setSettled] = createSignal(false);
   let dialog: HTMLElementTagNameMap['void-dialog'] | undefined;
+  const touchQuery = watchMediaQuery(TOUCH_BY_DEFAULT_QUERY, (matches) => setTouchByDefault(matches));
+  const [touchByDefault, setTouchByDefault] = createSignal(touchQuery.matches);
+  onCleanup(touchQuery.dispose);
   let tabs: HTMLElementTagNameMap['void-tabs'] | undefined;
 
   // Opening shows the tab the caller asked for (Settings… or About…). The
@@ -186,6 +193,21 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                           />
                         </div>
                       </void-row>
+                      <Show when={!touchByDefault()}>
+                        <void-row>
+                          <void-row-text>
+                            <span>Touch interface</span>
+                            <span data-void-type="caption">
+                              Makes buttons, lists and menus bigger, so they are easy to hit with a finger.
+                            </span>
+                          </void-row-text>
+                          <void-switch
+                            aria-label="Touch interface"
+                            prop:checked={touchInterface()}
+                            ref={voidOn('void-switch', 'void-change', (e) => applyTouchInterface(e.detail.checked))}
+                          />
+                        </void-row>
+                      </Show>
                       <void-row>
                         <void-row-text><span>Menu side</span></void-row-text>
                         <void-segmented-control

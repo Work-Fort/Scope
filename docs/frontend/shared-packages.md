@@ -27,6 +27,7 @@ Voidable ships framework-agnostic `void-*` custom elements in the Light DOM with
 ### Theme Syncing
 
 - Scope loads `@voidable/theme` (and the active theme CSS) globally and sets `data-theme="dark" | "light"` and `data-void-theme="<theme>"` on `<html>`.
+- **Touch interface** (Settings > General) sets `data-void-touch="on"` on `<html>`, and removes it when it is off. Voidable then draws its controls bigger in every mounted app; a remote needs no code for it.
 - **MF remotes** must **not** import `@voidable/theme` in their MF entry—they automatically inherit all `--void-*` tokens from the host shell. (Standalone `/ui/` entries served outside Scope can import `@voidable/theme` and render a standalone theme toggle when not embedded.)
 - Remotes that need reactive theme awareness in JS can observe `document.documentElement` for `data-theme` attribute mutations via `MutationObserver`.
 
