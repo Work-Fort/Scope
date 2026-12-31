@@ -122,6 +122,51 @@ describe('loaded remote tracking', () => {
     expect(mf.loadRemote).toHaveBeenCalledTimes(1);
   });
 
+  it('returns a loaded module synchronously, and only after its first async load', async () => {
+    const remotes = await load();
+    const mf = await import('@module-federation/runtime');
+    remotes.registerNewRemotes('home', [{ ...base, name: 'flow' }, { ...base, name: 'hive' }] as Services);
+    expect(remotes.loadedServiceModule('flow')).toBeUndefined();
+
+    const loading = remotes.loadServiceModule('flow');
+    expect(loading).toBeInstanceOf(Promise);
+    expect(remotes.loadedServiceModule('flow')).toBeUndefined();
+    const mod = await loading;
+    expect(mf.loadRemote).toHaveBeenCalledExactlyOnceWith('flow/index');
+
+    expect(remotes.loadedServiceModule('flow')).toBe(mod);
+    expect(remotes.loadedServiceModule('hive')).toBeUndefined();
+    expect(mf.loadRemote).toHaveBeenCalledTimes(1);
+
+    remotes.resetLoadedRemoteInfo();
+    expect(remotes.loadedServiceModule('flow')).toBeUndefined();
+  });
+
+  it('does not keep a module that failed to load or lacks an export', async () => {
+    const remotes = await load();
+    const mf = await import('@module-federation/runtime');
+    remotes.registerNewRemotes('home', [{ ...base, name: 'flow' }] as Services);
+    vi.mocked(mf.loadRemote).mockRejectedValueOnce(new Error('offline'));
+    await expect(remotes.loadServiceModule('flow')).rejects.toThrow('offline');
+    expect(remotes.loadedServiceModule('flow')).toBeUndefined();
+    vi.mocked(mf.loadRemote).mockResolvedValueOnce({ mount: () => {} });
+    await expect(remotes.loadServiceModule('flow')).rejects.toThrow('must export');
+    expect(remotes.loadedServiceModule('flow')).toBeUndefined();
+  });
+
+  it('never returns the loaded module of a service that became refused', async () => {
+    const remotes = await load();
+    const own = { ...base, name: 'flow' };
+    remotes.registerNewRemotes('home', [own] as Services);
+    const mod = await remotes.loadServiceModule('flow');
+    remotes.registerNewRemotes('home', [{ ...own, project_id: 'prj_1' }] as Services);
+    expect(remotes.loadedServiceModule('flow')).toBeUndefined();
+    await expect(remotes.loadServiceModule('flow')).rejects.toThrow('may not run in this page');
+    // Trusted again: the same code may run again.
+    remotes.registerNewRemotes('home', [own] as Services);
+    expect(remotes.loadedServiceModule('flow')).toBe(mod);
+  });
+
   it('prefers ui_hash over version as the stamp', async () => {
     const { remoteStamp } = await load();
     expect(remoteStamp({ version: 'v1', ui_hash: ' h ' })).toBe('h');
