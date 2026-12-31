@@ -67,8 +67,12 @@ for (const scheme of ['dark', 'light'] as const) {
     await expect(page).toHaveTitle('New Browser - WorkFort');
     await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
     const create = page.getByRole('button', { name: 'Create browser' });
-    await expect(create).toBeDisabled();
+    await create.click();
+    await expect(page.getByText('Add at least one website.')).toBeVisible();
+    await expect(field(page)).toBeFocused();
+    await shot(page, `new-browser-4-no-website-${scheme}`);
     await field(page).fill('shop.example');
+    await expect(page.getByText('Add at least one website.')).toHaveCount(0);
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     await field(page).fill('https://pay.example/checkout');
     await field(page).press('Enter');
@@ -76,6 +80,9 @@ for (const scheme of ['dark', 'light'] as const) {
     await expect(field(page)).toHaveValue('');
     // All of it fits the window as it opens.
     expect(await page.locator('.new-browser__body').evaluate((e) => e.scrollHeight - e.clientHeight)).toBeLessThanOrEqual(0);
+    // "Any website" keeps its distance from the tags of the choice above it.
+    const [tags, any] = await Promise.all(['.new-browser__chips', 'void-radio[value=any]'].map((s) => page.locator(s).boundingBox()));
+    expect(Math.round(any!.y - (tags!.y + tags!.height))).toBe(16);
     await page.locator('h1').click();
     await shot(page, `new-browser-1-${scheme}`);
 
@@ -104,9 +111,12 @@ for (const scheme of ['dark', 'light'] as const) {
     await page.getByRole('checkbox', { name: 'Place orders without asking' }).click();
     await page.getByRole('combobox', { name: 'How long can agents use it?' }).selectOption({ label: 'Until a date' });
     const create = page.getByRole('button', { name: 'Create browser' });
-    await expect(create).toBeDisabled();
+    await create.click();
+    await expect(page.getByText('Choose a future date.')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('[data-until] input')).toBeFocused();
+    await shot(page, `new-browser-5-no-date-${scheme}`);
     await page.locator('[data-until] input').fill('2099-01-31T18:30');
-    await expect(create).toBeEnabled();
+    await expect(page.getByText('Choose a future date.')).toHaveCount(0);
     await shot(page, `new-browser-3-any-until-${scheme}`);
     await create.click();
     expect(await created(page)).toEqual([

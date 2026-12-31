@@ -35,7 +35,9 @@ const NewBrowserWindow: Component = () => {
   const [anyWebsite, setAnyWebsite] = createSignal(false);
   const [websites, setWebsites] = createSignal<string[]>([]);
   const [typed, setTyped] = createSignal('');
-  const [refused, setRefused] = createSignal(false);
+  /** What is wrong with the websites and with the date, each shown at its field. */
+  const [websiteError, setWebsiteError] = createSignal('');
+  const [untilError, setUntilError] = createSignal('');
   const [downloads, setDownloads] = createSignal(false);
   const [orders, setOrders] = createSignal(false);
   const [term, setTerm] = createSignal<Term>('session');
@@ -43,33 +45,45 @@ const NewBrowserWindow: Component = () => {
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
 
-  /** The list with what is typed but not added yet, or null if that is no website. */
-  const withTyped = (): string[] | null => {
+  /** Adds what is typed. Returns the list, or null if that is no website. */
+  function add(): string[] | null {
     if (!typed().trim()) return websites();
     const origin = originOf(typed());
-    if (!origin) return null;
-    return websites().includes(origin) ? websites() : [...websites(), origin];
-  };
-
-  function add(): string[] | null {
-    const list = withTyped();
-    setRefused(!list);
-    if (list) {
-      setWebsites(list);
-      setTyped('');
+    if (!origin) {
+      setWebsiteError('Use an http:// or https:// URL');
+      return null;
     }
+    const list = websites().includes(origin) ? websites() : [...websites(), origin];
+    setWebsites(list);
+    setTyped('');
+    setWebsiteError('');
     return list;
   }
 
-  const ready = () =>
-    !busy() &&
-    (anyWebsite() || websites().length > 0 || typed().trim() !== '') &&
-    (term() !== 'until' || until() >= localNow());
+  /** The websites to send, or null with the reason at the field. */
+  function chosenWebsites(): string[] | null {
+    if (anyWebsite()) return [];
+    const list = add();
+    if (list && !list.length) setWebsiteError('Add at least one website.');
+    return list?.length ? list : null;
+  }
+
+  function dateIsFine(): boolean {
+    const fine = term() !== 'until' || until() > localNow();
+    setUntilError(fine ? '' : 'Choose a future date.');
+    return fine;
+  }
 
   async function create() {
-    if (!ready()) return;
-    const list = anyWebsite() ? [] : add();
-    if (!list) return;
+    if (busy()) return;
+    // Both are checked, so that everything to correct shows at once.
+    const list = chosenWebsites();
+    const dated = dateIsFine();
+    if (!list || !dated) {
+      // Also scrolls to it in a small window.
+      document.querySelector<HTMLElement>(list ? '[data-until] input' : '[data-websites] input')?.focus();
+      return;
+    }
     setBusy(true);
     setFailed(false);
     try {
@@ -100,7 +114,9 @@ const NewBrowserWindow: Component = () => {
             aria-labelledby="websites" name="websites" prop:value={anyWebsite() ? 'any' : 'listed'}
             ref={voidOn('void-radio-group', 'void-change', (e) => {
               // The fields inside send events of the same name.
-              if (e.target === e.currentTarget) setAnyWebsite(e.detail.value === 'any');
+              if (e.target !== e.currentTarget) return;
+              setAnyWebsite(e.detail.value === 'any');
+              setWebsiteError('');
             })}
           >
             <void-radio value="listed">Only these websites</void-radio>
@@ -108,8 +124,8 @@ const NewBrowserWindow: Component = () => {
               <form class="new-browser__add" novalidate onSubmit={(e) => { e.preventDefault(); add(); }}>
                 <void-input
                   aria-label="Add a website" placeholder="Add a website" inputmode="url" autocapitalize="none" autocorrect="off"
-                  spellcheck="false" autocomplete="off" prop:value={typed()} error={refused() ? 'Use an http:// or https:// URL' : ''}
-                  ref={voidOn('void-input', 'void-input', (e) => { setTyped(e.detail.value); setRefused(false); })}
+                  spellcheck="false" autocomplete="off" prop:value={typed()} error={websiteError()}
+                  ref={voidOn('void-input', 'void-input', (e) => { setTyped(e.detail.value); setWebsiteError(''); })}
                 />
                 <Button onPress={add}>Add</Button>
               </form>
@@ -147,11 +163,11 @@ const NewBrowserWindow: Component = () => {
 
         <section>
           <h2>How long can agents use it?</h2>
-          <Choice label="How long can agents use it?" value={term()} options={TERMS} onChange={(value) => setTerm(value as Term)} />
+          <Choice label="How long can agents use it?" value={term()} options={TERMS} onChange={(value) => { setTerm(value as Term); setUntilError(''); }} />
           <Show when={term() === 'until'}>
             <void-input
-              type="datetime-local" aria-label="Until a date" prop:value={until()} data-until
-              ref={voidOn('void-input', 'void-input', (e) => setUntil(e.detail.value))}
+              type="datetime-local" aria-label="Until a date" prop:value={until()} error={untilError()} data-until
+              ref={voidOn('void-input', 'void-input', (e) => { setUntil(e.detail.value); setUntilError(''); })}
             />
           </Show>
         </section>
@@ -160,7 +176,7 @@ const NewBrowserWindow: Component = () => {
       <footer class="new-browser__footer">
         <p class="new-browser__failed" role="alert">{failed() ? 'Something went wrong.' : ''}</p>
         <Button onPress={() => void closeNewBrowser()}>Cancel</Button>
-        <Button variant="filled" disabled={!ready()} onPress={() => void create()}>Create browser</Button>
+        <Button variant="filled" disabled={busy()} onPress={() => void create()}>Create browser</Button>
       </footer>
     </main>
   );

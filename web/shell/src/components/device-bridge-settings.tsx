@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onSettled, type Component } from 'solid-js';
 import { Button } from '../access/parts';
-import { isSerial, knowsHolder, loadAgents, phoneCaption, sharesLocally } from '../lib/lending';
+import { isBrowser, isSerial, knowsHolder, loadAgents, phoneCaption, sharesLocally } from '../lib/lending';
 import {
   DEVICE_BRIDGE_REQUEST_EVENT,
   DEVICE_BRIDGE_STATUS_EVENT,
@@ -46,7 +46,7 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
 
 /**
  * Settings > General (desktop only): the device bridge kill-switch and the
- * attached USB phones and serial ports, each with who is using it, Disconnect
+ * attached USB phones, serial ports and browsers for agents, each with who is using it, Disconnect
  * while someone is, and under it the agents and teams that may use it. Hidden in the browser, on Android and in
  * an app without the bridge. `open`: Settings is showing.
  */
@@ -210,19 +210,25 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
                 </void-row-text>
               </void-row>
             </Show>
-            <For each={s().devices.filter((d) => !isSerial(d))} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
+            <For each={s().devices.filter((d) => !isSerial(d) && !isBrowser(d))} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
             <Show when={s().devices.some(isSerial)}>
               <void-row data-device-bridge-serial>
                 <h3 class="device-bridge__heading">Serial ports</h3>
               </void-row>
               <For each={s().devices.filter(isSerial)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
             </Show>
-            <Show when={hostHas(OPEN_NEW_BROWSER)}>
-              <void-row data-new-browser>
-                <void-actions>
-                  <Button size="sm" onPress={() => void newBrowser()}>New browser</Button>
-                </void-actions>
+            <Show when={hostHas(OPEN_NEW_BROWSER) || s().devices.some(isBrowser)}>
+              <void-row data-device-bridge-browsers>
+                <h3 class="device-bridge__heading">Browsers for agents</h3>
               </void-row>
+              <For each={s().devices.filter(isBrowser)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
+              <Show when={hostHas(OPEN_NEW_BROWSER)}>
+                <void-row data-new-browser>
+                  <void-actions>
+                    <Button onPress={() => void newBrowser()}>New browser</Button>
+                  </void-actions>
+                </void-row>
+              </Show>
             </Show>
           </Show>
         </>

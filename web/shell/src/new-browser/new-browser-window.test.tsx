@@ -21,6 +21,8 @@ const button = (name: string) =>
   [...document.querySelectorAll<HTMLElement & { disabled: boolean }>('void-button')].find((b) => b.textContent!.trim() === name)!;
 const press = (name: string) => send(button(name), 'void-click');
 const type = (value: string) => send(one('[data-websites] void-input'), 'void-input', { value });
+const errorAt = (selector: string) => one<HTMLElement & { error: string }>(selector).error;
+const websiteError = () => errorAt('[data-websites] void-input');
 const chips = () => [...document.querySelectorAll('[data-website]')].map((c) => c.getAttribute('data-website'));
 const choose = async (value: string) => {
   one(`void-radio[value=${value}]`).click();
@@ -56,8 +58,25 @@ describe('NewBrowserWindow', () => {
     for (const box of document.querySelectorAll<HTMLElement & { checked: boolean }>('void-checkbox')) expect(box.checked).toBe(false);
     expect(one<HTMLSelectElement>('void-select select').value).toBe('session');
     expect(one('[data-until]')).toBeNull();
-    expect(button('Create browser').disabled).toBe(true);
+    expect(websiteError()).toBe('');
+    expect(button('Create browser').disabled).toBe(false);
     await press('Create browser');
+    expect(app.createBrowser).not.toHaveBeenCalled();
+    expect(websiteError()).toBe('Add at least one website.');
+  });
+
+  it('keeps asking for a website until one is typed, or any will do', async () => {
+    await press('Create browser');
+    await press('Add');
+    expect(websiteError()).toBe('Add at least one website.');
+    await type('s');
+    expect(websiteError()).toBe('');
+    await type('');
+    await press('Create browser');
+    expect(websiteError()).toBe('Add at least one website.');
+    await choose('any');
+    await choose('listed');
+    expect(websiteError()).toBe('');
     expect(app.createBrowser).not.toHaveBeenCalled();
   });
 
@@ -79,8 +98,7 @@ describe('NewBrowserWindow', () => {
     await type('file:///etc/passwd');
     await press('Create browser');
     expect(chips()).toEqual([]);
-    expect(one('[data-websites] void-input').getAttribute('error') ?? one<HTMLElement & { error: string }>('[data-websites] void-input').error)
-      .toBe('Use an http:// or https:// URL');
+    expect(websiteError()).toBe('Use an http:// or https:// URL');
     expect(app.createBrowser).not.toHaveBeenCalled();
   });
 
@@ -111,14 +129,30 @@ describe('NewBrowserWindow', () => {
     await choose('any');
     await term('until');
     expect(one('[data-until]')).not.toBeNull();
-    expect(button('Create browser').disabled).toBe(true);
+    expect(errorAt('[data-until]')).toBe('');
+    await press('Create browser');
+    expect(errorAt('[data-until]')).toBe('Choose a future date.');
     await until('2020-01-01T10:00');
-    expect(button('Create browser').disabled).toBe(true);
+    expect(errorAt('[data-until]')).toBe('');
+    await press('Create browser');
+    expect(errorAt('[data-until]')).toBe('Choose a future date.');
+    await term('session');
+    await term('until');
+    expect(errorAt('[data-until]')).toBe('');
+    expect(app.createBrowser).not.toHaveBeenCalled();
     await until('2099-01-31T18:30');
     await press('Create browser');
     expect(app.createBrowser.mock.calls[0][0]).toMatchObject({ term: 'until', until: '2099-01-31T18:30' });
     await term('session');
     expect(one('[data-until]')).toBeNull();
+  });
+
+  it('shows everything there is to correct at once', async () => {
+    await term('until');
+    await press('Create browser');
+    expect(websiteError()).toBe('Add at least one website.');
+    expect(errorAt('[data-until]')).toBe('Choose a future date.');
+    expect(app.createBrowser).not.toHaveBeenCalled();
   });
 
   it('says so when the app refuses, and can try again', async () => {
