@@ -297,6 +297,18 @@ void wf_set_title(void *window, const char *title) {
 	}
 }
 
+void wf_resize(void *window, int width, int height) {
+	@autoreleasepool {
+		NSWindow *w = ((__bridge WFWindow *)window).window;
+		if (w.zoomed || (w.styleMask & NSWindowStyleMaskFullScreen))
+			return;
+		// The top edge stays: AppKit counts from the bottom.
+		NSRect old = w.frame, now = [w frameRectForContentRect:NSMakeRect(0, 0, width, height)];
+		now.origin = NSMakePoint(old.origin.x, NSMaxY(old) - now.size.height);
+		[w setFrame:[w constrainFrameRect:now toScreen:w.screen] display:YES];
+	}
+}
+
 void wf_reload(void *window) {
 	@autoreleasepool {
 		[((__bridge WFWindow *)window).view reload];

@@ -21,9 +21,12 @@ enum class ConnectionMode {
     OFF;
 
     companion object {
-        /** [pushed]: wakes cover chat and sudo requests of the fort whose streams the service has. */
-        fun of(pushed: Boolean, open: Boolean): ConnectionMode = when {
-            !pushed -> ALWAYS
+        /**
+         * [pushed]: wakes cover chat and sudo requests of the fort whose streams the service has.
+         * [directOnly]: the user wants no pushes, so the connection has to stay.
+         */
+        fun of(pushed: Boolean, open: Boolean, directOnly: Boolean): ConnectionMode = when {
+            directOnly || !pushed -> ALWAYS
             open -> WHILE_OPEN
             else -> OFF
         }
@@ -32,7 +35,7 @@ enum class ConnectionMode {
 
 /**
  * Chooses the [ConnectionMode] and changes to it when the app is opened or left, and when a grant
- * for pushes comes or goes. Builds without push always have [ConnectionMode.ALWAYS].
+ * for pushes comes or goes, or the user turns pushes off or on. Builds without push always have [ConnectionMode.ALWAYS].
  */
 object NotificationConnection {
     private const val TAG = "NotificationConnection"
@@ -46,7 +49,10 @@ object NotificationConnection {
     /** Whether one of the app's windows is visible, or was a moment ago. */
     @Volatile private var open = false
 
-    fun mode(): ConnectionMode = ConnectionMode.of(StorePush.covered(), open)
+    fun mode(): ConnectionMode = ConnectionMode.of(StorePush.covered(), open, directOnly())
+
+    private fun directOnly(): Boolean =
+        WorkFortApp.instance?.let { NotificationPreferencesStore(it).load().directNotifications } ?: false
 
     fun watch(app: Application) {
         if (!StorePush.AVAILABLE) return

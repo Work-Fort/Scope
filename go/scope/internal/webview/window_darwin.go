@@ -63,6 +63,10 @@ func (w *Window) setTitle(title string) {
 	C.wf_set_title(w.native.window, c)
 }
 
+func (w *Window) resize(width, height int) {
+	C.wf_resize(w.native.window, C.int(width), C.int(height))
+}
+
 func (w *Window) reload() { C.wf_reload(w.native.window) }
 
 func (w *Window) status() Status { return statusOf(C.wf_status(w.native.window)) }

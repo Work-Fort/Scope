@@ -6,6 +6,7 @@ import { SCOPE_VERSION, SHELL_LIBRARIES, SHELL_LIBRARY_NAMES } from '../lib/vers
 import { fortName } from '../stores/services';
 import { fortServices } from '../lib/hosted-services';
 import { voidOn } from '../lib/void-events';
+import SettingsGroup from './settings-group';
 import AndroidUpdateSettings from './android-update-settings';
 import AppUpdateSettings from './app-update-settings';
 
@@ -80,7 +81,7 @@ const Build: Component<{ info: { version?: string; ui_hash?: string }; kind: str
 export function diagnosticsText(logFile?: string | null): string {
   const lines = [
     'WorkFort diagnostics',
-    `Scope: ${SCOPE_VERSION}`,
+    `WorkFort: ${SCOPE_VERSION}`,
     `Runtime: ${currentRuntime()}`,
     `Fort: ${fortName() || NONE}`,
     ...(logFile ? [`Log file: ${logFile}`] : []),
@@ -104,7 +105,7 @@ export function diagnosticsText(logFile?: string | null): string {
   return lines.join('\n');
 }
 
-/** Settings > About: Scope's build, shell libraries and connected services' UIs. */
+/** Settings > About: WorkFort's build, shell libraries and connected services' UIs. */
 const AboutSettings: Component = () => {
   const [feedback, setFeedback] = createSignal<'' | 'copied' | 'failed'>('');
   const [logFile, setLogFile] = createSignal<string | null>(null);
@@ -138,8 +139,7 @@ const AboutSettings: Component = () => {
       <AppUpdateSettings />
       <AndroidUpdateSettings />
 
-      <section class="about-settings__group" aria-labelledby="about-workfort">
-        <h3 class="about-settings__heading" id="about-workfort">WorkFort</h3>
+      <SettingsGroup label="WorkFort" heading>
         <void-rows>
           <void-row>
             <void-row-text><span>Version</span></void-row-text>
@@ -174,13 +174,12 @@ const AboutSettings: Component = () => {
             )}
           </For>
         </void-rows>
-      </section>
+      </SettingsGroup>
 
-      <section class="about-settings__group" aria-labelledby="about-services">
-        <h3 class="about-settings__heading" id="about-services">Connected services</h3>
+      <SettingsGroup label="Connected services" heading>
         <Show
           when={fortServices().length > 0}
-          fallback={<p class="about-settings__empty" data-about="no-services">No services connected.</p>}
+          fallback={<void-rows><void-row data-about="no-services">No services connected.</void-row></void-rows>}
         >
           <void-rows>
             <For each={fortServices()} keyed={(s: ServiceInfo) => s.name}>
@@ -207,25 +206,17 @@ const AboutSettings: Component = () => {
                         </span>
                       </Show>
                     </void-row-text>
-                    <void-badge
-                      size="sm"
-                      color={LOAD_COLORS[state()]}
-                      variant={LOAD_COLORS[state()] === 'default' ? 'outline' : 'filled'}
-                      data-about="load-state"
-                    >
-                      {LOAD_LABELS[state()]}
-                    </void-badge>
+                    <void-state color={LOAD_COLORS[state()]} data-about="load-state">{LOAD_LABELS[state()]}</void-state>
                   </void-row>
                 );
               }}
             </For>
           </void-rows>
         </Show>
-      </section>
+      </SettingsGroup>
 
-      <div class="about-settings__actions">
+      <div class="settings-actions">
         <void-button
-          size="sm"
           variant="outline"
           data-about="copy"
           ref={voidOn('void-button', 'void-click', () => void copyDiagnostics())}

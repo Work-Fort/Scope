@@ -10,9 +10,16 @@ import java.io.File
 class NotificationConnectionTest {
     @Test
     fun `a covered fort needs no lasting service, and any other keeps it`() {
-        assertEquals(ConnectionMode.OFF, ConnectionMode.of(pushed = true, open = false))
-        assertEquals(ConnectionMode.WHILE_OPEN, ConnectionMode.of(pushed = true, open = true))
-        for (open in listOf(true, false)) assertEquals(ConnectionMode.ALWAYS, ConnectionMode.of(pushed = false, open = open))
+        assertEquals(ConnectionMode.OFF, ConnectionMode.of(pushed = true, open = false, directOnly = false))
+        assertEquals(ConnectionMode.WHILE_OPEN, ConnectionMode.of(pushed = true, open = true, directOnly = false))
+        for (open in listOf(true, false)) assertEquals(ConnectionMode.ALWAYS, ConnectionMode.of(pushed = false, open = open, directOnly = false))
+    }
+
+    @Test
+    fun `a user who wants no pushes always keeps the connection`() {
+        for (pushed in listOf(true, false)) for (open in listOf(true, false)) {
+            assertEquals(ConnectionMode.ALWAYS, ConnectionMode.of(pushed, open, directOnly = true))
+        }
     }
 
     /** What each build answers is in its own source: the unit tests run with one of them only. */

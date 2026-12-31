@@ -1,0 +1,100 @@
+/* This window's text is 16px, and its buttons are 40px high. */
+:root[data-void-theme] {
+  font-size: 100%;
+  --void-font-size: 1rem;
+}
+
+.browser-request {
+  --void-button-height: 2.5rem;
+
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.browser-request__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Its height is what the window is made to fit. */
+.browser-request__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-6, 1.5rem);
+  padding: var(--void-space-6, 1.5rem);
+}
+
+.browser-request h1 {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3, 0.75rem);
+  margin: 0;
+  font-size: var(--void-text-xl);
+  font-weight: var(--void-weight-semibold, 600);
+  outline: none; /* it has the focus only to be read out */
+}
+
+.browser-request p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.browser-request p.browser-request__lead {
+  margin-top: var(--void-space-3, 0.75rem);
+}
+
+.browser-request__lead,
+.browser-request__note {
+  color: var(--void-color-text-secondary);
+}
+
+.browser-request__address {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1, 0.25rem);
+  padding: var(--void-space-4, 1rem);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md);
+  background: var(--void-color-surface);
+}
+
+.browser-request__website {
+  font-size: var(--void-text-md);
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.browser-request__url {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-sm);
+  color: var(--void-color-text-secondary);
+  /* JetBrains Mono draws some pairs as one sign, such as the // in https://. */
+  font-variant-ligatures: none;
+}
+
+.browser-request__warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--void-space-3, 0.75rem);
+}
+
+.browser-request__warning > svg {
+  flex-shrink: 0;
+  color: var(--void-color-warning);
+}
+
+.browser-request__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--void-space-2, 0.5rem);
+  padding: var(--void-space-4, 1rem) var(--void-space-6, 1.5rem);
+  border-top: 1px solid var(--void-color-border);
+}
+
+.browser-request__failed {
+  flex: 1;
+  color: var(--void-color-error);
+}

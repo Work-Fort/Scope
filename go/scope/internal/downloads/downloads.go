@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package downloads saves files the user clicks in the desktop app. Each goes from
-// the signed https address of the storage straight to the Downloads folder: no byte
+// the signed address of the storage straight to the Downloads folder: no byte
 // passes the loopback server, the page or a WorkFort service, and the storage gets
-// no token or cookie.
+// no token or cookie. The address is on https, or on plain http if the fort itself is.
 //
 // Running and recently ended downloads are kept in memory. Every change sends the
 // whole list as Event; its revision lets the shell drop a list that is older than
@@ -50,9 +50,12 @@ var Commands = []string{
 
 // Options are what the package needs from the app. Link is required.
 type Options struct {
-	// Link finds the signed https address for an attachment's page-relative path. It
+	// Link finds the signed address for an attachment's page-relative path. It
 	// is asked again for every resumed connection.
 	Link func(ctx context.Context, path string) (string, error)
+	// PlainHTTP says whether the attachment at that path belongs to a fort that is on
+	// plain http itself: then its storage may be, too. nil: https only.
+	PlainHTTP func(ctx context.Context, path string) bool
 	// Transport reaches the storage; it decides which certificates are trusted. nil:
 	// http.DefaultTransport.
 	Transport http.RoundTripper
@@ -116,10 +119,9 @@ type item struct {
 
 // Downloads is the app's downloads.
 type Downloads struct {
-	opts   Options
-	client *http.Client
-	swept  sync.Once
-	stop   func() // ends the launcher entry's connection
+	opts  Options
+	swept sync.Once
+	stop  func() // ends the launcher entry's connection
 
 	mu       sync.Mutex
 	revision uint64
@@ -136,7 +138,7 @@ type Downloads struct {
 
 // New needs no start. Close ends it.
 func New(opts Options) *Downloads {
-	d := &Downloads{opts: opts, client: newClient(opts.Transport), stop: func() {}}
+	d := &Downloads{opts: opts, stop: func() {}}
 	if d.opts.Emit == nil {
 		d.opts.Emit = func(string, any) {}
 	}
@@ -276,7 +278,8 @@ func (d *Downloads) save(ctx context.Context, id uint64, src source) (string, *s
 		}
 	})
 	t := &transfer{
-		client: d.client, link: d.opts.Link, path: src.path, filename: src.filename, dir: dir, retry: d.opts.Retry,
+		transport: d.opts.Transport, link: d.opts.Link, plainHTTP: d.opts.PlainHTTP,
+		path: src.path, filename: src.filename, dir: dir, retry: d.opts.Retry,
 		named: func(name string) { d.change(id, func(v *Download) { v.Name = &name }) },
 		progress: func(p progress) {
 			d.change(id, func(v *Download) { v.Downloaded, v.Total, v.BytesPerSec = p.downloaded, p.total, p.speed })

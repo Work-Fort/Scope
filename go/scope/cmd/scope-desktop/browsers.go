@@ -34,10 +34,13 @@ import (
 // The owner's side, which decides what is blocked and approves files, is isolated and
 // the methods of tabs. None of it may become a command of the main page: every
 // service's interface can call those. The user makes a grant in a window of its own
-// (newbrowser.go). The one exception is removeBrowser, as it only takes away.
+// (newbrowser.go), and decides what is blocked in another (browserrequest.go). The one
+// exception is removeBrowser, as it only takes away.
 type browsers struct {
 	isolated *browserbridge.Manager // nil when its grants can't be read
 	tabs     *sharedTabs
+	// changed: what waits for the user (waiting) may be another. Set it with onChange.
+	changed func()
 }
 
 const (
@@ -60,14 +63,16 @@ const (
 
 // newBrowsers starts no browser. lessee names who has a device, for the user.
 func newBrowsers(ctx context.Context, data string, launcher browserbridge.Launcher, lessee func(localID string) string) *browsers {
-	b := &browsers{tabs: newSharedTabs(filepath.Join(data, generationsFile), lessee)}
+	b := &browsers{tabs: newSharedTabs(filepath.Join(data, generationsFile), lessee), changed: func() {}}
 	var err error
 	b.isolated, err = browserbridge.New(ctx, browserbridge.Options{
 		Launcher: launcher, Storage: browserbridge.GrantFile{Path: filepath.Join(data, grantsFile)},
 		// Never the address: it is for the user only.
-		OnBlocked: func(grant string, b browserbridge.Blocked) {
-			slog.Info("a browser waits for the user's decision", "grant", grant, "kind", b.Kind)
+		OnBlocked: func(grant string, step browserbridge.Blocked) {
+			slog.Info("a browser waits for the user's decision", "grant", grant, "kind", step.Kind)
+			b.changed()
 		},
+		OnUnblocked: func(string) { b.changed() },
 	})
 	if err != nil {
 		slog.Warn("no isolated browsers", "error", err)
@@ -203,6 +208,7 @@ func (b *browsers) attach(ctx context.Context, grant string) (*browserbridge.Ses
 		}
 		s, err := b.isolated.Attach(ctx, grant, "")
 		if !errors.Is(err, browserbridge.ErrLive) {
+			b.changed() // its first page may lead to another website
 			return s, err
 		}
 		select {

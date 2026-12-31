@@ -138,6 +138,8 @@ class WorkFortJsBridge(private val activity: MainActivity) {
                     SharkfinNotificationService.streamStatus.forEach { (name, connected) -> put(name, connected) }
                 },
             )
+            put("pushAvailable", StorePush.AVAILABLE)
+            put("directNotifications", currentPrefs.directNotifications)
             put("pushDisconnecting", StorePush.disconnecting())
             // Whether notifications come only while the app is open or connected, by fort.
             put("persistent", SharkfinNotificationService.mode == ConnectionMode.ALWAYS)
@@ -163,8 +165,13 @@ class WorkFortJsBridge(private val activity: MainActivity) {
 
     fun setNotificationPreferences(json: String): String {
         val store = NotificationPreferencesStore(activity)
-        store.updateFromJson(json)
+        val before = store.load()
+        val now = store.updateFromJson(json)
         SharkfinNotificationService.refreshStatus(activity)
+        if (now.directNotifications != before.directNotifications) {
+            StorePush.directChanged()
+            NotificationConnection.update(activity)
+        }
         return store.toJson()
     }
 

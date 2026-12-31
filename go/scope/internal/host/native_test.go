@@ -16,7 +16,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
 	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
 )
 
@@ -113,6 +112,25 @@ func TestNotificationAccounts(t *testing.T) {
 		second.Fort != "two" || second.Main || second.Server != two.URL+"/sf" || second.Session == "" {
 		t.Error("wrong accounts")
 	}
+	// What Android asks before it saves a file over plain http.
+	if !first.PlainHTTP || !second.PlainHTTP {
+		t.Error("the forts are on plain http")
+	}
+	moved, err := a.db.OIDCSession(ctx, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secure := *moved
+	secure.PylonURL = "https://fort.example"
+	if err := a.db.UpsertOIDCSession(ctx, secure); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := a.NotificationAccounts(ctx); err != nil || len(now) != 2 || !now[0].PlainHTTP || now[1].PlainHTTP {
+		t.Errorf("a fort on https whose service is on plain http: %v", err)
+	}
+	if err := a.db.UpsertOIDCSession(ctx, *moved); err != nil {
+		t.Fatal(err)
+	}
 	if s := fmt.Sprintf("%v %+v %#v", all, second, second); strings.Contains(s, second.Session) {
 		t.Error("printing it shows a token")
 	}
@@ -164,30 +182,11 @@ func TestOwnStreams(t *testing.T) {
 	a.signIn(f, "default")
 	a.want(200, "/api/services") // the services are known
 
-	dial, host := a.addr()
-	h := a.header()
-	h.Del(loopback.TokenHeader)
-	h.Set("Host", host)
-	d := websocket.Dialer{Subprotocols: []string{loopback.Protocol, loopback.TokenProtocol + a.boot.Token}, HandshakeTimeout: 10 * time.Second}
-	shell, _, err := d.Dial("ws://"+dial+"/ws/shell", h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer shell.Close()
-	shell.SetReadDeadline(time.Now().Add(15 * time.Second))
+	shell := a.live("default")
 	hear := func(kind, part string) {
 		t.Helper()
-		for {
-			_, b, err := shell.ReadMessage()
-			if err != nil {
-				t.Fatalf("waiting for %s: %v", kind, err)
-			}
-			if strings.Contains(string(b), `"type":"`+kind+`"`) {
-				if !strings.Contains(string(b), part) {
-					t.Errorf("%s: %s", kind, b)
-				}
-				return
-			}
+		if s := a.hear(shell, kind); !strings.Contains(s, part) {
+			t.Errorf("%s: %s", kind, s)
 		}
 	}
 	frame := []byte(`{"id":"800","channel":"ops","title":"Türe 🚪","urgency":"critical","sent_at":"2026-12-28T05:00:00Z"}`)
@@ -219,9 +218,16 @@ func TestDownloadLink(t *testing.T) {
 	if err != nil || got != "https://storage.example/f?sig=1" {
 		t.Errorf("a redirect to the storage: %q %v", got, err)
 	}
+	// The test fort is on plain HTTP, and so are its files.
+	got, err = a.DownloadLink(ctx, "/forts/default/api/sharkfin/media/a/b?exp=1&sig=abc")
+	if err != nil || got != f.URL+"/sf/media/a/b?exp=1&sig=abc" {
+		t.Errorf("a signed file of a fort on plain HTTP: %q %v", got, err)
+	}
+	if !a.PlainHTTPFile(ctx, "/forts/default/api/sharkfin/media/a/b?exp=1&sig=abc") || a.PlainHTTPFile(ctx, "/forts/other/api/sharkfin/f") {
+		t.Error("plain HTTP is for the files of a fort on plain HTTP")
+	}
 	for _, path := range []string{
-		"/forts/default/api/sharkfin/api/v1/messages",         // no redirect: Go doesn't pass files on
-		"/forts/default/api/sharkfin/media/a/b?exp=1&sig=abc", // the test fort is on plain HTTP
+		"/forts/default/api/sharkfin/api/v1/messages", // no redirect: Go doesn't pass files on
 		"/forts/default/api/auth/x", "/forts/default/api/unknown/x", "/forts/default/api/sharkfin/../x",
 		"/forts/default/ws/sharkfin/x", "/api/session", "https://elsewhere.example/forts/default/api/sharkfin/x", "", "%",
 	} {

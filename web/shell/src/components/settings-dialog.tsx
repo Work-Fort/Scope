@@ -23,6 +23,7 @@ import {
 import ThemeSettings from './theme-settings';
 import AboutSettings from './about-settings';
 import CriticalAlertSettings from './critical-alert-settings';
+import DirectNotificationSettings from './direct-notification-settings';
 import NotificationScheduleSettings from './notification-schedule-settings';
 import NotificationSoundSettings from './notification-sound-settings';
 import TraySettings from './tray-settings';
@@ -32,6 +33,7 @@ import { CloudAccountSettings } from './cloud-account-deletion';
 import LocalStackSettings from './local-stack-settings';
 import { localStack } from '../stores/local-stack';
 import FortSettings from './fort-settings';
+import SettingsGroup from './settings-group';
 import { AccessSettings } from '../access/pages';
 import { voidOn } from '../lib/void-events';
 
@@ -79,135 +81,142 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
       >
         <void-dialog-title>Settings</void-dialog-title>
         <void-dialog-body>
-          <void-tabs
-            prop:value={tab()}
-            ref={[
-              (el) => (tabs = el),
-              voidOn('void-tabs', 'void-change', (e) => {
-                // Controls inside the panels fire void-change too, and it bubbles.
-                if (e.target === e.currentTarget) setTab(e.detail.value);
-              }),
-            ]}
-          >
-            <void-tabs-list>
-              <void-tabs-trigger value="general">General</void-tabs-trigger>
-              <void-tabs-trigger value="forts" data-settings-tab="forts">Forts</void-tabs-trigger>
-              <void-tabs-trigger value="notifications">Notifications</void-tabs-trigger>
-              <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
-              <void-tabs-trigger value="access">Access</void-tabs-trigger>
-              <Show when={localStack().updates?.initialized}>
-                <void-tabs-trigger value="local" data-settings-tab="local">Local WorkFort</void-tabs-trigger>
-              </Show>
-              <void-tabs-trigger value="about">About</void-tabs-trigger>
-            </void-tabs-list>
-            <void-tabs-content value="general">
-              <div class="settings-panel">
-                <void-rows>
-                  <void-row>
-                    <void-row-text><span>Colour scheme</span></void-row-text>
-                    <void-segmented-control
-                      aria-label="Colour scheme"
-                      prop:value={theme()}
-                      ref={voidOn('void-segmented-control', 'void-change', (e) => applyTheme(e.detail.value as Theme))}
-                    >
-                      <void-segmented-control-item value="light">Light</void-segmented-control-item>
-                      <void-segmented-control-item value="dark">Dark</void-segmented-control-item>
-                    </void-segmented-control>
-                  </void-row>
-                  <void-row>
-                    <void-row-text><span>Clock format</span></void-row-text>
-                    <void-segmented-control
-                      aria-label="Clock format"
-                      prop:value={clockPreference()}
-                      ref={voidOn('void-segmented-control', 'void-change', (e) =>
-                        setClockPreference(e.detail.value as ClockPreference))}
-                    >
-                      <For each={CLOCK_OPTIONS}>
-                        {(o) => (
-                          <void-segmented-control-item value={o.value}>{o.label}</void-segmented-control-item>
-                        )}
-                      </For>
-                    </void-segmented-control>
-                  </void-row>
-                  <void-row>
-                    <void-row-text><span>Text zoom</span></void-row-text>
-                    <void-number-input
-                      label="Text zoom"
-                      unit="%"
-                      prop:min={percent(MIN_TEXT_SCALE)}
-                      prop:max={percent(MAX_TEXT_SCALE)}
-                      prop:step={percent(TEXT_SCALE_STEP)}
-                      prop:value={percent(textScale())}
-                      ref={voidOn('void-number-input', 'void-change', handleTextSize)}
-                    />
-                  </void-row>
-                  <void-row>
-                    <void-row-text><span>Menu side</span></void-row-text>
-                    <void-segmented-control
-                      aria-label="Menu side"
-                      prop:value={handedness()}
-                      ref={voidOn('void-segmented-control', 'void-change', (e) =>
-                        applyHandedness(e.detail.value as Handedness))}
-                    >
-                      <void-segmented-control-item value="left">Left</void-segmented-control-item>
-                      <void-segmented-control-item value="right">Right</void-segmented-control-item>
-                    </void-segmented-control>
-                  </void-row>
-                  <TraySettings />
+          <div class="settings-tabs">
+            <void-tabs
+              prop:value={tab()}
+              ref={[
+                (el) => (tabs = el),
+                voidOn('void-tabs', 'void-change', (e) => {
+                  // Controls inside the panels fire void-change too, and it bubbles.
+                  if (e.target === e.currentTarget) setTab(e.detail.value);
+                }),
+              ]}
+            >
+              <void-tabs-list>
+                <void-tabs-trigger value="general">General</void-tabs-trigger>
+                <void-tabs-trigger value="forts" data-settings-tab="forts">Forts</void-tabs-trigger>
+                <void-tabs-trigger value="notifications">Notifications</void-tabs-trigger>
+                <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
+                <void-tabs-trigger value="access">Access</void-tabs-trigger>
+                <Show when={localStack().updates?.initialized}>
+                  <void-tabs-trigger value="local" data-settings-tab="local">Local WorkFort</void-tabs-trigger>
+                </Show>
+                <void-tabs-trigger value="about">About</void-tabs-trigger>
+              </void-tabs-list>
+              <void-tabs-content value="general">
+                <div class="settings-panel">
+                  <SettingsGroup label="General">
+                    <void-rows>
+                      <void-row>
+                        <void-row-text><span>Color scheme</span></void-row-text>
+                        <void-segmented-control
+                          aria-label="Color scheme"
+                          prop:value={theme()}
+                          ref={voidOn('void-segmented-control', 'void-change', (e) => applyTheme(e.detail.value as Theme))}
+                        >
+                          <void-segmented-control-item value="light">Light</void-segmented-control-item>
+                          <void-segmented-control-item value="dark">Dark</void-segmented-control-item>
+                        </void-segmented-control>
+                      </void-row>
+                      <void-row>
+                        <void-row-text><span>Clock format</span></void-row-text>
+                        <void-segmented-control
+                          aria-label="Clock format"
+                          prop:value={clockPreference()}
+                          ref={voidOn('void-segmented-control', 'void-change', (e) =>
+                            setClockPreference(e.detail.value as ClockPreference))}
+                        >
+                          <For each={CLOCK_OPTIONS}>
+                            {(o) => (
+                              <void-segmented-control-item value={o.value}>{o.label}</void-segmented-control-item>
+                            )}
+                          </For>
+                        </void-segmented-control>
+                      </void-row>
+                      <void-row>
+                        <void-row-text><span>Text zoom</span></void-row-text>
+                        <div class="settings-number">
+                          <void-number-input
+                            label="Text zoom"
+                            unit="%"
+                            prop:min={percent(MIN_TEXT_SCALE)}
+                            prop:max={percent(MAX_TEXT_SCALE)}
+                            prop:step={percent(TEXT_SCALE_STEP)}
+                            prop:value={percent(textScale())}
+                            ref={voidOn('void-number-input', 'void-change', handleTextSize)}
+                          />
+                        </div>
+                      </void-row>
+                      <void-row>
+                        <void-row-text><span>Menu side</span></void-row-text>
+                        <void-segmented-control
+                          aria-label="Menu side"
+                          prop:value={handedness()}
+                          ref={voidOn('void-segmented-control', 'void-change', (e) =>
+                            applyHandedness(e.detail.value as Handedness))}
+                        >
+                          <void-segmented-control-item value="left">Left</void-segmented-control-item>
+                          <void-segmented-control-item value="right">Right</void-segmented-control-item>
+                        </void-segmented-control>
+                      </void-row>
+                      <TraySettings />
+                    </void-rows>
+                  </SettingsGroup>
                   <DeviceBridgeSettings open={props.open} />
                   <SudoDeviceSettings open={props.open} />
                   <CloudAccountSettings />
-                </void-rows>
-              </div>
-            </void-tabs-content>
-            <void-tabs-content value="forts">
-              <div class="settings-panel">
-                <Show when={tab() === 'forts' && props.open}>
-                  <FortSettings />
-                </Show>
-              </div>
-            </void-tabs-content>
-            <void-tabs-content value="notifications">
-              <div class="settings-panel">
-                <Show when={tab() === 'notifications'}>
-                  <NotificationScheduleSettings />
-                  <CriticalAlertSettings />
-                  <NotificationSoundSettings />
-                </Show>
-              </div>
-            </void-tabs-content>
-            <void-tabs-content value="theme">
-              <div class="settings-panel">
-                {/* Built when first shown: a dozen live controls the General tab does not need. */}
-                <Show when={tab() === 'theme'}>
-                  <ThemeSettings />
-                </Show>
-              </div>
-            </void-tabs-content>
-            <void-tabs-content value="access">
-              <div class="settings-panel">
-                <Show when={tab() === 'access'}>
-                  <AccessSettings onLeave={props.onClose} />
-                </Show>
-              </div>
-            </void-tabs-content>
-            <Show when={localStack().updates?.initialized}>
-              <void-tabs-content value="local">
+                </div>
+              </void-tabs-content>
+              <void-tabs-content value="forts">
                 <div class="settings-panel">
-                  <Show when={tab() === 'local'}>
-                    <LocalStackSettings />
+                  <Show when={tab() === 'forts' && props.open}>
+                    <FortSettings />
                   </Show>
                 </div>
               </void-tabs-content>
-            </Show>
-            <void-tabs-content value="about">
-              <div class="settings-panel">
-                <Show when={tab() === 'about'}>
-                  <AboutSettings />
-                </Show>
-              </div>
-            </void-tabs-content>
-          </void-tabs>
+              <void-tabs-content value="notifications">
+                <div class="settings-panel">
+                  <Show when={tab() === 'notifications'}>
+                    <NotificationScheduleSettings />
+                    <CriticalAlertSettings />
+                    <DirectNotificationSettings />
+                    <NotificationSoundSettings />
+                  </Show>
+                </div>
+              </void-tabs-content>
+              <void-tabs-content value="theme">
+                <div class="settings-panel">
+                  {/* Built when first shown: a dozen live controls the General tab does not need. */}
+                  <Show when={tab() === 'theme'}>
+                    <ThemeSettings />
+                  </Show>
+                </div>
+              </void-tabs-content>
+              <void-tabs-content value="access">
+                <div class="settings-panel">
+                  <Show when={tab() === 'access'}>
+                    <AccessSettings onLeave={props.onClose} />
+                  </Show>
+                </div>
+              </void-tabs-content>
+              <Show when={localStack().updates?.initialized}>
+                <void-tabs-content value="local">
+                  <div class="settings-panel">
+                    <Show when={tab() === 'local'}>
+                      <LocalStackSettings />
+                    </Show>
+                  </div>
+                </void-tabs-content>
+              </Show>
+              <void-tabs-content value="about">
+                <div class="settings-panel">
+                  <Show when={tab() === 'about'}>
+                    <AboutSettings />
+                  </Show>
+                </div>
+              </void-tabs-content>
+            </void-tabs>
+          </div>
         </void-dialog-body>
       </void-dialog>
     </Portal>

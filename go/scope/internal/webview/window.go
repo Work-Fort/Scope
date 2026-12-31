@@ -103,6 +103,10 @@ func (w *Window) Hide() { w.do(w.hide) }
 // SetTitle changes what the title bar and the list of windows say.
 func (w *Window) SetTitle(title string) { w.do(func() { w.setTitle(title) }) }
 
+// Resize gives the page this much room, in its own (CSS) pixels. A window that fills the
+// screen stays as it is.
+func (w *Window) Resize(width, height int) { w.do(func() { w.resize(width, height) }) }
+
 // Reload loads the page again, without its help: it may hang.
 func (w *Window) Reload() { w.do(w.reload) }
 

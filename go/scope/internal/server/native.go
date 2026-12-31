@@ -83,7 +83,8 @@ var errNoDirectLink = errors.New("this file has no direct download link")
 
 // DownloadLink finds the address outside of Scope that a file below
 // /forts/{fort}/api/{service} is downloaded from: files never pass through here.
-// The address carries its own signature, and no token of the user.
+// The address carries its own signature, and no token of the user. It is on https, or on
+// plain http if the fort itself is.
 func (s *Server) DownloadLink(ctx context.Context, path string) (string, error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -101,7 +102,7 @@ func (s *Server) DownloadLink(ctx context.Context, path string) (string, error) 
 		return "", errNoDirectLink
 	}
 	if domain.IsSignedMedia(t.Path, t.Query) {
-		return https(strings.TrimRight(t.Base, "/") + t.Path + "?" + t.Query)
+		return s.direct(ctx, fort, strings.TrimRight(t.Base, "/")+t.Path+"?"+t.Query)
 	}
 	// Only the redirect is wanted, so the body is closed unread.
 	resp, perr := s.Proxy.Do(ctx, http.MethodGet, t, http.Header{"Range": {"bytes=0-0"}}, nil)
@@ -121,12 +122,36 @@ func (s *Server) DownloadLink(ctx context.Context, path string) (string, error) 
 	if err != nil {
 		return "", errNoDirectLink
 	}
-	return https(u.String())
+	return s.direct(ctx, fort, u.String())
 }
 
-func https(raw string) (string, error) {
-	if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+// direct checks an address that a file of fort is downloaded from.
+func (s *Server) direct(ctx context.Context, fort, raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil {
 		return "", errNoDirectLink
 	}
-	return raw, nil
+	if u.Scheme == "https" || u.Scheme == "http" && s.plainHTTP(ctx, fort) {
+		return raw, nil
+	}
+	return "", errNoDirectLink
+}
+
+func (s *Server) plainHTTP(ctx context.Context, fort string) bool {
+	f, err := s.Lookup(ctx, fort)
+	return err == nil && f.PlainHTTP()
+}
+
+// PlainHTTPFile says whether the file at path, below /forts/{fort}/, belongs to a fort
+// that is on plain http itself. Only such a file may come over plain http, also after a
+// redirect of the storage.
+func (s *Server) PlainHTTPFile(ctx context.Context, path string) bool {
+	u, err := url.Parse(path)
+	if err != nil || u.Host != "" {
+		return false
+	}
+	rest, ok := strings.CutPrefix(u.EscapedPath(), "/forts/")
+	raw, _, _ := strings.Cut(rest, "/")
+	fort, err := url.PathUnescape(raw)
+	return ok && err == nil && s.plainHTTP(ctx, fort)
 }

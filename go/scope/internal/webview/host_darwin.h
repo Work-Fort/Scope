@@ -20,6 +20,7 @@ void wf_close(void *window);
 void wf_show(void *window);
 void wf_hide(void *window);
 void wf_reload(void *window);
+void wf_resize(void *window, int width, int height);
 void wf_set_title(void *window, const char *title);
 int wf_status(void *window);
 void wf_attention(int on);

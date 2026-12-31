@@ -9,6 +9,7 @@ import {
 } from '../stores/notifications';
 import { isAndroid } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
+import SettingsGroup from './settings-group';
 
 /** Says what the repeat interval does now. */
 export function repeatCaption(seconds: number): string {
@@ -30,53 +31,57 @@ const CriticalAlertSettings: Component = () => {
   }
 
   return (
-    <void-rows data-critical-settings>
-      <void-row>
-        <void-row-text>
-          <span>Allow critical alerts while muted</span>
-          <span data-void-type="caption">
-            For when all notifications are muted. Quiet hours never hold back a critical alert.
-          </span>
-        </void-row-text>
-        <void-switch
-          size="sm"
-          aria-label="Allow critical alerts while muted"
-          prop:checked={notificationPrefs().criticalWhileMuted}
-          ref={voidOn('void-switch', 'void-change', (e) => setCriticalWhileMuted(e.detail.checked))}
-        />
-      </void-row>
-      <void-row>
-        <void-row-text>
-          <span>Repeat critical alerts every</span>
-          <span data-void-type="caption">{repeatCaption(notificationPrefs().criticalRepeatSeconds)}</span>
-        </void-row-text>
-        <void-number-input
-          label="Repeat critical alerts every"
-          unit="s"
-          prop:min={0}
-          prop:max={CRITICAL_REPEAT_MAX_SECONDS}
-          prop:step={CRITICAL_REPEAT_STEP_SECONDS}
-          prop:value={notificationPrefs().criticalRepeatSeconds}
-          ref={voidOn('void-number-input', 'void-change', handleRepeat)}
-        />
-      </void-row>
-      <Show when={isAndroid()}>
+    <SettingsGroup label="Critical alerts">
+      <void-rows data-critical-settings>
         <void-row>
           <void-row-text>
-            <span>Flash the camera light for critical alerts</span>
+            <span>Allow critical alerts while muted</span>
             <span data-void-type="caption">
-              Blinks the light on the back of the phone with each alert, if the phone has one and it is free.
+              For when all notifications are muted. Quiet hours never hold back a critical alert.
             </span>
           </void-row-text>
           <void-switch
             size="sm"
-            aria-label="Flash the camera light for critical alerts"
-            prop:checked={notificationPrefs().criticalFlash}
-            ref={voidOn('void-switch', 'void-change', (e) => setCriticalFlash(e.detail.checked))}
+            aria-label="Allow critical alerts while muted"
+            prop:checked={notificationPrefs().criticalWhileMuted}
+            ref={voidOn('void-switch', 'void-change', (e) => setCriticalWhileMuted(e.detail.checked))}
           />
         </void-row>
-      </Show>
-    </void-rows>
+        <void-row>
+          <void-row-text>
+            <span>Repeat critical alerts every</span>
+            <span data-void-type="caption">{repeatCaption(notificationPrefs().criticalRepeatSeconds)}</span>
+          </void-row-text>
+          <div class="settings-number">
+            <void-number-input
+              label="Repeat critical alerts every"
+              unit="s"
+              prop:min={0}
+              prop:max={CRITICAL_REPEAT_MAX_SECONDS}
+              prop:step={CRITICAL_REPEAT_STEP_SECONDS}
+              prop:value={notificationPrefs().criticalRepeatSeconds}
+              ref={voidOn('void-number-input', 'void-change', handleRepeat)}
+            />
+          </div>
+        </void-row>
+        <Show when={isAndroid()}>
+          <void-row>
+            <void-row-text>
+              <span>Flash the camera light for critical alerts</span>
+              <span data-void-type="caption">
+                Blinks the light on the back of the phone with each alert, if the phone has one and it is free.
+              </span>
+            </void-row-text>
+            <void-switch
+              size="sm"
+              aria-label="Flash the camera light for critical alerts"
+              prop:checked={notificationPrefs().criticalFlash}
+              ref={voidOn('void-switch', 'void-change', (e) => setCriticalFlash(e.detail.checked))}
+            />
+          </void-row>
+        </Show>
+      </void-rows>
+    </SettingsGroup>
   );
 };
 

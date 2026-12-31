@@ -493,11 +493,11 @@ async function themeSwitch(s: Session, before: number): Promise<CheckResult> {
   const contrast = [await contrastIn(s, s.profile.scheme)];
   await page.locator('.shell-nav void-dropdown-menu-trigger').last().click();
   await page.getByRole('menuitem', { name: 'Settings…' }).click();
-  await page.locator(`void-segmented-control[aria-label="Colour scheme"] void-segmented-control-item[value="${next}"]`).click();
+  await page.locator(`void-segmented-control[aria-label="Color scheme"] void-segmented-control-item[value="${next}"]`).click();
   const { ok } = await s.until((c) => c.theme === next);
   if (!ok) throw new Error("the shell's Settings didn't change the colour scheme");
   await page.keyboard.press('Escape');
-  await page.locator('void-segmented-control[aria-label="Colour scheme"]').waitFor({ state: 'hidden' });
+  await page.locator('void-segmented-control[aria-label="Color scheme"]').waitFor({ state: 'hidden' });
   const after = await s.mounted(`after-${next}`);
   contrast.push(await contrastIn(s, next));
   const problems = [...after.problems];

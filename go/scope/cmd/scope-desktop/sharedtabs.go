@@ -36,13 +36,16 @@ import (
 type sharedTabs struct {
 	generations generations
 	lessee      func(localID string) string
+	// changed: what waits for the user may be another. It is called without a lock, also
+	// during an event of a bridge, so it must not wait for anything.
+	changed func()
 
 	mu   sync.Mutex
 	byID map[string]*sharedTab
 }
 
 func newSharedTabs(generationsPath string, lessee func(string) string) *sharedTabs {
-	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, byID: map[string]*sharedTab{}}
+	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, changed: func() {}, byID: map[string]*sharedTab{}}
 }
 
 // sharedTab is one share, from the user's click until its end.
@@ -174,16 +177,18 @@ func (x *extension) Blocked(b nativemessaging.Blocked) {
 		}
 		// Never the address: it is for the user only.
 		slog.Info("a shared tab waits for the user's decision", "tab", t.id, "kind", b.Kind)
+		x.tabs.changed()
 	}
 }
 
 func (x *extension) BlockGone(_, block string) {
 	if t := x.shared(); t != nil {
 		t.mu.Lock()
-		defer t.mu.Unlock()
 		if t.blocked != nil && t.blocked.BlockID == block {
 			t.blocked = nil
 		}
+		t.mu.Unlock()
+		x.tabs.changed()
 	}
 }
 
@@ -192,6 +197,7 @@ func (x *extension) SessionEnded(_ string, generation uint64, reason nativemessa
 		t.mu.Lock()
 		t.blocked = nil
 		t.mu.Unlock()
+		x.tabs.changed()
 	}
 	if s := x.stream(generation); s != nil {
 		// The extension has told the agent already, unless its connection was lost.
@@ -221,6 +227,7 @@ func (s *sharedTabs) over(t *sharedTab, code browserbridge.ErrorCode, why string
 	t.ended, t.blocked = true, nil
 	live := t.live
 	t.mu.Unlock()
+	s.changed()
 	if live == nil {
 		s.forget(t)
 		return
@@ -279,12 +286,13 @@ func (s *sharedTabs) Decide(id, block string, approved bool) error {
 	if err := t.bridge.Decide(t.shareID, block, approved); err != nil {
 		return err
 	}
+	defer s.changed()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.blocked != nil && t.blocked.BlockID == block {
 		t.blocked = nil
 	}
-	if approved { // the extension has added it to this session itself
+	if approved { // the extension has added it to this session itself, and goes there
 		t.policy.ApprovedOrigins = with(t.policy.ApprovedOrigins, b.Origin)
 	}
 	return nil
@@ -349,6 +357,7 @@ func (s *sharedTabs) change(id string, f func(*sharedTab, *nativemessaging.Polic
 	f(t, &t.policy)
 	p := t.policy
 	t.mu.Unlock()
+	defer s.changed()
 	if err := t.bridge.SetPolicy(t.shareID, p); !errors.Is(err, nativemessaging.ErrNoSession) {
 		return err
 	}
@@ -455,6 +464,7 @@ const (
 // binary Protobuf for the agent, messages of the bridge for the extension.
 type tabStream struct {
 	generation uint64
+	agent      string // its name for the user, or ""
 	ready      chan string
 	// changed has room for one signal: out or closing is different.
 	changed chan struct{}
@@ -485,6 +495,7 @@ func (s *sharedTabs) stream(ctx context.Context, t *sharedTab, conn io.ReadWrite
 	if !utf8.ValidString(agent) || len(agent) > 200 {
 		agent = ""
 	}
+	st.agent = agent
 
 	t.deciding.Lock()
 	t.mu.Lock()
@@ -506,6 +517,7 @@ func (s *sharedTabs) stream(ctx context.Context, t *sharedTab, conn io.ReadWrite
 		t.live, t.blocked = nil, nil
 		ended := t.ended
 		t.mu.Unlock()
+		s.changed()
 		if ended {
 			s.forget(t)
 		}

@@ -16,6 +16,17 @@ object HostAuth {
     private const val TAG = "HostAuth"
     private const val TOOK_WAIT_MS = 2_000L
 
+    /**
+     * The fort that the app shows is on plain HTTP, which the user agreed to at its sign-in.
+     * False until Go says so.
+     */
+    @Volatile var plainHttp = false
+        private set
+
+    /** Of Go's `notification_accounts`. No fort is shown: false. */
+    internal fun isMainOnPlainHttp(all: JSONArray): Boolean =
+        (0 until all.length()).map { all.getJSONObject(it) }.any { it.getBoolean("main") && it.optBoolean("plain_http") }
+
     /** One at a time, so the newest tokens are the ones that stay. */
     private val worker = Executors.newSingleThreadExecutor()
 
@@ -59,6 +70,7 @@ object HostAuth {
 
     /** The other forts, too: a wake can come from each. Who isn't in [all] is signed out. */
     private fun syncAccounts(app: Context, store: SecureSessionStore, all: JSONArray) {
+        plainHttp = isMainOnPlainHttp(all)
         store.sharkfinTicket() // takes over the cursor that an earlier version stored
         val before = store.accounts.signedIn().map { it.key }
         store.accounts.sync(

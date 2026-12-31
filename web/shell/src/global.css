@@ -25,6 +25,48 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Thin scrollbars on a clear track, where desktop web views draw wide ones on a
+     solid track. The colour inherits, the width does not. */
+  :root {
+    --shell-scrollbar-thumb: color-mix(in srgb, var(--void-color-text-muted) 45%, transparent);
+    scrollbar-color: var(--shell-scrollbar-thumb) transparent;
+  }
+
+  * {
+    scrollbar-width: thin;
+  }
+
+  /* Chromium (WebView2) and WebKitGTK: the standard properties leave Chromium's
+     arrows, and turn these pseudo-elements off when set. Not on Apple's systems
+     (the only ones with that font) or touch screens: there this would replace
+     scrollbars that hide themselves with ones that always take up room. */
+  @supports selector(::-webkit-scrollbar) and (not (font: -apple-system-body)) {
+    @media (pointer: fine) {
+      :root {
+        scrollbar-color: auto;
+      }
+
+      * {
+        scrollbar-width: auto;
+      }
+
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+
+      ::-webkit-scrollbar-track,
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+
+      ::-webkit-scrollbar-thumb {
+        border-radius: 4px;
+        background: var(--shell-scrollbar-thumb);
+      }
+    }
+  }
+
   /* Else the browser's own monospace font. */
   code {
     font-family: var(--void-font-mono);
@@ -106,50 +148,97 @@ void-nav-bar {
 /* Every tab scrolls in a panel of one height below the tab strip, so the dialog
    keeps its size and the tabs stay under the pointer. The panel leaves room in
    Voidable's 85dvh cap for the title, the strip and the padding around them. */
-.settings {
-  --void-rows-rule-edge: none;
-}
-
 .settings-panel {
   box-sizing: border-box;
   block-size: clamp(
     8rem,
     85dvh - var(--void-control-height-lg) - var(--void-control-height) - 2 * var(--void-container-padding) - 3rem,
-    34rem
+    38rem
   );
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-gap-inside);
   overflow-y: auto;
   scrollbar-gutter: stable;
-  /* Out to the dialog's edge, so that no focus ring is cut off. */
+  /* Out to the dialog's edge, so that no focus ring is cut off, and the scroll
+     bar is in that space, beside the groups. */
   margin-inline: calc(-1 * var(--void-container-padding));
-  padding-inline: var(--void-container-padding);
+  padding-inline-start: var(--void-container-padding);
+}
+
+/* Groups keep their height: the panel scrolls. They are as wide as the tab
+   strip, whatever width the scroll bar has. */
+.settings-tabs {
+  container-type: inline-size;
+}
+
+.settings-panel > * {
+  flex: none;
+  box-sizing: border-box;
+  inline-size: min(100cqi, 100%);
+}
+
+/* A tab, or a part of one, whose groups stand one below the other. */
+.settings-stack,
+.about-settings,
+.local-stack,
+.theme-settings,
+.fort-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-gap-inside);
+  min-inline-size: 0;
+}
+
+/* Rows that belong together, in one frame. They bring their own space above and below. */
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-gap-tight);
+  min-inline-size: 0;
+  --void-panel-padding: 0 var(--void-gap-inside);
+  --void-rows-padding: calc(var(--void-gap-inside) * 0.75);
+  --void-rows-rule-edge: none;
+}
+
+.settings-group__title {
+  margin: 0;
+  font-size: var(--void-text-base);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text);
+}
+
+/* A heading stays near its own rows, and further from the group before it. */
+.settings-group:has(> .settings-group__title):not(:first-child) {
+  margin-block-start: var(--void-gap-tight);
+}
+
+.settings-form {
+  --void-panel-padding: var(--void-container-padding);
+}
+
+/* A few digits don't need the width of a sentence. */
+.settings-number {
+  inline-size: 10rem;
+}
+
+/* Buttons below a group, with what the last one did. */
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-sm);
 }
 
 /* --- Settings > About --- */
 .about-settings {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-md);
   --void-rows-label-width: 8.5rem;
-}
-
-.about-settings__group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-xs);
-  min-inline-size: 0;
-}
-
-.about-settings__heading {
-  margin: 0;
-  font-size: var(--void-text-sm);
-  font-weight: var(--void-weight-semibold);
-  color: var(--void-color-text-muted);
 }
 
 .about-settings__service {
   display: inline-flex;
   align-items: center;
-  gap: var(--void-space-xs);
+  gap: var(--void-gap-tight);
 }
 
 /* Long names and hashes wrap instead of widening the dialog. */
@@ -175,13 +264,6 @@ void-nav-bar {
   .device-bridge__phone {
     flex-wrap: wrap;
   }
-}
-
-.device-bridge__heading {
-  margin: 0;
-  font-size: var(--void-text-sm);
-  font-weight: var(--void-weight-semibold);
-  color: var(--void-color-text-muted);
 }
 
 /* --- Dialogs about a shared device --- */
@@ -256,19 +338,6 @@ void-nav-bar {
   min-block-size: 19rem;
 }
 
-.about-settings__empty {
-  margin: 0;
-  color: var(--void-color-text-muted);
-  font-size: var(--void-text-sm);
-}
-
-.about-settings__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--void-space-sm);
-}
-
 .about-settings__feedback {
   font-size: var(--void-text-sm);
   color: var(--void-color-text-muted);
@@ -280,7 +349,7 @@ void-nav-bar {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--void-space-xs);
+  gap: var(--void-space-xs) var(--void-gap-tight);
   min-inline-size: 0;
 }
 
@@ -297,6 +366,12 @@ void-nav-bar {
   --void-rows-rule-edge: none;
 }
 
+/* A link in a row's text would fill the whole row under the pointer, short of the frame around it. */
+.fort-notices .settings-group {
+  --void-rows-surface-hover: transparent;
+  --void-rows-surface-active: transparent;
+}
+
 .fort-notices__group {
   display: flex;
   flex-direction: column;
@@ -307,9 +382,7 @@ void-nav-bar {
 /* A section of its own below the list of forts. */
 .fort-notices > h3 {
   margin: 0;
-  padding-block-start: var(--void-space-lg);
-  border-block-start: 1px solid var(--void-color-border);
-  font-size: var(--void-text-sm);
+  font-size: var(--void-text-base);
   font-weight: var(--void-weight-semibold);
   color: var(--void-color-text);
   overflow-wrap: anywhere;
@@ -399,9 +472,6 @@ void-nav-bar {
 
 /* --- Settings > Local WorkFort --- */
 .local-stack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-md);
   --void-rows-label-width: 10rem;
 }
 
@@ -410,12 +480,11 @@ void-nav-bar {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--void-space-xs);
+  gap: var(--void-space-xs) var(--void-gap-tight);
   min-inline-size: 0;
 }
 
-.local-stack__arrow,
-.local-stack__not-started {
+.local-stack__arrow {
   color: var(--void-color-text-muted);
 }
 
@@ -865,7 +934,6 @@ void-nav-bar {
 }
 .fort-list__state { font-size: var(--void-text-xs); color: var(--void-color-text-secondary); }
 .fort-list__state--down,
-.fort-settings__down,
 .fort-settings__error { color: var(--void-color-error); }
 .fort-list__retry { flex-shrink: 0; margin-right: 12px; }
 
@@ -889,13 +957,13 @@ void-nav-bar {
 }
 .fort-bar__down > span { min-width: 0; overflow-wrap: anywhere; }
 
-.fort-settings,
 .fort-settings__form { display: flex; flex-direction: column; gap: var(--void-space-md); }
 .fort-settings__form { width: 100%; }
 .fort-settings__note { margin: 0; color: var(--void-color-text-secondary); font-size: var(--void-text-sm); }
 .fort-settings__error { margin: 0; font-size: var(--void-text-sm); }
 .fort-settings__row { flex-wrap: wrap; gap: var(--void-space-sm); }
-.fort-settings__name { overflow-wrap: anywhere; }
+.fort-settings__name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--void-gap-tight); overflow-wrap: anywhere; }
+.fort-settings__add { align-self: flex-end; }
 
 /* --- Notification bell --- */
 
@@ -1399,6 +1467,23 @@ void-nav-bar {
   flex: 1;
   min-height: 0;
 }
+/* The warning's icon and text. Goes when Voidable's warning alert has an icon of its own (#workfort-design#473). */
+.service-status__warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.service-status__warning-icon {
+  flex: none;
+  margin-top: calc((1lh - 20px) / 2); /* centred on the title's line */
+  color: var(--void-color-caution);
+}
+.service-status__warning-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1); /* as between the alert's own parts */
+  min-width: 0;
+}
 .service-status__note {
   margin: 0;
   color: var(--void-color-text-muted);
@@ -1443,31 +1528,6 @@ void-nav-bar {
 }
 
 /* --- Settings > Theme --- */
-.theme-settings {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-md);
-}
-
-.theme-settings__group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-xs);
-}
-
-.theme-settings__heading {
-  margin: 0;
-  font-size: var(--void-text-sm);
-  font-weight: var(--void-weight-semibold);
-  color: var(--void-color-text-muted);
-}
-
-.theme-settings__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--void-space-sm);
-}
-
 /* Theme rows: Voidable sizes the label column from --void-rows-label-width
    and wraps the control under it only when the row is too narrow for both,
    never because of the text (the Skin description changes with the choice).
@@ -1479,6 +1539,7 @@ void-nav-bar {
 /* The Skin descriptions, stacked in one cell: the chosen one shows. */
 .theme-settings__notes {
   display: grid;
+  color: var(--void-color-text-secondary);
 }
 
 .theme-settings__notes > small {

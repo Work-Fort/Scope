@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -764,7 +765,8 @@ func TestGenerationsOnlyGoUp(t *testing.T) {
 	next(&generations{path: path})
 }
 
-// mockChrome is an isolated Chrome with one page on every address.
+// mockChrome is an isolated Chrome with one page on every address, except that
+// /redirect?to= leads elsewhere.
 func mockChrome(in io.Reader, out io.Writer) {
 	type object = map[string]any
 	send := func(m object) {
@@ -803,6 +805,11 @@ func mockChrome(in io.Reader, out io.Writer) {
 			event("Fetch.requestPaused", object{"requestId": "F1", "frameId": "T1", "request": object{"url": target, "method": "GET"}})
 			continue
 		case "Fetch.continueRequest":
+			if u, err := url.Parse(target); err == nil && u.Path == "/redirect" {
+				target = u.Query().Get("to")
+				event("Fetch.requestPaused", object{"requestId": "F1", "frameId": "T1", "request": object{"url": target, "method": "GET"}})
+				break
+			}
 			origin, _ = browserbridge.OriginOf(target)
 			event("Page.lifecycleEvent", object{"frameId": "T1", "loaderId": "L1", "name": "DOMContentLoaded"})
 			send(object{"id": waiting, "result": object{"frameId": "T1", "loaderId": "L1"}})

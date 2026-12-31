@@ -69,6 +69,9 @@ object StorePush : PushWakes.Host {
 
     fun accountsChanged() = later(fetch = false)
 
+    /** The user turned pushes off or on: the grants end, or come back. */
+    fun directChanged() = later(fetch = false)
+
     fun resumed() {
         val now = SystemClock.elapsedRealtime()
         if (resumedAt != 0L && now - resumedAt < RESUME_MIN_MS) return
@@ -158,6 +161,8 @@ object StorePush : PushWakes.Host {
     internal fun tokenChanged() = later(fetch = false)
 
     // ---- PushWakes.Host ------------------------------------------------------------------------
+
+    override fun directOnly(): Boolean = NotificationPreferencesStore(app).load().directNotifications
 
     override fun providerToken(): String? = try {
         Tasks.await(FirebaseMessaging.getInstance().token, TOKEN_WAIT_S, TimeUnit.SECONDS)?.takeIf { it.isNotEmpty() }
