@@ -219,12 +219,12 @@ describe('versions', () => {
     expect(compatibilityIssues({}, { scope: '0.1.0', voidableUi: '0.1.0' })).toEqual([]);
   });
 
-  it('explains issues with the public product name', () => {
+  it('explains issues without internal names', () => {
     expect(compatibilityIssueText({ kind: 'scope', required: '0.40.0', current: '0.39.2' })).toBe(
       'Needs WorkFort 0.40.0 or later (this is 0.39.2). Upgrade WorkFort to use it.',
     );
     expect(compatibilityIssueText({ kind: 'voidable-ui', required: '0.37.0', current: '0.36.1' })).toBe(
-      'Needs @voidable/ui 0.37.0 or later (this version of WorkFort includes 0.36.1). Upgrade WorkFort to use it.',
+      'Needs a newer version of WorkFort. Upgrade WorkFort to use it.',
     );
   });
 });

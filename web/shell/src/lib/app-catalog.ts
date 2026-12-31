@@ -468,7 +468,7 @@ export function compatibilityIssues(
 export function compatibilityIssueText(issue: CompatibilityIssue): string {
   return issue.kind === 'scope'
     ? `Needs WorkFort ${issue.required} or later (this is ${issue.current}). Upgrade WorkFort to use it.`
-    : `Needs @voidable/ui ${issue.required} or later (this version of WorkFort includes ${issue.current}). Upgrade WorkFort to use it.`;
+    : 'Needs a newer version of WorkFort. Upgrade WorkFort to use it.';
 }
 
 // --- Catalog URL (persisted) ---
