@@ -13,13 +13,13 @@ const SERVICES = [
   { name: 'nexus', label: 'Nexus', route: '/nexus', connected: true, ui: false, display: 'nav' },
 ];
 
-async function open(page: Page) {
+async function open(page: Page, services: unknown[] = SERVICES) {
   const h = new ShellHarness(page, 'web');
   await h.install();
-  h.serviceEntries = () => SERVICES;
+  h.serviceEntries = () => services;
   await page.goto(`/forts/${FORT}/status`);
   await h.waitForShell();
-  await expect(page.locator('.service-status__table tbody tr')).toHaveCount(SERVICES.length);
+  await expect(page.locator('.service-status__table tbody tr')).toHaveCount(services.length);
 }
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -54,6 +54,41 @@ test("routes use the theme's typeface for code, which the shell brings along", a
   expect(fonts.used).toEqual([fonts.mono]);
   // A face of the page's own has loaded: it doesn't matter what the device has installed.
   await expect.poll(() => page.evaluate(() => [...document.fonts].some((f) => /^["']?JetBrains Mono["']?$/.test(f.family) && f.status === 'loaded'))).toBe(true);
+});
+
+test('the unencrypted connection alert has a yellow warning triangle left of its text', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => localStorage.setItem('wf-theme', 'dark'));
+  await open(page, SERVICES.map((s) => ({ ...s, base_url: `http://${s.name}.example` })));
+  const alert = page.locator('[data-unencrypted-services]');
+  const icon = alert.locator('svg');
+  await expect(icon).toBeVisible();
+  await expect(icon).toHaveAttribute('aria-hidden', 'true');
+  await page.evaluate(() => document.fonts.ready);
+
+  const colors = await icon.evaluate((el) => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--void-color-caution)';
+    el.parentElement!.append(probe);
+    const caution = getComputedStyle(probe).color;
+    probe.remove();
+    return { caution, stroke: getComputedStyle(el).stroke };
+  });
+  expect(colors.stroke).toBe(colors.caution);
+
+  const [i, title, description] = await Promise.all(
+    [icon, alert.locator('void-alert-title'), alert.locator('void-alert-description')].map(async (l) => (await l.boundingBox())!),
+  );
+  expect(i.width).toBeCloseTo(20, 0);
+  expect(i.height).toBeCloseTo(20, 0);
+  expect(Math.abs(title.x - (i.x + i.width) - 12)).toBeLessThanOrEqual(1);
+  expect(Math.abs(i.y + i.height / 2 - (title.y + title.height / 2))).toBeLessThanOrEqual(1);
+  expect(Math.abs(description.x - title.x)).toBeLessThanOrEqual(0.5);
+  expect(description.y).toBeGreaterThanOrEqual(title.y + title.height);
+
+  if (process.env.SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/service-status-unencrypted-dark-${test.info().project.name}.png` });
+  }
 });
 
 test("text uses the theme's typeface, which the shell brings along", async ({ page }) => {

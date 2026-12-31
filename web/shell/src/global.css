@@ -1437,6 +1437,23 @@ void-nav-bar {
   flex: 1;
   min-height: 0;
 }
+/* The warning's icon and text. Goes when Voidable's warning alert has an icon of its own (#workfort-design#473). */
+.service-status__warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.service-status__warning-icon {
+  flex: none;
+  margin-top: calc((1lh - 20px) / 2); /* centred on the title's line */
+  color: var(--void-color-caution);
+}
+.service-status__warning-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1); /* as between the alert's own parts */
+  min-width: 0;
+}
 .service-status__note {
   margin: 0;
   color: var(--void-color-text-muted);
