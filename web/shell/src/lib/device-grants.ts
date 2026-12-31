@@ -28,9 +28,9 @@ const grantsUrl = (d: Phone) => `${HIVE}/me/devices/${encodeURIComponent(d.kind)
 /** Passes a success on. A refusal says what to do, or else Hive's reason. */
 async function accepted(res: Response): Promise<Response> {
   if (res.ok) return res;
-  if (res.status === 401) throw new LendingError(401, 'You aren’t signed in to the fort. Sign in and try again.');
+  if (res.status === 401) throw new LendingError(401, 'You aren’t signed in to the Fort. Sign in and try again.');
   if (res.status === 403) {
-    throw new LendingError(403, 'The fort didn’t allow this. Sign in with your own account to manage your phones.');
+    throw new LendingError(403, 'The Fort didn’t allow this. Sign in with your own account to manage your phones.');
   }
   const [problem] = decodeEach(ProblemSchema, [await res.json().catch(() => undefined)]);
   throw new LendingError(res.status, problem?.detail || problem?.title || `Hive answered with an error (${res.status}).`);

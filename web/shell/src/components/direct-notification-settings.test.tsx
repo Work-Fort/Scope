@@ -57,6 +57,7 @@ it.each([
 
 it('says what it does, and is off at first', async () => {
   await mount({ pushAvailable: true });
+  expect(document.querySelector('.settings-group > void-panel[variant="bordered"] [data-direct-notifications]')).not.toBeNull();
   expect(text('void-row-text > span')).toBe(TITLE);
   expect(text('[data-void-type="caption"]')).toBe(CAPTION);
   expect(toggle()!.getAttribute('aria-label')).toBe(TITLE);
@@ -69,7 +70,7 @@ it('is handed to Android with the other settings, and warns while it is on', asy
   change(true);
   expect(JSON.parse(save.mock.lastCall![0])).toMatchObject({ directNotifications: true, criticalFlash: true });
   expect(toggle()!.checked).toBe(true);
-  expect(document.querySelector('[data-direct-notifications] + void-banner')!.getAttribute('color')).toBe('warning');
+  expect(document.querySelector('.settings-group:has([data-direct-notifications]) + void-banner')!.getAttribute('color')).toBe('warning');
   expect(text('void-banner-description')).toBe(WARNING);
 
   change(false);

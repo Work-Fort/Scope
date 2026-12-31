@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
+import { crowdedLines, plainWordButtons, variantOf } from '../lib/settings-rules.fixture';
 import type { DeviceBridgeDevice, DeviceBridgeRequest, DeviceBridgeStatus } from '../lib/mobile';
 
 const desktop = vi.hoisted(() => ({
@@ -74,7 +75,7 @@ const base = (over: Partial<DeviceBridgeStatus> = {}): DeviceBridgeStatus => ({
 describe('deviceBridgeCaption', () => {
   it('explains the state', () => {
     expect(deviceBridgeCaption(base({ enabled: false }))).toMatch(/^Off/);
-    expect(deviceBridgeCaption(base())).toMatch(/Sharing USB phones/);
+    expect(deviceBridgeCaption(base())).toBe("Agents can use them in the Fort's VMs and jobs.");
     expect(deviceBridgeCaption(base({ connection: 'offline', error: 'HTTP 502' }))).toMatch(/HTTP 502/);
     expect(deviceBridgeCaption(base({ connection: 'no_nexus', local_listen: '172.17.0.1:15555' }))).toMatch(
       /adb connect 172\.17\.0\.1:15555/,
@@ -233,6 +234,16 @@ describe('DeviceBridgeSettings', () => {
     expect(document.body.textContent).not.toMatch(/lend|lent|loan|extend|until|take back/i);
   });
 
+  it('borders Disconnect, Edit access and the buttons of the access dialog', async () => {
+    await mount();
+    await show(used());
+    expect(variantOf(button('Disconnect Pixel 5')!)).toBe('outline');
+    expect(variantOf(button('Edit access to Pixel 5')!)).toBe('outline');
+    await press('Edit access to Pixel 5');
+    expect(plainWordButtons(document)).toEqual([]);
+    expect(crowdedLines(document)).toEqual([]);
+  });
+
   it('opens who can use a device from its one action', async () => {
     await mount();
     await show(pixel());
@@ -249,9 +260,9 @@ describe('DeviceBridgeSettings', () => {
     expect(button('Disconnect Pixel 5')!.textContent!.trim()).toBe('Disconnect');
     await press('Disconnect Pixel 5');
     expect(desktop.takeBackDevice).toHaveBeenCalledWith('rdev_1');
-    desktop.takeBackDevice.mockRejectedValue('Could not reach the fort.');
+    desktop.takeBackDevice.mockRejectedValue('Could not reach the Fort.');
     await press('Disconnect Pixel 5');
-    expect(toasts().some((t) => t.message === 'Could not disconnect Pixel 5. Could not reach the fort.')).toBe(true);
+    expect(toasts().some((t) => t.message === 'Could not disconnect Pixel 5. Could not reach the Fort.')).toBe(true);
   });
 
   it('shows what failed in the tray menu', async () => {
@@ -270,18 +281,18 @@ describe('DeviceBridgeSettings', () => {
   it('lists serial ports under their own heading', async () => {
     await mount();
     await show(serial(), pixel());
-    const rows = [...document.querySelectorAll('[data-device-bridge-device], [data-device-bridge-serial]')];
+    const rows = [...document.querySelectorAll('[data-device-bridge-device], .settings-group__title')];
     expect(rows.map((r) => r.getAttribute('data-device-bridge-device') ?? r.textContent!.trim())).toEqual(['usb:A', 'Serial ports', 'serial:X']);
     expect(document.querySelector('[data-device-bridge-session]')).toBeNull();
     expect(document.querySelector('[data-device-access="serial:X"]')).not.toBeNull();
     await show(pixel());
-    expect(document.querySelector('[data-device-bridge-serial]')).toBeNull();
+    expect(document.querySelector('[data-group="serial-ports"]')).toBeNull();
   });
 
   it('lists browsers and the button for a new one under their own heading', async () => {
     const browser = pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3' });
     const order = () =>
-      [...document.querySelectorAll('[data-device-bridge-device], .device-bridge__heading, [data-new-browser]')]
+      [...document.querySelectorAll('[data-device-bridge-device], .settings-group__title, [data-new-browser]')]
         .map((r) => r.getAttribute('data-device-bridge-device') ?? r.textContent!.trim());
     desktop.hasBrowsers = true;
     await mount();
@@ -292,8 +303,25 @@ describe('DeviceBridgeSettings', () => {
     expect(order()).toEqual(['Serial ports', 'serial:X', 'Browsers for agents', 'New browser']);
   });
 
+  it('gives phones, serial ports and browsers a frame each', async () => {
+    const browser = pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3' });
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(browser, serial(), pixel());
+    const frames = [...document.querySelectorAll('.settings-group > void-panel[variant="bordered"]')].map((frame) => [
+      frame.getAttribute('aria-label'),
+      ...[...frame.querySelectorAll('[data-device-bridge-device]')].map((d) => d.getAttribute('data-device-bridge-device')),
+    ]);
+    expect(frames).toEqual([
+      ['Share USB phones with the Fort', 'usb:A'],
+      ['Serial ports', 'serial:X'],
+      ['Browsers for agents', 'browser:bgr_1'],
+    ]);
+    expect(document.querySelector('[data-group="browsers"] [data-new-browser] void-button')!.getAttribute('variant')).toBe('outline');
+  });
+
   it('has the browsers’ heading in an app that can’t make one only while there is a browser', async () => {
-    const headings = () => [...document.querySelectorAll('.device-bridge__heading')].map((h) => h.textContent);
+    const headings = () => [...document.querySelectorAll('.settings-group__title')].map((h) => h.textContent);
     await mount();
     await show(pixel({ local_id: 'browser:tab_1', kind: 'browser', serial: 'tab_1', label: 'Shared browser tab', session_only: true }));
     expect(headings()).toEqual(['Browsers for agents']);
@@ -357,7 +385,7 @@ describe('DeviceBridgeSettings', () => {
     await mount();
     await elsewhere(pixel(), null);
     expect(document.querySelector('[data-device-bridge-elsewhere]')!.textContent).toContain(
-      'Open that fort to change who can use them. To share them with this fort instead, turn sharing off and on again.',
+      'Open that Fort to change who can use them. To share them with this Fort instead, turn sharing off and on again.',
     );
     expect(buttons()).toEqual([]);
     await elsewhere(used(), '127.0.0.1:15555');

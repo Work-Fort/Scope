@@ -51,8 +51,8 @@ describe('ThemeSettings', () => {
         expect(el).toMatchObject({ min: k.min, max: k.max, step: k.step });
       }
     }
-    const headings = [...document.querySelectorAll('.theme-settings__heading')].map((h) => h.textContent);
-    expect(headings).toEqual([...knobsJson.groups.map((g) => g.label), 'Import and export']);
+    const headings = [...document.querySelectorAll('.theme-settings h3')].map((h) => h.textContent);
+    expect(headings).toEqual([...knobsJson.groups.map((g) => (g.id === 'colour' ? 'Color' : g.label)), 'Import and export']);
     expect([...preset().options].map((o) => o.value)).toEqual(Object.keys(knobsJson.themes));
     expect(preset().value).toBe('aurora');
   });
@@ -77,21 +77,21 @@ describe('ThemeSettings', () => {
 
   it('enables Undo and Reset only when there is something to undo or reset', () => {
     expect(button('Undo').disabled).toBe(true);
-    expect(button('Reset to fort default').disabled).toBe(true);
+    expect(button('Reset to Fort default').disabled).toBe(true);
 
     fire(knob('--void-accent-hue'), 'void-change', { value: 20 });
     expect(button('Undo').disabled).toBe(false);
-    expect(button('Reset to fort default').disabled).toBe(false);
+    expect(button('Reset to Fort default').disabled).toBe(false);
 
     fire(button('Undo'), 'void-click', {});
     expect(knob('--void-accent-hue').value).toBe(162);
     expect(button('Undo').disabled).toBe(true);
-    expect(button('Reset to fort default').disabled).toBe(true);
+    expect(button('Reset to Fort default').disabled).toBe(true);
 
     fire(knob('--void-accent-hue'), 'void-change', { value: 20 });
-    fire(button('Reset to fort default'), 'void-click', {});
+    fire(button('Reset to Fort default'), 'void-click', {});
     expect(store.userOverride()).toBeNull();
-    expect(button('Reset to fort default').disabled).toBe(true);
+    expect(button('Reset to Fort default').disabled).toBe(true);
     expect(button('Undo').disabled).toBe(false);
   });
 
@@ -155,6 +155,6 @@ describe('ThemeSettings', () => {
     const toolbar = document.querySelector('.theme-settings__toolbar')!;
     expect(toolbar).toBe(document.querySelector('.theme-settings')!.firstElementChild);
     expect([...toolbar.querySelectorAll('void-button')].map((b) => b.textContent?.trim()))
-      .toEqual(['Undo', 'Reset to fort default']);
+      .toEqual(['Undo', 'Reset to Fort default']);
   });
 });

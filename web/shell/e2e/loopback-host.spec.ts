@@ -55,7 +55,7 @@ test('settings outlive a launch, and requests carry the token', async ({ browser
   await expect(first.locator('html')).toHaveAttribute('data-hour-cycle', 'h12');
   await openSettings(first);
   await first.locator('void-segmented-control[aria-label="Clock format"]').getByText('24-hour').click();
-  await first.locator('void-segmented-control[aria-label="Colour scheme"]').getByText('Light').click();
+  await first.locator('void-segmented-control[aria-label="Color scheme"]').getByText('Light').click();
   await expect(first.locator('html')).toHaveAttribute('data-hour-cycle', 'h23');
   await expect.poll(() => [settings.get('wf-clock'), settings.get('wf-theme')]).toEqual(['h23', 'light']);
   await expect.poll(() => settings.get('wf-last-location-v1')).toContain('/chat');

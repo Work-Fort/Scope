@@ -5,6 +5,7 @@ import {
 } from '../lib/android-host';
 import { isAndroidApp } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
+import SettingsGroup from './settings-group';
 
 /** The muted line below "Google Play"; empty where the badge says it all. */
 export function storeStatusText(state: StoreUpdateState | null, checking: boolean): string {
@@ -44,27 +45,27 @@ const Updates: Component = () => {
   const downloaded = () => Boolean(state()?.downloaded);
   const available = () => Boolean(state()?.available) && !downloaded();
   return (
-    <section class="about-settings__group" aria-labelledby="about-store-updates" data-store-update>
-      <h3 class="about-settings__heading" id="about-store-updates">Updates</h3>
-      <void-rows>
-        <void-row>
-          <void-row-text>
-            <span>Google Play</span>
-            <span role="status" data-void-type="caption" class="about-settings__caption" data-store-update="status">
-              {storeStatusText(state(), checking())}
-            </span>
-          </void-row-text>
-          <Show when={downloaded() || available()}>
-            <void-badge size="sm" color={downloaded() ? 'success' : 'warning'} variant="filled" data-store-update="badge">
-              {downloaded() ? 'Update ready' : 'Update available'}
-            </void-badge>
-          </Show>
-        </void-row>
-      </void-rows>
-      <div class="about-settings__actions">
+    <section class="settings-stack" data-store-update>
+      <SettingsGroup label="Updates" heading>
+        <void-rows>
+          <void-row>
+            <void-row-text>
+              <span>Google Play</span>
+              <span role="status" data-void-type="caption" class="about-settings__caption" data-store-update="status">
+                {storeStatusText(state(), checking())}
+              </span>
+            </void-row-text>
+            <Show when={downloaded() || available()}>
+              <void-state color={downloaded() ? 'success' : 'warning'} data-store-update="badge">
+                {downloaded() ? 'Update ready' : 'Update available'}
+              </void-state>
+            </Show>
+          </void-row>
+        </void-rows>
+      </SettingsGroup>
+      <div class="settings-actions">
         <Show when={downloaded() || available()}>
           <void-button
-            size="sm"
             variant="filled"
             data-store-update="update"
             ref={voidOn('void-button', 'void-click', () => openStoreUpdate())}
@@ -74,7 +75,6 @@ const Updates: Component = () => {
         </Show>
         <Show when={!downloaded()}>
           <void-button
-            size="sm"
             variant="outline"
             data-store-update="check"
             prop:disabled={checking()}
@@ -85,7 +85,6 @@ const Updates: Component = () => {
         </Show>
         <Show when={!downloaded() && !available()}>
           <void-button
-            size="sm"
             variant="outline"
             data-store-update="listing"
             ref={voidOn('void-button', 'void-click', () => openStoreUpdate(true))}

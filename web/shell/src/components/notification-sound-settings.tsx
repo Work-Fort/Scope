@@ -9,6 +9,7 @@ import {
   type AppSoundMode,
 } from '../lib/notification-sounds';
 import { voidOn } from '../lib/void-events';
+import SettingsGroup from './settings-group';
 import type { ServiceInfo } from '../lib/api';
 
 const hasAppSound = (s: ServiceInfo) => Object.keys(sanitizeNotificationSounds(s.notification_sounds)).length > 0;
@@ -48,61 +49,61 @@ const NotificationSoundSettings: Component = () => {
   }
 
   return (
-    <void-rows>
-      <Show
-        when={apps().length > 0}
-        fallback={
-          <void-row>
-            <void-row-text>
-              <span>No apps send notifications</span>
-              <span data-void-type="caption">Apps that notify appear here once they are installed.</span>
-            </void-row-text>
-          </void-row>
-        }
-      >
-        <For each={apps()}>
-          {(s) => {
-            const label = () => s.label || s.name;
-            const appSound = () => hasAppSound(s);
-            const mode = () => shownMode(appSoundMode(s.name), appSound());
-            return (
-              <void-row data-app={s.name}>
-                <void-row-text>
-                  <span>{label()}</span>
-                  <span data-void-type="caption">
-                    {appSound() ? 'Has its own notification sound' : 'Uses the system sound'}
-                  </span>
-                </void-row-text>
-                <void-actions>
-                  <void-segmented-control
-                    size="sm"
-                    aria-label={`${label()} notification sound`}
-                    prop:value={mode()}
-                    ref={voidOn('void-segmented-control', 'void-change', (e) =>
-                      setAppSoundMode(s.name, e.detail.value as AppSoundMode))}
-                  >
-                    <void-segmented-control-item value="app" prop:disabled={!appSound()}>
-                      App sound
-                    </void-segmented-control-item>
-                    <void-segmented-control-item value="system">System default</void-segmented-control-item>
-                    <void-segmented-control-item value="muted">Muted</void-segmented-control-item>
-                  </void-segmented-control>
-                  <void-button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Preview ${label()} sound`}
-                    prop:disabled={!appSound() || mode() !== 'app'}
-                    ref={voidOn('void-button', 'void-click', () => void preview(s))}
-                  >
-                    Preview
-                  </void-button>
-                </void-actions>
-              </void-row>
-            );
-          }}
-        </For>
-      </Show>
-    </void-rows>
+    <SettingsGroup label="Notification sound">
+      <void-rows>
+        <Show
+          when={apps().length > 0}
+          fallback={
+            <void-row>
+              <void-row-text>
+                <span>No apps send notifications</span>
+                <span data-void-type="caption">Apps that notify appear here once they are installed.</span>
+              </void-row-text>
+            </void-row>
+          }
+        >
+          <For each={apps()}>
+            {(s) => {
+              const label = () => s.label || s.name;
+              const appSound = () => hasAppSound(s);
+              const mode = () => shownMode(appSoundMode(s.name), appSound());
+              return (
+                <void-row data-app={s.name}>
+                  <void-row-text>
+                    <span>{label()}</span>
+                    <span data-void-type="caption">
+                      {appSound() ? 'Has its own notification sound' : 'Uses the system sound'}
+                    </span>
+                  </void-row-text>
+                  <void-actions>
+                    <void-segmented-control
+                      aria-label={`${label()} notification sound`}
+                      prop:value={mode()}
+                      ref={voidOn('void-segmented-control', 'void-change', (e) =>
+                        setAppSoundMode(s.name, e.detail.value as AppSoundMode))}
+                    >
+                      <void-segmented-control-item value="app" prop:disabled={!appSound()}>
+                        App sound
+                      </void-segmented-control-item>
+                      <void-segmented-control-item value="system">System default</void-segmented-control-item>
+                      <void-segmented-control-item value="muted">Muted</void-segmented-control-item>
+                    </void-segmented-control>
+                    <void-button
+                      variant="outline"
+                      aria-label={`Preview ${label()} sound`}
+                      prop:disabled={!appSound() || mode() !== 'app'}
+                      ref={voidOn('void-button', 'void-click', () => void preview(s))}
+                    >
+                      Preview
+                    </void-button>
+                  </void-actions>
+                </void-row>
+              );
+            }}
+          </For>
+        </Show>
+      </void-rows>
+    </SettingsGroup>
   );
 };
 

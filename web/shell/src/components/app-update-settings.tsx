@@ -3,6 +3,7 @@ import { isDesktopApp, openExternalUrl, type AppUpdateState } from '../lib/mobil
 import { appUpdate, checkNow } from '../stores/app-update';
 import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
+import SettingsGroup from './settings-group';
 
 const FEEDBACK_MS = 2000;
 
@@ -54,102 +55,101 @@ const AppUpdateSettings: Component = () => {
       {(state) => {
         const available = () => (state().update_available ? state().latest : null);
         return (
-          <section class="about-settings__group" aria-labelledby="about-updates" data-app-update>
-            <h3 class="about-settings__heading" id="about-updates">Updates</h3>
-            <void-rows>
-              <void-row data-app-update-row="version">
-                <void-row-text>
-                  <span>Latest version</span>
-                  <Show when={available()}>
-                    <span data-void-type="caption" class="about-settings__caption" data-app-update="compare">
-                      You have {state().current_version}
+          <section class="settings-stack" data-app-update>
+            <SettingsGroup label="Updates" heading>
+              <void-rows>
+                <void-row data-app-update-row="version">
+                  <void-row-text>
+                    <span>Latest version</span>
+                    <Show when={available()}>
+                      <span data-void-type="caption" class="about-settings__caption" data-app-update="compare">
+                        You have {state().current_version}
+                      </span>
+                    </Show>
+                  </void-row-text>
+                  <span class="about-settings__update-version">
+                    <span data-void-type="code" data-app-update="latest">
+                      {state().latest?.version ?? 'Not available'}
                     </span>
-                  </Show>
-                </void-row-text>
-                <span class="about-settings__update-version">
-                  <span data-void-type="code" data-app-update="latest">
-                    {state().latest?.version ?? 'Not available'}
+                    <Show when={state().latest}>
+                      <void-state
+                        color={available() ? 'warning' : 'success'}
+                        data-app-update="badge"
+                      >
+                        {available() ? 'Update available' : 'Up to date'}
+                      </void-state>
+                    </Show>
                   </span>
-                  <Show when={state().latest}>
-                    <void-badge
-                      size="sm"
-                      color={available() ? 'warning' : 'success'}
-                      variant="filled"
-                      data-app-update="badge"
-                    >
-                      {available() ? 'Update available' : 'Up to date'}
-                    </void-badge>
-                  </Show>
-                </span>
-              </void-row>
-              <Show when={available()}>
-                {(latest) => (
-                  <>
-                    <Show
-                      when={latest().asset_name}
-                      fallback={
-                        <Show when={state().update_command}>
-                          {(update) => (
-                            <void-row data-app-update-row="command">
-                              <void-row-text>
-                                <span>Update</span>
-                                <span data-void-type="caption" class="about-settings__caption">
-                                  {update().caption}
+                </void-row>
+                <Show when={available()}>
+                  {(latest) => (
+                    <>
+                      <Show
+                        when={latest().asset_name}
+                        fallback={
+                          <Show when={state().update_command}>
+                            {(update) => (
+                              <void-row data-app-update-row="command">
+                                <void-row-text>
+                                  <span>Update</span>
+                                  <span data-void-type="caption" class="about-settings__caption">
+                                    {update().caption}
+                                  </span>
+                                </void-row-text>
+                                <span class="about-settings__update-command">
+                                  <span data-void-type="code" data-app-update="command">{update().command}</span>
+                                  <void-button
+                                    variant="outline"
+                                    data-app-update="copy"
+                                    aria-label="Copy update command"
+                                    ref={voidOn('void-button', 'void-click', () => void copyCommand(update().command))}
+                                  >
+                                    {copied() === 'copied' ? 'Copied' : copied() === 'failed' ? 'Could not copy' : 'Copy'}
+                                  </void-button>
                                 </span>
-                              </void-row-text>
-                              <span class="about-settings__update-command">
-                                <span data-void-type="code" data-app-update="command">{update().command}</span>
-                                <void-button
-                                  size="sm"
-                                  variant="outline"
-                                  data-app-update="copy"
-                                  aria-label="Copy update command"
-                                  ref={voidOn('void-button', 'void-click', () => void copyCommand(update().command))}
-                                >
-                                  {copied() === 'copied' ? 'Copied' : copied() === 'failed' ? 'Could not copy' : 'Copy'}
-                                </void-button>
-                              </span>
-                            </void-row>
-                          )}
-                        </Show>
-                      }
-                    >
-                      <void-row data-app-update-row="download">
-                        <void-row-text>
-                          <span>Install</span>
-                          <span data-void-type="caption" class="about-settings__caption">
-                            Download {latest().asset_name} and run it.
-                          </span>
-                        </void-row-text>
-                        <void-button
-                          size="sm"
-                          data-app-update="download"
-                          ref={voidOn('void-button', 'void-click', () => openExternalUrl(latest().download_url))}
-                        >
-                          Download {latest().version}
+                              </void-row>
+                            )}
+                          </Show>
+                        }
+                      >
+                        <void-row data-app-update-row="download">
+                          <void-row-text>
+                            <span>Install</span>
+                            <span data-void-type="caption" class="about-settings__caption">
+                              Download {latest().asset_name} and run it.
+                            </span>
+                          </void-row-text>
+                          <void-button
+                            variant="filled"
+                            data-app-update="download"
+                            ref={voidOn('void-button', 'void-click', () => openExternalUrl(latest().download_url))}
+                          >
+                            Download {latest().version}
+                          </void-button>
+                        </void-row>
+                      </Show>
+                      <void-row data-app-update-row="notes">
+                        <void-row-text><span>Release notes</span></void-row-text>
+                        <void-button variant="outline">
+                          <a
+                            href={latest().release_url}
+                            data-app-update="notes"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              openExternalUrl(latest().release_url);
+                            }}
+                          >
+                            What's new in {latest().version}
+                          </a>
                         </void-button>
                       </void-row>
-                    </Show>
-                    <void-row data-app-update-row="notes">
-                      <void-row-text><span>Release notes</span></void-row-text>
-                      <a
-                        href={latest().release_url}
-                        data-app-update="notes"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          openExternalUrl(latest().release_url);
-                        }}
-                      >
-                        What's new in {latest().version}
-                      </a>
-                    </void-row>
-                  </>
-                )}
-              </Show>
-            </void-rows>
-            <div class="about-settings__actions">
+                    </>
+                  )}
+                </Show>
+              </void-rows>
+            </SettingsGroup>
+            <div class="settings-actions">
               <void-button
-                size="sm"
                 variant="outline"
                 data-app-update="check"
                 prop:disabled={state().checking}

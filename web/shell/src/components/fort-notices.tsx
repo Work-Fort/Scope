@@ -17,6 +17,7 @@ import { fortLabel, forts } from '../lib/forts';
 import { openExternalUrl } from '../lib/mobile';
 import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
+import SettingsGroup from './settings-group';
 import { FortLoading } from './cloud-account-deletion';
 
 const errorText = (e: unknown) => (e instanceof Error && e.message) || 'Something went wrong.';
@@ -189,14 +190,26 @@ const ReportDialog: Component<{ name: string; title: string; note?: string; repo
   );
 };
 
-/** Text that opens a report. */
-const ReportLink: Component<{ text: string; name: string; title: string; note?: string; report: Report }> = (props) => {
+/** Opens a report: a link in a row's text, or a row's button. */
+const ReportLink: Component<{ text: string; button?: boolean; name: string; title: string; note?: string; report: Report }> = (props) => {
   const [open, setOpen] = createSignal(false);
   return (
     <>
-      <button type="button" class="fort-notices__link" aria-haspopup="dialog" data-open-report={props.name} onClick={() => setOpen(true)}>
-        {props.text}
-      </button>
+      <Show
+        when={props.button}
+        fallback={
+          <button type="button" class="fort-notices__link" aria-haspopup="dialog" data-open-report={props.name} onClick={() => setOpen(true)}>
+            {props.text}
+          </button>
+        }
+      >
+        <void-button
+          variant="outline" aria-haspopup="dialog" data-open-report={props.name}
+          ref={voidOn('void-button', 'void-click', () => setOpen(true))}
+        >
+          {props.text}
+        </void-button>
+      </Show>
       <ReportDialog {...props} open={open()} onClose={() => setOpen(false)} />
     </>
   );
@@ -213,41 +226,45 @@ const Updates: Component<{ setting: Setting<UpdateNotices> }> = (props) => (
         const s = () => n().settings;
         return (
           <>
-            <void-rows>
-              <void-row>
-                <void-row-text>
-                  <span>{UPDATES_LABEL}</span>
-                  <span data-void-type="caption">
-                    Checks {n().destination ? `${n().destination!.origin} ` : ''}for new releases. Sends no ID or usage data.
-                  </span>
-                </void-row-text>
-                <Switch
-                  label={UPDATES_LABEL}
-                  on={s().updateNoticesEnabled}
-                  disabled={props.setting.saving() || (!props.setting.usable() && !s().updateNoticesEnabled)}
-                  set={props.setting.set}
-                  stored={() => props.setting.value()?.settings.updateNoticesEnabled ?? false}
-                />
-              </void-row>
-              <Show when={s().updateNoticesEnabled}>
-                <void-row data-update-notices="found">
+            <SettingsGroup label={UPDATES_LABEL}>
+              <void-rows>
+                <void-row>
                   <void-row-text>
-                    <span>{s().latestAvailableVersion ? `Newest release: ${s().latestAvailableVersion}` : 'Newest release: not known yet'}</span>
+                    <span>{UPDATES_LABEL}</span>
                     <span data-void-type="caption">
-                      {s().lastCheckedAt ? `Last checked ${when(s().lastCheckedAt!)}` : 'Not checked yet'}
+                      Checks {n().destination ? `${n().destination!.origin} ` : ''}for new releases. Sends no ID or usage data.
                     </span>
                   </void-row-text>
+                  <Switch
+                    label={UPDATES_LABEL}
+                    on={s().updateNoticesEnabled}
+                    disabled={props.setting.saving() || (!props.setting.usable() && !s().updateNoticesEnabled)}
+                    set={props.setting.set}
+                    stored={() => props.setting.value()?.settings.updateNoticesEnabled ?? false}
+                  />
                 </void-row>
-              </Show>
-              <Show when={s().updateNoticesEnabled && /^https:\/\//i.test(s().securityAdvisoryUrl ?? '') && s().securityAdvisoryUrl}>
-                {(url) => (
-                  <void-row data-update-notices="advisory">
-                    <void-row-text><span>A security notice affects the version you run</span></void-row-text>
-                    <a href={url()} onClick={(e) => { e.preventDefault(); openExternalUrl(url()); }}>Read the notice</a>
+                <Show when={s().updateNoticesEnabled}>
+                  <void-row data-update-notices="found">
+                    <void-row-text>
+                      <span>{s().latestAvailableVersion ? `Newest release: ${s().latestAvailableVersion}` : 'Newest release: not known yet'}</span>
+                      <span data-void-type="caption">
+                        {s().lastCheckedAt ? `Last checked ${when(s().lastCheckedAt!)}` : 'Not checked yet'}
+                      </span>
+                    </void-row-text>
                   </void-row>
-                )}
-              </Show>
-            </void-rows>
+                </Show>
+                <Show when={s().updateNoticesEnabled && /^https:\/\//i.test(s().securityAdvisoryUrl ?? '') && s().securityAdvisoryUrl}>
+                  {(url) => (
+                    <void-row data-update-notices="advisory">
+                      <void-row-text><span>A security notice affects the version you run</span></void-row-text>
+                      <void-button variant="outline">
+                        <a href={url()} onClick={(e) => { e.preventDefault(); openExternalUrl(url()); }}>Read the notice</a>
+                      </void-button>
+                    </void-row>
+                  )}
+                </Show>
+              </void-rows>
+            </SettingsGroup>
           </>
         );
       }}
@@ -264,48 +281,51 @@ const Usage: Component<{ setting: Setting<Telemetry> }> = (props) => (
         const outdated = () => s().availableConsentVersion !== CONSENT_VERSION;
         return (
           <>
-            <void-rows>
-              <void-row>
-                <void-row-text>
-                  <span>{USAGE_LABEL}</span>
-                  <span data-void-type="caption">
-                    Sends basic counts{t().destination ? ` to ${t().destination!.origin}` : ''}. No messages, names, or files.
-                  </span>
-                  <Show when={t().preview}>
-                    {(report) => (
-                      <ReportLink
-                        text="What gets sent"
-                        name="preview"
-                        title="What gets sent"
-                        note={s().previewIsExample ? 'Example values. Nothing is sent while this is off.' : 'Live preview of your next report.'}
-                        report={report()}
-                      />
-                    )}
-                  </Show>
-                </void-row-text>
-                <Switch
-                  label={USAGE_LABEL}
-                  on={s().enabled}
-                  disabled={props.setting.saving() || (!props.setting.usable() && !s().enabled)}
-                  set={props.setting.set}
-                  stored={() => props.setting.value()?.settings.enabled ?? false}
-                />
-              </void-row>
-              <Show when={s().enabled}>
-                <void-row data-usage="last">
-                  <Show when={s().lastSentAt && t().lastSent} fallback={<void-row-text><span>Nothing sent yet.</span></void-row-text>}>
-                    <void-row-text><span>Last sent {when(s().lastSentAt!)}</span></void-row-text>
-                    <ReportLink
-                      text="View last report"
-                      name="last-sent"
-                      title="Last sent"
-                      note={when(s().lastSentAt!)}
-                      report={t().lastSent!}
-                    />
-                  </Show>
+            <SettingsGroup label={USAGE_LABEL}>
+              <void-rows>
+                <void-row>
+                  <void-row-text>
+                    <span>{USAGE_LABEL}</span>
+                    <span data-void-type="caption">
+                      Sends basic counts{t().destination ? ` to ${t().destination!.origin}` : ''}. No messages, names, or files.
+                    </span>
+                    <Show when={t().preview}>
+                      {(report) => (
+                        <ReportLink
+                          text="What gets sent"
+                          name="preview"
+                          title="What gets sent"
+                          note={s().previewIsExample ? 'Example values. Nothing is sent while this is off.' : 'Live preview of your next report.'}
+                          report={report()}
+                        />
+                      )}
+                    </Show>
+                  </void-row-text>
+                  <Switch
+                    label={USAGE_LABEL}
+                    on={s().enabled}
+                    disabled={props.setting.saving() || (!props.setting.usable() && !s().enabled)}
+                    set={props.setting.set}
+                    stored={() => props.setting.value()?.settings.enabled ?? false}
+                  />
                 </void-row>
-              </Show>
-            </void-rows>
+                <Show when={s().enabled}>
+                  <void-row data-usage="last">
+                    <Show when={s().lastSentAt && t().lastSent} fallback={<void-row-text><span>Nothing sent yet.</span></void-row-text>}>
+                      <void-row-text><span>Last sent {when(s().lastSentAt!)}</span></void-row-text>
+                      <ReportLink
+                        button
+                        text="View last report"
+                        name="last-sent"
+                        title="Last sent"
+                        note={when(s().lastSentAt!)}
+                        report={t().lastSent!}
+                      />
+                    </Show>
+                  </void-row>
+                </Show>
+              </void-rows>
+            </SettingsGroup>
             <Show when={s().enabled && outdated()}>
               <p class="fort-notices__note" data-usage="outdated">
                 We've added to this list. You're still sharing only what you agreed to.

@@ -2,9 +2,8 @@
 /* The shell's own part of the Access screens (src/access). The editor brings its styles along (@workfort/ui). */
 .access-page { display: flex; flex-direction: column; block-size: 100%; overflow-y: auto; }
 .access-page > void-page { flex: 1 0 auto; }
-.settings-access { padding-block-start: var(--void-space-3); }
 .access :is(h2, h3, p) { margin: 0; }
-.access h3 { font-size: var(--void-text-base); font-weight: 600; margin-block-end: var(--void-space-2); }
+.access h3:not(.settings-group__title) { font-size: var(--void-text-base); font-weight: 600; margin-block-end: var(--void-space-2); }
 .access .quiet, .access-surface .quiet { color: var(--void-color-text-secondary); }
 .access .stack, .access-surface .stack { display: flex; flex-direction: column; gap: var(--void-space-4); }
 .access .stack > * { min-inline-size: 0; }

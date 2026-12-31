@@ -111,7 +111,7 @@ export function explainReport(report: Report): Array<{ field: string; label: str
 /** The fort doesn't offer the setting, or not to this user. */
 export class NotOffered extends Error {
   constructor() {
-    super('The fort doesn’t offer this setting.');
+    super('The Fort doesn’t offer this setting.');
   }
 }
 
@@ -131,7 +131,7 @@ async function call<S extends DescMessage>(
     });
     text = await res.text();
   } catch {
-    throw new AdminApiError(0, 'Could not reach the fort.');
+    throw new AdminApiError(0, 'Could not reach the Fort.');
   }
   let raw: any;
   try {
@@ -144,7 +144,7 @@ async function call<S extends DescMessage>(
     if ([401, 403, 404, 405, 501, 502].includes(res.status)) throw new NotOffered();
     throw new AdminApiError(
       res.status,
-      typeof raw?.error === 'string' && raw.error ? raw.error : `The fort answered with an error (${res.status}).`,
+      typeof raw?.error === 'string' && raw.error ? raw.error : `The Fort answered with an error (${res.status}).`,
     );
   }
   if (!raw?.settings) throw new NotOffered();

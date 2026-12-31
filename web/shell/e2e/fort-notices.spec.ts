@@ -118,9 +118,9 @@ for (const scheme of ['dark', 'light']) {
     await openForts(page);
     await expect(usage(page)).toBeVisible();
     expect(await checked(page)).toEqual([true, true]);
-    // One fort: its name isn't repeated, and its row has one line below the name.
+    // One fort: its name isn't repeated, and its row says how it is.
     await expect(page.locator('[data-fort-notice-settings] h3')).toHaveText('Updates & usage');
-    await expect(page.locator(`[data-fort="${FORT}"] [data-void-type="caption"]`)).toHaveText(['Connected']);
+    await expect(page.locator(`[data-fort="${FORT}"] [data-fort-state]`)).toHaveText('Connected');
     await shot(page, `settings-on-${scheme}`);
     const body = page.locator('void-dialog.settings void-dialog-body');
     expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);

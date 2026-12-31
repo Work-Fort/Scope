@@ -49,7 +49,7 @@ describe('loadGrants', () => {
     answers[`GET ${URL}`] = json([]);
     await expect(loadGrants(phone)).rejects.toThrow(/can’t be read/);
     answers[`GET ${URL}`] = () => { throw new TypeError('offline'); };
-    await expect(loadGrants(phone)).rejects.toThrow('Could not reach the fort.');
+    await expect(loadGrants(phone)).rejects.toThrow('Could not reach the Fort.');
   });
 });
 

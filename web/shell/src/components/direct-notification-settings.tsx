@@ -3,6 +3,7 @@ import { Show, type Component } from 'solid-js';
 import { notificationPrefs, setDirectNotifications } from '../stores/notifications';
 import { androidPushAvailable } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
+import SettingsGroup from './settings-group';
 
 const TITLE = 'Direct notifications (skip Google and WorkFort relay)';
 
@@ -12,22 +13,24 @@ const TITLE = 'Direct notifications (skip Google and WorkFort relay)';
  */
 const DirectNotificationSettings: Component = () => (
   <Show when={androidPushAvailable()}>
-    <void-rows data-direct-notifications>
-      <void-row>
-        <void-row-text>
-          <span>{TITLE}</span>
-          <span data-void-type="caption">
-            Connect directly to your Fort instead of using Google push or WorkFort relay.
-          </span>
-        </void-row-text>
-        <void-switch
-          size="sm"
-          aria-label={TITLE}
-          prop:checked={notificationPrefs().directNotifications}
-          ref={voidOn('void-switch', 'void-change', (e) => setDirectNotifications(e.detail.checked))}
-        />
-      </void-row>
-    </void-rows>
+    <SettingsGroup label="Direct notifications">
+      <void-rows data-direct-notifications>
+        <void-row>
+          <void-row-text>
+            <span>{TITLE}</span>
+            <span data-void-type="caption">
+              Connect directly to your Fort instead of using Google push or WorkFort relay.
+            </span>
+          </void-row-text>
+          <void-switch
+            size="sm"
+            aria-label={TITLE}
+            prop:checked={notificationPrefs().directNotifications}
+            ref={voidOn('void-switch', 'void-change', (e) => setDirectNotifications(e.detail.checked))}
+          />
+        </void-row>
+      </void-rows>
+    </SettingsGroup>
     <Show when={notificationPrefs().directNotifications}>
       <void-banner color="warning" data-direct-notifications-warning>
         <void-banner-description>
