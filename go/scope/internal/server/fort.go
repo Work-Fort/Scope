@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -45,6 +46,10 @@ func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest stri
 	case rest == "theme":
 		if allow(w, r, "GET") {
 			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.pylon(w, r, fort, "/api/theme", "", nil, nil) })
+		}
+	case rest == "token-settings":
+		if allow(w, r, "GET") {
+			s.tokenSettings(w, r, fort)
 		}
 	case rest == "ceremony-origins":
 		if allow(w, r, "GET") {
@@ -277,6 +282,32 @@ func (s *Server) pylon(w http.ResponseWriter, r *http.Request, fort, path, query
 		httpx.Answer(w, resp)
 	}
 	return err
+}
+
+// tokenSettings tells a signed-in user what an app on another server checks the fort's
+// tokens with. A page can't ask the issuer itself: that is another origin.
+func (s *Server) tokenSettings(w http.ResponseWriter, r *http.Request, fort string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, err := s.session(r.Context(), fort, r.Header); err != nil {
+		http.Error(w, "not signed in", http.StatusUnauthorized)
+		return
+	}
+	f, err := s.Lookup(r.Context(), fort)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var issuer, keys string
+	if f.PylonURL() != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), signInTimeout)
+		defer cancel()
+		if issuer, keys, err = s.TokenSettings(ctx, f.PylonURL()); err != nil {
+			slog.Warn("token settings not found", "fort", fort, "error", err)
+			httpx.Refuse(w, http.StatusBadGateway, "the fort doesn't answer")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"issuer_url": issuer, "jwks_url": keys})
 }
 
 // ceremonyOrigins reads the origins registered for hardware-key ceremonies from

@@ -359,26 +359,186 @@ describe('App Store', () => {
     expect($('[data-installed="svc_0a1b"]')).toBeNull();
   });
 
-  it('generates compose and .env for a catalog app and hands off to registration', async () => {
-    await mount();
-    $('[data-catalog-app="example-app"] void-card-title a')!.click();
-    await settle();
-    click('[data-action="install"]');
-    expect($('[data-deploy-pending]')).not.toBeNull();
-    type('[data-oidc="issuer"]', 'https://id.example.com');
-    type('[data-oidc="audience"]', 'workfort');
-    type('[data-oidc="jwksUrl"]', 'http://id:8080/jwks');
-    type('[data-bind="library"]', '/srv/library');
-    expect($('[data-compose]')?.textContent).toContain('"/srv/library:/library:ro"');
-    const env = $('[data-env-file]')?.textContent ?? '';
-    expect(env).toContain('OIDC_ISSUER=https://id.example.com');
-    expect(env).toMatch(/MEDIA_SIGNING_KEY=[0-9a-f]{64}/);
-    expect($('[data-env="MEDIA_SIGNING_KEY"]')?.getAttribute('type')).toBe('password');
+  describe('setup window for another server', () => {
+    const TOKENS = 'GET /forts/home/api/token-settings';
+    const OIDC = 'workfort:app-store:oidc:home';
+    const value = (sel: string) => $<HTMLElement & { value: string }>(sel)!.value;
+    const error = (sel: string) => $(sel)!.closest('void-field')!.getAttribute('error');
+    const said = (sel: string) => $(sel)?.textContent;
+    const buttons = () => [...document.querySelectorAll('.app-store-dialog void-dialog-actions void-button')].map((b) => b.textContent!.trim());
+    const leave = (sel: string) => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      $(sel)!.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      flush();
+    };
+    const press = async (action: string) => {
+      click(`.app-store-dialog [data-action="${action}"]`);
+      await settle();
+    };
+    const toggleAdvanced = () => {
+      $<HTMLButtonElement>('[data-action="advanced"]')!.click();
+      flush();
+    };
+    const open = async () => {
+      await mount('/forts/home/apps/example-app');
+      click('[data-action="install"]');
+      await settle();
+    };
 
-    type('[data-register-host]', 'apps.lan');
-    click('[data-action="register-instance"]');
-    expect($<HTMLElement & { value: string }>('[data-field="url"]')!.value).toBe('http://apps.lan:8080');
-    expect($<HTMLElement & { value: string }>('[data-field="name"]')!.value).toBe('example-app');
+    beforeEach(() => {
+      routes[TOKENS] = () => json({ issuer_url: 'https://id.example.com', jwks_url: 'https://id.example.com/jwks' });
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it('asks for the audience the first time only, and never shows an error before a field was left', async () => {
+      await open();
+      expect(said('[data-step]')).toBe('Step 1 of 3');
+      expect($('[data-step-text]')).toBeNull();
+      expect([...document.querySelectorAll('[data-oidc]')].map((e) => e.getAttribute('data-oidc'))).toEqual(['audience']);
+      expect($('.app-store-dialog void-field[error]')).toBeNull();
+      expect(buttons()).toEqual(['Cancel', 'Next']);
+
+      leave('[data-bind="library"]');
+      expect(error('[data-bind="library"]')).toBe('Enter a folder');
+      expect(error('[data-oidc="audience"]')).toBeNull();
+      await press('next');
+      expect(error('[data-oidc="audience"]')).toBe('Required');
+      expect(said('[data-step]')).toBe('Step 1 of 3');
+
+      type('[data-bind="library"]', '/srv/library');
+      type('[data-oidc="audience"]', 'workfort');
+      expect($('.app-store-dialog void-field[error]')).toBeNull();
+      await press('next');
+      expect(said('[data-step]')).toBe('Step 2 of 3');
+      expect(JSON.parse(localStorage.getItem(OIDC)!)).toEqual({ audience: 'workfort' });
+
+      dispose();
+      await open();
+      expect(said('[data-step-text]')).toBe('WorkFort fills in the rest.');
+      expect($('[data-oidc]')).toBeNull();
+      toggleAdvanced();
+      expect(value('[data-oidc="issuer"]')).toBe('https://id.example.com');
+      expect(value('[data-oidc="audience"]')).toBe('workfort');
+      expect(value('[data-oidc="jwksUrl"]')).toBe('https://id.example.com/jwks');
+      // What only repeats these is left out.
+      expect([...document.querySelectorAll('[data-env]')].map((e) => e.getAttribute('data-env'))).toEqual(['MEDIA_SIGNING_KEY']);
+      toggleAdvanced();
+      expect($('[data-oidc]')).toBeNull();
+    });
+
+    it('asks for all that the fort does not tell', async () => {
+      delete routes[TOKENS];
+      await open();
+      expect([...document.querySelectorAll('[data-oidc]')].map((e) => e.getAttribute('data-oidc'))).toEqual(['issuer', 'audience', 'jwksUrl']);
+      type('[data-oidc="issuer"]', 'id.example.com');
+      leave('[data-oidc="issuer"]');
+      expect(error('[data-oidc="issuer"]')).toBe('Use an http:// or https:// address');
+    });
+
+    it('asks for the one address that only works where the Fort runs, with its key address', async () => {
+      localStorage.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
+      routes[TOKENS] = () => json({ issuer_url: 'https://id.example.com', jwks_url: 'http://pylon:18000/jwks' });
+      await open();
+      expect([...document.querySelectorAll('[data-oidc]')].map((e) => e.getAttribute('data-oidc'))).toEqual(['issuer', 'jwksUrl']);
+      expect($('[data-step-text]')).toBeNull();
+      expect(said('[data-address-note]')).toBe('The JWKS URL only works on the computer that runs this Fort. Enter an address that the other server can reach.');
+      type('[data-bind="library"]', '/srv/library');
+      type('[data-oidc="jwksUrl"]', 'https://id.example.com/jwks');
+      await press('next');
+      expect(said('[data-step]')).toBe('Step 2 of 3');
+
+      // The address entered is kept for the next app.
+      dispose();
+      await open();
+      expect($('[data-oidc]')).toBeNull();
+      expect($('[data-address-note]')).toBeNull();
+      expect(said('[data-step-text]')).toBe('WorkFort fills in the rest.');
+    });
+
+    it('opens Advanced settings when something there is wrong', async () => {
+      localStorage.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
+      await open();
+      type('[data-bind="library"]', '/srv/library');
+      toggleAdvanced();
+      type('[data-oidc="jwksUrl"]', '');
+      toggleAdvanced();
+      await press('next');
+      expect(said('[data-step]')).toBe('Step 1 of 3');
+      expect(error('[data-oidc="jwksUrl"]')).toBe('Required');
+    });
+
+    it('goes from the settings to the files to adding the app', async () => {
+      localStorage.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
+      const write = vi.fn(async () => {});
+      vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText: write } }));
+      routes['POST /forts/home/api/admin/services?wait=true'] = (_u, init) => json({ id: 'svc_new', ...JSON.parse(init.body as string) }, 201);
+      await open();
+      type('[data-bind="library"]', '/srv/library');
+      await press('next');
+      expect(said('[data-step-text]')).toBe('Save these two files in one folder on the server.');
+      expect([...document.querySelectorAll('[data-file]')].map((e) => e.getAttribute('data-file'))).toEqual(['docker-compose.yml', '.env']);
+      expect($('[data-preview]')).toBeNull();
+      click('[data-file="docker-compose.yml"] [data-action="preview"]');
+      expect(said('[data-file="docker-compose.yml"] [data-preview]')).toContain('"/srv/library:/library:ro"');
+      click('[data-file=".env"] [data-action="copy"]');
+      await settle();
+      const env = (write.mock.calls[0] as unknown as [string])[0];
+      expect(env).toContain('OIDC_ISSUER=https://id.example.com');
+      expect(env).toContain('OIDC_AUDIENCE=workfort');
+      expect(env).toMatch(/MEDIA_SIGNING_KEY=[0-9a-f]{64}/);
+      expect(said('[data-file=".env"] [data-action="copy"]')).toBe('Copied');
+      expect(value('[data-command]')).toBe('docker compose up -d');
+      expect($('[data-ask-operator]')).toBeNull();
+      expect(buttons()).toEqual(['Back', 'Next']);
+
+      await press('next');
+      expect(said('[data-step]')).toBe('Step 3 of 3');
+      expect(buttons()).toEqual(['Back', 'Add app']);
+      expect(value('[data-app-address]')).toBe('http://example-app:8080');
+      type('[data-app-address]', '');
+      expect($('.app-store-dialog void-field[error]')).toBeNull();
+      await press('add-app');
+      expect(error('[data-app-address]')).toBe('Required');
+      expect(calls.some((c) => c.method === 'POST')).toBe(false);
+
+      type('[data-app-address]', 'http://apps.lan:8080');
+      await press('add-app');
+      expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ name: 'example-app', label: 'Example App', url: 'http://apps.lan:8080' });
+      expect($('.app-store-dialog [data-step]')).toBeNull();
+      expect(shownViews()).toEqual(['installed']);
+    });
+
+    it('keeps the window open with the reason when the app cannot be added', async () => {
+      localStorage.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
+      routes['POST /forts/home/api/admin/services?wait=true'] = () => json({ error: 'the name is taken' }, 409);
+      await open();
+      type('[data-bind="library"]', '/srv/library');
+      await press('next');
+      await press('next');
+      await press('add-app');
+      expect(said('[data-install-error]')).toBe('the name is taken');
+      expect(said('[data-step]')).toBe('Step 3 of 3');
+    });
+
+    it('has two steps for a non-operator, and one file for an app without variables', async () => {
+      routes['GET /forts/home/api/admin/services'] = () => json({ error: 'operator role required' }, 403);
+      const plain = exampleApp();
+      routes[`GET ${DEFAULT_CATALOG_URL}`] = () => json(catalogOf([{ ...plain, container: { ...plain.container, env: [] } }]));
+      await open();
+      expect(said('[data-step]')).toBe('Step 1 of 2');
+      expect(said('[data-step-text]')).toBe('WorkFort fills in the rest.');
+      expect(calls.some((c) => c.url.endsWith('/token-settings'))).toBe(false);
+      type('[data-bind="library"]', '/srv/library');
+      await press('next');
+      expect(said('[data-step]')).toBe('Step 2 of 2');
+      expect(said('[data-step-text]')).toBe('Save this file in a folder on the server.');
+      expect([...document.querySelectorAll('[data-file]')].map((e) => e.getAttribute('data-file'))).toEqual(['docker-compose.yml']);
+      expect(said('[data-ask-operator]')).toBe('Ask a Fort operator to add the running app to WorkFort.');
+      expect(buttons()).toEqual(['Back', 'Done']);
+      expect(document.querySelector('.app-store-dialog')!.textContent).not.toMatch(/\u2014|Scope/);
+      await press('done');
+      expect($('.app-store-dialog [data-step]')).toBeNull();
+    });
   });
 
   describe('apps delisted from the catalog', () => {
@@ -469,7 +629,7 @@ describe('App Store', () => {
       expect($('[data-installed="svc_0a1b"] [data-delisted]')).not.toBeNull();
     });
 
-    it('records an app registered from its catalog entry, also under another name, but not a custom app', async () => {
+    it('records an app registered from its catalog entry, but not a custom app', async () => {
       const list: unknown[] = [];
       routes['GET /forts/home/api/admin/services'] = () => json({ services: list });
       routes['POST /forts/home/api/admin/services?wait=true'] = (_u, init) => {
@@ -488,10 +648,15 @@ describe('App Store', () => {
       $('[data-catalog-app="example-app"] void-card-title a')!.click();
       await settle();
       click('[data-action="install"]');
-      click('[data-action="register-instance"]');
-      type('[data-field="name"]', 'team-app');
-      click('[data-action="save"]');
       await settle();
+      type('[data-oidc="issuer"]', 'https://id.example.com');
+      type('[data-oidc="audience"]', 'workfort');
+      type('[data-oidc="jwksUrl"]', 'https://id.example.com/jwks');
+      type('[data-bind="library"]', '/srv/library');
+      for (const action of ['next', 'next', 'add-app']) {
+        click(`[data-action="${action}"]`);
+        await settle();
+      }
       expect(JSON.parse(localStorage.getItem(INSTALLS)!)).toEqual([
         { service: 'svc_1', catalog: DEFAULT_CATALOG_URL, id: 'example-app', name: 'example-app' },
       ]);
@@ -571,14 +736,15 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     await settle();
   };
 
-  it('keeps remote forts on the Phase A Compose + register flow', async () => {
+  it('goes through the steps for another server on a remote fort', async () => {
     const backend = backendMock();
     setAppLauncherBackend(backend);
     await mountAt('home');
     await openDetail();
     expect($('[data-action="install-local"]')).toBeNull();
     expect($('[data-action="browse"]')).toBeNull();
-    expect($('[data-action="register-instance"]')).not.toBeNull();
+    expect($('[data-action="another-server"]')).toBeNull();
+    expect($('[data-step]')?.textContent).toBe('Step 1 of 3');
     expect(backend.oidcContext).not.toHaveBeenCalled();
     expect(backend.list).not.toHaveBeenCalled();
   });
@@ -592,15 +758,34 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     await openDetail();
 
     expect(backend.oidcContext).toHaveBeenCalledOnce();
+    // Only the folder is asked for, without an error yet.
+    expect($('[data-oidc]')).toBeNull();
+    expect($('[data-env]')).toBeNull();
+    expect($('.app-store-dialog void-field[error]')).toBeNull();
+    $<HTMLButtonElement>('[data-action="advanced"]')!.click();
+    flush();
+    expect($('[data-action="advanced"]')!.getAttribute('aria-expanded')).toBe('true');
     expect($<HTMLElement & { value: string }>('[data-oidc="issuer"]')!.value).toBe('http://127.0.0.1:16180');
-    expect($<HTMLElement & { value: string }>('[data-env="OIDC_JWKS_URL"]')!.value).toBe('http://pylon:18000/.well-known/jwks.json');
+    expect($('[data-env="OIDC_JWKS_URL"]')).toBeNull();
+    expect($<HTMLElement & { value: string }>('[data-oidc="jwksUrl"]')!.value).toBe('http://pylon:18000/.well-known/jwks.json');
     const secret = $<HTMLElement & { value: string }>('[data-env="MEDIA_SIGNING_KEY"]')!;
     expect(secret.getAttribute('type')).toBe('password');
-    expect(secret.value).toBe('');
-    expect(secret.getAttribute('placeholder')).toBe('Generated on install');
-    // Compose files only on request.
-    expect($('[data-compose]')).toBeNull();
-    expect($('[data-action="register-instance"]')).toBeNull();
+    const first = secret.value;
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    click('[data-action="reveal"]');
+    expect(secret.getAttribute('type')).toBe('text');
+    click('[data-action="reveal"]');
+    expect(secret.getAttribute('type')).toBe('password');
+    click('[data-action="new-key"]');
+    const key = secret.value;
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(key).not.toBe(first);
+    expect($('[data-step]')).toBeNull();
+
+    click('[data-action="install-local"]');
+    await settle();
+    expect($('[data-bind="library"]')!.closest('void-field')!.getAttribute('error')).toBe('Choose a folder');
+    expect(backend.launch).not.toHaveBeenCalled();
 
     click('[data-browse="library"]');
     await settle();
@@ -613,13 +798,66 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     expect((backend.launch.mock.calls[0] as unknown[])[2]).toBe('workfort-official');
     const [app, inputs] = backend.launch.mock.calls[0] as unknown as [{ name: string }, { env: Record<string, string>; binds: Record<string, string> }];
     expect(app.name).toBe('example-app');
-    expect(inputs.env.MEDIA_SIGNING_KEY).toBe('');
+    expect(inputs.env.MEDIA_SIGNING_KEY).toBe(key);
     expect(inputs.env.OIDC_AUDIENCE).toBe('workfort-local');
     expect(inputs.binds.library).toBe('/home/me/library');
 
     const post = calls.find((c) => c.method === 'POST' && c.url === '/forts/local/api/admin/services?wait=true');
     expect(post?.body).toEqual({ name: 'example-app', label: 'Example App', url: 'http://workfort-app-example-app:8080' });
     expect(backend.list).toHaveBeenCalled();
+  });
+
+  it('keeps the signing key of an app that is installed already', async () => {
+    const backend = backendMock([status('running')]);
+    setAppLauncherBackend(backend);
+    await mountAt('local');
+    await openDetail();
+    $<HTMLButtonElement>('[data-action="advanced"]')!.click();
+    flush();
+    const secret = $<HTMLElement & { value: string }>('[data-env="MEDIA_SIGNING_KEY"]')!;
+    expect(secret.value).toBe('');
+    expect(secret.getAttribute('placeholder')).toBe('Kept from the last install if left empty');
+    type('[data-bind="library"]', '/srv/library');
+    click('[data-action="install-local"]');
+    await settle();
+    const [, inputs] = backend.launch.mock.calls[0] as unknown as [unknown, { env: Record<string, string> }];
+    expect(inputs.env.MEDIA_SIGNING_KEY).toBe('');
+  });
+
+  it('goes on to the steps for another server from the three-dot menu', async () => {
+    setAppLauncherBackend(backendMock());
+    await mountAt('local');
+    await openDetail();
+    choose('[data-action="another-server"]');
+    await settle();
+    expect($('[data-step]')?.textContent).toBe('Step 1 of 3');
+    expect($('[data-action="browse"]')).toBeNull();
+    expect($('[data-bind="library"]')!.closest('void-field')!.getAttribute('label')).toBe('Library folder on the server');
+
+    // The addresses of this computer are asked for, with a note that doesn't keep anyone from going on.
+    const value = (key: string) => $<HTMLElement & { value: string }>(`[data-oidc="${key}"]`)!.value;
+    expect([...document.querySelectorAll('[data-oidc]')].map((e) => e.getAttribute('data-oidc'))).toEqual(['issuer', 'jwksUrl']);
+    expect(value('issuer')).toBe('http://127.0.0.1:16180');
+    expect(value('jwksUrl')).toBe('http://pylon:18000/.well-known/jwks.json');
+    expect($('[data-step-text]')).toBeNull();
+    expect($('[data-address-note]')?.textContent).toBe('These addresses only work on this computer. Enter addresses that the other server can reach.');
+    click('[data-action="next"]');
+    await settle();
+    expect($('[data-step]')?.textContent).toBe('Step 1 of 3');
+    expect($('[data-bind="library"]')!.closest('void-field')!.getAttribute('error')).toBe('Enter a folder');
+    type('[data-bind="library"]', '/srv/library');
+    click('[data-action="next"]');
+    await settle();
+    expect($('[data-step]')?.textContent).toBe('Step 2 of 3');
+    click('[data-action="back"]');
+    await settle();
+
+    // The note goes once both can be reached; the fields stay.
+    type('[data-oidc="issuer"]', 'https://id.example.com');
+    expect($('[data-address-note]')?.textContent).toMatch(/^The JWKS URL only works on this computer\./);
+    type('[data-oidc="jwksUrl"]', 'https://id.example.com/jwks');
+    expect($('[data-address-note]')).toBeNull();
+    expect(document.querySelectorAll('[data-oidc]')).toHaveLength(2);
   });
 
   it('shows an install failure in the dialog without registering', async () => {
@@ -1111,7 +1349,11 @@ describe('App Store deep links', () => {
 
     click('[data-action="install"]');
     expect(dialog()!.open).toBe(true);
-    expect(text('[data-app-image]')).toBe('Imageghcr.io/example-org/example-app:0.1.0Platformslinux/amd64, linux/arm64');
+    expect($('[data-app-image]')).toBeNull();
+    $<HTMLButtonElement>('[data-action="advanced"]')!.click();
+    flush();
+    expect(text('.app-install__title')).toContain('Version 1.2.3 by Example Org');
+    expect(text('[data-app-image]')).toBe('Imageghcr.io/example-org/example-app:0.1.0Platformslinux/amd64, linux/arm64Storagedata');
     expect(dialog()!.textContent).not.toContain('\u2014');
     dialog()!.dispatchEvent(new CustomEvent('void-close', { detail: {} }));
     await settle();
