@@ -41,7 +41,7 @@ const LoadingView: Component<{
         <div class="loading-view__text" role="status" aria-live="polite">
           <p class="loading-view__label">{`Loading ${props.label}…`}</p>
           <Show when={notice()}>
-            <p class="loading-view__slow">Still loading — this can take a moment on a slow connection.</p>
+            <p class="loading-view__slow">Still loading. This can take a moment on a slow connection.</p>
           </Show>
         </div>
         <Show when={notice()}>

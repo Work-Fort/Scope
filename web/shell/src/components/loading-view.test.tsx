@@ -4,7 +4,7 @@ import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import LoadingView, { SLOW_AFTER_MS } from './loading-view';
 
-const SLOW = 'Still loading — this can take a moment on a slow connection.';
+const SLOW = 'Still loading. This can take a moment on a slow connection.';
 
 describe('LoadingView', () => {
   let dispose: (() => void) | undefined;

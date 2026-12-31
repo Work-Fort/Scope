@@ -8,7 +8,7 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
 
 const SHOTS = process.env.LOADING_SHOTS;
-const SLOW = 'Still loading — this can take a moment on a slow connection.';
+const SLOW = 'Still loading. This can take a moment on a slow connection.';
 
 const view = (page: Page) => page.locator('[data-loading-view]');
 const reload = (page: Page) => view(page).getByRole('button', { name: 'Reload' });
