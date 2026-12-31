@@ -78,7 +78,7 @@ and the desktop commands. Each part of the host lists its own:
 
 | Part of `go/scope/internal` | Commands |
 |---|---|
-| `desktop` | `desktop_prefs_get`, `desktop_prefs_set`, `set_default_loan_minutes`, `get_log_file`, `get_last_location`, `set_last_location` |
+| `desktop` | `desktop_prefs_get`, `desktop_prefs_set`, `get_log_file`, `get_last_location`, `set_last_location` |
 | `desktop/toast` | `show_desktop_notification`, `close_critical_notifications` |
 | `desktop/update` | `get_app_update_state`, `check_for_app_update`, `dismiss_app_update`, `get_binary_updated`, `restart_workfort` |
 | `downloads` | `start_media_download`, `list_media_downloads`, `cancel_media_download`, `retry_media_download`, `dismiss_media_download`, `reveal_media_download` |

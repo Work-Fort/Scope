@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Which agents and teams may use a phone on their own: a line under the phone in Settings, and the dialog to change it. */
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Component } from 'solid-js';
+import { Portal, type JSX } from '@solidjs/web';
 import { Banner, Button, Search, Segments } from '../access/parts';
 import {
   granteeInfo, granteeKey, grantsCaption, knowsGrantee, learnNames, loadAgentGrantees, loadGrants, loadTeamGrantees, MAX_GRANTS, saveGrants,
@@ -8,8 +9,8 @@ import {
 } from '../lib/device-grants';
 import { findTargets, nounOf } from '../lib/lending';
 import type { DeviceBridgeDevice } from '../lib/mobile';
+import { voidOn } from '../lib/void-events';
 import { addToast } from '../stores/toasts';
-import { Frame, reason } from './lend-dialog';
 
 /** At most this many search results are in the document. */
 const SHOWN = 5;
@@ -17,6 +18,23 @@ type Loaded<T> = { state: 'loading' } | { state: 'failed'; message: string } | {
 type Kind = 'agent' | 'team';
 const NOUN: Record<Kind, [one: string, many: string]> = { agent: ['agent', 'agents'], team: ['team', 'teams'] };
 const KIND_LABEL: Record<string, string> = { agent: 'Agent', team: 'Team' };
+
+/** Commands reject with a string, everything else with an Error. */
+export const reason = (e: unknown): string => (typeof e === 'string' ? e : e instanceof Error ? e.message : 'Something went wrong.');
+
+const Frame: Component<{ title: string; size?: 'lg'; onClose: () => void; children: JSX.Element; actions: JSX.Element }> = (props) => (
+  // In a portal, so that its events don't reach the Settings dialog.
+  <Portal>
+    <void-dialog
+      prop:open={true} size={props.size} class="device-dialog"
+      ref={voidOn('void-dialog', 'void-close', (e) => { if (e.target === e.currentTarget) props.onClose(); })}
+    >
+      <void-dialog-title>{props.title}</void-dialog-title>
+      <void-dialog-body><div class="device-dialog__stack">{props.children}</div></void-dialog-body>
+      <void-dialog-actions>{props.actions}</void-dialog-actions>
+    </void-dialog>
+  </Portal>
+);
 
 /** Named entries, each with one button. */
 const ActionList: Component<{
@@ -119,7 +137,7 @@ export const DeviceAccessDialog: Component<{
     return n === 1 ? `1 ${one}` : `${n} ${many}`;
   };
   const summary = () => {
-    if (clears()) return `Saving removes all access: only you will be able to use this ${nounOf(props.device)}, or lend it.`;
+    if (clears()) return `Saving removes all access: only you will be able to use this ${nounOf(props.device)}.`;
     if (!changed()) return full() ? `This list is full: it can have ${MAX_GRANTS} agents and teams.` : 'No changes yet.';
     const parts = [added() ? `${added()} to add` : '', removed() ? `${removed()} to remove` : ''].filter(Boolean).join(', ');
     return `${parts}. Nothing changes until you save.${full() ? ` The list is full (${MAX_GRANTS}).` : ''}`;
@@ -153,26 +171,25 @@ export const DeviceAccessDialog: Component<{
         </Button>
       </>}
     >
-      <p class="lend-dialog__quiet">
-        These agents and teams can use the {nounOf(props.device)} on their own whenever you share it, until you remove them. To give it to one agent for a
-        limited time, use “Lend to…” instead.
+      <p class="device-dialog__quiet">
+        {`These agents and teams can use the ${nounOf(props.device)} whenever you plug it in and share it, until you remove them.`}
       </p>
       <Show when={failure()}>
         <div role="alert" data-access-failed><Banner color="error">Could not load who can use this {nounOf(props.device)}. {failure()}</Banner></div>
         <div><Button size="sm" onPress={loadSaved}>Try again</Button></div>
       </Show>
-      <Show when={saved().state === 'loading'}><p class="lend-dialog__quiet" aria-live="polite">Loading who can use this {nounOf(props.device)}…</p></Show>
+      <Show when={saved().state === 'loading'}><p class="device-dialog__quiet" aria-live="polite">Loading who can use this {nounOf(props.device)}…</p></Show>
       <Show when={saved().state === 'ready'}>
-        <div class="lend-dialog__group">
+        <div class="device-dialog__group">
           <div class="device-access__heading">
-            <span class="lend-dialog__label" tabindex="-1" ref={(el: HTMLElement) => { heading = el; }}>
+            <span class="device-dialog__label" tabindex="-1" ref={(el: HTMLElement) => { heading = el; }}>
               Allowed agents & teams{draft().length ? ` (${draft().length})` : ''}
             </span>
             <Show when={draft().length > 1}>
               <Button size="sm" variant="ghost" disabled={busy()} onPress={() => drop(() => { setError(''); setDraft([]); })}>Remove all</Button>
             </Show>
           </div>
-          <Show when={draft().length} fallback={<p class="lend-dialog__quiet">None. Add them below.</p>}>
+          <Show when={draft().length} fallback={<p class="device-dialog__quiet">None. Add them below.</p>}>
             <div class="device-access__allowed" data-access-allowed>
               <ActionList
                 label="Allowed agents and teams" items={allowed()} caption={about} action={() => 'Remove'} disabled={() => busy()}
@@ -180,10 +197,10 @@ export const DeviceAccessDialog: Component<{
               />
             </div>
           </Show>
-          <p class="lend-dialog__quiet" aria-live="polite" data-access-summary>{summary()}</p>
+          <p class="device-dialog__quiet" aria-live="polite" data-access-summary>{summary()}</p>
         </div>
-        <div class="lend-dialog__group">
-          <span class="lend-dialog__label">Add</span>
+        <div class="device-dialog__group">
+          <span class="device-dialog__label">Add</span>
           <Segments
             label="Add" size="md" value={kind()} onChange={(k) => setKind(k as Kind)}
             options={[{ value: 'agent', label: 'Agents' }, { value: 'team', label: 'Teams' }]}
@@ -204,7 +221,7 @@ export const DeviceAccessDialog: Component<{
                 label={kind() === 'agent' ? 'Agents' : 'Teams'} items={found().slice(0, SHOWN)} caption={(g) => g.about || g.id}
                 action={(g) => (isChosen(g) ? 'Remove' : 'Add')} disabled={(g) => busy() || (full() && !isChosen(g))} onAction={toggle}
               />
-              <p class="lend-dialog__quiet" aria-live="polite" data-access-count>{count()}</p>
+              <p class="device-dialog__quiet" aria-live="polite" data-access-count>{count()}</p>
             </Show>
           </div>
         </div>
@@ -249,7 +266,6 @@ export const DeviceAccessRow: Component<{ device: DeviceBridgeDevice; active: bo
     if (g.state === 'loading') return 'Loading…';
     return g.state === 'failed' ? `Could not load them. ${g.message}` : grantsCaption(g.value, props.device);
   };
-  const none = () => { const g = grants(); return g.state === 'ready' && !g.value.length; };
 
   return (
     <>
@@ -261,10 +277,10 @@ export const DeviceAccessRow: Component<{ device: DeviceBridgeDevice; active: bo
         <void-actions>
           <Button
             size="sm" variant="ghost" disabled={!props.signedIn}
-            label={none() ? `Allow access to ${props.device.label}` : `Edit access to ${props.device.label}`}
+            label={`Edit access to ${props.device.label}`}
             onPress={() => setEditing(true)}
           >
-            {none() ? 'Allow access…' : 'Edit access…'}
+            Edit access…
           </Button>
         </void-actions>
       </void-row>

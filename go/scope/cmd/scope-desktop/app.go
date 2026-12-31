@@ -494,16 +494,9 @@ type phones struct{ a *app }
 func (p phones) TrayStatus() desktop.BridgeStatus {
 	s := p.a.bridge.Status()
 	out := desktop.BridgeStatus{Enabled: s.Enabled}
-	now := time.Now()
 	for _, d := range s.Devices {
-		end := ""
-		if d.Lease != nil {
-			if t, ok := d.Lease.EndsAt(); ok {
-				end = devicebridge.EndText(t.Local(), now, p.a.cycle == "h12")
-			}
-		}
-		x := desktop.Phone{LocalID: d.LocalID, Name: d.Label, Label: devicebridge.TrayPhoneLabel(d, end), Shared: d.DeviceID != nil,
-			Lent: d.Lease != nil, Endless: d.Lease != nil && (d.Lease.UntilRevoked || d.Lease.Local)}
+		x := desktop.Phone{LocalID: d.LocalID, Name: d.Label, Label: devicebridge.TrayPhoneLabel(d), Shared: d.DeviceID != nil,
+			InUse: d.Lease != nil}
 		if d.LastError != nil {
 			x.Note = *d.LastError
 		}
@@ -526,7 +519,7 @@ func (p phones) device(localID string) (devicebridge.DeviceStatus, error) {
 	return devicebridge.DeviceStatus{}, errors.New("the phone isn't shared any more")
 }
 
-func (p phones) TakeBack(ctx context.Context, localID string) error {
+func (p phones) Disconnect(ctx context.Context, localID string) error {
 	d, err := p.device(localID)
 	if err != nil {
 		return err
@@ -536,15 +529,4 @@ func (p phones) TakeBack(ctx context.Context, localID string) error {
 		return nil
 	}
 	return p.a.bridge.TakeBack(ctx, *d.DeviceID)
-}
-
-func (p phones) Extend(ctx context.Context, localID string, by time.Duration) error {
-	d, err := p.device(localID)
-	if err != nil {
-		return err
-	}
-	if d.Lease == nil || d.Lease.Local {
-		return errors.New("the phone isn't lent any more")
-	}
-	return p.a.bridge.Extend(ctx, *d.DeviceID, d.Lease.LeaseID, devicebridge.Duration{Seconds: uint64(by / time.Second)})
 }

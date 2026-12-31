@@ -348,51 +348,28 @@ func TestStatusJSON(t *testing.T) {
 
 func TestTrayTexts(t *testing.T) {
 	lent := deviceRow("scope-dev", true)
-	lent.Lease.LentBy = ptr("owner")
+	lent.Lease.LentBy, lent.Lease.ExpiresAt = ptr("owner"), ptr("2099-01-01T14:30:00Z") // no end is shown
 	nameless := deviceRow("x", true)
 	nameless.Lease.Lessee, nameless.Lease.LentBy = "", ptr("owner")
 	streaming := deviceRow("", true)
 	streaming.Streaming = true
 	for _, c := range []struct {
-		d         DeviceStatus
-		end, want string
+		d    DeviceStatus
+		want string
 	}{
-		{deviceRow("scope-dev", true), "", "Pixel 5: leased by scope-dev"},
-		{lent, "14:30", "Pixel 5: lent to scope-dev until 14:30"},
-		{nameless, "", "Pixel 5: lent"},
-		{deviceRow("", true), "", "Pixel 5: not lent"},
-		{deviceRow("", false), "", "Pixel 5: not shared"},
-		{streaming, "", "Pixel 5: in use"},
+		{deviceRow("scope-dev", true), "Pixel 5: in use by scope-dev"},
+		{lent, "Pixel 5: in use by scope-dev"},
+		{nameless, "Pixel 5: in use"},
+		{deviceRow("", true), "Pixel 5: ready"},
+		{deviceRow("", false), "Pixel 5: not shared"},
+		{streaming, "Pixel 5: in use"},
 	} {
-		if got := TrayPhoneLabel(c.d, c.end); got != c.want {
+		if got := TrayPhoneLabel(c.d); got != c.want {
 			t.Errorf("got %q, want %q", got, c.want)
 		}
 	}
 	if TraySummary(Status{Enabled: true}) != "Device bridge: no phone attached" || TraySummary(Status{}) != "Device bridge: off" {
 		t.Error("wrong summary")
-	}
-
-	at := func(s string) time.Time {
-		v, err := time.Parse(time.RFC3339, s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	now := at("2026-12-24T08:00:00-06:00")
-	for _, c := range []struct {
-		end    string
-		twelve bool
-		want   string
-	}{
-		{"2026-12-24T14:30:00-06:00", false, "14:30"},
-		{"2026-12-24T14:30:00-06:00", true, "2:30 PM"},
-		{"2027-01-01T02:05:00-06:00", false, "Fri 1 Jan, 02:05"},
-		{"2027-01-01T02:05:00-06:00", true, "Fri 1 Jan, 2:05 AM"},
-	} {
-		if got := EndText(at(c.end), now, c.twelve); got != c.want {
-			t.Errorf("got %q, want %q", got, c.want)
-		}
 	}
 }
 
