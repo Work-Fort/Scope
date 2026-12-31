@@ -137,6 +137,16 @@ func TestPhonesStayWithTheirFort(t *testing.T) {
 	shared("team")
 	open("other")
 	shared("team")
+	// Neither turning serial ports off nor the switch of one device moves them; on does.
+	do("set_device_kind_enabled", `{"kind":"serial","enabled":false}`)
+	shared("team")
+	do("set_device_kind_enabled", `{"kind":"serial","enabled":true}`)
+	shared("other")
+	if err := a.host.Show(ctx, "team"); err != nil {
+		t.Fatal(err)
+	}
+	do("set_device_kind_enabled", `{"kind":"adb","enabled":true}`)
+	shared("team")
 	b := bridgeFort{app: a}
 	if b.load(); b.get() != "team" {
 		t.Errorf("after a restart: %s", b.get())

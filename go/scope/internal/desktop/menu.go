@@ -50,7 +50,7 @@ type Phone struct {
 
 // BridgeStatus is the device bridge as the tray shows it.
 type BridgeStatus struct {
-	Enabled bool
+	Enabled bool // phones or serial ports are on
 	Phones  []Phone
 }
 
@@ -104,9 +104,6 @@ func (s menuState) menu() []Item {
 }
 
 func phoneMenus(b BridgeStatus) []Item {
-	if !b.Enabled {
-		return nil
-	}
 	var menus []Item
 	for _, p := range b.Phones {
 		menu := Item{ID: menuPhone + ":" + p.LocalID, Title: p.Label}

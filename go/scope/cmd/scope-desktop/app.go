@@ -505,6 +505,9 @@ func (p phones) TrayStatus() desktop.BridgeStatus {
 	s := p.a.bridge.Status()
 	out := desktop.BridgeStatus{Enabled: s.Enabled}
 	for _, d := range s.Devices {
+		if d.Kind == devicebridge.SerialKind && !s.SerialEnabled || d.Kind != devicebridge.SerialKind && d.Kind != devicebridge.BrowserKind && !s.PhonesEnabled {
+			continue
+		}
 		x := desktop.Phone{LocalID: d.LocalID, Name: d.Label, Label: devicebridge.TrayPhoneLabel(d), Shared: d.DeviceID != nil,
 			InUse: d.Lease != nil}
 		if d.LastError != nil {
@@ -516,7 +519,12 @@ func (p phones) TrayStatus() desktop.BridgeStatus {
 }
 
 func (p phones) SetEnabled(on bool) error {
-	_, err := p.a.shareWithShown(on)
+	if on {
+		if err := p.a.shareWithShown(); err != nil {
+			return err
+		}
+	}
+	_, err := p.a.bridge.SetEnabled(on)
 	return err
 }
 

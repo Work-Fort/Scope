@@ -17,6 +17,7 @@ const phone = (id: string, label: string, over: object = {}) => ({
   kind: 'adb',
   serial: id,
   label,
+  enabled: true,
   device_id: `rdev_${id}`,
   lease: null,
   streaming: false,
@@ -30,6 +31,8 @@ const port = (id: string, label: string, over: object = {}) => phone(id, label, 
 
 const STATUS = {
   enabled: true,
+  phones_enabled: true,
+  serial_enabled: true,
   connection: 'connected',
   error: null,
   local_listen: null,
@@ -89,8 +92,20 @@ function mockDeviceBridge(status: typeof STATUS): void {
     w.__leaseCalls.push({ cmd, ...args });
     return run(args);
   };
+  const update = (next: object) => {
+    status = { ...status, ...next };
+    w.__host.emit('workfort://device-bridge-status', status);
+    return status;
+  };
   Object.assign(w.__host.commands, {
+    set_device_kind_enabled: ({ kind, enabled }: any) => update({ [kind === 'adb' ? 'phones_enabled' : 'serial_enabled']: enabled }),
+    // Off ends the use of the device and takes it out of the fort.
+    set_device_sharing_enabled: ({ localId, enabled }: any) => update({
+      devices: status.devices.map((d) =>
+        (d.local_id === localId ? { ...d, enabled, lease: null, last_error: null, busy: false, device_id: enabled ? `rdev_${d.serial}` : null } : d)),
+    }),
     get_device_bridge_status: () => status,
+    show_devices: (devices: typeof status.devices) => update({ devices }),
     lend_device_locally: lease('lend_device_locally', () => null),
     take_back_local_device: lease('take_back_local_device', () => null),
     take_back_device: lease('take_back_device', (args) => change(args.deviceId, () => null)),
@@ -130,6 +145,7 @@ async function shot(page: Page, name: string): Promise<void> {
   const dir = process.env.SCREENSHOT_DIR;
   if (!dir) return;
   // Let the dialog's opening animation finish.
+  await page.mouse.move(0, 0);
   await page.waitForTimeout(800);
   await page.screenshot({ path: `${dir}/${name}.png` });
 }
@@ -170,7 +186,7 @@ test.describe('serial ports', () => {
     test(`shows serial ports under the phones (${scheme})`, async ({ page }) => {
       await openSettings(page, scheme);
       const ports = page.locator('[data-device-bridge-device^="serial:"]');
-      await expect(page.getByRole('heading', { name: 'Serial ports' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Serial ports' })).toHaveCount(0);
       await expect(ports).toHaveCount(2);
       await expect(ports.last()).toContainText('No unique hardware ID. Access lasts for this session only.');
       await expect(ports.last()).toContainText(PORT_BUSY);
@@ -189,17 +205,82 @@ test.describe('serial ports', () => {
   }
 });
 
+test.describe('switches', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  const PHONES = 'Share USB phones with the Fort';
+  const PORTS = 'Share serial ports with the Fort';
+  const flip = (page: Page, name: string) => page.getByRole('switch', { name, exact: true }).click();
+  const right = async (page: Page, selector: string) => {
+    const box = (await page.locator(selector).boundingBox())!;
+    return Math.round(box.x + box.width);
+  };
+
+  test('for all phones, all serial ports and each device', async ({ page }) => {
+    // Only an app with this command has the button for a new browser.
+    await page.addInitScript(() => {
+      let boot: any;
+      Object.defineProperty(window, '__WORKFORT_HOST__', {
+        configurable: true, get: () => boot,
+        set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open'] }; },
+      });
+    });
+    await openSettings(page, 'dark');
+    const devices = page.locator('[data-device-bridge-device]');
+    const browsers = page.locator('[data-group="browsers"]');
+    // The two phones and the port of the picture.
+    await page.evaluate((status) => (window as any).__host.commands.show_devices(status), [STATUS.devices[0], STATUS.devices[1], STATUS.devices[3]]);
+    await expect(devices).toHaveCount(3);
+    await flip(page, 'Share Pixel 8 with the Fort');
+    await expect(use(page, 'B')).toHaveText('Not shared');
+    await expect(access(page, 'B').getByRole('button', { name: 'Edit access to Pixel 8' })).toBeEnabled();
+    await expect(use(page, 'A')).toHaveText('In use by Scope Lead');
+    await expect(access(page, 'A')).toContainText('Scope Lead, Nexus Lead 2');
+
+    // Every switch is in one column, with Disconnect to the left of it on the same line.
+    const edge = await right(page, `void-switch[aria-label="${PHONES}"]`);
+    for (const name of [PORTS, 'Share Pixel 5 with the Fort', 'Share Pixel 8 with the Fort', `Share ${STATUS.devices[3]!.label} with the Fort`]) {
+      expect(await right(page, `void-switch[aria-label="${name}"]`), name).toBe(edge);
+    }
+    const disconnect = (await row(page, 'A').getByRole('button', { name: 'Disconnect Pixel 5' }).boundingBox())!;
+    const own = (await row(page, 'A').locator('void-switch').boundingBox())!;
+    expect(own.x - disconnect.x - disconnect.width).toBeGreaterThan(0);
+    expect(own.x - disconnect.x - disconnect.width).toBeLessThan(32);
+    expect(Math.abs(own.y + own.height / 2 - disconnect.y - disconnect.height / 2)).toBeLessThan(4);
+    await page.locator('[data-group="phones"]').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await shot(page, 'settings-devices-toggles-1440-dark');
+
+    await flip(page, PHONES);
+    await expect(devices).toHaveCount(1);
+    await expect(page.locator('[data-device-bridge="adb"]')).toContainText('Off. USB phones stay on this computer only.');
+    await flip(page, PORTS);
+    await expect(devices).toHaveCount(0);
+    await expect(page.locator('[data-device-bridge="serial"]')).toContainText('Off. Serial ports stay on this computer only.');
+    await expect(browsers.getByRole('button', { name: 'New browser' })).toBeVisible();
+    await browsers.scrollIntoViewIfNeeded();
+    await shot(page, 'settings-devices-both-off-1440-dark');
+
+    await flip(page, PHONES);
+    await flip(page, PORTS);
+    await expect(devices).toHaveCount(3);
+    await expect(use(page, 'B')).toHaveText('Not shared');
+    await expect(use(page, 'A')).toHaveText('In use by Scope Lead');
+  });
+});
+
 test('shares a phone with local containers', async ({ page }) => {
   await openSettings(page, 'dark');
   const local = (over: object) => page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
     ...STATUS, connection: 'no_nexus', local_listen: '172.17.0.1:15555', devices: [phone('B', 'Pixel 8', { device_id: null, ...over })],
   });
   await local({});
-  await row(page, 'B').getByRole('button', { name: 'Share Pixel 8' }).click();
+  await row(page, 'B').getByRole('button', { name: 'Share locally: Pixel 8' }).click();
   await local({ lease: { lease_id: 'local-1', lessee: 'local containers', local: true, until_revoked: true } });
   await expect(use(page, 'B')).toHaveText('In use by local containers');
   await shot(page, 'local-1-dark');
-  await row(page, 'B').getByRole('button', { name: 'Stop sharing Pixel 8' }).click();
+  await row(page, 'B').getByRole('button', { name: 'Stop local share: Pixel 8' }).click();
+  await local({ enabled: false });
+  await expect(use(page, 'B')).toHaveText('Not shared');
+  await expect(row(page, 'B').getByRole('button')).toHaveCount(0);
   expect(await leaseCalls(page)).toEqual([
     { cmd: 'lend_device_locally', localId: 'usb:B', untilRevoked: true },
     { cmd: 'take_back_local_device', localId: 'usb:B' },
@@ -268,6 +349,14 @@ test.describe('narrow window, allow-list', () => {
     await expect(access(page, 'A')).toContainText('Scope Lead, Nexus Lead 2');
     await access(page, 'C').scrollIntoViewIfNeeded();
     await shot(page, 'access-6-settings-narrow-dark');
+    // Disconnect stays beside the switch, which stays at the end of the row.
+    await row(page, 'A').scrollIntoViewIfNeeded();
+    const box = async (selector: string) => (await row(page, 'A').locator(selector).boundingBox())!;
+    const [whole, button, own] = [(await row(page, 'A').boundingBox())!, await box('void-button'), await box('void-switch')];
+    expect(whole.x + whole.width - own.x - own.width).toBeLessThan(2);
+    expect(button.x + button.width).toBeLessThan(own.x);
+    expect(Math.abs(own.y + own.height / 2 - button.y - button.height / 2)).toBeLessThan(4);
+    await shot(page, 'access-8-disconnect-narrow-dark');
     const dialog = await openAccess(page, 'A', 'Pixel 5');
     await expect(dialog.locator('[data-access-count]')).toContainText('Showing 5 of 1,200 agents.');
     await expect(dialog.getByRole('button', { name: 'Save' })).toBeInViewport({ ratio: 1 });

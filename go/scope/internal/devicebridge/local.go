@@ -46,7 +46,7 @@ func (s *shared) loanOf(id string) *localLoan {
 const loanCheck = time.Second
 
 // LendLocally lends a phone to the containers on this computer, until d is over, it
-// is taken back or unplugged, the fort leases it, or the bridge is turned off.
+// is taken back, unplugged or turned off, or the fort leases it.
 func (b *Bridge) LendLocally(localID string, d Duration) error {
 	if d.Seconds == 0 && !d.UntilRevoked {
 		return errNoDuration
@@ -61,11 +61,11 @@ func (b *Bridge) LendLocally(localID string, d Duration) error {
 	var loan *localLoan
 	b.shared.change(func(st *Status) {
 		i := slices.IndexFunc(st.Devices, func(d DeviceStatus) bool { return d.LocalID == localID })
-		if i < 0 || !st.Enabled || st.LocalListen == nil || st.Devices[i].Kind != adbKind || st.Devices[i].Lease != nil {
+		if i < 0 || !b.shared.switches.shares(localID) || st.LocalListen == nil || st.Devices[i].Kind != adbKind || st.Devices[i].Lease != nil {
 			return
 		}
 		loan = &localLoan{lease: lease}
-		loan.ctx, loan.end = context.WithCancel(b.shared.on)
+		loan.ctx, loan.end = context.WithCancel(b.shared.gateLocked(localID))
 		b.shared.loans[localID] = loan
 	})
 	if loan == nil {
@@ -184,11 +184,11 @@ func (b *Bridge) serveLocal(ctx context.Context, l net.Listener) {
 	}
 }
 
-// runLocal listens while the bridge is on.
+// runLocal listens while phones are on.
 func (b *Bridge) runLocal(ctx context.Context, addr string) {
 	listening := func(at *string) { b.shared.change(func(st *Status) { st.LocalListen = at }) }
 	for ctx.Err() == nil {
-		on, changed := b.shared.enabled()
+		on, changed := b.shared.phonesOn()
 		if on.Err() != nil {
 			sleep(ctx, time.Hour, changed, nil)
 			continue

@@ -4,12 +4,8 @@ package devicebridge
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -20,8 +16,6 @@ import (
 
 // StatusEvent carries a Status to the page whenever it changes.
 const StatusEvent = "workfort://device-bridge-status"
-
-const prefsFile = "device-bridge.json"
 
 // Lease is Nexus's lease on a device, or the owner's loan of a phone to local containers.
 type Lease struct {
@@ -66,13 +60,15 @@ func (l *Lease) EndsAt() (time.Time, bool) {
 // DeviceStatus is one attached phone as Settings shows it.
 type DeviceStatus struct {
 	LocalDevice
+	// Enabled is the device's own switch, whether its kind is on or not. Kept by shared.
+	Enabled bool `json:"enabled"`
 	// DeviceID is Nexus's ID, once registered.
 	DeviceID *string `json:"device_id"`
 	Lease    *Lease  `json:"lease"`
 	// Streaming: the tunnel or the local bridge uses the phone. Kept by shared.
 	Streaming bool `json:"streaming"`
 	// LastError is why the phone last could not be used, until it answers again,
-	// is unplugged, or the bridge is turned off. Kept by shared, as is Busy.
+	// is unplugged, or is turned off. Kept by shared, as is Busy.
 	LastError *string `json:"last_error"`
 	// Busy: another program on this computer has the phone.
 	Busy bool `json:"busy"`
@@ -97,9 +93,13 @@ const (
 type Status struct {
 	// Fort is the one that the phones are shared with, and FortName what the user calls
 	// it. The app may show another one.
-	Fort       string          `json:"fort,omitempty"`
-	FortName   string          `json:"fort_name,omitempty"`
-	Enabled    bool            `json:"enabled"`
+	Fort     string `json:"fort,omitempty"`
+	FortName string `json:"fort_name,omitempty"`
+	// Enabled: phones or serial ports are on.
+	Enabled       bool `json:"enabled"`
+	PhonesEnabled bool `json:"phones_enabled"`
+	SerialEnabled bool `json:"serial_enabled"`
+	// Connection is Disabled while both are off and there is no browser.
 	Connection ConnectionState `json:"connection"`
 	Error      *string         `json:"error"`
 	Devices    []DeviceStatus  `json:"devices"`
@@ -137,7 +137,7 @@ type phoneError struct {
 	busy bool
 }
 
-// shared is the status, the kill switch and the announcement of changes.
+// shared is the status, the switches and the announcement of changes.
 type shared struct {
 	// order keeps announcements in the order of the changes.
 	order  sync.Mutex
@@ -151,22 +151,29 @@ type shared struct {
 	// old stream may still be ending when the next one starts.
 	local map[string]int
 	// loans to local containers, by local ID.
-	loans map[string]*localLoan
-	// on ends the moment the switch is turned off, also when it is turned on
-	// again at once. changed is closed on every change of the switch.
+	loans    map[string]*localLoan
+	switches switches
+	// gates are those of the devices that are on, by local ID, once asked for.
+	gates  map[string]gate
+	phones gate
+	// browsers: there is one. pauses counts the calls of Move.
+	browsers bool
+	pauses   int
+	// on is the time that a tunnel is wanted. It ends the moment that is over, also
+	// when it is wanted again at once. changed is closed on every update.
 	on      context.Context
 	off     context.CancelFunc
 	changed chan struct{}
 }
 
-func newShared(enabled bool, notify func(Status)) *shared {
-	s := &shared{notify: notify, errors: map[string]phoneError{}, local: map[string]int{}, loans: map[string]*localLoan{}, changed: make(chan struct{})}
-	s.status = Status{Enabled: enabled, Connection: Connecting, Devices: []DeviceStatus{}}
+func newShared(w switches, notify func(Status)) *shared {
+	s := &shared{notify: notify, switches: w, gates: map[string]gate{}, errors: map[string]phoneError{}, local: map[string]int{}, loans: map[string]*localLoan{}, changed: make(chan struct{})}
+	s.status = Status{Connection: Connecting}
 	s.on, s.off = context.WithCancel(context.Background())
-	if !enabled {
-		s.status.Connection = Disabled
+	if !w.phones && !w.serial {
 		s.off()
 	}
+	s.settle()
 	return s
 }
 
@@ -176,34 +183,11 @@ func (s *shared) snapshot() Status {
 	return s.status
 }
 
-// enabled returns the context of this "on", and a channel for the next change.
+// enabled returns the context of this "on", and a channel for the next update.
 func (s *shared) enabled() (on context.Context, changed <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.on, s.changed
-}
-
-func (s *shared) setEnabled(enabled bool) {
-	if !enabled {
-		// Cut first: change may wait for an announcement in progress.
-		s.mu.Lock()
-		s.off()
-		s.mu.Unlock()
-	}
-	s.change(func(st *Status) {
-		if enabled == st.Enabled {
-			return
-		}
-		st.Enabled = enabled
-		if enabled {
-			s.on, s.off = context.WithCancel(context.Background())
-			st.Connection = Connecting
-		} else {
-			s.off()
-		}
-		close(s.changed)
-		s.changed = make(chan struct{})
-	})
 }
 
 func (s *shared) setError(id, text string) {
@@ -261,25 +245,34 @@ func (s *shared) change(f func(*Status)) {
 	}
 }
 
-// settle runs after every change, because work that hasn't seen the switch yet
-// still writes its status: while off, nothing is connected, leased or streaming.
+// settle runs after every change, because work that hasn't seen a switch yet still
+// writes its status: what is off is not registered, leased or streaming.
 func (s *shared) settle() {
 	st := &s.status
 	if st.Devices == nil {
 		st.Devices = []DeviceStatus{}
 	}
-	if !st.Enabled {
-		clear(s.errors)
+	st.PhonesEnabled, st.SerialEnabled = s.switches.phones, s.switches.serial
+	st.Enabled = st.PhonesEnabled || st.SerialEnabled
+	tunnel := s.on.Err() == nil
+	if !tunnel {
 		st.Connection, st.Error = Disabled, nil
+	} else if st.Connection == Disabled {
+		st.Connection = Connecting
 	}
 	attached := map[string]bool{}
 	for i := range st.Devices {
 		d := &st.Devices[i]
 		attached[d.LocalID] = true
-		if !st.Enabled {
+		d.Enabled = s.switches.device(d.LocalID)
+		sharing := s.switches.shares(d.LocalID)
+		if !tunnel || !sharing {
 			d.DeviceID, d.Lease, d.tunneled = nil, nil, false
 		}
-		d.Streaming = d.tunneled || st.Enabled && s.local[d.LocalID] > 0
+		if !sharing {
+			delete(s.errors, d.LocalID)
+		}
+		d.Streaming = d.tunneled || sharing && s.local[d.LocalID] > 0
 		d.LastError, d.Busy = nil, false
 		if e, ok := s.errors[d.LocalID]; ok {
 			d.LastError, d.Busy = &e.text, e.busy
@@ -288,7 +281,7 @@ func (s *shared) settle() {
 			d.Lease = nil // from the last time; set again below
 		}
 		if loan := s.loans[d.LocalID]; loan != nil {
-			if d.Lease == nil && st.Enabled {
+			if d.Lease == nil && sharing {
 				d.Lease = loan.lease
 			} else { // the fort has it now, or nobody
 				s.endLoan(d.LocalID)
@@ -301,34 +294,4 @@ func (s *shared) settle() {
 		}
 	}
 	maps.DeleteFunc(s.errors, func(id string, _ phoneError) bool { return !attached[id] })
-}
-
-// readEnabled is true without a readable file: the bridge is on by default.
-func readEnabled(dir string) bool {
-	data, err := os.ReadFile(filepath.Join(dir, prefsFile))
-	if err != nil {
-		return true
-	}
-	prefs := struct {
-		Enabled bool `json:"enabled"`
-	}{true}
-	return json.Unmarshal(data, &prefs) != nil || prefs.Enabled
-}
-
-func writeEnabled(dir string, enabled bool) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", dir, err)
-	}
-	path := filepath.Join(dir, prefsFile)
-	data, err := json.MarshalIndent(map[string]bool{"enabled": enabled}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(path+".tmp", data, 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", path+".tmp", err)
-	}
-	if err := os.Rename(path+".tmp", path); err != nil {
-		return fmt.Errorf("replace %s: %w", path, err)
-	}
-	return nil
 }

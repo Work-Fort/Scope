@@ -60,6 +60,7 @@ type Bridge struct {
 	listen     string
 	log        *slog.Logger
 	transport  Transport
+	browsers   Transport // nil without
 	shared     *shared
 	timing     timing
 	minBackoff time.Duration
@@ -68,17 +69,20 @@ type Bridge struct {
 	cuts chan cutRequest
 	// rescan holds one request to look at the devices now.
 	rescan chan struct{}
-	// saving keeps the file and the switch in the same order.
+	// saving keeps the file and the switches in the same order.
 	saving sync.Mutex
 }
 
-// New reads the switch; nothing happens before Run.
+// New reads the switches; nothing happens before Run.
 func New(o Options) *Bridge {
 	if o.Transport == nil {
 		o.Transport = NewUSB()
 	}
+	b := &Bridge{browsers: o.Browsers}
+	kindOn := func(kind string) func() bool { return func() bool { return b.shared.kindOn(kind) } }
+	o.Transport = switched{o.Transport, kindOn(adbKind)}
 	if o.Serial != nil {
-		o.Transport = withKind{o.Transport, serialPrefix, o.Serial}
+		o.Transport = withKind{o.Transport, serialPrefix, switched{o.Serial, kindOn(SerialKind)}}
 	}
 	if o.Browsers != nil {
 		o.Transport = withKind{o.Transport, browserPrefix, o.Browsers}
@@ -92,12 +96,11 @@ func New(o Options) *Bridge {
 	if o.Fort == nil {
 		o.Fort = func() (string, string) { return "", "" }
 	}
-	b := &Bridge{
-		nexus: o.Nexus, fort: o.Fort, ready: o.Ready, refresh: o.RefreshServices, dir: o.ConfigDir,
-		listen: strings.TrimSpace(o.Listen), log: o.Log, transport: newExclusive(o.Transport),
-		timing: defaultTiming, minBackoff: minBackoff, cuts: make(chan cutRequest), rescan: make(chan struct{}, 1),
-	}
-	b.shared = newShared(readEnabled(o.ConfigDir), func(s Status) {
+	b.nexus, b.fort, b.ready, b.refresh, b.dir = o.Nexus, o.Fort, o.Ready, o.RefreshServices, o.ConfigDir
+	b.listen, b.log, b.transport = strings.TrimSpace(o.Listen), o.Log, newExclusive(o.Transport)
+	b.timing, b.minBackoff = defaultTiming, minBackoff
+	b.cuts, b.rescan = make(chan cutRequest), make(chan struct{}, 1)
+	b.shared = newShared(readSwitches(o.ConfigDir), func(s Status) {
 		s.Fort, s.FortName = o.Fort()
 		if o.Emit != nil {
 			o.Emit(StatusEvent, s)
@@ -143,21 +146,6 @@ func (b *Bridge) LeaseOf(deviceID string) *Lease {
 	return nil
 }
 
-// SetEnabled is the kill switch. Off cuts every stream first, also when the
-// choice can't be saved, which the error then says.
-func (b *Bridge) SetEnabled(enabled bool) (Status, error) {
-	b.saving.Lock()
-	defer b.saving.Unlock()
-	if !enabled {
-		b.shared.setEnabled(false)
-	}
-	if err := writeEnabled(b.dir, enabled); err != nil {
-		return b.Status(), err
-	}
-	b.shared.setEnabled(enabled)
-	return b.Status(), nil
-}
-
 // cut waits until the session has cut the streams; without one there are none.
 func (b *Bridge) cut(ctx context.Context, c cutRequest) {
 	on, _ := b.shared.enabled()
@@ -182,6 +170,8 @@ func (b *Bridge) cut(ctx context.Context, c cutRequest) {
 var Commands = []string{
 	"get_device_bridge_status",
 	"set_device_bridge_enabled",
+	"set_device_kind_enabled",
+	"set_device_sharing_enabled",
 	"lend_device",
 	"extend_device_loan",
 	"take_back_device",
@@ -192,6 +182,7 @@ var Commands = []string{
 func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessage) (any, error) {
 	var a struct {
 		Enabled  *bool  `json:"enabled"`
+		Kind     string `json:"kind"`
 		DeviceID string `json:"deviceId"`
 		LocalID  string `json:"localId"`
 		LeaseID  string `json:"leaseId"`
@@ -210,11 +201,20 @@ func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessag
 	switch command {
 	case "get_device_bridge_status":
 		return b.Status(), nil
-	case "set_device_bridge_enabled":
+	case "set_device_bridge_enabled", "set_device_kind_enabled", "set_device_sharing_enabled":
 		if a.Enabled == nil {
 			return nil, missing("enabled")
 		}
-		s, err := b.SetEnabled(*a.Enabled)
+		var s Status
+		var err error
+		switch command {
+		case "set_device_kind_enabled":
+			s, err = b.SetKindEnabled(a.Kind, *a.Enabled)
+		case "set_device_sharing_enabled":
+			s, err = b.SetDeviceEnabled(a.LocalID, *a.Enabled)
+		default:
+			s, err = b.SetEnabled(*a.Enabled)
+		}
 		if err != nil {
 			return nil, err
 		}

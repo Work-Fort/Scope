@@ -25,11 +25,11 @@ bridge is not in the app: its USB side isn't written, and only the build tag
   WORKFORT_DEVICE_BRIDGE_LISTEN=172.17.0.1:15555 workfort
   ```
 
-  Then, without a fort that has the phone, press **Share** on the phone's row in
-  Settings > General. A connection doesn't say who it is from, so until then the
-  listener answers nobody. This lives in Scope only: it ends with **Stop sharing**,
-  when the phone is unplugged or leased by the fort, when the bridge is turned
-  off, and when Scope quits. Serial ports are never on this listener.
+  Then, without a fort that has the phone, press **Share locally** on the phone's row
+  in Settings > General. A connection doesn't say who it is from, so until then the
+  listener answers nobody. This lives in Scope only: it ends with **Stop local
+  share**, when the phone is unplugged, turned off or leased by the fort, when
+  phones are turned off, and when Scope quits. Serial ports are never on this listener.
 
   Inside the container: `adb connect 172.17.0.1:15555` (or
   `host.docker.internal:15555` / `host.containers.internal:15555`). Each TCP
@@ -218,25 +218,44 @@ empty (`DELETE`). The code is in `web/shell/src/lib/device-grants.ts` and
 
 ## Kill-switch
 
-Settings > General > "Share USB phones with the Fort", and the tray menu's
-"Turn Off Device Bridge", turn the bridge off at once: the WebSocket closes
-(Nexus revokes every lease), the local listener stops, and the USB interfaces
-are released. The choice is remembered (`device-bridge.json` in the app config
-directory); the bridge is on by default.
+Settings > General has three kinds of switches (`switches.go`). All are on by
+default, and none changes who may use a device:
 
-With more than one fort, the phones are shared with the fort that was shown when
-sharing was turned on (`device-bridge-fort` in the same directory; at first
+- **Share USB phones with the Fort** and **Share serial ports with the Fort** turn
+  all devices of that kind off at once: their streams are cut, they leave the list
+  that Nexus has (which ends their leases), and nobody looks for them. Without
+  phones the local listener stops too.
+- **The switch on a phone's or port's row** does the same for that device. It is
+  remembered while the switch of its kind is off.
+- The tray menu's "Turn Off Device Bridge" turns off phones and serial ports.
+
+Browsers for agents have no switch and don't depend on these. The WebSocket closes
+when phones and serial ports are off and there is no browser.
+
+The choices are in `device-bridge.json` in the app config directory:
+
+| Key | Meaning |
+|---|---|
+| `phones_enabled`, `serial_enabled` | The switch of each kind. Without one, `enabled` counts |
+| `disabled_devices` | The `local_id` of each device that is off. A port without an ID of its own (`session_only`) isn't saved, and is off until Scope quits |
+| `enabled` | The only switch of older versions. Now written as on only if both kinds are, so that an older version doesn't share what is off |
+
+There is one fort for all devices: the one that was shown when phones or serial
+ports were last turned on (`device-bridge-fort` in the same directory; at first
 `default`). Opening another fort changes nothing about that: turn sharing off and
-on there to move it, which cuts every connection to the earlier fort first.
-Removing the fort turns sharing off. Commands:
-`get_device_bridge_status`, `set_device_bridge_enabled`; event:
-`workfort://device-bridge-status`.
+on there to move it, which cuts every connection to the earlier fort first, and
+moves the other kinds too. Removing the fort turns phones and serial ports off, and
+the fort is `default` again.
+
+Commands: `get_device_bridge_status`, `set_device_kind_enabled` (`kind`: `adb` or
+`serial`), `set_device_sharing_enabled` (`localId`), `set_device_bridge_enabled`
+(both kinds); event: `workfort://device-bridge-status`.
 
 ## When a phone can't be used
 
 Nexus only learns why the stream closed: `unplugged`, `busy` (the phone is in use
 on this computer) or `error`. The details are on the phone's row in Settings >
-General, until the phone answers again, is unplugged, or the bridge is turned
+General, until the phone answers again, is unplugged, or is turned
 off, and in the log file with the USB endpoint and the exact error:
 
 - "Another program is using this phone (for example adb on this computer). Close
