@@ -161,6 +161,16 @@ func Services(o Object) ([]domain.TrackedService, error) {
 	return out, nil
 }
 
+// TokenDefaults are the audience and the key address in Pylon's GET /api/services
+// answer. Empty where it has none.
+func TokenDefaults(o Object) domain.TokenDefaults {
+	var l pylonv1.ServiceList
+	if (Object{"oidc_audience": o["oidc_audience"], "oidc_jwks_url": o["oidc_jwks_url"]}).into(&l) != nil {
+		return domain.TokenDefaults{}
+	}
+	return domain.TokenDefaults{Audience: strings.TrimSpace(l.OidcAudience), JWKSURL: strings.TrimSpace(l.OidcJwksUrl)}
+}
+
 // CeremonyOrigins turns Pylon's GET /api/services answer into the JSON of a
 // ListCeremonyOriginsResponse. An error for anything but a service list.
 func CeremonyOrigins(body []byte) ([]byte, error) {

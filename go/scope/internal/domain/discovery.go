@@ -2,6 +2,13 @@
 
 package domain
 
+// TokenDefaults are what an app needs to check a fort's tokens, as its Pylon is set
+// up. Empty: Pylon doesn't know it, or is too old to tell.
+type TokenDefaults struct {
+	Audience string
+	JWKSURL  string
+}
+
 // DiscoveryOutcome is what Pylon said to a request for its catalog.
 type DiscoveryOutcome int
 

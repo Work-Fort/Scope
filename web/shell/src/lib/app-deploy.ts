@@ -4,7 +4,8 @@
  * desktop app's Local WorkFort (fort `local`), catalog apps are installed and
  * managed as local containers (Phase B) through {@link AppLauncherBackend}.
  */
-import type { CatalogApp, CatalogEnvVar } from './app-catalog';
+import { fetchServices } from './api';
+import { isHttpUrl, type CatalogApp, type CatalogEnvVar } from './app-catalog';
 
 /** Values for the standard WorkFort placeholders in `env[].default`. */
 export interface FortOidcContext {
@@ -55,7 +56,7 @@ export function needsAnswer(e: CatalogEnvVar): boolean {
 
 /**
  * The issuer of the fort's tokens and the address of its keys, as far as the
- * fort knows them. It has no audience to tell. Scope's server asks the issuer:
+ * issuer tells it. It has no audience to tell. Scope's server asks the issuer:
  * a page can't read the answer of another origin.
  */
 export async function fortTokenSettings(fort: string): Promise<Partial<FortOidcContext>> {
@@ -64,6 +65,18 @@ export async function fortTokenSettings(fort: string): Promise<Partial<FortOidcC
   const body = await res.json();
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
   return { issuer: text(body?.issuer_url), jwksUrl: text(body?.jwks_url) };
+}
+
+/**
+ * The audience and the address of the keys that the fort's Pylon is set up with.
+ * Only what it tells: an older Pylon, or one that is offline, leaves them out.
+ */
+export async function fortTokenDefaults(fort: string): Promise<Partial<FortOidcContext>> {
+  const { oidc_audience: audience, oidc_jwks_url: jwksUrl } = await fetchServices(fort);
+  const out: Partial<FortOidcContext> = {};
+  if (typeof audience === 'string' && audience.trim()) out.audience = audience.trim();
+  if (typeof jwksUrl === 'string' && isHttpUrl(jwksUrl.trim())) out.jwksUrl = jwksUrl.trim();
+  return out;
 }
 
 /** Operator-supplied install values: env values and bind host paths, by name. */

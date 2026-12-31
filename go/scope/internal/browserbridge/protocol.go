@@ -150,6 +150,9 @@ func problem(r *Request, generation uint64) *Error {
 		return refuse(CodeStaleSession, "this is session %d, not %d", generation, r.GetSessionGeneration())
 	}
 	invalid := func(why string) *Error { return refuse(CodeInvalidRequest, "%s", why) }
+	if !browserv1.Supported(r) {
+		return invalid("this version can't list approved files, and uploads one file at a time, by file_id")
+	}
 	const noElement = "element_ref is missing"
 	switch a := r.GetAction().(type) {
 	case nil:

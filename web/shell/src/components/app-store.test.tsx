@@ -19,6 +19,8 @@ const record = { id: 'svc_0a1b', name: 'notes', url: 'http://notes:8080', label:
 let calls: { url: string; method: string; body?: unknown }[];
 let routes: Record<string, Handler>;
 let registered: { name: string; label: string; route: string }[];
+/** What the Pylon of the fort `home` tells of its tokens. */
+let tokenDefaults: { oidc_audience?: string; oidc_jwks_url?: string } = {};
 
 function stubFetch() {
   vi.stubGlobal(
@@ -34,6 +36,7 @@ function stubFetch() {
           fort: 'home',
           services: registered.map((s) => ({ ...s, ui: true, connected: true })),
           conflicts: [],
+          ...tokenDefaults,
         });
       }
       return new Response('not found', { status: 404 });
@@ -388,7 +391,77 @@ describe('App Store', () => {
     beforeEach(() => {
       routes[TOKENS] = () => json({ issuer_url: 'https://id.example.com', jwks_url: 'https://id.example.com/jwks' });
     });
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+      tokenDefaults = {};
+      vi.restoreAllMocks();
+    });
+
+    // The connected fort's half; the embedded one's is under "App Store on Local WorkFort".
+    describe('TestInstallOIDCDefaultsEmbeddedConnectedFlowWorker', () => {
+      const asked = () => [...document.querySelectorAll('[data-oidc]')].map((e) => e.getAttribute('data-oidc'));
+      const envFile = () => {
+        if (!$('[data-file=".env"] [data-preview]')) click('[data-file=".env"] [data-action="preview"]');
+        return said('[data-file=".env"] [data-preview]');
+      };
+
+      it('fills in what Pylon tells on the first install of a non-operator, and takes other values', async () => {
+        tokenDefaults = { oidc_audience: 'fort-apps', oidc_jwks_url: 'https://keys.example.com/jwks.json' };
+        routes['GET /forts/home/api/admin/services'] = () => json({ error: 'operator role required' }, 403);
+        await open();
+        expect(said('[data-step]')).toBe('Step 1 of 2');
+        expect(said('[data-step-text]')).toBe('WorkFort fills in the rest.');
+        expect(asked()).toEqual([]);
+        toggleAdvanced();
+        expect(asked()).toEqual(['issuer', 'audience', 'jwksUrl']);
+        expect(value('[data-oidc="audience"]')).toBe('fort-apps');
+        // Over what the issuer says of itself.
+        expect(value('[data-oidc="jwksUrl"]')).toBe('https://keys.example.com/jwks.json');
+        type('[data-bind="library"]', '/srv/library');
+        await press('next');
+        expect(said('[data-step]')).toBe('Step 2 of 2');
+        expect(envFile()).toContain('OIDC_AUDIENCE=fort-apps');
+        // Nothing was entered, so nothing is kept that could go stale.
+        expect(localStorage.getItem(OIDC)).toBeNull();
+
+        await press('back');
+        if (!$('[data-oidc="audience"]')) toggleAdvanced();
+        type('[data-oidc="audience"]', 'other-apps');
+        type('[data-oidc="jwksUrl"]', 'https://other.example.com/jwks');
+        await press('next');
+        const env = envFile();
+        expect(env).toContain('OIDC_ISSUER=https://id.example.com');
+        expect(env).toContain('OIDC_AUDIENCE=other-apps');
+        expect(env).toContain('OIDC_JWKS_URL=https://other.example.com/jwks');
+      });
+
+      it('does not wait for the issuer to show that the audience is known', async () => {
+        tokenDefaults = { oidc_audience: 'fort-apps', oidc_jwks_url: 'https://keys.example.com/jwks.json' };
+        let answer!: (r: Response) => void;
+        routes[TOKENS] = () => new Promise<Response>((r) => { answer = r; });
+        await open();
+        expect(said('[data-step-text]')).toBe('WorkFort fills in the rest.');
+        expect(asked()).toEqual([]);
+        answer(json({ issuer_url: 'https://id.example.com' }));
+        await settle();
+        expect(asked()).toEqual([]);
+      });
+
+      it('goes on with the saved audience and the issuer when Pylon tells nothing', async () => {
+        localStorage.setItem(OIDC, JSON.stringify({ audience: 'saved-apps' }));
+        await open();
+        expect(asked()).toEqual([]);
+        toggleAdvanced();
+        expect(value('[data-oidc="audience"]')).toBe('saved-apps');
+        expect(value('[data-oidc="jwksUrl"]')).toBe('https://id.example.com/jwks');
+      });
+
+      it('asks for the audience when Pylon tells only the address of the keys', async () => {
+        tokenDefaults = { oidc_jwks_url: 'https://keys.example.com/jwks.json' };
+        await open();
+        expect(asked()).toEqual(['audience']);
+        expect($('[data-step-text]')).toBeNull();
+      });
+    });
 
     it('asks for the audience the first time only, and never shows an error before a field was left', async () => {
       await open();
@@ -747,6 +820,24 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     expect($('[data-step]')?.textContent).toBe('Step 1 of 3');
     expect(backend.oidcContext).not.toHaveBeenCalled();
     expect(backend.list).not.toHaveBeenCalled();
+  });
+
+  it('TestInstallOIDCDefaultsEmbeddedConnectedFlowWorker: gives a local container the key address of its own network', async () => {
+    const backend = backendMock();
+    setAppLauncherBackend(backend);
+    routes['GET /forts/local/api/services'] = () =>
+      json({ fort: 'local', services: [], conflicts: [], oidc_audience: 'from-pylon', oidc_jwks_url: 'http://127.0.0.1:16180/.well-known/jwks.json' });
+    routes['POST /forts/local/api/admin/services?wait=true'] = (_u, init) =>
+      json({ id: 'svc_10ca', ...JSON.parse(init.body as string) }, 201);
+    await mountAt('local');
+    await openDetail();
+    type('[data-bind="library"]', '/home/me/library');
+    click('[data-action="install-local"]');
+    await settle();
+    const [, inputs] = backend.launch.mock.calls[0] as unknown as [unknown, { env: Record<string, string> }];
+    expect(inputs.env.OIDC_JWKS_URL).toBe('http://pylon:18000/.well-known/jwks.json');
+    expect(inputs.env.OIDC_AUDIENCE).toBe('workfort-local');
+    expect(inputs.env.OIDC_JWKS_URL).not.toContain('127.0.0.1');
   });
 
   it('installs with one click: prefilled OIDC, masked generated secret, folder picker, Pylon registration', async () => {

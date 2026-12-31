@@ -68,6 +68,8 @@ type Discovery interface {
 	Refresh(ctx context.Context, f domain.Fort, token string) (changed bool, outcome domain.DiscoveryOutcome, signIn string)
 	// PreviewSource is the CSP source of the fort's previews that its Pylon declared, or "".
 	PreviewSource() string
+	// TokenDefaults are what the fort's Pylon said last that apps check its tokens with.
+	TokenDefaults() domain.TokenDefaults
 	// Clear forgets everything, on sign-out.
 	Clear()
 	// Errors counts failed refreshes.
