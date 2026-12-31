@@ -19,6 +19,39 @@ const PLACEHOLDERS: Record<string, keyof FortOidcContext> = {
   WORKFORT_OIDC_JWKS_URL: 'jwksUrl',
 };
 
+/** The fort settings that the app's environment uses, in the order the setup window has them. */
+export function oidcKeys(app: CatalogApp): (keyof FortOidcContext)[] {
+  return Object.entries(PLACEHOLDERS)
+    .filter(([name]) => app.container.env.some((e) => e.default?.includes(`\${${name}}`)))
+    .map(([, key]) => key);
+}
+
+/** Whether a value only repeats one of the fort's settings. */
+export const isOidcValue = (e: CatalogEnvVar): boolean => {
+  const name = /^\$\{(WORKFORT_[A-Z_]+)\}$/.exec(e.default?.trim() ?? '')?.[1];
+  return !!name && name in PLACEHOLDERS;
+};
+
+/** Whether only the user can tell a value: it is not generated, and has no default or one that nothing fills in. */
+export function needsAnswer(e: CatalogEnvVar): boolean {
+  if (e.generate) return false;
+  const all: FortOidcContext = { issuer: 'x', audience: 'x', jwksUrl: 'x' };
+  return !e.default || hasPlaceholder(interpolatePlaceholders(e.default, all));
+}
+
+/**
+ * The issuer of the fort's tokens and the address of its keys, as far as the
+ * fort knows them. It has no audience to tell. Scope's server asks the issuer:
+ * a page can't read the answer of another origin.
+ */
+export async function fortTokenSettings(fort: string): Promise<Partial<FortOidcContext>> {
+  const res = await fetch(`/forts/${encodeURIComponent(fort)}/api/token-settings`, { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`token-settings: ${res.status}`);
+  const body = await res.json();
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  return { issuer: text(body?.issuer_url), jwksUrl: text(body?.jwks_url) };
+}
+
 /** Operator-supplied install values: env values and bind host paths, by name. */
 export interface DeployInputs {
   env: Record<string, string>;
@@ -48,8 +81,8 @@ export function hasPlaceholder(value: string): boolean {
 
 export interface DeployOptions {
   /**
-   * The backend generates `random32` values itself (Local WorkFort): they
-   * start empty, are not required here, and never reach the page.
+   * The backend keeps the `random32` values of an earlier install (Local
+   * WorkFort): they start empty and are not required here.
    */
   backendGenerates?: boolean;
 }
@@ -96,9 +129,9 @@ export function validateDeployInputs(
     if (vol.kind !== 'bind') continue;
     const p = (inputs.binds[vol.name] ?? '').trim();
     if (!p) {
-      if (vol.required) errors[`bind:${vol.name}`] = 'Choose a host path';
+      if (vol.required) errors[`bind:${vol.name}`] = 'Choose a folder';
     } else if (!p.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(p)) {
-      errors[`bind:${vol.name}`] = 'Use an absolute host path';
+      errors[`bind:${vol.name}`] = 'Use the full path of the folder';
     }
   }
   return errors;

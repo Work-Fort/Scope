@@ -23,6 +23,10 @@ type Ports struct {
 	// CeremonyOrigins turns Pylon's service list into the answer to the shell's
 	// question for the origins of hardware-key ceremonies.
 	CeremonyOrigins func(serviceList []byte) ([]byte, error)
+	// TokenSettings are the issuer of the tokens of the fort at fortURL and the address
+	// of its keys, which an app on another server needs. keys is "" when the issuer
+	// doesn't tell.
+	TokenSettings func(ctx context.Context, fortURL string) (issuer, keys string, err error)
 	// PreviewRequest is the body with which Pylon opens a preview, and Preview reads the
 	// answer. Without parentOrigin the preview is read through Pylon's relay.
 	PreviewRequest func(ref, parentOrigin string) ([]byte, error)

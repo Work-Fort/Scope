@@ -162,6 +162,29 @@ func TestRefreshBrowser(t *testing.T) {
 	}
 }
 
+func TestTokenSettings(t *testing.T) {
+	ctx := context.Background()
+	p, c := newProvider(t)
+	check := func(what, fort, issuer, keys string) {
+		t.Helper()
+		if i, k, err := c.TokenSettings(ctx, fort); i != issuer || k != keys || err != nil {
+			t.Errorf("%s: %q, %q, %v", what, i, k, err)
+		}
+	}
+	check("issuer and keys", p.URL, p.URL, p.URL+"/k")
+	check("a Pylon without discovery", p.URL+"/none", "", "")
+	p.jwks = "ftp://127.0.0.1/k"
+	check("keys at no web address", p.URL, p.URL, "")
+	p.jwks, p.issuer = "", "https://other.example"
+	check("the configuration of another issuer", p.URL, p.URL, "")
+	p.issuer, p.named = "", "ftp://127.0.0.1"
+	check("an issuer that is no web address", p.URL, "", "")
+	p.Close()
+	if _, _, err := c.TokenSettings(ctx, p.URL); err == nil {
+		t.Error("no error for a fort that doesn't answer")
+	}
+}
+
 func TestOffered(t *testing.T) {
 	ctx := context.Background()
 	p, c := newProvider(t)

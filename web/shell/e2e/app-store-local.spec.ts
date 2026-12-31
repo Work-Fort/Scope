@@ -33,14 +33,13 @@ const APP = {
     port: 8080,
     volumes: [
       { name: 'data', mount_path: '/data', kind: 'data', description: 'Persistent application state' },
-      { name: 'library', mount_path: '/library', kind: 'bind', read_only: true, description: 'Host directory containing read-only source files' },
+      { name: 'library', mount_path: '/library', kind: 'bind', read_only: true, required: true, description: 'Host directory containing read-only source files' },
     ],
     env: [
       { name: 'OIDC_ISSUER', required: true, default: '${WORKFORT_OIDC_ISSUER}', description: 'Fort OIDC issuer URL' },
       { name: 'OIDC_AUDIENCE', required: true, default: '${WORKFORT_OIDC_AUDIENCE}', description: 'Expected JWT audience' },
       { name: 'OIDC_JWKS_URL', required: true, default: '${WORKFORT_OIDC_JWKS_URL}', description: 'OIDC JWKS endpoint URL' },
       { name: 'MEDIA_SIGNING_KEY', required: true, secret: true, generate: 'random32', description: 'HMAC key for signed media URLs' },
-      { name: 'SMTP_PASSWORD', secret: true, description: 'Password of the outgoing mail account' },
     ],
   },
 };
@@ -71,7 +70,7 @@ function mockLocalApps(): void {
       case 'local_app_oidc_context':
         return { issuer: 'http://127.0.0.1:16180', audience: 'workfort-local', jwksUrl: 'http://pylon:18000/.well-known/jwks.json' };
       case 'local_pick_directory':
-        return '/home/kaz/Media/library';
+        return '/home/sam/library';
       case 'local_app_install': {
         await new Promise((r) => setTimeout(r, 300));
         local.apps = [...local.apps.filter((a: any) => a.name !== args.spec.name), status(args.spec.name, args.spec.label, 'running', 'Up 4 seconds')];
@@ -151,9 +150,9 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
 }
 
 /** Saves a review screenshot (resting state: no focus ring). */
-const shot = async (page: Page, name: string) => {
+const shot = async (page: Page, name: string, blur = true) => {
   if (!SHOTS) return;
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  if (blur) await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.waitForTimeout(400);
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
 };
@@ -175,26 +174,46 @@ for (const theme of ['dark', 'light'] as const) {
 
     await page.locator('[data-catalog-app="example-app"] void-card-title a').click();
     await page.locator('[data-action="install"]').click();
-    await expect(page.locator('[data-oidc="issuer"] input')).toHaveValue('http://127.0.0.1:16180');
-    await expect(page.locator('[data-env="MEDIA_SIGNING_KEY"] input')).toHaveAttribute('type', 'password');
-    await expect(page.locator('[data-env="SMTP_PASSWORD"] input')).toHaveAttribute('type', 'password');
-    await page.locator('[data-env="SMTP_PASSWORD"] input').fill('correct-horse');
-    await page.locator('[data-browse="library"]').click();
-    await expect(page.locator('[data-bind="library"] input')).toHaveValue('/home/kaz/Media/library');
-    await expect(page.locator('[data-compose]')).toHaveCount(0);
-    await page.locator('[data-env="MEDIA_SIGNING_KEY"]').scrollIntoViewIfNeeded();
-    await shot(page, `${theme}-local-install`);
+    const setup = page.locator('.app-store-dialog');
+    const invalid = setup.locator('[aria-invalid="true"]');
+    await expect(setup.locator('[data-bind="library"]')).toBeVisible();
+    await expect(setup.locator('[data-oidc], [data-env], [data-step]')).toHaveCount(0);
+    await expect(invalid).toHaveCount(0);
+    await shot(page, `${theme}-local-install`, false);
+    await setup.locator('[data-action="install-local"]').click();
+    await expect(invalid).toHaveCount(1);
+    await expect(setup).toContainText('Choose a folder');
+    await shot(page, `${theme}-local-install-error`, false);
+    expect((await localCalls(page)).some((c) => c.cmd === 'local_app_install')).toBe(false);
+    await setup.locator('[data-browse="library"]').click();
+    await expect(setup.locator('[data-bind="library"] input')).toHaveValue('/home/sam/library');
+    await expect(invalid).toHaveCount(0);
 
-    await page.locator('[data-action="install-local"]').click();
+    const toggle = setup.getByRole('button', { name: 'Advanced settings' });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(setup.locator('[data-oidc="issuer"] input')).toHaveValue('http://127.0.0.1:16180');
+    await expect(setup.locator('[data-oidc="issuer"] input')).toHaveCSS('font-variant-ligatures', 'none');
+    const key = setup.locator('[data-env="MEDIA_SIGNING_KEY"] input');
+    await expect(key).toHaveAttribute('type', 'password');
+    await shot(page, `${theme}-local-install-advanced`, false);
+    await setup.locator('[data-action="reveal"]').click();
+    await expect(key).toHaveAttribute('type', 'text');
+    const before = await key.inputValue();
+    await setup.locator('[data-action="new-key"]').click();
+    await expect(key).not.toHaveValue(before);
+    const secret = await key.inputValue();
+
+    await setup.locator('[data-action="install-local"]').click();
     await expect(page.locator('[data-installed="svc_1"]')).toBeVisible();
     expect(fort.posts[0]).toEqual({
       url: `/forts/${FORT}/api/admin/services?wait=true`,
       body: { name: 'example-app', label: 'Example App', url: 'http://workfort-app-example-app:8080' },
     });
     const install = (await localCalls(page)).find((c) => c.cmd === 'local_app_install');
-    expect(install?.args.inputs.env.SMTP_PASSWORD).toBe('correct-horse');
-    expect(install?.args.inputs.env.MEDIA_SIGNING_KEY).toBeUndefined();
-    expect(install?.args.inputs.binds).toEqual({ library: '/home/kaz/Media/library' });
+    expect(install?.args.inputs.env.MEDIA_SIGNING_KEY).toBe(secret);
+    expect(install?.args.inputs.binds).toEqual({ library: '/home/sam/library' });
 
     await expect(page.locator('[data-installed="svc_1"] [data-local-state]')).toHaveText('Running');
     await expect(page.locator('[data-local-app="beacon"] [data-local-state]')).toHaveText('Stopped');
@@ -228,5 +247,24 @@ for (const theme of ['dark', 'light'] as const) {
     await choose(beacon, 'uninstall');
     await page.locator('[data-action="confirm-uninstall"]').click();
     await expect(beacon).toHaveCount(0);
+  });
+
+  test(`${theme}: the setup window on a phone-sized screen, and on to another server`, async ({ page }) => {
+    await stub(page, { records: [], posts: [], deletes: [] }, theme);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/forts/${FORT}/apps/example-app`);
+    await page.locator('[data-view="app"] [data-action="install"]').click();
+    const setup = page.locator('.app-store-dialog');
+    await expect(setup.locator('[data-bind="library"]')).toBeVisible();
+    await shot(page, `${theme}-local-install-390`, false);
+    await setup.locator('[data-action="advanced"]').click();
+    await setup.locator('[data-app-image]').scrollIntoViewIfNeeded();
+    expect(await setup.locator('void-dialog-body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await shot(page, `${theme}-local-install-advanced-390`, false);
+    await setup.getByRole('button', { name: 'More actions' }).click();
+    await shot(page, `${theme}-local-install-menu-390`, false);
+    await page.getByRole('menuitem', { name: 'Install on another server' }).click();
+    await expect(setup.locator('[data-step]')).toHaveText('Step 1 of 3');
+    await expect(setup.locator('[data-browse]')).toHaveCount(0);
   });
 }

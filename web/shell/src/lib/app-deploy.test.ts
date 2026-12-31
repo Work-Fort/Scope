@@ -44,13 +44,13 @@ describe('deploy inputs', () => {
   it('asks for required bind paths and unresolved placeholders', () => {
     const inputs = initialDeployInputs(app(), {});
     const errors = validateDeployInputs(app(), inputs);
-    expect(errors['bind:library']).toBe('Choose a host path');
+    expect(errors['bind:library']).toBe('Choose a folder');
     expect(errors['env:OIDC_ISSUER']).toMatch(/placeholder/);
     expect(errors['env:MEDIA_SIGNING_KEY']).toBeUndefined();
 
     const filled = applyOidcContext(app(), { ...inputs, binds: { library: '/srv/library' } }, ctx);
     expect(validateDeployInputs(app(), filled)).toEqual({});
-    expect(validateDeployInputs(app(), { ...filled, binds: { library: 'relative' } })['bind:library']).toMatch(/absolute/);
+    expect(validateDeployInputs(app(), { ...filled, binds: { library: 'relative' } })['bind:library']).toMatch(/full path/);
   });
 });
 

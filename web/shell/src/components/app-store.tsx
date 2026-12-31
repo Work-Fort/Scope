@@ -346,8 +346,8 @@ const AppStore: Component = () => {
     await Promise.all([loadRecords(), refreshServices(params.fort).catch(() => {}), loadLocalApps()]);
   }
 
-  /** Local WorkFort: registers (or re-points) the installed container with Pylon. */
-  async function installedLocally(app: CatalogApp, url: string) {
+  /** Registers a catalog app that runs at `url` with Pylon, or changes the address it has there. */
+  async function registerRunning(app: CatalogApp, url: string): Promise<ServiceRecord> {
     const spec = {
       name: app.name,
       label: app.label,
@@ -355,9 +355,22 @@ const AppStore: Component = () => {
       health_path: app.container.health_path === DEFAULT_HEALTH_PATH ? '' : app.container.health_path,
     };
     const existing = records().find((r) => r.name === app.name);
-    if (existing) await updateService(params.fort, existing.id, { ...existing, ...spec });
-    else await registerService(params.fort, spec);
+    return existing ? updateService(params.fort, existing.id, { ...existing, ...spec }) : registerService(params.fort, spec);
+  }
+
+  async function installedLocally(app: CatalogApp, url: string) {
+    await registerRunning(app, url);
     addToast('success', `${app.label} installed on Local WorkFort`);
+    setSetup(null);
+    await afterChange();
+    show('installed');
+  }
+
+  async function addFromCatalog(app: CatalogApp, url: string) {
+    const catalog = untrack(setup)?.source.url ?? '';
+    const record = await registerRunning(app, url);
+    setInstalls(recordCatalogInstall(params.fort, { service: record.id, catalog, id: app.id, name: app.name }));
+    addToast('success', `${app.label} added to WorkFort`);
     setSetup(null);
     await afterChange();
     show('installed');
@@ -422,8 +435,6 @@ const AppStore: Component = () => {
 
   async function handleSaved(record: ServiceRecord) {
     const editing = !!customApp()?.record;
-    const source = customApp()?.source;
-    if (source) setInstalls(recordCatalogInstall(params.fort, { ...source, service: record.id }));
     setCustomApp(null);
     setSetup(null);
     addToast('success', `${record.label || record.name || 'App'} ${editing ? 'updated' : 'registered'}`);
@@ -447,18 +458,6 @@ const AppStore: Component = () => {
       setDeleting(false);
     }
   }
-
-  const registerFromCatalog = (app: CatalogApp, url: string) => {
-    setCustomApp({
-      source: { catalog: untrack(setup)?.source.url ?? '', id: app.id, name: app.name },
-      spec: {
-        name: app.name,
-        label: app.label,
-        url,
-        health_path: app.container.health_path === DEFAULT_HEALTH_PATH ? '' : app.container.health_path,
-      },
-    });
-  };
 
   // --- On a phone the sections are a row that scrolls sideways: the current one stays in view ---
   // Voidable does this with `scroll-initial-target`, which WebKit doesn't have.
@@ -906,12 +905,12 @@ const AppStore: Component = () => {
           <AppInstallDialog
             fort={params.fort}
             app={entry().app}
-            source={entry().source}
-            open={!customApp()}
-            installed={isInstalled(entry())}
+            source={entry().source.id}
+            open
+            installed={isInstalled(entry()) || localByName().has(entry().app.name)}
             canManage={canManage()}
             onClose={() => setSetup(null)}
-            onRegister={registerFromCatalog}
+            onAdd={addFromCatalog}
             onLocalInstalled={installedLocally}
           />
         )}
@@ -967,7 +966,7 @@ const AppStore: Component = () => {
           >
             Also delete app data volumes
           </void-switch>
-          <p class="app-detail__hint">
+          <p class="app-store__subtitle">
             {removeData() ? 'The app\'s data is deleted for good.' : 'Data volumes are kept for a later reinstall.'}
           </p>
         </void-dialog-body>

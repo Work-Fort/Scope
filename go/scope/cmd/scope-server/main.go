@@ -106,6 +106,7 @@ func run(ctx context.Context) error {
 			NewDiscovery:    func() server.Discovery { return discovery.New() },
 			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
 			CeremonyOrigins: wire.CeremonyOrigins,
+			TokenSettings:   oidc.New().TokenSettings,
 			PreviewRequest:  wire.PreviewRequest, Preview: wire.Preview,
 		},
 		Store: db, Auth: auth, Browser: auth, Fort: fort, Web: shellFiles(),

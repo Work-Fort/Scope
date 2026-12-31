@@ -15,6 +15,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/discovery"
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/notify"
+	"github.com/Work-Fort/Scope/go/scope/internal/oidc"
 	"github.com/Work-Fort/Scope/go/scope/internal/passport"
 	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
 	"github.com/Work-Fort/Scope/go/scope/internal/store"
@@ -28,6 +29,7 @@ var testPorts = Ports{
 	NewDiscovery:    func() Discovery { return discovery.New() },
 	Notifications:   func(s domain.Store) Subscriber { return &notify.Subscriber{Store: s} },
 	CeremonyOrigins: wire.CeremonyOrigins,
+	TokenSettings:   oidc.New().TokenSettings,
 	PreviewRequest:  wire.PreviewRequest, Preview: wire.Preview,
 }
 

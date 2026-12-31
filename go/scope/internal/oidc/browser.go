@@ -38,6 +38,31 @@ func (c *Client) Offered(ctx context.Context, fortURL string) (bool, error) {
 	return err == nil && strings.TrimSpace(d.Oidc.ClientId) != "" && checkAddress(d.Oidc.IssuerUrl, true) == nil, nil
 }
 
+// TokenSettings are the issuer that the fort's Pylon names, and where that one has its
+// keys: "" when it doesn't tell. A Pylon without GET /api/discovery has neither.
+func (c *Client) TokenSettings(ctx context.Context, fortURL string) (issuer, keys string, err error) {
+	status, body, err := c.call(ctx, http.MethodGet, fortURL+"/api/discovery", "", nil)
+	if status == http.StatusNotFound {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("fort discovery failed: %w", err)
+	}
+	d, err := wire.Discovery(body)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid fort discovery JSON: %w", err)
+	}
+	issuer = strings.TrimSpace(d.Oidc.IssuerUrl)
+	if checkAddress(issuer, true) != nil {
+		return "", "", nil
+	}
+	// The issuer alone is of use too.
+	if p, err := c.discoverProvider(ctx, issuer, true); err == nil && p.Issuer == issuer && checkAddress(p.JWKSURI, true) == nil {
+		keys = p.JWKSURI
+	}
+	return issuer, keys, nil
+}
+
 // checkAddress accepts https, and http only with allowHTTP, also for this machine: an
 // issuer on https has all of its endpoints there, as TLS is what tells whose answer it
 // is. See Subject.

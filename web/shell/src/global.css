@@ -1614,8 +1614,7 @@ void-nav-bar {
     --void-control-height-sm: max(2.75rem, 44px);
   }
 }
-.app-store__subtitle,
-.app-detail__hint {
+.app-store__subtitle {
   color: var(--void-color-text-muted);
   font-size: var(--void-text-sm);
   margin: 0;
@@ -1811,9 +1810,7 @@ void-nav-bar {
   object-fit: contain;
 }
 
-.custom-app-form,
-.app-detail,
-.app-detail__section {
+.custom-app-form {
   display: flex;
   flex-direction: column;
   gap: var(--void-space-md);
@@ -1853,40 +1850,145 @@ void-nav-bar {
   font-family: var(--void-font-mono);
   color: var(--void-color-error, var(--void-color-text));
 }
-.app-detail__title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--void-space-sm);
-  flex-wrap: wrap;
-}
-.app-detail__mono {
-  font-family: var(--void-font-mono);
-  font-size: var(--void-text-xs);
-}
-.app-detail__image {
-  --void-description-list-rule-edge: none;
-}
-.app-detail__heading {
-  font-size: var(--void-text-md, var(--void-text-sm));
-  font-weight: var(--void-weight-semibold);
-  margin: 0;
-  padding-top: var(--void-space-sm);
-  border-top: 1px solid var(--void-color-border);
-}
-.app-detail__env {
+/* An app's setup window. Only layout and its own parts: the rest is Voidable's. */
+.app-install__title {
   display: flex;
-  gap: var(--void-space-xs);
   align-items: center;
+  gap: var(--void-space-3);
 }
-.app-detail__env void-input {
+.app-install__name,
+.app-install__version {
+  display: block;
+}
+.app-install__version {
+  color: var(--void-color-text-secondary);
+  font-size: var(--void-type-body-size);
+  font-weight: var(--void-weight-normal);
+}
+.app-install__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4);
+}
+.app-install__advanced {
+  padding-top: var(--void-space-3);
+}
+.app-install__advanced[hidden] {
+  display: none;
+}
+.app-install__control {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+.app-install__control > .app-install__mono,
+.app-install__control > .app-install__text {
   flex: 1;
   min-width: 0;
 }
-.app-detail__actions {
+.app-install__mono {
+  --void-font-sans: var(--void-font-mono);
+}
+/* JetBrains Mono draws the two slashes of an address as one sign. */
+.app-install__mono input,
+.app-install__code,
+.app-install__preview {
+  font-variant-ligatures: none;
+}
+.app-install__code {
+  font-family: var(--void-font-mono);
+  overflow-wrap: anywhere;
+}
+.app-install__label {
+  color: var(--void-color-text-secondary);
+  font-family: var(--void-font-sans);
+  font-size: var(--void-type-body-size);
+  font-weight: var(--void-weight-normal);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.app-install__facts {
+  --void-description-list-rule: none;
+  --void-description-list-rule-edge: none;
+}
+.app-install__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+  min-height: var(--void-control-height-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--void-radius-sm);
+  background: none;
+  color: var(--void-color-text);
+  font: inherit;
+  font-weight: var(--void-weight-medium);
+  cursor: pointer;
+}
+.app-install__toggle:focus-visible {
+  outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color);
+  outline-offset: var(--void-focus-ring-offset);
+}
+.app-install__steps {
+  display: flex;
+  gap: var(--void-space-1);
+  margin-bottom: var(--void-space-2);
+}
+.app-install__step {
+  flex: 1;
+  height: 0.25rem;
+  border-radius: var(--void-radius-full);
+  background: var(--void-color-border-strong, var(--void-color-border));
+}
+.app-install__step--done {
+  background: var(--void-color-accent);
+}
+.app-install__heading {
+  margin: 0;
+  outline: none;
+}
+.app-install__quiet {
+  margin: 0;
+  color: var(--void-color-text-secondary);
+}
+.app-install__heading + .app-install__quiet {
+  margin-top: var(--void-space-1);
+}
+.app-install__files {
+  border: var(--void-rule-frame);
+  border-radius: var(--void-control-radius);
+}
+.app-install__file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--void-space-2);
+  padding: var(--void-space-3);
+}
+.app-install__file + .app-install__file {
+  border-top: var(--void-rule-between);
+}
+.app-install__file-name,
+.app-install__file-actions {
   display: flex;
   align-items: center;
-  gap: var(--void-space-md);
-  flex-wrap: wrap;
+  gap: var(--void-space-2);
+}
+.app-install__preview {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.app-install__more {
+  margin-inline-end: auto;
+}
+@media (max-width: 30rem) {
+  .app-install__file {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app-install__file-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
 }
 /* An app's page. Only layout: its parts are Voidable's own, set through their public tokens. */
 .app-page__back {

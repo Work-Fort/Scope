@@ -33,10 +33,12 @@ const app = (over: Record<string, unknown> = {}) => ({
     port: 8080,
     volumes: [
       { name: 'data', mount_path: '/data', kind: 'data', description: 'Persistent application state' },
-      { name: 'library', mount_path: '/library', kind: 'bind', read_only: true, description: 'Host directory containing read-only source files' },
+      { name: 'library', mount_path: '/library', kind: 'bind', read_only: true, required: true, description: 'Host directory containing read-only source files' },
     ],
     env: [
       { name: 'OIDC_ISSUER', required: true, default: '${WORKFORT_OIDC_ISSUER}', description: 'Fort OIDC issuer URL' },
+      { name: 'OIDC_AUDIENCE', required: true, default: '${WORKFORT_OIDC_AUDIENCE}', description: 'Expected JWT audience' },
+      { name: 'OIDC_JWKS_URL', required: true, default: '${WORKFORT_OIDC_JWKS_URL}', description: 'OIDC JWKS endpoint URL' },
       { name: 'MEDIA_SIGNING_KEY', required: true, secret: true, generate: 'random32', description: 'HMAC key for signed media URLs' },
     ],
   },
@@ -125,6 +127,7 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
       }
       if (path === '/session') return route.fulfill({ json: { authenticated: true, role: fort.role ?? (fort.operator ? 'admin' : 'user') } });
       if (path === '/theme') return route.fulfill({ status: 204 });
+      if (path === '/token-settings') return route.fulfill({ json: { issuer_url: 'https://fort.example', jwks_url: 'https://fort.example/jwks.json' } });
       if (fort.sources && path === '/catalog-sources') return route.fulfill({ json: { catalog_sources: fort.sources } });
       if (fort.sources && path.startsWith('/admin/catalog-sources')) {
         if (fort.role !== 'super_admin') return route.fulfill({ status: 403, json: { error: 'super_admin role required' } });
@@ -171,7 +174,7 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
 }
 
 /** Saves a review screenshot (resting state: no focus ring). */
-const shot = async (page: Page, name: string) => {
+const shot = async (page: Page, name: string, blur = true) => {
   if (!SHOTS) return;
   // Only icons on screen: WebKit's decode() never settles for a lazy image it has not started loading.
   await page.locator('[data-catalog-app] img').evaluateAll((imgs) => {
@@ -182,7 +185,7 @@ const shot = async (page: Page, name: string) => {
     const decoded = Promise.all(onScreen.map((img) => img.decode().catch(() => {})));
     return Promise.race([decoded, new Promise((done) => setTimeout(done, 2000))]).then(() => {});
   });
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  if (blur) await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.waitForTimeout(400); // let colour transitions settle
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
 };
@@ -218,34 +221,6 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.locator('[data-catalog-app="ledger"] [data-compat]')).toBeVisible();
       await shot(page, `${theme}-catalog-desktop`);
 
-      await page.locator('[data-catalog-app="example-app"] void-card-title a').click();
-      await page.locator('[data-action="install"]').click();
-      await expect(page.locator('[data-deploy-pending]')).toBeVisible();
-      await page.locator('[data-oidc="issuer"] input').fill('https://id.example.com');
-      await page.locator('[data-oidc="audience"] input').fill('workfort');
-      await page.locator('[data-oidc="jwksUrl"] input').fill('http://id.lan:8080/jwks');
-      await page.locator('[data-bind="library"] input').fill('/srv/library');
-      await expect(page.locator('[data-compose]')).toContainText('/srv/library:/library:ro');
-
-      // The generated key is in the password field from its first render, but
-      // never in a `value` attribute, also after Show and Hide.
-      const key = page.locator('void-input[data-env="MEDIA_SIGNING_KEY"]');
-      const secret = await key.locator('input').inputValue();
-      expect(secret.length).toBeGreaterThanOrEqual(32);
-      await expectSecretNotInMarkup(key, secret);
-      const row = page.locator('.app-detail__env', { has: key });
-      await row.getByRole('button', { name: 'Show', exact: true }).click();
-      await expect(key.locator('input')).toHaveAttribute('type', 'text');
-      await row.getByRole('button', { name: 'Hide', exact: true }).click();
-      await expect(key.locator('input')).toHaveAttribute('type', 'password');
-      await expect(key.locator('input')).toHaveValue(secret);
-      await expectSecretNotInMarkup(key, secret);
-      await shot(page, `${theme}-app-detail`);
-      await page.locator('[data-compose]').scrollIntoViewIfNeeded();
-      await shot(page, `${theme}-app-deploy`);
-      await page.keyboard.press('Escape');
-
-      await page.locator('[data-action="all-apps"]').click();
       await page.locator('[data-action="add-custom"]').click();
       await page.locator('[data-field="url"] input').fill('http://wiki.lan:3000');
       await page.locator('[data-action="probe"]').click();
@@ -279,8 +254,9 @@ for (const theme of ['dark', 'light'] as const) {
         await page.locator('[data-view-link="catalog"]').click();
         await page.locator(`[data-catalog-app="${name}"] void-card-title a`).click();
         await page.locator('[data-action="install"]').click();
-        await page.locator('[data-action="register-instance"]').click();
-        await page.locator('[data-action="save"]').click();
+        await page.locator('[data-bind="library"] input').fill('/srv/library');
+        if (i === 0) await page.locator('[data-oidc="audience"] input').fill('workfort');
+        for (const action of ['next', 'next', 'add-app']) await page.locator(`.app-store-dialog [data-action="${action}"]`).click();
         await expect(page.locator(`[data-installed="svc_${i + 1}"]`)).toBeVisible();
       }
       await expect(page.locator('[data-delisted]')).toHaveCount(0);
@@ -477,6 +453,7 @@ for (const theme of ['dark', 'light'] as const) {
 
         await install.click();
         const setup = page.locator('.app-store-dialog');
+        await setup.locator('[data-action="advanced"]').click();
         await expect(setup.locator('[data-app-image]')).toContainText('ghcr.io/example-org/example-app:0.1.0');
         await expect(setup.locator('[data-app-image]')).toContainText('linux/amd64, linux/arm64');
         await shot(page, `${theme}-app-setup-${width}`);
@@ -510,6 +487,122 @@ for (const theme of ['dark', 'light'] as const) {
         await install.click({ force: true });
         await expect(setup).toHaveCount(0);
         await shot(page, `${theme}-app-page-upgrade-${width}`);
+      }
+    });
+
+    for (const [width, height] of [[1280, 900], [390, 844]] as const) {
+      test(`the setup window for another server at ${width}px`, async ({ page, context, browserName }) => {
+        const phone = width < 480;
+        const uplink = WORKFORT_APPS.find((a) => a.name === 'uplink')!;
+        const fort: Fort = { operator: true, apps: [uplink], records: [], posts: [] };
+        if (browserName === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+        await stub(page, fort, theme);
+        await page.setViewportSize({ width, height });
+        const setup = page.locator('.app-store-dialog');
+        const press = (name: string) => setup.locator(`[data-action="${name}"]`).click();
+        const take = (name: string) => shot(page, `${theme}-another-server-${name}-${width}`, false);
+        const ligatures = (sel: string) => setup.locator(sel).evaluate((el) => [getComputedStyle(el).fontVariantLigatures, getComputedStyle(el).fontFamily.includes('Mono')]);
+        const open = async () => {
+          await page.goto(`/forts/${FORT}/apps/uplink`);
+          await page.locator('[data-view="app"] [data-action="install"]').click();
+          await expect(setup.locator('[data-step]')).toBeVisible();
+        };
+
+        // The first time WorkFort can't know the audience. Nothing is red before a field was left.
+        await open();
+        await expect(setup.locator('[data-oidc]')).toHaveCount(1);
+        await expect(setup.locator('[data-oidc="audience"]')).toBeVisible();
+        await expect(setup.locator('[data-step-text]')).toHaveCount(0);
+        await expect(setup.locator('[aria-invalid="true"]')).toHaveCount(0);
+        await take('first-time');
+        await setup.locator('[data-bind="library"] input').focus();
+        await setup.locator('[data-oidc="audience"] input').focus();
+        await expect(setup.locator('[aria-invalid="true"]')).toHaveCount(1);
+        await press('next');
+        await expect(setup.locator('[aria-invalid="true"]')).toHaveCount(2);
+        await take('errors');
+        await setup.locator('[data-bind="library"] input').fill('/srv/library');
+        await setup.locator('[data-oidc="audience"] input').fill('workfort');
+        await press('next');
+        await expect(setup.locator('[data-step]')).toHaveText('Step 2 of 3');
+
+        // The next time the audience is under Advanced settings too.
+        await open();
+        await expect(setup.locator('[data-step-text]')).toHaveText('WorkFort fills in the rest.');
+        await expect(setup.locator('[data-oidc]')).toHaveCount(0);
+        await setup.locator('[data-bind="library"] input').fill('/srv/library');
+        await take('step-1');
+        await press('advanced');
+        await expect(setup.locator('[data-oidc="jwksUrl"] input')).toHaveValue('https://fort.example/jwks.json');
+        expect(await ligatures('[data-oidc="jwksUrl"] input')).toEqual(['none', true]);
+        expect(await ligatures('[data-app-image] dd >> nth=0')).toEqual(['none', true]);
+        // The key is never in a `value` attribute, also after Show and Hide.
+        const key = setup.locator('void-input[data-env="MEDIA_SIGNING_KEY"]');
+        const secret = await key.locator('input').inputValue();
+        expect(secret).toMatch(/^[0-9a-f]{64}$/);
+        await expectSecretNotInMarkup(key, secret);
+        await press('reveal');
+        await expect(key.locator('input')).toHaveAttribute('type', 'text');
+        await press('reveal');
+        await expect(key.locator('input')).toHaveAttribute('type', 'password');
+        await expectSecretNotInMarkup(key, secret);
+        await press('new-key');
+        await expect(key.locator('input')).not.toHaveValue(secret);
+        const [label, image] = [await setup.locator('dt', { hasText: 'Image' }).boundingBox(), await setup.locator('[data-app-image] dd').first().boundingBox()];
+        if (phone) expect(image!.y).toBeGreaterThanOrEqual(label!.y + label!.height - 1);
+        else expect(image!.x).toBeGreaterThan(label!.x + label!.width);
+        await press('advanced');
+
+        await press('next');
+        const file = setup.locator('[data-file=".env"]');
+        const [name, show] = [await file.locator('.app-install__file-name').boundingBox(), await file.locator('[data-action="preview"]').boundingBox()];
+        if (phone) expect(show!.y).toBeGreaterThanOrEqual(name!.y + name!.height);
+        else expect(show!.x).toBeGreaterThanOrEqual(name!.x + name!.width);
+        await take('step-2');
+        await file.locator('[data-action="preview"]').click();
+        await expect(file.locator('[data-preview]')).toContainText('OIDC_JWKS_URL=https://fort.example/jwks.json');
+        await take('step-2-file');
+        if (browserName === 'chromium') {
+          await setup.locator('[data-file="docker-compose.yml"] [data-action="copy"]').click();
+          await expect(setup.locator('[data-file="docker-compose.yml"] [data-action="copy"]')).toHaveText('Copied');
+          expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('/srv/library:/library:ro');
+        }
+        // Nothing is wider than the window.
+        expect(await setup.locator('void-dialog-body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
+        await press('next');
+        await expect(setup.locator('[data-app-address] input')).toHaveValue('http://uplink:8080');
+        expect(await ligatures('[data-app-address] input')).toEqual(['none', true]);
+        await take('step-3');
+        await expect(setup).not.toContainText('\u2014');
+        await press('add-app');
+        await expect(page.locator('[data-installed="svc_0"]')).toBeVisible();
+        expect(fort.posts).toEqual([
+          { url: `/forts/${FORT}/api/admin/services?wait=true`, body: { name: 'uplink', label: 'Uplink', url: 'http://uplink:8080' } },
+        ]);
+      });
+    }
+
+    test('the setup window of a non-operator has two steps', async ({ page }) => {
+      const uplink = WORKFORT_APPS.find((a) => a.name === 'uplink')!;
+      const plain = app({ id: 'plain', name: 'plain', label: 'Plain', container: { ...app().container, env: [] } });
+      await stub(page, { operator: false, apps: [uplink, plain], records: [], posts: [] }, theme);
+      await page.addInitScript(() => localStorage.setItem('workfort:app-store:oidc:home', '{"audience":"workfort"}'));
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const setup = page.locator('.app-store-dialog');
+      for (const name of ['uplink', 'plain']) {
+        await page.goto(`/forts/${FORT}/apps/${name}`);
+        await page.locator('[data-view="app"] [data-action="install"]').click();
+        await expect(setup.locator('[data-step]')).toHaveText('Step 1 of 2');
+        await setup.locator('[data-bind="library"] input').fill('/srv/library');
+        await shot(page, `${theme}-non-operator-${name}-step-1`, false);
+        await setup.locator('[data-action="next"]').click();
+        await expect(setup.locator('[data-step]')).toHaveText('Step 2 of 2');
+        await expect(setup.locator('[data-file]')).toHaveCount(name === 'plain' ? 1 : 2);
+        await expect(setup.locator('[data-ask-operator]')).toBeVisible();
+        await shot(page, `${theme}-non-operator-${name}-step-2`, false);
+        await setup.locator('[data-action="done"]').click();
+        await expect(setup).toHaveCount(0);
       }
     });
 
