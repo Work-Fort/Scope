@@ -66,6 +66,10 @@ export const CATALOG_COMMANDS_MAX = 16;
 /** A slash-command name, without the leading `/` (same rule as service command manifests). */
 export const CATALOG_COMMAND_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
+/** At most this many `tags` are kept per app, each at most {@link CATALOG_TAG_MAX_LENGTH} characters. */
+export const CATALOG_TAGS_MAX = 32;
+export const CATALOG_TAG_MAX_LENGTH = 40;
+
 export interface CatalogApp {
   id: string;
   name: string;
@@ -74,6 +78,8 @@ export interface CatalogApp {
   tagline: string;
   description: string;
   category: string;
+  /** What else the app is about, besides `category` (optional; see {@link appTags}). */
+  tags?: string[];
   author: CatalogAuthor;
   license: string;
   repo_url?: string;
@@ -287,6 +293,47 @@ export function parseCatalogCommands(raw: unknown): CatalogCommand[] {
   return out;
 }
 
+/** Two spellings of a tag that differ only in case are the same tag. */
+const tagKey = (tag: string) => tag.toLowerCase();
+
+/** The optional `tags`: forgiving like `commands`, so a bad entry (or a bad list) never drops the app. */
+export function parseCatalogTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Map<string, string>();
+  for (const entry of raw) {
+    if (out.size >= CATALOG_TAGS_MAX) break;
+    if (typeof entry !== 'string') continue;
+    const tag = entry.trim();
+    if (!tag || tag.length > CATALOG_TAG_MAX_LENGTH || out.has(tagKey(tag))) continue;
+    out.set(tagKey(tag), tag);
+  }
+  return [...out.values()];
+}
+
+type Tagged = Pick<CatalogApp, 'category' | 'tags'>;
+
+/** An app's own tags, each once: the category, then `tags` as listed. */
+function ownTags(app: Tagged): Map<string, string> {
+  const out = new Map([[tagKey(app.category), app.category]]);
+  for (const tag of app.tags ?? []) if (!out.has(tagKey(tag))) out.set(tagKey(tag), tag);
+  return out;
+}
+
+/** How many of `apps` carry each tag (their category counts as one). */
+export function tagPopularity(apps: readonly Tagged[]): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const app of apps) for (const key of ownTags(app).keys()) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return counts;
+}
+
+/** An app's tags as shown: the category first, then the most popular in the catalog, ties alphabetically. */
+export function appTags(app: Tagged, popularity: ReadonlyMap<string, number>): string[] {
+  const [category, ...rest] = ownTags(app);
+  const count = (key: string) => popularity.get(key) ?? 0;
+  rest.sort(([a], [b]) => count(b) - count(a) || a.localeCompare(b, 'en'));
+  return [category!, ...rest].map(([, tag]) => tag);
+}
+
 function parseApp(raw: unknown, path: string): CatalogApp {
   if (!isObj(raw)) throw new Invalid(`${path} must be an object`);
   const name = str(raw, 'name', path);
@@ -319,6 +366,8 @@ function parseApp(raw: unknown, path: string): CatalogApp {
   }
   const commands = parseCatalogCommands(raw.commands);
   if (commands.length) app.commands = commands;
+  const tags = parseCatalogTags(raw.tags);
+  if (tags.length) app.tags = tags;
   return app;
 }
 

@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack, type Component } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import {
   AdminApiError,
@@ -11,14 +12,13 @@ import {
 import { appLauncherBackend, type LocalAppState, type LocalAppStatus } from '../lib/app-deploy';
 import {
   CatalogFetchError,
-  DEFAULT_CATALOG_URL,
   DEFAULT_HEALTH_PATH,
+  appTags,
   compatibilityIssues,
   fetchCatalog,
   getCatalogUrl,
   isDelisted,
-  isHttpUrl,
-  setCatalogUrl,
+  tagPopularity,
   type CatalogApp,
   type ParsedCatalog,
 } from '../lib/app-catalog';
@@ -27,14 +27,13 @@ import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
 import { refreshServices, services } from '../stores/services';
 import { hostedServices } from '../lib/hosted-services';
 import { addToast } from '../stores/toasts';
-import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import AppIcon, { GenericAppIcon } from './app-icon';
 import AppDetailDialog from './app-detail-dialog';
 import HostedServices from './hosted-services';
 import CustomAppDialog, { type CustomAppInitial } from './custom-app-dialog';
 
-type Tab = 'catalog' | 'installed' | 'hosted';
+type View = 'catalog' | 'installed' | 'hosted';
 
 const currentVersions = () => ({ scope: SCOPE_VERSION, voidableUi: SHELL_LIBRARIES['@voidable/ui'] });
 
@@ -56,6 +55,37 @@ interface PendingUninstall {
   record?: ServiceRecord;
 }
 
+/** How many tags a catalog card shows before the rest go behind its `⋯`. */
+const CARD_TAGS = 2;
+
+/** A card's first tags, and at the card's right edge a `⋯` with all of them when there are more. */
+const CardTags: Component<{ label: string; tags: string[] }> = (props) => {
+  const Tag: Component<{ tag: string }> = (p) => <void-badge size="sm" variant="outline" data-app-tag>{p.tag}</void-badge>;
+  return (
+    <div class="app-store__tags" data-app-tags>
+      <For each={props.tags.slice(0, CARD_TAGS)}>{(tag) => <Tag tag={tag} />}</For>
+      <Show when={props.tags.length > CARD_TAGS}>
+        <void-popover side="bottom" align="end" class="app-store__more">
+          <void-popover-trigger>
+            <void-button size="sm" variant="outline" class="app-store__more-tags" aria-label={`All tags for ${props.label}`} data-action="all-tags">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5" cy="12" r="2" />
+                <circle cx="12" cy="12" r="2" />
+                <circle cx="19" cy="12" r="2" />
+              </svg>
+            </void-button>
+          </void-popover-trigger>
+          <void-popover-content class="app-store__tags-popover" data-all-tags>
+            <div class="app-store__all-tags">
+              <For each={props.tags}>{(tag) => <Tag tag={tag} />}</For>
+            </div>
+          </void-popover-content>
+        </void-popover>
+      </Show>
+    </div>
+  );
+};
+
 /**
  * The App Store (`/forts/:fort/apps`): the `catalog.json` v1 browser, the
  * fort's registered apps (Pylon `/api/admin/services`) and the custom app form.
@@ -65,13 +95,16 @@ const AppStore: Component = () => {
   const params = useParams<{ fort: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const [tab, setTab] = createSignal<Tab>('catalog');
+
+  // --- Views: `?installed` and `?hosted=[query]` ("See all" in the 9-dot menu), else the catalog ---
+  const search = createMemo(() => new URLSearchParams(location.search));
+  const hostedParam = () => search().get('hosted');
+  const view = (): View => (hostedParam() !== null ? 'hosted' : search().has('installed') ? 'installed' : 'catalog');
+  const viewPath = (v: View) => `/forts/${params.fort}/apps${v === 'catalog' ? '' : `?${v}=`}`;
+  const show = (v: View) => { if (view() !== v) navigate(viewPath(v)); };
 
   // --- Catalog ---
-  const initialUrl = getCatalogUrl();
-  const [catalogUrl, setCatalogUrlState] = createSignal(initialUrl);
-  const [urlDraft, setUrlDraft] = createSignal(initialUrl);
-  const [showSource, setShowSource] = createSignal(false);
+  const catalogUrl = getCatalogUrl();
   const [catalog, setCatalog] = createSignal<ParsedCatalog | null>(null);
   const [catalogError, setCatalogError] = createSignal('');
   const [catalogLoading, setCatalogLoading] = createSignal(false);
@@ -122,13 +155,12 @@ const AppStore: Component = () => {
   }
 
   let catalogRequest = 0;
-  // Solid applies signal writes on flush: callers pass the URL they just set.
-  async function loadCatalog(url: string = catalogUrl()) {
+  async function loadCatalog() {
     const request = ++catalogRequest;
     setCatalogLoading(true);
     setCatalogError('');
     try {
-      const parsed = await fetchCatalog(url);
+      const parsed = await fetchCatalog(catalogUrl);
       if (request === catalogRequest) setCatalog(parsed);
     } catch (e) {
       if (request !== catalogRequest) return;
@@ -161,27 +193,9 @@ const AppStore: Component = () => {
     void loadRecords().then(loadLocalApps);
   });
 
-  const applyCatalogUrl = () => {
-    const url = urlDraft().trim() || DEFAULT_CATALOG_URL;
-    if (!isHttpUrl(url)) {
-      setCatalogError('The catalog URL must start with https:// or http://.');
-      return;
-    }
-    setCatalogUrl(url);
-    setCatalogUrlState(url);
-    setUrlDraft(url);
-    void loadCatalog(url);
-  };
-
-  const resetCatalogUrl = () => {
-    setCatalogUrl(DEFAULT_CATALOG_URL);
-    setCatalogUrlState(DEFAULT_CATALOG_URL);
-    setUrlDraft(DEFAULT_CATALOG_URL);
-    void loadCatalog(DEFAULT_CATALOG_URL);
-  };
-
   const apps = () => catalog()?.catalog.apps ?? [];
   const categories = createMemo(() => [...new Set(apps().map((a) => a.category))].sort());
+  const popularity = createMemo(() => tagPopularity(apps()));
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
     const cat = category();
@@ -202,7 +216,7 @@ const AppStore: Component = () => {
   /** A registered service counts only if it is known to come from the current catalog. */
   const recordDelisted = (rec: ServiceRecord) => {
     const parsed = loadedCatalog();
-    const install = installs().find((i) => i.service === rec.id && i.catalog === catalogUrl());
+    const install = installs().find((i) => i.service === rec.id && i.catalog === catalogUrl);
     return !!parsed && !!install && isDelisted(parsed, install);
   };
   const delistedText = (rec: ServiceRecord | undefined, app: LocalAppStatus | undefined): string => {
@@ -216,30 +230,22 @@ const AppStore: Component = () => {
   };
   const installedNames = createMemo(() => new Set(records().map((r) => r.name).filter(Boolean)));
 
-  // --- Deep links: `?q=<query>` pre-fills the search, `?install=<id>` opens the app,
-  // `?hosted=[query]` the hosted services ("See all" in the 9-dot menu) ---
-  const searchParam = (key: string) => new URLSearchParams(location.search).get(key)?.trim() ?? '';
+  // --- Deep links: `?q=<query>` pre-fills the search, `?install=<id>` opens the app ---
+  const searchParam = (key: string) => search().get(key)?.trim() ?? '';
 
   createEffect(
     () => searchParam('q'),
     (q) => {
-      if (!q) return;
-      setTab('catalog');
-      setQuery(q);
+      if (q) setQuery(q);
     },
   );
-
-  const hostedParam = () => new URLSearchParams(location.search).get('hosted');
-  createEffect(hostedParam, (q) => { if (q !== null) setTab('hosted'); });
 
   createEffect(
     () => [searchParam('install'), catalog()] as const,
     ([id, parsed]) => {
       if (!id || !parsed) return;
       const app = parsed.catalog.apps.find((a) => a.id === id) ?? parsed.catalog.apps.find((a) => a.name === id);
-      if (!app) return;
-      setTab('catalog');
-      setDetail(app);
+      if (app) setDetail(app);
     },
   );
 
@@ -274,7 +280,7 @@ const AppStore: Component = () => {
     addToast('success', `${app.label} installed on Local WorkFort`);
     closeDetail();
     await afterChange();
-    setTab('installed');
+    show('installed');
   }
 
   async function lifecycle(name: string, action: 'start' | 'stop') {
@@ -342,7 +348,7 @@ const AppStore: Component = () => {
     closeDetail();
     addToast('success', `${record.label || record.name || 'App'} ${editing ? 'updated' : 'registered'}`);
     await afterChange();
-    setTab('installed');
+    show('installed');
   }
 
   async function confirmDelete() {
@@ -364,7 +370,7 @@ const AppStore: Component = () => {
 
   const registerFromCatalog = (app: CatalogApp, url: string) => {
     setCustomApp({
-      source: { catalog: catalogUrl(), id: app.id, name: app.name },
+      source: { catalog: catalogUrl, id: app.id, name: app.name },
       spec: {
         name: app.name,
         label: app.label,
@@ -373,6 +379,19 @@ const AppStore: Component = () => {
       },
     });
   };
+
+  /** A section in the sidebar (a row above the page on a phone). */
+  const ViewLink: Component<{ view: View; label: string; count?: number; icon: JSX.Element }> = (p) => (
+    <a href={viewPath(p.view)} aria-current={view() === p.view ? 'page' : undefined} data-view-link={p.view}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {p.icon}
+      </svg>
+      {p.label}
+      <Show when={p.count}>
+        <span class="app-store__count">{p.count}</span>
+      </Show>
+    </a>
+  );
 
   /** An installed app's name, with the badge of a delisted one. */
   const RowLabel: Component<{ label: string; delisted: boolean }> = (p) => (
@@ -419,271 +438,240 @@ const AppStore: Component = () => {
     );
   };
 
-  const tabs = voidOn('void-tabs', 'void-change', (e) => {
-    if (e.target === e.currentTarget) setTab(e.detail.value as Tab);
-  });
-
   return (
-    <div class="app-store">
-      <header class="app-store__head">
-        <div>
-          <h2 class="app-store__title">App Store</h2>
-          <p class="app-store__subtitle">Browse WorkFort apps and manage the apps registered with {params.fort}.</p>
-        </div>
-        <Show when={canManage()}>
-          <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setCustomApp({}))} data-action="add-custom">
-            Add custom app
-          </void-button>
-        </Show>
-      </header>
-
-      <Show when={forbidden()}>
-        <void-alert color="warning" class="app-store__banner" data-forbidden>
-          <void-alert-title>Fort operator permission required to manage apps</void-alert-title>
-          <void-alert-description>You can browse the catalog and generate deploy files. Ask a fort operator to register or remove apps.</void-alert-description>
-        </void-alert>
-      </Show>
-
-      <void-tabs prop:value={tab()} ref={tabs}>
-        <void-tabs-list>
-          <void-tabs-trigger value="catalog">Catalog</void-tabs-trigger>
-          <void-tabs-trigger value="installed">
-            Installed
-            <Show when={canManage() && installedCount() > 0}>
-              <span class="app-store__count">{installedCount()}</span>
+    <void-shell nav="side" class="app-store">
+      <void-sidebar aria-label="App Store">
+        <void-nav-links>
+          <ViewLink view="catalog" label="Catalog" icon={<><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>} />
+          <ViewLink view="installed" label="Installed" count={canManage() ? installedCount() : 0} icon={<><circle cx="12" cy="12" r="9" /><path d="m8.5 12.2 2.4 2.4 4.6-5" /></>} />
+          <ViewLink view="hosted" label="Hosted services" count={hostedServices().length} icon={<><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /><path d="M7 7.5h.01M7 16.5h.01" /></>} />
+        </void-nav-links>
+      </void-sidebar>
+      {/* Not <main>: the shell's own <main> is around the App Store. */}
+      <div class="app-store__main">
+        <void-page width="full">
+          <void-page-head flush>
+            <h1>App Store</h1>
+            <p data-void-hide="narrow">Browse WorkFort apps and manage the apps registered with {params.fort}.</p>
+            <Show when={canManage()}>
+              <void-actions>
+                <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setCustomApp({}))} data-action="add-custom">
+                  Add custom app
+                </void-button>
+              </void-actions>
             </Show>
-          </void-tabs-trigger>
-          <void-tabs-trigger value="hosted">
-            Hosted services
-            <Show when={hostedServices().length > 0}>
-              <span class="app-store__count">{hostedServices().length}</span>
+          </void-page-head>
+
+          <Show when={forbidden()}>
+            <void-alert color="warning" data-forbidden>
+              <void-alert-title>Fort operator permission required to manage apps</void-alert-title>
+              <void-alert-description>You can browse the catalog and generate deploy files. Ask a fort operator to register or remove apps.</void-alert-description>
+            </void-alert>
+          </Show>
+
+          <section aria-label="Catalog" hidden={view() !== 'catalog'} data-view="catalog">
+            <Show when={catalogError()}>
+              <void-alert color="error" class="app-store__banner" data-catalog-error>
+                <void-alert-title>Could not load the catalog</void-alert-title>
+                <void-alert-description>{catalogError()}</void-alert-description>
+                <void-alert-actions>
+                  <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => void loadCatalog())} data-action="catalog-retry">Retry</void-button>
+                </void-alert-actions>
+              </void-alert>
             </Show>
-          </void-tabs-trigger>
-        </void-tabs-list>
 
-        <void-tabs-content value="catalog">
-          <div class="app-store__toolbar">
-            <void-input
-              type="search"
-              class="app-store__search"
-              placeholder="Search apps"
-              aria-label="Search apps"
-              prop:value={query()}
-              ref={voidOn('void-input', 'void-input', (e) => setQuery(e.detail.value))}
-              data-catalog-search
-            />
-            <void-select class="app-store__category">
-              <select aria-label="Category" onChange={(e) => setCategory(e.currentTarget.value)} data-catalog-category>
-                <option value="">All categories</option>
-                <For each={categories()}>{(c) => <option value={c}>{c}</option>}</For>
-              </select>
-            </void-select>
-            <void-button variant="ghost" size="sm" ref={voidOn('void-button', 'void-click', () => setShowSource((v) => !v))} data-action="catalog-source">
-              Catalog source
-            </void-button>
-          </div>
-
-          <Show when={showSource()}>
-            <div class="app-store__source">
-              <void-field label="Catalog URL">
-                <void-input type="url" inputmode="url" autocapitalize="none" prop:value={urlDraft()} ref={voidOn('void-input', 'void-input', (e) => setUrlDraft(e.detail.value))} data-catalog-url />
-                <void-field-helper>Fetched by this browser. Use your own catalog.json v1 to list private apps.</void-field-helper>
-              </void-field>
-              <div class="app-store__source-actions">
-                <void-button size="sm" variant="filled" ref={voidOn('void-button', 'void-click', applyCatalogUrl)} data-action="catalog-url-save">Load</void-button>
-                <void-button size="sm" variant="outline" prop:disabled={catalogUrl() === DEFAULT_CATALOG_URL} ref={voidOn('void-button', 'void-click', resetCatalogUrl)}>Use default</void-button>
-              </div>
+            <div class="app-store__toolbar">
+              <void-input
+                type="search"
+                class="app-store__search"
+                placeholder="Search apps"
+                aria-label="Search apps"
+                prop:value={query()}
+                ref={voidOn('void-input', 'void-input', (e) => setQuery(e.detail.value))}
+                data-catalog-search
+              />
+              <void-select class="app-store__category">
+                <select aria-label="Category" onChange={(e) => setCategory(e.currentTarget.value)} data-catalog-category>
+                  <option value="">All categories</option>
+                  <For each={categories()}>{(c) => <option value={c}>{c}</option>}</For>
+                </select>
+              </void-select>
             </div>
-          </Show>
 
-          <Show when={catalogError()}>
-            <void-alert color="error" class="app-store__banner" data-catalog-error>
-              <void-alert-title>Could not load the catalog</void-alert-title>
-              <void-alert-description>{catalogError()}</void-alert-description>
-              <void-alert-actions>
-                <void-button ref={voidOn('void-button', 'void-click', () => void loadCatalog())}>Retry</void-button>
-              </void-alert-actions>
-            </void-alert>
-          </Show>
+            <Show when={(catalog()?.warnings.length ?? 0) > 0}>
+              <void-alert color="caution" class="app-store__banner" data-catalog-warnings>
+                <void-alert-title>Some catalog entries were skipped</void-alert-title>
+                <void-alert-description>
+                  <ul class="app-store__warnings">
+                    <For each={catalog()!.warnings}>{(w) => <li>{w}</li>}</For>
+                  </ul>
+                </void-alert-description>
+              </void-alert>
+            </Show>
 
-          <Show when={(catalog()?.warnings.length ?? 0) > 0}>
-            <void-alert color="caution" class="app-store__banner" data-catalog-warnings>
-              <void-alert-title>Some catalog entries were skipped</void-alert-title>
-              <void-alert-description>
-                <ul class="app-store__warnings">
-                  <For each={catalog()!.warnings}>{(w) => <li>{w}</li>}</For>
-                </ul>
-              </void-alert-description>
-            </void-alert>
-          </Show>
+            <Show when={catalogLoading() && !catalog()}>
+              <div class="app-store__loading"><void-spinner label="Loading the catalog" /></div>
+            </Show>
 
-          <Show when={catalogLoading() && !catalog()}>
-            <div class="app-store__loading"><void-spinner label="Loading the catalog" /></div>
-          </Show>
-
-          <Show when={catalog()}>
-            <Show
-              when={apps().length > 0}
-              fallback={
-                <void-empty bordered data-catalog-empty>
-                  <GenericAppIcon size={32} />
-                  <h3>No apps in this catalog yet</h3>
-                  <p>
-                    {canManage()
-                      ? 'Register an app you run yourself with Add custom app, or point the App Store at another catalog.json.'
-                      : 'Point the App Store at another catalog.json, or ask a fort operator to register an app.'}
-                  </p>
-                  <void-actions>
-                    <Show when={canManage()}>
-                      <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setCustomApp({}))}>Add custom app</void-button>
-                    </Show>
-                    <void-button ref={voidOn('void-button', 'void-click', () => setShowSource(true))}>Change catalog</void-button>
-                  </void-actions>
-                </void-empty>
-              }
-            >
+            <Show when={catalog()}>
               <Show
-                when={filtered().length > 0}
+                when={apps().length > 0}
                 fallback={
-                  <void-empty size="sm">
-                    <h3>No apps match</h3>
-                    <p>Try another search or category.</p>
+                  <void-empty bordered data-catalog-empty>
+                    <GenericAppIcon size={32} />
+                    <h3>No apps in this catalog yet</h3>
+                    <p>
+                      {canManage()
+                        ? 'Register an app you run yourself with Add custom app.'
+                        : 'Ask a fort operator to register an app.'}
+                    </p>
+                    <Show when={canManage()}>
+                      <void-actions>
+                        <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setCustomApp({}))}>Add custom app</void-button>
+                      </void-actions>
+                    </Show>
                   </void-empty>
                 }
               >
-                <void-card-grid class="app-store__grid">
-                  <For each={filtered()}>
-                    {(app) => {
-                      const issues = () => compatibilityIssues(app, currentVersions());
-                      return (
-                        <void-card variant="bordered" data-catalog-app={app.name}>
-                          <void-card-header>
-                            <AppIcon src={app.icon_url} size={36} />
-                            <void-card-title>
-                              <button type="button" onClick={() => setDetail(app)}>{app.label}</button>
-                            </void-card-title>
-                            <void-card-description>{app.tagline}</void-card-description>
-                          </void-card-header>
-                          <void-card-body>
-                            <div class="app-store__badges">
-                              <void-badge size="sm" variant="outline">{app.category}</void-badge>
-                              <void-badge size="sm" variant="outline">v{app.version}</void-badge>
-                              <Show when={installedNames().has(app.name)}>
-                                <void-badge size="sm" color="success">Installed</void-badge>
-                              </Show>
-                              <Show when={issues().length > 0}>
-                                <void-badge size="sm" color="warning" data-compat>Upgrade required</void-badge>
-                              </Show>
-                            </div>
-                            <p class="app-store__author">by {app.author.name}</p>
-                          </void-card-body>
-                        </void-card>
-                      );
-                    }}
-                  </For>
-                </void-card-grid>
+                <Show
+                  when={filtered().length > 0}
+                  fallback={
+                    <void-empty size="sm">
+                      <h3>No apps match</h3>
+                      <p>Try another search or category.</p>
+                    </void-empty>
+                  }
+                >
+                  <void-card-grid class="app-store__grid">
+                    <For each={filtered()}>
+                      {(app) => {
+                        const issues = () => compatibilityIssues(app, currentVersions());
+                        return (
+                          <void-card variant="bordered" data-catalog-app={app.name}>
+                            <void-card-header>
+                              <AppIcon name={app.name} label={app.label} src={app.icon_url} size={52} />
+                              <void-card-title>
+                                <button type="button" onClick={() => setDetail(app)}>{app.label}</button>
+                              </void-card-title>
+                              <void-card-description>{app.tagline}</void-card-description>
+                            </void-card-header>
+                            <void-card-body>
+                              <div class="app-store__meta">
+                                <span class="app-store__version" data-app-meta>v{app.version.replace(/^v/, '')} by {app.author.name}</span>
+                                <Show when={installedNames().has(app.name)}>
+                                  <void-state color="success" data-app-installed>Installed</void-state>
+                                </Show>
+                                <Show when={issues().length > 0}>
+                                  <void-state color="warning" data-compat>Upgrade required</void-state>
+                                </Show>
+                              </div>
+                              <CardTags label={app.label} tags={appTags(app, popularity())} />
+                            </void-card-body>
+                          </void-card>
+                        );
+                      }}
+                    </For>
+                  </void-card-grid>
+                </Show>
               </Show>
             </Show>
-            <p class="app-store__source-note">
-              Catalog: {catalogUrl()} · updated {formatHostDate(new Date(catalog()!.catalog.updated_at), { year: 'numeric', month: 'numeric', day: 'numeric' })}
-            </p>
-          </Show>
-        </void-tabs-content>
+          </section>
 
-        <void-tabs-content value="installed">
-          <Show when={recordsError()}>
-            <void-alert color="error" class="app-store__banner">
-              <void-alert-description>{recordsError()}</void-alert-description>
-              <void-alert-actions>
-                <void-button ref={voidOn('void-button', 'void-click', () => void loadRecords())}>Retry</void-button>
-              </void-alert-actions>
-            </void-alert>
-          </Show>
-          <Show
-            when={canManage()}
-            fallback={
-              <Show when={forbidden()}>
-                <void-empty size="sm">
-                  <h3>Managed by fort operators</h3>
-                  <p>Registered apps appear in the app launcher once an operator adds them.</p>
-                </void-empty>
-              </Show>
-            }
-          >
-            <Show when={localError()}>
-              <void-alert color="warning" class="app-store__banner" data-local-error>
-                <void-alert-description>{localError()}</void-alert-description>
+          <section aria-label="Installed" hidden={view() !== 'installed'} data-view="installed">
+            <Show when={recordsError()}>
+              <void-alert color="error" class="app-store__banner">
+                <void-alert-description>{recordsError()}</void-alert-description>
+                <void-alert-actions>
+                  <void-button ref={voidOn('void-button', 'void-click', () => void loadRecords())}>Retry</void-button>
+                </void-alert-actions>
               </void-alert>
             </Show>
             <Show
-              when={installedCount() > 0}
+              when={canManage()}
               fallback={
-                <void-empty bordered data-installed-empty>
-                  <h3>No apps registered</h3>
-                  <p>Install one from the catalog or add a custom app.</p>
-                </void-empty>
+                <Show when={forbidden()}>
+                  <void-empty size="sm">
+                    <h3>Managed by fort operators</h3>
+                    <p>Registered apps appear in the app launcher once an operator adds them.</p>
+                  </void-empty>
+                </Show>
               }
             >
-              <void-rows class="app-store__installed">
-                <For each={records()} keyed={(r) => r.id}>
-                  {(rec) => {
-                    const local = () => localByName().get(rec().name ?? '');
-                    const label = () => rec().label || rec().name || rec().id;
-                    const delisted = () => delistedText(rec(), local());
-                    return (
-                      <void-row data-installed={rec().id}>
+              <Show when={localError()}>
+                <void-alert color="warning" class="app-store__banner" data-local-error>
+                  <void-alert-description>{localError()}</void-alert-description>
+                </void-alert>
+              </Show>
+              <Show
+                when={installedCount() > 0}
+                fallback={
+                  <void-empty bordered data-installed-empty>
+                    <h3>No apps registered</h3>
+                    <p>Install one from the catalog or add a custom app.</p>
+                  </void-empty>
+                }
+              >
+                <void-rows class="app-store__installed">
+                  <For each={records()} keyed={(r) => r.id}>
+                    {(rec) => {
+                      const local = () => localByName().get(rec().name ?? '');
+                      const label = () => rec().label || rec().name || rec().id;
+                      const delisted = () => delistedText(rec(), local());
+                      return (
+                        <void-row data-installed={rec().id}>
+                          <void-row-text>
+                            <RowLabel label={label()} delisted={!!delisted()} />
+                            <span data-void-type="caption" class="app-store__row-meta">{[rec().name, rec().url].filter(Boolean).join(' · ')}</span>
+                            <DelistedNote text={delisted()} />
+                          </void-row-text>
+                          <void-actions>
+                            <Show
+                              when={local()}
+                              fallback={
+                                <>
+                                  <void-state color={connected(rec().name) ? 'success' : 'default'}>{connected(rec().name) ? 'Online' : 'Offline'}</void-state>
+                                  <void-button size="sm" variant="ghost" ref={voidOn('void-button', 'void-click', () => setCustomApp({ record: rec() }))} data-action="edit">
+                                    Edit
+                                  </void-button>
+                                  <void-button size="sm" variant="ghost" color="error" ref={voidOn('void-button', 'void-click', () => setPendingDelete(rec()))} data-action="delete">
+                                    Remove
+                                  </void-button>
+                                </>
+                              }
+                            >
+                              {(app) => <LocalControls app={app()} label={label()} record={rec()} />}
+                            </Show>
+                          </void-actions>
+                        </void-row>
+                      );
+                    }}
+                  </For>
+                  <For each={unregisteredLocal()} keyed={(a) => a.name}>
+                    {(app) => (
+                      <void-row data-local-app={app().name}>
                         <void-row-text>
-                          <RowLabel label={label()} delisted={!!delisted()} />
-                          <span data-void-type="caption" class="app-store__row-meta">{[rec().name, rec().url].filter(Boolean).join(' · ')}</span>
-                          <DelistedNote text={delisted()} />
+                          <RowLabel label={app().label || app().name} delisted={!!delistedText(undefined, app())} />
+                          <span data-void-type="caption" class="app-store__row-meta">{app().name} · not registered with the fort</span>
+                          <DelistedNote text={delistedText(undefined, app())} />
                         </void-row-text>
                         <void-actions>
-                          <Show
-                            when={local()}
-                            fallback={
-                              <>
-                                <void-state color={connected(rec().name) ? 'success' : 'default'}>{connected(rec().name) ? 'Online' : 'Offline'}</void-state>
-                                <void-button size="sm" variant="ghost" ref={voidOn('void-button', 'void-click', () => setCustomApp({ record: rec() }))} data-action="edit">
-                                  Edit
-                                </void-button>
-                                <void-button size="sm" variant="ghost" color="error" ref={voidOn('void-button', 'void-click', () => setPendingDelete(rec()))} data-action="delete">
-                                  Remove
-                                </void-button>
-                              </>
-                            }
-                          >
-                            {(app) => <LocalControls app={app()} label={label()} record={rec()} />}
-                          </Show>
+                          <LocalControls app={app()} label={app().label || app().name} />
                         </void-actions>
                       </void-row>
-                    );
-                  }}
-                </For>
-                <For each={unregisteredLocal()} keyed={(a) => a.name}>
-                  {(app) => (
-                    <void-row data-local-app={app().name}>
-                      <void-row-text>
-                        <RowLabel label={app().label || app().name} delisted={!!delistedText(undefined, app())} />
-                        <span data-void-type="caption" class="app-store__row-meta">{app().name} · not registered with the fort</span>
-                        <DelistedNote text={delistedText(undefined, app())} />
-                      </void-row-text>
-                      <void-actions>
-                        <LocalControls app={app()} label={app().label || app().name} />
-                      </void-actions>
-                    </void-row>
-                  )}
-                </For>
-              </void-rows>
+                    )}
+                  </For>
+                </void-rows>
+              </Show>
             </Show>
-          </Show>
-        </void-tabs-content>
+          </section>
 
-        <void-tabs-content value="hosted">
-          <Show when={tab() === 'hosted'}>
-            <HostedServices query={hostedParam() ?? ''} />
+          <Show when={view() === 'hosted'}>
+            <section aria-label="Hosted services" data-view="hosted">
+              <HostedServices query={hostedParam() ?? ''} />
+            </section>
           </Show>
-        </void-tabs-content>
-      </void-tabs>
+        </void-page>
+      </div>
 
       <Show when={detail()}>
         {(app) => (
@@ -785,7 +773,7 @@ const AppStore: Component = () => {
           <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setLogs(null))}>Close</void-button>
         </void-dialog-actions>
       </void-dialog>
-    </div>
+    </void-shell>
   );
 };
 

@@ -1641,55 +1641,46 @@ void-nav-bar {
 }
 
 /* --- App Store --- */
+/* A <void-shell> inside the shell: it fills the room under the top bar, and only the page scrolls. */
 .app-store {
-  box-sizing: border-box;
-  padding: var(--void-space-lg);
-  max-width: 1100px;
-  width: 100%;
-  margin: 0 auto;
-  overflow-y: auto;
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-md);
+  align-items: stretch;
 }
-.app-store__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--void-space-md);
-  flex-wrap: wrap;
+.app-store > void-sidebar {
+  height: auto;
 }
-.app-store__title {
-  font-size: var(--void-text-xl);
-  font-weight: var(--void-weight-semibold);
-  color: var(--void-color-text);
-  margin: 0 0 var(--void-space-xs);
+.app-store__main {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+/* Everything people tap is 44px high on a phone and on a touch screen. */
+@media (max-width: 48rem), (any-pointer: coarse) {
+  /* <void-sidebar> sets the sizes anew, so it needs them too. */
+  .app-store,
+  .app-store > void-sidebar {
+    --void-control-height: max(2.75rem, 44px);
+    --void-control-height-sm: max(2.75rem, 44px);
+  }
 }
 .app-store__subtitle,
-.app-store__author,
-.app-store__source-note,
 .app-detail__hint {
   color: var(--void-color-text-muted);
   font-size: var(--void-text-sm);
   margin: 0;
 }
-.app-store__source-note {
-  margin-top: var(--void-space-md);
-  font-size: var(--void-text-xs);
-  overflow-wrap: anywhere;
-}
 .app-store__count {
-  margin-left: var(--void-space-xs);
+  margin-inline-start: auto;
   color: var(--void-color-text-muted);
-  font-size: var(--void-text-xs);
+  font-size: var(--void-text-sm);
 }
 .app-store__toolbar {
   display: flex;
   align-items: center;
   gap: var(--void-space-sm);
-  margin: var(--void-space-md) 0;
+  margin: 0 0 var(--void-space-6);
   flex-wrap: wrap;
 }
 .app-store__search {
@@ -1699,26 +1690,6 @@ void-nav-bar {
 .app-store__category {
   flex: 0 1 12rem;
   min-width: 0;
-}
-.app-store void-tabs,
-.app-store void-tabs-content {
-  min-width: 0;
-}
-.app-store__source {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-sm);
-  padding: var(--void-space-md);
-  margin-bottom: var(--void-space-md);
-  border: 1px solid var(--void-color-border);
-  border-radius: var(--void-radius-md);
-}
-.app-store__source-actions,
-.app-store__badges {
-  display: flex;
-  gap: var(--void-space-xs);
-  flex-wrap: wrap;
-  align-items: center;
 }
 .hosted-services__group {
   margin-bottom: var(--void-space-md);
@@ -1735,7 +1706,7 @@ void-nav-bar {
   gap: var(--void-space-sm);
 }
 .app-store__banner {
-  margin-bottom: var(--void-space-md);
+  margin-bottom: var(--void-space-6);
 }
 .app-store__warnings {
   margin: var(--void-space-xs) 0 0;
@@ -1746,19 +1717,81 @@ void-nav-bar {
   justify-content: center;
   padding: var(--void-space-xl, 2rem);
 }
+/* Few apps keep their card width on a wide screen instead of stretching across it. */
+.app-store__grid {
+  --void-card-grid-gap: var(--void-space-6);
+  grid-template-columns: repeat(auto-fill, minmax(min(max(21.5rem, 300px), 100%), 1fr));
+}
+.app-store__grid void-card {
+  --void-card-padding: var(--void-space-5);
+  --void-card-header-rule: 0;
+}
 .app-store__grid void-card-header {
   display: grid;
-  grid-template-columns: auto 1fr;
-  column-gap: var(--void-space-sm);
-  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  column-gap: var(--void-space-4);
+  align-items: start;
+  padding-block: var(--void-space-5) 0;
 }
 .app-store__grid void-card-header .app-icon {
   grid-row: span 2;
+  margin: 0;
 }
+.app-store__grid void-card-title {
+  font-size: var(--void-text-lg);
+  overflow-wrap: anywhere;
+}
+.app-store__grid void-card-description {
+  font-size: var(--void-text-sm);
+}
+/* The metadata and tags of a row of cards line up at the bottom. */
 .app-store__grid void-card-body {
   display: flex;
   flex-direction: column;
-  gap: var(--void-space-sm);
+  justify-content: flex-end;
+  gap: var(--void-space-3);
+}
+.app-store__grid void-card-body > * {
+  margin: 0;
+}
+.app-store__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-3);
+  font-size: var(--void-text-sm);
+}
+.app-store__version {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--void-color-text-muted);
+  overflow-wrap: anywhere;
+}
+.app-store__tags,
+.app-store__all-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+.app-store__tags {
+  min-height: var(--void-control-height-sm);
+}
+.app-store__tags-popover {
+  max-width: min(17rem, calc(100vw - 2 * var(--void-space-4)));
+}
+.app-store__tags void-badge {
+  max-width: 100%;
+  overflow: hidden;
+}
+/* At the right edge of the card, under the end of Installed. */
+.app-store__more {
+  margin-inline-start: auto;
+}
+/* Above the card's title button, which covers the whole card. */
+.app-store__more-tags {
+  position: relative;
+  z-index: 1;
 }
 .app-store__row-meta {
   font-family: var(--void-font-mono);
@@ -1779,9 +1812,11 @@ void-nav-bar {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border-radius: var(--void-radius-md);
+  border-radius: 22%;
   background: var(--void-color-bg-hover);
-  color: var(--void-color-text-secondary);
+  color: #fff;
+  font-weight: var(--void-weight-semibold);
+  line-height: 1;
   overflow: hidden;
 }
 .app-icon img {
@@ -1902,10 +1937,25 @@ void-nav-bar {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 640px) {
-  .app-store {
-    padding: var(--void-space-md);
+@media (max-width: 48rem) {
+  .app-store void-page {
+    gap: var(--void-space-4);
+    padding-top: var(--void-space-5);
   }
+  .app-store void-page-head {
+    align-items: center;
+  }
+  .app-store void-page-head > void-actions {
+    grid-row: 1;
+  }
+  .app-store__toolbar {
+    gap: var(--void-space-3);
+    margin-bottom: var(--void-space-4);
+  }
+  .app-store__grid {
+    --void-card-grid-gap: var(--void-space-4);
+  }
+  .app-store__search,
   .app-store__category {
     flex: 1 1 100%;
   }

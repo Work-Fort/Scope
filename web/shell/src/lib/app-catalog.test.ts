@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CATALOG_TAGS_MAX,
   CATALOG_URL_STORAGE_KEY,
   CatalogError,
   CatalogFetchError,
   DEFAULT_CATALOG_URL,
+  appTags,
   compareVersions,
   compatibilityIssues,
   fetchCatalog,
@@ -11,7 +13,9 @@ import {
   isPinnedImage,
   parseCatalog,
   parseCatalogCommands,
+  parseCatalogTags,
   setCatalogUrl,
+  tagPopularity,
 } from './app-catalog';
 import { exampleApp } from './app-catalog.fixture';
 
@@ -129,6 +133,39 @@ describe('catalog commands preview', () => {
     const many = Array.from({ length: 20 }, (_, i) => ({ name: `c${i}`, description: `C${i}` }));
     expect(parseCatalogCommands(many)).toHaveLength(16);
     expect(parseCatalogCommands(undefined)).toEqual([]);
+  });
+});
+
+describe('catalog tags', () => {
+  it('is optional and backwards-compatible: no tags, or a bad list, keeps the app', () => {
+    const { catalog: c, warnings } = parseCatalog(catalog([exampleApp(), { ...exampleApp(), id: 'b', name: 'b', tags: 'nope' }]));
+    expect(warnings).toEqual([]);
+    expect(c.apps.map((a) => 'tags' in a)).toEqual([false, false]);
+  });
+
+  it('silently ignores invalid entries and repeats', () => {
+    const tags = ['chat', 5, '', '  ', null, { tag: 'x' }, ' files ', 'Chat', 'x'.repeat(41)];
+    const { catalog: c, warnings } = parseCatalog(catalog([{ ...exampleApp(), tags }]));
+    expect(warnings).toEqual([]);
+    expect(c.apps[0].tags).toEqual(['chat', 'files']);
+    expect(parseCatalogTags(Array.from({ length: 50 }, (_, i) => `t${i}`))).toHaveLength(CATALOG_TAGS_MAX);
+  });
+
+  it('orders the category first, then by popularity in the catalog, then alphabetically, each once', () => {
+    const apps = [
+      { category: 'communication', tags: ['search', 'files', 'Communication', 'agents'] },
+      { category: 'productivity', tags: ['agents', 'agents'] },
+      { category: 'agents' },
+      { category: 'operations', tags: ['search'] },
+      { category: 'zeta', tags: ['files'] },
+    ];
+    const popularity = tagPopularity(apps);
+    expect(popularity.get('agents')).toBe(3);
+    expect(popularity.get('communication')).toBe(1);
+    expect(appTags(apps[0], popularity)).toEqual(['communication', 'agents', 'files', 'search']);
+    // The category stays first even when another tag is more popular.
+    expect(appTags(apps[1], popularity)).toEqual(['productivity', 'agents']);
+    expect(appTags(apps[2], popularity)).toEqual(['agents']);
   });
 });
 
