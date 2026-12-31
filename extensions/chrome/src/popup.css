@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Voidable as it ships, with the Aurora theme: only the parts that the popup has. */
+@import '@voidable/theme/tokens';
+@import '@voidable/theme/base';
+@import '@voidable/theme/primitives';
+@import '@voidable/theme/components/button.css';
+@import '@voidable/theme/themes/aurora.css';
+@import '@fontsource-variable/inter/wght.css';
+
+:root {
+  --void-font-size: 1rem;
+  --void-font-sans: 'Inter Variable', system-ui, sans-serif;
+  --void-button-height: 40px;
+}
+body {
+  box-sizing: border-box;
+  width: 360px;
+  padding: var(--void-space-4);
+  background: var(--void-float-surface);
+  /* Voidable's own values again: Chrome gives extension pages a font, which wins over any @layer. */
+  font-family: var(--void-type-body-family);
+  font-size: var(--void-type-body-size);
+}
+header,
+#state {
+  display: flex;
+  gap: 10px;
+}
+header {
+  align-items: center;
+  margin-bottom: 14px;
+}
+header img {
+  width: 24px;
+  height: 24px;
+}
+h1 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: var(--void-weight-semibold);
+}
+p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#detail {
+  color: var(--void-color-text-secondary);
+}
+/* Both marks are centered on the first line of the text. */
+#dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 8px;
+  border-radius: var(--void-radius-full);
+  background: var(--void-color-info);
+}
+#dot.working {
+  background: var(--void-color-success);
+}
+#warning {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  color: var(--void-color-error);
+}
+void-button {
+  width: 100%;
+  margin-top: var(--void-space-4);
+}
+[hidden] {
+  display: none !important;
+}
+@media (forced-colors: active) {
+  #dot {
+    background: CanvasText;
+  }
+}
