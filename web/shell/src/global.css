@@ -986,14 +986,6 @@ void-nav-bar {
   border-top: 1px solid var(--void-color-border);
 }
 
-.notification-controls--inline {
-  padding: var(--void-space-md);
-  border: 1px solid var(--void-color-border);
-  border-radius: var(--void-radius-md);
-  background: var(--void-color-bg-elevated);
-  max-width: 420px;
-}
-
 .notification-controls__times {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1397,27 +1389,15 @@ void-nav-bar {
   text-decoration: underline;
 }
 
-/* Service Status */
+/* Service Status: `void-page` brings the page's edges and spacing. */
 .service-status {
-  padding: var(--void-space-lg);
-  max-width: 800px;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
 }
-
-@media (max-width: 640px) {
-  .service-status {
-    padding: var(--void-space-md);
-  }
-}
-.service-status__title {
-  font-size: var(--void-text-xl);
-  margin-bottom: var(--void-space-xs);
-}
-.service-status__subtitle {
+.service-status__note {
+  margin: 0;
   color: var(--void-color-text-muted);
-  margin-bottom: var(--void-space-lg);
 }
 .service-status__table {
   width: 100%;
@@ -1437,11 +1417,6 @@ void-nav-bar {
 .service-status__name {
   color: var(--void-color-text-muted);
   font-family: var(--void-font-mono);
-}
-.service-status__indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--void-space-xs);
 }
 
 /* --- Text zoom HUD indicator --- */
