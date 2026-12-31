@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -71,8 +72,18 @@ func (i *RenewalIssuer) Check() error {
 		}
 	}
 	switch {
-	case i.Issuer == "" || i.ClientID == "" || i.Audience == "" || len(i.Scopes) == 0 || len(i.Profiles) == 0 || len(i.Keys) == 0:
-		return Rejected("the renewal settings aren't complete")
+	case i.Issuer == "":
+		return Rejected(`"issuer" is missing`)
+	case i.ClientID == "":
+		return Rejected(`"client_id" is missing`)
+	case i.Audience == "":
+		return Rejected(`"audience" is missing`)
+	case len(i.Scopes) == 0:
+		return Rejected(`"scopes" is missing`)
+	case len(i.Profiles) == 0:
+		return Rejected(`"profiles" is missing`)
+	case len(i.Keys) == 0:
+		return Rejected(`"keys" is missing`)
 	case i.Audience == i.ClientID:
 		return Rejected("the renewal API has no audience of its own")
 	case slices.ContainsFunc(i.Scopes, func(s string) bool {
@@ -112,11 +123,13 @@ func ReadRenewalIssuers(text []byte) ([]RenewalIssuer, error) {
 	d := json.NewDecoder(bytes.NewReader(text))
 	d.DisallowUnknownFields() // a pin with a typing error must not go unnoticed
 	var all []RenewalIssuer
-	if err := d.Decode(&all); err != nil {
-		return nil, Rejected("the renewal settings can't be read")
+	if err := d.Decode(&all); errors.As(err, new(*json.SyntaxError)) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, Rejected("it isn't valid JSON")
+	} else if err != nil { // what the decoder says may quote the file
+		return nil, Rejected("a field has an unknown name or a wrong value")
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return nil, Rejected("the renewal settings can't be read")
+		return nil, Rejected("there is something after the list of issuers")
 	}
 	for i := range all {
 		if err := all[i].Check(); err != nil {
@@ -124,6 +137,22 @@ func ReadRenewalIssuers(text []byte) ([]RenewalIssuer, error) {
 		}
 	}
 	return all, nil
+}
+
+// ReviewRenewalIssuers is what a person has to see before the app trusts these issuers:
+// whose they are, the keys that may sign, and the keys that get a certificate.
+func ReviewRenewalIssuers(title string, issuers []RenewalIssuer) Review {
+	r := Review{Title: title}
+	for _, i := range issuers {
+		r.Lines = append(r.Lines, Line{Name: "Issuer", Value: visible(i.Issuer)}, Line{Name: "Fort", Value: visible(i.Fort)})
+		for _, k := range i.Keys {
+			r.Lines = append(r.Lines, Line{Name: "Hardware key", Value: visible(k.Label)}, Line{Name: "Fingerprint", Value: fingerprint(k.PublicKey), Code: true})
+		}
+		for _, p := range i.Profiles { // the same fingerprint as in the review of the certificate
+			r.Lines = append(r.Lines, Line{Name: "Certificate for", Value: visible(p.Name)}, Line{Name: "Public key", Value: fingerprint(p.SubjectPublicKey), Code: true})
+		}
+	}
+	return r
 }
 
 // operator is the person of a token.

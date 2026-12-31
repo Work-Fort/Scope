@@ -187,11 +187,11 @@ func shortened(recipient string) string {
 
 func (u SecretUnlock) lines() []Line {
 	return []Line{
-		{"Document", u.DocumentName},
-		{"Secret", strings.Join(u.Selector, " → ")},
-		{"Sealed for", shortened(u.Recipient)},
-		{"Recipient fingerprint", fingerprint([]byte(u.Recipient))},
-		{"Document fingerprint", fingerprint(u.Document)},
+		{Name: "Document", Value: u.DocumentName},
+		{Name: "Secret", Value: strings.Join(u.Selector, " → ")},
+		{Name: "Sealed for", Value: shortened(u.Recipient)},
+		{Name: "Recipient fingerprint", Value: fingerprint([]byte(u.Recipient))},
+		{Name: "Document fingerprint", Value: fingerprint(u.Document)},
 	}
 }
 

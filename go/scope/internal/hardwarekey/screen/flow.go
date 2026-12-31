@@ -54,7 +54,7 @@ const (
 // Screen is a system's native windows. Its methods block, and are called on one
 // goroutine, one after the other.
 type Screen interface {
-	// Ask shows all of the review as plain text. asksPIN: with a PIN field. front: the
+	// Ask shows all of the review as plain text, and the keys if it has any. asksPIN: with a PIN field. front: the
 	// person is already busy with this request, so the window may take the keyboard.
 	// Otherwise someone may be typing elsewhere.
 	Ask(review hardwarekey.Review, asksPIN, front bool) Answer
@@ -95,6 +95,19 @@ func ShowRenewal(s Screen, r *hardwarekey.Renewal) {
 		defer open.Store(false)
 		runRenewal(s, r)
 	}()
+}
+
+// Confirm asks a question that needs no key, and waits for the answer. The button that
+// agrees has the review's title. Not asked: a request is on the screen. None can open
+// while the question is there.
+func Confirm(s Screen, question hardwarekey.Review) (agreed, asked bool) {
+	if !open.CompareAndSwap(false, true) {
+		return false, false
+	}
+	defer open.Store(false)
+	answer := s.Ask(question, false, true)
+	answer.PIN.Wipe()
+	return answer.Kind == Agreed, true
 }
 
 // cancelCheck is how soon a cancel ends a call to the issuer.

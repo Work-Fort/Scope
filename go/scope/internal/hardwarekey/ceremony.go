@@ -54,13 +54,18 @@ const (
 )
 
 // Line is one row of a review: plain text.
-type Line struct{ Name, Value string }
+type Line struct {
+	Name, Value string
+	// Code: the value is for comparing letter by letter, in a monospaced font.
+	Code bool
+}
 
 // Review is what the native screen shows: all of it, as plain text.
 type Review struct {
 	Title string
 	Lines []Line
 	// Keys are the labels of the enrolled keys, and Key which of them this review is for.
+	// Without any, it is only a question.
 	Keys      []string
 	Key       int
 	ExpiresAt uint64
@@ -199,7 +204,7 @@ func (c *Ceremony) prepare(id RequestID, key int) (*Prepared, error) {
 		if strings.TrimSpace(o.Approval.Action) == "" || len(o.Keys[key].CredentialID) == 0 {
 			return nil, Rejected("it doesn't say what to approve")
 		}
-		title, details = "Approve", []Line{{"Action", o.Approval.Action}}
+		title, details = "Approve", []Line{{Name: "Action", Value: o.Approval.Action}}
 	case SignCertificate:
 		request := o.Choices[key]
 		if err := checkPIVKey(request.Key, eccP384); err != nil {
@@ -228,14 +233,14 @@ func (c *Ceremony) prepare(id RequestID, key int) (*Prepared, error) {
 		}
 		title, details = "Unlock a secret", o.Unlock.lines()
 		if touchRule(c.pinned.UnlockProfiles, o.Keys[key]) == TouchAlwaysOrCached {
-			details = append(details, Line{"Touch", "The key may answer without a touch"})
+			details = append(details, Line{Name: "Touch", Value: "The key may answer without a touch"})
 		}
 	default:
 		return nil, Rejected("unreadable request")
 	}
-	p.review = Review{Title: title, Lines: []Line{{"For", visible(b.Target)}, {"Requested by", visible(b.Identity)}}, Key: key, ExpiresAt: b.ExpiresAt}
+	p.review = Review{Title: title, Lines: []Line{{Name: "For", Value: visible(b.Target)}, {Name: "Requested by", Value: visible(b.Identity)}}, Key: key, ExpiresAt: b.ExpiresAt}
 	for _, l := range details {
-		p.review.Lines = append(p.review.Lines, Line{l.Name, visible(l.Value)})
+		p.review.Lines = append(p.review.Lines, Line{Name: l.Name, Value: visible(l.Value)})
 	}
 	for _, label := range keys {
 		p.review.Keys = append(p.review.Keys, visible(label))

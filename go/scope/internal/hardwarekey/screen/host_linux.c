@@ -17,6 +17,7 @@ struct hk_review {
 	uintptr_t id;
 	char *title, *key_label, *pin_label;
 	GPtrArray *names, *values, *keys;
+	GArray *codes; // of each value: whether it is monospaced
 	int key, asks_pin, front;
 	// Once it is shown.
 	GtkWidget *dialog, *list, *pin;
@@ -32,12 +33,14 @@ hk_review *hk_review_new(const char *title, const char *key_label, const char *p
 	r->names = g_ptr_array_new_with_free_func(g_free);
 	r->values = g_ptr_array_new_with_free_func(g_free);
 	r->keys = g_ptr_array_new_with_free_func(g_free);
+	r->codes = g_array_new(FALSE, FALSE, sizeof(int));
 	return r;
 }
 
-void hk_review_line(hk_review *r, const char *name, const char *value) {
+void hk_review_line(hk_review *r, const char *name, const char *value, int code) {
 	g_ptr_array_add(r->names, g_strdup(name));
 	g_ptr_array_add(r->values, g_strdup(value));
+	g_array_append_val(r->codes, code);
 }
 
 void hk_review_key(hk_review *r, const char *label) { g_ptr_array_add(r->keys, g_strdup(label)); }
@@ -50,6 +53,7 @@ static gboolean end_review(gpointer data) {
 	g_ptr_array_unref(r->names);
 	g_ptr_array_unref(r->values);
 	g_ptr_array_unref(r->keys);
+	g_array_unref(r->codes);
 	g_free(r->title);
 	g_free(r->key_label);
 	g_free(r->pin_label);
@@ -115,7 +119,7 @@ static void on_review(GtkDialog *dialog, int response, gpointer data) {
 	if (r->answered || (response == GTK_RESPONSE_ACCEPT && !agreeable(r)))
 		return;
 	r->answered = TRUE;
-	int key = gtk_combo_box_get_active(GTK_COMBO_BOX(r->list));
+	int key = r->list == NULL ? -1 : gtk_combo_box_get_active(GTK_COMBO_BOX(r->list));
 	const char *pin = r->pin == NULL ? "" : gtk_entry_get_text(GTK_ENTRY(r->pin));
 	if (response == GTK_RESPONSE_ACCEPT)
 		hkAnswered(r->id, HK_AGREED, r->key, (char *)pin, strlen(pin));
@@ -163,15 +167,21 @@ static gboolean ask(gpointer data) {
 	// field and hide what has to be read.
 	GtkSizeGroup *names = gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL);
 	GtkWidget *details = grid();
-	for (guint i = 0; i < r->names->len; i++)
-		attach(details, names, i, r->names->pdata[i], label(r->values->pdata[i]));
-	r->list = gtk_combo_box_text_new();
-	for (guint i = 0; i < r->keys->len; i++)
-		gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(r->list), r->keys->pdata[i]);
-	gtk_combo_box_set_active(GTK_COMBO_BOX(r->list), r->key);
-	gtk_widget_set_hexpand(r->list, TRUE);
+	for (guint i = 0; i < r->names->len; i++) {
+		GtkWidget *value = label(r->values->pdata[i]);
+		if (g_array_index(r->codes, int, i))
+			gtk_style_context_add_class(gtk_widget_get_style_context(value), "monospace");
+		attach(details, names, i, r->names->pdata[i], value);
+	}
 	GtkWidget *fields = grid();
-	attach(fields, names, 0, r->key_label, r->list);
+	if (r->keys->len > 0) {
+		r->list = gtk_combo_box_text_new();
+		for (guint i = 0; i < r->keys->len; i++)
+			gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(r->list), r->keys->pdata[i]);
+		gtk_combo_box_set_active(GTK_COMBO_BOX(r->list), r->key);
+		gtk_widget_set_hexpand(r->list, TRUE);
+		attach(fields, names, 0, r->key_label, r->list);
+	}
 	if (r->asks_pin) {
 		r->pin = gtk_entry_new();
 		gtk_entry_set_visibility(GTK_ENTRY(r->pin), FALSE);
@@ -192,13 +202,16 @@ static gboolean ask(gpointer data) {
 	gtk_widget_set_size_request(scroll, WIDTH, -1);
 	gtk_box_pack_start(content, scroll, TRUE, TRUE, 0);
 	gtk_box_pack_start(content, fields, FALSE, FALSE, 0);
+	if (r->keys->len == 0 && !r->asks_pin)
+		gtk_widget_destroy(fields); // its margins would be a gap
 	gtk_widget_show_all(GTK_WIDGET(content));
 	// GTK may open the window at its minimum height, so that has to be enough.
 	int height = 0;
 	gtk_widget_get_preferred_height_for_width(details, WIDTH, &height, NULL);
 	gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), MIN(height, MAX_DETAILS));
 
-	g_signal_connect(r->list, "changed", G_CALLBACK(other_key), r);
+	if (r->list != NULL)
+		g_signal_connect(r->list, "changed", G_CALLBACK(other_key), r);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_review), r);
 	r->timer = g_timeout_add(PAUSE, pause_is_over, r);
 	if (r->pin != NULL)

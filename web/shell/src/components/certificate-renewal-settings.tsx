@@ -15,7 +15,7 @@ import SettingsGroup from './settings-group';
 
 /**
  * Settings > Forts (desktop only): whose CA certificates this device can renew, and with which
- * hardware keys. The file is chosen, checked and kept by the app, and the renewal has native
+ * hardware keys. The file is chosen, checked, confirmed and kept by the app, and the renewal has native
  * windows of its own: this page only opens them.
  */
 const CertificateRenewalSettings: Component = () => {
@@ -45,7 +45,7 @@ const CertificateRenewalSettings: Component = () => {
   const importPins = () =>
     run(async () => {
       const list = await importRenewalPins();
-      if (!list) return; // no file was chosen
+      if (!list) return; // no file was chosen, or not confirmed
       setPins(list);
       addToast('success', `Imported renewal pins: ${list.map((p) => p.issuer).join(', ')}`);
     });
@@ -62,6 +62,9 @@ const CertificateRenewalSettings: Component = () => {
                     <span>{p().issuer}</span>
                     <span data-void-type="caption">{p().fort}</span>
                     <span data-void-type="caption" data-renewal-keys>{p().keys.join(', ')}</span>
+                    <Show when={!p().shown && !p().open}>
+                      <span data-void-type="caption" data-renewal-closed>Open this Fort to renew its CA certificates.</span>
+                    </Show>
                   </void-row-text>
                   <Show when={p().shown}>
                     <void-actions>

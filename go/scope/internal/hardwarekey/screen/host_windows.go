@@ -277,9 +277,10 @@ var register = sync.OnceFunc(func() {
 
 // shown is a window being built or shown, on the thread that made it.
 type shown struct {
-	window, details, font uintptr
-	dpi                   int32
-	oldDPI                uintptr
+	window, details uintptr
+	font, code      uintptr // code is monospaced
+	dpi             int32
+	oldDPI          uintptr
 }
 
 const (
@@ -300,6 +301,12 @@ func create(title string) *shown {
 	m.size = uint32(unsafe.Sizeof(m))
 	call(systemParametersInfo, spiGetNonClientMetrics, uintptr(m.size), uintptr(unsafe.Pointer(&m)), 0)
 	s.font = call(createFontIndirect, uintptr(unsafe.Pointer(&m.font)))
+	mono := m.font
+	// lfFaceName, 32 UTF-16 letters, comes after 28 bytes.
+	face := (*[32]uint16)(unsafe.Pointer(&mono[7]))
+	clear(face[:])
+	copy(face[:], utf16.Encode([]rune("Consolas")))
+	s.code = call(createFontIndirect, uintptr(unsafe.Pointer(&mono)))
 	s.window = call(createWindowEx, windowExStyle, uintptr(unsafe.Pointer(wide(windowClassName))), uintptr(unsafe.Pointer(wide(title+" - WorkFort"))), windowStyle,
 		0, 0, 0, 0, 0, 0, call(getModuleHandle, 0), 0)
 	return s
@@ -308,6 +315,7 @@ func create(title string) *shown {
 func (s *shown) close() {
 	call(destroyWindow, s.window)
 	call(deleteObject, s.font)
+	call(deleteObject, s.code)
 	call(setThreadDpi, s.oldDPI)
 	events, onPINChange = nil, nil
 	runtime.UnlockOSThread()
@@ -316,10 +324,10 @@ func (s *shown) close() {
 func (s *shown) px(size int32) int32 { return size * s.dpi / 96 }
 
 // height is a text's in pixels, wrapped as its control wraps it.
-func (s *shown) height(text string, width int32) int32 {
+func (s *shown) height(text string, font uintptr, width int32) int32 {
 	area := rect{right: width}
 	context := call(getDC, s.window)
-	old := call(selectObject, context, s.font)
+	old := call(selectObject, context, font)
 	call(drawText, context, uintptr(unsafe.Pointer(wide(text))), ^uintptr(0), uintptr(unsafe.Pointer(&area)), dtCalcRect|dtWordBreak|dtEditControl|dtNoPrefix)
 	call(selectObject, context, old)
 	call(releaseDC, s.window, context)
@@ -335,8 +343,8 @@ func (s *shown) add(parent uintptr, class, text string, style uintptr, id, x, y,
 }
 
 // text adds plain text: no & shortcuts, and long words are broken, not cut off.
-func (s *shown) text(parent uintptr, text string, id, x, y, width, height int32) {
-	s.add(parent, "STATIC", text, ssEditControl|ssNoPrefix, id, x, y, width, height)
+func (s *shown) text(parent uintptr, text string, id, x, y, width, height int32) uintptr {
+	return s.add(parent, "STATIC", text, ssEditControl|ssNoPrefix, id, x, y, width, height)
 }
 
 // addDetails adds the rows of the review and returns their height. Only they scroll.
@@ -344,8 +352,14 @@ func (s *shown) addDetails(lines []hardwarekey.Line) int32 {
 	names, values, gap, edge := s.px(namesWidth), s.px(valuesWidth), s.px(rowGap), s.px(margin)
 	all := 2*edge - gap
 	var heights []int32
+	font := func(l hardwarekey.Line) uintptr {
+		if l.Code {
+			return s.code
+		}
+		return s.font
+	}
 	for _, l := range lines {
-		h := max(s.height(l.Name, names), s.height(l.Value, values))
+		h := max(s.height(l.Name, s.font, names), s.height(l.Value, font(l), values))
 		heights = append(heights, h)
 		all += h + gap
 	}
@@ -358,7 +372,7 @@ func (s *shown) addDetails(lines []hardwarekey.Line) int32 {
 	y := edge
 	for n, l := range lines {
 		s.text(s.details, l.Name, nameID, edge, y, names, heights[n])
-		s.text(s.details, l.Value, 0, 2*edge+names, y, values, heights[n])
+		call(sendMessage, s.text(s.details, l.Value, 0, 2*edge+names, y, values, heights[n]), wmSetFont, font(l), 0)
 		y += heights[n] + gap
 	}
 	return visible
@@ -477,29 +491,34 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 	edge, names, field, values := s.px(margin), s.px(namesWidth), s.px(fieldHeight), s.px(valuesWidth)
 	x, y := 2*edge+names, s.addDetails(r.Lines)+edge
 
-	s.text(s.window, keyLabel, nameID, edge, y+s.px(4), names, field)
-	// The height includes the open list.
-	keys := s.add(s.window, "COMBOBOX", "", wsTabStop|wsVScroll|cbsDropDown, keysID, x, y, values, field*8)
-	for _, k := range r.Keys {
-		call(sendMessage, keys, cbAddString, 0, uintptr(unsafe.Pointer(wide(k))))
+	var keys uintptr
+	if len(r.Keys) > 0 {
+		s.text(s.window, keyLabel, nameID, edge, y+s.px(4), names, field)
+		// The height includes the open list.
+		keys = s.add(s.window, "COMBOBOX", "", wsTabStop|wsVScroll|cbsDropDown, keysID, x, y, values, field*8)
+		for _, k := range r.Keys {
+			call(sendMessage, keys, cbAddString, 0, uintptr(unsafe.Pointer(wide(k))))
+		}
+		call(sendMessage, keys, cbSetCurSel, uintptr(r.Key), 0) // reports no change
+		y += field + edge
+		s.text(s.window, pinLabel, nameID, edge, y+s.px(4), names, field)
 	}
-	call(sendMessage, keys, cbSetCurSel, uintptr(r.Key), 0) // reports no change
-	y += field + edge
-
-	s.text(s.window, pinLabel, nameID, edge, y+s.px(4), names, field)
 	if asksPIN {
 		pin := s.add(s.window, "EDIT", "", wsTabStop|wsBorder|esPassword|esAutoHScroll, pinID, x, y, values, field)
 		call(sendMessage, pin, emSetLimitText, maxPIN, 0)
 		defer func() { s.takePIN().Wipe() }() // however it ends
-	} else {
+		y += field + edge
+	} else if keys != 0 {
 		s.text(s.window, systemPIN, 0, x, y+s.px(4), values, field)
+		y += field + edge
 	}
-	y += field + edge
 	s.finish(s.px(windowWidth), y, front, button{id: acceptID, label: r.Title, disabled: true}, button{id: closeID, label: "Cancel"})
 	if front && asksPIN {
 		s.focus(pinID)
-	} else if front {
+	} else if front && keys != 0 {
 		s.focus(keysID)
+	} else if front {
+		s.focus(closeID)
 	}
 	since := time.Now()
 	call(setTimer, s.window, 1, uintptr((pause+50*time.Millisecond)/time.Millisecond), 0) // ends with the window
@@ -532,7 +551,7 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 func message(title, text, label string, front bool) *shown {
 	s := create(title)
 	edge, width := s.px(margin), s.px(messageWidth)
-	height := s.height(text, width-2*edge)
+	height := s.height(text, s.font, width-2*edge)
 	s.text(s.window, text, 0, edge, edge, width-2*edge, height)
 	s.finish(width, height+2*edge, front, button{id: closeID, label: label})
 	return s

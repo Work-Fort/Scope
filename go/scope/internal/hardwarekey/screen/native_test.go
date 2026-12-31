@@ -5,6 +5,7 @@
 package screen
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -76,7 +77,7 @@ func TestAReviewIsReadAndAgreedTo(t *testing.T) {
 	w, answer := ask(t, r, true)
 	for _, l := range r.Lines { // as it is, markup too
 		if !w.Shows(l.Name) || !w.Shows(l.Value) {
-			t.Errorf("%q isn't shown", l)
+			t.Errorf("%+v isn't shown", l)
 		}
 	}
 	if !w.Type("123456") || !w.Click("Unlock") {
@@ -132,6 +133,59 @@ func TestAnotherKeyOrNone(t *testing.T) {
 			t.Errorf("%+v", a)
 		}
 		w.Wait(false)
+	}
+}
+
+// The import of renewal pins: nothing to choose or type, only to read and agree to.
+func TestAQuestionWithoutAKey(t *testing.T) {
+	key := func(n byte) []byte { return bytes.Repeat([]byte{n}, 97) }
+	r := hardwarekey.ReviewRenewalIssuers("Import renewal pins", []hardwarekey.RenewalIssuer{{Issuer: "home-ca", Fort: "https://home.example",
+		Keys:     []hardwarekey.RenewalKey{{Label: "YubiKey 1", PublicKey: key(1)}, {Label: "Spare key", PublicKey: key(2)}},
+		Profiles: []hardwarekey.Profile{{Name: "online-ca", SubjectPublicKey: key(3)}}}})
+	for _, x := range []struct {
+		agreed bool
+		end    func(screentest.Window) bool
+	}{
+		{true, func(w screentest.Window) bool { return w.Click(r.Title) }},
+		{false, func(w screentest.Window) bool { return w.Click("Cancel") }},
+		{false, screentest.Window.Close},
+	} {
+		answer := make(chan [2]bool, 1)
+		go func() {
+			agreed, asked := Confirm(Native{}, r)
+			answer <- [2]bool{agreed, asked}
+		}()
+		w := screentest.Window(r.Title + " - WorkFort")
+		if !w.Wait(true) {
+			t.Fatal("no window")
+		}
+		for _, l := range r.Lines {
+			if !w.Shows(l.Name) || !w.Shows(l.Value) {
+				t.Errorf("%q isn't shown", l.Value)
+			}
+		}
+		if w.Shows(pinLabel) || w.Shows(systemPIN) || w.Type("1") || w.Choose(0) {
+			t.Error("it asks for a key")
+		}
+		if _, asked := Confirm(Native{}, r); asked {
+			t.Error("two questions at once")
+		}
+		if x.agreed {
+			time.Sleep(pauseForTest + 300*time.Millisecond)
+			picture(t, w, "import-renewal-pins")
+		}
+		x.end(w)
+		select {
+		case got := <-answer:
+			if got != [2]bool{x.agreed, true} {
+				t.Errorf("%v, want agreed %v", got, x.agreed)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no answer")
+		}
+		if !w.Wait(false) || Open() {
+			t.Error("the window stays")
+		}
 	}
 }
 

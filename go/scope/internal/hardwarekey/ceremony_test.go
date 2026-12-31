@@ -570,8 +570,8 @@ func TestEachUnlockInTheCacheWindowNeedsItsOwnConfirmation(t *testing.T) {
 	review := func() *Prepared {
 		p := get(b.Prepare(second, 0))
 		lines := p.Review().Lines
-		if !slices.Contains(lines, Line{"Recipient fingerprint", fingerprint(recipient)}) || !slices.ContainsFunc(lines, func(l Line) bool { return l.Name == "Touch" }) {
-			t.Fatalf("%q", lines)
+		if !slices.Contains(lines, Line{Name: "Recipient fingerprint", Value: fingerprint(recipient)}) || !slices.ContainsFunc(lines, func(l Line) bool { return l.Name == "Touch" }) {
+			t.Fatalf("%+v", lines)
 		}
 		return p
 	}

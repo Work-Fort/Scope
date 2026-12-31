@@ -17,6 +17,7 @@ static NSString *text(const char *s) { return [NSString stringWithUTF8String:s] 
 @interface HKReview : NSObject
 @property(nonatomic, copy) NSString *title, *keyLabel, *pinLabel;
 @property(nonatomic, strong) NSMutableArray<NSString *> *names, *values, *keys;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *codes; // of each value: whether it is monospaced
 @end
 
 @implementation HKReview
@@ -106,12 +107,14 @@ static NSMutableDictionary<NSNumber *, HKWindow *> *windows; // on the main thre
 @end
 
 // label is plain text that wraps: markup in a request stays visible as such.
-static NSTextField *label(NSString *text, CGFloat width, BOOL dim, CGFloat *height) {
+static NSTextField *label(NSString *text, CGFloat width, BOOL dim, BOOL code, CGFloat *height) {
 	NSTextField *l = [NSTextField wrappingLabelWithString:text];
 	// Words that are too long are broken, without a hyphen.
 	l.lineBreakMode = NSLineBreakByWordWrapping;
 	if (dim)
 		l.textColor = NSColor.secondaryLabelColor;
+	if (code)
+		l.font = [NSFont monospacedSystemFontOfSize:NSFont.systemFontSize weight:NSFontWeightRegular];
 	*height = ceil([l.cell cellSizeForBounds:NSMakeRect(0, 0, width, 10000)].height);
 	return l;
 }
@@ -128,7 +131,7 @@ static NSScrollView *details(HKReview *r) {
 	CGFloat all = 2 * MARGIN - ROW_GAP;
 	for (NSUInteger i = 0; i < r.names.count; i++) {
 		CGFloat a, b;
-		NSTextField *name = label(r.names[i], NAMES, YES, &a), *value = label(r.values[i], VALUES, NO, &b);
+		NSTextField *name = label(r.names[i], NAMES, YES, NO, &a), *value = label(r.values[i], VALUES, NO, r.codes[i].boolValue, &b);
 		[rows addObject:@[name, value, @(a), @(b)]];
 		all += MAX(a, b) + ROW_GAP;
 	}
@@ -201,13 +204,15 @@ hk_review *hk_review_new(const char *title, const char *key_label, const char *p
 	r.names = [NSMutableArray array];
 	r.values = [NSMutableArray array];
 	r.keys = [NSMutableArray array];
+	r.codes = [NSMutableArray array];
 	return (hk_review *)CFBridgingRetain(r);
 }
 
-void hk_review_line(hk_review *review, const char *name, const char *value) {
+void hk_review_line(hk_review *review, const char *name, const char *value, int code) {
 	HKReview *r = (__bridge HKReview *)(void *)review;
 	[r.names addObject:text(name)];
 	[r.values addObject:text(value)];
+	[r.codes addObject:@(code != 0)];
 }
 
 void hk_review_key(hk_review *review, const char *key) { [((__bridge HKReview *)(void *)review).keys addObject:text(key)]; }
@@ -215,25 +220,27 @@ void hk_review_key(hk_review *review, const char *key) { [((__bridge HKReview *)
 static void ask(uintptr_t number, HKReview *r, int key, BOOL asks_pin, BOOL front) {
 	NSScrollView *scroll = details(r);
 	CGFloat shown = scroll.frame.size.height, x = 2 * MARGIN + NAMES;
-	CGFloat fields = (asks_pin ? 2 : 1) * (FIELD + ROW_GAP);
+	CGFloat fields = ((r.keys.count > 0) + asks_pin) * (FIELD + ROW_GAP);
 	HKWindow *w = make(number, r.title, WIDTH, shown + MARGIN + fields + BUTTON + 2 * MARGIN);
 	w.key = key;
 	NSView *content = w.window.contentView;
 	place(content, scroll, 0, 0, WIDTH, shown);
 	CGFloat y = shown + MARGIN, height;
 
-	NSTextField *name = label(r.keyLabel, NAMES, YES, &height);
-	place(content, name, MARGIN, y + 4, NAMES, height);
-	w.list = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-	for (NSString *k in r.keys) // not addItemWithTitle: of the button, which drops an earlier equal title
-		[w.list.menu addItemWithTitle:k action:nil keyEquivalent:@""];
-	[w.list selectItemAtIndex:key];
-	w.list.target = w;
-	w.list.action = @selector(otherKey:);
-	place(content, w.list, x, y, VALUES, FIELD);
-	y += FIELD + ROW_GAP;
+	if (r.keys.count > 0) {
+		NSTextField *name = label(r.keyLabel, NAMES, YES, NO, &height);
+		place(content, name, MARGIN, y + 4, NAMES, height);
+		w.list = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+		for (NSString *k in r.keys) // not addItemWithTitle: of the button, which drops an earlier equal title
+			[w.list.menu addItemWithTitle:k action:nil keyEquivalent:@""];
+		[w.list selectItemAtIndex:key];
+		w.list.target = w;
+		w.list.action = @selector(otherKey:);
+		place(content, w.list, x, y, VALUES, FIELD);
+		y += FIELD + ROW_GAP;
+	}
 	if (asks_pin) {
-		name = label(r.pinLabel, NAMES, YES, &height);
+		NSTextField *name = label(r.pinLabel, NAMES, YES, NO, &height);
 		place(content, name, MARGIN, y + 4, NAMES, height);
 		w.pin = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
 		w.pin.delegate = w;
@@ -258,7 +265,7 @@ void hk_message(uintptr_t id, const char *title, const char *body, const char *b
 	NSString *t = text(title), *b = text(body), *close = text(button_title);
 	dispatch_async(dispatch_get_main_queue(), ^{
 		CGFloat width = 440, height;
-		NSTextField *l = label(b, width - 2 * MARGIN, NO, &height);
+		NSTextField *l = label(b, width - 2 * MARGIN, NO, NO, &height);
 		HKWindow *w = make(id, t, width, height + 3 * MARGIN + BUTTON);
 		w.isMessage = YES;
 		place(w.window.contentView, l, MARGIN, MARGIN, width - 2 * MARGIN, height);

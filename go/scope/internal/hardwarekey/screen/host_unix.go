@@ -88,7 +88,7 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 	var review *C.hk_review
 	text(func(c []*C.char) { review = C.hk_review_new(c[0], c[1], c[2]) }, r.Title, keyLabel, pinLabel)
 	for _, l := range r.Lines {
-		text(func(c []*C.char) { C.hk_review_line(review, c[0], c[1]) }, l.Name, l.Value)
+		text(func(c []*C.char) { C.hk_review_line(review, c[0], c[1], flag(l.Code)) }, l.Name, l.Value)
 	}
 	for _, k := range r.Keys {
 		text(func(c []*C.char) { C.hk_review_key(review, c[0]) }, k)

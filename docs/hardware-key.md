@@ -88,7 +88,9 @@ token before it is sent, never sends the user's own sign-in there, and keeps the
 in base64. Without the file, or with a mistake in it, there are no renewals (the log says why).
 
 **Settings > Forts > Certificate renewal** (desktop) puts it there. "Import renewal pins" opens the system's file dialog; the app
-checks the chosen file as below and replaces `certificate-renewal.json` in one step (mode `0600`), or changes nothing. The new
+checks the chosen file as below. Then a native window, which no page can answer, shows every issuer with its fort, and the SHA-256
+fingerprints of its hardware keys and of the keys that get a certificate. Only if the user agrees there does the app replace
+`certificate-renewal.json` in one step (mode `0600`). Otherwise nothing changes, and a refusal says what is wrong with the file. The new
 pins count at once, without a restart. While a hardware-key window is open, the import is refused. A file for a test issuer and
 one for the real issuer are imported the same way. The page learns only the forts' addresses and the names of issuers and keys.
 "Renew CA certificates" is there if the open fort has an issuer, and opens the renewal above.

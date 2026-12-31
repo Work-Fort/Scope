@@ -89,6 +89,15 @@ describe('CertificateRenewalSettings', () => {
     expect(host.openCertificateRenewal).toHaveBeenCalledTimes(1);
   });
 
+  it('says why the Renew button is absent, only for Forts that are not open', async () => {
+    host.getRenewalPins.mockResolvedValue([HOME, OTHER, { ...HOME, fort: 'https://broken.example', issuer: 'broken-ca', shown: false, open: true }]);
+    await mount();
+    const caption = (issuer: string) => document.querySelector(`[data-renewal-issuer="${issuer}"] [data-renewal-closed]`)?.textContent;
+    expect(caption('home-ca')).toBeUndefined();
+    expect(caption('other-ca')).toBe('Open this Fort to renew its CA certificates.');
+    expect(caption('broken-ca')).toBeUndefined();
+  });
+
   it('shows the imported pins, and keeps the earlier ones when none are chosen or the app refuses', async () => {
     await mount();
     await press('Import renewal pins');

@@ -10,8 +10,9 @@ enum { HK_CLOSED, HK_AGREED, HK_OTHER_KEY };
 // A review being put together. hk_ask takes it over.
 typedef struct hk_review hk_review;
 hk_review *hk_review_new(const char *title, const char *key_label, const char *pin_label);
-void hk_review_line(hk_review *review, const char *name, const char *value);
+void hk_review_line(hk_review *review, const char *name, const char *value, int code); // code: monospaced
 void hk_review_key(hk_review *review, const char *label);
+// Without keys there is no list of them.
 void hk_ask(uintptr_t id, hk_review *review, int key, int asks_pin, int front);
 
 // A window with a text and one button. It stays until hk_close, also after a click.
