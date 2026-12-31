@@ -353,6 +353,51 @@ func TestBlockedAndDecision(t *testing.T) {
 	x.event("share ended s1 TAB_CLOSED")
 }
 
+func TestAllowAnyOrigin(t *testing.T) {
+	x := inSession(t, nil)
+	blocked := func(share, id string) string {
+		return `{"blocked":{"share_id":"` + share + `","block_id":"` + id + `","kind":"POPUP","origin":"https://pay.example","url":"https://pay.example/"}}`
+	}
+	x.say(blocked("s1", "b1"))
+	x.event("blocked b1 POPUP " + pay)
+	every := shopPolicy
+	every.AllowAnyOrigin = true
+	x.must(x.bridge.SetPolicy("s1", every))
+	x.host(`{"policy":{"share_id":"s1","policy":{
+		"capabilities":["BROWSER_CAPABILITY_CLICK","BROWSER_CAPABILITY_UPLOAD_APPROVED_FILE"],"approved_origins":["https://shop.example"],
+		"files":[{"file_id":"bf_1","origins":["https://shop.example"]}],"allow_any_origin":true}}}`)
+	if err := x.bridge.Decide("s1", "b1", true); !errors.Is(err, ErrNoBlock) {
+		t.Errorf("it still waits: %v", err)
+	}
+	// Settled already, and one that was on its way: no events.
+	x.say(`{"block_gone":{"share_id":"s1","block_id":"b1"}}`)
+	x.say(blocked("s1", "b2"))
+	x.say(`{"block_gone":{"share_id":"s1","block_id":"b2"}}`)
+
+	// A file still goes only to its own website.
+	x.must(x.bridge.Request(7, request(t, `{"request_id":"u1","session_generation":"7","upload_approved_file":{"element_ref":"e1","file_id":"bf_1"}}`)))
+	next(t, x.got, "request")
+	x.say(fileRequest("t1", "u1", "bf_1", pay))
+	x.host(refused("t1", "ORIGIN_MISMATCH"))
+
+	// In the next session the agent may know a website that is on no list.
+	x.must(x.bridge.StartSession("s1", 8, "", every))
+	next(t, x.got, "session_start")
+	x.say(`{"session_ready":{"share_id":"s1","session_generation":"8","target_origin":"https://pay.example"}}`)
+	x.event(`ready s1 8 "https://pay.example"`)
+
+	// Another share has nothing of it.
+	x.say(`{"share_ended":{"share_id":"s1","reason":"USER_STOPPED"}}`)
+	x.event("session ended s1 8 USER_STOPPED", "share ended s1 USER_STOPPED")
+	x.say(`{"share":{"share_id":"s2","target_origin":"https://shop.example"}}`)
+	x.event("shared s2 " + shop)
+	x.must(x.bridge.StartSession("s2", 9, "", shopPolicy))
+	next(t, x.got, "session_start")
+	x.say(`{"session_ready":{"share_id":"s2","session_generation":"9","target_origin":"https://pay.example"}}`)
+	x.say(blocked("s2", "b3"))
+	x.event(`ready s2 9 ""`, "blocked b3 POPUP "+pay)
+}
+
 func TestStopAndTabClose(t *testing.T) {
 	for _, c := range []struct{ code, reason string }{{"CANCELLED", "USER_STOPPED"}, {"TARGET_CLOSED", "TAB_CLOSED"}} {
 		x := inSession(t, nil)

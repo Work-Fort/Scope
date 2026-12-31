@@ -258,15 +258,9 @@ func (s *session) serve(in <-chan message) {
 		select {
 		case <-s.ctx.Done():
 		case <-poll.C:
-			if devices, err := s.b.transport.List(); err == nil {
-				gone := s.setDevices(devices)
-				s.publish()
-				s.b.checkHeld(devices)
-				s.register()
-				for _, id := range gone {
-					s.closeStream(id, Unplugged)
-				}
-			}
+			s.scan()
+		case <-s.b.rescan:
+			s.scan()
 		case c := <-s.b.cuts:
 			s.takenBack(c)
 		case e := <-s.events:
@@ -285,6 +279,21 @@ func (s *session) serve(in <-chan message) {
 				s.publish()
 			}
 		}
+	}
+}
+
+// scan looks for devices that came or went.
+func (s *session) scan() {
+	devices, err := s.b.transport.List()
+	if err != nil {
+		return
+	}
+	gone := s.setDevices(devices)
+	s.publish()
+	s.b.checkHeld(devices)
+	s.register()
+	for _, id := range gone {
+		s.closeStream(id, Unplugged)
 	}
 }
 
@@ -553,13 +562,15 @@ func (b *Bridge) showLocal() error {
 	return nil
 }
 
-// sleep returns early when the kill switch changes or ctx ends.
-func sleep(ctx context.Context, d time.Duration, changed <-chan struct{}) {
+// sleep returns early when the kill switch changes, on a rescan, or when ctx ends.
+// rescan may be nil.
+func sleep(ctx context.Context, d time.Duration, changed, rescan <-chan struct{}) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
 	case <-changed:
+	case <-rescan:
 	case <-ctx.Done():
 	}
 }
@@ -571,12 +582,12 @@ func (b *Bridge) supervise(ctx context.Context) {
 		on, changed := b.shared.enabled()
 		if on.Err() != nil {
 			backoff = b.minBackoff
-			sleep(ctx, time.Hour, changed)
+			sleep(ctx, time.Hour, changed, b.rescan)
 			continue
 		}
 		notReady := func(state ConnectionState, text *string) {
 			b.shared.change(func(st *Status) { st.Connection, st.Error = state, text })
-			sleep(ctx, notReadyRecheck, changed)
+			sleep(ctx, notReadyRecheck, changed, b.rescan)
 		}
 		if err := b.showLocal(); errors.Is(err, ErrUnsupported) {
 			text := err.Error()
@@ -586,7 +597,7 @@ func (b *Bridge) supervise(ctx context.Context) {
 		if b.ready != nil {
 			if state := b.ready(ctx); state == NoSession || state == NoNexus {
 				b.shared.change(func(st *Status) { st.Connection = state })
-				sleep(ctx, notReadyRecheck, changed)
+				sleep(ctx, notReadyRecheck, changed, b.rescan)
 				continue
 			}
 		}
@@ -623,7 +634,7 @@ func (b *Bridge) supervise(ctx context.Context) {
 		if time.Since(started) >= healthyConnection {
 			backoff = b.minBackoff
 		}
-		sleep(ctx, backoff, changed)
+		sleep(ctx, backoff, changed, b.rescan)
 		backoff = min(backoff*2, maxBackoff)
 		// Nexus may have moved: ask again before the next try.
 		if failedConnects >= refreshAfter && on.Err() == nil && ctx.Err() == nil && b.refresh != nil {

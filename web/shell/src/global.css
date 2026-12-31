@@ -1715,6 +1715,42 @@ void-nav-bar {
 .app-store__row-delisted {
   color: var(--void-color-warning);
 }
+/* The Sources page (`app-sources.tsx`): a frame around the rows, with lines only between them. */
+.app-sources {
+  --void-card-padding: 0;
+  --void-rows-rule-edge: 0;
+}
+.app-sources void-row {
+  padding-inline: var(--void-space-5);
+}
+.app-sources__count {
+  margin-inline-end: var(--void-space-3);
+}
+.app-sources__url,
+.app-sources__count {
+  color: var(--void-color-text-muted);
+  font-size: var(--void-text-sm);
+}
+.app-sources__url {
+  overflow-wrap: anywhere;
+}
+/* From a fixed place near the middle, so the window grows downwards when the warning appears. */
+.source-dialog::part(surface) {
+  margin-block: max(var(--void-space-4), 50dvh - 11rem) auto;
+}
+.source-dialog {
+  --void-rule-head: 0;
+}
+.source-dialog__warning {
+  display: flex;
+  gap: var(--void-space-3);
+  margin: 0;
+  font-size: var(--void-text-sm);
+}
+.source-dialog__warning > svg {
+  flex-shrink: 0;
+  color: var(--void-color-warning);
+}
 .app-icon {
   display: inline-flex;
   align-items: center;
@@ -1936,6 +1972,12 @@ void-nav-bar {
   .app-store__toolbar {
     gap: var(--void-space-3);
     margin-bottom: var(--void-space-4);
+  }
+  .app-sources void-row {
+    padding-inline: var(--void-space-4);
+  }
+  .app-sources__count {
+    margin-inline-end: 0;
   }
   .app-store__grid {
     --void-card-grid-gap: var(--void-space-4);

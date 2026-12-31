@@ -75,7 +75,10 @@ Within one version, the host sends nothing that isn't in this file.
 `policy` is `{"capabilities": ["BROWSER_CAPABILITY_CLICK", …], "approved_origins":
 ["https://shop.example"], "files": [{"file_id": "bf_7Q2", "origins":
 ["https://shop.example"]}]}`. What is left out is not allowed. Approval of the page's
-own origin isn't implied by sharing: the host puts it in.
+own origin isn't implied by sharing: the host puts it in. `"allow_any_origin": true`
+approves every `http` and `https` website, see
+[Other websites and popups](#other-websites-and-popups). An extension from before that
+field refuses it, like every unknown field, and ends the share (`FAILED`).
 
 ## Sharing and sessions
 
@@ -148,6 +151,15 @@ Otherwise:
 3. `decision` with `approved: true` adds the origin to this session and goes there in
    the same tab, also for a popup. With `false` the page stays. The action isn't done
    again. Put the origin into later `policy` messages too, as these replace the list.
+
+With `allow_any_origin` in `policy`, every `http` and `https` origin is approved, and
+nothing of that is `blocked`. A popup doesn't open a window then either: its page opens
+in the same tab, and the action behind it succeeds. A step that was waiting when such a
+`policy` arrives goes on at once, with `block_gone` and without a `decision`. Addresses
+without a web origin (`file:`, `chrome:`, `javascript:`, `data:`, or with a user name or
+password) are still refused, and `files` still go only to their own `origins`. It ends
+with a `policy` without it, or with the share; the host repeats it in the `policy` of
+each `session_start` until then.
 
 A newer block takes the place of an older one, which gets `block_gone`. An address
 without a web origin is refused without `blocked`.

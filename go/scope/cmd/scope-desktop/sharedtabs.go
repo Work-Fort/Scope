@@ -64,7 +64,8 @@ type sharedTab struct {
 }
 
 // tabCapabilities are what sharing a tab allows an agent to whom the user lends it.
-// A file still needs an approval of its own, and so does every other website.
+// A file still needs an approval of its own, and so does every other website, unless the
+// user allows them all (ApproveAnyOrigin).
 var tabCapabilities = nativemessaging.Capabilities{
 	wire.BrowserCapabilitySnapshot, wire.BrowserCapabilityScreenshot, wire.BrowserCapabilityNavigate, wire.BrowserCapabilityClick,
 	wire.BrowserCapabilityType, wire.BrowserCapabilitySelect, wire.BrowserCapabilityScroll, wire.BrowserCapabilityUploadApproved, wire.BrowserCapabilityWait,
@@ -162,8 +163,15 @@ func (x *extension) Response(generation uint64, r *wire.BrowserResponse) {
 func (x *extension) Blocked(b nativemessaging.Blocked) {
 	if t := x.shared(); t != nil {
 		t.mu.Lock()
-		t.blocked = &b
+		// It can cross with the user's approval of every website. Then nobody has to decide.
+		settled := t.policy.AllowAnyOrigin
+		if !settled {
+			t.blocked = &b
+		}
 		t.mu.Unlock()
+		if settled {
+			return
+		}
 		// Never the address: it is for the user only.
 		slog.Info("a shared tab waits for the user's decision", "tab", t.id, "kind", b.Kind)
 	}
@@ -289,6 +297,16 @@ func (s *sharedTabs) ApproveOrigin(id, address string) error {
 		return err
 	}
 	return s.change(id, func(_ *sharedTab, p *nativemessaging.Policy) { p.ApprovedOrigins = with(p.ApprovedOrigins, origin) })
+}
+
+// ApproveAnyOrigin lets the tab go to every http and https website without asking, until
+// the share ends, and a popup opens in the same tab. What waits for the user goes on at
+// once. A file still goes only to the websites that it was approved for.
+func (s *sharedTabs) ApproveAnyOrigin(id string) error {
+	return s.change(id, func(t *sharedTab, p *nativemessaging.Policy) {
+		p.AllowAnyOrigin = true
+		t.blocked = nil
+	})
 }
 
 // Allow replaces what kinds of action an agent may do.

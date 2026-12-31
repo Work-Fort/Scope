@@ -70,6 +70,8 @@ type NotificationAccount struct {
 	Session string `json:"session_token"`
 	// Main is the fort that the app shows.
 	Main bool `json:"main"`
+	// PlainHTTP: files of this fort may be downloaded over plain http.
+	PlainHTTP bool `json:"plain_http"`
 }
 
 func (NotificationAccount) String() string   { return "host.NotificationAccount{…}" }
@@ -88,7 +90,11 @@ func (h *Host) NotificationAccounts(ctx context.Context) ([]NotificationAccount,
 		if _, err := h.account.Session(ctx, s.FortName, nil); err != nil || s.ServerURL == "" {
 			continue // signed out, or expired: NotificationAuth sees it the same way
 		}
-		out = append(out, NotificationAccount{Fort: s.FortName, Label: h.Label(ctx, s.FortName), Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Main: s.FortName == main})
+		f, err := h.account.Fort(ctx, s.FortName)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, NotificationAccount{Fort: s.FortName, Label: h.Label(ctx, s.FortName), Account: accountID(s), Server: s.ServerURL, Session: s.SessionToken, Main: s.FortName == main, PlainHTTP: f.PlainHTTP()})
 	}
 	return out, nil
 }

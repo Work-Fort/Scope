@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The Service Status page: what it says about each service's UI, and its typeface for code.
+ * The Service Status page: what it says about each service's UI, and the page's typefaces.
  *
  * Set `SCREENSHOT_DIR` to also save the page in both colour schemes.
  */
@@ -89,4 +89,20 @@ test('the unencrypted connection alert has a yellow warning triangle left of its
   if (process.env.SCREENSHOT_DIR) {
     await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/service-status-unencrypted-dark-${test.info().project.name}.png` });
   }
+});
+
+test("text uses the theme's typeface, which the shell brings along", async ({ page }) => {
+  await open(page);
+  const fonts = await page.locator('.service-status__table').evaluate((el) => {
+    const probe = document.createElement('span');
+    probe.style.fontFamily = 'var(--void-font-sans)';
+    document.body.append(probe);
+    const sans = getComputedStyle(probe).fontFamily;
+    probe.remove();
+    return { sans, used: getComputedStyle(el).fontFamily };
+  });
+  expect(fonts.sans).toMatch(/^["']?Inter["']?,/);
+  expect(fonts.used).toBe(fonts.sans);
+  // As above: one of the page's own faces, not the device's.
+  await expect.poll(() => page.evaluate(() => [...document.fonts].some((f) => /^["']?Inter["']?$/.test(f.family) && f.status === 'loaded'))).toBe(true);
 });

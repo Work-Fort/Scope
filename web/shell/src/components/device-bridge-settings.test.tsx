@@ -6,6 +6,8 @@ import type { DeviceBridgeDevice, DeviceBridgeRequest, DeviceBridgeStatus } from
 const desktop = vi.hoisted(() => ({
   isDesktop: true,
   hasBridge: true,
+  hasBrowsers: false,
+  openNewBrowser: vi.fn(),
   status: null as DeviceBridgeStatus | null,
   getDeviceBridgeStatus: vi.fn(),
   setDeviceBridgeEnabled: vi.fn(),
@@ -19,7 +21,8 @@ const desktop = vi.hoisted(() => ({
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isDesktopApp: () => desktop.isDesktop,
-  hostHas: () => desktop.hasBridge,
+  hostHas: (command: string) => (command === 'new_browser_open' ? desktop.hasBrowsers : desktop.hasBridge),
+  openNewBrowser: desktop.openNewBrowser,
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
   setDeviceBridgeEnabled: desktop.setDeviceBridgeEnabled,
   takeBackDevice: desktop.takeBackDevice,
@@ -116,6 +119,8 @@ describe('DeviceBridgeSettings', () => {
     shown.fort = '';
     desktop.isDesktop = true;
     desktop.hasBridge = true;
+    desktop.hasBrowsers = false;
+    desktop.openNewBrowser.mockReset().mockResolvedValue(undefined);
     desktop.listeners = [];
     desktop.requests = [];
     desktop.takeBackDevice.mockReset().mockResolvedValue(undefined);
@@ -189,6 +194,22 @@ describe('DeviceBridgeSettings', () => {
     expect(document.querySelector('[data-device-bridge-device]')).toBeNull();
   });
 
+  it('opens the window for a new browser, and only where the app has one', async () => {
+    desktop.hasBrowsers = true;
+    await mount();
+    await press('New browser');
+    expect(desktop.openNewBrowser).toHaveBeenCalledExactlyOnceWith();
+    desktop.openNewBrowser.mockRejectedValue(new Error('no grants'));
+    await press('New browser');
+    expect(toasts().some((t) => t.message === 'Something went wrong.')).toBe(true);
+    dispose?.();
+    document.body.innerHTML = '';
+    desktop.hasBrowsers = false;
+    await mount();
+    expect(button('New browser')).toBeUndefined();
+    expect(use()).toBe('In use by scope-dev');
+  });
+
   it('reverts and reports a failed change', async () => {
     desktop.setDeviceBridgeEnabled.mockRejectedValue(new Error('disk full'));
     await mount();
@@ -257,12 +278,36 @@ describe('DeviceBridgeSettings', () => {
     expect(document.querySelector('[data-device-bridge-serial]')).toBeNull();
   });
 
+  it('lists browsers and the button for a new one under their own heading', async () => {
+    const browser = pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3' });
+    const order = () =>
+      [...document.querySelectorAll('[data-device-bridge-device], .device-bridge__heading, [data-new-browser]')]
+        .map((r) => r.getAttribute('data-device-bridge-device') ?? r.textContent!.trim());
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(browser, serial(), pixel());
+    expect(order()).toEqual(['usb:A', 'Serial ports', 'serial:X', 'Browsers for agents', 'browser:bgr_1', 'New browser']);
+    expect(document.querySelector('[data-new-browser] void-button')!.getAttribute('size')).toBe('md');
+    await show(serial());
+    expect(order()).toEqual(['Serial ports', 'serial:X', 'Browsers for agents', 'New browser']);
+  });
+
+  it('has the browsers’ heading in an app that can’t make one only while there is a browser', async () => {
+    const headings = () => [...document.querySelectorAll('.device-bridge__heading')].map((h) => h.textContent);
+    await mount();
+    await show(pixel({ local_id: 'browser:tab_1', kind: 'browser', serial: 'tab_1', label: 'Shared browser tab', session_only: true }));
+    expect(headings()).toEqual(['Browsers for agents']);
+    expect(document.querySelector('[data-new-browser]')).toBeNull();
+    await show(pixel());
+    expect(headings()).toEqual([]);
+  });
+
   it('gives a browser and a serial port the same standing access as a phone, and nothing else', async () => {
     const browser = (over: Partial<DeviceBridgeDevice> = {}) =>
       pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3', ...over });
     await mount();
     await show(browser(), serial());
-    expect(buttons()).toEqual(['Edit access to Isolated browser', 'Edit access to CP2102 (ttyUSB0)']);
+    expect(buttons()).toEqual(['Edit access to CP2102 (ttyUSB0)', 'Edit access to Isolated browser']);
     await press('Edit access to Isolated browser');
     expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Who can use Isolated browser');
     expect(dialog()!.textContent).not.toMatch(/phone|lend|loan|extend|duration/i);
