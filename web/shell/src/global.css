@@ -1847,6 +1847,7 @@ void-nav-bar {
   --void-rows-rule: none;
   --void-rows-rule-edge: none;
   --void-rows-label-width: 4.5rem;
+  --void-rows-padding: var(--void-space-3);
 }
 .app-page__label {
   color: var(--void-color-text-secondary);
@@ -1859,7 +1860,10 @@ void-nav-bar {
   text-decoration: underline;
 }
 .app-page__values {
-  display: inline-flex;
+  /* The rest of the row: many tags wrap beside their label, not below it. */
+  flex: 100 1 0;
+  min-width: 0;
+  display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
@@ -1870,6 +1874,10 @@ void-nav-bar {
 }
 
 @media (max-width: 48rem) {
+  /* More room between the parts than in the catalog. */
+  .app-page {
+    --void-gap-group: var(--void-space-6);
+  }
   .app-page__head {
     grid-template-columns: auto minmax(0, 1fr);
     gap: var(--void-space-5) var(--void-space-4);

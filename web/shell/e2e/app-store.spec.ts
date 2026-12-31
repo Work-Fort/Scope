@@ -440,7 +440,7 @@ for (const theme of ['dark', 'light'] as const) {
           expect(button.height).toBe(44);
           expect(button.width).toBeCloseTo(info.width, 0);
           expect(button.width).toBeGreaterThan(width - 48);
-          expect(info.y).toBeGreaterThan(commands.y + commands.height);
+          expect(info.y - commands.y - commands.height).toBeGreaterThanOrEqual(20);
           expect((await box('[data-action="all-apps"]')).height).toBeGreaterThanOrEqual(44);
         } else {
           expect(icon.width).toBe(72);
@@ -477,6 +477,10 @@ for (const theme of ['dark', 'light'] as const) {
         await expect(view.locator('[data-app-installed]')).toHaveText('Installed');
         await expect(install).toHaveText('Reinstall');
         await expect(view.locator('[data-app-commands]')).toHaveCount(0);
+        // Many tags stay beside their label, at the right edge of the box.
+        const [label, tags, last] = [await box('[data-info="tags"] .app-page__label'), await box('.app-page__values--tags'), await box('[data-app-tag]:last-child')];
+        expect(tags.x).toBeGreaterThan(label.x + label.width);
+        expect(last.x + last.width).toBeCloseTo(tags.x + tags.width, 0);
         await shot(page, `${theme}-app-page-installed-${width}`);
         await page.goto(`/forts/${FORT}/apps?install=ledger`);
         await expect(page).toHaveURL(/\/apps\/ledger$/);

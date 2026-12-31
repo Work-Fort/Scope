@@ -601,7 +601,7 @@ const AppStore: Component = () => {
           </section>
 
           <Show when={params.app}>
-            <void-stack gap="group" data-view="app">
+            <void-stack gap="group" class="app-page" data-view="app">
               <AllAppsLink href={viewPath('catalog')} />
               <CatalogError />
               <Show when={catalogLoading() && !catalog()}>
