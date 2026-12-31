@@ -21,20 +21,23 @@ object PageRules {
 
     private val SERVICE_FILE = Regex("^/forts/[^/]+/api/.+")
 
-    /** [origin] is the page's: `http://wf-….localhost:<port>`. */
-    fun navigation(origin: String, url: String): Action {
+    /**
+     * [origin] is the page's: `http://wf-….localhost:<port>`. [plainHttp]: the fort that the app
+     * shows is on plain HTTP itself, so its storage may be too.
+     */
+    fun navigation(origin: String, url: String, plainHttp: Boolean = false): Action {
         val uri = parse(url) ?: return Action.Refuse
         if (isOwn(origin, uri)) {
             return if (SERVICE_FILE.matches(uri.rawPath.orEmpty())) Action.Download else Action.Load
         }
-        return leaving(url)
+        return leaving(url, plainHttp)
     }
 
-    /** For a link out of the app. */
-    fun leaving(url: String): Action {
+    /** For a link out of the app. [plainHttp]: see [navigation]. */
+    fun leaving(url: String, plainHttp: Boolean = false): Action {
         val uri = parse(url) ?: return Action.Refuse
         return when {
-            isAttachment(uri) -> Action.Download
+            isAttachment(uri, plainHttp) -> Action.Download
             ExternalLinks.isOpenable(uri.scheme, uri.host) && !uri.host.orEmpty().endsWith(".localhost", ignoreCase = true) -> Action.Leave
             else -> Action.Refuse
         }
@@ -59,8 +62,21 @@ object PageRules {
     fun pathOf(url: String): String? = parse(url)?.let { it.rawPath + (it.rawQuery?.let { q -> "?$q" } ?: "") }
 
     /** The storage's signed link to a file that is to be saved, and not shown. */
-    private fun isAttachment(uri: URI): Boolean = uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrEmpty() &&
+    private fun isAttachment(uri: URI, plainHttp: Boolean): Boolean = isSavable(uri, plainHttp) &&
         disposition(uri)?.trim()?.startsWith("attachment", ignoreCase = true) == true
+
+    /**
+     * Whether a file may be saved from [url]: over HTTPS, and over plain HTTP only with [plainHttp].
+     * blob: and data: exist only inside the page.
+     */
+    fun isSavable(url: String, plainHttp: Boolean): Boolean = parse(url)?.let { isSavable(it, plainHttp) } ?: false
+
+    private fun isSavable(uri: URI, plainHttp: Boolean): Boolean = !uri.host.isNullOrEmpty() && when (uri.scheme?.lowercase()) {
+        "https" -> true
+        // Never the app's own server, or another page's.
+        "http" -> plainHttp && !uri.host.endsWith(".localhost", ignoreCase = true)
+        else -> false
+    }
 
     /** `Content-Disposition` that a signed S3 or R2 link asks its storage for. */
     fun disposition(url: String): String? = parse(url)?.let(::disposition)

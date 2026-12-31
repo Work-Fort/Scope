@@ -5,7 +5,10 @@
 // what web/shell reads.
 package domain
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // SharkfinService is the service that has a session token of its own, and whose
 // replay cursor lives in the OIDC session row for the zero Owner.
@@ -38,6 +41,17 @@ func (f Fort) PylonURL() string {
 		return ""
 	}
 	return strings.TrimRight(strings.TrimSpace(*f.Pylon), "/")
+}
+
+// PlainHTTP: the fort itself is on plain http. The user agreed to that when they signed
+// in, so its files may come over plain http too. Never for a fort on https.
+func (f Fort) PlainHTTP() bool {
+	address := f.PylonURL()
+	if address == "" && len(f.Services) > 0 { // stored before forts had a Pylon
+		address = strings.TrimSpace(f.Services[0].URL)
+	}
+	u, err := url.Parse(address)
+	return err == nil && u.Scheme == "http" && u.Host != ""
 }
 
 // ServiceConfig is a service address probed directly.

@@ -45,7 +45,8 @@ A release is signed with `WORKFORT_KEYSTORE`, `WORKFORT_KEYSTORE_PASSWORD`, `WOR
 - **Push**, in Google Play builds only: [below](#push-in-google-play-builds).
 - **Updates**, in Google Play builds only: `StoreUpdate` in `src/play` has Google's In-App Updates, and does nothing in
   `src/selfhosted`. What it decides is in `StoreUpdateRules`.
-- **Files** are saved by Android's `DownloadManager`, straight from the storage's signed HTTPS link. For a link below
+- **Files** are saved by Android's `DownloadManager`, straight from the storage's signed link: HTTPS, or
+  plain HTTP if the fort itself is on plain HTTP. For a link below
   `/forts/{fort}/api/`, Go finds that address (`DownloadLink`) and reads none of the file. A file without one can't be saved.
 - **Certificates** that the user installed count in the WebView (`network_security_config.xml`) and in Go (`UserCaExporter`).
 - **Plain HTTP** is allowed to every host (`network_security_config.xml`), for forts without HTTPS: their addresses aren't
