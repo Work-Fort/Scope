@@ -1848,6 +1848,12 @@ void-nav-bar {
     gap: var(--void-space-3);
     margin-bottom: var(--void-space-4);
   }
+  .app-sources void-row {
+    padding-inline: var(--void-space-4);
+  }
+  .app-sources__count {
+    margin-inline-end: 0;
+  }
   .app-store__grid {
     --void-card-grid-gap: var(--void-space-4);
   }
