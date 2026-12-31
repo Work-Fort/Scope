@@ -322,8 +322,8 @@ type BindingSource interface {
 	Deliver(id RequestID, revision uint64, outcome Outcome) error
 }
 
-// NotConnected refuses every request: no service hands them out yet, because the
-// contract for that is still to be reviewed (docs/hardware-key.md).
+// NotConnected refuses every request: only a [Renewal] has a service so far
+// (docs/hardware-key.md).
 type NotConnected struct{}
 
 var errNotConnected = Service("this fort has no hardware-key requests yet")

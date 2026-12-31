@@ -186,8 +186,10 @@ func (a *app) start(launch *update.Launch) error {
 		return signIns.Invoke(a.ctx, c, args)
 	})
 
-	// No service hands out hardware-key requests yet, so each one is refused.
-	keys, err := hardwareKeys(a.at.data, hardwarekey.NotConnected{}, showHardwareKey)
+	// Only certificate renewals have a service. Every other hardware-key request is refused.
+	issuers := openRenewals(a.ctx, a.at.config, a.at.data, webview.Browse)
+	renewal := func(ctx context.Context) *hardwarekey.Renewal { return issuers[a.host.Address(ctx, a.host.Main())] }
+	keys, err := hardwareKeys(a.at.data, renewal, hardwarekey.NotConnected{}, showHardwareKey, showRenewal)
 	if err != nil {
 		slog.Warn("no hardware keys", "error", err)
 	} else {

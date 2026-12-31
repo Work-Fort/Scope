@@ -104,6 +104,10 @@ func (e Error) Error() string {
 		return "It isn't known whether the key finished. WorkFort won't repeat it; check the request's status."
 	case ErrAlreadyDone.Code:
 		return "This request was already completed."
+	case ErrInstalling.Code:
+		return "The certificates were delivered. They aren't in use yet."
+	case ErrPartialInstall.Code:
+		return "Not all certificates are in use yet."
 	case codeService:
 		return "The service didn't answer: " + e.Why + "."
 	case codeDevice:
