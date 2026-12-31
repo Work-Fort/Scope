@@ -5,10 +5,9 @@ import { closeNotificationPanel } from '../stores/notifications';
 import { canOpen, findHosted, groupByProject, isHosted, loadProjectNames, matchesWords, openHosted, opensIn, projectName } from '../lib/hosted-services';
 import { appServices as listApps, brandLabel, isAppPath } from '../lib/current-app';
 import ExternalLinkIcon from './external-link-icon';
-import FortButton, { FortInitial } from './fort-button';
+import FortButton from './fort-button';
 import FortList from './fort-list';
 import ServiceIcon from './service-icon';
-import { FORT_STATE_TEXT, checkForts, fortLabel, fortState, forts, requestFort, unsavedWork } from '../lib/forts';
 import { services } from '../stores/services';
 import { closeSidebar } from '../stores/theme';
 import { voidOn } from '../lib/void-events';
@@ -20,8 +19,6 @@ const HOSTED_SHOWN = 6;
 export const TILES_SHOWN = 24;
 /** From more apps than this on, the menu has a search field. */
 export const APP_SEARCH_MIN = 12;
-/** Other forts that open right from the menu; the list has all of them. */
-export const FORTS_SHOWN = 3;
 
 const AppLauncher: Component = () => {
   const navigate = useNavigate();
@@ -31,7 +28,6 @@ const AppLauncher: Component = () => {
   /** The list of forts is in place of the apps. */
   const [showForts, setShowForts] = createSignal(false);
   let fortRow: HTMLButtonElement | undefined;
-  let menu: HTMLDivElement | undefined;
   const closeForts = () => {
     setShowForts(false);
     // Back where the user came from, once it is there again.
@@ -51,7 +47,6 @@ const AppLauncher: Component = () => {
   const searching = () => searchable() && query().trim() !== '';
   const tiles = createMemo(() =>
     appServices().filter((s) => !isHosted(s) && (!searching() || matchesWords(query().trim(), [s.label, s.name]))));
-  const otherForts = createMemo(() => forts().filter((f) => f.name !== params.fort).slice(0, FORTS_SHOWN));
   const nameOf = (id: string) => projectName(params.fort, id);
   const found = createMemo(() => findHosted(hosted(), searching() ? query().trim() : '', nameOf));
   const groups = createMemo(() => groupByProject(found().slice(0, HOSTED_SHOWN), nameOf));
@@ -79,8 +74,6 @@ const AppLauncher: Component = () => {
     closeSidebar();
     closeNotificationPanel();
     if (hosted().length > 0) void loadProjectNames(params.fort);
-    // Only the ones it shows.
-    void checkForts(otherForts());
   };
 
   const handleClose = () => {
@@ -104,13 +97,6 @@ const AppLauncher: Component = () => {
     // First, while the click still counts for the browser.
     void openHosted(params.fort, svc);
     onFlush(() => setOpen(false));
-  };
-
-  const handleSelectFort = (fort: string) => {
-    // The menu's own search field is nothing to lose.
-    const unsaved = unsavedWork(menu);
-    onFlush(() => setOpen(false));
-    requestFort(fort, undefined, unsaved);
   };
 
   const handleAppStoreClick = () => {
@@ -174,24 +160,9 @@ const AppLauncher: Component = () => {
       </void-popover-trigger>
 
       <void-popover-content class="app-launcher">
-        <div class="app-launcher__menu" ref={(el) => (menu = el)}>
+        <div class="app-launcher__menu">
         <Show when={!showForts()} fallback={<FortList current={params.fort} onBack={closeForts} onDone={() => setOpen(false)} />}>
         <FortButton fort={params.fort} ref={(el) => (fortRow = el)} onOpen={() => setShowForts(true)} />
-        <Show when={otherForts().length > 0}>
-          <div class="app-launcher__forts" role="group" aria-label="Forts">
-            <For each={otherForts()} keyed={(f) => f.name}>
-              {(f) => (
-                <button type="button" class="app-launcher__other-fort" data-other-fort={f().name} onClick={() => handleSelectFort(f().name)}>
-                  <FortInitial label={fortLabel(f().name)} />
-                  <span class="app-launcher__other-fort-name" title={fortLabel(f().name)}>{fortLabel(f().name)}</span>
-                  <span class={['fort-list__state', { 'fort-list__state--down': fortState(f().name) === 'unreachable' }]}>
-                    {FORT_STATE_TEXT[fortState(f().name)]}
-                  </span>
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
         <div class="app-launcher__header">
           <span class="app-launcher__title">{brandLabel()} Apps</span>
           <Show when={appServices().length > 0}>
@@ -205,7 +176,6 @@ const AppLauncher: Component = () => {
           <div class="app-launcher__search">
             <void-input
               type="search"
-              size="sm"
               placeholder="Search apps and projects"
               aria-label="Search apps and hosted services by name or project"
               prop:value={query()}
@@ -225,7 +195,7 @@ const AppLauncher: Component = () => {
               {(svc) => (
                 <button
                   type="button"
-                  class={['app-launcher__tile', { 'app-launcher__tile--active': isActive(svc) }]}
+                  class={['app-launcher__tile', { 'app-launcher__tile--active': isActive(svc), 'app-launcher__tile--offline': !svc.connected }]}
                   aria-current={isActive(svc) ? 'page' : undefined}
                   aria-label={
                     serviceBadge(svc.name) > 0
@@ -237,23 +207,23 @@ const AppLauncher: Component = () => {
                 >
                   <span class="app-launcher__icon">
                     <ServiceIcon service={svc} />
-                    <span class="app-launcher__dot">
-                      <void-status-dot status={svc.connected ? 'online' : 'offline'} />
-                    </span>
                     <Show when={serviceBadge(svc.name) > 0}>
                       <span class="app-launcher__badge" aria-hidden="true">
                         {formatBadgeCount(serviceBadge(svc.name))}
                       </span>
                     </Show>
                   </span>
-                  <span class="app-launcher__label">{svc.label}</span>
+                  <span class="app-launcher__label" title={svc.label}>{svc.label}</span>
+                  <span class="app-launcher__dot">
+                    <void-status-dot status={svc.connected ? 'online' : 'offline'} />
+                  </span>
                 </button>
               )}
             </For>
           </div>
           </Show>
           <Show when={tiles().length > TILES_SHOWN}>
-            <void-button class="app-launcher__all" size="sm" variant="outline" data-action="apps-all" ref={voidOn('void-button', 'void-click', handleAppStoreClick)}>
+            <void-button class="app-launcher__all" variant="outline" data-action="apps-all" ref={voidOn('void-button', 'void-click', handleAppStoreClick)}>
               {`See all ${appServices().length - hosted().length} apps`}
             </void-button>
           </Show>
@@ -289,7 +259,7 @@ const AppLauncher: Component = () => {
                 <div class="app-launcher__empty" aria-live="polite">No app or project matches</div>
               </Show>
               <Show when={found().length > HOSTED_SHOWN}>
-                <void-button class="app-launcher__all" size="sm" variant="outline" data-action="hosted-all" ref={voidOn('void-button', 'void-click', handleSeeAll)}>
+                <void-button class="app-launcher__all" variant="outline" data-action="hosted-all" ref={voidOn('void-button', 'void-click', handleSeeAll)}>
                   {searching() ? `See all ${found().length} matches` : `See all ${found().length} hosted services`}
                 </void-button>
               </Show>
@@ -300,13 +270,13 @@ const AppLauncher: Component = () => {
         </div>
 
         <div class="app-launcher__footer">
-          <void-button size="sm" variant="outline" data-action="app-store" ref={voidOn('void-button', 'void-click', handleAppStoreClick)}>
+          <void-button size="lg" variant="outline" data-action="app-store" ref={voidOn('void-button', 'void-click', handleAppStoreClick)}>
             App Store · Manage apps
           </void-button>
-          <void-button size="sm" variant="outline" data-action="storage" ref={voidOn('void-button', 'void-click', handleStorageClick)}>
+          <void-button size="lg" variant="outline" data-action="storage" ref={voidOn('void-button', 'void-click', handleStorageClick)}>
             Storage
           </void-button>
-          <void-button size="sm" variant="outline" data-action="status" ref={voidOn('void-button', 'void-click', handleStatusClick)}>
+          <void-button size="lg" variant="outline" data-action="status" ref={voidOn('void-button', 'void-click', handleStatusClick)}>
             Service status
           </void-button>
         </div>

@@ -74,7 +74,6 @@ const FortList: Component<{ current: string; onBack: () => void; onDone: () => v
         <div class="app-launcher__search">
           <void-input
             type="search"
-            size="sm"
             placeholder="Search forts"
             aria-label="Search forts by name or address"
             prop:value={query()}
@@ -124,10 +123,10 @@ const FortList: Component<{ current: string; onBack: () => void; onDone: () => v
         <div class="app-launcher__empty" aria-live="polite">No fort matches</div>
       </Show>
       <div class="app-launcher__footer">
-        <void-button size="sm" variant="outline" data-action="add-fort" ref={voidOn('void-button', 'void-click', () => settings(true))}>
+        <void-button size="lg" variant="outline" data-action="add-fort" ref={voidOn('void-button', 'void-click', () => settings(true))}>
           Add fort
         </void-button>
-        <void-button size="sm" variant="outline" data-action="manage-forts" ref={voidOn('void-button', 'void-click', () => settings(false))}>
+        <void-button size="lg" variant="outline" data-action="manage-forts" ref={voidOn('void-button', 'void-click', () => settings(false))}>
           Manage forts
         </void-button>
       </div>

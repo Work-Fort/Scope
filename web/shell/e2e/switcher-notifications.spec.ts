@@ -47,11 +47,11 @@ const MESSAGES = [
 ];
 async function shoot(page: Page, name: string): Promise<void> {
   if (!SHOTS) return;
-  await page.locator('.synthetic-remote').evaluate((e, messages) => {
+  await page.locator('.synthetic-remote').evaluate((e, { messages, left }) => {
     e.innerHTML = '<h2 style="margin:0 0 24px;font-size:18px"># design</h2>' + messages.map(([who, at, text]) =>
       `<div style="margin-bottom:20px"><b>${who}</b> <small style="opacity:.6">${at}</small><div>${text}</div></div>`).join('');
-    (e as HTMLElement).style.cssText = 'padding:24px 24px 24px max(24px, calc(50% - 280px))';
-  }, MESSAGES);
+    (e as HTMLElement).style.cssText = `padding:24px 24px 24px ${left}`;
+  }, { messages: MESSAGES, left: name.startsWith('notifications') ? 'max(24px, calc(50% - 280px))' : 'calc(50% - 60px)' });
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
 }
 
@@ -89,16 +89,23 @@ const inWindow = (page: Page, selector: string) => page.locator(selector).evalua
 const SIZES = { '1440': { width: 1440, height: 900 }, '390': { width: 390, height: 760 } };
 for (const [size, viewport] of Object.entries(SIZES)) {
   for (const theme of ['dark', 'light']) {
-    test(`the 9-dot menu has forts and apps, and fits (${size}, ${theme})`, async ({ page }) => {
+    test(`the 9-dot menu has the open fort and roomy apps, and fits (${size}, ${theme})`, async ({ page }) => {
       await page.setViewportSize(viewport);
       await start(page, theme);
       await page.locator('.app-launcher__trigger').click();
       await expect(page.locator('.app-launcher__tile')).toHaveCount(APPS.length);
-      await expect(page.locator('[data-other-fort="acme"]')).toContainText('Connected');
-      await expect(page.locator('[data-other-fort="lab"]')).toContainText("Can't connect");
+      await expect(page.locator('.app-launcher [data-action="forts"]')).toContainText('Home');
+      await expect(page.locator('.app-launcher')).not.toContainText('Acme');
+      const tile = (await page.locator('.app-launcher__tile').first().boundingBox())!;
+      expect(Math.min(tile.width, tile.height)).toBeGreaterThanOrEqual(96);
       await expect.poll(() => inWindow(page, '.app-launcher')).toBe(true);
       await expect(page.locator('[data-action="status"]')).toBeInViewport({ ratio: 1 });
       await shoot(page, `switcher-${size}-${theme}`);
+      await page.locator('.app-launcher [data-action="forts"]').click();
+      await expect(page.locator('[data-fort="acme"]')).toContainText('Connected');
+      await expect(page.locator('[data-fort="lab"]')).toContainText("Can't connect");
+      await expect.poll(() => inWindow(page, '.app-launcher')).toBe(true);
+      await shoot(page, `forts-${size}-${theme}`);
       await page.keyboard.press('Escape');
       await expect(page.locator('.app-launcher')).toBeHidden();
       await page.locator('.app-launcher__trigger').focus();

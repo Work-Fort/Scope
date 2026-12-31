@@ -618,14 +618,15 @@ void-nav-bar {
 }
 
 .app-launcher {
-  width: min(400px, calc(100vw - 2 * var(--void-space-md)));
+  --launcher-pad: 24px;
+  width: min(600px, calc(100vw - 2 * var(--void-space-md)));
   max-width: none;
   padding: 0;
   text-align: left;
   overflow: hidden;
 }
 
-/* The apps scroll between the forts and the buttons, which stay in view. */
+/* The apps scroll between the fort and the buttons, which stay in view. */
 .app-launcher__menu {
   display: flex;
   flex-direction: column;
@@ -649,38 +650,41 @@ void-nav-bar {
   align-items: center;
   justify-content: space-between;
   gap: var(--void-space-sm);
-  padding: var(--void-space-md) var(--void-space-md) var(--void-space-xs);
+  padding: 24px var(--launcher-pad, 16px) 0;
 }
 
 .app-launcher__title {
-  font-size: var(--void-text-xs);
+  text-transform: capitalize;
+  font-size: var(--void-text-base);
   font-weight: var(--void-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--void-color-text-secondary);
+  color: var(--void-color-text);
 }
 
 .app-launcher__count {
-  font-size: var(--void-text-xs);
+  font-size: var(--void-text-sm);
   color: var(--void-color-text-tertiary);
 }
 
 .app-launcher__grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--void-space-xs);
-  padding: var(--void-space-xs) var(--void-space-sm) var(--void-space-sm);
+  gap: 12px;
+  padding: 16px var(--launcher-pad, 16px) 24px;
 }
 
 .app-launcher__tile {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--void-space-xs);
-  padding: var(--void-space-sm) var(--void-space-xs);
-  border: 1px solid transparent;
-  border-radius: var(--void-radius-md);
-  background: transparent;
+  justify-content: center;
+  gap: 14px;
+  min-width: 0;
+  min-height: 124px;
+  padding: 20px 10px 16px;
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-lg);
+  background: color-mix(in srgb, var(--void-color-text) 4%, transparent);
   color: var(--void-color-text);
   cursor: pointer;
   font-family: inherit;
@@ -689,6 +693,7 @@ void-nav-bar {
 
 .app-launcher__tile:hover {
   background: var(--void-color-bg-hover);
+  border-color: var(--void-color-text-tertiary);
 }
 
 .app-launcher__tile:focus-visible {
@@ -698,8 +703,7 @@ void-nav-bar {
 
 .app-launcher__tile--active {
   background: var(--void-color-bg-active);
-  border-color: var(--void-color-border);
-  box-shadow: inset 0 calc(-1 * var(--void-item-border-width-selected)) 0 0 var(--void-item-border-selected);
+  border-color: var(--void-item-border-selected);
 }
 
 .app-launcher__icon {
@@ -707,49 +711,55 @@ void-nav-bar {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
-  border-radius: var(--void-radius-md);
-  background: var(--void-color-bg-elevated);
-  border: 1px solid var(--void-color-border);
-  color: var(--void-color-text);
+  width: 40px;
+  height: 40px;
 }
 
+.app-launcher__icon > svg {
+  width: 36px;
+  height: 36px;
+}
+
+.app-launcher__tile--active .app-launcher__icon {
+  color: var(--void-item-border-selected);
+}
+
+.app-launcher__tile--offline .app-launcher__icon,
+.app-launcher__tile--offline .app-launcher__label {
+  color: var(--void-color-text-secondary);
+}
+
+/* In the card's corner, away from the icon and its count. */
 .app-launcher__dot {
   position: absolute;
-  top: -3px;
-  right: -3px;
+  top: 10px;
+  right: 10px;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px;
-  border-radius: 999px;
-  background: var(--void-color-bg);
 }
 
-/* Per-app open-action count, bottom-right so the status dot keeps its corner. */
+/* Per-app open-action count, on the icon. */
 .app-launcher__badge {
   position: absolute;
-  bottom: -5px;
-  right: -7px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
+  top: -6px;
+  left: 26px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
   background: var(--void-color-error);
   color: var(--void-white);
-  box-shadow: 0 0 0 2px var(--void-color-bg);
-  font-size: 10px;
+  box-shadow: 0 0 0 2px var(--void-color-bg-elevated);
+  font-size: 11px;
   font-weight: var(--void-weight-semibold);
-  line-height: 16px;
+  line-height: 20px;
   text-align: center;
   pointer-events: none;
 }
 
 .app-launcher__label {
-  font-size: var(--void-text-xs);
+  font-size: var(--void-text-base);
   font-weight: var(--void-weight-medium);
-  line-height: 1.2;
+  line-height: 1.3;
   text-align: center;
   max-width: 100%;
   overflow: hidden;
@@ -765,22 +775,22 @@ void-nav-bar {
 }
 
 .app-launcher__search {
-  padding: var(--void-space-sm) var(--void-space-sm) 0;
+  padding: 16px var(--launcher-pad, 16px) 0;
 }
 
 /* No app tile matches the search: keep the divider off the box. */
 .app-launcher__search + .app-launcher__hosted {
-  margin-top: var(--void-space-sm);
+  margin-top: 16px;
 }
 
 /* Hosted services: a few rows under their project's name. */
 .app-launcher__hosted {
-  padding: var(--void-space-xs);
+  padding: 16px calc(var(--launcher-pad, 16px) - 12px) 20px;
   border-top: 1px solid var(--void-color-border);
 }
 
 .app-launcher__project-name {
-  padding: var(--void-space-xs) var(--void-space-sm);
+  padding: 8px 12px 4px;
   font-size: var(--void-text-xs);
   font-weight: var(--void-weight-semibold);
   color: var(--void-color-text-secondary);
@@ -792,9 +802,10 @@ void-nav-bar {
 .app-launcher__row {
   display: flex;
   align-items: center;
-  gap: var(--void-space-sm);
+  gap: 12px;
   width: 100%;
-  padding: var(--void-space-xs) var(--void-space-sm);
+  min-height: 40px;
+  padding: 8px 12px;
   border: none;
   border-radius: var(--void-radius-sm);
   background: transparent;
@@ -838,18 +849,30 @@ void-nav-bar {
 .app-launcher__footer {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--void-space-sm);
-  padding: var(--void-space-sm) var(--void-space-md);
+  gap: 12px;
+  padding: 20px var(--launcher-pad, 16px);
   border-top: 1px solid var(--void-color-border);
 }
 
 .app-launcher__footer > void-button {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: max-content;
 }
 
 .app-launcher__all {
   display: flex;
-  margin: var(--void-space-xs) var(--void-space-sm) var(--void-space-sm);
+  margin: 0 var(--launcher-pad, 16px) 24px;
+}
+
+.app-launcher__hosted > .app-launcher__all {
+  margin: 12px 12px 0;
+}
+
+@media (max-width: 600px) {
+  .app-launcher { --launcher-pad: 16px; }
+  .app-launcher__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .app-launcher__tile { min-height: 108px; padding: 16px 6px 12px; gap: 10px; }
+  .app-launcher__footer > [data-action="app-store"] { flex-basis: 100%; }
 }
 
 .shell-sidebar {
@@ -907,10 +930,10 @@ void-nav-bar {
 .app-launcher__fort {
   display: flex;
   align-items: center;
-  gap: var(--void-space-sm);
+  gap: 12px;
   width: 100%;
   min-height: 56px;
-  padding: var(--void-space-sm) var(--void-space-md);
+  padding: 12px var(--launcher-pad, 16px);
   border: 0;
   border-bottom: 1px solid var(--void-color-border);
   background: transparent;
@@ -920,59 +943,20 @@ void-nav-bar {
   text-align: left;
   cursor: pointer;
 }
-.app-launcher__fort-text { display: flex; flex: 1; flex-direction: column; min-width: 0; line-height: 1.3; }
-.app-launcher__fort-kind { font-size: var(--void-text-xs); color: var(--void-color-text-secondary); }
+.app-launcher__fort-kind { color: var(--void-color-text-secondary); }
 .app-launcher__fort-name {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: var(--void-weight-semibold);
+  font-weight: var(--void-weight-medium);
 }
 .app-launcher__fort svg { flex-shrink: 0; color: var(--void-color-text-secondary); }
-.fort-initial {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--void-color-border);
-  border-radius: var(--void-radius-md);
-  background: var(--void-color-bg-elevated);
-  font-size: var(--void-text-sm);
-  font-weight: var(--void-weight-semibold);
-}
-/* The other forts, one click away. */
-.app-launcher__forts {
-  padding: var(--void-space-xs);
-  border-bottom: 1px solid var(--void-color-border);
-}
-.app-launcher__other-fort {
-  display: flex;
-  align-items: center;
-  gap: var(--void-space-sm);
-  width: 100%;
-  min-height: 40px;
-  padding: var(--void-space-xs) calc(var(--void-space-md) - var(--void-space-xs));
-  border: 0;
-  border-radius: var(--void-radius-md);
-  background: transparent;
-  color: var(--void-color-text);
-  font-family: inherit;
-  font-size: var(--void-text-sm);
-  text-align: left;
-  cursor: pointer;
-}
-.app-launcher__other-fort .fort-initial { width: 24px; height: 24px; margin: 0 4px; border-radius: var(--void-radius-sm); font-size: var(--void-text-xs); }
-.app-launcher__other-fort-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.app-launcher__other-fort .fort-list__state { flex-shrink: 0; }
 .app-launcher__fort:hover,
-.app-launcher__other-fort:hover,
 .fort-list__back:hover,
 .fort-list__open:hover { background: var(--void-color-bg-hover); }
 .app-launcher__fort:focus-visible,
-.app-launcher__other-fort:focus-visible,
 .fort-list__back:focus-visible,
 .fort-list__open:focus-visible {
   outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color);
@@ -982,8 +966,9 @@ void-nav-bar {
 .fort-list__header {
   display: flex;
   align-items: center;
-  gap: var(--void-space-xs);
-  padding: var(--void-space-xs);
+  gap: 8px;
+  min-height: 56px;
+  padding: 8px calc(var(--launcher-pad, 16px) - 10px);
   border-bottom: 1px solid var(--void-color-border);
 }
 .fort-list__back {
@@ -1000,9 +985,12 @@ void-nav-bar {
 }
 .fort-list__title { font-size: var(--void-text-sm); font-weight: var(--void-weight-semibold); }
 .fort-list__rows {
-  max-height: min(50vh, 336px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(50vh, 400px);
   margin: 0;
-  padding: var(--void-space-xs);
+  padding: 16px calc(var(--launcher-pad, 16px) - 12px);
   overflow-y: auto;
   overscroll-behavior: contain;
   list-style: none;
@@ -1013,10 +1001,10 @@ void-nav-bar {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: var(--void-space-sm);
+  gap: 12px;
   min-width: 0;
-  min-height: 48px;
-  padding: var(--void-space-xs) var(--void-space-sm);
+  min-height: 60px;
+  padding: 8px 12px;
   border: 0;
   border-radius: var(--void-radius-md);
   background: transparent;
@@ -1026,7 +1014,7 @@ void-nav-bar {
   cursor: pointer;
 }
 .fort-list__check { display: inline-flex; flex-shrink: 0; width: 16px; }
-.fort-list__text { display: flex; flex-direction: column; min-width: 0; }
+.fort-list__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fort-list__name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1038,7 +1026,7 @@ void-nav-bar {
 .fort-list__state--down,
 .fort-settings__down,
 .fort-settings__error { color: var(--void-color-error); }
-.fort-list__retry { flex-shrink: 0; margin-right: var(--void-space-sm); }
+.fort-list__retry { flex-shrink: 0; margin-right: 12px; }
 
 .fort-bar {
   max-width: 26rem;

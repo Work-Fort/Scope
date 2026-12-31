@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderAtRoute } from '../test-router';
-import AppLauncher, { FORTS_SHOWN, TILES_SHOWN } from './app-launcher';
+import AppLauncher, { TILES_SHOWN } from './app-launcher';
 import { leave, loadForts, resetFortsForTests } from '../lib/forts';
 import { onOpenSettingsRequest } from '../stores/settings-request';
 import { handleShellWsMessage } from '../stores/services';
@@ -198,24 +198,28 @@ describe('App launcher menu', () => {
     vi.unstubAllGlobals();
   });
 
-  it('opens another fort in one click and says how each one is', async () => {
+  it('shows only the open fort, and switches in the list behind it', async () => {
     const to = vi.spyOn(leave, 'to').mockImplementation(() => {});
     await mount(3, [service('hive', 'Hive')]);
     press('void-popover', 'void-open');
-    expect(all('.app-launcher__other-fort-name').map((e) => e.textContent)).toEqual(['Fort 1', 'Fort 2']);
-    await vi.waitFor(() => expect(document.querySelector('[data-other-fort="f1"]')!.textContent).toContain('Connected'));
-    document.querySelector<HTMLElement>('[data-other-fort="f1"]')!.click();
+    expect(all('[data-action="forts"]').map((e) => e.textContent)).toEqual(['FortFort 0']);
+    expect(document.querySelector('.app-launcher')!.textContent).not.toMatch(/Fort [12]/);
+    document.querySelector<HTMLElement>('[data-action="forts"]')!.click();
+    flush();
+    expect(all('.app-launcher__tile')).toHaveLength(0);
+    expect(all('.fort-list__name').map((e) => e.textContent)).toEqual(['Fort 0', 'Fort 1', 'Fort 2']);
+    await vi.waitFor(() => expect(document.querySelector('[data-fort="f1"]')!.textContent).toContain('Connected'));
+    document.querySelector<HTMLElement>('[data-fort="f1"] .fort-list__open')!.click();
     flush();
     expect(to).toHaveBeenCalledWith('/forts/f1');
     await vi.waitFor(() => expect(isOpen()).toBe(false));
   });
 
-  it('stays short with 1,000 forts and 1,000 apps, and asks only the forts it shows', async () => {
+  it('stays short with 1,000 forts and 1,000 apps, and asks no fort until its list opens', async () => {
     await mount(1000, Array.from({ length: 1000 }, (_, i) => service(`app${i}`, `App ${i}`)));
     vi.mocked(fetch).mockClear();
     press('void-popover', 'void-open');
-    expect(all('.app-launcher__other-fort')).toHaveLength(FORTS_SHOWN);
-    expect(fetch).toHaveBeenCalledTimes(FORTS_SHOWN);
+    expect(fetch).not.toHaveBeenCalled();
     expect(all('.app-launcher__tile')).toHaveLength(TILES_SHOWN);
     expect(document.querySelector('[data-action="apps-all"]')!.textContent).toContain('See all 1000 apps');
     press('.app-launcher void-input', 'void-input', { value: 'app 777' });
