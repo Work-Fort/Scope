@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.17.0",
+    "@fontsource-variable/jetbrains-mono": "6.0.2",
     "@module-federation/runtime": "^2.9.7",
     "@noble/hashes": "2.5.1",
     "@solidjs/router": "^2.0.1",

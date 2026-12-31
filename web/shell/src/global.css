@@ -1,3 +1,5 @@
+@import './fonts.css';
+
 @layer base {
   /* Fixed: the type scale is in rem, so a root size that followed the text size
      setting would apply it twice (150% drew text at 225%). */
@@ -21,6 +23,11 @@
     color: var(--void-color-text);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Else the browser's own monospace font. */
+  code {
+    font-family: var(--void-font-mono);
   }
 
   #app {
@@ -302,6 +309,11 @@ void-nav-bar {
   justify-content: flex-end;
   gap: var(--void-space-xs);
   min-inline-size: 0;
+}
+
+/* The command is text to read and select: keep it well clear of the button's border. */
+.about-settings__update-command {
+  gap: var(--void-space-xs) var(--void-space-lg);
 }
 
 /* --- Settings > Forts: the open fort's updates and usage, and the same switches after the first account is made --- */
@@ -1324,15 +1336,76 @@ void-nav-bar {
   text-align: center;
 }
 
-/* While a fort is asked for its services */
-.fort-loading {
+/* --- Loading --- */
+
+/* Waits a moment, so that a page that is there at once doesn't flash it first. */
+.loading-view {
+  box-sizing: border-box;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
+  padding: var(--void-space-lg) var(--void-space-xl);
+  animation: loading-view-in 200ms ease-out 200ms backwards;
+}
+@keyframes loading-view-in {
+  from { opacity: 0; }
+}
+.loading-view__head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  min-height: 100vh;
-  padding: var(--void-space-lg);
+  gap: var(--void-space-md);
+  /* Room for the notice, also over two lines, so that the rows stay where they are when it comes. */
+  min-height: 5.25rem;
+}
+.loading-view__spinner {
+  display: inline-flex;
+}
+.loading-view__text {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.loading-view__text p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.loading-view__label {
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text);
+}
+.loading-view__slow {
+  font-size: max(14px, var(--void-text-sm)); /* a sentence, so never smaller */
   color: var(--void-color-text-secondary);
+}
+.loading-view__rows {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  margin-top: var(--void-space-md);
+  mask-image: linear-gradient(to bottom, #000 50%, transparent);
+}
+.loading-view__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 3.5rem;
+  border-bottom: 1px solid var(--void-color-border);
+}
+.loading-view--compact {
+  flex: none;
+  max-width: 32rem;
+  margin: 4rem auto 0;
+  padding: var(--void-space-lg);
+}
+/* In line with the fort bar above it. */
+.fort-loading > .loading-view {
+  max-width: 26rem;
+  margin-top: var(--void-space-sm);
+  padding-inline: var(--void-space-md);
 }
 
 /* The link to the deletion page of WorkFort Cloud accounts */
@@ -1720,7 +1793,7 @@ void-nav-bar {
 .custom-app-form__probe-result {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-  gap: var(--void-space-xs) var(--void-space-md);
+  gap: var(--void-space-xs) var(--void-space-lg);
   margin: 0;
   flex: 1;
   font-size: var(--void-text-sm);

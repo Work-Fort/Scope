@@ -77,10 +77,16 @@ describe('Delete WorkFort Cloud account', () => {
       openApp('/forts/hangs', (url) =>
         url === '/api/forts' ? Promise.resolve(Response.json([{ name: 'hangs', local: false }])) : new Promise(() => {}));
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(document.querySelector('.fort-loading')).not.toBeNull();
+      expect(document.querySelector('.fort-loading .loading-view__text')!.textContent).toBe('Loading hangs…');
       expect(link()).toBeNull();
       await vi.advanceTimersByTimeAsync(5_000);
       expectLink();
+    });
+
+    it('not yet while the list of forts loads, which the page says', async () => {
+      openApp('/', () => new Promise(() => {}));
+      await vi.waitFor(() => expect(document.querySelector('.loading-view__text')?.textContent).toBe('Loading your forts…'));
+      expect(link()).toBeNull();
     });
 
     it.each([

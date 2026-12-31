@@ -100,7 +100,7 @@ describe('AboutSettings', () => {
     expect(text('[data-about="no-services"]')).toBe('No services connected.');
   });
 
-  it('lists services with version, shortened hash and a dash when neither is reported', () => {
+  it('lists services with version, shortened hash and Not available when neither is reported', () => {
     setServices([
       service('sharkfin', 'Sharkfin', { version: 'v0.83.0', ui_hash: HASH }),
       service('hive', 'Hive', { connected: false }),
@@ -116,7 +116,7 @@ describe('AboutSettings', () => {
 
     const hive = row('hive');
     expect(hive.querySelector('void-status-dot')?.getAttribute('status')).toBe('offline');
-    expect(hive.querySelector('[data-about-build="advertised"]')?.textContent).toBe('—');
+    expect(hive.querySelector('[data-about-build="advertised"]')?.textContent).toBe('Not available');
   });
 
   it('shows No UI, Not loaded, Loaded and Update pending', () => {

@@ -182,7 +182,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
               }} />
             </>
           }>
-            <Show when={isSessionChecked()} fallback={<><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading /></>}>
+            <Show when={isSessionChecked()} fallback={<><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading fort={params.fort} /></>}>
               <Show when={!isAuthRequired()} fallback={
                 <>
                   <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
@@ -229,9 +229,7 @@ const ServicePage: Component = () => {
       fallback={
         <Show
           when={services().length > 0}
-          fallback={
-            <FortDown fort={params.fort} otherwise="Loading…" />
-          }
+          fallback={<FortDown fort={params.fort} />}
         >
           <Redirect href={`/forts/${params.fort}`} />
         </Show>
