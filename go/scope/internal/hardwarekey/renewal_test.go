@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -384,7 +385,8 @@ func TestRenewalFilesAreForTheUserOnly(t *testing.T) {
 	b.sign()
 	files := get(os.ReadDir(b.folder))
 	for _, f := range files {
-		if mode := get(f.Info()).Mode().Perm(); mode&0o077 != 0 {
+		// Windows has no such modes: it reports 0666 for every writable file.
+		if mode := get(f.Info()).Mode().Perm(); runtime.GOOS != "windows" && mode&0o077 != 0 {
 			t.Errorf("%s has mode %o", f.Name(), mode)
 		}
 		text := get(os.ReadFile(filepath.Join(b.folder, f.Name())))
