@@ -46,7 +46,7 @@ function mockStackUpdates(data: { stale: unknown; current: unknown; workers: unk
   };
 }
 
-const card = (page: Page) => page.locator('.shell-banners > void-banner', { hasText: 'Local WorkFort' });
+const card = (page: Page) => page.locator('.shell-banners void-alert', { hasText: 'Local WorkFort' });
 
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark', setup?: () => Promise<void>): Promise<ShellHarness> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);

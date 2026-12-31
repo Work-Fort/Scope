@@ -26,6 +26,7 @@ var androidCommands = []string{
 	"android_sudo_open", "android_hardware_key_open", "android_hardware_key_status",
 	"android_notification_permission", "android_battery_exemption", "android_notification_preferences_set",
 	"android_push_retry", "android_critical_dismiss", "android_sounds_set", "android_sound_mode", "android_sounds_retain",
+	"android_store_update_check", "android_store_update_open",
 	"android_system_bars", "android_back_intercept",
 }
 

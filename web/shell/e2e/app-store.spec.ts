@@ -448,7 +448,7 @@ for (const theme of ['dark', 'light'] as const) {
           expect(Math.abs(info.y - about.y)).toBeLessThanOrEqual(1);
           expect(button.x + button.width).toBeCloseTo(info.x + info.width, 0);
         }
-        await expect(view.locator('[data-info] dt')).toHaveText(['Version', 'Made by', 'License', 'Links', 'Tags']);
+        await expect(view.locator('[data-info] .app-page__label')).toHaveText(['Version', 'Made by', 'License', 'Links', 'Tags']);
         await expect(view.locator('[data-info="links"] a')).toHaveText(['Code', 'Documentation']);
         await expect(view).not.toContainText('ghcr.io');
         await expect(view).not.toContainText('\u2014');

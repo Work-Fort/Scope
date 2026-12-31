@@ -566,23 +566,29 @@ const AppStore: Component = () => {
                         return (
                           <void-card variant="bordered" data-catalog-app={app.name}>
                             <void-card-header>
-                              <AppIcon name={app.name} label={app.label} src={app.icon_url} size={52} />
                               <void-card-title>
-                                <a link href={appPath(app)} onClick={() => { catalogScroll = main?.scrollTop ?? 0; }}>{app.label}</a>
+                                <span class="app-store__card-head">
+                                  <AppIcon name={app.name} label={app.label} src={app.icon_url} size={52} />
+                                  <span class="app-store__card-name">
+                                    <a link href={appPath(app)} onClick={() => { catalogScroll = main?.scrollTop ?? 0; }}>{app.label}</a>
+                                  </span>
+                                  <span class="app-store__card-tagline">{app.tagline}</span>
+                                </span>
                               </void-card-title>
-                              <void-card-description>{app.tagline}</void-card-description>
                             </void-card-header>
                             <void-card-body>
-                              <div class="app-store__meta">
-                                <span class="app-store__version" data-app-meta>v{app.version.replace(/^v/, '')} by {app.author.name}</span>
-                                <Show when={installedNames().has(app.name)}>
-                                  <void-state color="success" data-app-installed>Installed</void-state>
-                                </Show>
-                                <Show when={issues().length > 0}>
-                                  <void-state color="warning" data-compat>Upgrade required</void-state>
-                                </Show>
+                              <div class="app-store__card-body">
+                                <div class="app-store__meta">
+                                  <span class="app-store__version" data-app-meta>v{app.version.replace(/^v/, '')} by {app.author.name}</span>
+                                  <Show when={installedNames().has(app.name)}>
+                                    <void-state color="success" data-app-installed>Installed</void-state>
+                                  </Show>
+                                  <Show when={issues().length > 0}>
+                                    <void-state color="warning" data-compat>Upgrade required</void-state>
+                                  </Show>
+                                </div>
+                                <CardTags label={app.label} tags={appTags(app, popularity())} />
                               </div>
-                              <CardTags label={app.label} tags={appTags(app, popularity())} />
                             </void-card-body>
                           </void-card>
                         );
@@ -805,7 +811,7 @@ const AppStore: Component = () => {
         <void-dialog-description>The last 500 lines of the container output. Stored secrets are hidden.</void-dialog-description>
         <void-dialog-body>
           <Show when={!logs()?.loading} fallback={<div class="app-store__loading"><void-spinner label="Loading the logs" /></div>}>
-            <void-code class="app-store__logs" data-logs>
+            <void-code wrap data-logs>
               <void-code-title>{logs()?.name}</void-code-title>
               <void-code-copy><button type="button" /></void-code-copy>
               <pre><code>{logs()?.text || 'No output yet.'}</code></pre>

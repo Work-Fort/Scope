@@ -778,9 +778,9 @@ describe('App Store deep links', () => {
   it('shows the details, with Code for the repository, and Image and Platforms only in the setup window', async () => {
     beacon({ version: 'v1.2.3', tags: ['agents'], repo_url: 'https://git.example.org/beacon', docs_url: 'https://docs.example.org' });
     await mountAt('/forts/home/apps/beacon-id');
-    const rows = [...document.querySelectorAll('[data-app-info] dl > div')].map((d) => [
-      d.querySelector('dt')!.textContent,
-      [...d.querySelectorAll('a, [data-app-tag]')].map((e) => e.textContent).join(' ') || d.querySelector('dd')!.textContent,
+    const rows = [...document.querySelectorAll('[data-app-info] void-row')].map((d) => [
+      d.querySelector('void-row-text')!.textContent,
+      [...d.querySelectorAll('a, [data-app-tag]')].map((e) => e.textContent).join(' ') || d.lastElementChild!.textContent,
     ]);
     expect(rows).toEqual([
       ['Version', '1.2.3'],

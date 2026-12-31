@@ -86,46 +86,40 @@ const AppDetailPage: Component<Props> = (props) => (
 
       <void-card variant="bordered" class="app-page__info" data-app-info>
         <void-card-body>
-          <void-description-list>
-            <dl>
-              <Show when={props.source}>
-                <div data-info="source"><dt>Source</dt><dd>{props.source}</dd></div>
-              </Show>
-              <div data-info="version"><dt>Version</dt><dd>{props.app.version.replace(/^v/, '')}</dd></div>
-              <div data-info="author">
-                <dt>Made by</dt>
-                <dd>
-                  <Show when={props.app.author.url} fallback={props.app.author.name}>
-                    <a href={props.app.author.url} target="_blank" rel="noopener noreferrer">{props.app.author.name}</a>
+          <void-rows>
+            <Show when={props.source}>
+              <void-row data-info="source"><void-row-text><span class="app-page__label">Source</span></void-row-text><span>{props.source}</span></void-row>
+            </Show>
+            <void-row data-info="version"><void-row-text><span class="app-page__label">Version</span></void-row-text><span>{props.app.version.replace(/^v/, '')}</span></void-row>
+            <void-row data-info="author">
+              <void-row-text><span class="app-page__label">Made by</span></void-row-text>
+              <span>
+                <Show when={props.app.author.url} fallback={props.app.author.name}>
+                  <a href={props.app.author.url} target="_blank" rel="noopener noreferrer">{props.app.author.name}</a>
+                </Show>
+              </span>
+            </void-row>
+            <void-row data-info="license"><void-row-text><span class="app-page__label">License</span></void-row-text><span>{props.app.license}</span></void-row>
+            <Show when={props.app.repo_url || props.app.docs_url}>
+              <void-row data-info="links">
+                <void-row-text><span class="app-page__label">Links</span></void-row-text>
+                <span class="app-page__values">
+                  <Show when={props.app.repo_url}>
+                    <a href={props.app.repo_url} target="_blank" rel="noopener noreferrer">Code</a>
                   </Show>
-                </dd>
-              </div>
-              <div data-info="license"><dt>License</dt><dd>{props.app.license}</dd></div>
-              <Show when={props.app.repo_url || props.app.docs_url}>
-                <div data-info="links">
-                  <dt>Links</dt>
-                  <dd>
-                    <span class="app-page__values">
-                      <Show when={props.app.repo_url}>
-                        <a href={props.app.repo_url} target="_blank" rel="noopener noreferrer">Code</a>
-                      </Show>
-                      <Show when={props.app.docs_url}>
-                        <a href={props.app.docs_url} target="_blank" rel="noopener noreferrer">Documentation</a>
-                      </Show>
-                    </span>
-                  </dd>
-                </div>
-              </Show>
-              <div data-info="tags">
-                <dt>Tags</dt>
-                <dd>
-                  <span class="app-page__values app-page__values--tags">
-                    <For each={props.tags}>{(tag) => <void-badge size="sm" variant="outline" data-app-tag>{tag}</void-badge>}</For>
-                  </span>
-                </dd>
-              </div>
-            </dl>
-          </void-description-list>
+                  <Show when={props.app.docs_url}>
+                    <a href={props.app.docs_url} target="_blank" rel="noopener noreferrer">Documentation</a>
+                  </Show>
+                </span>
+              </void-row>
+            </Show>
+            <void-row data-info="tags">
+              <void-row-text><span class="app-page__label">Tags</span></void-row-text>
+              <span class="app-page__values app-page__values--tags">
+                <For each={props.tags}>{(tag) => <void-badge size="sm" variant="outline" data-app-tag>{tag}</void-badge>}</For>
+              </span>
+            </void-row>
+          </void-rows>
         </void-card-body>
       </void-card>
     </void-split>

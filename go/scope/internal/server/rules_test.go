@@ -5,6 +5,8 @@ package server
 import (
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
 
 func TestRules(t *testing.T) {
@@ -14,8 +16,20 @@ func TestRules(t *testing.T) {
 		"/media/%2e%2e/a?exp=1&sig=x": false, "/api/a?exp=1&sig=x": false,
 	} {
 		path, query, _ := strings.Cut(in, "?")
-		if isSignedMedia(path, query) != want {
+		if domain.IsSignedMedia(path, query) != want {
 			t.Errorf("signed media %s: want %v", in, want)
+		}
+	}
+	for in, want := range map[string]bool{
+		"/forts/a/api/files/media/b.html?exp=1&sig=x": true, "/forts/a/api/files/media/b.html?exp=1": false,
+		"/forts/a/api/files/v1/b?exp=1&sig=x": false, "/forts/a/api/files/media/%2e%2e/b?exp=1&sig=x": false,
+		"/forts/a/api/shared-ui/media/b?exp=1&sig=x": false, "/forts/a/api/admin/services/media/b?exp=1&sig=x": false,
+		"/forts//api/files/media/b?exp=1&sig=x": false, "/forts/a/api//media/b?exp=1&sig=x": false,
+		"/forts/a/ws/files/media/b?exp=1&sig=x": false, "/media/b?exp=1&sig=x": false, "/?exp=1&sig=x": false,
+	} {
+		path, query, _ := strings.Cut(in, "?")
+		if domain.IsSignedMediaRoute(path, query) != want {
+			t.Errorf("signed media route %s: want %v", in, want)
 		}
 	}
 	for in, want := range map[string]bool{"a/b": false, "a/../b": true, "a/%2E./b": true, "a/%2e": true, "a/..b": false, "": false} {

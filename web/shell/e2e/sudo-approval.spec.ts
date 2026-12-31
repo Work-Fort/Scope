@@ -565,7 +565,7 @@ test('the main window says how many are waiting and opens the list', async ({ pa
   await h.install();
   await page.goto(CHAT_PATH);
   await h.waitForShell();
-  const banner = page.locator('.shell-banners void-banner');
+  const banner = page.locator('.shell-banners void-alert');
   await expect.poll(() => page.evaluate((e) => (window as any).__host.listening(e), EVENT)).toBe(true);
   await page.evaluate((e) => (window as any).__host.emit(e, { open: 2, notices: 0 }), EVENT);
   await expect(banner).toContainText('2 sudo requests are waiting');

@@ -4,9 +4,11 @@
 import { build } from 'esbuild';
 import { cp, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { extensionVersion } from './version.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
-const { version } = JSON.parse(await readFile(here('package.json'), 'utf8'));
+const { version: ownVersion } = JSON.parse(await readFile(here('package.json'), 'utf8'));
+const version = extensionVersion(process.env.SCOPE_VERSION, ownVersion);
 
 await rm(here('dist'), { recursive: true, force: true });
 await cp(here('public'), here('dist'), { recursive: true });

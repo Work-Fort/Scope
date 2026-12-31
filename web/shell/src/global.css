@@ -72,85 +72,21 @@
   display: none;
 }
 
-.shell-banners > void-banner {
-  --_shell-banner-tint: color-mix(in srgb, var(--_void-tone) 12%, transparent);
-
+/* The stock alert's tint is translucent, so each one lies on a card of the page's
+   colour: the app below must not show through its text. */
+.shell-banner {
   box-sizing: border-box;
   width: 100%;
   max-width: 34rem;
   pointer-events: auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "title   close"
-    "desc    desc"
-    "actions actions";
-  align-items: start;
-  column-gap: var(--void-space-3, 0.75rem);
-  row-gap: var(--void-space-1, 0.25rem);
-  padding: var(--void-space-3, 0.75rem) var(--void-space-4, 1rem);
-  border: 1px solid var(--_void-tone-border);
-  border-inline-start: 4px solid var(--_void-tone);
-  border-radius: var(--void-radius-lg, 0.75rem);
-  /* Opaque: the card sits over app content, so the tint is laid on the page colour. */
-  background:
-    linear-gradient(var(--_shell-banner-tint), var(--_shell-banner-tint)),
-    var(--void-color-page, var(--void-color-bg-elevated));
-  box-shadow: var(--void-shadow-lg, 0 10px 30px rgba(0, 0, 0, 0.3));
+  border-radius: var(--void-radius-md);
+  background: var(--void-color-page, var(--void-color-bg));
+  box-shadow: var(--void-shadow-lg);
   overflow-wrap: anywhere;
 }
 
-/* Without a title the description takes the first row, beside the close button. */
-.shell-banners > void-banner.shell-banner--no-title {
-  grid-template-areas:
-    "desc    close"
-    "actions actions";
-}
-
-.shell-banners > void-banner > void-banner-title {
-  grid-area: title;
-  font-weight: var(--void-weight-semibold, 600);
-}
-
-.shell-banners > void-banner > void-banner-description {
-  grid-area: desc;
-  color: var(--void-color-text-secondary, var(--void-color-text));
-  font-size: var(--void-text-sm, 0.875rem);
-}
-
-.shell-banners > void-banner.shell-banner--no-title > void-banner-description {
-  color: var(--void-color-text);
-  font-size: inherit;
-}
-
-.shell-banners > void-banner > void-banner-actions {
-  grid-area: actions;
-  justify-self: end;
-  margin: var(--void-space-2, 0.5rem) 0 0;
-}
-
-.shell-banners > void-banner > void-banner-close {
-  grid-area: close;
-  margin: 0;
-}
-
-/* A critical alert's close part is its Dismiss button, in the last row, left of Open. */
-.shell-banners > void-banner.critical-alert {
-  grid-template-areas:
-    "title title"
-    "desc  desc"
-    "close actions";
-  column-gap: var(--void-space-2, 0.5rem);
-}
-
-.shell-banners > void-banner.critical-alert > void-banner-close {
-  justify-self: end;
-  margin-top: var(--void-space-2, 0.5rem);
-}
-
-/* Without Open, Dismiss takes the whole row. */
-.shell-banners > void-banner.critical-alert > void-banner-description + void-banner-close {
-  grid-column: 1 / -1;
+.shell-banner:empty {
+  display: none;
 }
 
 .critical-alert__more {
@@ -191,41 +127,25 @@ void-nav-bar {
 }
 
 /* --- Settings dialog --- */
-/* One size for every tab, so the tabs stay under the pointer: Voidable caps
-   the panel to the window (85dvh, and the width less a margin) and scrolls the
-   body. Wide enough for all the tabs, Local WorkFort included. */
-.settings::part(surface) {
-  block-size: 44rem;
-  max-inline-size: 44rem;
-}
-
-/* The scrollbar's room is kept on tabs that don't scroll, so the strip has one
-   width. The space above the strip belongs to the strip (below), which then
-   doesn't move when the body scrolls. */
-.settings void-dialog-body {
-  flex-grow: 1;
-  padding-block-start: 0;
-  scrollbar-gutter: stable;
-}
-
-/* In a very short window Voidable scrolls the whole panel, not the body. */
-@media (max-height: 20rem) {
-  .settings::part(surface) {
-    scrollbar-gutter: stable;
-  }
-
-  .settings void-dialog-body {
-    scrollbar-gutter: auto;
-  }
-}
-
-.settings void-rows {
+/* Every tab scrolls in a panel of one height below the tab strip, so the dialog
+   keeps its size and the tabs stay under the pointer. The panel leaves room in
+   Voidable's 85dvh cap for the title, the strip and the padding around them. */
+.settings {
   --void-rows-rule-edge: none;
 }
 
-.settings void-number-input {
-  inline-size: calc(6em + 5rem);
-  flex: none;
+.settings-panel {
+  box-sizing: border-box;
+  block-size: clamp(
+    8rem,
+    85dvh - var(--void-control-height-lg) - var(--void-control-height) - 2 * var(--void-container-padding) - 3rem,
+    34rem
+  );
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  /* Out to the dialog's edge, so that no focus ring is cut off. */
+  margin-inline: calc(-1 * var(--void-container-padding));
+  padding-inline: var(--void-container-padding);
 }
 
 /* --- Settings > About --- */
@@ -297,7 +217,6 @@ void-nav-bar {
 
 .device-dialog void-segmented-control {
   align-self: flex-start;
-  max-inline-size: 100%;
 }
 
 .device-dialog p {
@@ -824,21 +743,11 @@ void-nav-bar {
 
 .shell-sidebar {
   grid-area: sidebar;
-  border-right: 1px solid var(--void-color-border);
   overflow-y: auto;
   min-height: 0;
 }
 
-/* The resizable frame fills the aside; the mounted service sidebar scrolls
-   inside it and the separator (a flex item) is drawn on the inner edge. */
-.shell-sidebar-frame {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  border: 0;
-}
-
+/* Fills Voidable's resizable sidebar; the mounted service sidebar scrolls in it. */
 .shell-sidebar-content {
   flex: 1 1 auto;
   min-height: 0;
@@ -1009,7 +918,7 @@ void-nav-bar {
   position: relative;
 }
 
-.notification-bell--suppressed {
+.notification-bell__icon--suppressed {
   color: var(--void-color-warning);
 }
 
@@ -1269,10 +1178,6 @@ void-nav-bar {
   display: block;
 }
 
-.download-indicator void-badge {
-  font-variant-numeric: tabular-nums;
-}
-
 .downloads-dropdown {
   width: min(360px, calc(100vw - 2 * var(--void-space-md)));
   max-height: 440px;
@@ -1371,7 +1276,6 @@ void-nav-bar {
     padding-bottom: env(safe-area-inset-bottom, 0px);
     z-index: 105;
     background: var(--void-color-bg);
-    border: 1px solid var(--void-color-border);
     transition: transform 0.2s ease;
     overflow-y: auto;
   }
@@ -1577,7 +1481,7 @@ void-nav-bar {
   min-inline-size: min-content;
 }
 
-.theme-settings void-slider {
+.theme-settings__slider {
   flex: 1 1 6rem;
   min-inline-size: 6rem;
 }
@@ -1591,46 +1495,15 @@ void-nav-bar {
   color: var(--void-color-text-muted);
 }
 
-/* The tab strip and the Theme tab's Undo / Reset bar stay at the top of the
-   dialog (its body is the scroller) while the knob list scrolls. */
-.settings void-tabs-list {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 2;
-  padding-block-start: var(--void-container-padding);
-  background: var(--void-float-surface);
-}
-
-/* A strip with more tabs than fit fades out at its ends, its background too:
-   this backing keeps the rows from showing through there. It reaches 1px
-   further at the sides and below: when the centred dialog lands on part of a
-   pixel, the edge of a row's first letter shows one pixel outside the strip. */
-.settings void-tabs::before {
-  content: '';
-  order: -2;
-  flex: none;
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 1;
-  block-size: calc(var(--settings-tabs-block-size, 0px) + 1px);
-  margin-block-end: calc(-1 * var(--settings-tabs-block-size, 0px) - 1px);
-  margin-inline: -1px;
-  background: var(--void-float-surface);
-}
-
-.settings void-tabs-content {
-  padding-block-start: var(--void-space-md);
-}
-
+/* Undo / Reset stays at the top of the panel while the knob list scrolls. */
 .theme-settings__toolbar {
   position: sticky;
-  /* Tucked 1px under the tab strip (which paints above it) so pixel snapping
-     never opens a gap the rows show through as a second divider. */
-  inset-block-start: calc(var(--settings-tabs-block-size, 0px) - 1px);
+  inset-block-start: 0;
   z-index: 1;
   padding-block: var(--void-space-sm);
   background: var(--void-float-surface);
-  /* 1px wider on each side, like the strip's backing. */
+  /* 1px wider on each side: when the centred dialog lands on part of a pixel,
+     the edge of a row's first letter shows one pixel outside the bar. */
   box-shadow: -1px 0 var(--void-float-surface), 1px 0 var(--void-float-surface);
   border-block-end: 1px solid var(--void-color-border);
 }
@@ -1720,40 +1593,41 @@ void-nav-bar {
 /* Few apps keep their card width on a wide screen instead of stretching across it. */
 .app-store__grid {
   --void-card-grid-gap: var(--void-space-6);
-  grid-template-columns: repeat(auto-fill, minmax(min(max(21.5rem, 300px), 100%), 1fr));
-}
-.app-store__grid void-card {
   --void-card-padding: var(--void-space-5);
   --void-card-header-rule: 0;
+  grid-template-columns: repeat(auto-fill, minmax(min(max(21.5rem, 300px), 100%), 1fr));
 }
-.app-store__grid void-card-header {
+/* Inside the card's title: the icon beside the name and the tagline. */
+.app-store__card-head {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: auto 1fr;
   column-gap: var(--void-space-4);
-  align-items: start;
-  padding-block: var(--void-space-5) 0;
-}
-.app-store__grid void-card-header .app-icon {
-  grid-row: span 2;
-  margin: 0;
-}
-.app-store__grid void-card-title {
-  font-size: var(--void-text-lg);
+  row-gap: var(--void-space-1);
+  padding-block-start: var(--void-space-3);
   overflow-wrap: anywhere;
 }
-.app-store__grid void-card-description {
+.app-store__card-head > .app-icon {
+  grid-row: span 2;
+}
+.app-store__card-name {
+  font-size: var(--void-text-lg);
+}
+.app-store__card-tagline {
+  color: var(--void-color-text-secondary);
+  font-family: var(--void-font-sans);
   font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-normal);
+  letter-spacing: normal;
+  line-height: var(--void-type-body-leading);
 }
 /* The metadata and tags of a row of cards line up at the bottom. */
-.app-store__grid void-card-body {
+.app-store__card-body {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   gap: var(--void-space-3);
-}
-.app-store__grid void-card-body > * {
-  margin: 0;
+  height: 100%;
 }
 .app-store__meta {
   display: flex;
@@ -1902,13 +1776,6 @@ void-nav-bar {
   gap: var(--void-space-md);
   flex-wrap: wrap;
 }
-.app-store__logs pre {
-  max-height: 60vh;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 /* An app's page. Only layout: its parts are Voidable's own, set through their public tokens. */
 .app-page__back {
   display: inline-flex;
@@ -1975,18 +1842,14 @@ void-nav-bar {
   color: var(--void-color-text-secondary);
   overflow-wrap: anywhere;
 }
-/* The design's labels are sentence case, without lines between them. */
+/* Lines without rules between them; a value stays beside its label. */
 .app-page__info {
-  --void-description-list-rule: none;
-  --void-description-list-rule-edge: none;
+  --void-rows-rule: none;
+  --void-rows-rule-edge: none;
+  --void-rows-label-width: 4.5rem;
 }
-/* On the labels alone: badges read the same tokens. */
-.app-page__info dt {
-  --void-type-label-family: var(--void-font-sans);
-  --void-type-label-size: var(--void-type-body-size);
-  --void-type-label-weight: var(--void-type-body-weight, var(--void-weight-normal, 400));
-  --void-type-label-tracking: normal;
-  --void-type-label-case: none;
+.app-page__label {
+  color: var(--void-color-text-secondary);
 }
 .app-page__info a {
   color: var(--void-color-accent);
@@ -2022,15 +1885,11 @@ void-nav-bar {
     flex-direction: column;
     align-items: stretch;
   }
-  .app-store void-page {
-    gap: var(--void-space-4);
-    padding-top: var(--void-space-5);
-  }
-  .app-store void-page-head {
-    align-items: center;
-  }
-  .app-store void-page-head > void-actions {
-    grid-row: 1;
+}
+
+@media (max-width: 48rem) {
+  .app-store__main {
+    --void-gap-group: var(--void-space-4);
   }
   .app-store__toolbar {
     gap: var(--void-space-3);

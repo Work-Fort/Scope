@@ -10,8 +10,8 @@ import zipfile
 # R8 renames classes, but not the components and the entry points that the libraries keep. A debug
 # APK has every name, so check one of those as well.
 # Only types ("Lcom/google/...;"): AndroidX and OkHttp have names such as an intent's as plain text.
-TYPE = re.compile(rb"Lcom/google/(?:firebase|android/gms|android/datatransport)/[\w$/-]+;")
-COMPONENT = re.compile(rb"com\.google\.(?:firebase|android\.gms|android\.datatransport)\.[\w$.]+")
+TYPE = re.compile(rb"Lcom/google/(?:firebase|android/gms|android/play|android/datatransport)/[\w$/-]+;")
+COMPONENT = re.compile(rb"com\.google\.(?:firebase|android\.gms|android\.play|android\.datatransport)\.[\w$.]+")
 FILES = re.compile(r"(?i)(?:^|/)(?:firebase|play-services|transport-)[^/]*\.properties$")
 
 
@@ -39,9 +39,10 @@ args = parser.parse_args()
 failed = False
 for package in args.packages:
     names = found(package)
-    if bool(names) != args.play:
+    missing = [what for what, part in (("Firebase", "firebase"), ("In-App Updates", "play")) if not any(re.search(rf"[./]{part}[./]", n) for n in names)]
+    if missing if args.play else names:
         failed = True
-        print(f"{package}: " + (f"{len(names)} names of Firebase or Google Play services, such as {', '.join(names[:5])}" if names else "Firebase is missing"), file=sys.stderr)
+        print(f"{package}: " + (f"{' and '.join(missing)} missing" if args.play else f"{len(names)} names of Firebase or Google Play services, such as {', '.join(names[:5])}"), file=sys.stderr)
     else:
-        print(f"ok: {package}: {f'{len(names)} names of Firebase' if names else 'no Firebase or Google Play services'}")
+        print(f"ok: {package}: {f'{len(names)} names of Firebase and Google Play services' if names else 'no Firebase or Google Play services'}")
 sys.exit(failed)

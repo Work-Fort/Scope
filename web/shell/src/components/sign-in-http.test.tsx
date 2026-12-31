@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import SignInForm from './sign-in-form';
+import { leave, loadForts } from '../lib/forts';
 import type { StartFortLoginResponse } from '../lib/mobile';
 import { enterNative, leaveNative } from '../lib/native.fixture';
 
@@ -50,6 +51,7 @@ afterEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('signing in to an HTTP Fort in an app', () => {
@@ -222,5 +224,79 @@ describe('signing in on the page of a self-hosted Fort', () => {
   it.each(['https://fort.example.com/', 'http://localhost:16100/', 'http://127.0.0.1:16100/', 'http://[::1]:16100/'])('does not warn on %s', async (url) => {
     await open(url);
     expect(warning()).toBeNull();
+  });
+});
+
+describe('signing in on an HTTPS page whose provider may be on plain HTTP', () => {
+  const HTTP_AUTH = 'http://id.lan/authorize?state=s';
+
+  /** The page at `url`, signed in to at `authUrl`. jsdom goes to no other origin: `went` has where it was sent. */
+  const signIn = async (authUrl: string, { url = 'https://fort.example.com/', pylon = 'https://fort.example.com' } = {}) => {
+    jsdom.reconfigure({ url });
+    const went = vi.spyOn(leave, 'to').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith('/api/sign-in')) return Response.json({ oidc: true, password: false });
+      if (path.endsWith('/api/sign-in/start')) return Response.json({ auth_url: authUrl });
+      if (path.endsWith('/api/forts')) return Response.json([{ name: 'default', pylon }]);
+      return Response.json({});
+    }));
+    const listed = await loadForts();
+    mount();
+    await vi.waitFor(() => expect(go()).not.toBeNull());
+    click(go());
+    return { went, listed };
+  };
+  const go = () => document.querySelector('[data-action="browser-sign-in"]') as (HTMLElement & { disabled?: boolean }) | null;
+  const warned = () => vi.waitFor(() => expect(warning()).not.toBeNull());
+
+  it('warns before it goes to a provider on plain HTTP, and stays when the user cancels', async () => {
+    const { went } = await signIn(HTTP_AUTH);
+    await warned();
+    expect(warning()!.querySelector('void-banner-title')!.textContent).toBe('Unencrypted sign-in page');
+    expect(warning()!.querySelector('void-banner-description')!.textContent).toBe(
+      "Your Fort's sign-in page (http://id.lan) uses HTTP without encryption.",
+    );
+    await settle();
+    expect(went).not.toHaveBeenCalled();
+    expect(go()!.disabled).toBe(false);
+
+    click(button('Cancel'));
+    await vi.waitFor(() => expect(warning()).toBeNull());
+    await settle();
+    expect(went).not.toHaveBeenCalled();
+
+    // It asks again next time.
+    click(go());
+    await warned();
+    expect(went).not.toHaveBeenCalled();
+  });
+
+  it('goes to the provider on plain HTTP once the user proceeds', async () => {
+    const { went } = await signIn(HTTP_AUTH);
+    await warned();
+    click(button('Continue over HTTP'));
+    await vi.waitFor(() => expect(went.mock.calls).toEqual([[HTTP_AUTH]]));
+  });
+
+  it("does not warn about the server's own HTTP way to the Fort", async () => {
+    const pylon = 'http://pylon.internal:16100';
+    const { went, listed } = await signIn(AUTH, { pylon });
+    expect(listed).toEqual([expect.objectContaining({ name: 'default', pylon })]);
+    await vi.waitFor(() => expect(went.mock.calls).toEqual([[AUTH]]));
+    expect(warning()).toBeNull();
+  });
+
+  it.each(['http://127.0.0.1:16100/authorize', 'http://localhost:16100/authorize', 'http://[::1]:16100/authorize'])('goes straight to %s on this device', async (authUrl) => {
+    const { went } = await signIn(authUrl);
+    await vi.waitFor(() => expect(went.mock.calls).toEqual([[authUrl]]));
+    expect(warning()).toBeNull();
+  });
+
+  it('does not warn twice when the page is on plain HTTP itself', async () => {
+    const { went } = await signIn(HTTP_AUTH, { url: 'http://fort.lan/' });
+    await vi.waitFor(() => expect(went.mock.calls).toEqual([[HTTP_AUTH]]));
+    expect(document.querySelectorAll('void-banner[color="warning"]')).toHaveLength(1);
+    expect(warning()!.textContent).toContain('Unencrypted connection');
   });
 });
