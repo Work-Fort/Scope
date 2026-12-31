@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -49,6 +50,20 @@ func TestDownloadLinkFollowsTheFort(t *testing.T) {
 		{"unknown address", domain.Fort{}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			s.Lookup = func(_ context.Context, name string) (domain.Fort, error) {
+				if name != "my fort" {
+					return domain.Fort{}, errors.New("no such fort")
+				}
+				return c.fort, nil
+			}
+			if got := s.PlainHTTPFile(context.Background(), "/forts/my%20fort/api/sharkfin/f"); got != c.http {
+				t.Errorf("its files on plain http: %v", got)
+			}
+			for _, path := range []string{"/forts/other/api/sharkfin/f", "/api/my%20fort/f", "http://elsewhere.example/forts/my%20fort/f", "", "%"} {
+				if s.PlainHTTPFile(context.Background(), path) {
+					t.Errorf("plain http for %q", path)
+				}
+			}
 			s.Proxy = redirecting{to: secure}
 			if got := link(c.fort, "/f"); got != secure {
 				t.Errorf("https storage: %q", got)

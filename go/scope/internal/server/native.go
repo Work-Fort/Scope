@@ -131,13 +131,27 @@ func (s *Server) direct(ctx context.Context, fort, raw string) (string, error) {
 	if err != nil || u.Host == "" || u.User != nil {
 		return "", errNoDirectLink
 	}
-	if u.Scheme == "http" {
-		if f, err := s.Lookup(ctx, fort); err == nil && f.PlainHTTP() {
-			return raw, nil
-		}
+	if u.Scheme == "https" || u.Scheme == "http" && s.plainHTTP(ctx, fort) {
+		return raw, nil
 	}
-	if u.Scheme != "https" {
-		return "", errNoDirectLink
+	return "", errNoDirectLink
+}
+
+func (s *Server) plainHTTP(ctx context.Context, fort string) bool {
+	f, err := s.Lookup(ctx, fort)
+	return err == nil && f.PlainHTTP()
+}
+
+// PlainHTTPFile says whether the file at path, below /forts/{fort}/, belongs to a fort
+// that is on plain http itself. Only such a file may come over plain http, also after a
+// redirect of the storage.
+func (s *Server) PlainHTTPFile(ctx context.Context, path string) bool {
+	u, err := url.Parse(path)
+	if err != nil || u.Host != "" {
+		return false
 	}
-	return raw, nil
+	rest, ok := strings.CutPrefix(u.EscapedPath(), "/forts/")
+	raw, _, _ := strings.Cut(rest, "/")
+	fort, err := url.PathUnescape(raw)
+	return ok && err == nil && s.plainHTTP(ctx, fort)
 }

@@ -243,6 +243,9 @@ func TestDownloadLink(t *testing.T) {
 	if err != nil || got != f.URL+"/sf/media/a/b?exp=1&sig=abc" {
 		t.Errorf("a signed file of a fort on plain HTTP: %q %v", got, err)
 	}
+	if !a.PlainHTTPFile(ctx, "/forts/default/api/sharkfin/media/a/b?exp=1&sig=abc") || a.PlainHTTPFile(ctx, "/forts/other/api/sharkfin/f") {
+		t.Error("plain HTTP is for the files of a fort on plain HTTP")
+	}
 	for _, path := range []string{
 		"/forts/default/api/sharkfin/api/v1/messages", // no redirect: Go doesn't pass files on
 		"/forts/default/api/auth/x", "/forts/default/api/unknown/x", "/forts/default/api/sharkfin/../x",
