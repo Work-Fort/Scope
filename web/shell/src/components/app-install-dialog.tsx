@@ -10,6 +10,7 @@ import {
   type DeployInputs,
   type FortOidcContext,
 } from '../lib/app-deploy';
+import type { CatalogSource } from '../lib/catalog-sources';
 import { voidOn } from '../lib/void-events';
 import AppIcon from './app-icon';
 import { shellStorage } from '../lib/shell-storage';
@@ -17,6 +18,8 @@ import { shellStorage } from '../lib/shell-storage';
 interface Props {
   fort: string;
   app: CatalogApp;
+  /** The fort's source that lists the app. */
+  source: CatalogSource;
   open: boolean;
   installed: boolean;
   /** False for a non-operator: the register step is hidden. */
@@ -103,7 +106,7 @@ const AppInstallDialog: Component<Props> = (props) => {
     setLaunching(true);
     setLaunchError('');
     try {
-      const { url } = await backend.launch(props.app, inputs());
+      const { url } = await backend.launch(props.app, inputs(), props.source.id);
       if (props.onLocalInstalled) await props.onLocalInstalled(props.app, url);
       else props.onRegister(props.app, url);
     } catch (e) {

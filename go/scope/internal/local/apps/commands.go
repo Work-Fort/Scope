@@ -156,6 +156,7 @@ func (s *Service) Invoke(ctx context.Context, command string, args json.RawMessa
 		var a struct {
 			Spec   *AppInstallSpec   `json:"spec"`
 			Inputs *AppInstallInputs `json:"inputs"`
+			Source string            `json:"source"`
 		}
 		if err := decodeArgs(args, &a); err != nil {
 			return nil, err
@@ -163,7 +164,7 @@ func (s *Service) Invoke(ctx context.Context, command string, args json.RawMessa
 		if a.Spec == nil || a.Inputs == nil {
 			return nil, errors.New("the app or its settings are missing")
 		}
-		return s.installApp(ctx, a.Spec, *a.Inputs)
+		return s.installApp(ctx, a.Spec, *a.Inputs, a.Source)
 	case "local_app_list":
 		if cfg, err := s.o.Paths.LoadConfig(); err != nil {
 			return nil, err
@@ -283,7 +284,8 @@ func (s *Service) oidcContext() (*OidcContext, error) {
 	return &c, nil
 }
 
-func (s *Service) installApp(ctx context.Context, spec *AppInstallSpec, inputs AppInstallInputs) (*InstallResult, error) {
+// installApp installs an app of the catalog source with the ID source.
+func (s *Service) installApp(ctx context.Context, spec *AppInstallSpec, inputs AppInstallInputs, source string) (*InstallResult, error) {
 	if err := validateSpec(spec); err != nil {
 		return nil, err
 	}
@@ -308,6 +310,9 @@ func (s *Service) installApp(ctx context.Context, spec *AppInstallSpec, inputs A
 		return nil, err
 	}
 	defer unlock()
+	if err := approvedSource(ctx, s.o.HTTP, pylon, token, source); err != nil {
+		return nil, err
+	}
 	m, err := s.manager(ctx)
 	if err != nil {
 		return nil, err

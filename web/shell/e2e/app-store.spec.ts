@@ -87,6 +87,10 @@ interface Fort {
   posts: { url: string; body: unknown }[];
   /** The catalog can't be reached. */
   offline?: boolean;
+  /** Pylon's list of app sources; a Pylon without it answers 404. */
+  sources?: { id: string; name: string; url: string }[];
+  /** The session's role; by default `admin` for an operator, else `user`. */
+  role?: string;
 }
 
 async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
@@ -119,8 +123,22 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
           },
         });
       }
-      if (path === '/session') return route.fulfill({ json: { authenticated: true, role: fort.operator ? 'admin' : 'user' } });
+      if (path === '/session') return route.fulfill({ json: { authenticated: true, role: fort.role ?? (fort.operator ? 'admin' : 'user') } });
       if (path === '/theme') return route.fulfill({ status: 204 });
+      if (fort.sources && path === '/catalog-sources') return route.fulfill({ json: { catalog_sources: fort.sources } });
+      if (fort.sources && path.startsWith('/admin/catalog-sources')) {
+        if (fort.role !== 'super_admin') return route.fulfill({ status: 403, json: { error: 'super_admin role required' } });
+        const id = path.split('/')[3];
+        const body = req.postDataJSON();
+        fort.posts.push({ url: `${req.method()} ${url.pathname}`, body });
+        if (req.method() === 'POST') {
+          fort.sources.push({ id: `src_${fort.sources.length}`, ...body });
+          return route.fulfill({ status: 201, json: fort.sources.at(-1) });
+        }
+        if (req.method() === 'PATCH') return route.fulfill({ json: Object.assign(fort.sources.find((x) => x.id === id)!, body) });
+        fort.sources = fort.sources.filter((x) => x.id !== id);
+        return route.fulfill({ status: 204 });
+      }
       if (path.startsWith('/admin/services')) {
         if (!fort.operator) return route.fulfill({ status: 403, json: { error: 'operator role required' } });
         if (path === '/admin/services/probe') {
@@ -449,7 +467,7 @@ for (const theme of ['dark', 'light'] as const) {
           expect(Math.abs(info.y - about.y)).toBeLessThanOrEqual(1);
           expect(button.x + button.width).toBeCloseTo(info.x + info.width, 0);
         }
-        await expect(view.locator('[data-info] .app-page__label')).toHaveText(['Version', 'Made by', 'License', 'Links', 'Tags']);
+        await expect(view.locator('[data-info] .app-page__label')).toHaveText(['Source', 'Version', 'Made by', 'License', 'Links', 'Tags']);
         await expect(view.locator('[data-info="links"] a')).toHaveText(['Code', 'Documentation']);
         await expect(view).not.toContainText('ghcr.io');
         await expect(view).not.toContainText('\u2014');
@@ -560,6 +578,130 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, `${theme}-store-settings-open`);
       await page.keyboard.press('Escape');
       await expect(count).toHaveText('5');
+    });
+
+    test('a super admin manages the sources of the fort', async ({ page }) => {
+      const COMPANY = 'https://apps.example.com/catalog.json';
+      const fort: Fort = {
+        operator: true,
+        role: 'super_admin',
+        apps: WORKFORT_APPS,
+        records: ['sharkfin', 'flow', 'hive', 'combine', 'nexus'].map((name, i) => ({ id: `svc_${i}`, name, url: `http://${name}.lan:8080`, label: name })),
+        posts: [],
+      };
+      await stub(page, fort, theme);
+      const catalog = { schema_version: 1, updated_at: '2026-12-18T06:20:00Z', apps: CATALOG_APPS };
+      await page.route(/^https?:\/\/apps\.example\.com\/catalog\.json$/, (r) => r.fulfill({ json: catalog, headers: { 'access-control-allow-origin': '*' } }));
+      for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+        fort.sources = [{ id: 'workfort-official', name: 'WorkFort', url: CATALOG }];
+        fort.posts = [];
+        const phone = width < 768;
+        await page.setViewportSize({ width, height });
+        await page.goto(`/forts/${FORT}/apps`);
+        await expect(page.locator('[data-view-link]')).toHaveText(['Catalog', 'Installed5', 'Hosted services', 'Sources']);
+        const nav = page.locator('.app-store void-nav-links');
+        if (phone) expect(await nav.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+        const current = page.locator('[data-view-link][aria-current="page"]');
+        await page.locator('[data-view-link="sources"]').click();
+        await expect(page).toHaveURL(/\/apps\?sources=$/);
+        await expect(current).toHaveText('Sources');
+        await expect(current).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('h1')).toHaveText('Sources');
+
+        await page.locator('[data-action="add-source"]').click();
+        const dialog = page.locator('[data-source-dialog]');
+        await dialog.locator('[data-source-field="name"] input').fill('Example company');
+        const address = dialog.locator('[data-source-field="url"] input');
+        await address.fill(COMPANY);
+        const title = dialog.locator('void-dialog-title');
+        await page.waitForTimeout(400); // the window's entrance
+        const before = (await title.boundingBox())!.y;
+        await address.fill(COMPANY.replace('https', 'http'));
+        await expect(dialog.locator('[data-source-unencrypted]')).toBeVisible();
+        // The window grows downwards: its top stays.
+        expect((await title.boundingBox())!.y).toBeCloseTo(before, 0);
+        const save = dialog.locator('[data-action="save-source"]');
+        await expect(save).toBeInViewport({ ratio: 1 });
+        if (phone) {
+          for (const control of [address, save, dialog.locator('[data-action="cancel-source"]')]) {
+            expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+          }
+        }
+        await shot(page, `${theme}-source-add-${width}`);
+        await address.fill(COMPANY);
+        await save.click();
+        await expect(dialog).toHaveCount(0);
+        const row = page.locator('[data-source="src_1"]');
+        await expect(row.locator('[data-source-count]')).toHaveText('3 apps');
+        await expect(page.locator('[data-source="workfort-official"] [data-source-count]')).toHaveText('8 apps');
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        expect(await page.locator('.app-store__main').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+        const menu = row.getByRole('button', { name: 'Actions for Example company' });
+        // The menu is as far from the right edge as the name is from the left one, and only one line separates two rows.
+        const [m, r, n] = [(await menu.boundingBox())!, (await row.boundingBox())!, (await row.locator('strong').boundingBox())!];
+        expect(r.x + r.width - m.x - m.width).toBeCloseTo(n.x - r.x, 0);
+        expect(await page.locator('.app-sources void-rows, .app-sources void-row').evaluateAll((els) =>
+          els.flatMap((el) => [getComputedStyle(el).borderTopWidth, getComputedStyle(el).borderBottomWidth]).filter((w) => w !== '0px').length)).toBe(1);
+        await shot(page, `${theme}-sources-${width}`);
+
+        await menu.click();
+        await expect(row.getByRole('menuitem')).toHaveText(['Edit', 'Refresh', 'Remove']);
+        await shot(page, `${theme}-sources-menu-${width}`);
+        await row.getByRole('menuitem', { name: 'Edit' }).click();
+        await expect(title).toHaveText('Edit source');
+        await dialog.locator('[data-source-field="name"] input').fill('Head office');
+        await page.keyboard.press('Enter');
+        await expect(row).toContainText('Head office');
+
+        await page.reload();
+        await expect(current).toHaveText('Sources');
+        await expect(current).toBeInViewport({ ratio: 1 });
+        await page.goBack();
+        await expect(page.locator('[data-catalog-app]')).toHaveCount(11);
+        await expect(current).toBeInViewport({ ratio: 1 });
+        await page.goForward();
+
+        await page.getByRole('button', { name: 'Actions for Head office' }).click();
+        await row.getByRole('menuitem', { name: 'Remove' }).click();
+        await expect(page.locator('[data-remove-source-dialog]')).toContainText('Remove Head office?');
+        await shot(page, `${theme}-source-remove-${width}`);
+        await page.locator('[data-action="confirm-remove-source"]').click();
+        await expect(row).toHaveCount(0);
+        const api = `/forts/${FORT}/api/admin/catalog-sources`;
+        expect(fort.posts).toEqual([
+          { url: `POST ${api}`, body: { name: 'Example company', url: COMPANY } },
+          { url: `PATCH ${api}/src_1`, body: { name: 'Head office' } },
+          { url: `DELETE ${api}/src_1`, body: null },
+        ]);
+
+        // A source that fails leads here, and an empty list stays empty.
+        fort.offline = true;
+        await page.goto(`/forts/${FORT}/apps`);
+        await expect(page.locator('[data-catalog-error]').getByRole('button')).toHaveText(['Retry', 'Sources']);
+        await shot(page, `${theme}-sources-failed-${width}`);
+        await page.locator('[data-catalog-error] [data-action="open-sources"]').click();
+        await expect(page.locator('[data-source-failed]')).toHaveText('Could not load');
+        fort.offline = false;
+        fort.sources = [];
+        await page.goto(`/forts/${FORT}/apps`);
+        await expect(page.locator('[data-no-sources]')).toBeVisible();
+        await expect(page.locator('[data-catalog-app]')).toHaveCount(0);
+      }
+    });
+
+    test('only super admins see Sources', async ({ page }) => {
+      const fort: Fort = { operator: true, role: 'admin', apps: WORKFORT_APPS, records: [], posts: [], offline: true, sources: [{ id: 'workfort-official', name: 'WorkFort', url: CATALOG }] };
+      await stub(page, fort, theme);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      for (const role of ['admin', 'user']) {
+        fort.role = role;
+        await page.goto(`/forts/${FORT}/apps?sources=`);
+        await expect(page.locator('[data-catalog-error]')).toContainText('Could not load WorkFort');
+        await expect(page.locator('[data-catalog-error]').getByRole('button')).toHaveText(['Retry']);
+        await expect(page.locator('[data-view-link]')).toHaveCount(3);
+        await expect(page.locator('[data-view="sources"], [data-action="add-source"]')).toHaveCount(0);
+      }
+      expect(fort.posts).toEqual([]);
     });
 
     test('mobile, empty catalog and non-operator', async ({ page }) => {

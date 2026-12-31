@@ -1,20 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CATALOG_TAGS_MAX,
-  CATALOG_URL_STORAGE_KEY,
   CatalogError,
   CatalogFetchError,
-  DEFAULT_CATALOG_URL,
   appTags,
   compareVersions,
   compatibilityIssues,
   fetchCatalog,
-  getCatalogUrl,
   isPinnedImage,
   parseCatalog,
   parseCatalogCommands,
   parseCatalogTags,
-  setCatalogUrl,
   tagPopularity,
 } from './app-catalog';
 import { exampleApp } from './app-catalog.fixture';
@@ -213,20 +209,6 @@ describe('versions', () => {
     ]);
     expect(compatibilityIssues(app, { scope: 'dev', voidableUi: undefined })).toEqual([]);
     expect(compatibilityIssues({}, { scope: '0.1.0', voidableUi: '0.1.0' })).toEqual([]);
-  });
-});
-
-describe('catalog URL', () => {
-  afterEach(() => localStorage.clear());
-
-  it('defaults, persists and resets', () => {
-    expect(getCatalogUrl()).toBe(DEFAULT_CATALOG_URL);
-    setCatalogUrl('https://apps.example.com/catalog.json');
-    expect(getCatalogUrl()).toBe('https://apps.example.com/catalog.json');
-    setCatalogUrl(DEFAULT_CATALOG_URL);
-    expect(localStorage.getItem(CATALOG_URL_STORAGE_KEY)).toBeNull();
-    localStorage.setItem(CATALOG_URL_STORAGE_KEY, 'file:///etc/passwd');
-    expect(getCatalogUrl()).toBe(DEFAULT_CATALOG_URL);
   });
 });
 

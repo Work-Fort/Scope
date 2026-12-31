@@ -111,6 +111,10 @@ func portOf(t *testing.T, rawURL string) uint16 {
 func TestAppCommands(t *testing.T) {
 	probes := 0
 	pylon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/catalog-sources" { // a Pylon without the list
+			answer(w, 404, `404 page not found`)
+			return
+		}
 		var body map[string]string
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.Method != "POST" || r.URL.Path != "/api/admin/services/probe" ||
 			r.Header.Get("Authorization") != "Bearer jwt-1" ||
@@ -166,11 +170,57 @@ func TestAppCommands(t *testing.T) {
 }
 
 func TestARefusedProbeEndsTheInstall(t *testing.T) {
-	pylon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answer(w, 403, `{}`) }))
+	pylon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/catalog-sources" {
+			answer(w, 404, `404 page not found`)
+			return
+		}
+		answer(w, 403, `{}`)
+	}))
 	defer pylon.Close()
 	a := newApp(t)
 	a.setUp(t, portOf(t, pylon.URL))
 	a.refused(t, "local_app_install", `{"spec": `+jsonOf(t, testSpec(t, false))+`, "inputs": {}}`, "sign in to Local WorkFort as an operator")
+}
+
+// TestInstallsOnlyFromApprovedSources: the installer asks Pylon itself, so a page
+// that still shows a removed source can't install from it.
+func TestInstallsOnlyFromApprovedSources(t *testing.T) {
+	status, sources := 200, `{"catalog_sources":[{"id":"src_1","name":"Company","url":"http://apps.lan/catalog.json"}]}`
+	probes := 0
+	pylon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer jwt-1" {
+			t.Errorf("%s without the user's token", r.URL)
+		}
+		if r.Method+" "+r.URL.Path == "GET /api/catalog-sources" {
+			answer(w, status, sources)
+			return
+		}
+		probes++
+		answer(w, 200, `{"connected": true, "status_code": 200}`)
+	}))
+	defer pylon.Close()
+	a := newApp(t)
+	a.setUp(t, portOf(t, pylon.URL))
+	install := func(source string) string {
+		return `{"spec": ` + jsonOf(t, testSpec(t, false)) + `, "inputs": {"env": {"SMTP_PASSWORD": "pa55word!"}}, "source": "` + source + `"}`
+	}
+	const refusal = "not in the Fort's list of app sources"
+	a.refused(t, "local_app_install", install("src_2"), refusal)
+	a.refused(t, "local_app_install", install(""), refusal)
+	approved := sources
+	sources = `{}` // an empty list approves nothing
+	a.refused(t, "local_app_install", install("src_1"), refusal)
+	status = 503
+	a.refused(t, "local_app_install", install("src_1"), "did not give its app sources")
+	if got := a.call(t, "local_app_list", `{}`); got != "[]" || probes != 0 {
+		t.Errorf("installed %s after %d probes", got, probes)
+	}
+	status, sources = 200, approved
+	a.call(t, "local_app_install", install("src_1"))
+	if probes == 0 {
+		t.Error("not installed from an approved source")
+	}
 }
 
 func TestGames(t *testing.T) {
