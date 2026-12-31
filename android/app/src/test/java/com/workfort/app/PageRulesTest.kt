@@ -12,6 +12,18 @@ class PageRulesTest {
     private val origin = "http://wf-0123.localhost:40001"
 
     @Test
+    fun `a preview loads in a frame only, and from its own origin only`() {
+        val preview = "http://pv-4567.localhost:40002"
+        assertTrue(PageRules.isPreviewFrame(preview, "$preview/a?b=1", mainFrame = false))
+        assertFalse(PageRules.isPreviewFrame(preview, "$preview/", mainFrame = true))
+        assertEquals(Action.Refuse, PageRules.navigation(origin, "$preview/"))
+        for (url in listOf("https://example.com/", "http://pv-4567.localhost:40003/", "http://pv-9999.localhost:40002/", "http://x@pv-4567.localhost:40002/", "")) {
+            assertFalse(url, PageRules.isPreviewFrame(preview, url, mainFrame = false))
+            assertFalse(url, PageRules.isPreviewFrame("", url, mainFrame = false))
+        }
+    }
+
+    @Test
     fun `the shell's own pages load, and files of services are saved`() {
         for (path in listOf("/", "/forts/default/chat", "/forts/default", "/forts/default/api/")) {
             assertEquals(path, Action.Load, PageRules.navigation(origin, origin + path))

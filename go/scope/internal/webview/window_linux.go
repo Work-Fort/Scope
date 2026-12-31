@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strings"
 	"unsafe"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
@@ -94,8 +95,12 @@ func (w *Window) open() error {
 	} else if dir != "" {
 		extensions = text(dir)
 	}
+	var preview, previewKey, previewScript *C.char
+	if o := w.Page.PreviewOrigin; w.Page.PreviewKey != "" {
+		preview, previewKey, previewScript = text(strings.TrimPrefix(o, "http://")), text(w.Page.PreviewKey), text(loopback.PreviewScript(o))
+	}
 	w.native.c = C.wf_open(C.uintptr_t(w.id), text(w.Title), w.look(), text(w.Page.Origin+"/"),
-		text(loopback.BootHeader), text(w.Page.Boot), text(w.startScript()), proxy, extensions)
+		text(loopback.BootHeader), text(w.Page.Boot), text(w.startScript()), proxy, extensions, preview, previewKey, previewScript)
 	return nil
 }
 
