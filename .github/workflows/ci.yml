@@ -6,6 +6,13 @@ on:
     branches: [master]
   pull_request:
 
+# A new push to a pull request cancels the run of the old commit. Each run on
+# master has a group of its own: in a shared group GitHub cancels a waiting run
+# when a newer one arrives, even with cancel-in-progress off.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   breaking-changes:
     name: Breaking-change authorization
@@ -246,6 +253,8 @@ jobs:
           cache-dependency-path: extensions/chrome/pnpm-lock.yaml
       - name: Typecheck, unit tests and build
         run: bash .mise/tasks/extension/test
+      - name: Test the upload to the Chrome Web Store
+        run: bash .mise/tasks/test-chrome-web-store
 
   web-shell:
     name: Shell typecheck, unit & real-browser tests

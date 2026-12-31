@@ -154,10 +154,7 @@ const Problem: Component<{ text: string }> = (props) => (
 const ReportDialog: Component<{ name: string; title: string; note?: string; report: Report; open: boolean; onClose: () => void }> = (props) => {
   let data: HTMLElementTagNameMap['void-collapsible'] | undefined;
   createEffect(() => props.open, (open) => {
-    if (!open) return;
-    if (data) data.open = false;
-    // Colours every <void-code> from now on; without it the text is plain.
-    void import('../lib/highlight').catch(() => {});
+    if (open && data) data.open = false;
   });
   return (
     <Portal>
@@ -352,7 +349,7 @@ export const FortNoticeSetup: Component<{ fort: string; onDone: () => void }> = 
   const saving = () => notices.updates.saving() || notices.usage.saving();
   createEffect(() => settled() && !usable(), (skip) => { if (skip) props.onDone(); });
   return (
-    <Show when={settled() && usable()} fallback={<FortLoading />}>
+    <Show when={settled() && usable()} fallback={<FortLoading fort={props.fort} />}>
       <div class="fort-notices fort-notices--setup" data-fort-notice-setup>
         <h1>Before you start</h1>
         <p>

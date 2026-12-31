@@ -55,19 +55,21 @@ const KnobSlider: Component<{ knob: Knob }> = (props) => {
   const send = (value: number, live: boolean) => setKnob(k.name, `${value}${unit}`, live);
   return (
     <div class="theme-settings__control">
-      <void-slider
-        aria-label={k.label}
-        data-knob={k.name}
-        prop:min={k.min ?? 0}
-        prop:max={k.max ?? 100}
-        prop:step={k.step ?? 1}
-        prop:disabled={isPill()}
-        prop:value={isPill() ? (k.max ?? 0) : raw()}
-        ref={[
-          voidOn('void-slider', 'void-input', (e) => send(e.detail.value, true)),
-          voidOn('void-slider', 'void-change', (e) => send(e.detail.value, false)),
-        ]}
-      />
+      <div class="theme-settings__slider">
+        <void-slider
+          aria-label={k.label}
+          data-knob={k.name}
+          prop:min={k.min ?? 0}
+          prop:max={k.max ?? 100}
+          prop:step={k.step ?? 1}
+          prop:disabled={isPill()}
+          prop:value={isPill() ? (k.max ?? 0) : raw()}
+          ref={[
+            voidOn('void-slider', 'void-input', (e) => send(e.detail.value, true)),
+            voidOn('void-slider', 'void-change', (e) => send(e.detail.value, false)),
+          ]}
+        />
+      </div>
       <output class="theme-settings__value" data-knob-value={k.name}>
         {isPill() ? PILL_LABEL : formatKnobValue(k, raw())}
       </output>

@@ -99,3 +99,71 @@ test('a push disconnect that is pending has a line and a button on the status pa
   await expect(banner).toHaveCount(0);
   await context.close();
 });
+
+// SCREENSHOT_DIR also saves each state.
+for (const scheme of ['light', 'dark'] as const) {
+  test(`Settings > About updates the app through Google Play (${scheme})`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 393, height: 851 }, colorScheme: scheme });
+    const page = await context.newPage();
+    const opened: unknown[] = [];
+    let update: Record<string, unknown> = { supported: true, available: false, downloaded: false };
+    await page.addInitScript(() => {
+      (window as any).__WORKFORT_HOST__ = {
+        version: 1, transport: 'loopback', platform: 'android', token: 'page-token-of-the-test', hourCycle: 'h23',
+        capabilities: [
+          'get_oidc_session', 'check_oidc_session', 'get_shell_preferences', 'set_shell_preferences',
+          'android_state', 'android_system_bars', 'android_back_intercept',
+          'android_store_update_check', 'android_store_update_open',
+        ],
+      };
+    });
+    const shell = new ShellHarness(page, 'web');
+    await shell.install();
+    await page.route('**/_host/invoke', async (route) => {
+      const { command, args } = route.request().postDataJSON();
+      if (command === 'get_shell_preferences') return route.fulfill({ json: { preferences: { 'wf-theme': scheme } } });
+      if (command === 'check_oidc_session') return route.fulfill({ json: { authenticated: true, identity: { role: 'user' } } });
+      if (command === 'android_state') {
+        return route.fulfill({
+          json: {
+            status: {}, notificationPreferences: {}, sudo: { open: 0, notices: 0 }, is24Hour: true, soundSources: {},
+            storeUpdatesSupported: true,
+          },
+        });
+      }
+      if (command === 'android_store_update_check') return route.fulfill({ json: update });
+      if (command === 'android_store_update_open') opened.push(args);
+      return route.fulfill({ json: null });
+    });
+    await page.goto(CHAT_PATH);
+    await shell.waitForShell();
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    await page.locator('void-dropdown-menu-item[value="settings"]').click();
+    await page.locator('void-tabs-trigger[value="about"]').click();
+
+    const section = page.locator('section[data-store-update]');
+    const shot = async (name: string) => {
+      const box = (await section.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(393);
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/play-${name}-${scheme}.png`, animations: 'disabled' });
+    };
+    await expect(section).toContainText('WorkFort is up to date');
+    await shot('current');
+    await section.getByText('Open in Google Play').click();
+    await expect.poll(() => opened).toEqual([{ listing: true }]);
+
+    update = { supported: true, available: true, downloaded: false, availableVersionCode: 46000 };
+    await section.getByText('Check for updates').click();
+    await expect(section).toContainText('Update available');
+    await shot('available');
+    await section.getByText('Update now').click();
+    await expect.poll(() => opened).toEqual([{ listing: true }, { listing: false }]);
+
+    // As StoreUpdate.kt sends it.
+    await page.evaluate((detail) => window.dispatchEvent(new CustomEvent('workfort:store-update', { detail })), { ...update, downloaded: true });
+    await expect(section).toContainText('Update ready');
+    await expect(section.getByText('Restart to update')).toBeVisible();
+    await shot('ready');
+    await context.close();
+  });
+}

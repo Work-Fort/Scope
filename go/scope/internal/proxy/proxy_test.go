@@ -63,6 +63,31 @@ func TestHeaders(t *testing.T) {
 	}
 }
 
+// A service learns what its signed media is for, and nothing else of the browser's.
+func TestSignedMediaHeaders(t *testing.T) {
+	for signed, want := range map[bool]string{true: "iframe", false: ""} {
+		var got http.Header
+		url := through(t, DefaultLimits, domain.ProxyTarget{SignedMedia: signed}, func(_ http.ResponseWriter, r *http.Request) { got = r.Header.Clone() })
+		r, _ := http.NewRequest("GET", url+"/media/a?exp=1&sig=x", nil)
+		for k, v := range map[string]string{"Authorization": "Bearer mine", "Cookie": "session=1", "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Ch-Ua": "x"} {
+			r.Header.Set(k, v)
+		}
+		resp, err := http.DefaultTransport.RoundTrip(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if got.Get("Sec-Fetch-Dest") != want {
+			t.Errorf("signed %v: Sec-Fetch-Dest %q, want %q", signed, got.Get("Sec-Fetch-Dest"), want)
+		}
+		for _, k := range []string{"Authorization", "Cookie", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Ch-Ua"} {
+			if got.Get(k) != "" {
+				t.Errorf("signed %v: %s reached the service", signed, k)
+			}
+		}
+	}
+}
+
 // TestUploadStreams: the backend reads the first bytes while the caller still
 // sends, and one that refuses early is heard.
 func TestUploadStreams(t *testing.T) {

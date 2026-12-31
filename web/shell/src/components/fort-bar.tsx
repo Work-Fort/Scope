@@ -3,6 +3,7 @@ import { Show, createSignal, onSettled, type Component } from 'solid-js';
 import { checkFort, fortLabel, fortState, forts, loadForts } from '../lib/forts';
 import { voidOn } from '../lib/void-events';
 import { onOpenSettingsRequest } from '../stores/settings-request';
+import FortButton from './fort-button';
 import FortList from './fort-list';
 import LeaveFortDialog from './leave-fort-dialog';
 import SettingsDialog, { type SettingsTab } from './settings-dialog';
@@ -40,20 +41,7 @@ const FortBar: Component<{ fort: string; onRetry: () => void }> = (props) => {
       <Show
         when={open()}
         fallback={
-          <button
-            type="button"
-            class="app-launcher__fort"
-            data-action="forts"
-            aria-label={`Fort: ${fortLabel(props.fort)}. Switch fort`}
-            ref={(el) => (button = el)}
-            onClick={() => setOpen(true)}
-          >
-            <span class="app-launcher__fort-kind">Fort</span>
-            <span class="app-launcher__fort-name">{fortLabel(props.fort)}</span>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="6 3.5 10.5 8 6 12.5" />
-            </svg>
-          </button>
+          <FortButton fort={props.fort} ref={(el) => (button = el)} onOpen={() => setOpen(true)} />
         }
       >
         <FortList current={props.fort} onBack={back} onDone={() => setOpen(false)} />

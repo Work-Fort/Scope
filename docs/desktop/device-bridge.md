@@ -25,15 +25,15 @@ bridge is not in the app: its USB side isn't written, and only the build tag
   WORKFORT_DEVICE_BRIDGE_LISTEN=172.17.0.1:15555 workfort
   ```
 
-  Then lend the phone to "Local containers" in the Lend dialog. A connection
-  doesn't say who it is from, so without that loan the listener answers nobody.
-  The loan lives in Scope only: it ends when its time is over or it is taken back,
+  Then, without a fort that has the phone, press **Share** on the phone's row in
+  Settings > General. A connection doesn't say who it is from, so until then the
+  listener answers nobody. This lives in Scope only: it ends with **Stop sharing**,
   when the phone is unplugged or leased by the fort, when the bridge is turned
   off, and when Scope quits. Serial ports are never on this listener.
 
   Inside the container: `adb connect 172.17.0.1:15555` (or
   `host.docker.internal:15555` / `host.containers.internal:15555`). Each TCP
-  connection gets the first phone lent this way that has no active stream. Use
+  connection gets the first phone shared this way that has no active stream. Use
   `127.0.0.1:<port>` for containers on the host network. The phone still asks
   to authorize the container's adb key the first time.
 
@@ -60,14 +60,14 @@ sequences (`testdata/lease_fence.json`, copied from
 ## Serial ports
 
 Attached serial ports are registered next to the phones, with the kind `serial`,
-and are lent the same way (`go/scope/cmd/scope-desktop/serialports.go`). A stream
+and are shared the same way (`go/scope/cmd/scope-desktop/serialports.go`). A stream
 is an RFC 2217 session (`go/scope/internal/serialbridge`): in the VM, for example
 pyserial's `rfc2217://<endpoint>`. The port is opened for Scope alone, for as long
 as the stream lasts.
 
 The serial is the adapter's own ID (vendor, product, serial number). An adapter
 without one, or with the same one as another, gets an ID for this session. Its row
-says so, it has no allow-list, and "Until I revoke it" isn't offered. Scope doesn't
+says so, and it has no allow-list. Scope doesn't
 offer to bind to the USB socket (`PhysicalPortID`) yet.
 
 On Linux the row names the program that has the port open, such as "screen (PID
@@ -76,7 +76,7 @@ can't open the port.
 
 ## Browsers
 
-Browsers have the kind `browser` and are lent like phones
+Browsers have the kind `browser` and are shared like phones
 (`go/scope/cmd/scope-desktop/browsers.go`). A stream speaks `workfort.scope.v1`
 (`browser_bridge.proto`) in binary Protobuf; in the VM, `scope-browser` is the other
 end. There are two sorts:
@@ -117,7 +117,9 @@ no application runs, it ends without writing anything, and the extension says so
 log goes to stderr.
 
 The application writes the manifests at each start when the release build names the
-extension (`-ldflags "-X main.extensionID=…"`). For another one, such as an unpacked
+extension (`-ldflags "-X main.extensionID=…"`). The build tasks take the ID from
+`CHROME_EXTENSION_ID`, and `go-packages.yml` from the repository variable of that name
+([chrome-web-store.md](../chrome-web-store.md)). For another one, such as an unpacked
 extension:
 
 ```sh
@@ -125,66 +127,38 @@ workfort -install-browser-host <extension ID>
 workfort -uninstall-browser-host
 ```
 
-## Lending a phone
+## Who can use a phone
 
 The person who shares a phone decides who may use it, without any Nexus
-capability. Each phone has a row in Settings > General and a submenu in the tray
-menu, with who has it and until when:
+capability. There is one standing list per phone: the agents and teams on it can
+use the phone whenever it is plugged in and shared, until they are removed.
 
-- **Lend to…** opens a dialog: an agent or a running job, and how long. From the
-  tray it opens in the window.
-- **Extend…** adds time to the current end, or takes the end away. The tray also
-  has "Extend by 1 Day", or whatever the default loan duration is. A loan without
-  an end has neither.
-- **Take back** ends the loan at once.
+Each phone has a row in Settings > General and a submenu in the tray menu, which
+say "Ready" or who is using it:
 
-The durations are "This session" (when unset), 30 minutes, 1 hour, 4 hours,
-1 day, "Custom" and "Until I revoke it". A custom one has no maximum. On the wire
-(`LeaseRemoteDeviceRequest`, `ExtendRemoteDeviceLeaseRequest`) a length is
-`ttl_sec`, or `expires_at` when an int32 can't hold it, and "This session" and
-"Until I revoke it" are both `until_revoked`: Nexus ends every lease when the
-tunnel, the VM's run or the job ends, and Scope doesn't lend again by itself
-afterwards. A request without a duration is never sent.
+- **Edit access…** opens "Who can use" the phone: search the agents and teams, add
+  or remove them, and save. Removing everyone leaves the phone to its owner. From
+  the tray it opens Settings. It is the same list as `hive devices grants` in a
+  terminal.
+- **Disconnect** is there while someone uses the phone, and ends that at once. It
+  doesn't change the list: remove the agent or team there to keep it from
+  connecting again.
 
-Settings > General > "Default loan duration" is what both dialogs start with and
-what the tray's quick extend adds (a day if the setting has no minutes). It has
-the choices above except "Custom" and is a synced preference
-(`defaultLoanMinutes` in the `scope` namespace: minutes, `session` or
-`until_revoked`; `web/shell/src/lib/loan-duration.ts`). The window hands it to the
-tray (`set_default_loan_minutes`), which keeps a copy in `desktop-prefs.json`.
+Hive's authorizer asks for this list when someone leases the phone from Nexus;
+without an authorizer Nexus allows every such request. A lease ends when the
+tunnel, the VM's run or the job ends.
 
-The lease calls are in `go/scope/internal/devicebridge/lending.go` (commands
-`lend_device`, `extend_device_loan`, `take_back_device`), for Settings and the
-tray alike. The new state comes back over the tunnel (`lease_updated`). The tray
-asks the window for a dialog, or to show an error, with
-`workfort://device-bridge-request`.
+The commands are in `go/scope/internal/devicebridge/lending.go`. Settings and the
+tray use `take_back_device`; the new state comes back over the tunnel
+(`lease_updated`). The tray has the window show an error with
+`workfort://device-bridge-request`. `lend_device` and `extend_device_loan`, which
+lease a device to one VM or job for a time, are still there, but nothing in the
+application calls them.
 
-Agents come from Hive and their VMs and the jobs from Nexus
-(`web/shell/src/lib/lending.ts`):
-
-- **Who is listed:** agents of the teams where the user has `agent:read` or
-  `agent:manage`. `GET /v1/agents` without a team needs that right for every
-  team, so for other users each team is asked on its own.
-- **Agents that are asleep** have no running VM. Lending wakes them first
-  (`agent:wake` or `agent:manage` on the team) and waits until the VM runs,
-  because Nexus also accepts a VM that is stopped, from which the phone can't be
-  reached. Users without the right see that they may not wake the agent.
-- **The loan ends early** when the VM stops, so also when the agent goes back to
-  sleep, and when the job ends.
-
-Nexus also lets others with `device:use` or `device:attach` lease a phone, if
-its authorizer allows it. Hive's authorizer asks for the owner's allow-list;
-without an authorizer Nexus allows every such request. Such a lease reads
-"Leased by", not "Lent to", and the owner can take it back too.
-
-## Allowing agents and teams
-
-A loan is for one agent or job and ends. The allow-list is for those that may use
-a phone on their own whenever it is shared. Under each phone in Settings >
-General, "Allowed agents & teams" names them, and **Allow access…** or **Edit
-access…** changes the list: search the agents and teams, add or remove them, and
-save. Removing everyone leaves the phone to its owner. It is the same list as
-`hive devices grants` in a terminal.
+The agents' names come from Hive (`web/shell/src/lib/lending.ts`): those of the
+teams where the user has `agent:read` or `agent:manage`. `GET /v1/agents` without a
+team needs that right for every team, so for other users each team is asked on its
+own.
 
 Hive keeps the list under the phone's kind and hardware serial
 (`/v1/me/devices/{kind}/{serial}/grants`), not Nexus's device ID, so it stays

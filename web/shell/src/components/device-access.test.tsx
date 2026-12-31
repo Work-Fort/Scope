@@ -32,7 +32,7 @@ describe('DeviceAccessRow', () => {
     return setActive;
   };
   const caption = () => document.querySelector('[data-device-access-caption]')!.textContent;
-  const dialog = () => document.querySelector('.lend-dialog');
+  const dialog = () => document.querySelector('.device-dialog');
   const button = (name: string, within: ParentNode = document) =>
     [...within.querySelectorAll('void-button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name) as
       (HTMLElement & { disabled: boolean }) | undefined;
@@ -92,7 +92,8 @@ describe('DeviceAccessRow', () => {
     setActive(true);
     await settle();
     expect(caption()).toMatch(/^None/);
-    expect(button('Allow access to Pixel 5')).toBeDefined();
+    expect(caption()).toBe('None. Only you can use this phone.');
+    expect(button('Edit access to Pixel 5')!.textContent!.trim()).toBe('Edit access…');
   });
 
   it('asks nothing of the fort before signing in', async () => {
@@ -105,6 +106,10 @@ describe('DeviceAccessRow', () => {
   it('adds an agent and a team found among thousands, and removes one', async () => {
     await mount();
     await press('Edit access to Pixel 5');
+    expect(dialog()!.querySelector('p')!.textContent).toBe(
+      'These agents and teams can use the phone whenever you plug it in and share it, until you remove them.',
+    );
+    // Those allowed before stay allowed.
     expect(keys('allowed')).toEqual(['agent:a1', 'team:t2']);
     expect(keys('results')).toHaveLength(5);
     expect(text('count')).toBe('Showing 5 of 1,500 agents. Search to find the others.');

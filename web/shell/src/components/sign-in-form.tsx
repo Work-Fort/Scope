@@ -16,8 +16,8 @@ import {
   startOidcLogin,
 } from '../lib/mobile';
 import { fetchSignInMethods, startBrowserSignIn, takeSignInProblem, type SignInMethods } from '../lib/browser-sign-in';
-import { forts, loadForts } from '../lib/forts';
-import { UNENCRYPTED_TEXT, UNENCRYPTED_TITLE, fortUnencrypted } from '../lib/unencrypted-fort';
+import { forts, leave, loadForts } from '../lib/forts';
+import { UNENCRYPTED_TEXT, UNENCRYPTED_TITLE, fortUnencrypted, isUnencrypted } from '../lib/unencrypted-fort';
 import { voidOn } from '../lib/void-events';
 import { CloudAccountDeletionNote } from './cloud-account-deletion';
 
@@ -62,6 +62,9 @@ const SignInForm: Component<SignInFormProps> = (props) => {
 
   // Browser: what this fort offers. null while asking, 'unknown' when it didn't answer.
   const [methods, setMethods] = createSignal<SignInMethods | 'unknown' | null>(null);
+
+  /** Browser: the provider's page on plain HTTP that waits for the user's word, or "". */
+  const [httpProvider, setHttpProvider] = createSignal('');
 
   const [error, setError] = createSignal(isNativeApp() ? '' : takeSignInProblem());
   const [loading, setLoading] = createSignal(false);
@@ -167,14 +170,28 @@ const SignInForm: Component<SignInFormProps> = (props) => {
 
   async function handleBrowserSignIn() {
     setError('');
+    setHttpProvider('');
     setLoading(true);
     try {
-      window.location.assign(await startBrowserSignIn(props.fort));
+      const url = await startBrowserSignIn(props.fort);
+      // A page that is on plain HTTP itself already says so.
+      if (!fortUnencrypted(undefined) && isUnencrypted(url)) {
+        setHttpProvider(url);
+        setLoading(false);
+        return;
+      }
+      leave.to(url);
       // Stays busy: the page is about to go.
     } catch {
       setLoading(false);
       setError("Couldn't open your Fort's sign-in page. Try again.");
     }
+  }
+
+  function continueOverHttp(url: string) {
+    setHttpProvider('');
+    setLoading(true);
+    leave.to(url);
   }
 
   onSettled(() => {
@@ -413,6 +430,36 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 <p style="margin: 0; font-size: var(--void-text-sm); color: var(--void-color-text-secondary);">
                   You continue on your Fort's sign-in page, with a passkey or any other method it offers.
                 </p>
+                <Show when={httpProvider()}>
+                  {(url) => (
+                    <void-banner
+                      color="warning"
+                      data-http-provider
+                      style="margin-top: var(--void-space-sm); flex-direction: column; align-items: flex-start;"
+                    >
+                      <void-banner-title>Unencrypted sign-in page</void-banner-title>
+                      <void-banner-description>
+                        {`Your Fort's sign-in page (${new URL(url()).origin}) uses HTTP without encryption.`}
+                      </void-banner-description>
+                      <void-banner-actions style="margin-inline-start: 0;">
+                        <void-button
+                          size="sm"
+                          variant="outline"
+                          ref={voidOn('void-button', 'void-click', () => continueOverHttp(url()))}
+                        >
+                          Continue over HTTP
+                        </void-button>
+                        <void-button
+                          size="sm"
+                          variant="ghost"
+                          ref={voidOn('void-button', 'void-click', () => setHttpProvider(''))}
+                        >
+                          Cancel
+                        </void-button>
+                      </void-banner-actions>
+                    </void-banner>
+                  )}
+                </Show>
               </div>
             </Show>
             <Show when={offers('oidc') && offers('password')}>

@@ -7,6 +7,7 @@ import { answerRead, BASE, FORT, serviceEntry } from './fixture';
 import { policyBase } from './api';
 import { mount, unmount } from './embed';
 
+const BROKEN = "This Fort's UI could not be displayed.";
 let el: HTMLElement;
 beforeEach(() => { el = document.createElement('div'); document.body.append(el); shared.forgetSharedUI(); });
 afterEach(() => { unmount(el); el.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -26,13 +27,13 @@ describe('the adapter for apps', () => {
   };
   const later = () => {
     let [give, fail] = [(_: shared.SharedAccess) => {}, (_: Error) => {}];
-    return { promise: new Promise<shared.SharedAccess>((r, j) => { [give, fail] = [r, j]; }), give: (m: AccessModule) => give({ module: m, from: 'delivered' }), fail: (e: Error) => fail(e) };
+    return { promise: new Promise<shared.SharedAccess>((r, j) => { [give, fail] = [r, j]; }), give: (m: AccessModule) => give({ module: m, from: 'delivered', skew: null }), fail: (e: Error) => fail(e) };
   };
   const settle = async () => { await new Promise((r) => setTimeout(r, 20)); flush(); };
 
   it('shows the fort’s editor, and removes it', async () => {
     const { log, module } = fake();
-    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered', skew: null });
     mount(el, { fort: 'home', service: 'archive' });
     await says('the editor');
     expect(el.textContent).toBe('the editor');
@@ -77,7 +78,7 @@ describe('the adapter for apps', () => {
   });
   it('keeps the page from reloading while there are unsaved changes', async () => {
     const { module, busy } = fake();
-    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered', skew: null });
     mount(el, { fort: 'home', service: 'archive' });
     await says('the editor');
     expect(hasPendingWork()).toBe(false);
@@ -88,7 +89,7 @@ describe('the adapter for apps', () => {
   });
   it('also does so for a draft that outlives the page, until that is back and done', async () => {
     const { module, busy } = fake();
-    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered', skew: null });
     mount(el, { fort: 'home', service: 'archive' });
     await says('the editor');
     busy(true);
@@ -107,7 +108,7 @@ describe('the adapter for apps', () => {
   it('keeps doing so when that page fails to come back, until the draft is discarded', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { module, busy } = fake();
-    const load = vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered' });
+    const load = vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered', skew: null });
     const open = () => mount(el, { fort: 'home', service: 'archive' });
     open();
     await says('the editor');
@@ -121,10 +122,10 @@ describe('the adapter for apps', () => {
     expect(hasPendingWork()).toBe(true);
     let given: AccessProps;
     load.mockResolvedValueOnce({
-      module: { mount: (_, props) => { given = props; throw new Error('broken'); }, unmount: () => given.onBusyChange?.(false) }, from: 'delivered',
+      module: { mount: (_, props) => { given = props; throw new Error('broken'); }, unmount: () => given.onBusyChange?.(false) }, from: 'delivered', skew: null,
     });
     retry();
-    await says('didn’t start');
+    await says(BROKEN);
     expect(hasPendingWork()).toBe(true);
     unmount(el);
     expect(hasPendingWork()).toBe(true);
@@ -150,7 +151,7 @@ describe('the adapter for apps', () => {
   });
   it('says what is wrong with the fort’s build, never shows another, and tries again', async () => {
     const { module } = fake();
-    vi.spyOn(shared, 'sharedAccess').mockRejectedValueOnce(new shared.SharedUIError('scope-too-old')).mockResolvedValueOnce({ module, from: 'delivered' });
+    vi.spyOn(shared, 'sharedAccess').mockRejectedValueOnce(new shared.SharedUIError('scope-too-old')).mockResolvedValueOnce({ module, from: 'delivered', skew: null });
     mount(el, { fort: 'home', service: 'archive' });
     await says('Update the application.');
     expect(el.querySelector('.access-editor')).toBeNull();
@@ -160,9 +161,56 @@ describe('the adapter for apps', () => {
   });
   it('shows a build that fails to start as an error', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module: { mount: () => { throw new Error('broken'); }, unmount: () => {} }, from: 'delivered' });
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module: { mount: () => { throw new Error('broken'); }, unmount: () => {} }, from: 'delivered', skew: null });
     mount(el, { fort: 'home', service: 'archive' });
-    await says('didn’t start');
+    await says(BROKEN);
+  });
+  it.each([
+    ['fort-too-old', 'This Fort uses an older UI version. Some controls may look unusual until the Fort is updated.'],
+    ['scope-too-old', 'This Fort uses a newer UI version. Some controls may look unusual until the WorkFort application is updated.'],
+    ['unknown', 'This Fort did not report a matching UI version. Some controls may look unusual.'],
+  ] as const)('SharedUILoadsWithWarningOnVoidableSkew: %s', async (skew, text) => {
+    const { log, module } = fake();
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered', skew });
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('the editor');
+    const banner = el.querySelector('void-banner[data-voidable-skew]')!;
+    expect(banner.getAttribute('color')).toBe('warning');
+    expect(banner.querySelector('void-banner-title')!.textContent).toBe('UI version mismatch');
+    expect(banner.querySelector('void-banner-description')!.textContent).toBe(text);
+    // Above the editor, which is there without anything to confirm first.
+    const editor = [...el.querySelectorAll('div')].find((d) => d.textContent === 'the editor')!;
+    expect(banner.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(el.querySelector('void-button')).toBeNull();
+    expect(log).toEqual(['mount home/archive']);
+  });
+  it('SharedUIFallsBackWhenSkewedBundleThrows: shows an error, leaves nothing behind, and can be tried again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const broken: AccessModule = {
+      mount: (at) => { at.textContent = 'half an editor'; throw new Error('broken'); },
+      unmount: () => { throw new Error('broken as well'); },
+    };
+    const { module } = fake();
+    vi.spyOn(shared, 'sharedAccess')
+      .mockResolvedValueOnce({ module: broken, from: 'delivered', skew: 'fort-too-old' })
+      .mockResolvedValue({ module, from: 'delivered', skew: 'fort-too-old' });
+    mount(el, { fort: 'home', service: 'archive' });
+    await says(BROKEN);
+    expect(el.textContent).not.toContain('half an editor');
+    expect(el.querySelector('[data-voidable-skew]')).toBeNull();
+    retry();
+    await says('the editor');
+    expect(el.textContent).not.toContain(BROKEN);
+    expect(el.querySelector('[data-voidable-skew]')).not.toBeNull();
+  });
+  it('SharedUIFallsBackWhenSkewedBundleThrows: also when it can’t be removed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const module: AccessModule = { mount: (at) => { at.textContent = 'the editor'; }, unmount: () => { throw new Error('broken'); } };
+    vi.spyOn(shared, 'sharedAccess').mockResolvedValue({ module, from: 'delivered', skew: 'unknown' });
+    mount(el, { fort: 'home', service: 'archive' });
+    await says('the editor');
+    expect(() => unmount(el)).not.toThrow();
+    expect(el.childNodes).toHaveLength(0);
   });
 });
 

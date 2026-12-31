@@ -15,8 +15,6 @@
 .access-mock .strong { font-weight: 600; }
 .access-mock .stack { display: flex; flex-direction: column; gap: var(--void-space-4); }
 .access-mock .stack > * { min-inline-size: 0; }
-/* What someone may use, and where, is never cut off: both lines wrap. */
-.access-mock void-identity > void-row-text > * { white-space: normal; overflow-wrap: anywhere; }
 .access-mock .between { display: flex; align-items: center; justify-content: space-between; gap: var(--void-space-3); }
 .access-mock .source { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--void-space-2); }
 .access-mock .sr-only {
@@ -39,7 +37,6 @@
 .mock-page > * { flex: none; }
 .mock-page > .change-bar { margin-block-start: auto; }
 .mock-page .stack > void-segmented-control { align-self: flex-start; }
-.mock-page void-tabs-content { padding-block-start: var(--void-space-5); }
 
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--void-space-3); }
 .filters void-input { flex: 1 1 16rem; max-inline-size: 26rem; }
@@ -54,8 +51,6 @@
 .reason-end { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--void-space-3); }
 
 /* Picker, checker, history, bundles */
-.picker-list :is(void-checkbox, void-radio), .bundle-services void-checkbox { align-items: flex-start; }
-.picker-list void-radio-group { gap: var(--void-space-4); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--void-space-4); }
 /* Positioned, so the hidden inputs of the checkboxes scroll with the list and not the dialog. */
 .picker-list { position: relative; display: flex; flex-direction: column; gap: var(--void-space-5); block-size: 20rem; overflow-y: auto; }
@@ -74,9 +69,6 @@
 .holder-picker, .scope-fields { display: flex; flex-direction: column; gap: var(--void-space-2); }
 .bundles { gap: var(--void-space-6) !important; }
 .bundles > void-field { max-inline-size: 20rem; }
-
-/* Long dialogs scroll; what they do stays in view. */
-.access-mock void-dialog-actions { position: sticky; inset-block-end: 0; z-index: 1; background: var(--void-color-bg-elevated); }
 
 .change-bar {
   position: sticky;

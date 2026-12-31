@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -55,12 +54,8 @@ type fakeBridge struct {
 
 func (b *fakeBridge) TrayStatus() BridgeStatus { return b.BridgeStatus }
 func (b *fakeBridge) SetEnabled(on bool) error { b.Enabled = on; return nil }
-func (b *fakeBridge) TakeBack(_ context.Context, id string) error {
-	b.calls = append(b.calls, "take back "+id)
-	return b.err
-}
-func (b *fakeBridge) Extend(_ context.Context, id string, by time.Duration) error {
-	b.calls = append(b.calls, fmt.Sprint("extend ", id, " ", by))
+func (b *fakeBridge) Disconnect(_ context.Context, id string) error {
+	b.calls = append(b.calls, "disconnect "+id)
 	return b.err
 }
 
@@ -184,7 +179,7 @@ func text(menu []Item, indent string) string {
 
 func TestMenu(t *testing.T) {
 	bridge := &BridgeStatus{}
-	s := menuState{bridge: bridge, loanMinutes: 1440}
+	s := menuState{bridge: bridge}
 	check := func(want string) {
 		t.Helper()
 		if got := text(s.menu(), ""); got != want {
@@ -203,30 +198,29 @@ Quit WorkFort
 `)
 	bridge.Enabled = true
 	bridge.Phones = []Phone{
-		{LocalID: "usb:A", Name: "Pixel 5", Label: "Pixel 5: lent to scope-lead until 14:30", Shared: true, Lent: true},
-		{LocalID: "usb:B", Label: "Pixel 5: not lent", Note: "busy", Shared: true},
+		{LocalID: "usb:A", Name: "Pixel 5", Label: "Pixel 5: in use by scope-lead", Shared: true, InUse: true},
+		{LocalID: "usb:B", Label: "Pixel 5: ready", Note: "busy", Shared: true},
 		{LocalID: "usb:C", Label: "Pixel 5: not shared"},
 		{LocalID: "usb:D", Label: "Pixel 6: not shared", Note: "unauthorized"},
-		{LocalID: "usb:E", Label: "Pixel 7: lent to scope-lead", Lent: true, Endless: true},
+		{LocalID: "usb:E", Label: "Pixel 7: in use by local containers", InUse: true},
 	}
 	s.visible, s.forts = true, []string{"home", "home"}
 	s.update, s.restart, s.sudo, s.sudoOpen = "v0.46.0", true, true, 2
 	check(`Hide WorkFort
 -
 [Fort: home · signed in]
-Pixel 5: lent to scope-lead until 14:30
-  Take Back
-  Extend by 1 Day
-  Extend…
-Pixel 5: not lent
+Pixel 5: in use by scope-lead
+  Edit access…
+  Disconnect
+Pixel 5: ready
   [busy]
-  Lend to…
+  Edit access…
 Pixel 5: not shared
   [Not connected to the fort]
 Pixel 6: not shared
   [unauthorized]
-Pixel 7: lent to scope-lead
-  Take Back
+Pixel 7: in use by local containers
+  Disconnect
 Turn Off Device Bridge
 -
 Update available (v0.46.0)…
@@ -250,10 +244,29 @@ Quit WorkFort
 `)
 }
 
+// Who may use a device is a standing choice: the tray lends nothing for a time.
+func TestTheTrayHasNoTimedLoans(t *testing.T) {
+	menu := text(menuState{bridge: &BridgeStatus{Enabled: true, Phones: []Phone{
+		{LocalID: "usb:A", Label: "Pixel 5: in use by scope-lead", Shared: true, InUse: true},
+		{LocalID: "usb:B", Label: "Pixel 8: ready", Shared: true},
+	}}}.menu(), "")
+	for _, gone := range []string{"Lend", "Extend", "Take Back", "until"} {
+		if strings.Contains(menu, gone) {
+			t.Errorf("%q is in the menu:\n%s", gone, menu)
+		}
+	}
+	if strings.Count(menu, "Edit access…") != 2 || strings.Count(menu, "Disconnect") != 1 {
+		t.Errorf("got:\n%s", menu)
+	}
+	if slices.Contains(Commands, "set_default_loan_minutes") {
+		t.Error("the page can still set a loan duration")
+	}
+}
+
 func TestAMenuOfTheSameShapeKeepsItsItems(t *testing.T) {
-	s := menuState{bridge: &BridgeStatus{Enabled: true, Phones: []Phone{{LocalID: "a", Shared: true, Lent: true}}}, loanMinutes: 30}
+	s := menuState{bridge: &BridgeStatus{Enabled: true, Phones: []Phone{{LocalID: "a", Shared: true, InUse: true}}}}
 	before := s.menu()
-	s.visible, s.loanMinutes, s.forts = true, 60, []string{"x"}
+	s.visible, s.forts = true, []string{"x"}
 	if !sameShape(before, s.menu()) {
 		t.Error("only texts changed")
 	}
@@ -269,10 +282,11 @@ func TestAMenuOfTheSameShapeKeepsItsItems(t *testing.T) {
 }
 
 func TestPhoneItemIDs(t *testing.T) {
-	if action, id, ok := parsePhoneItem("tray-phone:extend-default:usb:A:1"); !ok || action != phoneExtendDefault || id != "usb:A:1" {
+	if action, id, ok := parsePhoneItem("tray-phone:disconnect:usb:A:1"); !ok || action != phoneDisconnect || id != "usb:A:1" {
 		t.Error(action, id, ok)
 	}
-	for _, id := range []string{menuDeviceToggle, "tray-phone:sell:usb:A", "tray-phone::usb:A", "tray-phone:lend"} {
+	for _, id := range []string{menuDeviceToggle, "tray-phone:sell:usb:A", "tray-phone::usb:A", "tray-phone:access",
+		"tray-phone:lend:usb:A", "tray-phone:extend:usb:A", "tray-phone:extend-default:usb:A"} {
 		if _, _, ok := parsePhoneItem(id); ok {
 			t.Errorf("%q was taken", id)
 		}
@@ -281,26 +295,25 @@ func TestPhoneItemIDs(t *testing.T) {
 
 func TestMenuItemsAct(t *testing.T) {
 	r := newRig(t)
-	r.bridge.Phones = []Phone{{LocalID: "usb:A", Name: "Pixel 5", Shared: true, Lent: true}, {LocalID: "usb:B", Shared: true}}
+	r.bridge.Phones = []Phone{{LocalID: "usb:A", Name: "Pixel 5", Shared: true, InUse: true}, {LocalID: "usb:B", Shared: true}}
 	restarts, checks, sudos := 0, 0, 0
 	r.o.Restart = func() error { restarts++; return errors.New("gone") }
 	r.o.CheckBinary = func() { checks++ }
 	r.o.OpenSudo = func() { sudos++ }
-	for _, id := range []string{menuSettings, menuUpdate, "tray-phone:lend:usb:B", "tray-phone:extend:usb:A",
-		"tray-phone:take-back:usb:A", "tray-phone:extend-default:usb:A", "tray-phone:take-back:usb:B", "tray-phone:take-back:gone"} {
+	for _, id := range []string{menuSettings, menuUpdate, "tray-phone:access:usb:B",
+		"tray-phone:disconnect:usb:A", "tray-phone:disconnect:usb:B", "tray-phone:disconnect:gone"} {
 		r.selected(id)
 	}
 	r.bridge.err = errors.New("Nexus says no.")
-	r.selected("tray-phone:take-back:usb:A")
+	r.selected("tray-phone:disconnect:usb:A")
 	if want := []string{
 		openSettingsEvent + ` null`, openSettingsEvent + ` "about"`,
-		phoneRequestEvent + ` {"action":"lend","local_id":"usb:B"}`,
-		phoneRequestEvent + ` {"action":"extend","local_id":"usb:A"}`,
-		phoneRequestEvent + ` {"action":"failed","message":"Could not take back Pixel 5. Nexus says no."}`,
+		openSettingsEvent + ` null`, // Edit access…
+		phoneRequestEvent + ` {"action":"failed","message":"Could not disconnect Pixel 5. Nexus says no."}`,
 	}; !slices.Equal(r.events, want) {
 		t.Errorf("events: %q", r.events)
 	}
-	if want := []string{"take back usb:A", "extend usb:A 24h0m0s", "take back usb:A"}; !slices.Equal(r.bridge.calls, want) {
+	if want := []string{"disconnect usb:A", "disconnect usb:A"}; !slices.Equal(r.bridge.calls, want) {
 		t.Errorf("calls: %q", r.bridge.calls)
 	}
 	checks = 0
@@ -365,24 +378,20 @@ func TestPrefs(t *testing.T) {
 	r := newRig(t)
 	dir := r.o.ConfigDir
 	file := filepath.Join(dir, prefsFile)
-	if got := r.call(t, "set_default_loan_minutes", `{"minutes":7}`); got != "error: 7 minutes is not a loan duration" {
-		t.Error(got)
-	}
+	r.call(t, "desktop_prefs_set", `{"closeToTray":false}`)
 	if _, err := os.Stat(file); err == nil {
 		t.Error("nothing changed, but written")
 	}
-	r.call(t, "set_default_loan_minutes", `{"minutes":240}`)
 	r.call(t, "desktop_prefs_set", `{"closeToTray":true}`)
 	data, _ := os.ReadFile(file)
-	if string(data) != "{\n  \"close_to_tray\": true,\n  \"loan_minutes\": 240\n}" {
+	if string(data) != "{\n  \"close_to_tray\": true\n}" {
 		t.Errorf("%s", data)
 	}
 	for data, want := range map[string]Prefs{
-		`{"close_to_tray":true}`:                    {true, 1440}, // from before the setting
-		`{"close_to_tray":true,"loan_minutes":7}`:   {true, 1440},
-		`{"close_to_tray":false,"loan_minutes":30}`: {false, 30},
-		`not json`:              {false, 1440},
-		`{"close_to_tray":"x"}`: {false, 1440},
+		`{"close_to_tray":true}`:                   {true},
+		`{"close_to_tray":true,"loan_minutes":30}`: {true}, // from when loans had a duration
+		`not json`:              {false},
+		`{"close_to_tray":"x"}`: {false},
 	} {
 		os.WriteFile(file, []byte(data), 0o600)
 		if got := ReadPrefs(dir); got != want {

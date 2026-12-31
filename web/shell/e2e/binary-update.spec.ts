@@ -18,7 +18,7 @@ function mockBinaryUpdate(): void {
   });
 }
 
-const card = (page: Page) => page.locator('.shell-banners > void-banner');
+const card = (page: Page) => page.locator('.shell-banners void-alert');
 
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark'): Promise<void> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);

@@ -92,6 +92,8 @@
 .sudo-notice code {
   font-family: var(--void-font-mono, monospace);
   font-size: var(--void-text-sm);
+  /* JetBrains Mono draws some pairs as one sign, such as != and ->. */
+  font-variant-ligatures: none;
 }
 
 /* Every character in the order it was written, also right-to-left letters, and
@@ -249,8 +251,7 @@
   color: var(--void-color-error);
 }
 
-.sudo-header void-input {
-  display: block;
+.sudo-search {
   margin-top: var(--void-space-3, 0.75rem);
 }
 

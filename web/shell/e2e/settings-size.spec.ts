@@ -85,9 +85,10 @@ function expectSame(now: Boxes, before: Boxes, step: string): void {
   }
 }
 
+/** The shown tab's panel, which scrolls below the strip. */
 const body = (page: Page) =>
   dialog(page)
-    .locator('void-dialog-body')
+    .locator('void-tabs-content[active] > .settings-panel')
     .evaluate((el) => ({ top: el.scrollTop, room: el.scrollHeight - el.clientHeight, sideways: el.scrollWidth - el.clientWidth }));
 
 /** Every tab, there and back, leaves the dialog and the strip where they were. */
@@ -190,11 +191,11 @@ async function expectThemeScrolls(page: Page): Promise<void> {
   }
   expect(change.sameSize, 'the strip pictures have one size').toBe(true);
   expect(change.count, `the strip looks the same (${change.where})`).toBe(0);
-  // Flush: tucked 1px under the strip, never a gap.
+  // Flush with the top of the panel, never a gap that the rows show through.
+  const panel = (await dialog(page).locator('void-tabs-content[active] > .settings-panel').boundingBox())!;
   const toolbar = (await dialog(page).locator('.theme-settings__toolbar').boundingBox())!;
-  const gap = toolbar.y - (start.strip.y + start.strip.height);
-  expect(gap).toBeLessThanOrEqual(0);
-  expect(gap).toBeGreaterThanOrEqual(-1.5);
+  expect(panel.y).toBeGreaterThanOrEqual(start.strip.y + start.strip.height);
+  expect(Math.abs(toolbar.y - panel.y)).toBeLessThanOrEqual(1);
 
   // Nor past the sides of the strip and the bar, where a letter's edge sticks out
   // when the centred dialog lands on half a pixel. Rows that are one loud block,

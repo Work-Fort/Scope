@@ -2,6 +2,7 @@ import { render } from '@solidjs/web';
 import { installDesktopBridge } from './lib/desktop-bridge';
 import { installHostPage } from './lib/mobile';
 import { installSeal } from './lib/seal';
+import { loadHighlightWhenIdle } from './lib/highlight-idle';
 import { installHourCycle } from './lib/hour-cycle';
 import { installTheme } from './stores/theme-knobs';
 import { installNotificationsMuted } from './lib/notifications-muted';
@@ -52,4 +53,5 @@ if (import.meta.env.DEV) import('@voidable/ui/dev');
 // (no flash of the first service).
 void hydrateLastLocation().then(() => {
   render(() => <App />, document.getElementById('app')!);
+  loadHighlightWhenIdle();
 });

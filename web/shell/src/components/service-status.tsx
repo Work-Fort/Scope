@@ -98,7 +98,10 @@ const ServiceStatus: Component = () => {
                     <void-state color={svc.connected ? 'success' : 'error'}>{svc.connected ? 'Connected' : 'Disconnected'}</void-state>
                   </td>
                   <td>
-                    <void-state color={svc.ui ? 'success' : 'default'}>{svc.ui ? 'Available' : 'No UI'}</void-state>
+                    {/* `ui` only says that the service has one: it can't be opened while the service is away. */}
+                    <void-state color={svc.ui && svc.connected ? 'success' : 'default'}>
+                      {!svc.ui ? 'No UI' : svc.connected ? 'Available' : 'Unavailable'}
+                    </void-state>
                   </td>
                   <td data-protocol>{svc.base_url?.startsWith('https://') ? 'HTTPS' : 'HTTP'}</td>
                   <td><code>{svc.route}</code></td>

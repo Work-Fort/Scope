@@ -1,3 +1,5 @@
+@import './fonts.css';
+
 @layer base {
   /* Fixed: the type scale is in rem, so a root size that followed the text size
      setting would apply it twice (150% drew text at 225%). */
@@ -21,6 +23,11 @@
     color: var(--void-color-text);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Else the browser's own monospace font. */
+  code {
+    font-family: var(--void-font-mono);
   }
 
   #app {
@@ -72,85 +79,21 @@
   display: none;
 }
 
-.shell-banners > void-banner {
-  --_shell-banner-tint: color-mix(in srgb, var(--_void-tone) 12%, transparent);
-
+/* The stock alert's tint is translucent, so each one lies on a card of the page's
+   colour: the app below must not show through its text. */
+.shell-banner {
   box-sizing: border-box;
   width: 100%;
   max-width: 34rem;
   pointer-events: auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "title   close"
-    "desc    desc"
-    "actions actions";
-  align-items: start;
-  column-gap: var(--void-space-3, 0.75rem);
-  row-gap: var(--void-space-1, 0.25rem);
-  padding: var(--void-space-3, 0.75rem) var(--void-space-4, 1rem);
-  border: 1px solid var(--_void-tone-border);
-  border-inline-start: 4px solid var(--_void-tone);
-  border-radius: var(--void-radius-lg, 0.75rem);
-  /* Opaque: the card sits over app content, so the tint is laid on the page colour. */
-  background:
-    linear-gradient(var(--_shell-banner-tint), var(--_shell-banner-tint)),
-    var(--void-color-page, var(--void-color-bg-elevated));
-  box-shadow: var(--void-shadow-lg, 0 10px 30px rgba(0, 0, 0, 0.3));
+  border-radius: var(--void-radius-md);
+  background: var(--void-color-page, var(--void-color-bg));
+  box-shadow: var(--void-shadow-lg);
   overflow-wrap: anywhere;
 }
 
-/* Without a title the description takes the first row, beside the close button. */
-.shell-banners > void-banner.shell-banner--no-title {
-  grid-template-areas:
-    "desc    close"
-    "actions actions";
-}
-
-.shell-banners > void-banner > void-banner-title {
-  grid-area: title;
-  font-weight: var(--void-weight-semibold, 600);
-}
-
-.shell-banners > void-banner > void-banner-description {
-  grid-area: desc;
-  color: var(--void-color-text-secondary, var(--void-color-text));
-  font-size: var(--void-text-sm, 0.875rem);
-}
-
-.shell-banners > void-banner.shell-banner--no-title > void-banner-description {
-  color: var(--void-color-text);
-  font-size: inherit;
-}
-
-.shell-banners > void-banner > void-banner-actions {
-  grid-area: actions;
-  justify-self: end;
-  margin: var(--void-space-2, 0.5rem) 0 0;
-}
-
-.shell-banners > void-banner > void-banner-close {
-  grid-area: close;
-  margin: 0;
-}
-
-/* A critical alert's close part is its Dismiss button, in the last row, left of Open. */
-.shell-banners > void-banner.critical-alert {
-  grid-template-areas:
-    "title title"
-    "desc  desc"
-    "close actions";
-  column-gap: var(--void-space-2, 0.5rem);
-}
-
-.shell-banners > void-banner.critical-alert > void-banner-close {
-  justify-self: end;
-  margin-top: var(--void-space-2, 0.5rem);
-}
-
-/* Without Open, Dismiss takes the whole row. */
-.shell-banners > void-banner.critical-alert > void-banner-description + void-banner-close {
-  grid-column: 1 / -1;
+.shell-banner:empty {
+  display: none;
 }
 
 .critical-alert__more {
@@ -178,21 +121,6 @@ void-nav-bar {
   min-width: 0;
 }
 
-/* The top bar's own buttons (sidebar, bell, menu) keep a fill at rest; Voidable's
-   ghost buttons have none since 0.56.1. What the buttons open is not included. */
-.shell-nav > void-button[variant="ghost"],
-.shell-nav > * > :is(void-popover-trigger, void-dropdown-menu-trigger) > void-button[variant="ghost"] {
-  background: color-mix(in srgb, var(--void-color-accent) calc(6% + 2% * var(--void-scheme-dark)), transparent);
-
-  &:hover {
-    background: color-mix(in srgb, var(--void-color-accent) calc(10% + 1% * var(--void-scheme-dark)), transparent);
-  }
-
-  &:active {
-    background: color-mix(in srgb, var(--void-color-accent) 14%, transparent);
-  }
-}
-
 .shell-nav__brand {
   min-width: 0;
   overflow: hidden;
@@ -206,41 +134,25 @@ void-nav-bar {
 }
 
 /* --- Settings dialog --- */
-/* One size for every tab, so the tabs stay under the pointer: Voidable caps
-   the panel to the window (85dvh, and the width less a margin) and scrolls the
-   body. Wide enough for all the tabs, Local WorkFort included. */
-.settings::part(surface) {
-  block-size: 44rem;
-  max-inline-size: 44rem;
-}
-
-/* The scrollbar's room is kept on tabs that don't scroll, so the strip has one
-   width. The space above the strip belongs to the strip (below), which then
-   doesn't move when the body scrolls. */
-.settings void-dialog-body {
-  flex-grow: 1;
-  padding-block-start: 0;
-  scrollbar-gutter: stable;
-}
-
-/* In a very short window Voidable scrolls the whole panel, not the body. */
-@media (max-height: 20rem) {
-  .settings::part(surface) {
-    scrollbar-gutter: stable;
-  }
-
-  .settings void-dialog-body {
-    scrollbar-gutter: auto;
-  }
-}
-
-.settings void-rows {
+/* Every tab scrolls in a panel of one height below the tab strip, so the dialog
+   keeps its size and the tabs stay under the pointer. The panel leaves room in
+   Voidable's 85dvh cap for the title, the strip and the padding around them. */
+.settings {
   --void-rows-rule-edge: none;
 }
 
-.settings void-number-input {
-  inline-size: calc(6em + 5rem);
-  flex: none;
+.settings-panel {
+  box-sizing: border-box;
+  block-size: clamp(
+    8rem,
+    85dvh - var(--void-control-height-lg) - var(--void-control-height) - 2 * var(--void-container-padding) - 3rem,
+    34rem
+  );
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  /* Out to the dialog's edge, so that no focus ring is cut off. */
+  margin-inline: calc(-1 * var(--void-container-padding));
+  padding-inline: var(--void-container-padding);
 }
 
 /* --- Settings > About --- */
@@ -287,7 +199,6 @@ void-nav-bar {
 }
 
 @media (max-width: 40rem) {
-  .device-bridge__duration,
   .device-bridge__phone {
     flex-wrap: wrap;
   }
@@ -300,77 +211,39 @@ void-nav-bar {
   color: var(--void-color-text-muted);
 }
 
-/* --- Lending a shared phone --- */
-.lend-dialog__custom {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--void-space-2);
-}
-
-.lend-dialog__stack {
+/* --- Dialogs about a shared device --- */
+.device-dialog__stack {
   display: flex;
   flex-direction: column;
   gap: var(--void-space-4);
 }
 
-.lend-dialog__stack > * {
+.device-dialog__stack > * {
   min-inline-size: 0;
 }
 
-.lend-dialog void-segmented-control {
+.device-dialog void-segmented-control {
   align-self: flex-start;
-  max-inline-size: 100%;
 }
 
-.lend-dialog p {
+.device-dialog p {
   margin: 0;
 }
 
-.lend-dialog__quiet {
+.device-dialog__quiet {
   color: var(--void-color-text-secondary);
   font-size: var(--void-text-sm);
 }
 
-.lend-dialog__label {
+.device-dialog__label {
   font-size: var(--void-text-sm);
   font-weight: var(--void-weight-semibold);
 }
 
-.lend-dialog__group {
+.device-dialog__group {
   display: flex;
   flex-direction: column;
   gap: var(--void-space-2);
-}
-
-/* Room for the five results, so that the dialog keeps its size while searching.
-   In a low window the results scroll, so that the duration below stays in view:
-   the dialog is at most 85vh high, and the rest of it takes up to 27rem. */
-.lend-dialog__results {
-  min-block-size: min(17rem, max(8rem, 85vh - 25rem));
-}
-
-.lend-dialog void-radio-group {
-  flex-wrap: nowrap;
-  gap: var(--void-space-3);
-  max-block-size: max(6rem, 85vh - 27rem);
-  overflow-y: auto;
-  /* Room for the focus ring, which scrolling would cut off. */
-  margin: -4px;
-  padding: 4px;
-}
-
-.lend-dialog void-radio {
-  flex-shrink: 0;
-  align-items: flex-start;
-}
-
-.lend-dialog__target {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 2px;
-  min-inline-size: 0;
-  overflow-wrap: anywhere;
 }
 
 /* --- Who may use a shared phone --- */
@@ -436,6 +309,11 @@ void-nav-bar {
   justify-content: flex-end;
   gap: var(--void-space-xs);
   min-inline-size: 0;
+}
+
+/* The command is text to read and select: keep it well clear of the button's border. */
+.about-settings__update-command {
+  gap: var(--void-space-xs) var(--void-space-lg);
 }
 
 /* --- Settings > Forts: the open fort's updates and usage, and the same switches after the first account is made --- */
@@ -618,10 +496,31 @@ void-nav-bar {
 }
 
 .app-launcher {
-  width: min(304px, calc(100vw - 2 * var(--void-space-md)));
+  --launcher-pad: 24px;
+  width: min(600px, calc(100vw - 2 * var(--void-space-md)));
+  max-width: none;
   padding: 0;
   text-align: left;
   overflow: hidden;
+}
+
+/* The apps scroll between the fort and the buttons, which stay in view. */
+.app-launcher__menu {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
+}
+
+.app-launcher__menu > * {
+  flex-shrink: 0;
+}
+
+.app-launcher__menu > .app-launcher__body {
+  flex: 0 1 auto;
+  min-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .app-launcher__header {
@@ -629,39 +528,41 @@ void-nav-bar {
   align-items: center;
   justify-content: space-between;
   gap: var(--void-space-sm);
-  padding: var(--void-space-sm) var(--void-space-md);
-  border-bottom: 1px solid var(--void-color-border);
+  padding: 24px var(--launcher-pad, 16px) 0;
 }
 
 .app-launcher__title {
-  font-size: var(--void-text-xs);
+  text-transform: capitalize;
+  font-size: var(--void-text-base);
   font-weight: var(--void-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--void-color-text-secondary);
+  color: var(--void-color-text);
 }
 
 .app-launcher__count {
-  font-size: var(--void-text-xs);
+  font-size: var(--void-text-sm);
   color: var(--void-color-text-tertiary);
 }
 
 .app-launcher__grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--void-space-xs);
-  padding: var(--void-space-sm);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px var(--launcher-pad, 16px) 24px;
 }
 
 .app-launcher__tile {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--void-space-xs);
-  padding: var(--void-space-sm) var(--void-space-xs);
-  border: 1px solid transparent;
-  border-radius: var(--void-radius-md);
-  background: transparent;
+  justify-content: center;
+  gap: 14px;
+  min-width: 0;
+  min-height: 124px;
+  padding: 20px 10px 16px;
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-lg);
+  background: color-mix(in srgb, var(--void-color-text) 4%, transparent);
   color: var(--void-color-text);
   cursor: pointer;
   font-family: inherit;
@@ -670,6 +571,7 @@ void-nav-bar {
 
 .app-launcher__tile:hover {
   background: var(--void-color-bg-hover);
+  border-color: var(--void-color-text-tertiary);
 }
 
 .app-launcher__tile:focus-visible {
@@ -679,8 +581,7 @@ void-nav-bar {
 
 .app-launcher__tile--active {
   background: var(--void-color-bg-active);
-  border-color: var(--void-color-border);
-  box-shadow: inset 0 calc(-1 * var(--void-item-border-width-selected)) 0 0 var(--void-item-border-selected);
+  border-color: var(--void-item-border-selected);
 }
 
 .app-launcher__icon {
@@ -688,49 +589,55 @@ void-nav-bar {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
-  border-radius: var(--void-radius-md);
-  background: var(--void-color-bg-elevated);
-  border: 1px solid var(--void-color-border);
-  color: var(--void-color-text);
+  width: 40px;
+  height: 40px;
 }
 
+.app-launcher__icon > svg {
+  width: 36px;
+  height: 36px;
+}
+
+.app-launcher__tile--active .app-launcher__icon {
+  color: var(--void-item-border-selected);
+}
+
+.app-launcher__tile--offline .app-launcher__icon,
+.app-launcher__tile--offline .app-launcher__label {
+  color: var(--void-color-text-secondary);
+}
+
+/* In the card's corner, away from the icon and its count. */
 .app-launcher__dot {
   position: absolute;
-  top: -3px;
-  right: -3px;
+  top: 10px;
+  right: 10px;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px;
-  border-radius: 999px;
-  background: var(--void-color-bg);
 }
 
-/* Per-app open-action count, bottom-right so the status dot keeps its corner. */
+/* Per-app open-action count, on the icon. */
 .app-launcher__badge {
   position: absolute;
-  bottom: -5px;
-  right: -7px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
+  top: -6px;
+  left: 26px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
   background: var(--void-color-error);
   color: var(--void-white);
-  box-shadow: 0 0 0 2px var(--void-color-bg);
-  font-size: 10px;
+  box-shadow: 0 0 0 2px var(--void-color-bg-elevated);
+  font-size: 11px;
   font-weight: var(--void-weight-semibold);
-  line-height: 16px;
+  line-height: 20px;
   text-align: center;
   pointer-events: none;
 }
 
 .app-launcher__label {
-  font-size: var(--void-text-xs);
+  font-size: var(--void-text-base);
   font-weight: var(--void-weight-medium);
-  line-height: 1.2;
+  line-height: 1.3;
   text-align: center;
   max-width: 100%;
   overflow: hidden;
@@ -746,22 +653,22 @@ void-nav-bar {
 }
 
 .app-launcher__search {
-  padding: var(--void-space-sm) var(--void-space-sm) 0;
+  padding: 16px var(--launcher-pad, 16px) 0;
 }
 
 /* No app tile matches the search: keep the divider off the box. */
 .app-launcher__search + .app-launcher__hosted {
-  margin-top: var(--void-space-sm);
+  margin-top: 16px;
 }
 
 /* Hosted services: a few rows under their project's name. */
 .app-launcher__hosted {
-  padding: var(--void-space-xs);
+  padding: 16px calc(var(--launcher-pad, 16px) - 12px) 20px;
   border-top: 1px solid var(--void-color-border);
 }
 
 .app-launcher__project-name {
-  padding: var(--void-space-xs) var(--void-space-sm);
+  padding: 8px 12px 4px;
   font-size: var(--void-text-xs);
   font-weight: var(--void-weight-semibold);
   color: var(--void-color-text-secondary);
@@ -773,9 +680,10 @@ void-nav-bar {
 .app-launcher__row {
   display: flex;
   align-items: center;
-  gap: var(--void-space-sm);
+  gap: 12px;
   width: 100%;
-  padding: var(--void-space-xs) var(--void-space-sm);
+  min-height: 40px;
+  padding: 8px 12px;
   border: none;
   border-radius: var(--void-radius-sm);
   background: transparent;
@@ -815,50 +723,43 @@ void-nav-bar {
   margin-left: auto;
 }
 
+/* One row of buttons that share its width. */
 .app-launcher__footer {
-  border-top: 1px solid var(--void-color-border);
-  padding: var(--void-space-xs);
-}
-
-.app-launcher__footer-btn {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: var(--void-space-xs) var(--void-space-sm);
-  border: none;
-  border-radius: var(--void-radius-sm);
-  background: transparent;
-  color: var(--void-color-text-secondary);
-  font-family: inherit;
-  font-size: var(--void-text-xs);
-  font-weight: var(--void-weight-medium);
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 20px var(--launcher-pad, 16px);
+  border-top: 1px solid var(--void-color-border);
 }
 
-.app-launcher__footer-btn:hover {
-  background: var(--void-color-bg-hover);
-  color: var(--void-color-text);
+.app-launcher__footer > void-button {
+  flex: 1 1 0;
+  min-width: max-content;
+}
+
+.app-launcher__all {
+  display: flex;
+  margin: 0 var(--launcher-pad, 16px) 24px;
+}
+
+.app-launcher__hosted > .app-launcher__all {
+  margin: 12px 12px 0;
+}
+
+@media (max-width: 600px) {
+  .app-launcher { --launcher-pad: 16px; }
+  .app-launcher__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .app-launcher__tile { min-height: 108px; padding: 16px 6px 12px; gap: 10px; }
+  .app-launcher__footer > [data-action="app-store"] { flex-basis: 100%; }
 }
 
 .shell-sidebar {
   grid-area: sidebar;
-  border-right: 1px solid var(--void-color-border);
   overflow-y: auto;
   min-height: 0;
 }
 
-/* The resizable frame fills the aside; the mounted service sidebar scrolls
-   inside it and the separator (a flex item) is drawn on the inner edge. */
-.shell-sidebar-frame {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  border: 0;
-}
-
+/* Fills Voidable's resizable sidebar; the mounted service sidebar scrolls in it. */
 .shell-sidebar-content {
   flex: 1 1 auto;
   min-height: 0;
@@ -897,10 +798,10 @@ void-nav-bar {
 .app-launcher__fort {
   display: flex;
   align-items: center;
-  gap: var(--void-space-sm);
+  gap: 12px;
   width: 100%;
-  min-height: 44px;
-  padding: var(--void-space-xs) var(--void-space-md);
+  min-height: 56px;
+  padding: 12px var(--launcher-pad, 16px);
   border: 0;
   border-bottom: 1px solid var(--void-color-border);
   background: transparent;
@@ -917,17 +818,15 @@ void-nav-bar {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: var(--void-weight-semibold);
+  font-weight: var(--void-weight-medium);
 }
 .app-launcher__fort svg { flex-shrink: 0; color: var(--void-color-text-secondary); }
 .app-launcher__fort:hover,
 .fort-list__back:hover,
-.fort-list__open:hover,
-.fort-list__retry:hover { background: var(--void-color-bg-hover); }
+.fort-list__open:hover { background: var(--void-color-bg-hover); }
 .app-launcher__fort:focus-visible,
 .fort-list__back:focus-visible,
-.fort-list__open:focus-visible,
-.fort-list__retry:focus-visible {
+.fort-list__open:focus-visible {
   outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color);
   outline-offset: calc(-1 * var(--void-focus-ring-width));
 }
@@ -935,8 +834,9 @@ void-nav-bar {
 .fort-list__header {
   display: flex;
   align-items: center;
-  gap: var(--void-space-xs);
-  padding: var(--void-space-xs);
+  gap: 8px;
+  min-height: 56px;
+  padding: 8px calc(var(--launcher-pad, 16px) - 10px);
   border-bottom: 1px solid var(--void-color-border);
 }
 .fort-list__back {
@@ -953,9 +853,12 @@ void-nav-bar {
 }
 .fort-list__title { font-size: var(--void-text-sm); font-weight: var(--void-weight-semibold); }
 .fort-list__rows {
-  max-height: min(50vh, 336px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(50vh, 400px);
   margin: 0;
-  padding: var(--void-space-xs);
+  padding: 16px calc(var(--launcher-pad, 16px) - 12px);
   overflow-y: auto;
   overscroll-behavior: contain;
   list-style: none;
@@ -966,10 +869,10 @@ void-nav-bar {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: var(--void-space-sm);
+  gap: 12px;
   min-width: 0;
-  min-height: 48px;
-  padding: var(--void-space-xs) var(--void-space-sm);
+  min-height: 60px;
+  padding: 8px 12px;
   border: 0;
   border-radius: var(--void-radius-md);
   background: transparent;
@@ -979,7 +882,7 @@ void-nav-bar {
   cursor: pointer;
 }
 .fort-list__check { display: inline-flex; flex-shrink: 0; width: 16px; }
-.fort-list__text { display: flex; flex-direction: column; min-width: 0; }
+.fort-list__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fort-list__name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -991,19 +894,7 @@ void-nav-bar {
 .fort-list__state--down,
 .fort-settings__down,
 .fort-settings__error { color: var(--void-color-error); }
-.fort-list__retry {
-  flex-shrink: 0;
-  min-height: 36px;
-  margin-right: var(--void-space-xs);
-  padding: 0 var(--void-space-sm);
-  border: 1px solid var(--void-color-border);
-  border-radius: var(--void-radius-sm);
-  background: transparent;
-  color: var(--void-color-text);
-  font-family: inherit;
-  font-size: var(--void-text-xs);
-  cursor: pointer;
-}
+.fort-list__retry { flex-shrink: 0; margin-right: 12px; }
 
 .fort-bar {
   max-width: 26rem;
@@ -1039,7 +930,7 @@ void-nav-bar {
   position: relative;
 }
 
-.notification-bell--suppressed {
+.notification-bell__icon--suppressed {
   color: var(--void-color-warning);
 }
 
@@ -1065,31 +956,65 @@ void-nav-bar {
 }
 
 .notification-dropdown {
-  width: min(320px, calc(100vw - 2 * var(--void-space-md)));
-  max-height: 440px;
-  overflow-y: auto;
+  /* The bell isn't at the edge of the window, and the panel ends at the bell. */
+  width: min(420px, calc(100vw - 3 * var(--void-space-md)));
+  max-width: none;
+  padding: 0;
   text-align: left;
+  overflow: hidden;
+}
+
+/* The list scrolls between the header and the switches, which stay in view. */
+.notification-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(640px, calc(100dvh - 80px));
+  overflow-y: auto;
+}
+
+.notification-panel > * {
+  flex-shrink: 0;
+}
+
+.notification-panel > .notification-list {
+  flex: 0 1 auto;
+  min-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .notification-dropdown__header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--void-space-xs);
-  padding: var(--void-space-sm) var(--void-space-md);
+  gap: var(--void-space-sm);
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: var(--void-space-sm) var(--void-space-sm) var(--void-space-sm) var(--void-space-md);
+  border-bottom: 1px solid var(--void-color-border);
+}
+
+.notification-dropdown__title {
   font-size: var(--void-text-sm);
   font-weight: var(--void-weight-semibold);
-  color: var(--void-color-text-secondary);
-  border-bottom: 1px solid var(--void-color-border);
-  text-align: left;
+  color: var(--void-color-text);
+}
+
+.notification-dropdown__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-xs);
+  margin-left: auto;
 }
 
 .notification-controls {
   display: flex;
   flex-direction: column;
   gap: var(--void-space-sm);
-  padding: var(--void-space-sm) var(--void-space-md);
-  border-bottom: 1px solid var(--void-color-border);
+  padding: var(--void-space-md);
+}
+
+.notification-panel > .notification-controls {
+  border-top: 1px solid var(--void-color-border);
 }
 
 .notification-controls__times {
@@ -1128,64 +1053,125 @@ void-nav-bar {
   color: var(--void-color-text-secondary);
 }
 
-.notification-item {
-  display: block;
-  width: 100%;
-  padding: var(--void-space-sm) var(--void-space-md);
-  border: none;
-  border-bottom: 1px solid var(--void-color-border);
-  background: transparent;
-  text-align: left;
-  cursor: default;
-  color: var(--void-color-text);
-  font-family: inherit;
-  font-size: inherit;
-  transition: background 0.15s;
+.notification-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.notification-item:last-child {
-  border-bottom: none;
+.notification-item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  color: var(--void-color-text-secondary);
+}
+
+.notification-item + .notification-item {
+  border-top: 1px solid var(--void-color-border);
+}
+
+.notification-item__main {
+  display: flex;
+  flex: 1;
+  gap: var(--void-space-sm);
+  min-width: 0;
+  padding: var(--void-space-sm) var(--void-space-md);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  text-align: left;
 }
 
 .notification-item--link {
   cursor: pointer;
+  transition: background 0.15s;
 }
 
-.notification-item--link:hover,
+.notification-item--link:hover {
+  background: var(--void-color-bg-hover);
+}
+
 .notification-item--link:focus-visible {
-  background: var(--void-color-bg-hover);
+  outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color);
+  outline-offset: calc(-1 * var(--void-focus-ring-width));
 }
 
-.notification-item--link:hover .notification-item__title {
-  text-decoration: underline;
-}
-
+/* Unread: a bar on the edge and full-strength text. */
 .notification-item--unread {
-  background: var(--void-color-bg-accent);
+  color: var(--void-color-text);
 }
 
-.notification-item--link.notification-item--unread:hover {
-  background: var(--void-color-bg-hover);
+.notification-item--unread::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--void-color-accent);
+  pointer-events: none;
+}
+
+.notification-item--unread .notification-item__title {
+  font-weight: var(--void-weight-semibold);
+}
+
+/* Room for Dismiss, which is not inside the button that opens the row. */
+.notification-item--unread .notification-item__main {
+  padding-right: 48px;
+}
+
+.notification-item__dismiss {
+  position: absolute;
+  top: var(--void-space-xs);
+  right: var(--void-space-sm);
+}
+
+.notification-item__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md);
+  background: var(--void-color-bg-elevated);
+}
+
+.notification-item__icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.notification-item__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.4;
 }
 
 .notification-item__title {
+  overflow-wrap: anywhere;
   font-size: var(--void-text-sm);
-  font-weight: var(--void-weight-medium);
-  line-height: 1.4;
 }
 
 .notification-item__body {
-  margin-top: 2px;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
   font-size: var(--void-text-xs);
   color: var(--void-color-text-secondary);
-  line-height: 1.4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .notification-item__meta {
-  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-sm);
   font-size: var(--void-text-xs);
   color: var(--void-color-text-tertiary);
 }
@@ -1194,10 +1180,6 @@ void-nav-bar {
 
 .download-indicator__icon {
   display: block;
-}
-
-.download-indicator void-badge {
-  font-variant-numeric: tabular-nums;
 }
 
 .downloads-dropdown {
@@ -1298,7 +1280,6 @@ void-nav-bar {
     padding-bottom: env(safe-area-inset-bottom, 0px);
     z-index: 105;
     background: var(--void-color-bg);
-    border: 1px solid var(--void-color-border);
     transition: transform 0.2s ease;
     overflow-y: auto;
   }
@@ -1347,15 +1328,76 @@ void-nav-bar {
   text-align: center;
 }
 
-/* While a fort is asked for its services */
-.fort-loading {
+/* --- Loading --- */
+
+/* Waits a moment, so that a page that is there at once doesn't flash it first. */
+.loading-view {
+  box-sizing: border-box;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
+  padding: var(--void-space-lg) var(--void-space-xl);
+  animation: loading-view-in 200ms ease-out 200ms backwards;
+}
+@keyframes loading-view-in {
+  from { opacity: 0; }
+}
+.loading-view__head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  min-height: 100vh;
-  padding: var(--void-space-lg);
+  gap: var(--void-space-md);
+  /* Room for the notice, also over two lines, so that the rows stay where they are when it comes. */
+  min-height: 5.25rem;
+}
+.loading-view__spinner {
+  display: inline-flex;
+}
+.loading-view__text {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.loading-view__text p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.loading-view__label {
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text);
+}
+.loading-view__slow {
+  font-size: max(14px, var(--void-text-sm)); /* a sentence, so never smaller */
   color: var(--void-color-text-secondary);
+}
+.loading-view__rows {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  margin-top: var(--void-space-md);
+  mask-image: linear-gradient(to bottom, #000 50%, transparent);
+}
+.loading-view__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 3.5rem;
+  border-bottom: 1px solid var(--void-color-border);
+}
+.loading-view--compact {
+  flex: none;
+  max-width: 32rem;
+  margin: 4rem auto 0;
+  padding: var(--void-space-lg);
+}
+/* In line with the fort bar above it. */
+.fort-loading > .loading-view {
+  max-width: 26rem;
+  margin-top: var(--void-space-sm);
+  padding-inline: var(--void-space-md);
 }
 
 /* The link to the deletion page of WorkFort Cloud accounts */
@@ -1487,7 +1529,7 @@ void-nav-bar {
   min-inline-size: min-content;
 }
 
-.theme-settings void-slider {
+.theme-settings__slider {
   flex: 1 1 6rem;
   min-inline-size: 6rem;
 }
@@ -1501,46 +1543,15 @@ void-nav-bar {
   color: var(--void-color-text-muted);
 }
 
-/* The tab strip and the Theme tab's Undo / Reset bar stay at the top of the
-   dialog (its body is the scroller) while the knob list scrolls. */
-.settings void-tabs-list {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 2;
-  padding-block-start: var(--void-container-padding);
-  background: var(--void-float-surface);
-}
-
-/* A strip with more tabs than fit fades out at its ends, its background too:
-   this backing keeps the rows from showing through there. It reaches 1px
-   further at the sides and below: when the centred dialog lands on part of a
-   pixel, the edge of a row's first letter shows one pixel outside the strip. */
-.settings void-tabs::before {
-  content: '';
-  order: -2;
-  flex: none;
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 1;
-  block-size: calc(var(--settings-tabs-block-size, 0px) + 1px);
-  margin-block-end: calc(-1 * var(--settings-tabs-block-size, 0px) - 1px);
-  margin-inline: -1px;
-  background: var(--void-float-surface);
-}
-
-.settings void-tabs-content {
-  padding-block-start: var(--void-space-md);
-}
-
+/* Undo / Reset stays at the top of the panel while the knob list scrolls. */
 .theme-settings__toolbar {
   position: sticky;
-  /* Tucked 1px under the tab strip (which paints above it) so pixel snapping
-     never opens a gap the rows show through as a second divider. */
-  inset-block-start: calc(var(--settings-tabs-block-size, 0px) - 1px);
+  inset-block-start: 0;
   z-index: 1;
   padding-block: var(--void-space-sm);
   background: var(--void-float-surface);
-  /* 1px wider on each side, like the strip's backing. */
+  /* 1px wider on each side: when the centred dialog lands on part of a pixel,
+     the edge of a row's first letter shows one pixel outside the bar. */
   box-shadow: -1px 0 var(--void-float-surface), 1px 0 var(--void-float-surface);
   border-block-end: 1px solid var(--void-color-border);
 }
@@ -1551,55 +1562,46 @@ void-nav-bar {
 }
 
 /* --- App Store --- */
+/* A <void-shell> inside the shell: it fills the room under the top bar, and only the page scrolls. */
 .app-store {
-  box-sizing: border-box;
-  padding: var(--void-space-lg);
-  max-width: 1100px;
-  width: 100%;
-  margin: 0 auto;
-  overflow-y: auto;
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-md);
+  align-items: stretch;
 }
-.app-store__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--void-space-md);
-  flex-wrap: wrap;
+.app-store > void-sidebar {
+  height: auto;
 }
-.app-store__title {
-  font-size: var(--void-text-xl);
-  font-weight: var(--void-weight-semibold);
-  color: var(--void-color-text);
-  margin: 0 0 var(--void-space-xs);
+.app-store__main {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+/* Everything people tap is 44px high on a phone and on a touch screen. */
+@media (max-width: 48rem), (any-pointer: coarse) {
+  /* <void-sidebar> sets the sizes anew, so it needs them too. */
+  .app-store,
+  .app-store > void-sidebar {
+    --void-control-height: max(2.75rem, 44px);
+    --void-control-height-sm: max(2.75rem, 44px);
+  }
 }
 .app-store__subtitle,
-.app-store__author,
-.app-store__source-note,
 .app-detail__hint {
   color: var(--void-color-text-muted);
   font-size: var(--void-text-sm);
   margin: 0;
 }
-.app-store__source-note {
-  margin-top: var(--void-space-md);
-  font-size: var(--void-text-xs);
-  overflow-wrap: anywhere;
-}
 .app-store__count {
-  margin-left: var(--void-space-xs);
+  margin-inline-start: auto;
   color: var(--void-color-text-muted);
-  font-size: var(--void-text-xs);
+  font-size: var(--void-text-sm);
 }
 .app-store__toolbar {
   display: flex;
   align-items: center;
   gap: var(--void-space-sm);
-  margin: var(--void-space-md) 0;
+  margin: 0 0 var(--void-space-6);
   flex-wrap: wrap;
 }
 .app-store__search {
@@ -1609,26 +1611,6 @@ void-nav-bar {
 .app-store__category {
   flex: 0 1 12rem;
   min-width: 0;
-}
-.app-store void-tabs,
-.app-store void-tabs-content {
-  min-width: 0;
-}
-.app-store__source {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-sm);
-  padding: var(--void-space-md);
-  margin-bottom: var(--void-space-md);
-  border: 1px solid var(--void-color-border);
-  border-radius: var(--void-radius-md);
-}
-.app-store__source-actions,
-.app-store__badges {
-  display: flex;
-  gap: var(--void-space-xs);
-  flex-wrap: wrap;
-  align-items: center;
 }
 .hosted-services__group {
   margin-bottom: var(--void-space-md);
@@ -1645,7 +1627,7 @@ void-nav-bar {
   gap: var(--void-space-sm);
 }
 .app-store__banner {
-  margin-bottom: var(--void-space-md);
+  margin-bottom: var(--void-space-6);
 }
 .app-store__warnings {
   margin: var(--void-space-xs) 0 0;
@@ -1656,19 +1638,82 @@ void-nav-bar {
   justify-content: center;
   padding: var(--void-space-xl, 2rem);
 }
-.app-store__grid void-card-header {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  column-gap: var(--void-space-sm);
-  align-items: center;
+/* Few apps keep their card width on a wide screen instead of stretching across it. */
+.app-store__grid {
+  --void-card-grid-gap: var(--void-space-6);
+  --void-card-padding: var(--void-space-5);
+  --void-card-header-rule: 0;
+  grid-template-columns: repeat(auto-fill, minmax(min(max(21.5rem, 300px), 100%), 1fr));
 }
-.app-store__grid void-card-header .app-icon {
+/* Inside the card's title: the icon beside the name and the tagline. */
+.app-store__card-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  column-gap: var(--void-space-4);
+  row-gap: var(--void-space-1);
+  padding-block-start: var(--void-space-3);
+  overflow-wrap: anywhere;
+}
+.app-store__card-head > .app-icon {
   grid-row: span 2;
 }
-.app-store__grid void-card-body {
+.app-store__card-name {
+  font-size: var(--void-text-lg);
+}
+.app-store__card-tagline {
+  color: var(--void-color-text-secondary);
+  font-family: var(--void-font-sans);
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-normal);
+  letter-spacing: normal;
+  line-height: var(--void-type-body-leading);
+}
+/* The metadata and tags of a row of cards line up at the bottom. */
+.app-store__card-body {
   display: flex;
   flex-direction: column;
-  gap: var(--void-space-sm);
+  justify-content: flex-end;
+  gap: var(--void-space-3);
+  height: 100%;
+}
+.app-store__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-3);
+  font-size: var(--void-text-sm);
+}
+.app-store__version {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--void-color-text-muted);
+  overflow-wrap: anywhere;
+}
+.app-store__tags,
+.app-store__all-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+.app-store__tags {
+  min-height: var(--void-control-height-sm);
+}
+.app-store__tags-popover {
+  max-width: min(17rem, calc(100vw - 2 * var(--void-space-4)));
+}
+.app-store__tags void-badge {
+  max-width: 100%;
+  overflow: hidden;
+}
+/* At the right edge of the card, under the end of Installed. */
+.app-store__more {
+  margin-inline-start: auto;
+}
+/* Above the card's title button, which covers the whole card. */
+.app-store__more-tags {
+  position: relative;
+  z-index: 1;
 }
 .app-store__row-meta {
   font-family: var(--void-font-mono);
@@ -1689,9 +1734,11 @@ void-nav-bar {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border-radius: var(--void-radius-md);
+  border-radius: 22%;
   background: var(--void-color-bg-hover);
-  color: var(--void-color-text-secondary);
+  color: #fff;
+  font-weight: var(--void-weight-semibold);
+  line-height: 1;
   overflow: hidden;
 }
 .app-icon img {
@@ -1722,7 +1769,7 @@ void-nav-bar {
 .app-detail__meta {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-  gap: var(--void-space-xs) var(--void-space-md);
+  gap: var(--void-space-xs) var(--void-space-lg);
   margin: 0;
   flex: 1;
   font-size: var(--void-text-sm);
@@ -1767,7 +1814,7 @@ void-nav-bar {
 .app-detail__command-list {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--void-space-xs) var(--void-space-md);
+  gap: var(--void-space-xs) var(--void-space-lg);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1805,17 +1852,18 @@ void-nav-bar {
   gap: var(--void-space-md);
   flex-wrap: wrap;
 }
-.app-store__logs pre {
-  max-height: 60vh;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-@media (max-width: 640px) {
-  .app-store {
-    padding: var(--void-space-md);
+@media (max-width: 48rem) {
+  .app-store__main {
+    --void-gap-group: var(--void-space-4);
   }
+  .app-store__toolbar {
+    gap: var(--void-space-3);
+    margin-bottom: var(--void-space-4);
+  }
+  .app-store__grid {
+    --void-card-grid-gap: var(--void-space-4);
+  }
+  .app-store__search,
   .app-store__category {
     flex: 1 1 100%;
   }

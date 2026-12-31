@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onCleanup, type Component } from 'solid-js';
+import { For, Show, createEffect, createSignal, type Component } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import {
   CLOCK_OPTIONS,
@@ -61,24 +61,6 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
     },
   );
 
-  // The Theme tab's Undo / Reset bar sticks just below the (sticky) tab strip:
-  // track the strip's height, which follows the text size and theme. Use the
-  // fractional border-box size: offsetHeight rounds (32.5px becomes 33px) and
-  // leaves a slit under the strip that the rows scroll through.
-  let dialog: HTMLElementTagNameMap['void-dialog'] | undefined;
-  // Ref factory: the cleanup registers while rendering (refs run unowned).
-  function trackTabStrip() {
-    let observer: ResizeObserver | undefined;
-    onCleanup(() => observer?.disconnect());
-    return (list: HTMLElement) => {
-      if (typeof ResizeObserver === 'undefined') return;
-      observer = new ResizeObserver(([entry]) => {
-        const height = entry?.borderBoxSize?.[0]?.blockSize ?? list.offsetHeight;
-        dialog?.style.setProperty('--settings-tabs-block-size', `${height}px`);
-      });
-      observer.observe(list);
-    };
-  }
   function handleTextSize(e: CustomEvent<{ value: number | null }>) {
     const { value } = e.detail;
     if (value !== null) applyTextScale(snapTextScale(value / 100));
@@ -90,8 +72,9 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
   return (
     <Portal>
       <void-dialog
-        ref={[(el) => (dialog = el), voidOn('void-dialog', 'void-close', () => props.onClose())]}
+        ref={voidOn('void-dialog', 'void-close', () => props.onClose())}
         class="settings"
+        size="lg"
         prop:open={shown()}
       >
         <void-dialog-title>Settings</void-dialog-title>
@@ -106,7 +89,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
               }),
             ]}
           >
-            <void-tabs-list ref={trackTabStrip()}>
+            <void-tabs-list>
               <void-tabs-trigger value="general">General</void-tabs-trigger>
               <void-tabs-trigger value="forts" data-settings-tab="forts">Forts</void-tabs-trigger>
               <void-tabs-trigger value="notifications">Notifications</void-tabs-trigger>
@@ -118,97 +101,111 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
               <void-tabs-trigger value="about">About</void-tabs-trigger>
             </void-tabs-list>
             <void-tabs-content value="general">
-              <void-rows>
-                <void-row>
-                  <void-row-text><span>Colour scheme</span></void-row-text>
-                  <void-segmented-control
-                    aria-label="Colour scheme"
-                    prop:value={theme()}
-                    ref={voidOn('void-segmented-control', 'void-change', (e) => applyTheme(e.detail.value as Theme))}
-                  >
-                    <void-segmented-control-item value="light">Light</void-segmented-control-item>
-                    <void-segmented-control-item value="dark">Dark</void-segmented-control-item>
-                  </void-segmented-control>
-                </void-row>
-                <void-row>
-                  <void-row-text><span>Clock format</span></void-row-text>
-                  <void-segmented-control
-                    aria-label="Clock format"
-                    prop:value={clockPreference()}
-                    ref={voidOn('void-segmented-control', 'void-change', (e) =>
-                      setClockPreference(e.detail.value as ClockPreference))}
-                  >
-                    <For each={CLOCK_OPTIONS}>
-                      {(o) => (
-                        <void-segmented-control-item value={o.value}>{o.label}</void-segmented-control-item>
-                      )}
-                    </For>
-                  </void-segmented-control>
-                </void-row>
-                <void-row>
-                  <void-row-text><span>Text zoom</span></void-row-text>
-                  <void-number-input
-                    label="Text zoom"
-                    unit="%"
-                    prop:min={percent(MIN_TEXT_SCALE)}
-                    prop:max={percent(MAX_TEXT_SCALE)}
-                    prop:step={percent(TEXT_SCALE_STEP)}
-                    prop:value={percent(textScale())}
-                    ref={voidOn('void-number-input', 'void-change', handleTextSize)}
-                  />
-                </void-row>
-                <void-row>
-                  <void-row-text><span>Menu side</span></void-row-text>
-                  <void-segmented-control
-                    aria-label="Menu side"
-                    prop:value={handedness()}
-                    ref={voidOn('void-segmented-control', 'void-change', (e) =>
-                      applyHandedness(e.detail.value as Handedness))}
-                  >
-                    <void-segmented-control-item value="left">Left</void-segmented-control-item>
-                    <void-segmented-control-item value="right">Right</void-segmented-control-item>
-                  </void-segmented-control>
-                </void-row>
-                <TraySettings />
-                <DeviceBridgeSettings open={props.open} />
-                <SudoDeviceSettings open={props.open} />
-                <CloudAccountSettings />
-              </void-rows>
+              <div class="settings-panel">
+                <void-rows>
+                  <void-row>
+                    <void-row-text><span>Colour scheme</span></void-row-text>
+                    <void-segmented-control
+                      aria-label="Colour scheme"
+                      prop:value={theme()}
+                      ref={voidOn('void-segmented-control', 'void-change', (e) => applyTheme(e.detail.value as Theme))}
+                    >
+                      <void-segmented-control-item value="light">Light</void-segmented-control-item>
+                      <void-segmented-control-item value="dark">Dark</void-segmented-control-item>
+                    </void-segmented-control>
+                  </void-row>
+                  <void-row>
+                    <void-row-text><span>Clock format</span></void-row-text>
+                    <void-segmented-control
+                      aria-label="Clock format"
+                      prop:value={clockPreference()}
+                      ref={voidOn('void-segmented-control', 'void-change', (e) =>
+                        setClockPreference(e.detail.value as ClockPreference))}
+                    >
+                      <For each={CLOCK_OPTIONS}>
+                        {(o) => (
+                          <void-segmented-control-item value={o.value}>{o.label}</void-segmented-control-item>
+                        )}
+                      </For>
+                    </void-segmented-control>
+                  </void-row>
+                  <void-row>
+                    <void-row-text><span>Text zoom</span></void-row-text>
+                    <void-number-input
+                      label="Text zoom"
+                      unit="%"
+                      prop:min={percent(MIN_TEXT_SCALE)}
+                      prop:max={percent(MAX_TEXT_SCALE)}
+                      prop:step={percent(TEXT_SCALE_STEP)}
+                      prop:value={percent(textScale())}
+                      ref={voidOn('void-number-input', 'void-change', handleTextSize)}
+                    />
+                  </void-row>
+                  <void-row>
+                    <void-row-text><span>Menu side</span></void-row-text>
+                    <void-segmented-control
+                      aria-label="Menu side"
+                      prop:value={handedness()}
+                      ref={voidOn('void-segmented-control', 'void-change', (e) =>
+                        applyHandedness(e.detail.value as Handedness))}
+                    >
+                      <void-segmented-control-item value="left">Left</void-segmented-control-item>
+                      <void-segmented-control-item value="right">Right</void-segmented-control-item>
+                    </void-segmented-control>
+                  </void-row>
+                  <TraySettings />
+                  <DeviceBridgeSettings open={props.open} />
+                  <SudoDeviceSettings open={props.open} />
+                  <CloudAccountSettings />
+                </void-rows>
+              </div>
             </void-tabs-content>
             <void-tabs-content value="forts">
-              <Show when={tab() === 'forts' && props.open}>
-                <FortSettings />
-              </Show>
+              <div class="settings-panel">
+                <Show when={tab() === 'forts' && props.open}>
+                  <FortSettings />
+                </Show>
+              </div>
             </void-tabs-content>
             <void-tabs-content value="notifications">
-              <Show when={tab() === 'notifications'}>
-                <NotificationScheduleSettings />
-                <CriticalAlertSettings />
-                <NotificationSoundSettings />
-              </Show>
+              <div class="settings-panel">
+                <Show when={tab() === 'notifications'}>
+                  <NotificationScheduleSettings />
+                  <CriticalAlertSettings />
+                  <NotificationSoundSettings />
+                </Show>
+              </div>
             </void-tabs-content>
             <void-tabs-content value="theme">
-              {/* Built when first shown: a dozen live controls the General tab does not need. */}
-              <Show when={tab() === 'theme'}>
-                <ThemeSettings />
-              </Show>
+              <div class="settings-panel">
+                {/* Built when first shown: a dozen live controls the General tab does not need. */}
+                <Show when={tab() === 'theme'}>
+                  <ThemeSettings />
+                </Show>
+              </div>
             </void-tabs-content>
             <void-tabs-content value="access">
-              <Show when={tab() === 'access'}>
-                <AccessSettings onLeave={props.onClose} />
-              </Show>
+              <div class="settings-panel">
+                <Show when={tab() === 'access'}>
+                  <AccessSettings onLeave={props.onClose} />
+                </Show>
+              </div>
             </void-tabs-content>
             <Show when={localStack().updates?.initialized}>
               <void-tabs-content value="local">
-                <Show when={tab() === 'local'}>
-                  <LocalStackSettings />
-                </Show>
+                <div class="settings-panel">
+                  <Show when={tab() === 'local'}>
+                    <LocalStackSettings />
+                  </Show>
+                </div>
               </void-tabs-content>
             </Show>
             <void-tabs-content value="about">
-              <Show when={tab() === 'about'}>
-                <AboutSettings />
-              </Show>
+              <div class="settings-panel">
+                <Show when={tab() === 'about'}>
+                  <AboutSettings />
+                </Show>
+              </div>
             </void-tabs-content>
           </void-tabs>
         </void-dialog-body>

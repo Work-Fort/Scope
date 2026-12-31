@@ -107,39 +107,17 @@ type Status struct {
 	LocalListen *string `json:"local_listen"`
 }
 
-// EndText is a time for the tray, with the day when it isn't today.
-func EndText(end, now time.Time, twelveHour bool) string {
-	layout := "15:04"
-	if twelveHour {
-		layout = "3:04 PM"
-	}
-	if end.Format(time.DateOnly) != now.Format(time.DateOnly) {
-		layout = "Mon 2 Jan, " + layout
-	}
-	return end.Format(layout)
-}
-
-// TrayPhoneLabel is a phone's line in the tray menu, such as "Pixel 5: lent to
-// scope-lead until 14:30". end is EndText of its lease, or empty.
-func TrayPhoneLabel(d DeviceStatus, end string) string {
+// TrayPhoneLabel is a phone's line in the tray menu, such as "Pixel 5: in use by
+// scope-lead".
+func TrayPhoneLabel(d DeviceStatus) string {
 	state := "not shared"
 	switch {
-	case d.Lease != nil:
-		verb, by := "leased", " by "
-		if d.Lease.LentBy != nil || d.Lease.Local {
-			verb, by = "lent", " to "
-		}
-		state = verb
-		if d.Lease.Lessee != "" {
-			state += by + d.Lease.Lessee
-		}
-		if end != "" {
-			state += " until " + end
-		}
-	case d.Streaming:
+	case d.Lease != nil && d.Lease.Lessee != "":
+		state = "in use by " + d.Lease.Lessee
+	case d.Lease != nil || d.Streaming:
 		state = "in use"
 	case d.DeviceID != nil:
-		state = "not lent"
+		state = "ready"
 	}
 	return d.Label + ": " + state
 }

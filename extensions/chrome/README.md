@@ -3,10 +3,16 @@
 Lets an agent work in one tab of the user's own browser, once the user shares that
 tab in the popup. It works in Chrome, Chromium, Brave and Edge, version 125 or
 later. It talks only to the WorkFort desktop app, over Native Messaging:
-[`PROTOCOL.md`](PROTOCOL.md). The desktop app's side isn't built yet.
+[`PROTOCOL.md`](PROTOCOL.md). The app's side is described in
+[`device-bridge.md`](../../docs/desktop/device-bridge.md#browsers).
 
     mise run extension:build   # makes extensions/chrome/dist
     mise run extension:test    # type check, unit tests and build
+    mise run extension:zip     # builds, and makes dist/workfort-chrome-extension.zip
+
+`SCOPE_VERSION=v1.2.3` sets the version in the built manifest; without it, it is the one
+in `package.json`. How releases get into the Chrome Web Store:
+[`chrome-web-store.md`](../../docs/chrome-web-store.md).
 
 To try it, open `chrome://extensions`, turn on developer mode, choose **Load
 unpacked** and select `extensions/chrome/dist`.

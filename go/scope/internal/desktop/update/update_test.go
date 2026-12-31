@@ -104,6 +104,7 @@ type rig struct {
 func newRig(dir string, g *github, l *Launch) *rig {
 	r := &rig{}
 	r.Updater = New(Options{ConfigDir: dir, Version: "v0.45.0", Launch: l, Client: &http.Client{Transport: g},
+		OSRelease: filepath.Join(dir, "no-os-release"), // not this machine's
 		Emit: func(event string, detail any) {
 			if s, ok := detail.(State); ok {
 				detail = s.Checking
@@ -164,7 +165,7 @@ func TestACheckFindsAnUpdateAndItsDismissalStays(t *testing.T) {
 func TestWhatThePageReads(t *testing.T) {
 	r := newRig(t.TempDir(), &github{status: 200, body: newer}, &Launch{})
 	data, _ := json.Marshal(r.call(t, "get_app_update_state", ""))
-	want := `{"current_version":"v0.45.0","platform":"linux","latest":null,"update_available":false,"dismissed":false,` +
+	want := `{"current_version":"v0.45.0","platform":"linux","latest":null,"update_available":false,"update_command":null,"dismissed":false,` +
 		`"dismissed_version":null,"checking":false,"last_checked_at":null,"last_error":null}`
 	if got := strings.Replace(string(data), `"`+platform()+`"`, `"linux"`, 1); got != want {
 		t.Errorf("%s", got)
