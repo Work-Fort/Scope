@@ -11,9 +11,10 @@ This page is the contract between the shell and a loopback host, **version 1**. 
 
 ## Start
 
-1. Native code calls `host.Start`, then `Bootstrap` for each page it opens. That returns `origin`, `boot`, `token` and `capabilities`.
+1. Native code calls `host.Start`, then `Bootstrap` for each page it opens. That returns `origin`, `boot`, `token`, `capabilities` and `preview_origin`: the only other origin that a frame of the page, and never the window, may go to.
 2. At document start, before any script of the page and in the main frame of `origin` only, native code sets the object below. It must do so for **every** load of the page, reloads included.
 3. It opens `origin` with `boot` in the `X-Workfort-Boot` header. That value works once.
+4. A WebKit host also answers the HTTP Basic sign-in of `preview_origin`, and of no other address, with `Bootstrap.PreviewKey` as the password, and runs `loopback.PreviewScript` at the start of every page in a frame. WebKit keeps no cookie for a frame of another site over http, so this is how the previews' server knows its own WebView. Chromium hosts need neither. The key never goes to a page.
 
 ```ts
 window.__WORKFORT_HOST__ = {

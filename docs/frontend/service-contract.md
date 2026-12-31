@@ -186,6 +186,14 @@ Discovery:        Pylon  -> probe_url (or url)/ui/health
 - A page may show signed media in an `<iframe>`. Of the browser's `Sec-` headers, those requests keep `Sec-Fetch-Dest` (`iframe`, `document`, …), so
   you can answer a frame and a page of its own differently. Send `Content-Security-Policy` with `sandbox` or `sandbox allow-scripts`, never with
   `allow-same-origin`: the apps refuse a frame without a sandbox or with that word, and add a sandbox of their own, in which scripts run in a frame only.
+- **Live Design previews.** A page shows a running web server in an `<iframe>` with one call that works the same in a browser and in the apps:
+  `POST /forts/{fort}/api/previews` with `{"preview_ref": "…"}` answers `201` with `preview_id`, `origin`, `launch_url` and `expires_at`. Set the frame's
+  `src` to `launch_url` at once: it works a single time and is a secret, so never store or log it. `DELETE /forts/{fort}/api/previews/{preview_id}` ends the preview
+  and its connections. Pylon's refusals (`403`, `404`, `409`) come through as they are.
+  - In a browser the origin is Pylon's, and Scope sends the `parent_origin` itself. The page's `frame-src` has the `preview_origin_pattern` of its fort, and no other host.
+  - In the apps the origin is a second loopback server that reads the preview through Pylon. It shows one preview at a time: a new one ends the one before.
+  - If the frame can't open, it sends the page `{"type": "workfort.preview.failed", "code": "…"}`, with `cookie_dropped`, `ticket_invalid` or `session_expired`.
+  - Previews can't use service workers, open windows or leave the frame, and can't be cross-origin isolated, so they have no `SharedArrayBuffer`.
 - `scope-server` opens a WebSocket only for its own page: it answers 403 to an upgrade whose `Origin` is missing or another one.
 - `url` must be reachable from the Scope web server and from every desktop and Android client. `probe_url` only needs to be reachable from Pylon.
 - **Services enforce access themselves.** Validate the OIDC JWT and check roles or groups on every HTTP and WebSocket route. `admin_only` only hides the service from non-admins in Scope's UI; it does not block requests.

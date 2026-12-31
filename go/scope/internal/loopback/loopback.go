@@ -60,6 +60,7 @@ const (
 // of its own, with a narrow policy. Files and media load straight from the storage
 // that a signed link names, never through Scope. The page may frame its own origin,
 // where only a service's sandboxed signed media answers a frame: see check and answer.
+// A page with previews may frame their origin too, and no other: see Previews.
 const csp = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; " +
 	"font-src 'self' data:; connect-src 'self' https:; frame-src 'self'; frame-ancestors 'none'; " +
@@ -108,6 +109,8 @@ type Server struct {
 	boot   string
 	closed bool
 	live   map[net.Conn]bool // WebSockets, which http.Server no longer knows
+
+	previews *Previews // of the page, or nil
 }
 
 // Bootstrap is what native code needs to open the page. Only the native call that
@@ -118,6 +121,11 @@ type Bootstrap struct {
 	Token  string `json:"token"`
 	// Capabilities are the commands that the page may use.
 	Capabilities []string `json:"capabilities"`
+	// PreviewOrigin is the one other origin that a frame of the page may show, or "".
+	PreviewOrigin string `json:"preview_origin,omitempty"`
+	// PreviewKey is what the WebView answers that origin's request to sign in with, on the
+	// systems where it can't have a cookie there: see Previews. "" elsewhere.
+	PreviewKey string `json:"-"`
 }
 
 func (b Bootstrap) String() string   { return "loopback.Bootstrap{" + b.Origin + " …}" }
@@ -181,6 +189,9 @@ func (s *Server) Close() error {
 		c.Close()
 	}
 	s.mu.Unlock()
+	if s.previews != nil {
+		s.previews.Close()
+	}
 	return s.srv.Close()
 }
 
@@ -197,12 +208,18 @@ func (c liveConn) Close() error {
 	return c.Conn.Close()
 }
 
-// Bootstrap makes a new single-use value; an unused older one stops working.
+// Bootstrap makes a new single-use value; an unused older one stops working. The preview
+// of the page before ends.
 func (s *Server) Bootstrap() Bootstrap {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.boot = random()
-	return Bootstrap{s.origin, s.boot, s.token, slices.Clone(s.allow)}
+	b := Bootstrap{Origin: s.origin, Boot: s.boot, Token: s.token, Capabilities: slices.Clone(s.allow)}
+	if s.previews != nil {
+		s.previews.End("")
+		b.PreviewOrigin, b.PreviewKey = s.previews.origin, s.previews.key
+	}
+	return b
 }
 
 func (s *Server) useBoot(got string) bool {

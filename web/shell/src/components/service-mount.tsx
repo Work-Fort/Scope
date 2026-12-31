@@ -1,6 +1,6 @@
 import { createMemo, createSignal, Loading, Errored, Show, onCleanup, createEffect, type Component } from 'solid-js';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
-import { loadServiceModule, type ServiceModule } from '../lib/remotes';
+import { loadedServiceModule, loadServiceModule, type ServiceModule } from '../lib/remotes';
 import {
   chatPermalinkLocation,
   clearPendingDeepLink,
@@ -8,6 +8,7 @@ import {
   pendingDeepLink,
   stripOneShotParams,
 } from '../lib/deep-link';
+import LoadingView from './loading-view';
 import Unavailable from './unavailable';
 
 const ServiceMount: Component<{
@@ -24,7 +25,9 @@ const ServiceMount: Component<{
   // The parent passes `service().name` from a service object that is replaced
   // on every service poll; narrow it so only a real name change reloads.
   const serviceName = createMemo(() => props.name);
-  const mod = createMemo(() => loadServiceModule(serviceName()));
+  // A UI that already loaded comes back without a promise, which would show the
+  // <Loading> fallback again.
+  const mod = createMemo(() => loadedServiceModule(serviceName()) ?? loadServiceModule(serviceName()));
 
   const [mountFailed, setMountFailed] = createSignal(false);
 
@@ -113,7 +116,11 @@ const ServiceMount: Component<{
 
   return (
     <Errored fallback={<Unavailable label={props.label} />}>
-      <Loading fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
+      {/* `on`: another app's page must not stay up, as if frozen, while this one loads. */}
+      <Loading
+        on={serviceName()}
+        fallback={<Show when={serviceName()} keyed>{(_name) => <LoadingView label={props.label} />}</Show>}
+      >
         <Show
           when={mod() || props.connected}
           fallback={

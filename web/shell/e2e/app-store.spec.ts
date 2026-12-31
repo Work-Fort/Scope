@@ -5,6 +5,7 @@
  * list and the non-operator (403) read-only view, in both colour schemes.
  * Set `APP_STORE_SCREENSHOTS=<dir>` to save review screenshots.
  */
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { expectSecretNotInMarkup } from './secret-markup';
 
@@ -186,6 +187,13 @@ const shot = async (page: Page, name: string) => {
   await page.screenshot({ path: `${SHOTS}/${name}.png` });
 };
 
+test('the CSS of the app page styles no Voidable element', () => {
+  const css = readFileSync(new URL('../src/global.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const selectors = [...css.matchAll(/([^{}]+)\{/g)].map((m) => m[1]!.trim()).filter((s) => s.includes('app-page'));
+  expect(selectors.length).toBeGreaterThan(5);
+  expect(selectors.filter((s) => s.includes('void-'))).toEqual([]);
+});
+
 for (const theme of ['dark', 'light'] as const) {
   test.describe(`${theme}`, () => {
     test('catalog, launcher entry and custom app registration', async ({ page }) => {
@@ -210,7 +218,8 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.locator('[data-catalog-app="ledger"] [data-compat]')).toBeVisible();
       await shot(page, `${theme}-catalog-desktop`);
 
-      await page.locator('[data-catalog-app="example-app"] void-card-title button').click();
+      await page.locator('[data-catalog-app="example-app"] void-card-title a').click();
+      await page.locator('[data-action="install"]').click();
       await expect(page.locator('[data-deploy-pending]')).toBeVisible();
       await page.locator('[data-oidc="issuer"] input').fill('https://id.example.com');
       await page.locator('[data-oidc="audience"] input').fill('workfort');
@@ -236,6 +245,7 @@ for (const theme of ['dark', 'light'] as const) {
       await shot(page, `${theme}-app-deploy`);
       await page.keyboard.press('Escape');
 
+      await page.locator('[data-action="all-apps"]').click();
       await page.locator('[data-action="add-custom"]').click();
       await page.locator('[data-field="url"] input').fill('http://wiki.lan:3000');
       await page.locator('[data-action="probe"]').click();
@@ -267,7 +277,8 @@ for (const theme of ['dark', 'light'] as const) {
       const installedLink = page.locator('[data-view-link="installed"]');
       for (const [i, name] of ['example-app', 'beacon'].entries()) {
         await page.locator('[data-view-link="catalog"]').click();
-        await page.locator(`[data-catalog-app="${name}"] void-card-title button`).click();
+        await page.locator(`[data-catalog-app="${name}"] void-card-title a`).click();
+        await page.locator('[data-action="install"]').click();
         await page.locator('[data-action="register-instance"]').click();
         await page.locator('[data-action="save"]').click();
         await expect(page.locator(`[data-installed="svc_${i + 1}"]`)).toBeVisible();
@@ -388,15 +399,114 @@ for (const theme of ['dark', 'light'] as const) {
         expect(panel.x).toBeGreaterThan(0);
         expect(panel.x + panel.width).toBeLessThan(width);
         await expect(all.locator('[data-app-tag]')).toHaveText(['communication', 'agents', 'chat', 'files', 'search']);
-        await expect(page.locator('.app-store-dialog')).toHaveCount(0);
+        await expect(page).toHaveURL(/\/apps$/);
         await shot(page, `${theme}-store-${width}-tags`);
         await page.keyboard.press('Escape');
         await expect(all).toBeHidden();
-        await expect(page.locator('.app-store-dialog')).toHaveCount(0);
+        await expect(page).toHaveURL(/\/apps$/);
 
         // The rest of the card still opens the app.
         await card.locator('[data-app-meta]').click({ position: { x: 5, y: 5 }, force: true });
-        await expect(page.locator('.app-store-dialog')).toBeVisible();
+        await expect(page).toHaveURL(new RegExp(`/forts/${FORT}/apps/sharkfin$`));
+        await expect(page.locator('[data-view="app"] h1')).toHaveText('Sharkfin');
+      }
+    });
+
+    test('an app page: its layout, Back, links to it, and the setup window', async ({ page }) => {
+      const uplink = {
+        ...WORKFORT_APPS.find((a) => a.name === 'uplink')!,
+        author: { name: 'WorkFort', url: 'https://workfort.example.org' },
+        repo_url: 'https://git.example.org/uplink',
+        docs_url: 'https://docs.example.org/uplink',
+        description: 'Uplink gives every person and every agent in your Fort an email address. Read and answer mail in the browser, share an inbox with your team, and decide which messages an agent may answer.',
+        commands: [
+          { name: 'mail', description: 'Write an email from the current channel' },
+          { name: 'inbox', description: 'Show unread messages in an inbox' },
+        ],
+      };
+      const fort: Fort = {
+        operator: true,
+        apps: [...WORKFORT_APPS.filter((a) => a.name !== 'uplink'), uplink, CATALOG_APPS[2]],
+        records: ['sharkfin', 'flow', 'hive', 'combine', 'nexus'].map((name, i) => ({ id: `svc_${i}`, name, url: `http://${name}.lan:8080`, label: name })),
+        posts: [],
+      };
+      await stub(page, fort, theme);
+      const view = page.locator('[data-view="app"]');
+      const install = view.locator('[data-action="install"]');
+      const box = async (sel: string) => (await view.locator(sel).boundingBox())!;
+      for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+        const phone = width < 768;
+        await page.setViewportSize({ width, height });
+        await page.goto(`/forts/${FORT}/apps`);
+        const card = page.locator('[data-catalog-app="uplink"]');
+        await card.scrollIntoViewIfNeeded();
+        const scrolled = await page.locator('.app-store__main').evaluate((el) => el.scrollTop);
+        await card.locator('[data-app-meta]').click({ position: { x: 5, y: 5 }, force: true });
+        await expect(page).toHaveURL(new RegExp(`/forts/${FORT}/apps/uplink$`));
+        await expect(view.locator('h1')).toHaveText('Uplink');
+        await expect(page.locator('[data-view-link][aria-current="page"]')).toHaveText('Catalog');
+        await expect(install).toHaveText('Install');
+        expect(await page.locator('.app-store__main').evaluate((el) => [el.scrollTop, el.scrollWidth - el.clientWidth])).toEqual([0, 0]);
+
+        const [icon, button, about, commands, info] = [
+          await box('.app-icon'), await box('[data-action="install"]'), await box('[data-app-about]'),
+          await box('[data-app-commands]'), await box('[data-app-info]'),
+        ];
+        expect(commands.y).toBeGreaterThan(about.y + about.height);
+        if (phone) {
+          expect(icon.width).toBe(64);
+          expect(button.height).toBe(44);
+          expect(button.width).toBeCloseTo(info.width, 0);
+          expect(button.width).toBeGreaterThan(width - 48);
+          expect(info.y - commands.y - commands.height).toBeGreaterThanOrEqual(20);
+          expect((await box('[data-action="all-apps"]')).height).toBeGreaterThanOrEqual(44);
+        } else {
+          expect(icon.width).toBe(72);
+          expect(info.x).toBeGreaterThan(about.x + about.width);
+          expect(Math.abs(info.y - about.y)).toBeLessThanOrEqual(1);
+          expect(button.x + button.width).toBeCloseTo(info.x + info.width, 0);
+        }
+        await expect(view.locator('[data-info] .app-page__label')).toHaveText(['Source', 'Version', 'Made by', 'License', 'Links', 'Tags']);
+        await expect(view.locator('[data-info="links"] a')).toHaveText(['Code', 'Documentation']);
+        await expect(view).not.toContainText('ghcr.io');
+        await expect(view).not.toContainText('\u2014');
+        await shot(page, `${theme}-app-page-${width}`);
+
+        await install.click();
+        const setup = page.locator('.app-store-dialog');
+        await expect(setup.locator('[data-app-image]')).toContainText('ghcr.io/example-org/example-app:0.1.0');
+        await expect(setup.locator('[data-app-image]')).toContainText('linux/amd64, linux/arm64');
+        await shot(page, `${theme}-app-setup-${width}`);
+        await page.keyboard.press('Escape');
+        await expect(setup).toHaveCount(0);
+
+        // Back is where the catalog was, and Forward the app again.
+        await page.goBack();
+        await expect(page).toHaveURL(/\/apps$/);
+        await expect(card).toBeInViewport();
+        expect(await page.locator('.app-store__main').evaluate((el) => el.scrollTop)).toBeCloseTo(scrolled, 0);
+        await page.goForward();
+        await expect(view.locator('h1')).toHaveText('Uplink');
+        await view.locator('[data-action="all-apps"]').click();
+        await expect(page).toHaveURL(/\/apps$/);
+
+        // Straight to a page: an installed app without commands, and one this version is too old for.
+        await page.goto(`/forts/${FORT}/apps/sharkfin`);
+        await expect(view.locator('[data-app-installed]')).toHaveText('Installed');
+        await expect(install).toHaveText('Reinstall');
+        await expect(view.locator('[data-app-commands]')).toHaveCount(0);
+        // Many tags stay beside their label, at the right edge of the box.
+        const [label, tags, last] = [await box('[data-info="tags"] .app-page__label'), await box('.app-page__values--tags'), await box('[data-app-tag]:last-child')];
+        expect(tags.x).toBeGreaterThan(label.x + label.width);
+        expect(last.x + last.width).toBeCloseTo(tags.x + tags.width, 0);
+        await shot(page, `${theme}-app-page-installed-${width}`);
+        await page.goto(`/forts/${FORT}/apps?install=ledger`);
+        await expect(page).toHaveURL(/\/apps\/ledger$/);
+        await expect(view.locator('[data-compat-issue]')).toContainText('Upgrade required');
+        expect((await box('[data-compat-issue]')).y).toBeLessThan((await box('[data-app-about]')).y);
+        await install.click({ force: true });
+        await expect(setup).toHaveCount(0);
+        await shot(page, `${theme}-app-page-upgrade-${width}`);
       }
     });
 

@@ -44,6 +44,27 @@ static gboolean no_permission(WebKitWebView *view, WebKitPermissionRequest *requ
 	return TRUE;
 }
 
+// sign_in lets the page's own previews in, without which their server answers nobody:
+// see loopback.Previews. Only that server's address gets the key, once for each answer.
+static gboolean sign_in(WebKitWebView *view, WebKitAuthenticationRequest *request, gpointer unused) {
+	const char *preview = g_object_get_data(G_OBJECT(view), "wf-preview");
+	if (!preview || webkit_authentication_request_is_for_proxy(request))
+		return FALSE;
+	char *host = g_strdup_printf("%s:%u", webkit_authentication_request_get_host(request), webkit_authentication_request_get_port(request));
+	gboolean ours = g_str_equal(host, preview);
+	g_free(host);
+	if (!ours)
+		return FALSE;
+	if (webkit_authentication_request_is_retry(request)) {
+		webkit_authentication_request_cancel(request);
+		return TRUE;
+	}
+	WebKitCredential *key = webkit_credential_new("preview", g_object_get_data(G_OBJECT(view), "wf-preview-key"), WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
+	webkit_authentication_request_authenticate(request, key);
+	webkit_credential_free(key);
+	return TRUE;
+}
+
 static void no_download(WebKitWebContext *context, WebKitDownload *download, gpointer id) { webkit_download_cancel(download); }
 
 static gboolean closing(GtkWidget *window, GdkEvent *event, gpointer id) {
@@ -108,7 +129,7 @@ static void lock_zoom(WebKitWebView *view) {
 
 static void closed(GtkWidget *window, gpointer id) { wfClosed((uintptr_t)id); }
 
-wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy, const char *extensions) {
+wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy, const char *extensions, const char *preview, const char *preview_key, const char *preview_script) {
 	gpointer data = (gpointer)id;
 	// A context of its own: other cookies, other processes.
 	WebKitWebContext *context = webkit_web_context_new_ephemeral();
@@ -133,6 +154,11 @@ wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *ori
 	WebKitUserScript *start = webkit_user_script_new(script, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
 	webkit_user_content_manager_add_script(content, start);
 	webkit_user_script_unref(start);
+	if (preview_script) {
+		start = webkit_user_script_new(preview_script, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+		webkit_user_content_manager_add_script(content, start);
+		webkit_user_script_unref(start);
+	}
 
 	WebKitSettings *settings = webkit_settings_new_with_settings(
 		"enable-developer-extras", FALSE,
@@ -148,6 +174,11 @@ wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *ori
 	g_object_unref(settings);
 	g_object_unref(content);
 	g_object_unref(context);
+	if (preview) {
+		g_object_set_data_full(G_OBJECT(out.view), "wf-preview", g_strdup(preview), g_free);
+		g_object_set_data_full(G_OBJECT(out.view), "wf-preview-key", g_strdup(preview_key), g_free);
+		g_signal_connect(out.view, "authenticate", G_CALLBACK(sign_in), NULL);
+	}
 	g_signal_connect(out.view, "decide-policy", G_CALLBACK(decide), data);
 	g_signal_connect(out.view, "create", G_CALLBACK(no_window), data);
 	g_signal_connect(out.view, "notify::uri", G_CALLBACK(keep_uri), NULL);

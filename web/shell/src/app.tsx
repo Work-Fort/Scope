@@ -60,7 +60,7 @@ const App: Component = () => {
         children: [
           { path: '/status', component: ServiceStatus },
           { path: '/storage', component: StoragePage },
-          { path: '/apps', component: AppStore },
+          { path: '/apps/:app?', component: AppStore },
           { path: '/access/service/:service', component: ServiceAccessPage },
           { path: '/access/bundles', component: BundlesPage },
           { path: '/ceremonies/:id', component: CeremonyLink },
@@ -182,7 +182,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
               }} />
             </>
           }>
-            <Show when={isSessionChecked()} fallback={<><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading /></>}>
+            <Show when={isSessionChecked()} fallback={<><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading fort={params.fort} /></>}>
               <Show when={!isAuthRequired()} fallback={
                 <>
                   <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
@@ -229,9 +229,7 @@ const ServicePage: Component = () => {
       fallback={
         <Show
           when={services().length > 0}
-          fallback={
-            <FortDown fort={params.fort} otherwise="Loading…" />
-          }
+          fallback={<FortDown fort={params.fort} />}
         >
           <Redirect href={`/forts/${params.fort}`} />
         </Show>

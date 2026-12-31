@@ -34,6 +34,7 @@ import {
   compatibilityIssues,
 } from './app-catalog';
 import { listCatalogSources, readSource, type CatalogSource, type SourceCatalog } from './catalog-sources';
+import { sanitizeIconKey } from './service-metadata';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from './version';
 import { decodeWire } from './wire';
 
@@ -60,6 +61,8 @@ export interface SlashCommandDescriptor {
   service: string;
   /** Display label of the owning service, when it has one. */
   serviceLabel?: string;
+  /** Symbolic icon key of the owning service (`ServiceInfo.icon`), when it has a valid one. Never markup or a URL. */
+  serviceIcon?: string;
   aliases?: string[];
   argPlaceholder?: string;
   hasCompletions?: boolean;
@@ -229,7 +232,7 @@ function mdEscape(text: string): string {
 
 /** Markdown fallback of an `/armory` result for readers without the card. */
 export function armoryMarkdown(result: Pick<ArmoryResult, 'query' | 'apps' | 'storeRoute'>): string {
-  const head = result.query ? `**Armory** — apps matching “${mdEscape(result.query)}”` : '**Armory** — WorkFort apps';
+  const head = result.query ? `**Armory:** apps matching “${mdEscape(result.query)}”` : '**Armory:** WorkFort apps';
   const lines = [head, ''];
   if (result.apps.length === 0) {
     lines.push(result.query ? 'No apps match.' : 'The catalog has no apps yet.');
@@ -237,7 +240,7 @@ export function armoryMarkdown(result: Pick<ArmoryResult, 'query' | 'apps' | 'st
   for (const app of result.apps) {
     const parts = [`v${mdEscape(app.version)}`, app.status === 'installed' ? 'installed' : 'available'];
     if (!app.compatible) parts.push('upgrade required');
-    lines.push(`- **${mdEscape(app.label)}** — ${mdEscape(app.tagline)} (${parts.join(' · ')})`);
+    lines.push(`- **${mdEscape(app.label)}:** ${mdEscape(app.tagline)} (${parts.join(' · ')})`);
   }
   lines.push('', `Open the App Store: ${result.storeRoute}`);
   return lines.join('\n');
@@ -321,7 +324,7 @@ function helpBody(listed: SlashCommandDescriptor[]): string {
   const lines = ['Available slash commands:', ''];
   for (const cmd of listed) {
     const aliases = cmd.aliases?.length ? ` (alias ${cmd.aliases.map((a) => `/${a}`).join(', ')})` : '';
-    lines.push(`- \`${cmd.usage ?? `/${cmd.name}`}\`${aliases} — ${cmd.description}`);
+    lines.push(`- \`${cmd.usage ?? `/${cmd.name}`}\`${aliases}: ${cmd.description}`);
   }
   return lines.join('\n');
 }
@@ -732,8 +735,10 @@ function resolveTable(fort: string, list: ServiceInfo[]): CommandTable {
     if (aliases.length) descriptor.aliases = aliases;
     const usage = rewriteUsage(def.descriptor.usage, name, descriptor.name);
     if (usage) descriptor.usage = usage;
-    const label = connected(list, service)?.label;
-    if (label) descriptor.serviceLabel = label;
+    const owner = connected(list, service);
+    if (owner?.label) descriptor.serviceLabel = owner.label;
+    const icon = sanitizeIconKey(owner?.icon);
+    if (icon) descriptor.serviceIcon = icon;
     if (!bare && !coreNames.has(name)) ambiguous.set(name, [...(ambiguous.get(name) ?? []), canonical]);
     serviceResolved.push({ r: { def, descriptor }, bare, aliases });
   }

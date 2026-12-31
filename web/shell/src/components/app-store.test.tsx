@@ -6,6 +6,7 @@ import { TILE_COLORS, tileColor } from './app-icon';
 import { services, startPolling, stopPolling } from '../stores/services';
 import { DEFAULT_CATALOG_URL } from '../lib/app-catalog';
 import { catalogOf, exampleApp } from '../lib/app-catalog.fixture';
+import { SHELL_LIBRARIES } from '../lib/version';
 import { setAppLauncherBackend, type LocalAppStatus } from '../lib/app-deploy';
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
@@ -85,7 +86,7 @@ describe('App Store', () => {
   const mount = async (path = '/forts/home/apps') => {
     const root = document.createElement('div');
     document.body.append(root);
-    ({ dispose, history } = renderAtRoute(path, () => <AppStore />, root));
+    ({ dispose, history } = renderAtRoute(path, () => <AppStore />, root, '/apps/:app?'));
     await settle();
   };
   const current = () => [...document.querySelectorAll('void-sidebar a[aria-current="page"]')].map((a) => a.getAttribute('data-view-link'));
@@ -338,8 +339,9 @@ describe('App Store', () => {
 
   it('generates compose and .env for a catalog app and hands off to registration', async () => {
     await mount();
-    ($('[data-catalog-app="example-app"] void-card-title button') as HTMLButtonElement).click();
-    flush();
+    $('[data-catalog-app="example-app"] void-card-title a')!.click();
+    await settle();
+    click('[data-action="install"]');
     expect($('[data-deploy-pending]')).not.toBeNull();
     type('[data-oidc="issuer"]', 'https://id.example.com');
     type('[data-oidc="audience"]', 'workfort');
@@ -461,8 +463,9 @@ describe('App Store', () => {
       await settle();
       expect(localStorage.getItem(INSTALLS)).toBeNull();
 
-      ($('[data-catalog-app="example-app"] void-card-title button') as HTMLButtonElement).click();
-      flush();
+      $('[data-catalog-app="example-app"] void-card-title a')!.click();
+      await settle();
+      click('[data-action="install"]');
       click('[data-action="register-instance"]');
       type('[data-field="name"]', 'team-app');
       click('[data-action="save"]');
@@ -535,13 +538,14 @@ describe('App Store on Local WorkFort (Phase B)', () => {
   const mountAt = async (fort: string) => {
     const root = document.createElement('div');
     document.body.append(root);
-    ({ dispose } = renderAtRoute(`/forts/${fort}/apps`, () => <AppStore />, root));
+    ({ dispose } = renderAtRoute(`/forts/${fort}/apps`, () => <AppStore />, root, '/apps/:app?'));
     await settle();
   };
 
   const openDetail = async () => {
-    ($('[data-catalog-app="example-app"] void-card-title button') as HTMLButtonElement).click();
-    flush();
+    $('[data-catalog-app="example-app"] void-card-title a')!.click();
+    await settle();
+    click('[data-action="install"]');
     await settle();
   };
 
@@ -584,6 +588,7 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     click('[data-action="install-local"]');
     await settle();
     expect(backend.launch).toHaveBeenCalledOnce();
+    expect((backend.launch.mock.calls[0] as unknown[])[2]).toBe('workfort-official');
     const [app, inputs] = backend.launch.mock.calls[0] as unknown as [{ name: string }, { env: Record<string, string>; binds: Record<string, string> }];
     expect(app.name).toBe('example-app');
     expect(inputs.env.MEDIA_SIGNING_KEY).toBe('');
@@ -738,7 +743,7 @@ describe('App Store sources', () => {
     await settle();
     const root = document.createElement('div');
     document.body.append(root);
-    ({ dispose, history } = renderAtRoute(path, () => <AppStore />, root));
+    ({ dispose, history } = renderAtRoute(path, () => <AppStore />, root, '/apps/:app?'));
     await settle();
   };
   const names = () => [...document.querySelectorAll('[data-catalog-app]')].map((e) => e.getAttribute('data-catalog-app'));
@@ -748,6 +753,7 @@ describe('App Store sources', () => {
     flush();
     await settle();
   };
+  const SOURCE = '[data-view="app"] [data-info="source"] > span';
   const fieldError = (name: string) => $(`[data-source-field="${name}"]`)!.closest('void-field')!.getAttribute('error') ?? '';
   const writes = () => calls.filter((c) => c.method !== 'GET');
 
@@ -782,9 +788,10 @@ describe('App Store sources', () => {
     $('[data-view-link="catalog"]')!.click();
     await settle();
     expect(history.get()).toBe('/forts/home/apps');
-    ($('[data-catalog-app="payroll"] void-card-title button') as HTMLButtonElement).click();
-    flush();
-    expect(text('.app-store-dialog [data-info="source"] dd')).toBe('Company');
+    $('[data-catalog-app="payroll"] void-card-title a')!.click();
+    await settle();
+    expect(history.get()).toBe('/forts/home/apps/payroll');
+    expect(text(SOURCE)).toBe('Company');
   });
 
   it('adds a source', async () => {
@@ -941,8 +948,31 @@ describe('App Store sources', () => {
     localStorage.setItem('workfort:app-store:installs:home', JSON.stringify([{ service: 'svc_1', catalog: COMPANY.url, id: 'flow', name: 'flow' }]));
     await open('/forts/home/apps?install=flow&source=src_1');
     expect(names()).toEqual(['flow', 'hive', 'flow']);
-    expect([...document.querySelectorAll('[data-catalog-app="flow"]')].map((c) => !!c.querySelector('[data-app-installed]'))).toEqual([false, true]);
-    expect(text('.app-store-dialog [data-info="source"] dd')).toBe('Company');
+    const cards = [...document.querySelectorAll('[data-catalog-app="flow"]')];
+    expect(cards.map((c) => !!c.querySelector('[data-app-installed]'))).toEqual([false, true]);
+    expect(cards.map((c) => c.querySelector('a')!.getAttribute('href'))).toEqual(['/forts/home/apps/flow', '/forts/home/apps/flow?source=src_1']);
+    expect(history.get()).toBe('/forts/home/apps/flow?source=src_1');
+    expect(text(SOURCE)).toBe('Company');
+    expect($('[data-view="app"] [data-app-installed]')).not.toBeNull();
+
+    // The address without a source is the first one's app.
+    history.set({ value: '/forts/home/apps/flow' });
+    flush();
+    await settle();
+    expect(text(SOURCE)).toBe('WorkFort Armory');
+    expect($('[data-view="app"] [data-app-installed]')).toBeNull();
+  });
+
+  it('says on an app page that a source failed, unless the app is there', async () => {
+    routes[`GET ${COMPANY.url}`] = () => json({}, 503);
+    await open('/forts/home/apps/payroll');
+    expect(text('[data-view="app"] [data-catalog-error]')).toContain('Could not load Company');
+    expect($('[data-app-unknown]')).toBeNull();
+    history.set({ value: '/forts/home/apps/flow' });
+    flush();
+    await settle();
+    expect(text(SOURCE)).toBe('WorkFort Armory');
+    expect($('[data-view="app"] [data-catalog-error]')).toBeNull();
   });
 });
 
@@ -972,62 +1002,154 @@ describe('App Store deep links', () => {
   const mountAt = async (path: string) => {
     const root = document.createElement('div');
     document.body.append(root);
-    ({ dispose, history } = renderAtRoute(path, () => <AppStore />, root));
+    ({ dispose, history } = renderAtRoute(path, () => <AppStore />, root, '/apps/:app?'));
     await settle();
   };
   const dialog = () => document.querySelector<HTMLElement & { open: boolean }>('.app-store-dialog');
 
-  it('opens the detail dialog for ?install=<id> once the catalog loads', async () => {
-    await mountAt('/forts/home/apps?install=beacon-id');
-    expect(dialog()).not.toBeNull();
-    expect(dialog()!.open).toBe(true);
-    expect(dialog()!.textContent).toContain('Beacon');
+  const page = () => $('[data-view="app"]');
+  const text = (sel: string) => $(sel)?.textContent;
+  /** The catalog's Beacon entry, with `over`. */
+  const beacon = (over: Record<string, unknown>) => {
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
+      json(catalogOf([exampleApp(), { ...exampleApp(), id: 'beacon-id', name: 'beacon', label: 'Beacon', ...over }]));
+  };
+
+  it('goes on to the app page for ?install=<id or name>', async () => {
+    for (const id of ['beacon-id', 'beacon']) {
+      await mountAt(`/forts/home/apps?install=${id}&q=pi`);
+      expect(history.get()).toBe('/forts/home/apps/beacon-id');
+      expect(text('[data-view="app"] h1')).toBe('Beacon');
+      expect(dialog()).toBeNull();
+      dispose();
+    }
+    await mountAt('/forts/home/apps');
   });
 
-  it('drops ?install= when the dialog closes so a refresh does not reopen it', async () => {
-    await mountAt('/forts/home/apps?install=beacon-id&q=pi');
+  it('opens an app from its card, and All apps goes back to the catalog', async () => {
+    await mountAt('/forts/home/apps');
+    $('[data-catalog-app="beacon"] void-card-title a')!.click();
+    await settle();
+    expect(history.get()).toBe('/forts/home/apps/beacon-id');
+    expect($('[data-view="catalog"]')!.hidden).toBe(true);
+    expect($('void-page-head')).toBeNull();
+    expect($('[data-view-link="catalog"]')!.getAttribute('aria-current')).toBe('page');
+    expect(text('[data-action="all-apps"]')).toBe('All apps');
+    $('[data-action="all-apps"]')!.click();
+    await settle();
+    expect(history.get()).toBe('/forts/home/apps');
+    expect(page()).toBeNull();
+    expect($('[data-view="catalog"]')!.hidden).toBe(false);
+  });
+
+  it('opens the page of an app whose ID needs escaping', async () => {
+    beacon({ id: 'org.example/beacon 1' });
+    await mountAt('/forts/home/apps');
+    $('[data-catalog-app="beacon"] void-card-title a')!.click();
+    await settle();
+    expect(history.get()).toBe('/forts/home/apps/org.example%2Fbeacon%201');
+    expect(text('[data-view="app"] h1')).toBe('Beacon');
+  });
+
+  it('shows the details, with Code for the repository, and Image and Platforms only in the setup window', async () => {
+    beacon({ version: 'v1.2.3', tags: ['agents'], repo_url: 'https://git.example.org/beacon', docs_url: 'https://docs.example.org' });
+    await mountAt('/forts/home/apps/beacon-id');
+    const rows = [...document.querySelectorAll('[data-app-info] void-row')].map((d) => [
+      d.querySelector('void-row-text')!.textContent,
+      [...d.querySelectorAll('a, [data-app-tag]')].map((e) => e.textContent).join(' ') || d.lastElementChild!.textContent,
+    ]);
+    expect(rows).toEqual([
+      ['Source', 'WorkFort'],
+      ['Version', '1.2.3'],
+      ['Made by', 'Example Org'],
+      ['License', 'Apache-2.0'],
+      ['Links', 'Code Documentation'],
+      ['Tags', 'productivity agents'],
+    ]);
+    expect($('[data-info="links"] a')!.getAttribute('href')).toBe('https://git.example.org/beacon');
+    expect(page()!.textContent).not.toMatch(/Image|Platforms|ghcr\.io|linux\//);
+    expect(page()!.textContent).not.toContain('\u2014');
+
+    click('[data-action="install"]');
+    expect(dialog()!.open).toBe(true);
+    expect(text('[data-app-image]')).toBe('Imageghcr.io/example-org/example-app:0.1.0Platformslinux/amd64, linux/arm64');
+    expect(dialog()!.textContent).not.toContain('\u2014');
     dialog()!.dispatchEvent(new CustomEvent('void-close', { detail: {} }));
-    flush();
     await settle();
     expect(dialog()).toBeNull();
-    expect(history.get()).toBe('/forts/home/apps?q=pi');
+    expect(history.get()).toBe('/forts/home/apps/beacon-id');
   });
 
-  it('previews the slash commands an app provides', async () => {
-    routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
-      json(
-        catalogOf([
-          exampleApp(),
-          {
-            ...exampleApp(),
-            id: 'beacon-id',
-            name: 'beacon',
-            label: 'Beacon',
-            commands: [
-              { name: 'ping', description: 'Ping a host', usage: '/ping <host>' },
-              { name: 'uptime', description: 'Show uptime' },
-            ],
-          },
-        ]),
-      );
-    await mountAt('/forts/home/apps?install=beacon-id');
-    const pills = [...dialog()!.querySelectorAll<HTMLElement>('[data-app-command]')];
-    expect(pills.map((p) => p.dataset.appCommand)).toEqual(['ping', 'uptime']);
-    expect(pills[0].textContent).toContain('/ping');
-    expect(pills[0].textContent).toContain('Ping a host');
-    expect(pills[0].title).toBe('/ping <host>');
-    expect(pills[1].title).toBe('/uptime');
+  it('shows only the app on its page, whatever section the link also names', async () => {
+    await mountAt('/forts/home/apps/beacon-id?installed=');
+    expect([...document.querySelectorAll<HTMLElement>('[data-view]')].filter((v) => !v.hidden).map((v) => v.dataset.view)).toEqual(['app']);
+  });
+
+  it('leaves out Links for an app without any', async () => {
+    await mountAt('/forts/home/apps/beacon-id');
+    expect($('[data-info="links"]')).toBeNull();
+  });
+
+  it('closes the setup window when the page is left', async () => {
+    await mountAt('/forts/home/apps/beacon-id');
+    click('[data-action="install"]');
+    history.set({ value: '/forts/home/apps/example-app' });
+    await settle();
+    expect(text('[data-view="app"] h1')).toBe('Example App');
+    expect(dialog()).toBeNull();
+  });
+
+  it('says Upgrade required above About, and Install does nothing', async () => {
+    beacon({ min_voidable_ui: '99.0.0' });
+    SHELL_LIBRARIES['@voidable/ui'] = '0.82.1';
+    await mountAt('/forts/home/apps/beacon-id');
+    delete SHELL_LIBRARIES['@voidable/ui'];
+    const alert = $('[data-compat-issue]')!;
+    expect(alert.textContent).toContain('Upgrade required');
+    expect(alert.nextElementSibling).toBe($('[data-app-about]'));
+    expect($<HTMLElement & { disabled: boolean }>('[data-action="install"]')!.disabled).toBe(true);
+  });
+
+  it('marks an installed app and offers Reinstall', async () => {
+    beacon({ name: 'notes' });
+    await mountAt('/forts/home/apps/beacon-id');
+    expect(text('[data-view="app"] void-state[color="success"]')).toBe('Installed');
+    expect(text('[data-action="install"]')).toBe('Reinstall');
+  });
+
+  it('lists the slash commands an app provides', async () => {
+    beacon({ commands: [{ name: 'ping', description: 'Ping a host', usage: '/ping <host>' }, { name: 'uptime', description: 'Show uptime' }] });
+    await mountAt('/forts/home/apps/beacon-id');
+    expect(text('[data-app-commands] h2')).toBe('Slash commands');
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-app-command]')];
+    expect(rows.map((r) => [r.textContent, r.title])).toEqual([['/pingPing a host', '/ping <host>'], ['/uptimeShow uptime', '/uptime']]);
   });
 
   it('shows no commands section for an app without commands', async () => {
-    await mountAt('/forts/home/apps?install=beacon-id');
-    expect(dialog()!.querySelector('[data-app-commands]')).toBeNull();
+    await mountAt('/forts/home/apps/beacon-id');
+    expect($('[data-app-about]')).not.toBeNull();
+    expect($('[data-app-commands]')).toBeNull();
   });
 
-  it('ignores an unknown ?install= id', async () => {
+  it('ignores an unknown ?install= id, and says so on the page of an unknown app', async () => {
     await mountAt('/forts/home/apps?install=nope');
-    expect(dialog()).toBeNull();
+    expect(page()).toBeNull();
     expect(document.querySelectorAll('[data-catalog-app]')).toHaveLength(2);
+    dispose();
+    await mountAt('/forts/home/apps/nope');
+    expect($('[data-app-unknown]')).not.toBeNull();
+    expect($('[data-action="all-apps"]')).not.toBeNull();
+  });
+
+  it('offers Retry on an app page when the catalog fails', async () => {
+    const ok = routes[`GET ${DEFAULT_CATALOG_URL}`]!;
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () => { throw new TypeError('Failed to fetch'); };
+    await mountAt('/forts/home/apps/beacon-id');
+    expect($('[data-app-unknown]')).toBeNull();
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = ok;
+    click('[data-view="app"] [data-action="catalog-retry"]');
+    await settle();
+    expect(text('[data-view="app"] h1')).toBe('Beacon');
   });
 
   it('pre-fills the search from ?q=', async () => {
@@ -1038,10 +1160,11 @@ describe('App Store deep links', () => {
 
   it('follows a deep-link navigation while mounted', async () => {
     await mountAt('/forts/home/apps');
-    expect(dialog()).toBeNull();
+    expect(page()).toBeNull();
     history.set({ value: '/forts/home/apps?install=example-app' });
     flush();
     await settle();
-    expect(dialog()?.textContent).toContain('Example App');
+    expect(history.get()).toBe('/forts/home/apps/example-app');
+    expect(text('[data-view="app"] h1')).toBe('Example App');
   });
 });

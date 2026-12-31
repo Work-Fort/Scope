@@ -37,6 +37,8 @@ static void no_script_paste(WKPreferences *preferences) {}
 @property(nonatomic) uintptr_t number;
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) WKWebView *view;
+@property(nonatomic, copy) NSString *preview; // host:port of the page's previews, or ""
+@property(nonatomic, copy) NSString *previewKey;
 @end
 
 @implementation WFWindow
@@ -50,6 +52,22 @@ static void no_script_paste(WKPreferences *preferences) {}
 	// Without a target frame it is a new window.
 	BOOL allow = [self allow:action];
 	decide(allow && action.targetFrame != nil && !action.shouldPerformDownload ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+// Lets the page's own previews in, without which their server answers nobody: see
+// loopback.Previews. Only that server's address gets the key, once for each answer.
+- (void)webView:(WKWebView *)view didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))done {
+	NSURLProtectionSpace *space = challenge.protectionSpace;
+	NSString *host = [NSString stringWithFormat:@"%@:%ld", space.host, (long)space.port];
+	if (!self.preview.length || space.isProxy || ![space.authenticationMethod isEqualToString:NSURLAuthenticationMethodHTTPBasic] || ![host isEqualToString:self.preview]) {
+		done(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+		return;
+	}
+	if (challenge.previousFailureCount > 0) {
+		done(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+		return;
+	}
+	done(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialWithUser:@"preview" password:self.previewKey persistence:NSURLCredentialPersistenceForSession]);
 }
 
 // What WebKit can't show would become a download.
@@ -178,7 +196,7 @@ void wf_post(uintptr_t id) {
 	dispatch_async(dispatch_get_main_queue(), ^{ wfRun(id); });
 }
 
-void *wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script) {
+void *wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *preview, const char *preview_key, const char *preview_script) {
 	@autoreleasepool {
 		WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
 		// A store of its own, in memory: other cookies, other processes.
@@ -187,9 +205,13 @@ void *wf_open(uintptr_t id, const char *title, wf_look look, const char *origin,
 		no_script_paste(configuration.preferences);
 		// No addScriptMessageHandler and no setURLSchemeHandler: see webview.go.
 		[configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:text(script) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+		if (*preview)
+			[configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:text(preview_script) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
 
 		WFWindow *out = [[WFWindow alloc] init];
 		out.number = id;
+		out.preview = text(preview);
+		out.previewKey = text(preview_key);
 		NSRect frame = NSMakeRect(0, 0, look.w, look.h);
 		out.view = [[WKWebView alloc] initWithFrame:frame configuration:configuration];
 		out.view.navigationDelegate = out;

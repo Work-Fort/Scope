@@ -1,3 +1,5 @@
+@import './fonts.css';
+
 @layer base {
   /* Fixed: the type scale is in rem, so a root size that followed the text size
      setting would apply it twice (150% drew text at 225%). */
@@ -21,6 +23,11 @@
     color: var(--void-color-text);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Else the browser's own monospace font. */
+  code {
+    font-family: var(--void-font-mono);
   }
 
   #app {
@@ -302,6 +309,11 @@ void-nav-bar {
   justify-content: flex-end;
   gap: var(--void-space-xs);
   min-inline-size: 0;
+}
+
+/* The command is text to read and select: keep it well clear of the button's border. */
+.about-settings__update-command {
+  gap: var(--void-space-xs) var(--void-space-lg);
 }
 
 /* --- Settings > Forts: the open fort's updates and usage, and the same switches after the first account is made --- */
@@ -1324,15 +1336,76 @@ void-nav-bar {
   text-align: center;
 }
 
-/* While a fort is asked for its services */
-.fort-loading {
+/* --- Loading --- */
+
+/* Waits a moment, so that a page that is there at once doesn't flash it first. */
+.loading-view {
+  box-sizing: border-box;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
+  padding: var(--void-space-lg) var(--void-space-xl);
+  animation: loading-view-in 200ms ease-out 200ms backwards;
+}
+@keyframes loading-view-in {
+  from { opacity: 0; }
+}
+.loading-view__head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  min-height: 100vh;
-  padding: var(--void-space-lg);
+  gap: var(--void-space-md);
+  /* Room for the notice, also over two lines, so that the rows stay where they are when it comes. */
+  min-height: 5.25rem;
+}
+.loading-view__spinner {
+  display: inline-flex;
+}
+.loading-view__text {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.loading-view__text p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.loading-view__label {
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text);
+}
+.loading-view__slow {
+  font-size: max(14px, var(--void-text-sm)); /* a sentence, so never smaller */
   color: var(--void-color-text-secondary);
+}
+.loading-view__rows {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  margin-top: var(--void-space-md);
+  mask-image: linear-gradient(to bottom, #000 50%, transparent);
+}
+.loading-view__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 3.5rem;
+  border-bottom: 1px solid var(--void-color-border);
+}
+.loading-view--compact {
+  flex: none;
+  max-width: 32rem;
+  margin: 4rem auto 0;
+  padding: var(--void-space-lg);
+}
+/* In line with the fort bar above it. */
+.fort-loading > .loading-view {
+  max-width: 26rem;
+  margin-top: var(--void-space-sm);
+  padding-inline: var(--void-space-md);
 }
 
 /* The link to the deletion page of WorkFort Cloud accounts */
@@ -1753,22 +1826,19 @@ void-nav-bar {
   gap: var(--void-space-md);
   flex-wrap: wrap;
 }
-.custom-app-form__probe-result,
-.app-detail__meta {
+.custom-app-form__probe-result {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-  gap: var(--void-space-xs) var(--void-space-md);
+  gap: var(--void-space-xs) var(--void-space-lg);
   margin: 0;
   flex: 1;
   font-size: var(--void-text-sm);
 }
-.custom-app-form__probe-result dt,
-.app-detail__meta dt {
+.custom-app-form__probe-result dt {
   color: var(--void-color-text-muted);
   font-size: var(--void-text-xs);
 }
-.custom-app-form__probe-result dd,
-.app-detail__meta dd {
+.custom-app-form__probe-result dd {
   margin: 0;
   color: var(--void-color-text);
   overflow-wrap: anywhere;
@@ -1786,37 +1856,12 @@ void-nav-bar {
   gap: var(--void-space-sm);
   flex-wrap: wrap;
 }
-.app-detail__description {
-  margin: 0;
-  color: var(--void-color-text);
-}
 .app-detail__mono {
   font-family: var(--void-font-mono);
   font-size: var(--void-text-xs);
 }
-.app-detail__commands {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-xs);
-}
-.app-detail__command-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--void-space-xs) var(--void-space-md);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.app-detail__command {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--void-space-xs);
-  min-width: 0;
-  font-size: var(--void-text-sm);
-}
-.app-detail__command-description {
-  color: var(--void-color-text-muted);
-  overflow-wrap: anywhere;
+.app-detail__image {
+  --void-description-list-rule-edge: none;
 }
 .app-detail__heading {
   font-size: var(--void-text-md, var(--void-text-sm));
@@ -1840,6 +1885,125 @@ void-nav-bar {
   gap: var(--void-space-md);
   flex-wrap: wrap;
 }
+/* An app's page. Only layout: its parts are Voidable's own, set through their public tokens. */
+.app-page__back {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--void-space-2);
+  min-height: var(--void-control-height-sm);
+  color: var(--void-color-text-secondary);
+  text-decoration: none;
+}
+.app-page__back svg {
+  margin-inline-start: calc(-1 * var(--void-space-1));
+}
+.app-page__back:hover {
+  color: var(--void-color-text);
+}
+.app-page__head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--void-space-5);
+}
+.app-page__icon {
+  display: inline-flex;
+}
+.app-page__title {
+  overflow-wrap: anywhere;
+}
+.app-page__title h1,
+.app-page__title p {
+  margin: 0;
+}
+.app-page__title p {
+  margin-top: var(--void-space-1);
+  color: var(--void-color-text-secondary);
+}
+.app-page__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-4);
+}
+.app-page__description {
+  max-width: 40rem;
+  overflow-wrap: anywhere;
+}
+.app-page__commands {
+  display: grid;
+  grid-template-columns: minmax(5.75rem, max-content) minmax(0, 1fr);
+  gap: var(--void-space-5) 0;
+  margin: 0;
+}
+.app-page__commands > div {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: baseline;
+}
+.app-page__commands dt {
+  padding-inline-end: var(--void-space-4);
+  font-family: var(--void-font-mono);
+}
+.app-page__commands dd {
+  margin: 0;
+  color: var(--void-color-text-secondary);
+  overflow-wrap: anywhere;
+}
+/* Lines without rules between them; a value stays beside its label. */
+.app-page__info {
+  --void-rows-rule: none;
+  --void-rows-rule-edge: none;
+  --void-rows-label-width: 4.5rem;
+  --void-rows-padding: var(--void-space-3);
+}
+.app-page__label {
+  color: var(--void-color-text-secondary);
+}
+.app-page__info a {
+  color: var(--void-color-accent);
+  text-decoration: none;
+}
+.app-page__info a:hover {
+  text-decoration: underline;
+}
+.app-page__values {
+  /* The rest of the row: many tags wrap beside their label, not below it. */
+  flex: 100 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--void-space-1) var(--void-space-4);
+}
+.app-page__values--tags {
+  gap: var(--void-space-2);
+}
+
+@media (max-width: 48rem) {
+  /* More room between the parts than in the catalog. */
+  .app-page {
+    --void-gap-group: var(--void-space-6);
+  }
+  .app-page__head {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--void-space-5) var(--void-space-4);
+  }
+  /* <AppIcon> writes its size on the element. */
+  .app-page__icon .app-icon {
+    width: 64px !important;
+    height: 64px !important;
+  }
+  /* The button is as wide as the page. */
+  .app-page__actions {
+    grid-column: 1 / -1;
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 @media (max-width: 48rem) {
   .app-store__main {
     --void-gap-group: var(--void-space-4);

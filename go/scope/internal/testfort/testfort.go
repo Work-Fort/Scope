@@ -75,6 +75,9 @@ type Fort struct {
 	// PasswordSignIns are the requests to sign in with a password.
 	PasswordSignIns []Seen
 
+	// Previews: see preview.go.
+	Previews Previews
+
 	down, noTokens bool // of the sign-in service
 }
 
@@ -137,13 +140,14 @@ func New(t *testing.T) *Fort {
 		for i, o := range origins {
 			ceremony = append(ceremony, map[string]any{"id": fmt.Sprint("keys-", i), "origin": o, "rp_id": strings.TrimPrefix(o, "https://"), "revision": "7"})
 		}
-		send(w, map[string]any{"ceremony_origins": ceremony, "services": []any{
+		send(w, map[string]any{"preview_origin_pattern": f.Previews.pattern(), "ceremony_origins": ceremony, "services": []any{
 			map[string]any{"name": "sharkfin", "label": "Sharkfin", "route": "/chat", "base_url": f.URL + "/sf", "ui": true, "connected": true,
 				"notification_path": "/api/v1/notifications/subscribe"},
 			map[string]any{"name": "admin-only", "label": "Admin", "route": "/a", "base_url": f.URL + "/sf", "connected": true, "admin_only": true},
 			map[string]any{"name": "hosted", "label": "Hosted", "route": "/h", "base_url": f.URL + "/sf", "connected": true, "project_id": "prj_1"},
 		}})
 	})
+	f.Previews.routes(mux)
 	mux.HandleFunc("GET /api/theme", func(w http.ResponseWriter, r *http.Request) {
 		send(w, map[string]any{"theme": "reef"})
 	})

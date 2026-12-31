@@ -28,6 +28,7 @@ var testPorts = Ports{
 	NewDiscovery:    func() Discovery { return discovery.New() },
 	Notifications:   func(s domain.Store) Subscriber { return &notify.Subscriber{Store: s} },
 	CeremonyOrigins: wire.CeremonyOrigins,
+	PreviewRequest:  wire.PreviewRequest, Preview: wire.Preview,
 }
 
 func setup(t *testing.T) (*testfort.Fort, *CookieAuth, *Server) {

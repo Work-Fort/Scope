@@ -51,6 +51,7 @@ func Start(ctx context.Context, o Options) (*host.Host, error) {
 			NewDiscovery:    func() server.Discovery { return discovery.New() },
 			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
 			CeremonyOrigins: wire.CeremonyOrigins,
+			PreviewRequest:  wire.PreviewRequest, Preview: wire.Preview,
 		},
 		Fort: o.Fort, OpenURL: o.OpenURL, SignedIn: o.SignedIn, Secret: o.Secret,
 		Commands: o.Commands, Native: o.Native, OwnStreams: o.OwnStreams, AuthChanged: o.AuthChanged, FortsChanged: o.FortsChanged,
