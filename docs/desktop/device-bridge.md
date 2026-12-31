@@ -114,6 +114,11 @@ can't run an isolated Chrome doesn't offer the command, and the button isn't the
 "Create browser" is always enabled: a missing website or a date that isn't in the future
 is said at its field, and nothing is sent to the app.
 
+The user can also allow every `http` and `https` website for a shared tab
+(`sharedTabs.ApproveAnyOrigin`), until the share ends. What waits for an approval then
+goes on at once, and a popup opens in the same tab. Other schemes and addresses with a
+password are still refused, and a file still goes only to its own websites.
+
 A grant for an isolated Chrome allows the listed websites only, and no downloads. The
 owner can choose otherwise when making it (`browserbridge.NewGrant`); each choice is
 kept with the grant and ends when it is revoked:

@@ -113,6 +113,8 @@ export class SharedTab implements Performer {
   /** Counts what was blocked; `blockError` is about the last one. */
   private blocks = 0;
   private blockError = notApproved();
+  /** Counts what wanted a window. */
+  private popups = 0;
   private announced: { url: string; at: number } | null = null;
   private acting = false;
   private closed = false;
@@ -152,6 +154,13 @@ export class SharedTab implements Performer {
       this.release();
       this.refs.clear();
       this.refOf.clear();
+    } else if (policy.allowAnyOrigin && this.held) {
+      // Nobody has to decide about it any more.
+      const b = this.held;
+      this.held = null;
+      this.hooks.blockGone(b.id);
+      this.resume(b);
+      this.changed();
     }
   }
 
@@ -230,17 +239,23 @@ export class SharedTab implements Performer {
     this.held = null;
     if (approved) {
       if (!this.approved(b.origin)) this.policy.approvedOrigins = [...this.policy.approvedOrigins, b.origin];
-      this.loading = true;
-      if (b.request) this.post('Fetch.continueRequest', { requestId: b.request });
-      else this.post('Page.navigate', { url: b.url });
+      this.resume(b);
     } else if (b.request) {
       this.post('Fetch.failRequest', { requestId: b.request, errorReason: 'Aborted' });
     }
     this.changed();
   }
 
+  /** Goes where the page wanted to, in this same tab. */
+  private resume(b: Pick<Held, 'url' | 'request'>): void {
+    this.loading = true;
+    if (b.request) this.post('Fetch.continueRequest', { requestId: b.request });
+    else this.post('Page.navigate', { url: b.url });
+  }
+
+  /** '' is every address that no website has, such as those of file: and chrome:. */
   private approved(origin: string): boolean {
-    return origin !== '' && !!this.policy?.approvedOrigins.includes(origin);
+    return origin !== '' && !!this.policy && (this.policy.allowAnyOrigin || this.policy.approvedOrigins.includes(origin));
   }
 
   private document(request: string, frame: string, url: string, method: string): void {
@@ -261,8 +276,14 @@ export class SharedTab implements Performer {
     this.block({ kind: 'NAVIGATION', origin, url, ...(hold && { request }) });
   }
 
+  /** A window never opens. Only when every website is allowed does its page come into this tab without asking. */
   private popup(url: string): void {
-    this.block({ kind: 'POPUP', origin: originOf(url), url });
+    this.popups++;
+    const origin = originOf(url);
+    if (!this.policy?.allowAnyOrigin || !origin) return this.block({ kind: 'POPUP', origin, url });
+    void this.release();
+    this.resume({ url });
+    this.changed();
   }
 
   /** Holds this for the user, in place of what was held before. */
@@ -520,6 +541,7 @@ export class SharedTab implements Performer {
 
   private async press(run: Run, page: Page, x: number, y: number): Promise<void> {
     const before = this.blocks;
+    const { popups } = this;
     const world = { executionContextId: page.world };
     // No file dialog of the system opens; the user's own clicks still do that.
     await during(run.signal, this.debuggee.send('Page.setInterceptFileChooserDialog', { enabled: true }));
@@ -544,7 +566,7 @@ export class SharedTab implements Performer {
       await this.undo(
         this.call(world, inPage.openedLink, [])
           .then(({ value: url }) => {
-            if (url && this.policy && this.blocks === before) this.popup(url);
+            if (url && this.policy && this.blocks === before && this.popups === popups) this.popup(url);
           })
           .catch(() => {}) // another page
           .then(() => this.debuggee.send('Page.setInterceptFileChooserDialog', { enabled: false }))

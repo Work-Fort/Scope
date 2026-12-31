@@ -44,6 +44,7 @@ var hostMessages = []string{
 	`{"session_start":{"share_id":"s","session_generation":"7","agent_name":"Ada","policy":{"capabilities":["BROWSER_CAPABILITY_CLICK"],"approved_origins":["https://shop.example"],"files":[{"file_id":"bf_7Q2","origins":["https://shop.example"]}]}}}`,
 	`{"session_start":{"share_id":"s","session_generation":"7","policy":{}}}`,
 	`{"policy":{"share_id":"s","policy":{}}}`,
+	`{"policy":{"share_id":"s","policy":{"approved_origins":["https://shop.example"],"allow_any_origin":true}}}`,
 	`{"request":{"request_id":"r","session_generation":"7","click":{"element_ref":"e1"}}}`,
 	`{"decision":{"share_id":"s","block_id":"b","approved":false}}`,
 	`{"file_chunk":{"transfer_id":"t","name":"a.txt","mime_type":"text/plain","total_bytes":3,"offset":1,"data":"aGk="}}`,
@@ -173,6 +174,7 @@ func TestRefusedMessages(t *testing.T) {
 		`{"policy":{"share_id":"s","policy":{"capabilities":["BROWSER_CAPABILITY_UNSPECIFIED"]}}}`,
 		`{"policy":{"share_id":"s","policy":{"capabilities":["BROWSER_CAPABILITY_CLICK","BROWSER_CAPABILITY_CLICK"]}}}`,
 		`{"policy":{"share_id":"s","policy":{"approved_origins":["*"]}}}`,
+		`{"policy":{"share_id":"s","policy":{"allow_any_origin":"true"}}}`,
 		`{"policy":{"share_id":"s","policy":{"files":[{"file_id":"f","path":"/x","origins":["https://a.example"]}]}}}`,
 		`{"file_chunk":{"transfer_id":"t","name":"../a","total_bytes":0,"offset":0,"data":""}}`,
 		`{"file_chunk":{"transfer_id":"t","name":"a","total_bytes":1,"offset":1,"data":"aGk="}}`,
@@ -218,6 +220,20 @@ func TestIsOrigin(t *testing.T) {
 		"http://[::1", "https://a b", "https://a\n"} {
 		if isOrigin(s) {
 			t.Errorf("%q is none", s)
+		}
+	}
+}
+
+func TestPolicyApproves(t *testing.T) {
+	listed, every := Policy{ApprovedOrigins: []string{shop}}, Policy{AllowAnyOrigin: true}
+	for _, o := range []string{shop, pay, "http://192.168.1.4:8080"} {
+		if listed.approves(o) != (o == shop) || !every.approves(o) {
+			t.Errorf("%s: %v with a list, %v with every website", o, listed.approves(o), every.approves(o))
+		}
+	}
+	for _, o := range []string{"", "null", "file:///etc/passwd", "file://", "chrome://settings", "javascript:alert(1)", "data:text/html,x", "https://u:p@shop.example"} {
+		if listed.approves(o) || every.approves(o) {
+			t.Errorf("%q is approved", o)
 		}
 	}
 }
