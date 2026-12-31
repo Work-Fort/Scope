@@ -16,7 +16,7 @@ export const HOME = { name: 'verifier-home', label: 'Verifier home', route: '/ve
 export const CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
   "style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; " +
-  "font-src 'self' data:; connect-src 'self' https:; frame-src 'none'; frame-ancestors 'none'; " +
+  "font-src 'self' data:; connect-src 'self' https:; frame-src 'self'; frame-ancestors 'none'; " +
   "object-src 'none'; base-uri 'none'; form-action 'self'";
 
 export interface AppInfo {

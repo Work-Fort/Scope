@@ -100,7 +100,7 @@ func (s *Server) DownloadLink(ctx context.Context, path string) (string, error) 
 	if !ok || t.SessionCookie {
 		return "", errNoDirectLink
 	}
-	if isSignedMedia(t.Path, t.Query) {
+	if domain.IsSignedMedia(t.Path, t.Query) {
 		return https(strings.TrimRight(t.Base, "/") + t.Path + "?" + t.Query)
 	}
 	// Only the redirect is wanted, so the body is closed unread.

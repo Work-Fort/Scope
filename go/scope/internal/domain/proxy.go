@@ -13,6 +13,9 @@ type ProxyTarget struct {
 	// a token for the user: only for the sign-in service. Only its answers may set
 	// cookies.
 	SessionCookie bool
+	// SignedMedia: the backend learns what the answer is for (Sec-Fetch-Dest), as
+	// it answers a frame and a page of its own with different policies.
+	SignedMedia bool
 }
 
 // ProxyError is a request that got no answer from the backend. Its text is for
