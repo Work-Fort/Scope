@@ -135,7 +135,10 @@ type session struct {
 	events chan any
 	work   sync.WaitGroup
 
-	devices    []LocalDevice
+	devices []LocalDevice
+	// offered are the devices that are on, with their gates when they were offered.
+	offered    []LocalDevice
+	gates      map[string]context.Context
 	registered []registerDevice // as in the last "register"; nil before it
 	fence      *fence
 	streams    map[uint32]*stream
@@ -144,7 +147,7 @@ type session struct {
 }
 
 // runSession serves a connection until Nexus closes it, stays silent, or on ends
-// with the kill switch. No stream is left when it returns.
+// when nothing is to be shared any more. No stream is left when it returns.
 func (b *Bridge) runSession(on context.Context, ws *websocket.Conn, t timing) error {
 	s := &session{
 		b: b, ws: ws, timing: t,
@@ -249,7 +252,7 @@ func (s *session) serve(in <-chan message) {
 	devices, _ := s.b.transport.List()
 	s.setDevices(devices)
 	s.publish()
-	s.b.checkHeld(s.devices)
+	s.b.checkHeld(s.offered)
 	s.register()
 
 	poll := time.NewTicker(s.timing.poll)
@@ -282,18 +285,29 @@ func (s *session) serve(in <-chan message) {
 	}
 }
 
-// scan looks for devices that came or went.
+// scan looks for devices that came or went, or were turned on or off.
 func (s *session) scan() {
 	devices, err := s.b.transport.List()
 	if err != nil {
-		return
+		devices = s.devices // one of them may have been turned off
+	}
+	of := map[uint32]string{}
+	for id, st := range s.streams {
+		of[id] = st.localID
 	}
 	gone := s.setDevices(devices)
 	s.publish()
-	s.b.checkHeld(devices)
+	s.b.checkHeld(s.offered)
 	s.register()
 	for _, id := range gone {
-		s.closeStream(id, Unplugged)
+		why := Unplugged
+		if slices.ContainsFunc(devices, func(d LocalDevice) bool { return d.LocalID == of[id] }) || !s.b.shared.kindOn(kindOf(of[id])) {
+			why = EOF // turned off
+		}
+		s.closeStream(id, why)
+	}
+	if !s.b.shared.kindOn(adbKind) && !s.b.shared.kindOn(SerialKind) {
+		s.b.lookForBrowsers()
 	}
 }
 
@@ -321,8 +335,8 @@ func (s *session) publish() {
 // register tells Nexus the phones, unless it has exactly that list already.
 func (s *session) register() {
 	status := s.b.shared.snapshot()
-	list := make([]registerDevice, 0, len(s.devices))
-	for _, d := range s.devices {
+	list := make([]registerDevice, 0, len(s.offered))
+	for _, d := range s.offered {
 		busy := slices.ContainsFunc(status.Devices, func(o DeviceStatus) bool {
 			return o.LocalID == d.LocalID && (o.Busy || o.Lease != nil && o.Lease.Local)
 		})
@@ -339,10 +353,24 @@ func (s *session) register() {
 	s.control(wire.RegisterDevices(devices))
 }
 
-// setDevices returns the streams it cut because their device is gone.
+// setDevices returns the streams it cut because their device is gone or off.
 func (s *session) setDevices(devices []LocalDevice) (gone []uint32) {
-	s.devices = devices
-	return s.cutStreams(s.fence.offer(devices))
+	before := s.gates
+	s.devices, s.offered, s.gates = devices, nil, map[string]context.Context{}
+	for _, d := range devices {
+		g := s.b.shared.gate(d.LocalID)
+		if g.Err() != nil {
+			continue
+		}
+		if old := before[d.LocalID]; old != nil && old.Err() != nil {
+			// Off and on again since the last time: its lease has to end first.
+			s.b.Rescan()
+			continue
+		}
+		s.offered = append(s.offered, d)
+		s.gates[d.LocalID] = g
+	}
+	return s.cutStreams(s.fence.offer(s.offered))
 }
 
 // cutStreams cuts the streams of these devices, whose leases have ended.
@@ -400,6 +428,11 @@ func (s *session) openStream(f wire.DeviceFrame) {
 		return
 	}
 	local := s.fence.devices[deviceID].LocalID
+	gate := s.gates[local]
+	if gate == nil || gate.Err() != nil { // turned off, and scan is on its way
+		s.closeStream(id, StaleBinding)
+		return
+	}
 	taken := s.streams[id] != nil
 	for _, st := range s.streams {
 		taken = taken || st.localID == local
@@ -410,6 +443,9 @@ func (s *session) openStream(f wire.DeviceFrame) {
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
+	// Off doesn't wait for this goroutine, which may be waiting for the network.
+	stop := context.AfterFunc(gate, cancel)
+	context.AfterFunc(ctx, func() { stop() })
 	st := &stream{localID: local, deviceID: deviceID, ctx: ctx, cancel: cancel}
 	s.streams[id] = st
 	previous, settled := s.opens[local], make(chan struct{})
@@ -472,6 +508,7 @@ func (s *session) onOpened(e opened) {
 		return
 	}
 	e.stream.link = e.link
+	context.AfterFunc(e.stream.ctx, e.link.Close)
 	s.b.shared.setHeld(e.stream.localID, Holder{}, false)
 	s.control(wire.StreamReady(e.id))
 	s.work.Go(func() { s.forward(e) })
@@ -545,6 +582,9 @@ func plainStatus(devices []LocalDevice) []DeviceStatus {
 // checkHeld marks the phones another program has, before anyone opens a stream.
 func (b *Bridge) checkHeld(devices []LocalDevice) {
 	for _, d := range devices {
+		if b.shared.gate(d.LocalID).Err() != nil {
+			continue
+		}
 		if by, held, known := b.transport.HeldByOther(d.LocalID); known {
 			b.shared.setHeld(d.LocalID, by, held)
 		}
@@ -562,7 +602,7 @@ func (b *Bridge) showLocal() error {
 	return nil
 }
 
-// sleep returns early when the kill switch changes, on a rescan, or when ctx ends.
+// sleep returns early when a switch changes, on a rescan, or when ctx ends.
 // rescan may be nil.
 func sleep(ctx context.Context, d time.Duration, changed, rescan <-chan struct{}) {
 	t := time.NewTimer(d)
@@ -575,14 +615,20 @@ func sleep(ctx context.Context, d time.Duration, changed, rescan <-chan struct{}
 	}
 }
 
-// supervise keeps the tunnel up while the bridge is on.
+// supervise keeps the tunnel up while there is something to share.
 func (b *Bridge) supervise(ctx context.Context) {
 	backoff, failedConnects := b.minBackoff, 0
 	for ctx.Err() == nil {
 		on, changed := b.shared.enabled()
 		if on.Err() != nil {
 			backoff = b.minBackoff
-			sleep(ctx, time.Hour, changed, b.rescan)
+			b.lookForBrowsers()
+			idle := time.Hour
+			if b.browsers != nil {
+				idle = b.timing.poll // a tab may be shared at any time
+				_ = b.showLocal()    // a browser that is off can be turned on
+			}
+			sleep(ctx, idle, changed, b.rescan)
 			continue
 		}
 		notReady := func(state ConnectionState, text *string) {

@@ -43,6 +43,7 @@ type Discovery struct {
 	mu       sync.RWMutex
 	services []domain.TrackedService
 	previews string // see PreviewSource
+	defaults domain.TokenDefaults
 	hosted   map[string]hosted
 }
 
@@ -67,6 +68,13 @@ func (d *Discovery) PreviewSource() string {
 	return d.previews
 }
 
+// TokenDefaults are what the fort's Pylon said last that apps check its tokens with.
+func (d *Discovery) TokenDefaults() domain.TokenDefaults {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.defaults
+}
+
 // Set replaces the services and reports whether that changed anything.
 func (d *Discovery) Set(services []domain.TrackedService) bool {
 	d.mu.Lock()
@@ -82,6 +90,7 @@ func (d *Discovery) Clear() {
 	d.mu.Lock()
 	clear(d.hosted)
 	d.previews = ""
+	d.defaults = domain.TokenDefaults{}
 	d.mu.Unlock()
 }
 
@@ -178,6 +187,7 @@ func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([
 	}
 	d.mu.Lock()
 	d.previews = wire.PreviewSource(o)
+	d.defaults = wire.TokenDefaults(o)
 	d.mu.Unlock()
 	return services, domain.DiscoveryOK, ""
 }

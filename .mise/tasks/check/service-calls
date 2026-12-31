@@ -59,7 +59,7 @@ const PATTERNS = {
 
 /** Where the BFF routes, and how: `case "/x"`, a prefix that is cut off, or a pattern of a ServeMux. */
 const ROUTER = /internal\/server\/(server|fort|metrics|signin)\.go$/;
-const ROUTES = /(?:\bcase |\brest == |\bCutPrefix\((?:p|rest), |\bsegment\(p, |\bHandleFunc\()"([^"\n]*\/[^"\n]*|services|session|theme|shared-ui|ceremony-origins|sign-in|sign-out)"/g;
+const ROUTES = /(?:\bcase |\brest == |\bCutPrefix\((?:p|rest), |\bsegment\(p, |\bHandleFunc\()"([^"\n]*\/[^"\n]*|services|session|theme|shared-ui|ceremony-origins|token-settings|sign-in|sign-out)"/g;
 
 /** Blanks comments, and strings too for `code`, keeping every offset. */
 function mask(text, lang) {

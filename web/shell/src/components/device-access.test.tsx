@@ -9,6 +9,7 @@ import type { DeviceBridgeDevice } from '../lib/mobile';
 const HIVE = '/forts/default/api/hive/v1';
 const GRANTS = `${HIVE}/me/devices/adb/SER1/grants`;
 const phone: DeviceBridgeDevice = {
+  enabled: true,
   local_id: 'usb:A', kind: 'adb', serial: 'SER1', label: 'Pixel 5', device_id: 'rdev_1', lease: null, streaming: false, last_error: null, busy: false,
 };
 type Grant = { kind: string; id: string };

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -45,6 +46,10 @@ func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest stri
 	case rest == "theme":
 		if allow(w, r, "GET") {
 			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.pylon(w, r, fort, "/api/theme", "", nil, nil) })
+		}
+	case rest == "token-settings":
+		if allow(w, r, "GET") {
+			s.tokenSettings(w, r, fort)
 		}
 	case rest == "ceremony-origins":
 		if allow(w, r, "GET") {
@@ -107,7 +112,7 @@ func (s *Server) tracked(w http.ResponseWriter, f func(http.ResponseWriter) *dom
 
 func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort string) {
 	ctx := r.Context()
-	who, _ := s.session(ctx, fort, r.Header)
+	who, signedOut := s.session(ctx, fort, r.Header)
 	services := s.services(ctx, fort)
 	// Pylon decides which hosted services a caller sees; the answer is theirs only.
 	if f, err := s.Lookup(ctx, fort); err == nil && f.PylonURL() != "" {
@@ -120,6 +125,16 @@ func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort strin
 	out := map[string]any{"fort": fort, "services": domain.FilterForRole(services, who.Role), "conflicts": []any{}}
 	if u := s.Auth.SignIn(fort); u != "" {
 		out["passport_url"] = u
+	}
+	// Pylon tells these to signed-in callers only, and so does Scope.
+	if signedOut == nil {
+		d := s.state(fort).TokenDefaults()
+		if d.Audience != "" {
+			out["oidc_audience"] = d.Audience
+		}
+		if d.JWKSURL != "" {
+			out["oidc_jwks_url"] = d.JWKSURL
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -279,6 +294,32 @@ func (s *Server) pylon(w http.ResponseWriter, r *http.Request, fort, path, query
 	return err
 }
 
+// tokenSettings tells a signed-in user what an app on another server checks the fort's
+// tokens with. A page can't ask the issuer itself: that is another origin.
+func (s *Server) tokenSettings(w http.ResponseWriter, r *http.Request, fort string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, err := s.session(r.Context(), fort, r.Header); err != nil {
+		http.Error(w, "not signed in", http.StatusUnauthorized)
+		return
+	}
+	f, err := s.Lookup(r.Context(), fort)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var issuer, keys string
+	if f.PylonURL() != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), signInTimeout)
+		defer cancel()
+		if issuer, keys, err = s.TokenSettings(ctx, f.PylonURL()); err != nil {
+			slog.Warn("token settings not found", "fort", fort, "error", err)
+			httpx.Refuse(w, http.StatusBadGateway, "the fort doesn't answer")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"issuer_url": issuer, "jwks_url": keys})
+}
+
 // ceremonyOrigins reads the origins registered for hardware-key ceremonies from
 // Pylon at every call, never from the services Scope keeps: a ceremony must not
 // open on a registration that has changed since.
@@ -379,7 +420,7 @@ func (s *Server) adminSetting(w http.ResponseWriter, r *http.Request, fort, path
 }
 
 // adminCatalogSources passes on a change of the fort's app sources. Pylon keeps
-// the list and lets only super admins change it.
+// the list and lets Fort admins change it.
 func (s *Server) adminCatalogSources(w http.ResponseWriter, r *http.Request, fort, rest string) *domain.ProxyError {
 	id, one := strings.CutPrefix(rest, "admin/catalog-sources/")
 	methods := []string{"GET", "POST"}

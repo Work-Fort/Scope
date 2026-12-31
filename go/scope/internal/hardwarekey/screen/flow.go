@@ -9,9 +9,11 @@
 package screen
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"sync/atomic"
+	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey"
 )
@@ -25,6 +27,8 @@ const (
 	touchText       = "If your hardware key blinks, touch it."
 	systemTouchText = "Windows now asks for your hardware key, its PIN and a touch."
 	keepText        = "Keep it plugged in until this closes. To stop a key that is already blinking, wait or unplug it."
+
+	renewalText = "Getting the certificates ready. Your browser may open to sign you in."
 
 	waitTitle   = "Using your key"
 	reportTitle = "Hardware key"
@@ -79,24 +83,86 @@ func Show(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID) {
 	}()
 }
 
-func run(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID) {
-	key, front := 0, false
-	for {
-		prepared, err := c.Prepare(id, key)
-		if err != nil {
+// ShowRenewal is Show for the renewal of a fort's CA certificates.
+func ShowRenewal(s Screen, r *hardwarekey.Renewal) {
+	if !open.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer open.Store(false)
+		runRenewal(s, r)
+	}()
+}
+
+// cancelCheck is how soon a cancel ends a call to the issuer.
+const cancelCheck = 100 * time.Millisecond
+
+// runRenewal shows one certificate after the other. Each has its own review, PIN and touch.
+func runRenewal(s Screen, r *hardwarekey.Renewal) {
+	for front := false; ; front = true {
+		var entry hardwarekey.RequestID
+		var done bool
+		var err error
+		cancel := &hardwarekey.Cancel{}
+		s.Wait(renewalText, cancel, func(uintptr) {
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			go func() {
+				tick := time.NewTicker(cancelCheck)
+				defer tick.Stop()
+				for !cancel.Cancelled() {
+					select {
+					case <-ctx.Done():
+						return
+					case <-tick.C:
+					}
+				}
+				stop()
+			}()
+			entry, done, err = r.Next(ctx)
+		})
+		if err != nil || done {
 			report(s, err, front)
 			return
 		}
+		signed, err := carryOut(s, r.Ceremony(), entry, &front)
+		if err != nil {
+			report(s, err, true)
+		}
+		if !signed {
+			return
+		}
+	}
+}
+
+func run(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID) {
+	front := false
+	done, err := carryOut(s, c, id, &front)
+	if done || err != nil {
+		report(s, err, front)
+	}
+}
+
+// carryOut shows a request and uses the key. Not done and no error: the person closed it.
+// front becomes true once the person is busy with it.
+func carryOut(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID, front *bool) (done bool, err error) {
+	key := 0
+	for {
+		prepared, err := c.Prepare(id, key)
+		if err != nil {
+			return false, err
+		}
 		bySystem := prepared.UsesFIDO() && s.SystemAsksFIDOPIN()
-		answer := s.Ask(prepared.Review(), !bySystem, front)
+		answer := s.Ask(prepared.Review(), !bySystem, *front)
 		switch answer.Kind {
 		case OtherKey:
-			key, front = answer.Key, true
+			key, *front = answer.Key, true
 			continue
 		case Closed:
 			c.Dismiss(prepared)
-			return
+			return false, nil
 		}
+		*front = true
 		text := touchText
 		if bySystem {
 			text = systemTouchText
@@ -116,8 +182,7 @@ func run(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID) {
 			})
 		})
 		c.Dismiss(prepared) // if no key could be opened
-		report(s, err, true)
-		return
+		return err == nil, err
 	}
 }
 

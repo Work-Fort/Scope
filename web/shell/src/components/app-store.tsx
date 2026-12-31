@@ -19,6 +19,7 @@ import {
   type CatalogApp,
 } from '../lib/app-catalog';
 import {
+  canManageCatalogSources,
   installedFrom,
   listCatalogSources,
   readSource,
@@ -28,7 +29,7 @@ import {
 } from '../lib/catalog-sources';
 import { catalogInstalls, forgetCatalogInstall, recordCatalogInstall } from '../lib/catalog-installs';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
-import { isSessionChecked, isSuperAdminSession, refreshServices, services } from '../stores/services';
+import { refreshServices, services } from '../stores/services';
 import { hostedServices } from '../lib/hosted-services';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
@@ -110,13 +111,14 @@ const AppStore: Component = () => {
   const searchParam = (key: string) => search().get(key)?.trim() ?? '';
   /** False for a fort whose Pylon has no list of sources to change. */
   const [managed, setManaged] = createSignal(true);
-  /** Pylon lets only super admins change the sources; an ordinary admin's changes would fail. */
-  const canChangeSources = () => managed() && isSuperAdminSession();
+  /** Pylon's own answer to who may change the sources, which the session's role doesn't tell; undefined until it is there. */
+  const [mayChange, setMayChange] = createSignal<boolean | undefined>(undefined);
+  const canChangeSources = () => managed() && mayChange() === true;
   const view = (): View => {
     if (params.app) return 'catalog';
     if (hostedParam() !== null) return 'hosted';
     if (search().has('installed')) return 'installed';
-    return search().has('sources') && (canChangeSources() || !isSessionChecked()) ? 'sources' : 'catalog';
+    return search().has('sources') && managed() && mayChange() !== false ? 'sources' : 'catalog';
   };
   const viewPath = (v: View) => `/forts/${params.fort}/apps${v === 'catalog' ? '' : `?${v}=`}`;
   const show = (v: View) => { if (view() !== v || params.app) navigate(viewPath(v)); };
@@ -189,11 +191,17 @@ const AppStore: Component = () => {
 
   async function loadSources() {
     const request = ++sourcesRequest;
+    const fort = untrack(() => params.fort);
     setSourcesError('');
     try {
-      const list = await listCatalogSources(untrack(() => params.fort));
+      const list = await listCatalogSources(fort);
       if (request !== sourcesRequest) return;
       setManaged(list.managed);
+      if (list.managed) {
+        void canManageCatalogSources(fort).then((may) => {
+          if (request === sourcesRequest) setMayChange(may);
+        });
+      }
       setCatalogs(list.sources.map((source) => ({ source, apps: [] })));
       await readSources(request, list.sources);
     } catch (e) {
@@ -232,6 +240,7 @@ const AppStore: Component = () => {
     (fort) => {
       setCatalogs(null);
       setManaged(true);
+      setMayChange(undefined);
       setSetup(null);
       setEditing(undefined);
       setRecords([]);
@@ -346,8 +355,8 @@ const AppStore: Component = () => {
     await Promise.all([loadRecords(), refreshServices(params.fort).catch(() => {}), loadLocalApps()]);
   }
 
-  /** Local WorkFort: registers (or re-points) the installed container with Pylon. */
-  async function installedLocally(app: CatalogApp, url: string) {
+  /** Registers a catalog app that runs at `url` with Pylon, or changes the address it has there. */
+  async function registerRunning(app: CatalogApp, url: string): Promise<ServiceRecord> {
     const spec = {
       name: app.name,
       label: app.label,
@@ -355,9 +364,22 @@ const AppStore: Component = () => {
       health_path: app.container.health_path === DEFAULT_HEALTH_PATH ? '' : app.container.health_path,
     };
     const existing = records().find((r) => r.name === app.name);
-    if (existing) await updateService(params.fort, existing.id, { ...existing, ...spec });
-    else await registerService(params.fort, spec);
+    return existing ? updateService(params.fort, existing.id, { ...existing, ...spec }) : registerService(params.fort, spec);
+  }
+
+  async function installedLocally(app: CatalogApp, url: string) {
+    await registerRunning(app, url);
     addToast('success', `${app.label} installed on Local WorkFort`);
+    setSetup(null);
+    await afterChange();
+    show('installed');
+  }
+
+  async function addFromCatalog(app: CatalogApp, url: string) {
+    const catalog = untrack(setup)?.source.url ?? '';
+    const record = await registerRunning(app, url);
+    setInstalls(recordCatalogInstall(params.fort, { service: record.id, catalog, id: app.id, name: app.name }));
+    addToast('success', `${app.label} added to WorkFort`);
     setSetup(null);
     await afterChange();
     show('installed');
@@ -422,8 +444,6 @@ const AppStore: Component = () => {
 
   async function handleSaved(record: ServiceRecord) {
     const editing = !!customApp()?.record;
-    const source = customApp()?.source;
-    if (source) setInstalls(recordCatalogInstall(params.fort, { ...source, service: record.id }));
     setCustomApp(null);
     setSetup(null);
     addToast('success', `${record.label || record.name || 'App'} ${editing ? 'updated' : 'registered'}`);
@@ -447,18 +467,6 @@ const AppStore: Component = () => {
       setDeleting(false);
     }
   }
-
-  const registerFromCatalog = (app: CatalogApp, url: string) => {
-    setCustomApp({
-      source: { catalog: untrack(setup)?.source.url ?? '', id: app.id, name: app.name },
-      spec: {
-        name: app.name,
-        label: app.label,
-        url,
-        health_path: app.container.health_path === DEFAULT_HEALTH_PATH ? '' : app.container.health_path,
-      },
-    });
-  };
 
   // --- On a phone the sections are a row that scrolls sideways: the current one stays in view ---
   // Voidable does this with `scroll-initial-target`, which WebKit doesn't have.
@@ -906,12 +914,12 @@ const AppStore: Component = () => {
           <AppInstallDialog
             fort={params.fort}
             app={entry().app}
-            source={entry().source}
-            open={!customApp()}
-            installed={isInstalled(entry())}
+            source={entry().source.id}
+            open
+            installed={isInstalled(entry()) || localByName().has(entry().app.name)}
             canManage={canManage()}
             onClose={() => setSetup(null)}
-            onRegister={registerFromCatalog}
+            onAdd={addFromCatalog}
             onLocalInstalled={installedLocally}
           />
         )}
@@ -967,7 +975,7 @@ const AppStore: Component = () => {
           >
             Also delete app data volumes
           </void-switch>
-          <p class="app-detail__hint">
+          <p class="app-store__subtitle">
             {removeData() ? 'The app\'s data is deleted for good.' : 'Data volumes are kept for a later reinstall.'}
           </p>
         </void-dialog-body>

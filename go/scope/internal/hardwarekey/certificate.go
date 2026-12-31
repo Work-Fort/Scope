@@ -62,7 +62,8 @@ type CertificateRequest struct {
 	// Profile is the name of the pinned [Profile].
 	Profile string
 	Key     PIVKey
-	// CSR is the PKCS#10 request, as proof that the subject has its private key.
+	// CSR is the PKCS#10 request, as proof that the subject has its private key. It may be
+	// empty: the pinned Subject and SubjectPublicKey alone then say whose certificate it is.
 	CSR []byte
 	// TBS is the DER of the exact TBSCertificate.
 	TBS []byte
@@ -236,7 +237,7 @@ func checkCertificate(request CertificateRequest, profile *Profile, now uint64) 
 	if !bytes.Equal(tbs.publicKey, profile.SubjectPublicKey) {
 		return nil, Rejected("the public key isn't the approved one")
 	}
-	if err := checkCSR(request.CSR, profile); err != nil {
+	if err := checkCSR(request.CSR, tbs, profile); err != nil {
 		return nil, err
 	}
 	from, until := uint64(tbs.notBefore.Unix()), uint64(tbs.notAfter.Unix())
@@ -299,19 +300,27 @@ func (c *checkedCertificate) finish(signature []byte) ([]byte, error) {
 	if err != nil {
 		return nil, Rejected("the signature can't be read")
 	}
+	if err := c.verify(der); err != nil {
+		return nil, err
+	}
+	return der, nil
+}
+
+// verify: der is the certificate that was checked, signed under the pinned root.
+func (c *checkedCertificate) verify(der []byte) error {
 	signed, err := readCertificate(der)
 	if err != nil {
-		return nil, Rejected("the signed certificate can't be read")
+		return Rejected("the signed certificate can't be read")
 	}
 	if !bytes.Equal(signed.tbs.raw, c.tbs) {
-		return nil, Rejected("the signed certificate differs from the approved one")
+		return Rejected("the signed certificate differs from the approved one")
 	}
 	for _, x := range [][2]*certificate{{signed, c.issuer}, {c.issuer, c.root}, {c.root, c.root}} {
 		if err := x[0].verify(x[1]); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return der, nil
+	return nil
 }
 
 func findIssuer(profile *Profile, name []byte, key PIVKey) (*certificate, error) {
@@ -370,7 +379,16 @@ func signsCertificates(der []byte) bool {
 	return in.ReadASN1BitString(&bits) && in.Empty() && bits.At(5) == 1
 }
 
-func checkCSR(der []byte, profile *Profile) error {
+// checkCSR: a request that is there has to be right in full. Without one, the profile has
+// to pin both the subject and its key, and the certificate has to have exactly those.
+func checkCSR(der []byte, tbs *tbsCertificate, profile *Profile) error {
+	if len(der) == 0 {
+		if len(profile.Subject) == 0 || len(profile.SubjectPublicKey) == 0 ||
+			!bytes.Equal(tbs.subject, profile.Subject) || !bytes.Equal(tbs.publicKey, profile.SubjectPublicKey) {
+			return Rejected("there is no certificate request, and the subject and its key aren't the pinned ones")
+		}
+		return nil
+	}
 	info, signature, ok := readSigned(der)
 	var seq, version, subject, publicKey, attributes cryptobyte.String
 	in := cryptobyte.String(info)

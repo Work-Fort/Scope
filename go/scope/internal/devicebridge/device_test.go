@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -247,8 +245,14 @@ func TestCancelledOpenFreesThePhone(t *testing.T) {
 	}
 }
 
+func allOn() switches { return switches{phones: true, serial: true} }
+
+func turn(s *shared, on bool) {
+	s.update(func() { s.switches.phones, s.switches.serial = on, on })
+}
+
 func TestErrorsStayUntilAnswerUnplugOrSwitch(t *testing.T) {
-	s := newShared(true, nil)
+	s := newShared(allOn(), nil)
 	attach := func() { s.change(func(st *Status) { st.Devices = []DeviceStatus{deviceRow("", true)} }) }
 	want := func(text string, busy bool) {
 		t.Helper()
@@ -285,13 +289,13 @@ func TestErrorsStayUntilAnswerUnplugOrSwitch(t *testing.T) {
 	want("", false)
 
 	s.setError("usb:A", "stalled")
-	s.setEnabled(false)
+	turn(s, false)
 	want("", false)
 }
 
 func TestSwitchClearsStatusAndLateWritesDoNotUndoIt(t *testing.T) {
 	var seen []Status
-	s := newShared(true, func(st Status) { seen = append(seen, st) })
+	s := newShared(allOn(), func(st Status) { seen = append(seen, st) })
 	publish := func() {
 		s.change(func(st *Status) {
 			d := deviceRow("scope-dev", true)
@@ -305,7 +309,7 @@ func TestSwitchClearsStatusAndLateWritesDoNotUndoIt(t *testing.T) {
 		t.Fatalf("%d announcements", len(seen))
 	}
 	on, changed := s.enabled()
-	s.setEnabled(false)
+	turn(s, false)
 	receive(t, changed, "change")
 	if on.Err() == nil || len(seen) != 2 {
 		t.Fatal("not cut or not announced once")
@@ -319,7 +323,7 @@ func TestSwitchClearsStatusAndLateWritesDoNotUndoIt(t *testing.T) {
 	if len(seen) != 2 || !reflect.DeepEqual(s.snapshot(), off) {
 		t.Fatal("a late write undid the switch")
 	}
-	s.setEnabled(true)
+	turn(s, true)
 	if now := s.snapshot(); now.Connection != Connecting || !reflect.DeepEqual(now.Devices, off.Devices) {
 		t.Fatalf("%+v", now)
 	}
@@ -329,9 +333,9 @@ func TestSwitchClearsStatusAndLateWritesDoNotUndoIt(t *testing.T) {
 }
 
 func TestStatusJSON(t *testing.T) {
-	s := newShared(true, nil)
+	s := newShared(allOn(), nil)
 	got, _ := json.Marshal(s.snapshot())
-	if want := `{"enabled":true,"connection":"connecting","error":null,"devices":[],"local_listen":null}`; string(got) != want {
+	if want := `{"enabled":true,"phones_enabled":true,"serial_enabled":true,"connection":"connecting","error":null,"devices":[],"local_listen":null}`; string(got) != want {
 		t.Errorf("got %s", got)
 	}
 	b := New(Options{ConfigDir: t.TempDir(), Fort: func() (string, string) { return "team", "Team Fort" }})
@@ -339,7 +343,7 @@ func TestStatusJSON(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 	got, _ = json.Marshal(deviceRow("ci", true))
-	want := `{"local_id":"usb:A","kind":"adb","serial":"A","label":"Pixel 5","device_id":"rdev_1",` +
+	want := `{"local_id":"usb:A","kind":"adb","serial":"A","label":"Pixel 5","enabled":false,"device_id":"rdev_1",` +
 		`"lease":{"lease_id":"l1","lessee":"ci"},"streaming":false,"last_error":null,"busy":false}`
 	if string(got) != want {
 		t.Errorf("got %s", got)
@@ -370,25 +374,5 @@ func TestTrayTexts(t *testing.T) {
 	}
 	if TraySummary(Status{Enabled: true}) != "Device bridge: no phone attached" || TraySummary(Status{}) != "Device bridge: off" {
 		t.Error("wrong summary")
-	}
-}
-
-func TestPrefs(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "new")
-	if !readEnabled(dir) {
-		t.Fatal("not on by default")
-	}
-	for _, on := range []bool{false, true} {
-		if err := writeEnabled(dir, on); err != nil || readEnabled(dir) != on {
-			t.Fatalf("%v was not remembered: %v", on, err)
-		}
-	}
-	for text, want := range map[string]bool{`{}`: true, `nonsense`: true, "{\n  \"enabled\": false\n}": false} {
-		if err := os.WriteFile(filepath.Join(dir, prefsFile), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if readEnabled(dir) != want {
-			t.Errorf("%s", text)
-		}
 	}
 }
