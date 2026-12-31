@@ -347,12 +347,14 @@ for (const theme of ['dark', 'light'] as const) {
         await expect(page.locator('void-page-head p')).toBeVisible({ visible: !phone });
         const left = phone ? 0 : bar.width;
         const view = page.locator('.app-store void-page[width="full"]');
-        expect((await view.boundingBox())!.width).toBeCloseTo(width - left, 0);
+        // The page's scrollbar takes up room, except where the browser hides or floats it.
+        const right = width - (await page.locator('.app-store__main').evaluate((el) => el.offsetWidth - el.clientWidth));
+        expect((await view.boundingBox())!.width).toBeCloseTo(right - left, 0);
         const margin = await view.evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
         expect(margin).toBeGreaterThanOrEqual(16);
         const grid = (await page.locator('.app-store__grid').boundingBox())!;
         expect(grid.x).toBeCloseTo(left + margin, 0);
-        expect(grid.width).toBeCloseTo(width - left - 2 * margin, 0);
+        expect(grid.width).toBeCloseTo(right - left - 2 * margin, 0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
         expect(await page.locator('.app-store__main').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
         const columns = await page.locator('.app-store__grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length);
