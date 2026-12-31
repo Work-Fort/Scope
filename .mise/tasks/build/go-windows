@@ -16,7 +16,7 @@ if [ "$stage" != installer ]; then
   (cd packaging/windows && GOOS='' GOARCH='' GOFLAGS='' go run github.com/tc-hib/go-winres@v0.3.3 make --in winres.json --arch amd64 \
     --out "$resource" --file-version "$version" --product-version "$version")
   (cd go/scope && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -tags desktop,embed_web,direct_download \
-    -ldflags "-s -w -H windowsgui -X main.version=v$version" -o "$exe" ./cmd/scope-desktop)
+    -ldflags "-s -w -H windowsgui -X main.version=v$version $extension_flag" -o "$exe" ./cmd/scope-desktop)
   bash .mise/tasks/check/go-channel "$exe" direct "$version"
 fi
 [ "$stage" != exe ] || exit 0

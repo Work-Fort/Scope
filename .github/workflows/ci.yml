@@ -253,6 +253,8 @@ jobs:
           cache-dependency-path: extensions/chrome/pnpm-lock.yaml
       - name: Typecheck, unit tests and build
         run: bash .mise/tasks/extension/test
+      - name: Test the upload to the Chrome Web Store
+        run: bash .mise/tasks/test-chrome-web-store
 
   web-shell:
     name: Shell typecheck, unit & real-browser tests

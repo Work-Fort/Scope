@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check a zip of the Chrome co-pilot extension for the Chrome Web Store: <file.zip> [version]"
+import json
+import sys
+import zipfile
+
+if len(sys.argv) not in (2, 3):
+    sys.exit("usage: check/chrome-extension <file.zip> [version]")
+path = sys.argv[1]
+want = sys.argv[2].removeprefix("v") if len(sys.argv) == 3 else ""
+
+
+def fail(why):
+    sys.exit(f"{path}: {why}")
+
+
+try:
+    archive = zipfile.ZipFile(path)
+    broken = archive.testzip()
+except (OSError, zipfile.BadZipFile) as e:
+    fail(e)
+if broken:
+    fail(f"{broken} is damaged")
+names = set(archive.namelist())
+if "manifest.json" not in names:
+    fail("no manifest.json at the top")
+try:
+    manifest = json.loads(archive.read("manifest.json"))
+except ValueError as e:
+    fail(f"manifest.json is not JSON: {e}")
+if want and manifest.get("version") != want:
+    fail(f"version {manifest.get('version')}, not {want}")
+
+needed = {
+    "THIRD-PARTY-NOTICES.txt",
+    manifest["background"]["service_worker"],
+    manifest["action"]["default_popup"],
+    *manifest["icons"].values(),
+}
+for name in sorted(needed):
+    if name not in names or not archive.getinfo(name).file_size:
+        fail(f"no {name}, or it is empty")
+print(f"ok: {path} is version {manifest['version']}")
