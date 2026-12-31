@@ -167,7 +167,8 @@ for (const theme of ['dark', 'light'] as const) {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`/forts/${FORT}/apps`);
 
-    await page.locator('[data-catalog-app="example-app"] void-card-title button').click();
+    await page.locator('[data-catalog-app="example-app"] void-card-title a').click();
+    await page.locator('[data-action="install"]').click();
     await expect(page.locator('[data-oidc="issuer"] input')).toHaveValue('http://127.0.0.1:16180');
     await expect(page.locator('[data-env="MEDIA_SIGNING_KEY"] input')).toHaveAttribute('type', 'password');
     await expect(page.locator('[data-env="SMTP_PASSWORD"] input')).toHaveAttribute('type', 'password');

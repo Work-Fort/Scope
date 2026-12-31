@@ -60,7 +60,7 @@ const App: Component = () => {
         children: [
           { path: '/status', component: ServiceStatus },
           { path: '/storage', component: StoragePage },
-          { path: '/apps', component: AppStore },
+          { path: '/apps/:app?', component: AppStore },
           { path: '/access/service/:service', component: ServiceAccessPage },
           { path: '/access/bundles', component: BundlesPage },
           { path: '/ceremonies/:id', component: CeremonyLink },
