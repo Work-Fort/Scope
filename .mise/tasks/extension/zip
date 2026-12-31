@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the Chrome co-pilot extension and zip it for the Chrome Web Store: [folder] (default: dist)"
+set -euo pipefail
+
+mkdir -p "${1:-dist}"
+out=$(cd "${1:-dist}" && pwd)
+name=workfort-chrome-extension
+bash .mise/tasks/extension/build
+
+# From inside, as the store wants manifest.json at the top. Replaces an older zip.
+(cd extensions/chrome/dist && python3 -m zipfile -c "$out/$name.zip" *)
+python3 .mise/tasks/check/chrome-extension "$out/$name.zip" "${SCOPE_VERSION:-}"
+(cd "$out" && sha256sum "$name.zip" > "$name-SHA256SUMS.txt")
+echo "Built $out/$name.zip"

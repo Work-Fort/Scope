@@ -78,7 +78,7 @@ and the desktop commands. Each part of the host lists its own:
 
 | Part of `go/scope/internal` | Commands |
 |---|---|
-| `desktop` | `desktop_prefs_get`, `desktop_prefs_set`, `set_default_loan_minutes`, `get_log_file`, `get_last_location`, `set_last_location` |
+| `desktop` | `desktop_prefs_get`, `desktop_prefs_set`, `get_log_file`, `get_last_location`, `set_last_location` |
 | `desktop/toast` | `show_desktop_notification`, `close_critical_notifications` |
 | `desktop/update` | `get_app_update_state`, `check_for_app_update`, `dismiss_app_update`, `get_binary_updated`, `restart_workfort` |
 | `downloads` | `start_media_download`, `list_media_downloads`, `cancel_media_download`, `retry_media_download`, `dismiss_media_download`, `reveal_media_download` |
@@ -105,6 +105,8 @@ The Android app (`android/`) has more. They are for `web/shell/src/lib/android-h
 | `android_notification_preferences_set` | `preferences` | the new state |
 | `android_notification_permission`, `android_battery_exemption` | | `null`; Android asks the user |
 | `android_push_retry` | | `null`; tries now to end the push grants for which `status.pushDisconnecting` is `true`. A `workfort:android-state` follows |
+| `android_store_update_check` | | asks Google Play for an update: `{ supported, available, downloaded, availableVersionCode?, error? }`. `supported` is `false` in builds that aren't for Google Play |
+| `android_store_update_open` | `listing` | `null`; restarts into a downloaded update, or opens Google Play's own update sheet. With `listing: true`, or if there is no sheet, the app's page in Google Play |
 | `android_critical_dismiss` | `service`, `sourceId` | `null` |
 | `android_sounds_set` | `service`, `sounds` | whether they were stored |
 | `android_sound_mode` | `service`, `mode` | `null` |
@@ -139,7 +141,8 @@ Native code dispatches these on `window` as a `CustomEvent`:
 | `workfort:open-route` | the route | the user clicked a notification |
 | `workfort:hour-cycle` | `{ hourCycle, is24Hour }` | the system's clock format changed |
 | `workfort://…`, `local://…` | depends on the event | Desktop: the events of the parts above, such as `workfort://open-route`, `workfort://media-download`, `workfort://device-bridge-status` and `local://boot-progress` |
-| `workfort:android-state` | `{ status, notificationPreferences, sudo, is24Hour, soundSources }` | Android: the app came back to the front, a permission changed, or the push grants were brought up to date |
+| `workfort:android-state` | `{ status, notificationPreferences, sudo, is24Hour, storeUpdatesSupported, soundSources }` | Android: the app came back to the front, a permission changed, or the push grants were brought up to date |
+| `workfort:store-update` | as the answer of `android_store_update_check` | Android, Google Play builds: an update is downloaded and waits for a restart |
 | `workfort:sudo-approvals` | `{ open, notices }` | Android: the number of open `sudo` requests changed |
 | `workfort:android-back` | | Android: Back was pressed while `android_back_intercept` is on |
 

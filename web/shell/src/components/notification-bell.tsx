@@ -1,9 +1,10 @@
 import { Show, For, type Component } from 'solid-js';
-import type { JSX } from '@solidjs/web';
 import {
+  criticalNotifications,
   notifications,
   unreadCount,
   markAllRead,
+  markNotificationRead,
   notificationPanelOpen,
   toggleNotificationPanel,
   closeNotificationPanel,
@@ -12,11 +13,52 @@ import {
   isNotificationsSuppressed,
   setNotificationsMuted,
   setQuietHours,
+  type ShellNotification,
 } from '../stores/notifications';
+import { services } from '../stores/services';
+import { requestOpenSettings } from '../stores/settings-request';
 import { closeSidebar } from '../stores/theme';
 import { notificationRoute } from '../lib/deep-link';
+import { formatHostDate, isSameHostDay } from '../lib/time-zone';
 import { useOpenNotification } from '../lib/open-notification';
 import { voidOn } from '../lib/void-events';
+import ServiceIcon from './service-icon';
+
+/** The time today, else the date; empty when the sender gave none that can be read. */
+function when(createdAt: string): string {
+  const at = new Date(createdAt);
+  if (Number.isNaN(at.getTime())) return '';
+  return formatHostDate(at, isSameHostDay(at, new Date())
+    ? { hour: 'numeric', minute: '2-digit' }
+    : { month: 'short', day: 'numeric' });
+}
+
+/** What a notification says. Phrasing content only: it can be inside a button. */
+const NotificationContent: Component<{ notification: ShellNotification }> = (props) => {
+  const service = () => services().find((s) => s.name === props.notification.service);
+  return (
+    <>
+      <span class="notification-item__icon">
+        <ServiceIcon service={service() ?? {}} />
+      </span>
+      <span class="notification-item__text">
+        <span class="notification-item__title">{props.notification.title}</span>
+        <Show when={props.notification.body}>
+          <span class="notification-item__body">{props.notification.body}</span>
+        </Show>
+        <span class="notification-item__meta">
+          <Show when={props.notification.urgency === 'critical'}>
+            <void-badge color="error">Critical</void-badge>
+          </Show>
+          <span>{service()?.label ?? props.notification.service}</span>
+          <Show when={when(props.notification.created_at)}>
+            {(time) => <time datetime={props.notification.created_at}>{time()}</time>}
+          </Show>
+        </span>
+      </span>
+    </>
+  );
+};
 
 const NotificationBell: Component = () => {
   const handleClick = useOpenNotification();
@@ -26,7 +68,6 @@ const NotificationBell: Component = () => {
       toggleNotificationPanel();
     }
     closeSidebar();
-    markAllRead();
   };
 
   const handleClose = (ev: Event) => {
@@ -36,6 +77,14 @@ const NotificationBell: Component = () => {
       return;
     }
     closeNotificationPanel();
+  };
+
+  // Critical ones stay unread until each is opened or dismissed.
+  const canMarkAll = () => unreadCount() > criticalNotifications().length;
+
+  const handleSettings = () => {
+    closeNotificationPanel();
+    requestOpenSettings('notifications');
   };
 
   const bellLabel = () => {
@@ -58,7 +107,7 @@ const NotificationBell: Component = () => {
       <void-popover-trigger>
         <void-button
           variant="ghost"
-          class={['notification-bell', { 'notification-bell--suppressed': isNotificationsSuppressed() }]}
+          class="notification-bell"
           aria-label={bellLabel()}
         >
           <Show
@@ -70,7 +119,7 @@ const NotificationBell: Component = () => {
               </svg>
             }
           >
-            <svg class="notification-bell__icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg class="notification-bell__icon notification-bell__icon--suppressed" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M13.73 21a2 2 0 0 1-3.46 0" />
               <path d="M18.63 13A17.89 17.89 0 0 1 18 8" />
               <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14" />
@@ -87,8 +136,9 @@ const NotificationBell: Component = () => {
       </void-popover-trigger>
 
       <void-popover-content class="notification-dropdown">
+        <div class="notification-panel">
         <div class="notification-dropdown__header">
-          <span>Notifications</span>
+          <span class="notification-dropdown__title">Notifications</span>
           <Show when={notificationSuppressionReason()}>
             {(reason) => (
               <void-badge color="warning">
@@ -96,7 +146,57 @@ const NotificationBell: Component = () => {
               </void-badge>
             )}
           </Show>
+          <span class="notification-dropdown__actions">
+            <Show when={canMarkAll()}>
+              <void-button size="sm" variant="outline" data-action="mark-all-read" ref={voidOn('void-button', 'void-click', () => markAllRead())}>
+                Mark all read
+              </void-button>
+            </Show>
+            <void-button size="sm" variant="ghost" aria-label="Notification settings" data-action="notification-settings" ref={voidOn('void-button', 'void-click', handleSettings)}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" y1="7" x2="20" y2="7" />
+                <line x1="4" y1="17" x2="20" y2="17" />
+                <circle cx="9" cy="7" r="2.5" fill="var(--void-float-surface)" />
+                <circle cx="15" cy="17" r="2.5" fill="var(--void-float-surface)" />
+              </svg>
+            </void-button>
+          </span>
         </div>
+        <Show
+          when={notifications().length > 0}
+          fallback={<div class="notification-empty">No notifications</div>}
+        >
+          <ul class="notification-list" aria-label="Notifications">
+            <For each={notifications().slice(0, 20)}>
+              {(n) => (
+                <li class={['notification-item', { 'notification-item--unread': !n.read }]} data-notification={n.id}>
+                  <Show
+                    when={notificationRoute(n)}
+                    fallback={<div class="notification-item__main notification-item--static"><NotificationContent notification={n} /></div>}
+                  >
+                    <button type="button" class="notification-item__main notification-item--link" title="Open" onClick={() => handleClick(n)}>
+                      <NotificationContent notification={n} />
+                    </button>
+                  </Show>
+                  <Show when={!n.read}>
+                    <void-button
+                      size="sm"
+                      variant="ghost"
+                      class="notification-item__dismiss"
+                      aria-label={`Dismiss ${n.title}`}
+                      ref={voidOn('void-button', 'void-click', () => markNotificationRead(n.id))}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                        <line x1="4" y1="4" x2="12" y2="12" />
+                        <line x1="12" y1="4" x2="4" y2="12" />
+                      </svg>
+                    </void-button>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
         <div class="notification-controls">
           <void-switch
             block
@@ -137,56 +237,7 @@ const NotificationBell: Component = () => {
             </div>
           </Show>
         </div>
-        <Show
-          when={notifications().length > 0}
-          fallback={<div class="notification-empty">No notifications</div>}
-        >
-          <For each={notifications().slice(0, 20)}>
-            {(n) => {
-              const content = (): JSX.Element => (
-                <>
-                  <div class="notification-item__title">
-                    <Show when={n.urgency === 'critical'}>
-                      <void-badge color="error">Critical</void-badge>{' '}
-                    </Show>
-                    {n.title}
-                  </div>
-                  <Show when={n.body}>
-                    <div class="notification-item__body">{n.body}</div>
-                  </Show>
-                  <div class="notification-item__meta">{n.service}</div>
-                </>
-              );
-              return (
-                <Show
-                  when={notificationRoute(n)}
-                  fallback={
-                    <div
-                      class={[
-                        'notification-item notification-item--static',
-                        { 'notification-item--unread': !n.read },
-                      ]}
-                    >
-                      {content()}
-                    </div>
-                  }
-                >
-                  <button
-                    type="button"
-                    class={[
-                      'notification-item notification-item--link',
-                      { 'notification-item--unread': !n.read },
-                    ]}
-                    title="Open"
-                    onClick={() => handleClick(n)}
-                  >
-                    {content()}
-                  </button>
-                </Show>
-              );
-            }}
-          </For>
-        </Show>
+        </div>
       </void-popover-content>
     </void-popover>
   );

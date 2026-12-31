@@ -128,13 +128,13 @@ func (s *Server) target(r *http.Request, fort, rest string) (t domain.ProxyTarge
 	}
 	ctx := r.Context()
 	// The signature of signed media is its authorization.
-	signed := (r.Method == http.MethodGet || r.Method == http.MethodHead) && !websocket.IsWebSocketUpgrade(r) &&
-		isSignedMedia(t.Path, t.Query)
+	t.SignedMedia = (r.Method == http.MethodGet || r.Method == http.MethodHead) && !websocket.IsWebSocketUpgrade(r) &&
+		domain.IsSignedMedia(t.Path, t.Query)
 	if name == authService {
 		if t.Base = s.Auth.SignIn(fort); t.Base == "" {
 			return t, name, false
 		}
-		if !signed {
+		if !t.SignedMedia {
 			t.Bearer, t.SessionCookie = s.Auth.Token(ctx, fort, r.Header), true
 		}
 		return t, name, true
@@ -142,7 +142,7 @@ func (s *Server) target(r *http.Request, fort, rest string) (t domain.ProxyTarge
 	for _, svc := range s.services(ctx, fort) {
 		if svc.Name == name && !svc.Hosted() {
 			t.Base = svc.BaseURL
-			if !signed {
+			if !t.SignedMedia {
 				t.Bearer = s.Auth.ServiceToken(ctx, fort, svc, r.Header)
 			}
 			return t, name, true

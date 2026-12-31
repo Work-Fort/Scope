@@ -249,8 +249,7 @@
   color: var(--void-color-error);
 }
 
-.sudo-header void-input {
-  display: block;
+.sudo-search {
   margin-top: var(--void-space-3, 0.75rem);
 }
 

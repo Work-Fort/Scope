@@ -22,9 +22,9 @@ There is one source with two builds. `web/shell/src/lib/shared-ui.ts` chooses, i
 
 Every problem is an error with a **Try again** button. A connected fort never gets the compiled copy, and the rest of Scope goes on working.
 
-Before Scope fetches any code of a delivered build, the manifest has to follow every rule in Proto's `workfort/pylon/v1/shared_ui.proto`:
+Before Scope fetches any code of a delivered build, the manifest has to follow the rules in Proto's `workfort/pylon/v1/shared_ui.proto`, except that the Voidable versions only lead to a warning:
 
-- **Voidable:** `compatibleSince <= built_with <= version`, for `@voidable/ui` and `@voidable/theme` each. A version that is missing, malformed or `0.0.0` is refused.
+- **Voidable:** `compatibleSince <= built_with <= version`, for `@voidable/ui` and `@voidable/theme` each. Otherwise, and for a version that is missing, malformed or `0.0.0`, the build is loaded with a "UI version mismatch" warning above it, so that nobody is kept from administering a fort.
 - **Interface:** one that both sides support (`SHELL_INTERFACE_VERSIONS`), and that the module accepts.
 - **Hash:** Scope compares the entry's bytes with `entry_integrity`, then loads it as a script with that `integrity`, so the browser checks what it runs.
 

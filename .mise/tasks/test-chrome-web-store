@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Test the upload to the Chrome Web Store against a stand-in for its API"
+#MISE sources=[".github/scripts/chrome-web-store.sh"]
+set -euo pipefail
+
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+
+# Stands in for curl: records each call, and answers from files.
+mkdir "$work/bin"
+cat > "$work/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+grep -qx 'Authorization: Bearer secret-token' || { echo "no token on stdin" >&2; exit 1; }
+[[ "$*" != *secret-token* ]] || { echo "the token is in the arguments" >&2; exit 1; }
+url=${!#} out= data=
+while [ $# -gt 0 ]; do
+  case $1 in -o) out=$2; shift ;; --data) data=$2; shift ;; esac
+  shift
+done
+call=${url##*:}
+echo "$url${data:+ $data}" >> "$FAKE/calls"
+n=$(grep -c ":$call" "$FAKE/calls")
+[ -e "$FAKE/$call-$n" ] || n=last
+[ -e "$FAKE/$call-$n" ] || { echo "unexpected: $url" >&2; exit 1; }
+sed 1d "$FAKE/$call-$n" > "$out"
+head -n1 "$FAKE/$call-$n"
+CURL
+chmod +x "$work/bin/curl"
+echo zip > "$work/x.zip"
+
+base=https://chromewebstore.googleapis.com
+item=publishers/pub/items/ext
+upload="$base/upload/v2/$item:upload"
+status="$base/v2/$item:fetchStatus"
+publish="$base/v2/$item:publish"
+
+# A folder of its own for each case.
+fresh() { FAKE=$(mktemp -d "$work/case.XXXXXX"); export FAKE; : > "$FAKE/calls"; }
+answer() { printf '%s\n%s\n' "$2" "$3" > "$FAKE/$1"; }
+# check <label> <ok|error> <mode> <expected call>...
+check() {
+  local label=$1 want=$2 mode=$3 got=ok
+  shift 3
+  PATH="$work/bin:$PATH" ACCESS_TOKEN=secret-token CHROME_PUBLISHER_ID=pub CHROME_EXTENSION_ID=ext \
+    POLLS=3 POLL_SECONDS=0 bash .github/scripts/chrome-web-store.sh "$work/x.zip" "$mode" > "$work/log" 2>&1 || got=error
+  if [ "$got" != "$want" ] || [ "$(cat "$FAKE/calls")" != "$(printf '%s\n' "$@")" ]; then
+    echo "test-chrome-web-store: $label: want $want, got $got; calls:" >&2
+    cat "$FAKE/calls" "$work/log" >&2
+    exit 1
+  fi
+  echo "ok: $label"
+}
+
+fresh; answer upload-1 200 '{"uploadState":"SUCCEEDED"}'
+check "upload only" ok upload_only "$upload"
+
+fresh; answer upload-1 200 '{"uploadState":"SUCCEEDED"}'; answer publish-1 200 '{"state":"PENDING_REVIEW"}'
+check "staged" ok staged "$upload" "$publish {\"publishType\":\"STAGED_PUBLISH\"}"
+
+fresh; answer upload-1 200 '{"uploadState":"IN_PROGRESS"}'
+answer fetchStatus-1 200 '{"lastAsyncUploadState":"IN_PROGRESS"}'
+answer fetchStatus-2 200 '{"lastAsyncUploadState":"SUCCEEDED"}'
+answer publish-1 200 '{"state":"PENDING_REVIEW","warningInfo":{"warnings":[]}}'
+check "slow upload, then publish" ok default "$upload" "$status" "$status" "$publish {\"publishType\":\"DEFAULT_PUBLISH\"}"
+
+fresh; answer upload-1 200 '{"uploadState":"IN_PROGRESS"}'; answer fetchStatus-last 200 '{"lastAsyncUploadState":"IN_PROGRESS"}'
+check "upload that never ends" error default "$upload" "$status" "$status" "$status"
+
+fresh; answer upload-1 200 '{"uploadState":"FAILED"}'
+check "failed upload is not published" error default "$upload"
+
+fresh; answer upload-1 403 '{"error":{"message":"no"}}'
+check "refused upload" error default "$upload"
+
+fresh; answer upload-1 200 '{"uploadState":"SUCCEEDED"}'; answer publish-1 400 '{"error":{"message":"no"}}'
+check "refused publish" error staged "$upload" "$publish {\"publishType\":\"STAGED_PUBLISH\"}"
+
+fresh
+check "unknown mode" error everyone
+
+echo "test-chrome-web-store: OK"

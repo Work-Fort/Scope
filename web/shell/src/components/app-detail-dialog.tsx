@@ -155,7 +155,7 @@ const AppDetailDialog: Component<Props> = (props) => {
     >
       <void-dialog-title>
         <span class="app-detail__title">
-          <AppIcon src={props.app.icon_url} size={28} />
+          <AppIcon name={props.app.name} label={props.app.label} src={props.app.icon_url} size={28} />
           <span>{props.app.label}</span>
           <void-badge size="sm" variant="outline">v{props.app.version}</void-badge>
           <Show when={props.installed}>
@@ -201,7 +201,7 @@ const AppDetailDialog: Component<Props> = (props) => {
                 <For each={props.app.commands}>
                   {(cmd) => (
                     <li class="app-detail__command" data-app-command={cmd.name} title={cmd.usage ?? `/${cmd.name}`}>
-                      <void-badge size="sm" variant="outline" class="app-detail__mono">/{cmd.name}</void-badge>
+                      <void-badge size="sm" variant="outline">/{cmd.name}</void-badge>
                       <span class="app-detail__command-description">{cmd.description}</span>
                     </li>
                   )}

@@ -1,6 +1,6 @@
 import { Show, createSignal, onCleanup, type Component } from 'solid-js';
 import { isDesktopApp, openExternalUrl, type AppUpdateState } from '../lib/mobile';
-import { PARU_COMMAND, appUpdate, checkNow } from '../stores/app-update';
+import { appUpdate, checkNow } from '../stores/app-update';
 import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 
@@ -28,18 +28,19 @@ export function checkStatusText(state: AppUpdateState): string {
 
 /**
  * Settings > About > Updates (desktop only): current vs latest version, the
- * release notes, how to update on this platform (Linux: `paru -S workfort`;
- * macOS / Windows: the installer), and "Check for updates".
+ * release notes, how to update (the installer for a downloaded app, else the
+ * terminal command the app found for this Linux distribution, else nothing),
+ * and "Check for updates".
  */
 const AppUpdateSettings: Component = () => {
   const [copied, setCopied] = createSignal<'' | 'copied' | 'failed'>('');
   let timer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(timer));
 
-  async function copyCommand() {
+  async function copyCommand(command: string) {
     try {
       if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(PARU_COMMAND);
+      await navigator.clipboard.writeText(command);
       setCopied('copied');
     } catch {
       setCopied('failed');
@@ -85,46 +86,48 @@ const AppUpdateSettings: Component = () => {
                 {(latest) => (
                   <>
                     <Show
-                      when={state().platform === 'linux'}
+                      when={latest().asset_name}
                       fallback={
-                        <void-row data-app-update-row="download">
-                          <void-row-text>
-                            <span>Install</span>
-                            <span data-void-type="caption" class="about-settings__caption">
-                              {latest().asset_name
-                                ? `Download ${latest().asset_name} and run it.`
-                                : 'Download the installer from the release page.'}
-                            </span>
-                          </void-row-text>
-                          <void-button
-                            size="sm"
-                            data-app-update="download"
-                            ref={voidOn('void-button', 'void-click', () => openExternalUrl(latest().download_url))}
-                          >
-                            Download {latest().version}
-                          </void-button>
-                        </void-row>
+                        <Show when={state().update_command}>
+                          {(update) => (
+                            <void-row data-app-update-row="command">
+                              <void-row-text>
+                                <span>Update</span>
+                                <span data-void-type="caption" class="about-settings__caption">
+                                  {update().caption}
+                                </span>
+                              </void-row-text>
+                              <span class="about-settings__update-command">
+                                <span data-void-type="code" data-app-update="command">{update().command}</span>
+                                <void-button
+                                  size="sm"
+                                  variant="outline"
+                                  data-app-update="copy"
+                                  aria-label="Copy update command"
+                                  ref={voidOn('void-button', 'void-click', () => void copyCommand(update().command))}
+                                >
+                                  {copied() === 'copied' ? 'Copied' : copied() === 'failed' ? 'Could not copy' : 'Copy'}
+                                </void-button>
+                              </span>
+                            </void-row>
+                          )}
+                        </Show>
                       }
                     >
-                      <void-row data-app-update-row="paru">
+                      <void-row data-app-update-row="download">
                         <void-row-text>
-                          <span>Update</span>
+                          <span>Install</span>
                           <span data-void-type="caption" class="about-settings__caption">
-                            Run in a terminal (Arch / Omarchy):
+                            Download {latest().asset_name} and run it.
                           </span>
                         </void-row-text>
-                        <span class="about-settings__update-command">
-                          <span data-void-type="code" data-app-update="command">{PARU_COMMAND}</span>
-                          <void-button
-                            size="sm"
-                            variant="outline"
-                            data-app-update="copy"
-                            aria-label="Copy update command"
-                            ref={voidOn('void-button', 'void-click', () => void copyCommand())}
-                          >
-                            {copied() === 'copied' ? 'Copied' : copied() === 'failed' ? 'Could not copy' : 'Copy'}
-                          </void-button>
-                        </span>
+                        <void-button
+                          size="sm"
+                          data-app-update="download"
+                          ref={voidOn('void-button', 'void-click', () => openExternalUrl(latest().download_url))}
+                        >
+                          Download {latest().version}
+                        </void-button>
                       </void-row>
                     </Show>
                     <void-row data-app-update-row="notes">

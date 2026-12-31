@@ -378,3 +378,28 @@ jobs:
         run: |
           gh workflow run android-play-publish.yml --ref "$TAG" \
             -f release_status=completed -f dry_run=false
+
+  chrome-extension:
+    name: Start the Chrome Web Store publish
+    runs-on: ubuntu-latest
+    needs: [tag, release]
+    # Off until the repository variable is set. It has a name of its own, so that neither
+    # Google Play's setup nor the extension ID turns this on (docs/chrome-web-store.md).
+    # always(): `release` may run after a failed package build (see above).
+    if: >-
+      always() &&
+      needs.tag.outputs.should_release == 'true' &&
+      needs.release.result == 'success' &&
+      vars.CHROME_PUBLISH_WORKLOAD_IDENTITY_PROVIDER != ''
+    permissions:
+      actions: write
+    steps:
+      # A tag created with GITHUB_TOKEN starts no workflow by itself.
+      - name: Dispatch chrome-extension-publish.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.tag.outputs.new_tag }}
+        run: |
+          gh workflow run chrome-extension-publish.yml --ref "$TAG" \
+            -f publish_mode=upload_only -f dry_run=false

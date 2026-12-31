@@ -1,6 +1,6 @@
 # Packages of the Go programs
 
-These are the packages that ship. `.github/workflows/go-packages.yml` builds them all for each pull request and, signed, for a release. Each task writes to `dist/go/`. `SCOPE_VERSION=v1.2.3` sets the version; without it, it is v0.0.0. `WORKFORT_WEB_BUILT=1` uses the shell that is already in `web/shell/dist`.
+These are the packages that ship. `.github/workflows/go-packages.yml` builds them all for each pull request and, signed, for a release. Each task writes to `dist/go/`. `SCOPE_VERSION=v1.2.3` sets the version; without it, it is v0.0.0. `CHROME_EXTENSION_ID` is the browser extension that may start the desktop app ([device-bridge.md](../docs/desktop/device-bridge.md#how-chrome-reaches-the-app)). `WORKFORT_WEB_BUILT=1` uses the shell that is already in `web/shell/dist`.
 
 | Task | On | Result | Updates itself |
 | --- | --- | --- | --- |

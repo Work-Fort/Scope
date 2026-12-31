@@ -74,7 +74,6 @@ const FortList: Component<{ current: string; onBack: () => void; onDone: () => v
         <div class="app-launcher__search">
           <void-input
             type="search"
-            size="sm"
             placeholder="Search forts"
             aria-label="Search forts by name or address"
             prop:value={query()}
@@ -105,14 +104,15 @@ const FortList: Component<{ current: string; onBack: () => void; onDone: () => v
                   </span>
                 </button>
                 <Show when={state() === 'unreachable'}>
-                  <button
-                    type="button"
+                  <void-button
+                    size="sm"
+                    variant="outline"
                     class="fort-list__retry"
                     aria-label={`Try again to connect to ${f().label ?? f().name}`}
-                    onClick={() => void checkFort(f())}
+                    ref={voidOn('void-button', 'void-click', () => void checkFort(f()))}
                   >
                     Try again
-                  </button>
+                  </void-button>
                 </Show>
               </li>
             );
@@ -123,12 +123,12 @@ const FortList: Component<{ current: string; onBack: () => void; onDone: () => v
         <div class="app-launcher__empty" aria-live="polite">No fort matches</div>
       </Show>
       <div class="app-launcher__footer">
-        <button type="button" class="app-launcher__footer-btn" data-action="add-fort" onClick={() => settings(true)}>
+        <void-button size="lg" variant="outline" data-action="add-fort" ref={voidOn('void-button', 'void-click', () => settings(true))}>
           Add fort
-        </button>
-        <button type="button" class="app-launcher__footer-btn" data-action="manage-forts" onClick={() => settings(false)}>
+        </void-button>
+        <void-button size="lg" variant="outline" data-action="manage-forts" ref={voidOn('void-button', 'void-click', () => settings(false))}>
           Manage forts
-        </button>
+        </void-button>
       </div>
     </div>
   );

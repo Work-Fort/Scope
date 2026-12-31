@@ -43,7 +43,7 @@ concurrency:
 jobs:
   decide:
     name: Decide what to publish
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: read
@@ -111,7 +111,7 @@ jobs:
   publish:
     name: Build and publish
     needs: decide
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 120
     environment: play-publish
     permissions:

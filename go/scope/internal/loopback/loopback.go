@@ -34,6 +34,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
 
 const (
@@ -56,10 +58,11 @@ const (
 // eval and requests to any https address, which service UIs need, so all that runs
 // in the page has all of the page's commands. An approval needs a page and a server
 // of its own, with a narrow policy. Files and media load straight from the storage
-// that a signed link names, never through Scope.
+// that a signed link names, never through Scope. The page may frame its own origin,
+// where only a service's sandboxed signed media answers a frame: see check and answer.
 const csp = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; " +
-	"font-src 'self' data:; connect-src 'self' https:; frame-src 'none'; frame-ancestors 'none'; " +
+	"font-src 'self' data:; connect-src 'self' https:; frame-src 'self'; frame-ancestors 'none'; " +
 	"object-src 'none'; base-uri 'none'; form-action 'self'"
 
 // approvalCSP is for a page that approves: only our own files run and answer in it.
@@ -67,6 +70,14 @@ const csp = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'
 const approvalCSP = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
 	"font-src 'self' data:; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; " +
 	"base-uri 'none'; form-action 'none'"
+
+// framedCSP and documentCSP come on top of a service's own policy for signed media, so
+// both hold: whatever the service allows, its file never gets the page's origin, and
+// runs scripts in a frame only.
+const (
+	framedCSP   = "sandbox allow-scripts; frame-ancestors 'self'"
+	documentCSP = "sandbox; frame-ancestors 'none'"
+)
 
 // policy is csp, and on Windows no new windows: WebView2 asks its host about one only
 // after the engine has made it, when the request may be on its way. Links don't need
@@ -86,6 +97,7 @@ type Server struct {
 	host, origin, cookie, token string
 	csp                         string
 	workers                     bool // the page may start workers, from /assets/ only
+	services                    bool // next passes requests on to a fort's services
 
 	next   http.Handler
 	invoke Invoke
@@ -154,7 +166,7 @@ func listen(csp string, workers bool, next http.Handler, invoke Invoke, allow []
 	host := hostName(runtime.GOOS) + ":" + port
 	s := &Server{
 		host: host, origin: "http://" + host, cookie: random(), token: random(),
-		csp: csp, workers: workers, next: next, invoke: invoke, allow: allow, live: map[net.Conn]bool{},
+		csp: csp, workers: workers, services: !workers, next: next, invoke: invoke, allow: allow, live: map[net.Conn]bool{},
 	}
 	s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 64 << 10}
 	go s.srv.Serve(ln)
@@ -264,13 +276,42 @@ func (s *Server) check(r *http.Request) (int, string) {
 	if read && s.workers && dest == "worker" && strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path == path.Clean(r.URL.Path) {
 		return 0, "" // no other page's: the main one runs what a fort's services sent
 	}
+	if read && dest == "iframe" && s.signedMedia(r) {
+		return 0, "" // answer sees to its sandbox
+	}
 	if dest != "empty" {
-		return http.StatusForbidden, "destination" // frames, objects, other workers
+		return http.StatusForbidden, "destination" // other frames, objects, other workers
 	}
 	if !same(h.Get(TokenHeader), s.token) {
 		return http.StatusUnauthorized, "token"
 	}
 	return 0, ""
+}
+
+// signedMedia: r goes to a service without any credentials, for a file that its own
+// signature opens.
+func (s *Server) signedMedia(r *http.Request) bool {
+	return s.services && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		domain.IsSignedMediaRoute(r.URL.EscapedPath(), r.URL.RawQuery)
+}
+
+// sandboxed reads the enforced policies of an answer as a browser does (CSP3 §2.2.2):
+// at least one has a sandbox, and none of those keeps the origin.
+func sandboxed(policies []string) (ok bool) {
+	for _, p := range strings.Split(strings.Join(policies, ","), ",") {
+		for _, directive := range strings.Split(p, ";") {
+			words := strings.FieldsFunc(directive, func(r rune) bool { return strings.ContainsRune("\t\n\f\r ", r) })
+			if len(words) == 0 || !strings.EqualFold(words[0], "sandbox") {
+				continue
+			}
+			if slices.ContainsFunc(words[1:], func(w string) bool { return strings.EqualFold(w, "allow-same-origin") }) {
+				return false
+			}
+			ok = true
+			break // a policy's first one counts
+		}
+	}
+	return ok
 }
 
 // takeProtocol checks the token among the WebSocket subprotocols and leaves the
@@ -313,6 +354,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A link of the page to a file may lead to the storage itself. Requests with
 	// the token may not: fetch() would send the token along.
 	media := r.Header.Get(TokenHeader) == "" && slices.Contains([]string{"image", "audio", "video"}, r.Header.Get("Sec-Fetch-Dest"))
+	signed, dest := s.signedMedia(r), r.Header.Get("Sec-Fetch-Dest")
+	if signed && (dest == "iframe" || dest == "document") {
+		// A 304 would have no policy to check.
+		r.Header.Del("If-None-Match")
+		r.Header.Del("If-Modified-Since")
+	}
 	// Ours stay here: no service of a fort gets to see them.
 	r.Header.Del(BootHeader)
 	r.Header.Del(TokenHeader)
@@ -328,7 +375,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && r.Header.Get("Sec-WebSocket-Protocol") == "" {
 		out.Set("Sec-WebSocket-Protocol", Protocol)
 	}
-	s.next.ServeHTTP(&answer{ResponseWriter: w, s: s, media: media, policy: out.Clone()}, r)
+	s.next.ServeHTTP(&answer{ResponseWriter: w, s: s, media: media, signed: signed, dest: dest, policy: out.Clone()}, r)
 }
 
 func (s *Server) serveInvoke(w http.ResponseWriter, r *http.Request) {
@@ -362,8 +409,12 @@ type answer struct {
 	http.ResponseWriter
 	s      *Server
 	media  bool // a redirect to https is fine
+	signed bool // see signedMedia
+	dest   string
 	policy http.Header
 	done   bool
+	// refused: we have answered instead, and drop the fort's body.
+	refused bool
 }
 
 func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
@@ -396,8 +447,32 @@ func (a *answer) WriteHeader(status int) {
 			h.Del(name)
 		}
 	}
+	own := h.Values("Content-Security-Policy")
+	if ours := a.policy["Content-Security-Policy"]; len(own) >= len(ours) && slices.Equal(own[:len(ours)], ours) {
+		own = own[len(ours):] // the service added its own to ours, or has none
+	}
 	for _, name := range []string{"Content-Security-Policy", "X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy", "Cross-Origin-Resource-Policy", "Cross-Origin-Opener-Policy"} {
 		h[name] = a.policy[name]
+	}
+	if a.signed {
+		h.Add("Vary", "Sec-Fetch-Dest") // the policy differs
+		switch {
+		case a.dest == "iframe" && !sandboxed(own):
+			if a.done {
+				a.refuse(status)
+			}
+			return
+		case a.dest == "iframe":
+			h["Content-Security-Policy"] = append(slices.Clone(own), framedCSP)
+			h.Set("X-Frame-Options", "SAMEORIGIN")
+			h.Set("Referrer-Policy", "no-referrer")
+		case a.dest == "document":
+			if !sandboxed(own) {
+				own = a.policy["Content-Security-Policy"]
+			}
+			h["Content-Security-Policy"] = append(slices.Clone(own), documentCSP)
+			h.Del("Cross-Origin-Opener-Policy") // with a sandbox, engines refuse the page: see policy
+		}
 	}
 	if to := h.Get("Location"); to != "" {
 		base, _ := url.Parse(a.s.origin)
@@ -410,9 +485,28 @@ func (a *answer) WriteHeader(status int) {
 	a.ResponseWriter.WriteHeader(status)
 }
 
+// refuse answers a frame in place of a file that isn't safely sandboxed.
+func (a *answer) refuse(status int) {
+	if status < 400 {
+		status = http.StatusBadGateway
+	}
+	slog.Warn("loopback: refused", "why", "a frame without a safe sandbox")
+	a.refused = true
+	h := a.Header()
+	clear(h)
+	for name, v := range a.policy {
+		h[name] = v
+	}
+	h.Set("Cache-Control", "no-store")
+	http.Error(a.ResponseWriter, "refused", status)
+}
+
 func (a *answer) Write(p []byte) (int, error) {
 	if !a.done {
 		a.WriteHeader(http.StatusOK)
+	}
+	if a.refused {
+		return len(p), nil
 	}
 	return a.ResponseWriter.Write(p)
 }

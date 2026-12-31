@@ -31,6 +31,8 @@ object HostCommands {
             "android_notification_permission" -> bridge.requestNotificationPermission()
             "android_battery_exemption" -> bridge.requestBatteryOptimizationExemption()
             "android_push_retry" -> StorePush.retry()
+            "android_store_update_check" -> return StoreUpdate.checkForUpdate(activity)
+            "android_store_update_open" -> StoreUpdate.startUpdate(activity, listing = args.optBoolean("listing"))
             "android_notification_preferences_set" -> {
                 bridge.setNotificationPreferences(args.getJSONObject("preferences").toString())
                 return state(activity)
@@ -57,6 +59,7 @@ object HostCommands {
             .put("notificationPreferences", JSONObject(bridge.getNotificationPreferences()))
             .put("sudo", JSONObject(bridge.getSudoSummary()))
             .put("is24Hour", bridge.is24HourFormat())
+            .put("storeUpdatesSupported", StoreUpdate.isSupported())
             .put("soundSources", JSONObject(services.associateWith(bridge::getNotificationSoundSource)))
     }
 

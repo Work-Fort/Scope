@@ -181,14 +181,13 @@ describe('ShellLayout floating banners', () => {
     flush();
 
     const stack = document.querySelector('.shell-layout > .shell-banners')!;
-    const cards = stack.querySelectorAll('void-banner');
+    const cards = stack.querySelectorAll('void-alert');
     expect(cards).toHaveLength(2);
-    // System banners first; a headline-only banner is marked for the compact layout.
+    // System banners first; a headline-only banner has no title.
     expect(cards[0].getAttribute('color')).toBe('warning');
-    expect(cards[0].classList.contains('shell-banner--no-title')).toBe(true);
-    expect(cards[1].classList.contains('shell-banner--no-title')).toBe(false);
-    expect(cards[1].querySelector('void-banner-title')?.textContent).toBe('Update ready for Chat');
-    expect(cards[1].querySelector('void-banner-description')?.textContent).toBe('Version 1.2.3 is available.');
+    expect(cards[0].querySelector('void-alert-title')).toBeNull();
+    expect(cards[1].querySelector('void-alert-title')?.textContent).toBe('Update ready for Chat');
+    expect(cards[1].querySelector('void-alert-description')?.textContent).toBe('Version 1.2.3 is available.');
     expect(cards[1].querySelector('void-button')?.textContent).toBe('Reload');
     expect(cards[1].querySelector('button[aria-label="Dismiss"]')).not.toBeNull();
   });
@@ -209,23 +208,23 @@ describe('ShellLayout floating banners', () => {
     addBanner('disconnected:nexus', 'warning', 'Nexus is disconnected', undefined, 'system');
     flush();
 
-    expect(rightClick(document.querySelectorAll('.shell-banners void-banner-description')[1])).toBe(true);
+    expect(rightClick(document.querySelectorAll('.shell-banners void-alert-description')[1])).toBe(true);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(isBannerDismissed('update:chat')).toBe(true);
     expect(isBannerDismissed('disconnected:nexus')).toBe(false);
-    expect(document.querySelectorAll('.shell-banners > void-banner')).toHaveLength(1);
+    expect(document.querySelectorAll('.shell-banners void-alert')).toHaveLength(1);
   });
 
   it('a right-click on selected banner text keeps the banner and the browser menu', () => {
     render();
     addBanner('disconnected:nexus', 'warning', 'Nexus is disconnected', undefined, 'system');
     flush();
-    const text = document.querySelector('.shell-banners void-banner-description')!;
+    const text = document.querySelector('.shell-banners void-alert-description')!;
     getSelection()!.selectAllChildren(text);
     expect(rightClick(text)).toBe(false);
     getSelection()!.removeAllRanges();
     expect(isBannerDismissed('disconnected:nexus')).toBe(false);
-    expect(document.querySelectorAll('.shell-banners > void-banner')).toHaveLength(1);
+    expect(document.querySelectorAll('.shell-banners void-alert')).toHaveLength(1);
   });
 
   it.each(['a right-click', 'the Dismiss button'])('%s marks a critical alert read, once', (how) => {
@@ -242,8 +241,8 @@ describe('ShellLayout floating banners', () => {
     });
     flush();
     const alert = document.querySelector(`[data-critical-alert="${id}"]`)!;
-    if (how === 'a right-click') expect(rightClick(alert.querySelector('void-banner-description')!)).toBe(true);
-    else alert.querySelector<HTMLElement>('void-banner-close void-button')!.click();
+    if (how === 'a right-click') expect(rightClick(alert.querySelector('void-alert-description')!)).toBe(true);
+    else alert.querySelector<HTMLElement>('void-alert-close button')!.click();
     flush();
 
     expect(document.querySelector('.critical-alert')).toBeNull();

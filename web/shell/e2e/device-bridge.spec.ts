@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Settings > General in the desktop shell, with the app's commands and the fort's
- * Hive and Nexus mocked: each shared phone has its own row, says who has it,
- * and can be lent, extended and taken back. Under it are the agents and teams
- * that may always use it.
+ * Hive mocked: each shared phone has its own row, says who is using it, and can
+ * be disconnected. Under it are the agents and teams that may use it.
  *
  * Set `SCREENSHOT_DIR` to also save the screens in both colour schemes.
  */
@@ -45,7 +44,7 @@ const STATUS = {
 
 const TEAMS = ['Scope', 'Nexus', 'Flow', 'Hive', 'Sharkfin', 'Combine', 'Pylon', 'Adjutant', 'Voidable', 'Allot'];
 const ROLES = ['Lead', 'Dev', 'Reviewer', 'Tester', 'Docs', 'Release'];
-/** 1,200 agents; every seventh is asleep. */
+/** 1,200 agents. */
 const AGENTS = Array.from({ length: 1200 }, (_, i) => {
   const round = Math.floor(i / 60);
   return {
@@ -55,19 +54,17 @@ const AGENTS = Array.from({ length: 1200 }, (_, i) => {
     NexusVMID: `vm-${i}`,
   };
 });
-const VMS = AGENTS.map((a, i) => ({ id: a.NexusVMID, state: i % 7 === 3 ? 'stopped' : 'running', ip: '10.0.0.2' }));
 const DIRECTORY = {
   etag: '1',
   teams: TEAMS.map((name, i) => ({ id: `team-${i}`, slug: name.toLowerCase(), display_name: `${name} team` })),
 };
-const startedAgo = (now: number, minutes: number) => new Date(now - minutes * 60_000).toISOString();
 
-/** Plays the desktop app: lease commands change the status and announce it, as Nexus does over the tunnel. */
-function mockDeviceBridge({ status, mayWake }: { status: typeof STATUS; mayWake: boolean }): void {
+/** Plays the desktop app: its commands change the status and announce it, as Nexus does over the tunnel. */
+function mockDeviceBridge(status: typeof STATUS): void {
   const w = window as any;
   const { fetch } = window;
-  const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
-  (status.devices[0] as any).lease.expires_at = inHours(1);
+  // Nexus's end of the lease, which nobody is to see.
+  (status.devices[0] as any).lease.expires_at = new Date(Date.now() + 3_600_000).toISOString();
   w.__leaseCalls = [];
   w.__grantCalls = [];
   const change = (deviceId: string, lease: (old: any) => unknown) => {
@@ -81,15 +78,10 @@ function mockDeviceBridge({ status, mayWake }: { status: typeof STATUS; mayWake:
     const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname;
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (method === 'GET') return fetch(input, init);
-    if (path.endsWith('/hive/v1/authz/check')) return Response.json({ allowed: mayWake, reason: 'policy' });
     if (/\/hive\/v1\/me\/devices\/adb\/[^/]+\/grants$/.test(path)) {
       const grants = method === 'DELETE' ? [] : JSON.parse(String(init!.body)).grants;
       w.__grantCalls.push({ method, path, grants });
       return method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({ kind: 'adb', serial: 'A', grants });
-    }
-    if (path.endsWith('/hive/v1/agents/agent-360/wake')) {
-      w.__leaseCalls.push({ cmd: 'wake', path });
-      return Response.json({ status: 'waking', nexus_vm_id: 'vm-new' }, { status: 202 });
     }
     return fetch(input, init);
   };
@@ -99,21 +91,17 @@ function mockDeviceBridge({ status, mayWake }: { status: typeof STATUS; mayWake:
   };
   Object.assign(w.__host.commands, {
     get_device_bridge_status: () => status,
-    lend_device: lease('lend_device', (args) => change(args.deviceId, () => ({
-      lease_id: 'l2', lessee: 'hive', lent_by: 'kazw', ...(args.untilRevoked ? { until_revoked: true } : { expires_at: inHours(args.seconds / 3600) }),
-      ...(args.vmId ? { vm_id: args.vmId } : { job_id: args.jobId }),
-    }))),
-    extend_device_loan: lease('extend_device_loan', (args) => change(args.deviceId, (old) => ({ ...old, expires_at: inHours(2) }))),
     lend_device_locally: lease('lend_device_locally', () => null),
+    take_back_local_device: lease('take_back_local_device', () => null),
     take_back_device: lease('take_back_device', (args) => change(args.deviceId, () => null)),
   });
 }
 
-async function openSettings(page: Page, scheme: 'light' | 'dark', mayWake = true): Promise<void> {
+async function openSettings(page: Page, scheme: 'light' | 'dark'): Promise<void> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
   const h = new ShellHarness(page, 'desktop');
   await h.install();
-  const json: Record<string, (now: number) => unknown> = {
+  const json: Record<string, () => unknown> = {
     '/hive/v1/agents': () => AGENTS,
     '/hive/v1/directory/teams': () => DIRECTORY,
     '/hive/v1/me/devices/adb/A/grants': () => ({
@@ -125,19 +113,12 @@ async function openSettings(page: Page, scheme: 'light' | 'dark', mayWake = true
     }),
     '/hive/v1/me/devices/adb/B/grants': () => ({ owner: 'kazw', kind: 'adb', serial: 'B' }),
     '/hive/v1/me/devices/serial/10c4%3Aea60%3AAB12/grants': () => ({ owner: 'kazw', kind: 'serial', serial: '10c4:ea60:AB12' }),
-    '/nexus/v1/vms': () => VMS,
-    '/nexus/v1/vms/vm-new': () => ({ id: 'vm-new', state: 'running', ip: '10.0.0.3' }),
-    '/nexus/v1/jobs': (now) => ({
-      jobs: ['Android smoke test', 'App walkthrough'].map((_, i) => ({
-        id: `flow-wi_7ca92196-${i + 1}`, owner: 'service-flow', state: 'running', started_at: startedAgo(now, (i + 1) * 4),
-      })),
-    }),
   };
   await page.route(
     (url) => url.pathname.replace('/forts/default/api', '') in json && url.pathname.startsWith('/forts/default/api/'),
-    (route) => route.fulfill({ json: json[new URL(route.request().url()).pathname.replace('/forts/default/api', '')]!(Date.now()) }),
+    (route) => route.fulfill({ json: json[new URL(route.request().url()).pathname.replace('/forts/default/api', '')]!() }),
   );
-  await page.addInitScript(mockDeviceBridge, { status: STATUS, mayWake });
+  await page.addInitScript(mockDeviceBridge, STATUS);
   await page.goto(CHAT_PATH);
   await h.waitForShell();
   await page.getByRole('button', { name: 'Menu' }).click();
@@ -153,117 +134,39 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 
 const row = (page: Page, id: string) => page.locator(`[data-device-bridge-device="usb:${id}"]`);
-const loan = (page: Page, id: string) => row(page, id).locator('[data-device-bridge-loan]');
+const use = (page: Page, id: string) => row(page, id).locator('[data-device-bridge-use]');
 /** By class: the dialog role sits in the element's shadow root, without its content. */
-const lendDialog = (page: Page, title: string) =>
-  page.locator('.lend-dialog').filter({ has: page.locator('void-dialog-title', { hasText: title }) });
+const accessDialog = (page: Page, title: string) =>
+  page.locator('.device-dialog').filter({ has: page.locator('void-dialog-title', { hasText: title }) });
 const leaseCalls = (page: Page) => page.evaluate(() => (window as any).__leaseCalls);
 
 test.use({ viewport: { width: 1000, height: 800 } });
 
 for (const scheme of ['light', 'dark'] as const) {
-  test(`lends a phone to a sleeping agent, extends the loan and takes it back (${scheme})`, async ({ page }) => {
+  test(`says who is using a phone and disconnects them, without lending (${scheme})`, async ({ page }) => {
     await openSettings(page, scheme);
     await row(page, 'C').scrollIntoViewIfNeeded();
     // Hive's name for the VM's agent, not the VM's owner.
-    await expect(loan(page, 'A')).toHaveText(/^Lent to Scope Lead until /);
-    await expect(loan(page, 'B')).toHaveText('Not lent to anyone');
+    await expect(use(page, 'A')).toHaveText('In use by Scope Lead');
+    await expect(use(page, 'B')).toHaveText('Ready');
     await expect(row(page, 'C').locator('[data-device-bridge-error="usb:C"]')).toHaveText(BUSY);
     await expect(row(page, 'B').locator('[data-device-bridge-error]')).toHaveCount(0);
-    await shot(page, `lend-1-settings-${scheme}`);
+    await expect(row(page, 'B').getByRole('button')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /lend|extend|take back/i })).toHaveCount(0);
+    await expect(page.getByText('Default loan duration')).toHaveCount(0);
+    await shot(page, `use-1-settings-${scheme}`);
 
-    await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
-    const dialog = lendDialog(page, 'Lend Pixel 8');
-    await expect(dialog.locator('[data-lend-count]')).toHaveText('Showing 5 of 1,200 agents. Search to find the others.');
-    await expect(dialog.getByRole('radio', { name: 'This session' })).toBeChecked();
-    await dialog.getByRole('radio', { name: '1 day' }).click();
-    await dialog.getByRole('searchbox').fill('scope lead 7');
-    await expect(dialog.locator('void-radio').first()).toContainText('Scope Lead 7Scope team. Asleep; lending wakes it.');
-    await dialog.locator('void-radio').first().click();
-    await shot(page, `lend-2-agent-${scheme}`);
-    await dialog.getByRole('button', { name: 'Lend to Scope Lead 7' }).click();
-    await expect(dialog).toHaveCount(0);
-    // The Settings dialog stays open behind it.
-    await expect(loan(page, 'B')).toHaveText(/^Lent to Scope Lead 7 until /);
-
-    await row(page, 'B').getByRole('button', { name: 'Extend the loan of Pixel 8' }).click();
-    const extend = lendDialog(page, 'Extend Pixel 8');
-    await expect(extend).toContainText('Scope Lead 7 has it until');
-    await extend.getByRole('radio', { name: '1 day' }).click();
-    await shot(page, `lend-4-extend-${scheme}`);
-    await extend.getByRole('button', { name: 'Extend', exact: true }).click();
-    await expect(extend).toHaveCount(0);
-
-    await row(page, 'B').getByRole('button', { name: 'Take back Pixel 8' }).click();
-    await expect(loan(page, 'B')).toHaveText('Not lent to anyone');
-    expect(await leaseCalls(page)).toEqual([
-      { cmd: 'wake', path: '/forts/default/api/hive/v1/agents/agent-360/wake' },
-      { cmd: 'lend_device', deviceId: 'rdev_B', vmId: 'vm-new', jobId: null, seconds: 86400 },
-      { cmd: 'extend_device_loan', deviceId: 'rdev_B', leaseId: 'l2', seconds: 86400 },
-      { cmd: 'take_back_device', deviceId: 'rdev_B' },
-    ]);
-  });
-
-  test(`lends a phone to a running job, asked from the tray (${scheme})`, async ({ page }) => {
-    await openSettings(page, scheme);
-    await page.keyboard.press('Escape');
-    await expect(row(page, 'C')).toBeHidden();
-    await page.evaluate(() => (window as any).__host.emit('workfort://device-bridge-request', { action: 'lend', local_id: 'usb:C' }));
-    const dialog = lendDialog(page, 'Lend Galaxy S24');
-    await dialog.getByRole('radio', { name: 'A running job' }).click();
-    await expect(dialog.locator('[data-lend-count]')).toHaveText('2 running jobs');
-    await dialog.locator('void-radio').first().click();
-    await shot(page, `lend-3-job-${scheme}`);
-    await dialog.getByRole('button', { name: 'Lend to flow-wi_7ca92196-1' }).click();
-    await expect(loan(page, 'C')).toHaveText(/^Lent to /);
-    expect(await leaseCalls(page)).toEqual([
-      { cmd: 'lend_device', deviceId: 'rdev_C', vmId: null, jobId: 'flow-wi_7ca92196-1', untilRevoked: true },
-    ]);
-  });
-}
-
-test('a sleeping agent that the user may not wake can’t be picked', async ({ page }) => {
-  await openSettings(page, 'dark', false);
-  await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
-  const dialog = lendDialog(page, 'Lend Pixel 8');
-  await dialog.getByRole('searchbox').fill('hive lead');
-  const asleep = dialog.locator('[data-lend-target="agent-3"]');
-  await expect(asleep).toContainText('Hive team. Asleep, and you may not wake it.');
-  await expect(asleep).toHaveAttribute('aria-disabled', 'true');
-  await expect(dialog.locator('void-radio').first()).toHaveAttribute('value', 'agent-3');
-  await shot(page, 'lend-5-asleep-dark');
-});
-
-// The app's default and smallest window heights.
-for (const height of [768, 600]) {
-  test.describe(`window ${height}px high`, () => {
-    test.use({ viewport: { width: 1024, height } });
-    test('every duration shows in Settings and, without scrolling, in the Lend dialog', async ({ page }) => {
-      await openSettings(page, 'dark');
-      const setting = page.locator('[data-device-bridge-duration]');
-      await setting.scrollIntoViewIfNeeded();
-      await expect(setting.getByRole('radio')).toHaveText(['This session', '30 min', '1 hour', '4 hours', '1 day', 'Until I revoke it']);
-      await expect(setting.getByRole('radio', { name: 'This session' })).toBeChecked();
-      await setting.getByRole('radio', { name: '4 hours' }).click();
-      await expect(setting.getByRole('radio', { name: '4 hours' })).toBeChecked();
-      await shot(page, `lend-8-settings-${height}-dark`);
-
-      await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
-      const dialog = lendDialog(page, 'Lend Pixel 8');
-      await expect(dialog.locator('void-radio')).toHaveCount(5);
-      const duration = dialog.locator('void-segmented-control', { hasText: 'Custom' });
-      await shot(page, `lend-9-dialog-${height}-dark`);
-      await expect(duration).toBeInViewport({ ratio: 1 });
-      await expect(dialog.getByText(/^Until .* You can take it back/)).toBeInViewport({ ratio: 1 });
-      await expect(duration.getByRole('radio', { name: '4 hours' })).toBeChecked();
-    });
+    await row(page, 'A').getByRole('button', { name: 'Disconnect Pixel 5' }).click();
+    await expect(use(page, 'A')).toHaveText('Ready');
+    await expect(row(page, 'A').getByRole('button')).toHaveCount(0);
+    expect(await leaseCalls(page)).toEqual([{ cmd: 'take_back_device', deviceId: 'rdev_A' }]);
   });
 }
 
 test.describe('serial ports', () => {
   test.use({ viewport: { width: 1000, height: 1100 } });
   for (const scheme of ['light', 'dark'] as const) {
-    test(`shows serial ports under the phones, and lends one for a custom time (${scheme})`, async ({ page }) => {
+    test(`shows serial ports under the phones (${scheme})`, async ({ page }) => {
       await openSettings(page, scheme);
       const ports = page.locator('[data-device-bridge-device^="serial:"]');
       await expect(page.getByRole('heading', { name: 'Serial ports' })).toBeVisible();
@@ -271,76 +174,51 @@ test.describe('serial ports', () => {
       await expect(ports.last()).toContainText('No unique hardware ID. Access lasts for this session only.');
       await expect(ports.last()).toContainText(PORT_BUSY);
       await expect(page.locator('[data-device-access="serial:session:k3"]')).toHaveCount(0);
-      await expect(access(page, '10c4:ea60:AB12', 'serial')).toContainText('None. Only you can use this serial port, or lend it.');
+      await expect(access(page, '10c4:ea60:AB12', 'serial')).toContainText('None. Only you can use this serial port.');
       await ports.last().scrollIntoViewIfNeeded();
       await shot(page, `serial-1-settings-${scheme}`);
-      await ports.first().getByRole('button', { name: /^Lend / }).click();
-      const dialog = lendDialog(page, 'Lend CP2102');
-      await dialog.locator('void-radio').first().click();
-      await dialog.getByRole('radio', { name: 'Custom' }).click();
-      await expect(dialog.locator('[data-lend-custom]')).toBeInViewport({ ratio: 1 });
-      await shot(page, `serial-2-custom-${scheme}`);
-      await dialog.getByRole('button', { name: /^Lend to / }).click();
-      await expect(dialog).toHaveCount(0);
-      expect(await leaseCalls(page)).toEqual([
-        expect.objectContaining({ cmd: 'lend_device', deviceId: 'rdev_10c4:ea60:AB12', seconds: 7 * 86400 }),
-      ]);
       // One of each, without anything wrong.
       await page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
         ...STATUS, devices: [STATUS.devices[1], STATUS.devices[3]],
       });
       await expect(page.locator('[data-device-bridge-device]')).toHaveCount(2);
       await ports.last().scrollIntoViewIfNeeded();
-      await shot(page, `serial-3-both-${scheme}`);
+      await shot(page, `serial-2-both-${scheme}`);
     });
   }
 });
 
-test('lends a phone to local containers', async ({ page }) => {
+test('shares a phone with local containers', async ({ page }) => {
   await openSettings(page, 'dark');
-  await page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
-    ...STATUS, connection: 'no_nexus', local_listen: '172.17.0.1:15555', devices: [phone('B', 'Pixel 8', { device_id: null })],
+  const local = (over: object) => page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
+    ...STATUS, connection: 'no_nexus', local_listen: '172.17.0.1:15555', devices: [phone('B', 'Pixel 8', { device_id: null, ...over })],
   });
-  await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
-  const dialog = lendDialog(page, 'Lend Pixel 8');
-  await expect(dialog.getByRole('radio', { name: 'Local containers' })).toBeChecked();
-  await expect(dialog.getByRole('searchbox')).toHaveCount(0);
-  await dialog.getByRole('radio', { name: '1 hour' }).click();
+  await local({});
+  await row(page, 'B').getByRole('button', { name: 'Share Pixel 8' }).click();
+  await local({ lease: { lease_id: 'local-1', lessee: 'local containers', local: true, until_revoked: true } });
+  await expect(use(page, 'B')).toHaveText('In use by local containers');
   await shot(page, 'local-1-dark');
-  await dialog.getByRole('button', { name: 'Lend', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  expect(await leaseCalls(page)).toEqual([{ cmd: 'lend_device_locally', localId: 'usb:B', seconds: 3600 }]);
-});
-
-test.describe('narrow window', () => {
-  test.use({ viewport: { width: 390, height: 844 } });
-  test('the rows and the dialog fit', async ({ page }) => {
-    await openSettings(page, 'dark');
-    await row(page, 'C').scrollIntoViewIfNeeded();
-    await shot(page, 'lend-6-settings-narrow-dark');
-    await row(page, 'B').getByRole('button', { name: 'Lend Pixel 8 to…' }).click();
-    const dialog = lendDialog(page, 'Lend Pixel 8');
-    await expect(dialog.locator('void-radio')).toHaveCount(5);
-    await shot(page, 'lend-7-dialog-narrow-dark');
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  });
+  await row(page, 'B').getByRole('button', { name: 'Stop sharing Pixel 8' }).click();
+  expect(await leaseCalls(page)).toEqual([
+    { cmd: 'lend_device_locally', localId: 'usb:B', untilRevoked: true },
+    { cmd: 'take_back_local_device', localId: 'usb:B' },
+  ]);
 });
 
 const access = (page: Page, id: string, bus = 'usb') => page.locator(`[data-device-access="${bus}:${id}"]`);
 const grantCalls = (page: Page) => page.evaluate(() => (window as any).__grantCalls);
 async function openAccess(page: Page, id: string, label: string) {
   await access(page, id).getByRole('button', { name: new RegExp(`access to ${label}`) }).click();
-  return lendDialog(page, `Who can use ${label}`);
+  return accessDialog(page, `Who can use ${label}`);
 }
 
 for (const scheme of ['light', 'dark'] as const) {
-  test(`says who may always use a phone, and changes it (${scheme})`, async ({ page }) => {
+  test(`says who may use a phone, and changes it (${scheme})`, async ({ page }) => {
     await openSettings(page, scheme);
-    // Not mocked for the third phone: its failure leaves the others and its own Lend button alone.
+    // Not mocked for the third phone: its failure leaves the others alone.
     await expect(access(page, 'C')).toContainText('Could not load them.');
-    await expect(row(page, 'C').getByRole('button', { name: 'Lend Galaxy S24 to…' })).toBeVisible();
     await expect(access(page, 'A')).toContainText('Scope Lead, Nexus Lead 2, agent-gone and 2 more');
-    await expect(access(page, 'B')).toContainText('None. Only you can use this phone, or lend it.');
+    await expect(access(page, 'B')).toContainText('None. Only you can use this phone.');
     await access(page, 'C').scrollIntoViewIfNeeded();
     await shot(page, `access-1-settings-${scheme}`);
 
@@ -371,7 +249,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await edit.getByRole('button', { name: 'Remove all', exact: true }).click();
     await shot(page, `access-5-clear-${scheme}`);
     await edit.getByRole('button', { name: 'Remove all access' }).click();
-    await expect(access(page, 'A')).toContainText('None. Only you can use this phone, or lend it.');
+    await expect(access(page, 'A')).toContainText('None. Only you can use this phone.');
     expect(await grantCalls(page)).toEqual([
       {
         method: 'PUT', path: '/forts/default/api/hive/v1/me/devices/adb/B/grants',

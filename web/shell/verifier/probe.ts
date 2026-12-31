@@ -86,8 +86,8 @@ export class Probe {
               ? { x: box.x, y: box.y, width: box.width, height: Math.min(box.height, innerHeight - box.y) }
               : null,
           elements: all.length,
-          // The shell's own placeholder, while the module loads.
-          loading: main?.querySelector(':scope > void-skeleton') != null,
+          // The shell's own placeholder, while the module loads. Older shells have a bare skeleton.
+          loading: main?.querySelector(':scope > [data-loading-view], :scope > void-skeleton') != null,
           home: home !== null,
           outside: [...document.body.children].filter((e) => e.id !== 'app' && !/^(script|style|link)$/.test(e.localName)).map(name),
         };

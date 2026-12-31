@@ -170,12 +170,14 @@ const JobsView: Component<{ jobs: SudoJobs; now: number }> = (props) => {
           Commands that agents can start or ask for on each machine. This is what each machine last reported.
         </p>
         <Show when={jobs().length > FEW_JOBS}>
-          <void-input
-            type="search"
-            aria-label="Search jobs"
-            placeholder="Search machines and jobs"
-            ref={voidOn('void-input', 'void-input', (e) => setQuery(e.detail.value))}
-          />
+          <div class="sudo-search">
+            <void-input
+              type="search"
+              aria-label="Search jobs"
+              placeholder="Search machines and jobs"
+              ref={voidOn('void-input', 'void-input', (e) => setQuery(e.detail.value))}
+            />
+          </div>
         </Show>
       </header>
       <div class="sudo-body">

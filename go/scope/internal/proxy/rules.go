@@ -57,7 +57,7 @@ func outgoing(in http.Header, t domain.ProxyTarget, base *url.URL) http.Header {
 	dropHop(h)
 	cookies := h.Values("Cookie")
 	for name := range h {
-		if strings.HasPrefix(name, "Sec-") {
+		if strings.HasPrefix(name, "Sec-") && !(t.SignedMedia && name == "Sec-Fetch-Dest") {
 			h.Del(name)
 		}
 	}

@@ -21,9 +21,6 @@ export { appUpdate };
 
 const BANNER_PREFIX = 'app-update:';
 
-/** Arch / Omarchy install and update command (never a full `-Syu`). */
-export const PARU_COMMAND = 'paru -S workfort';
-
 export const bannerKey = (version: string) => `${BANNER_PREFIX}${version}`;
 
 /** Shows the floating update card for an undismissed update, else removes it. */
