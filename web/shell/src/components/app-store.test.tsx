@@ -3,12 +3,8 @@ import { flush } from 'solid-js';
 import { renderAtRoute } from '../test-router';
 import AppStore from './app-store';
 import { TILE_COLORS, tileColor } from './app-icon';
-import CatalogSourceSettings from './catalog-source-settings';
-import { render } from '@solidjs/web';
-import { changeCatalogUrl } from '../stores/catalog';
-import { onOpenSettingsRequest } from '../stores/settings-request';
 import { services, stopPolling } from '../stores/services';
-import { DEFAULT_CATALOG_URL } from '../lib/app-catalog';
+import { DEFAULT_CATALOG_URL, setCatalogUrl } from '../lib/app-catalog';
 import { catalogOf, exampleApp } from '../lib/app-catalog.fixture';
 import { setAppLauncherBackend, type LocalAppStatus } from '../lib/app-deploy';
 
@@ -173,6 +169,7 @@ describe('App Store', () => {
     expect(tags('[data-catalog-app="many"] [data-all-tags]')).toEqual(['chat', 'agents', 'files', 'search']);
 
     const more = $('[data-catalog-app="many"] [data-action="all-tags"]')!;
+    expect(more.closest('void-popover')?.getAttribute('align')).toBe('end');
     expect(more.getAttribute('aria-label')).toBe('All tags for many');
     more.click();
     flush();
@@ -201,6 +198,7 @@ describe('App Store', () => {
     routes[`GET ${DEFAULT_CATALOG_URL}`] = () => json(catalogOf([]));
     await mount();
     expect($('[data-catalog-empty]')?.textContent).toContain('No apps in this catalog yet');
+    expect($('[data-catalog-empty]')?.textContent).not.toContain('catalog.json');
     expect($('[data-catalog-error]')).toBeNull();
   });
 
@@ -212,12 +210,8 @@ describe('App Store', () => {
     expect($('[data-catalog-error]')?.textContent).toContain('Could not reach');
     // At the top: nothing of the catalog comes before it.
     expect($('[data-view="catalog"]')!.firstElementChild).toBe($('[data-catalog-error]'));
-
-    const opened: string[] = [];
-    const stop = onOpenSettingsRequest((tab) => opened.push(tab));
-    click('[data-action="catalog-settings"]');
-    stop();
-    expect(opened).toEqual(['general']);
+    const actions = [...document.querySelectorAll('[data-catalog-error] void-button')];
+    expect(actions.map((b) => [b.textContent, b.getAttribute('variant')])).toEqual([['Retry', 'outline']]);
 
     routes[`GET ${DEFAULT_CATALOG_URL}`] = () => json(catalogOf([exampleApp()]));
     click('[data-action="catalog-retry"]');
@@ -226,72 +220,13 @@ describe('App Store', () => {
     expect(document.querySelectorAll('[data-catalog-app]')).toHaveLength(1);
   });
 
-  describe('with Settings > General open', () => {
-    const custom = 'https://apps.example.com/catalog.json';
-    let closeSettings: () => void;
-    const openSettings = () => {
-      const root = document.createElement('div');
-      document.body.append(root);
-      closeSettings = render(() => <void-rows><CatalogSourceSettings /></void-rows>, root);
-      flush();
-    };
-    const submit = () => {
-      $('[data-form="catalog-source"]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-      flush();
-    };
-    afterEach(() => closeSettings?.());
-
-    it('shows the source and date, and changes and resets the source for the open App Store', async () => {
-      routes[`GET ${custom}`] = () => json(catalogOf([]));
-      await mount();
-      openSettings();
-      expect($('[data-catalog-source-url]')?.textContent).toBe(DEFAULT_CATALOG_URL);
-      expect($('[data-catalog-source-state]')?.textContent).toMatch(/^Last updated .*20\d\d/);
-
-      click('[data-action="catalog-source-edit"]');
-      expect($<HTMLElement & { value: string }>('[data-catalog-url]')!.value).toBe(DEFAULT_CATALOG_URL);
-      expect($('[data-action="catalog-source-reset"]')).toBeNull();
-      type('[data-catalog-url]', ` ${custom} `);
-      submit();
-      await settle();
-      expect(localStorage.getItem('workfort:app-store:catalog-url')).toBe(custom);
-      expect($('[data-catalog-source-url]')?.textContent).toBe(custom);
-      expect($('[data-catalog-empty]')).not.toBeNull();
-
-      click('[data-action="catalog-source-edit"]');
-      click('[data-action="catalog-source-reset"]');
-      await settle();
-      expect(localStorage.getItem('workfort:app-store:catalog-url')).toBeNull();
-      expect($('[data-catalog-source-url]')?.textContent).toBe(DEFAULT_CATALOG_URL);
-      expect(document.querySelectorAll('[data-catalog-app]')).toHaveLength(1);
-    });
-
-    it('takes a catalog on plain HTTP, and refuses what is no web address without saving it', async () => {
-      const http = 'http://apps.lan/catalog.json';
-      routes[`GET ${http}`] = () => json(catalogOf([]));
-      openSettings();
-      click('[data-action="catalog-source-edit"]');
-      type('[data-catalog-url]', 'ftp://apps.lan/catalog.json');
-      submit();
-      expect($('[data-catalog-source] void-field')?.getAttribute('error')).toBe('The catalog URL must start with https:// or http://.');
-      expect(localStorage.getItem('workfort:app-store:catalog-url')).toBeNull();
-      type('[data-catalog-url]', http);
-      submit();
-      await settle();
-      expect(localStorage.getItem('workfort:app-store:catalog-url')).toBe(http);
-      expect($('[data-catalog-source-url]')?.textContent).toBe(http);
-    });
-
-    it('says when the new source cannot be loaded, without the old date', async () => {
-      await mount();
-      openSettings();
-      click('[data-action="catalog-source-edit"]');
-      type('[data-catalog-url]', custom);
-      submit();
-      await settle();
-      expect($('[data-catalog-source-state]')?.textContent).toBe('Could not load the catalog');
-      expect($('[data-catalog-error]')).not.toBeNull();
-    });
+  it('keeps loading from a catalog source saved earlier, also on plain HTTP', async () => {
+    const saved = 'http://apps.lan/catalog.json';
+    setCatalogUrl(saved);
+    routes[`GET ${saved}`] = () => json(catalogOf([{ ...exampleApp(), id: 'private', name: 'private', label: 'Private' }]));
+    await mount();
+    expect($('[data-catalog-app="private"]')).not.toBeNull();
+    expect(calls.some((c) => c.url === DEFAULT_CATALOG_URL)).toBe(false);
   });
 
   it('shows the catalog read-only with a banner for a non-operator (403)', async () => {
@@ -495,14 +430,13 @@ describe('App Store', () => {
       expect(flagged()).toBe(0);
     });
 
-    it('does not judge by the old catalog while another one loads', async () => {
+    it('judges an app from a saved source by that source, once it has loaded', async () => {
       const custom = 'https://apps.example.com/catalog.json';
       remember({ catalog: custom });
       let answer!: (r: Response) => void;
       routes[`GET ${custom}`] = () => new Promise<Response>((r) => { answer = r; });
+      setCatalogUrl(custom);
       await mount();
-      expect(changeCatalogUrl(custom)).toBe('');
-      await settle();
       expect(flagged()).toBe(0);
       answer(json(catalogOf([])));
       await settle();

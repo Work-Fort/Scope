@@ -11,19 +11,21 @@ import {
 } from '../lib/admin-services';
 import { appLauncherBackend, type LocalAppState, type LocalAppStatus } from '../lib/app-deploy';
 import {
+  CatalogFetchError,
   DEFAULT_HEALTH_PATH,
   appTags,
   compatibilityIssues,
+  fetchCatalog,
+  getCatalogUrl,
   isDelisted,
   tagPopularity,
   type CatalogApp,
+  type ParsedCatalog,
 } from '../lib/app-catalog';
 import { catalogInstalls, forgetCatalogInstall, recordCatalogInstall } from '../lib/catalog-installs';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
 import { refreshServices, services } from '../stores/services';
 import { hostedServices } from '../lib/hosted-services';
-import { catalog, catalogError, catalogLoading, catalogUrl, loadCatalog } from '../stores/catalog';
-import { requestOpenSettings } from '../stores/settings-request';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
 import AppIcon, { GenericAppIcon } from './app-icon';
@@ -56,14 +58,14 @@ interface PendingUninstall {
 /** How many tags a catalog card shows before the rest go behind its `⋯`. */
 const CARD_TAGS = 2;
 
-/** A card's first tags, and a `⋯` with all of them when there are more. */
+/** A card's first tags, and at the card's right edge a `⋯` with all of them when there are more. */
 const CardTags: Component<{ label: string; tags: string[] }> = (props) => {
   const Tag: Component<{ tag: string }> = (p) => <void-badge size="sm" variant="outline" data-app-tag>{p.tag}</void-badge>;
   return (
     <div class="app-store__tags" data-app-tags>
       <For each={props.tags.slice(0, CARD_TAGS)}>{(tag) => <Tag tag={tag} />}</For>
       <Show when={props.tags.length > CARD_TAGS}>
-        <void-popover side="bottom" align="center">
+        <void-popover side="bottom" align="end" class="app-store__more">
           <void-popover-trigger>
             <void-button size="sm" variant="outline" class="app-store__more-tags" aria-label={`All tags for ${props.label}`} data-action="all-tags">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -102,6 +104,10 @@ const AppStore: Component = () => {
   const show = (v: View) => { if (view() !== v) navigate(viewPath(v)); };
 
   // --- Catalog ---
+  const catalogUrl = getCatalogUrl();
+  const [catalog, setCatalog] = createSignal<ParsedCatalog | null>(null);
+  const [catalogError, setCatalogError] = createSignal('');
+  const [catalogLoading, setCatalogLoading] = createSignal(false);
   const [query, setQuery] = createSignal('');
   const [category, setCategory] = createSignal('');
   const [detail, setDetail] = createSignal<CatalogApp | null>(null);
@@ -145,6 +151,23 @@ const AppStore: Component = () => {
       setLocalError('');
     } catch (e) {
       setLocalError(errorText(e, 'Could not read the Local WorkFort containers.'));
+    }
+  }
+
+  let catalogRequest = 0;
+  async function loadCatalog() {
+    const request = ++catalogRequest;
+    setCatalogLoading(true);
+    setCatalogError('');
+    try {
+      const parsed = await fetchCatalog(catalogUrl);
+      if (request === catalogRequest) setCatalog(parsed);
+    } catch (e) {
+      if (request !== catalogRequest) return;
+      setCatalog(null);
+      setCatalogError(e instanceof CatalogFetchError ? e.message : 'Could not load the catalog.');
+    } finally {
+      if (request === catalogRequest) setCatalogLoading(false);
     }
   }
 
@@ -193,7 +216,7 @@ const AppStore: Component = () => {
   /** A registered service counts only if it is known to come from the current catalog. */
   const recordDelisted = (rec: ServiceRecord) => {
     const parsed = loadedCatalog();
-    const install = installs().find((i) => i.service === rec.id && i.catalog === catalogUrl());
+    const install = installs().find((i) => i.service === rec.id && i.catalog === catalogUrl);
     return !!parsed && !!install && isDelisted(parsed, install);
   };
   const delistedText = (rec: ServiceRecord | undefined, app: LocalAppStatus | undefined): string => {
@@ -347,7 +370,7 @@ const AppStore: Component = () => {
 
   const registerFromCatalog = (app: CatalogApp, url: string) => {
     setCustomApp({
-      source: { catalog: catalogUrl(), id: app.id, name: app.name },
+      source: { catalog: catalogUrl, id: app.id, name: app.name },
       spec: {
         name: app.name,
         label: app.label,
@@ -453,7 +476,6 @@ const AppStore: Component = () => {
                 <void-alert-description>{catalogError()}</void-alert-description>
                 <void-alert-actions>
                   <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => void loadCatalog())} data-action="catalog-retry">Retry</void-button>
-                  <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => requestOpenSettings('general'))} data-action="catalog-settings">Change catalog source</void-button>
                 </void-alert-actions>
               </void-alert>
             </Show>
@@ -500,15 +522,14 @@ const AppStore: Component = () => {
                     <h3>No apps in this catalog yet</h3>
                     <p>
                       {canManage()
-                        ? 'Register an app you run yourself with Add custom app, or point the App Store at another catalog.json.'
-                        : 'Point the App Store at another catalog.json, or ask a fort operator to register an app.'}
+                        ? 'Register an app you run yourself with Add custom app.'
+                        : 'Ask a fort operator to register an app.'}
                     </p>
-                    <void-actions>
-                      <Show when={canManage()}>
+                    <Show when={canManage()}>
+                      <void-actions>
                         <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setCustomApp({}))}>Add custom app</void-button>
-                      </Show>
-                      <void-button ref={voidOn('void-button', 'void-click', () => requestOpenSettings('general'))}>Change catalog source</void-button>
-                    </void-actions>
+                      </void-actions>
+                    </Show>
                   </void-empty>
                 }
               >

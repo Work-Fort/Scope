@@ -54,13 +54,6 @@ describe('SettingsDialog', () => {
     expect(textSize().value).toBe(135);
   });
 
-  it('has the App Store\'s catalog source in General', () => {
-    mount();
-    const row = document.querySelector('void-tabs-content[value="general"] [data-catalog-source]');
-    expect(row?.textContent).toContain('Catalog source');
-    expect(row?.querySelector('[data-action="catalog-source-edit"]')?.getAttribute('variant')).toBe('outline');
-  });
-
   it('sets Theme, Clock and Menu side directly and persists them', () => {
     mount();
     expect(segments('Colour scheme')).toEqual([['light', 'Light'], ['dark', 'Dark']]);

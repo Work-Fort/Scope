@@ -339,6 +339,19 @@ for (const theme of ['dark', 'light'] as const) {
         expect(await card.locator('void-card-header').evaluate((el) => getComputedStyle(el).borderBottomWidth)).toBe('0px');
         await expect(card.locator('[data-app-tags] > [data-app-tag]')).toHaveText(['communication', 'agents']);
         await expect(page.locator('[data-catalog-app="replicator"] [data-action="all-tags"]')).toHaveCount(0);
+
+        // Every card's ⋯ is on its tags' row, at the card's right edge, under the end of Installed.
+        for (const name of ['sharkfin', 'flow', 'hive', 'combine', 'nexus']) {
+          const box = async (sel: string) => (await page.locator(`[data-catalog-app="${name}"] ${sel}`).boundingBox())!;
+          const [more, dot, body, tag, first] = [
+            await box('[data-action="all-tags"]'), await box('[data-app-installed]'), await box('.app-store__meta'),
+            await box('[data-app-tags] > [data-app-tag]:nth-of-type(2)'), await box('[data-app-tags] > [data-app-tag]:nth-of-type(1)'),
+          ];
+          expect(Math.abs(more.x + more.width - dot.x - dot.width), name).toBeLessThanOrEqual(1);
+          expect(first.x, name).toBeCloseTo(body.x, 0);
+          expect(more.x - tag.x - tag.width, name).toBeGreaterThan(8);
+          expect(Math.abs(more.y + more.height / 2 - tag.y - tag.height / 2), name).toBeLessThanOrEqual(1);
+        }
         await page.locator('[data-catalog-app] img').evaluateAll((imgs) => Promise.all(imgs.map((i) => (i as HTMLImageElement).decode().catch(() => {}))));
         await shot(page, `${theme}-store-${width}`);
 
@@ -387,38 +400,48 @@ for (const theme of ['dark', 'light'] as const) {
       }
     });
 
-    test('a catalog that cannot be loaded leads to its source in Settings', async ({ page }) => {
+    test('a catalog that cannot be loaded says so, and Retry loads it', async ({ page }) => {
       const fort: Fort = { operator: true, apps: WORKFORT_APPS, records: [], posts: [], offline: true };
       await stub(page, fort, theme);
-      await page.route('http://apps.lan/catalog.json', (r) =>
-        r.fulfill({ json: { schema_version: 1, updated_at: '2026-12-20T06:20:00Z', apps: [app()] }, headers: { 'access-control-allow-origin': '*' } }),
-      );
+      for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+        fort.offline = true;
+        await page.setViewportSize({ width, height });
+        await page.goto(`/forts/${FORT}/apps`);
+        const error = page.locator('[data-catalog-error]');
+        await expect(error).toBeVisible();
+        expect((await error.boundingBox())!.y).toBeLessThan((await page.locator('[data-catalog-search]').boundingBox())!.y);
+        await expect(error.getByRole('button')).toHaveText(['Retry']);
+        await shot(page, `${theme}-store-error-${width}`);
+
+        fort.offline = false;
+        await error.getByRole('button', { name: 'Retry' }).click();
+        await expect(page.locator('[data-catalog-app]')).toHaveCount(8);
+        await expect(error).toHaveCount(0);
+      }
+    });
+
+    test('the Installed count stays while Settings is open, which has no catalog source', async ({ page }) => {
+      const fort: Fort = {
+        operator: true,
+        apps: WORKFORT_APPS,
+        records: ['sharkfin', 'flow', 'hive', 'combine', 'nexus'].map((name, i) => ({ id: `svc_${i}`, name, url: `http://${name}.lan:8080`, label: name })),
+        posts: [],
+      };
+      await stub(page, fort, theme);
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(`/forts/${FORT}/apps`);
-      const error = page.locator('[data-catalog-error]');
-      await expect(error).toBeVisible();
-      expect((await error.boundingBox())!.y).toBeLessThan((await page.locator('[data-catalog-search]').boundingBox())!.y);
-      await shot(page, `${theme}-store-error`);
-      await error.getByRole('button', { name: 'Change catalog source' }).click();
-      const row = page.locator('[data-catalog-source]');
-      await expect(row).toBeVisible();
-      await expect(row).toContainText(CATALOG);
-      await row.getByRole('button', { name: 'Change catalog source' }).click();
-      await row.getByLabel('Catalog source').fill('http://apps.lan/catalog.json');
-      await shot(page, `${theme}-settings-source-edit`);
-      await row.getByRole('button', { name: 'Save' }).click();
-      await expect(row).toContainText('http://apps.lan/catalog.json');
-      await expect(row).toContainText(/Last updated .*2026/);
-      await expect(page.locator('[data-catalog-app="example-app"]')).toHaveCount(1);
-
-      fort.offline = false;
-      await row.getByRole('button', { name: 'Change catalog source' }).click();
-      await row.getByRole('button', { name: 'Use default' }).click();
-      await expect(row).toContainText(CATALOG);
-      await expect(row).toContainText(/Last updated .*2026/);
-      await shot(page, `${theme}-settings-source`);
-      await expect(page.locator('[data-catalog-app]')).toHaveCount(8);
-      await expect(error).toHaveCount(0);
+      const count = page.locator('[data-view-link="installed"] .app-store__count');
+      await expect(count).toHaveText('5');
+      await page.getByRole('button', { name: 'Menu', exact: true }).click();
+      await page.locator('void-dropdown-menu-item[value="settings"]').click();
+      const settings = page.locator('void-dialog.settings');
+      await expect(settings.getByText('Colour scheme')).toBeVisible();
+      await expect(count).toBeVisible();
+      await expect(count).toHaveText('5');
+      await expect(settings).not.toContainText('Catalog source');
+      await shot(page, `${theme}-store-settings-open`);
+      await page.keyboard.press('Escape');
+      await expect(count).toHaveText('5');
     });
 
     test('mobile, empty catalog and non-operator', async ({ page }) => {

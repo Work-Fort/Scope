@@ -1626,18 +1626,6 @@ void-nav-bar {
   flex: 0 1 12rem;
   min-width: 0;
 }
-.catalog-source {
-  flex-wrap: wrap;
-}
-.catalog-source__url {
-  overflow-wrap: anywhere;
-}
-.catalog-source__form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-md);
-  width: 100%;
-}
 .hosted-services__group {
   margin-bottom: var(--void-space-md);
 }
@@ -1730,6 +1718,10 @@ void-nav-bar {
 .app-store__tags void-badge {
   max-width: 100%;
   overflow: hidden;
+}
+/* At the right edge of the card, under the end of Installed. */
+.app-store__more {
+  margin-inline-start: auto;
 }
 /* Above the card's title button, which covers the whole card. */
 .app-store__more-tags {
