@@ -77,7 +77,8 @@ func (a *app) title() string {
 }
 
 // bridgeFort is the fort that all devices are shared with: the one that was shown when the
-// user last turned on phones or serial ports, or a browser while nothing else was shared.
+// user last turned on phones or serial ports, or turned on or added a browser while nothing
+// else was shared.
 // Looking at another fort shares nothing with it.
 type bridgeFort struct {
 	app *app
@@ -155,6 +156,15 @@ func (a *app) shareWithShown() error {
 		slog.Warn("device bridge: the fort was not saved", "error", err)
 	}
 	return err
+}
+
+// beforeNewBrowser runs before there is a new browser or shared tab. When nothing else is
+// shared, such as after the fort of the devices was removed, it is for the fort that is shown.
+func (a *app) beforeNewBrowser() error {
+	if a.bridge.Shares() {
+		return nil
+	}
+	return a.shareWithShown()
 }
 
 // invokeBridge answers the page's commands about devices. Turning on phones or serial

@@ -281,7 +281,7 @@ test.describe('switches of browsers', () => {
       });
     });
     await openSettings(page, 'dark');
-    const browser = (id: string, over: object = {}) => phone(id, 'Isolated browser', { local_id: `browser:${id}`, kind: 'browser', ...over });
+    const browser = (id: string, over: object = {}) => phone(id, `Isolated browser ${id.slice(4)}`, { local_id: `browser:${id}`, kind: 'browser', ...over });
     await page.evaluate((devices) => (window as any).__host.commands.show_devices(devices), [
       STATUS.devices[1], STATUS.devices[3],
       browser('bgr_1', { lease: { lease_id: 'l2', lessee: 'hive', vm_id: 'vm-0' } }), browser('bgr_2'),
@@ -291,7 +291,7 @@ test.describe('switches of browsers', () => {
     await expect(of('bgr_1')).toContainText('In use by Scope Lead');
     await of('bgr_2').getByRole('switch').click();
     await expect(of('bgr_2')).toContainText('Not shared');
-    await expect(access(page, 'bgr_2', 'browser').getByRole('button', { name: 'Edit access to Isolated browser' })).toBeEnabled();
+    await expect(access(page, 'bgr_2', 'browser').getByRole('button', { name: 'Edit access to Isolated browser 2' })).toBeEnabled();
     await expect(access(page, 'bgr_2', 'browser')).toContainText('Nexus Lead 2');
 
     // The same column as the other switches, and Disconnect to the left on the same line.
@@ -299,7 +299,7 @@ test.describe('switches of browsers', () => {
     const edge = async (l: ReturnType<Page['locator']>) => { const b = await box(l); return Math.round(b.x + b.width); };
     const all = await edge(page.locator('[data-device-bridge="adb"] void-switch'));
     for (const id of ['bgr_1', 'bgr_2']) expect(await edge(of(id).locator('void-switch')), id).toBe(all);
-    const [button, own] = [await box(of('bgr_1').getByRole('button', { name: 'Disconnect Isolated browser' })), await box(of('bgr_1').locator('void-switch'))];
+    const [button, own] = [await box(of('bgr_1').getByRole('button', { name: 'Disconnect Isolated browser 1' })), await box(of('bgr_1').locator('void-switch'))];
     expect(button.x + button.width).toBeLessThan(own.x);
     expect(Math.abs(own.y + own.height / 2 - button.y - button.height / 2)).toBeLessThan(4);
     await frame.getByRole('button', { name: 'New browser' }).scrollIntoViewIfNeeded();
@@ -424,7 +424,7 @@ for (const scheme of ['light', 'dark'] as const) {
     });
     await openSettings(page, scheme);
     await page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
-      ...STATUS, devices: [STATUS.devices[3], phone('bgr_1', 'Isolated browser', { local_id: 'browser:bgr_1', kind: 'browser' })],
+      ...STATUS, devices: [STATUS.devices[3], phone('bgr_1', 'Isolated browser 1', { local_id: 'browser:bgr_1', kind: 'browser' })],
     });
     await expect(page.getByRole('heading', { name: 'Browsers for agents' })).toBeVisible();
     await expect(access(page, 'bgr_1', 'browser')).toContainText('None. Only you can use this browser.');

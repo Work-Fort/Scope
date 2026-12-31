@@ -299,7 +299,7 @@ describe('DeviceBridgeSettings', () => {
 
   const rowOf = (id: string) => document.querySelector(`[data-device-bridge-device="${id}"]`);
   const listed = () => [...document.querySelectorAll('[data-device-bridge-device]')].map((d) => d.getAttribute('data-device-bridge-device'));
-  const browser = () => pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3' });
+  const browser = () => pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser 1', device_id: 'rdev_3' });
 
   it('has a switch for phones and one for serial ports, which leave the others alone', async () => {
     desktop.status = base({ devices: [pixel({ enabled: false, device_id: null }), pixel({ local_id: 'usb:B', label: 'Pixel 8' }), serial(), browser()] });
@@ -338,7 +338,7 @@ describe('DeviceBridgeSettings', () => {
   });
 
   it('turns one browser off and on, with phones and serial ports off', async () => {
-    const other = { ...browser(), local_id: 'browser:bgr_2', label: 'Second browser' };
+    const other = { ...browser(), local_id: 'browser:bgr_2', label: 'Isolated browser 2' };
     desktop.status = base({ enabled: false, phones_enabled: false, serial_enabled: false, devices: [{ ...browser(), lease: used().lease }, other] });
     await mount();
     const last = () => rowOf('browser:bgr_1')!.lastElementChild!;
@@ -346,13 +346,13 @@ describe('DeviceBridgeSettings', () => {
     expect(last().localName).toBe('void-switch');
     expect(last().getAttribute('size')).toBe('sm');
     expect(last().previousElementSibling!.textContent!.trim()).toBe('Disconnect');
-    await flip(false, 'Share Isolated browser with the Fort');
+    await flip(false, 'Share Isolated browser 1 with the Fort');
     expect(desktop.setDeviceSharingEnabled).toHaveBeenCalledExactlyOnceWith('browser:bgr_1', false);
     expect([caption('browser:bgr_1'), caption('browser:bgr_2')]).toEqual(['Not shared', 'Ready']);
-    expect(button('Disconnect Isolated browser')).toBeUndefined();
-    expect(button('Edit access to Isolated browser')!.disabled).toBeFalsy();
-    await flip(true, 'Share Isolated browser with the Fort');
-    expect(toggle('Share Isolated browser with the Fort')!.checked).toBe(true);
+    expect(button('Disconnect Isolated browser 1')).toBeUndefined();
+    expect(button('Edit access to Isolated browser 1')!.disabled).toBeFalsy();
+    await flip(true, 'Share Isolated browser 1 with the Fort');
+    expect(toggle('Share Isolated browser 1 with the Fort')!.checked).toBe(true);
     expect([toggle()!.checked, toggle(PORTS)!.checked]).toEqual([false, false]);
   });
 
@@ -380,7 +380,7 @@ describe('DeviceBridgeSettings', () => {
   });
 
   it('lists browsers and the button for a new one under their own heading', async () => {
-    const browser = pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3' });
+    const browser = pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser 1', device_id: 'rdev_3' });
     const order = () =>
       [...document.querySelectorAll('[data-device-bridge-device], .settings-group__title, [data-new-browser]')]
         .map((r) => r.getAttribute('data-device-bridge-device') ?? r.textContent!.trim());
@@ -393,8 +393,17 @@ describe('DeviceBridgeSettings', () => {
     expect(order()).toEqual(['serial:X', 'Browsers for agents', 'New browser']);
   });
 
+  it('lists the browsers by their number, not by their ID', async () => {
+    const numbered = (id: string, n: number) => pixel({ local_id: `browser:${id}`, kind: 'browser', serial: id, label: `Isolated browser ${n}` });
+    await mount();
+    await show(numbered('bgr_A', 10), numbered('bgr_B', 2), numbered('bgr_C', 1));
+    expect([...document.querySelectorAll('[data-group="browsers"] void-switch')].map((s) => s.getAttribute('aria-label'))).toEqual([
+      'Share Isolated browser 1 with the Fort', 'Share Isolated browser 2 with the Fort', 'Share Isolated browser 10 with the Fort',
+    ]);
+  });
+
   it('gives phones, serial ports and browsers a frame each', async () => {
-    const browser = pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3' });
+    const browser = pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser 1', device_id: 'rdev_3' });
     desktop.hasBrowsers = true;
     await mount();
     await show(browser, serial(), pixel());
@@ -422,12 +431,12 @@ describe('DeviceBridgeSettings', () => {
 
   it('gives a browser and a serial port the same standing access as a phone, and nothing else', async () => {
     const browser = (over: Partial<DeviceBridgeDevice> = {}) =>
-      pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3', ...over });
+      pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser 1', device_id: 'rdev_3', ...over });
     await mount();
     await show(browser(), serial());
-    expect(buttons()).toEqual(['Edit access to CP2102 (ttyUSB0)', 'Edit access to Isolated browser']);
-    await press('Edit access to Isolated browser');
-    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Who can use Isolated browser');
+    expect(buttons()).toEqual(['Edit access to CP2102 (ttyUSB0)', 'Edit access to Isolated browser 1']);
+    await press('Edit access to Isolated browser 1');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Who can use Isolated browser 1');
     expect(dialog()!.textContent).not.toMatch(/phone|lend|loan|extend|duration/i);
     // Local containers reach phones only.
     desktop.listeners.forEach((l) => l(base({ connection: 'no_nexus', local_listen: '172.17.0.1:15555', devices: [browser({ device_id: null })] })));

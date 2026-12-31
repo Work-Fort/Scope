@@ -74,9 +74,9 @@ func (s menuState) menu() []Item {
 	if b := s.bridge; b != nil {
 		phones := phoneMenus(*b)
 		if len(phones) == 0 {
-			title := "Device bridge: off"
+			title := "Phone & serial sharing: off"
 			if b.Enabled {
-				title = "Device bridge: no phone attached"
+				title = "Phone & serial sharing: no phone attached"
 			}
 			phones = []Item{{ID: menuDeviceStatus, Title: title, Disabled: true}}
 		}

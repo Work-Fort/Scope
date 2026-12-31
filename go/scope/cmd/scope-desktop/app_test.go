@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/browserbridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
 	"github.com/Work-Fort/Scope/go/scope/internal/devicebridge"
+	"github.com/Work-Fort/Scope/go/scope/internal/nativemessaging"
 	"github.com/Work-Fort/Scope/go/scope/internal/sudoapproval"
 )
 
@@ -229,6 +230,64 @@ func TestBrowsersOfARemovedFort(t *testing.T) {
 	do("set_device_sharing_enabled", strings.Replace(args, "true", "false", 1))
 	if s := do("set_device_sharing_enabled", args); s.Fort != "default" {
 		t.Errorf("moved to %q", s.Fort)
+	}
+}
+
+// A new browser or shared tab is for the fort that is shown when nothing else is shared, as
+// after its fort was removed, and otherwise for the fort of the other devices.
+func TestNewBrowsersAfterARemovedFort(t *testing.T) {
+	if !hasIsolatedBrowsers {
+		t.Skip("no isolated browsers here")
+	}
+	for name, add := range map[string]func(*testing.T, *app){
+		"isolated": func(t *testing.T, a *app) {
+			s := &browserSetup{grants: a.browsers.isolated.Grants, now: time.Now, adding: a.beforeNewBrowser, created: a.bridge.Rescan, close: func() {}}
+			if _, err := s.invoke(t.Context(), "new_browser_create", json.RawMessage(`{"any_website":true,"term":"until_revoked"}`)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"tab": func(_ *testing.T, a *app) {
+			(&extension{tabs: a.browsers.tabs}).Shared(nativemessaging.Share{ShareID: "s1", TargetOrigin: "https://shop.example"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := parts(t)
+			ctx := t.Context()
+			show := func(fort string) {
+				t.Helper()
+				if err := a.host.Show(ctx, fort); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, fort := range []string{"default", "other", "team"} {
+				if err := a.host.SaveSignIn(ctx, fort, "http://127.0.0.1:1", "http://127.0.0.1:2", "scope", "http://127.0.0.1:0/cb"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			show("team")
+			if _, err := a.answer(ctx, "set_device_bridge_enabled", json.RawMessage(`{"enabled":true}`)); err != nil {
+				t.Fatal(err)
+			}
+			a.ready.Store(true)
+			defer a.ready.Store(false)
+			if err := a.host.ForgetSignIn(ctx, "team"); err != nil {
+				t.Fatal(err)
+			}
+			show("other")
+			if got := a.bridgeFort.get(); got != "default" || a.bridge.Shares() {
+				t.Fatalf("after the removal: %q, shares %t", got, a.bridge.Shares())
+			}
+			add(t, a)
+			if got := a.bridgeFort.get(); got != "other" || !a.bridge.Shares() {
+				t.Errorf("the new browser is for %q, shares %t", got, a.bridge.Shares())
+			}
+			// That one is shared now, so the next doesn't take it to another fort.
+			show("default")
+			add(t, a)
+			if got := a.bridgeFort.get(); got != "other" {
+				t.Errorf("moved to %q", got)
+			}
+		})
 	}
 }
 
