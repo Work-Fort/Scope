@@ -9,10 +9,10 @@ import (
 	"strings"
 )
 
-// ApprovalPage serves the approval window's page of the shell's build at "/", and the
+// ApprovalPage serves page, an approval window's own one of the shell's build, at "/", and the
 // scripts and styles it is made of. It has no route to a fort, and nothing that a
 // fort's service sent is ever in it.
-func ApprovalPage(web fs.FS) http.Handler {
+func ApprovalPage(web fs.FS, page string) http.Handler {
 	files := http.FileServerFS(web)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch p := r.URL.Path; {
@@ -21,7 +21,7 @@ func ApprovalPage(web fs.FS) http.Handler {
 		case r.Method != http.MethodGet && r.Method != http.MethodHead:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		case p == "/":
-			http.ServeFileFS(w, r, web, "sudo-approval.html")
+			http.ServeFileFS(w, r, web, page)
 		case strings.HasPrefix(p, "/assets/") && !strings.HasSuffix(p, "/"), p == "/remoteEntry.js":
 			files.ServeHTTP(w, r)
 		default:

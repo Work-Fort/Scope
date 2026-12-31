@@ -1,0 +1,107 @@
+.new-browser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.new-browser__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-6, 1.5rem);
+  padding: var(--void-space-6, 1.5rem);
+}
+
+.new-browser__body > * {
+  flex-shrink: 0;
+}
+
+.new-browser h1 {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3, 0.75rem);
+  margin: 0;
+  font-size: var(--void-text-xl);
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.new-browser h2 {
+  margin: 0;
+  font-size: var(--void-text-base);
+  font-weight: var(--void-weight-medium, 500);
+}
+
+.new-browser section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2, 0.5rem);
+}
+
+.new-browser__permission {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--void-space-1, 0.25rem);
+}
+
+.new-browser__intro,
+.new-browser__caption {
+  margin: 0;
+  color: var(--void-color-text-secondary);
+}
+
+.new-browser__intro {
+  margin-top: var(--void-space-3, 0.75rem);
+}
+
+/* Under the label: the box is 1.125rem, and the gap --void-space-2. */
+.new-browser__caption,
+.new-browser__websites {
+  padding-inline-start: calc(1.125rem + var(--void-space-2, 0.5rem));
+}
+
+/* With the radio group's own gap, 1rem to "Any website": the list belongs to the choice above it. */
+.new-browser__websites:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2, 0.5rem);
+  margin-block-end: var(--void-space-2h, 0.625rem);
+}
+
+.new-browser__add {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--void-space-2, 0.5rem);
+}
+
+.new-browser__add > void-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.new-browser__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-2, 0.5rem);
+}
+
+.new-browser__chips > void-tag {
+  max-width: 100%;
+}
+
+.new-browser__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--void-space-2, 0.5rem);
+  padding: var(--void-space-4, 1rem) var(--void-space-6, 1.5rem);
+  border-top: 1px solid var(--void-color-border);
+}
+
+.new-browser__failed {
+  flex: 1;
+  margin: 0;
+  color: var(--void-color-error);
+}

@@ -18,6 +18,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Supported: Launch can work on this system, when a browser is installed.
+const Supported = true
+
 // lockFile takes the lock of path, which ends with every process that has the
 // file open. busy: someone else has it.
 func lockFile(path string, wait bool) (f *os.File, busy bool, err error) {
