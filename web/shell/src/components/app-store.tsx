@@ -68,13 +68,17 @@ const CardTags: Component<{ label: string; tags: string[] }> = (props) => {
     <div class="app-store__tags" data-app-tags>
       <For each={props.tags.slice(0, CARD_TAGS)}>{(tag) => <Tag tag={tag} />}</For>
       <Show when={props.tags.length > CARD_TAGS}>
-        <void-popover side="bottom" align="start">
+        <void-popover side="bottom" align="center">
           <void-popover-trigger>
             <void-button size="sm" variant="outline" class="app-store__more-tags" aria-label={`All tags for ${props.label}`} data-action="all-tags">
-              ⋯
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5" cy="12" r="2" />
+                <circle cx="12" cy="12" r="2" />
+                <circle cx="19" cy="12" r="2" />
+              </svg>
             </void-button>
           </void-popover-trigger>
-          <void-popover-content data-all-tags>
+          <void-popover-content class="app-store__tags-popover" data-all-tags>
             <div class="app-store__all-tags">
               <For each={props.tags}>{(tag) => <Tag tag={tag} />}</For>
             </div>

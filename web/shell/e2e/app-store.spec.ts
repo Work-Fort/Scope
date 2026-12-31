@@ -298,6 +298,9 @@ for (const theme of ['dark', 'light'] as const) {
         expect(grid.x).toBeCloseTo(margin, 0);
         expect(grid.width).toBeCloseTo(width - 2 * margin, 0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        const columns = await page.locator('.app-store__grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+        if (width === 390) expect(columns).toBe(1);
+        if (width === 1440) expect(columns).toBe(4);
         const tops = await Promise.all(
           ['[data-catalog-search]', '.app-store__category', '[data-action="catalog-source"]'].map(async (s) => {
             const box = (await page.locator(s).first().boundingBox())!;
@@ -321,6 +324,9 @@ for (const theme of ['dark', 'light'] as const) {
         await expect(all).toBeHidden();
         await card.getByRole('button', { name: 'All tags for Sharkfin' }).click();
         await expect(all).toBeVisible();
+        const panel = (await all.boundingBox())!;
+        expect(panel.x).toBeGreaterThan(0);
+        expect(panel.x + panel.width).toBeLessThan(width);
         await expect(all.locator('[data-app-tag]')).toHaveText(['communication', 'agents', 'chat', 'files', 'search']);
         await expect(page.locator('.app-store-dialog')).toHaveCount(0);
         await shot(page, `${theme}-store-${width}-tags`);
