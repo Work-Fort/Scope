@@ -438,6 +438,11 @@ void-nav-bar {
   min-inline-size: 0;
 }
 
+/* The command is text to read and select: keep it well clear of the button's border. */
+.about-settings__update-command {
+  gap: var(--void-space-xs) var(--void-space-lg);
+}
+
 /* --- Settings > Forts: the open fort's updates and usage, and the same switches after the first account is made --- */
 .fort-notices {
   display: flex;
@@ -1747,7 +1752,7 @@ void-nav-bar {
 .app-detail__meta {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-  gap: var(--void-space-xs) var(--void-space-md);
+  gap: var(--void-space-xs) var(--void-space-lg);
   margin: 0;
   flex: 1;
   font-size: var(--void-text-sm);
@@ -1792,7 +1797,7 @@ void-nav-bar {
 .app-detail__command-list {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--void-space-xs) var(--void-space-md);
+  gap: var(--void-space-xs) var(--void-space-lg);
   margin: 0;
   padding: 0;
   list-style: none;

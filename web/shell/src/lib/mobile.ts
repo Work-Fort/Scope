@@ -343,6 +343,14 @@ export interface AppUpdateRelease {
 
 export type AppUpdatePlatform = 'linux' | 'macos' | 'windows';
 
+/** How to update from a terminal on this machine, as the app found out. */
+export interface AppUpdateCommand {
+  /** e.g. `paru -S workfort`. */
+  command: string;
+  /** Names the distribution, e.g. `Run in a terminal (Omarchy):`. */
+  caption: string;
+}
+
 /** The desktop update checker's state. */
 export interface AppUpdateState {
   current_version: string;
@@ -350,6 +358,8 @@ export interface AppUpdateState {
   latest: AppUpdateRelease | null;
   /** `latest` is newer than this build. */
   update_available: boolean;
+  /** Null or absent where no package manager is known to have WorkFort. */
+  update_command?: AppUpdateCommand | null;
   /** The user dismissed the update card for `latest`. */
   dismissed: boolean;
   dismissed_version: string | null;

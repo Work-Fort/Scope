@@ -7,6 +7,7 @@
 // Nothing is downloaded or installed here. A program that its user downloaded
 // (SelfUpdate) gives the page the installer's address, which opens in the browser. Any
 // other gives it the release's page only: the package manager or the store updates it.
+// On Linux the page also gets the command for that, where one is known (linuxCommand).
 package update
 
 import (
@@ -16,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -54,6 +56,10 @@ type Options struct {
 	// URL and Client are for tests; "" and nil: GitHub, over the default transport.
 	URL    string
 	Client *http.Client
+	// OSRelease and LookPath are for tests; "" and nil: /etc/os-release and
+	// exec.LookPath.
+	OSRelease string
+	LookPath  func(program string) (string, error)
 }
 
 // persisted is app-update.json, which the Rust app shares.
@@ -64,14 +70,16 @@ type persisted struct {
 
 // State is what the shell shows.
 type State struct {
-	CurrentVersion   string  `json:"current_version"`
-	Platform         string  `json:"platform"` // linux, macos or windows
-	Latest           *Latest `json:"latest"`
-	UpdateAvailable  bool    `json:"update_available"`
-	Dismissed        bool    `json:"dismissed"` // the card for Latest
-	DismissedVersion *string `json:"dismissed_version"`
-	Checking         bool    `json:"checking"`
-	LastCheckedAt    *int64  `json:"last_checked_at"`
+	CurrentVersion  string  `json:"current_version"`
+	Platform        string  `json:"platform"` // linux, macos or windows
+	Latest          *Latest `json:"latest"`
+	UpdateAvailable bool    `json:"update_available"`
+	// UpdateCommand is nil where no package manager is known to have WorkFort.
+	UpdateCommand    *Command `json:"update_command"`
+	Dismissed        bool     `json:"dismissed"` // the card for Latest
+	DismissedVersion *string  `json:"dismissed_version"`
+	Checking         bool     `json:"checking"`
+	LastCheckedAt    *int64   `json:"last_checked_at"`
 	// LastError: why the last check found nothing.
 	LastError *string `json:"last_error"`
 }
@@ -95,6 +103,12 @@ func New(o Options) *Updater {
 	}
 	if o.Client == nil {
 		o.Client = &http.Client{}
+	}
+	if o.OSRelease == "" {
+		o.OSRelease = osReleaseFile
+	}
+	if o.LookPath == nil {
+		o.LookPath = exec.LookPath
 	}
 	return &Updater{o: o, running: make(chan struct{}, 1), saved: readSaved(o.ConfigDir)}
 }
@@ -166,9 +180,13 @@ func platform() string {
 }
 
 func (u *Updater) State() State {
+	var command *Command
+	if runtime.GOOS == "linux" {
+		command = linuxCommand(u.o.OSRelease, u.o.LookPath) // each time: a helper may come later
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	s := State{CurrentVersion: display(u.o.Version), Platform: platform(), Latest: u.latest,
+	s := State{CurrentVersion: display(u.o.Version), Platform: platform(), Latest: u.latest, UpdateCommand: command,
 		DismissedVersion: u.saved.DismissedVersion, Checking: u.checking, LastCheckedAt: u.saved.LastCheckedAt}
 	if u.why != "" {
 		why := u.why
