@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { renderAtRoute } from '../test-router';
 import AppStore from './app-store';
+import { TILE_COLORS, tileColor } from './app-icon';
 import { services, stopPolling } from '../stores/services';
 import { DEFAULT_CATALOG_URL } from '../lib/app-catalog';
 import { catalogOf, exampleApp } from '../lib/app-catalog.fixture';
@@ -102,6 +103,55 @@ describe('App Store', () => {
     select.dispatchEvent(new Event('change', { bubbles: true }));
     flush();
     expect([...document.querySelectorAll('[data-catalog-app]')].map((e) => e.getAttribute('data-catalog-app'))).toEqual(['example-app']);
+  });
+
+  it('shows version, author and an Installed dot, and no badges but the tags', async () => {
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
+      json(catalogOf([exampleApp(), { ...exampleApp(), id: 'n', name: 'notes', label: 'Notes' }]));
+    await mount();
+    expect($('[data-catalog-app="notes"] [data-app-meta]')?.textContent).toBe('v0.1.0 by Example Org');
+    expect($('[data-catalog-app="notes"] void-state[data-app-installed]')?.textContent).toBe('Installed');
+    expect($('[data-catalog-app="example-app"] [data-app-installed]')).toBeNull();
+    expect(document.querySelectorAll('[data-catalog-app] void-badge:not([data-app-tag])')).toHaveLength(0);
+  });
+
+  it('shows two tags, and a ⋯ with all of them only for an app with more, without opening the app', async () => {
+    const entry = (name: string, tags?: string[]) => ({ ...exampleApp(), id: name, name, label: name, category: 'chat', tags });
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
+      json(catalogOf([entry('none'), entry('two', ['agents', 'chat']), entry('many', ['search', 'files', 'agents'])]));
+    await mount();
+    const tags = (sel: string) => [...document.querySelectorAll(`${sel} [data-app-tag]`)].map((e) => e.textContent);
+    const direct = (name: string) => [...$(`[data-catalog-app="${name}"] [data-app-tags]`)!.children].filter((e) => e.matches('[data-app-tag]')).map((e) => e.textContent);
+    expect(direct('none')).toEqual(['chat']);
+    expect(direct('two')).toEqual(['chat', 'agents']);
+    expect(direct('many')).toEqual(['chat', 'agents']);
+    expect($('[data-catalog-app="none"] [data-action="all-tags"]')).toBeNull();
+    expect($('[data-catalog-app="two"] [data-action="all-tags"]')).toBeNull();
+    expect(tags('[data-catalog-app="many"] [data-all-tags]')).toEqual(['chat', 'agents', 'files', 'search']);
+
+    const more = $('[data-catalog-app="many"] [data-action="all-tags"]')!;
+    expect(more.getAttribute('aria-label')).toBe('All tags for many');
+    more.click();
+    flush();
+    expect($('.app-store-dialog')).toBeNull();
+  });
+
+  it('gives an app without a working icon a coloured tile that stays the same', async () => {
+    const entry = (name: string, icon_url?: string) => ({ ...exampleApp(), id: name, name, label: name, icon_url });
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
+      json(catalogOf([entry('beacon'), entry('ledger'), entry('wiki', 'https://apps.example.org/icon.svg')]));
+    await mount();
+    const tile = (name: string) => $(`[data-catalog-app="${name}"] .app-icon`)!;
+    expect(tile('beacon').dataset.iconTile).toBe(tileColor('beacon'));
+    expect(tile('beacon').style.backgroundColor).not.toBe('');
+    expect(tile('beacon').textContent).toBe('B');
+    expect(tile('beacon').dataset.iconTile).not.toBe(tile('ledger').dataset.iconTile);
+    expect(tile('wiki').dataset.iconTile).toBeUndefined();
+    tile('wiki').querySelector('img')!.dispatchEvent(new Event('error'));
+    flush();
+    expect(tile('wiki').dataset.iconTile).toBe(tileColor('wiki'));
+    const colors = Array.from({ length: 100 }, (_, i) => tileColor(`app-${i}`));
+    expect(new Set(colors)).toEqual(new Set(TILE_COLORS));
   });
 
   it('shows a clean empty state for an empty catalog', async () => {

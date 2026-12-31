@@ -155,7 +155,7 @@ const AppDetailDialog: Component<Props> = (props) => {
     >
       <void-dialog-title>
         <span class="app-detail__title">
-          <AppIcon src={props.app.icon_url} size={28} />
+          <AppIcon name={props.app.name} label={props.app.label} src={props.app.icon_url} size={28} />
           <span>{props.app.label}</span>
           <void-badge size="sm" variant="outline">v{props.app.version}</void-badge>
           <Show when={props.installed}>

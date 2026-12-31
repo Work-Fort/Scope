@@ -13,12 +13,14 @@ import {
   CatalogFetchError,
   DEFAULT_CATALOG_URL,
   DEFAULT_HEALTH_PATH,
+  appTags,
   compatibilityIssues,
   fetchCatalog,
   getCatalogUrl,
   isDelisted,
   isHttpUrl,
   setCatalogUrl,
+  tagPopularity,
   type CatalogApp,
   type ParsedCatalog,
 } from '../lib/app-catalog';
@@ -55,6 +57,33 @@ interface PendingUninstall {
   label: string;
   record?: ServiceRecord;
 }
+
+/** How many tags a catalog card shows before the rest go behind its `⋯`. */
+const CARD_TAGS = 2;
+
+/** A card's first tags, and a `⋯` with all of them when there are more. */
+const CardTags: Component<{ label: string; tags: string[] }> = (props) => {
+  const Tag: Component<{ tag: string }> = (p) => <void-badge size="sm" variant="outline" data-app-tag>{p.tag}</void-badge>;
+  return (
+    <div class="app-store__tags" data-app-tags>
+      <For each={props.tags.slice(0, CARD_TAGS)}>{(tag) => <Tag tag={tag} />}</For>
+      <Show when={props.tags.length > CARD_TAGS}>
+        <void-popover side="bottom" align="start">
+          <void-popover-trigger>
+            <void-button size="sm" variant="outline" class="app-store__more-tags" aria-label={`All tags for ${props.label}`} data-action="all-tags">
+              ⋯
+            </void-button>
+          </void-popover-trigger>
+          <void-popover-content data-all-tags>
+            <div class="app-store__all-tags">
+              <For each={props.tags}>{(tag) => <Tag tag={tag} />}</For>
+            </div>
+          </void-popover-content>
+        </void-popover>
+      </Show>
+    </div>
+  );
+};
 
 /**
  * The App Store (`/forts/:fort/apps`): the `catalog.json` v1 browser, the
@@ -182,6 +211,7 @@ const AppStore: Component = () => {
 
   const apps = () => catalog()?.catalog.apps ?? [];
   const categories = createMemo(() => [...new Set(apps().map((a) => a.category))].sort());
+  const popularity = createMemo(() => tagPopularity(apps()));
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
     const cat = category();
@@ -424,18 +454,18 @@ const AppStore: Component = () => {
   });
 
   return (
-    <div class="app-store">
-      <header class="app-store__head">
-        <div>
-          <h2 class="app-store__title">App Store</h2>
-          <p class="app-store__subtitle">Browse WorkFort apps and manage the apps registered with {params.fort}.</p>
-        </div>
+    <void-page width="full" class="app-store">
+      <void-page-head flush>
+        <h1>App Store</h1>
+        <p>Browse WorkFort apps and manage the apps registered with {params.fort}.</p>
         <Show when={canManage()}>
-          <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setCustomApp({}))} data-action="add-custom">
-            Add custom app
-          </void-button>
+          <void-actions>
+            <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setCustomApp({}))} data-action="add-custom">
+              Add custom app
+            </void-button>
+          </void-actions>
         </Show>
-      </header>
+      </void-page-head>
 
       <Show when={forbidden()}>
         <void-alert color="warning" class="app-store__banner" data-forbidden>
@@ -478,7 +508,7 @@ const AppStore: Component = () => {
                 <For each={categories()}>{(c) => <option value={c}>{c}</option>}</For>
               </select>
             </void-select>
-            <void-button variant="ghost" size="sm" ref={voidOn('void-button', 'void-click', () => setShowSource((v) => !v))} data-action="catalog-source">
+            <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => setShowSource((v) => !v))} data-action="catalog-source">
               Catalog source
             </void-button>
           </div>
@@ -558,24 +588,23 @@ const AppStore: Component = () => {
                       return (
                         <void-card variant="bordered" data-catalog-app={app.name}>
                           <void-card-header>
-                            <AppIcon src={app.icon_url} size={36} />
+                            <AppIcon name={app.name} label={app.label} src={app.icon_url} size={52} />
                             <void-card-title>
                               <button type="button" onClick={() => setDetail(app)}>{app.label}</button>
                             </void-card-title>
                             <void-card-description>{app.tagline}</void-card-description>
                           </void-card-header>
                           <void-card-body>
-                            <div class="app-store__badges">
-                              <void-badge size="sm" variant="outline">{app.category}</void-badge>
-                              <void-badge size="sm" variant="outline">v{app.version}</void-badge>
+                            <div class="app-store__meta">
+                              <span class="app-store__version" data-app-meta>v{app.version.replace(/^v/, '')} by {app.author.name}</span>
                               <Show when={installedNames().has(app.name)}>
-                                <void-badge size="sm" color="success">Installed</void-badge>
+                                <void-state color="success" data-app-installed>Installed</void-state>
                               </Show>
                               <Show when={issues().length > 0}>
-                                <void-badge size="sm" color="warning" data-compat>Upgrade required</void-badge>
+                                <void-state color="warning" data-compat>Upgrade required</void-state>
                               </Show>
                             </div>
-                            <p class="app-store__author">by {app.author.name}</p>
+                            <CardTags label={app.label} tags={appTags(app, popularity())} />
                           </void-card-body>
                         </void-card>
                       );
@@ -785,7 +814,7 @@ const AppStore: Component = () => {
           <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setLogs(null))}>Close</void-button>
         </void-dialog-actions>
       </void-dialog>
-    </div>
+    </void-page>
   );
 };
 

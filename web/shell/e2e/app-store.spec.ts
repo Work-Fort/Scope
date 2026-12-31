@@ -48,6 +48,37 @@ const CATALOG_APPS = [
   app({ id: 'ledger', name: 'ledger', label: 'Ledger', category: 'productivity', tagline: 'Shared team budgets', min_scope_version: '9.0.0', icon_url: undefined }),
 ];
 
+/** The approved design's catalog (its icons' glyphs are the shell's own, `service-icon.tsx`). */
+const GLYPHS: Record<string, [color: string, glyph: string]> = {
+  sharkfin: ['#0e7490', '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>'],
+  flow: ['#6d28d9', '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M6.5 10v5a2.5 2.5 0 0 0 2.5 2.5h5"/>'],
+  hive: ['#b45309', '<path d="M12 2.5 20 7v10l-8 4.5L4 17V7z"/><circle cx="12" cy="12" r="2.2"/>'],
+  combine: ['#be123c', '<circle cx="7" cy="18" r="2"/><circle cx="7" cy="6" r="2"/><circle cx="17" cy="6" r="2"/><path d="M7 8v8M7 12h8a2 2 0 0 0 2-2V8"/>'],
+  nexus: ['#1d4ed8', '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>'],
+  uplink: ['#4338ca', '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>'],
+  starport: ['#a21caf', '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09zM12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2zM9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>'],
+  replicator: ['#047857', '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12 4 7.5"/>'],
+};
+const iconOf = (name: string) => {
+  const [color, glyph] = GLYPHS[name]!;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 52"><rect width="52" height="52" fill="${color}"/><g transform="translate(14 14)" fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${glyph}</g></svg>`;
+};
+const workfort = (name: string, version: string, tagline: string, category: string, tags: string[]) =>
+  app({
+    id: name, name, label: name[0]!.toUpperCase() + name.slice(1), version, tagline, category, tags,
+    author: { name: 'WorkFort' }, icon_url: `https://apps.example.org/workfort/${name}.svg`,
+  });
+const WORKFORT_APPS = [
+  workfort('sharkfin', '0.104.0', 'Channels and direct messages for people and agents', 'communication', ['chat', 'agents', 'files', 'search']),
+  workfort('flow', '0.181.1', 'Work items, pipelines and approvals', 'productivity', ['agents', 'workflow', 'approvals']),
+  workfort('hive', '0.92.0', 'Teams, projects, roles and shared memory', 'administration', ['agents', 'teams', 'memory']),
+  workfort('combine', '0.88.0', 'Git hosting, pull requests and releases', 'development', ['git', 'releases']),
+  workfort('nexus', '0.120.0', 'Sandboxed jobs, virtual machines and drives', 'infrastructure', ['agents', 'jobs', 'storage']),
+  workfort('uplink', '0.21.0', 'Email, webmail and inboxes for agents', 'communication', ['email', 'agents']),
+  workfort('starport', '0.16.0', 'Run your own apps with managed Postgres', 'infrastructure', ['postgres', 'hosting']),
+  workfort('replicator', '0.12.0', 'Shared 3D printer queue and live status', 'operations', ['3d-printing']),
+];
+
 interface Fort {
   operator: boolean;
   apps: unknown[];
@@ -66,6 +97,9 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
     fort.offline ? r.abort() : r.fulfill({ json: { schema_version: 1, updated_at: '2026-12-18T06:20:00Z', apps: fort.apps }, headers: { 'access-control-allow-origin': '*' } }),
   );
   await page.route('https://apps.example.org/icon.svg', (r) => r.fulfill({ body: ICON, contentType: 'image/svg+xml' }));
+  await page.route('https://apps.example.org/workfort/*.svg', (r) =>
+    r.fulfill({ body: iconOf(new URL(r.request().url()).pathname.split('/').pop()!.replace('.svg', '')), contentType: 'image/svg+xml' }),
+  );
   await page.route(
     (u) => u.pathname.startsWith(`/forts/${FORT}/api/`),
     async (route) => {
@@ -238,6 +272,66 @@ for (const theme of ['dark', 'light'] as const) {
       await page.locator('[data-action="confirm-delete"]').click();
       await expect(row).toHaveCount(0);
       await expect(page.locator('[data-delisted]')).toHaveCount(0);
+    });
+
+    test('full-width cards with metadata, tags and a tag popover', async ({ page }) => {
+      const fort: Fort = {
+        operator: true,
+        apps: WORKFORT_APPS,
+        records: ['sharkfin', 'flow', 'hive', 'combine', 'nexus'].map((name, i) => ({
+          id: `svc_${i}`, name, url: `http://${name}.lan:8080`, label: name[0]!.toUpperCase() + name.slice(1),
+        })),
+        posts: [],
+      };
+      await stub(page, fort, theme);
+      for (const [width, height] of [[390, 844], [1440, 900], [2560, 1440]] as const) {
+        await page.setViewportSize({ width, height });
+        await page.goto(`/forts/${FORT}/apps`);
+        await expect(page.locator('[data-catalog-app]')).toHaveCount(8);
+
+        // The page fills the window, whatever its width, inside the page margins.
+        const view = page.locator('void-page.app-store[width="full"]');
+        expect((await view.boundingBox())!.width).toBe(width);
+        const margin = await view.evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
+        expect(margin).toBeGreaterThanOrEqual(16);
+        const grid = (await page.locator('.app-store__grid').boundingBox())!;
+        expect(grid.x).toBeCloseTo(margin, 0);
+        expect(grid.width).toBeCloseTo(width - 2 * margin, 0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        const tops = await Promise.all(
+          ['[data-catalog-search]', '.app-store__category', '[data-action="catalog-source"]'].map(async (s) => {
+            const box = (await page.locator(s).first().boundingBox())!;
+            return Math.round(box.y + box.height / 2);
+          }),
+        );
+        expect(Math.abs(tops[1]! - tops[2]!)).toBeLessThanOrEqual(1);
+        if (width > 640) expect(Math.abs(tops[0]! - tops[1]!)).toBeLessThanOrEqual(1);
+
+        const card = page.locator('[data-catalog-app="sharkfin"]');
+        await expect(card.locator('[data-app-meta]')).toHaveText('v0.104.0 by WorkFort');
+        await expect(card.locator('[data-app-installed]')).toHaveText('Installed');
+        await expect(page.locator('[data-catalog-app="uplink"] [data-app-installed]')).toHaveCount(0);
+        expect(await card.locator('void-card-header').evaluate((el) => getComputedStyle(el).borderBottomWidth)).toBe('0px');
+        await expect(card.locator('[data-app-tags] > [data-app-tag]')).toHaveText(['communication', 'agents']);
+        await expect(page.locator('[data-catalog-app="replicator"] [data-action="all-tags"]')).toHaveCount(0);
+        await page.locator('[data-catalog-app] img').evaluateAll((imgs) => Promise.all(imgs.map((i) => (i as HTMLImageElement).decode().catch(() => {}))));
+        await shot(page, `${theme}-store-${width}`);
+
+        const all = card.locator('[data-all-tags]');
+        await expect(all).toBeHidden();
+        await card.getByRole('button', { name: 'All tags for Sharkfin' }).click();
+        await expect(all).toBeVisible();
+        await expect(all.locator('[data-app-tag]')).toHaveText(['communication', 'agents', 'chat', 'files', 'search']);
+        await expect(page.locator('.app-store-dialog')).toHaveCount(0);
+        await shot(page, `${theme}-store-${width}-tags`);
+        await page.keyboard.press('Escape');
+        await expect(all).toBeHidden();
+        await expect(page.locator('.app-store-dialog')).toHaveCount(0);
+
+        // The rest of the card still opens the app.
+        await card.locator('[data-app-meta]').click({ position: { x: 5, y: 5 }, force: true });
+        await expect(page.locator('.app-store-dialog')).toBeVisible();
+      }
     });
 
     test('mobile, empty catalog and non-operator', async ({ page }) => {

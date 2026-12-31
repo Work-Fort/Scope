@@ -1576,34 +1576,11 @@ void-nav-bar {
 }
 
 /* --- App Store --- */
+/* The page scrolls in `.shell-content`; its margins are those of <void-page>, as on Armory. */
 .app-store {
-  box-sizing: border-box;
-  padding: var(--void-space-lg);
-  max-width: 1100px;
-  width: 100%;
-  margin: 0 auto;
-  overflow-y: auto;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-md);
-}
-.app-store__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--void-space-md);
-  flex-wrap: wrap;
-}
-.app-store__title {
-  font-size: var(--void-text-xl);
-  font-weight: var(--void-weight-semibold);
-  color: var(--void-color-text);
-  margin: 0 0 var(--void-space-xs);
+  flex: 1 0 auto;
 }
 .app-store__subtitle,
-.app-store__author,
 .app-store__source-note,
 .app-detail__hint {
   color: var(--void-color-text-muted);
@@ -1648,8 +1625,7 @@ void-nav-bar {
   border: 1px solid var(--void-color-border);
   border-radius: var(--void-radius-md);
 }
-.app-store__source-actions,
-.app-store__badges {
+.app-store__source-actions {
   display: flex;
   gap: var(--void-space-xs);
   flex-wrap: wrap;
@@ -1681,19 +1657,71 @@ void-nav-bar {
   justify-content: center;
   padding: var(--void-space-xl, 2rem);
 }
+/* Few apps keep their card width on a wide screen instead of stretching across it. */
+.app-store__grid {
+  --void-card-grid-gap: var(--void-space-6);
+  grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr));
+}
+.app-store__grid void-card {
+  --void-card-padding: var(--void-space-5);
+  --void-card-header-rule: 0;
+}
 .app-store__grid void-card-header {
   display: grid;
-  grid-template-columns: auto 1fr;
-  column-gap: var(--void-space-sm);
-  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  column-gap: var(--void-space-4);
+  align-items: start;
+  padding-block: var(--void-space-5) 0;
 }
 .app-store__grid void-card-header .app-icon {
   grid-row: span 2;
+  margin: 0;
 }
+.app-store__grid void-card-title {
+  font-size: var(--void-text-lg);
+  overflow-wrap: anywhere;
+}
+.app-store__grid void-card-description {
+  font-size: var(--void-text-sm);
+}
+/* The metadata and tags of a row of cards line up at the bottom. */
 .app-store__grid void-card-body {
   display: flex;
   flex-direction: column;
-  gap: var(--void-space-sm);
+  justify-content: flex-end;
+  gap: var(--void-space-3);
+}
+.app-store__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-3);
+  font-size: var(--void-text-sm);
+}
+.app-store__version {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--void-color-text-muted);
+  overflow-wrap: anywhere;
+}
+.app-store__tags,
+.app-store__all-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+.app-store__tags {
+  min-height: var(--void-control-height-sm);
+}
+.app-store__tags void-badge {
+  max-width: 100%;
+  overflow: hidden;
+}
+/* Above the card's title button, which covers the whole card. */
+.app-store__more-tags {
+  position: relative;
+  z-index: 1;
 }
 .app-store__row-meta {
   font-family: var(--void-font-mono);
@@ -1714,9 +1742,11 @@ void-nav-bar {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border-radius: var(--void-radius-md);
+  border-radius: 22%;
   background: var(--void-color-bg-hover);
-  color: var(--void-color-text-secondary);
+  color: #fff;
+  font-weight: var(--void-weight-semibold);
+  line-height: 1;
   overflow: hidden;
 }
 .app-icon img {
@@ -1838,11 +1868,11 @@ void-nav-bar {
 }
 
 @media (max-width: 640px) {
-  .app-store {
-    padding: var(--void-space-md);
+  .app-store__search {
+    flex-basis: 100%;
   }
   .app-store__category {
-    flex: 1 1 100%;
+    flex: 1 1 0;
   }
 }
 
