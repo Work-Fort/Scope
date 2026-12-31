@@ -380,7 +380,7 @@ export function parseCatalog(raw: unknown): ParsedCatalog {
   if (!isObj(raw)) throw new CatalogError('The catalog is not a JSON object.');
   if (raw.schema_version !== 1) {
     throw new CatalogError(
-      `Unsupported catalog schema_version ${JSON.stringify(raw.schema_version ?? null)}: this Scope reads version 1.`,
+      `Unsupported catalog schema_version ${JSON.stringify(raw.schema_version ?? null)}: this version of WorkFort reads version 1.`,
     );
   }
   if (typeof raw.updated_at !== 'string' || Number.isNaN(Date.parse(raw.updated_at))) {
@@ -466,8 +466,8 @@ export function compatibilityIssues(
 /** A sentence explaining a {@link CompatibilityIssue}. */
 export function compatibilityIssueText(issue: CompatibilityIssue): string {
   return issue.kind === 'scope'
-    ? `Needs Scope ${issue.required} or later (this is ${issue.current}). Upgrade WorkFort to use it.`
-    : `Needs @voidable/ui ${issue.required} or later (this Scope ships ${issue.current}). Upgrade WorkFort to use it.`;
+    ? `Needs WorkFort ${issue.required} or later (this is ${issue.current}). Upgrade WorkFort to use it.`
+    : 'Needs a newer version of WorkFort. Upgrade WorkFort to use it.';
 }
 
 // --- Fetching ---
