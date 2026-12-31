@@ -83,6 +83,7 @@ it('searches 1,200 agents by every word', () => {
 describe('phoneCaption', () => {
   const lease = (over: Partial<DeviceBridgeLease> = {}): DeviceBridgeLease => ({ lease_id: 'l', lessee: 'scope-lead', ...over });
   const phone = (over: Partial<DeviceBridgeDevice> = {}): DeviceBridgeDevice => ({
+    enabled: true,
     local_id: 'usb:A', kind: 'adb', serial: 'A', label: 'Pixel 5', device_id: 'rdev_1', lease: null, streaming: false,
     last_error: null, busy: false, ...over,
   });

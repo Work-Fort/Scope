@@ -25,11 +25,11 @@ bridge is not in the app: its USB side isn't written, and only the build tag
   WORKFORT_DEVICE_BRIDGE_LISTEN=172.17.0.1:15555 workfort
   ```
 
-  Then, without a fort that has the phone, press **Share** on the phone's row in
-  Settings > General. A connection doesn't say who it is from, so until then the
-  listener answers nobody. This lives in Scope only: it ends with **Stop sharing**,
-  when the phone is unplugged or leased by the fort, when the bridge is turned
-  off, and when Scope quits. Serial ports are never on this listener.
+  Then, without a fort that has the phone, press **Share locally** on the phone's row
+  in Settings > General. A connection doesn't say who it is from, so until then the
+  listener answers nobody. This lives in Scope only: it ends with **Stop local
+  share**, when the phone is unplugged, turned off or leased by the fort, when
+  phones are turned off, and when Scope quits. Serial ports are never on this listener.
 
   Inside the container: `adb connect 172.17.0.1:15555` (or
   `host.docker.internal:15555` / `host.containers.internal:15555`). Each TCP
@@ -108,8 +108,22 @@ then allows every website: for a shared tab until the share ends, for an isolate
 as long as its grant lasts. Each answer names the step that the user saw, so it never
 counts for another one. The window closes when the step is gone, shows a newer step of the
 same browser in its place, and asks about several browsers one after the other. An agent's
-own `navigate` to a website that isn't approved fails at once and asks nobody. There is
-no window for files yet.
+own `navigate` to a website that isn't approved fails at once and asks nobody.
+
+"Share files" in the extension's popup opens the window "Share Files - WorkFort" for the
+shared tab (`go/scope/cmd/scope-desktop/sharefiles.go`, `web/shell/src/share-files`), with
+a server, a cookie, a token and `share_files_*` commands of its own, like the one above. The
+user adds files and folders with the system's own dialog and says where they may go: to the
+websites that are approved for the tab now, or to every `http` and `https` one. Nothing is
+shared before the user presses the button, and closing the window changes nothing. Files
+stay shared until the share ends, or the user takes them out in the same window.
+
+A folder is shared as it is when the agent asks, with its subfolders and with files that
+are new in it (`browserbridge.FileSet`). A file that was chosen by itself must still be the
+one that the user saw. Links in a folder are neither listed nor followed, also when one
+takes the place of a file later. The agent gets opaque IDs, sizes and paths that begin with
+the name of the folder (`scope-browser files`), and no path of the computer. Isolated
+Chromes have the same lists and uploads, but no window for them yet.
 
 The window says which website the tab is on. For a shared tab that is what the extension
 told last, with the start of a session or an answer to the agent, so it can be out of date
@@ -133,7 +147,7 @@ is said at its field, and nothing is sent to the app.
 The user can also allow every `http` and `https` website for a shared tab
 (`sharedTabs.ApproveAnyOrigin`), until the share ends. What waits for an approval then
 goes on at once, and a popup opens in the same tab. Other schemes and addresses with a
-password are still refused, and a file still goes only to its own websites.
+password are still refused, and a file still goes only where its own approval says.
 
 A grant for an isolated Chrome allows the listed websites only, and no downloads. The
 owner can choose otherwise when making it (`browserbridge.NewGrant`); each choice is
@@ -218,25 +232,49 @@ empty (`DELETE`). The code is in `web/shell/src/lib/device-grants.ts` and
 
 ## Kill-switch
 
-Settings > General > "Share USB phones with the Fort", and the tray menu's
-"Turn Off Device Bridge", turn the bridge off at once: the WebSocket closes
-(Nexus revokes every lease), the local listener stops, and the USB interfaces
-are released. The choice is remembered (`device-bridge.json` in the app config
-directory); the bridge is on by default.
+Settings > General has three kinds of switches (`switches.go`). All are on by
+default, and none changes who may use a device:
 
-With more than one fort, the phones are shared with the fort that was shown when
-sharing was turned on (`device-bridge-fort` in the same directory; at first
+- **Share USB phones with the Fort** and **Share serial ports with the Fort** turn
+  all devices of that kind off at once: their streams are cut, they leave the list
+  that Nexus has (which ends their leases), and nobody looks for them. Without
+  phones the local listener stops too.
+- **The switch on a device's row** does the same for that phone, port or browser. It
+  is remembered while the switch of its kind is off.
+- The tray menu's "Turn Off Phone & Serial Sharing" turns off phones and serial ports.
+
+Browsers for agents only have the switch on their row, and don't depend on the others.
+A new one is on. The WebSocket closes when phones and serial ports are off and no
+browser is on.
+
+The choices are in `device-bridge.json` in the app config directory:
+
+| Key | Meaning |
+|---|---|
+| `phones_enabled`, `serial_enabled` | The switch of each kind. Without one, `enabled` counts |
+| `disabled_devices` | The `local_id` of each device that is off. A port without an ID of its own (`session_only`) isn't saved, and is off until Scope quits |
+| `enabled` | The only switch of older versions. Now written as on only if both kinds are and no device is saved as off, so that an older version doesn't share what is off |
+
+There is one fort for all devices: the one that was shown when phones or serial
+ports were last turned on (`device-bridge-fort` in the same directory; at first
 `default`). Opening another fort changes nothing about that: turn sharing off and
-on there to move it, which cuts every connection to the earlier fort first.
-Removing the fort turns sharing off. Commands:
-`get_device_bridge_status`, `set_device_bridge_enabled`; event:
-`workfort://device-bridge-status`.
+on there to move it, which cuts every connection to the earlier fort first, and
+moves the other kinds too. While nothing is shared, turning on a browser chooses the
+fort that is shown as well. Removing the fort turns off phones, serial ports and the
+browsers that are there, and the fort is `default` again.
+
+A file of an older version with `enabled` off and without the newer keys also turns off
+the browsers that are there at the first start: that switch was for them too.
+
+Commands: `get_device_bridge_status`, `set_device_kind_enabled` (`kind`: `adb` or
+`serial`), `set_device_sharing_enabled` (`localId`), `set_device_bridge_enabled`
+(both kinds); event: `workfort://device-bridge-status`.
 
 ## When a phone can't be used
 
 Nexus only learns why the stream closed: `unplugged`, `busy` (the phone is in use
 on this computer) or `error`. The details are on the phone's row in Settings >
-General, until the phone answers again, is unplugged, or the bridge is turned
+General, until the phone answers again, is unplugged, or is turned
 off, and in the log file with the USB endpoint and the exact error:
 
 - "Another program is using this phone (for example adb on this computer). Close

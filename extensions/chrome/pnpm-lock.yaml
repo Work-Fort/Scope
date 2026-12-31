@@ -21,8 +21,8 @@ importers:
         specifier: 0.82.1
         version: 0.82.1(lit@3.3.3)
       '@workfort/proto':
-        specifier: ^0.155.0
-        version: 0.155.0
+        specifier: ^0.189.0
+        version: 0.189.0
       lit:
         specifier: ^3.3.2
         version: 3.3.3
@@ -429,8 +429,8 @@ packages:
       vue:
         optional: true
 
-  '@workfort/proto@0.155.0':
-    resolution: {integrity: sha512-zUVMa/fSL5x+5tQygw5rs6ms5dbE/zfU4W4dJvRBDhimimOhPbLfuPNXZD3ALL7qo70rwbXq4w5oJYsrXQCiuw==}
+  '@workfort/proto@0.189.0':
+    resolution: {integrity: sha512-qCFdgDSz3n35Tt8D9rfIvrOcdqXSUWLLJ/ZnUxP08Cn56UuJQD54DJ8AQtz3dAG10UOstOCXQ6gPl4ZTFQ2Rvg==}
 
   agent-base@7.1.4:
     resolution: {integrity: sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==}
@@ -1065,7 +1065,7 @@ snapshots:
     dependencies:
       lit: 3.3.3
 
-  '@workfort/proto@0.155.0':
+  '@workfort/proto@0.189.0':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 

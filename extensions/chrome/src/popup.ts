@@ -8,6 +8,7 @@ import { originOf } from './origin';
 export const TEXT = {
   ready: 'Share this tab with an agent.',
   share: 'Share this tab',
+  files: 'Share files',
   stop: 'Stop sharing',
   waiting: 'Shared, waiting for an agent',
   sharedWith: (agent: string) => `Shared with ${agent}`,
@@ -25,6 +26,7 @@ interface Content {
   mark?: 'waiting' | 'working' | 'warning';
   status: string;
   detail: string;
+  /** `stop` comes with `files` above it. */
   button?: 'share' | 'stop';
   disabled?: boolean;
 }
@@ -60,6 +62,7 @@ export function render(root: Document, view: View, tabOrigin: string): void {
   show('warning', mark === 'warning');
   root.getElementById('status')!.textContent = status;
   show('detail', detail !== '').textContent = detail;
+  show('files', button === 'stop').textContent = TEXT.files;
   const control = show('button', button !== undefined);
   control.textContent = button ? TEXT[button] : '';
   control.setAttribute('variant', button === 'share' ? 'filled' : 'outline');
@@ -76,8 +79,11 @@ export async function main(): Promise<void> {
     view = v;
     render(document, view, origin);
   });
+  const ask = (m: PopupRequest) => worker.postMessage(m);
+  document.getElementById('files')!.addEventListener('click', () => {
+    if (view.status === 'shared') ask({ files: true });
+  });
   document.getElementById('button')!.addEventListener('click', () => {
-    const ask = (m: PopupRequest) => worker.postMessage(m);
     if (view.status === 'shared') ask({ stop: true });
     else if (origin && (view.status === 'idle' || view.status === 'failed')) ask({ share: tab!.id! });
   });

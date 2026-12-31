@@ -74,8 +74,13 @@ func newRenewalApp(t *testing.T, config string) *renewalApp {
 	a.renewals = openRenewals(t.Context(), renewalOptions{Config: config, Data: t.TempDir(),
 		Browse: func(string) error { t.Error("the browser opened"); return nil },
 		Fort:   func(context.Context) string { return "https://fort.test.invalid" },
-		Pick:   func(context.Context) (string, error) { return a.pick, nil },
-		Busy:   func() bool { return a.busy }})
+		Pick: func(context.Context) ([]string, error) {
+			if a.pick == "" {
+				return nil, nil
+			}
+			return []string{a.pick}, nil
+		},
+		Busy: func() bool { return a.busy }})
 	keys, err := hardwareKeys(a.Data, a.shown, hardwarekey.NotConnected{},
 		func(*hardwarekey.Ceremony, hardwarekey.RequestID) {}, func(*hardwarekey.Renewal) { a.shows++ })
 	if err != nil {
@@ -227,7 +232,16 @@ func TestARefusedImportChangesNothing(t *testing.T) {
 		}
 		unchanged(name)
 	}
-	a.Pick = func(context.Context) (string, error) { return "", errors.New("private words") }
+	another := filepath.Join(t.TempDir(), "another.json")
+	if err := os.WriteFile(another, settingsText(t, issuer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.Pick = func(context.Context) ([]string, error) { return []string{another, another}, nil }
+	if got, err := a.invoke(t.Context(), importRenewalPins, nil); got != nil || err == nil || strings.Contains(err.Error(), another) {
+		t.Errorf("several files: %v, %v", got, err)
+	}
+	unchanged("several files")
+	a.Pick = func(context.Context) ([]string, error) { return nil, errors.New("private words") }
 	if _, err := a.invoke(t.Context(), importRenewalPins, nil); err == nil || strings.Contains(err.Error(), "private") {
 		t.Errorf("no dialog: %v", err)
 	}

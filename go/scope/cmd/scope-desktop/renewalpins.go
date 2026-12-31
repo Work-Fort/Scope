@@ -42,8 +42,9 @@ type renewalOptions struct {
 	Browse       func(url string) error
 	// Fort is the address of the fort on the screen.
 	Fort func(context.Context) string
-	// Pick asks the user for the file to import: "" is none.
-	Pick func(context.Context) (string, error)
+	// Pick asks the user for the file to import. The dialog also lets the user choose none
+	// or several.
+	Pick func(context.Context) ([]string, error)
 	// Busy: a hardware-key request is on the screen.
 	Busy func() bool
 }
@@ -135,15 +136,18 @@ func (r *renewals) guard(f invoke) invoke {
 // invoke answers renewalCommands. Neither takes an argument.
 func (r *renewals) invoke(ctx context.Context, command string, _ json.RawMessage) (any, error) {
 	if command == importRenewalPins {
-		path, err := r.Pick(ctx)
+		paths, err := r.Pick(ctx)
 		if err != nil {
 			slog.Warn("no file for the certificate renewal", "error", err)
 			return nil, errors.New("the file couldn't be opened")
 		}
-		if path == "" {
+		if len(paths) == 0 {
 			return nil, nil
 		}
-		if err := r.replace(path); err != nil {
+		if len(paths) > 1 { // each would replace the one before
+			return nil, hardwarekey.Rejected("choose only one file")
+		}
+		if err := r.replace(paths[0]); err != nil {
 			return nil, err
 		}
 	}
@@ -239,6 +243,6 @@ func writeSettings(folder string, text []byte) error {
 	return nil
 }
 
-func pickRenewalPins(ctx context.Context) (string, error) {
-	return picked(ctx, "Import renewal pins", webview.PickFile)
+func pickRenewalPins(ctx context.Context) ([]string, error) {
+	return picked(ctx, "Import renewal pins", webview.PickFiles)
 }

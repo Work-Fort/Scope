@@ -8,8 +8,10 @@
 // A container on this computer can use a phone over TCP once it is lent to local
 // containers (local.go).
 //
-// Turning the bridge off is the kill switch: it closes the socket, so that Nexus
-// revokes every lease, lets go of USB at once, and is remembered.
+// Phones and serial ports have a switch each, and so has every device
+// (switches.go). Off cuts what uses them at once, takes them out of the registration,
+// so that Nexus revokes their leases, and is remembered. Without any of them and
+// without a browser that is on there is no socket.
 package devicebridge
 
 import (

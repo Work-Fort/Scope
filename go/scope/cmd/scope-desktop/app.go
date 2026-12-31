@@ -75,6 +75,7 @@ type app struct {
 	review     review
 	newBrowser newBrowser
 	request    browserRequest
+	fileShare  fileShare
 
 	ready    atomic.Bool // the parts are there
 	window   atomic.Pointer[webview.Window]
@@ -87,7 +88,7 @@ type app struct {
 func (a *app) route(commands []string, f invoke) {
 	for _, c := range commands {
 		if a.commands[c] != nil || slices.Contains(sudoapproval.ReviewCommands, c) || slices.Contains(newBrowserCommands, c) ||
-			slices.Contains(browserRequestCommands, c) {
+			slices.Contains(browserRequestCommands, c) || slices.Contains(shareFilesCommands, c) {
 			panic("command " + c + " can't be the main page's") // a mistake in this program
 		}
 		a.commands[c] = f
@@ -120,6 +121,7 @@ func (a *app) start(launch *update.Launch) error {
 	a.commands = map[string]invoke{}
 	a.review, a.newBrowser = review{app: a}, newBrowser{app: a}
 	a.request.init(a)
+	a.fileShare.init(a)
 	paths := stack.NewLocalPaths(a.at.config)
 
 	a.toasts = toast.New(toast.Options{Emit: a.emit, ShowWindow: func() { mainWindow{a}.Show() },
@@ -227,7 +229,8 @@ func (a *app) start(launch *update.Launch) error {
 		a.bridgeFort.app = a
 		a.bridgeFort.load()
 		a.browsers = newBrowsers(a.ctx, a.at.data, browserbridge.Launcher{}, func(localID string) string { return a.lessee(localID) })
-		a.browsers.onChange(a.request.refresh)
+		a.browsers.onChange(func() { a.request.refresh(); a.fileShare.refresh() })
+		a.browsers.tabs.chooseFiles = a.fileShare.open
 		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Serial: newSerialPorts(serialbridge.NewSystem()), Browsers: a.browsers, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
 			Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
 			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
@@ -377,6 +380,7 @@ func (a *app) stop() {
 	a.review.end()
 	a.newBrowser.end()
 	a.request.end()
+	a.fileShare.end()
 	if err := a.host.Close(); err != nil {
 		slog.Warn("closing", "error", err)
 	}
@@ -451,19 +455,20 @@ func pickFolder(ctx context.Context, _ string, args json.RawMessage) (any, error
 	return path, nil
 }
 
-// picked waits for the user's choice in a dialog of the system: "" is none.
-func picked(ctx context.Context, title string, dialog func(title string, done func(path string, err error))) (string, error) {
+// picked waits for the user's choice in a dialog of the system: empty is none.
+func picked[T any](ctx context.Context, title string, dialog func(title string, done func(T, error))) (T, error) {
 	type choice struct {
-		path string
-		err  error
+		chosen T
+		err    error
 	}
 	c := make(chan choice, 1)
-	dialog(title, func(path string, err error) { c <- choice{path, err} })
+	dialog(title, func(chosen T, err error) { c <- choice{chosen, err} })
 	select {
 	case got := <-c:
-		return got.path, got.err
+		return got.chosen, got.err
 	case <-ctx.Done():
-		return "", ctx.Err()
+		var none T
+		return none, ctx.Err()
 	}
 }
 
@@ -515,6 +520,9 @@ func (p phones) TrayStatus() desktop.BridgeStatus {
 	s := p.a.bridge.Status()
 	out := desktop.BridgeStatus{Enabled: s.Enabled}
 	for _, d := range s.Devices {
+		if d.Kind == devicebridge.SerialKind && !s.SerialEnabled || d.Kind != devicebridge.SerialKind && d.Kind != devicebridge.BrowserKind && !s.PhonesEnabled {
+			continue
+		}
 		x := desktop.Phone{LocalID: d.LocalID, Name: d.Label, Label: devicebridge.TrayPhoneLabel(d), Shared: d.DeviceID != nil,
 			InUse: d.Lease != nil}
 		if d.LastError != nil {
@@ -526,7 +534,12 @@ func (p phones) TrayStatus() desktop.BridgeStatus {
 }
 
 func (p phones) SetEnabled(on bool) error {
-	_, err := p.a.shareWithShown(on)
+	if on {
+		if err := p.a.shareWithShown(); err != nil {
+			return err
+		}
+	}
+	_, err := p.a.bridge.SetEnabled(on)
 	return err
 }
 

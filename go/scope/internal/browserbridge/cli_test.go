@@ -70,7 +70,12 @@ type cliOutput struct {
 	}
 	Screenshot   struct{ Width, Height, Bytes int }
 	CancelResult struct{ Outcome string } `json:"cancel_result"`
-	Error        struct {
+	Files        []struct {
+		ID   string `json:"file_id"`
+		Path string `json:"relative_path"`
+		Size int64  `json:"size_bytes"`
+	}
+	Error struct {
 		Code        string
 		NotExecuted bool `json:"not_executed"`
 	}
@@ -270,6 +275,7 @@ func TestCLIUsage(t *testing.T) {
 	for _, args := range []string{
 		"", "nonsense", "click", "click --ref e1 more", "type --ref e1", "type --ref e1 --text a --text-stdin", "wait", "wait --text a --duration 1s",
 		"screenshot", "screenshot --output x --format gif", "screenshot --output x --max-width 9000", "upload --ref e1 --file-id /etc/passwd",
+		"upload --ref e1", "upload --ref e1 --file-id a --file-id ../b", "files more",
 		"--endpoint localhost:1 snapshot", "--endpoint tcp://127.0.0.1:1 snapshot", "snapshot --timeout -1s", "scroll --dy 3000000000",
 	} {
 		c.run("USAGE", strings.Fields(args)...)

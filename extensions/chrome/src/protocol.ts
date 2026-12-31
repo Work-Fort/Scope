@@ -25,8 +25,18 @@ export const PROTOCOL_VERSION = 1;
 export const MAX_SCREENSHOT_CHUNK = 512 * 1024;
 /** Most bytes of an answer: 1 MiB, the limit of workfort.scope.v1. */
 export const MAX_RESPONSE = 1024 * 1024;
-/** Most bytes of a file, as it passes through this extension's memory. */
-export const MAX_FILE = 32 * 1024 * 1024;
+/** Of a longer file, the desktop app sends more only after `file_received`. */
+export const MAX_UNASKED = 32 * 1024 * 1024;
+
+/** A file or a folder that the user shares. */
+export interface ApprovedFile {
+  /** The websites that may get it. */
+  origins: string[];
+  /** Every http and https website may get it. */
+  allowAnyOrigin: boolean;
+  /** It stands for the files whose IDs begin with its own and a dot, and is none itself. */
+  folder: boolean;
+}
 
 export type Request = MessageShape<typeof BrowserBridgeRequestSchema>;
 export type Response = MessageShape<typeof BrowserBridgeResponseSchema>;
@@ -35,10 +45,19 @@ export type Response = MessageShape<typeof BrowserBridgeResponseSchema>;
 export interface Policy {
   capabilities: BrowserCapability[];
   approvedOrigins: string[];
-  /** Every http and https website is approved. Files still go only to their own. */
+  /** Every http and https website is approved. Files still go only where their own entries say. */
   allowAnyOrigin: boolean;
-  /** Files by their opaque ID, with the origins that may get them. */
-  files: Map<string, string[]>;
+  /** By their opaque IDs. */
+  files: Map<string, ApprovedFile>;
+}
+
+/** What the user has approved for this ID, if anything. */
+export function approvalOf(files: Policy['files'], fileId: string): ApprovedFile | undefined {
+  const own = files.get(fileId);
+  if (own) return own.folder ? undefined : own;
+  const dot = fileId.indexOf('.');
+  const folder = dot > 0 && dot < fileId.length - 1 ? files.get(fileId.slice(0, dot)) : undefined;
+  return folder?.folder ? folder : undefined;
 }
 
 export type HostMessage =
@@ -63,6 +82,10 @@ export type ExtensionMessage =
   | { block_gone: { share_id: string; block_id: string } }
   | { file_request: { transfer_id: string; request_id: string; session_generation: string; file_id: string; origin: string } }
   | { file_cancel: { transfer_id: string } }
+  /** The page has this much of a file over MAX_UNASKED. */
+  | { file_received: { transfer_id: string; offset: number } }
+  /** The user wants to choose files for the share. */
+  | { share_files: { share_id: string } }
   | { share_ended: { share_id: string; reason: ShareEndReason } };
 
 export const encodeResponse = (r: Response): ExtensionMessage => ({ response: toWireJson(BrowserBridgeResponseSchema, r) });
@@ -129,7 +152,7 @@ const policy: Reader<Policy> = (v, name) => {
     approved_origins: optional(list(origin), []),
     allow_any_origin: optional(flag, false),
     files: optional(
-      list((f, n) => object(f, n, { file_id: id, origins: list(origin) })),
+      list((f, n) => object(f, n, { file_id: id, origins: list(origin), folder: optional(flag, false), allow_any_origin: optional(flag, false) })),
       [],
     ),
   });
@@ -137,7 +160,7 @@ const policy: Reader<Policy> = (v, name) => {
     capabilities: p.capabilities,
     approvedOrigins: p.approved_origins,
     allowAnyOrigin: p.allow_any_origin,
-    files: new Map(p.files.map((f) => [f.file_id, f.origins])),
+    files: new Map(p.files.map((f) => [f.file_id, { origins: f.origins, allowAnyOrigin: f.allow_any_origin, folder: f.folder }])),
   };
 };
 

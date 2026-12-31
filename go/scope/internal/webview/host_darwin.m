@@ -278,15 +278,20 @@ void wf_hide(void *window) {
 	}
 }
 
+// wf_pick asks for one folder, or for any number of files.
 void wf_pick(const char *title, int folder) {
 	@autoreleasepool {
 		NSOpenPanel *panel = [NSOpenPanel openPanel];
 		panel.message = text(title);
 		panel.canChooseFiles = !folder;
-		panel.canChooseDirectories = folder != 0;
-		panel.canCreateDirectories = folder != 0;
+		panel.canChooseDirectories = !!folder;
+		panel.canCreateDirectories = !!folder;
+		panel.allowsMultipleSelection = !folder;
 		[panel beginWithCompletionHandler:^(NSModalResponse response) {
-			wfPicked(response == NSModalResponseOK ? (char *)panel.URL.fileSystemRepresentation : NULL);
+			if (response == NSModalResponseOK)
+				for (NSURL *url in panel.URLs)
+					wfPicked((char *)url.fileSystemRepresentation);
+			wfPicked(NULL);
 		}];
 	}
 }

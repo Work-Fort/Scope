@@ -50,7 +50,7 @@ type Phone struct {
 
 // BridgeStatus is the device bridge as the tray shows it.
 type BridgeStatus struct {
-	Enabled bool
+	Enabled bool // phones or serial ports are on
 	Phones  []Phone
 }
 
@@ -81,9 +81,9 @@ func (s menuState) menu() []Item {
 			phones = []Item{{ID: menuDeviceStatus, Title: title, Disabled: true}}
 		}
 		items = append(items, phones...)
-		title := "Turn On Device Bridge"
+		title := "Turn On Phone & Serial Sharing"
 		if b.Enabled {
-			title = "Turn Off Device Bridge"
+			title = "Turn Off Phone & Serial Sharing"
 		}
 		items = append(items, Item{ID: menuDeviceToggle, Title: title})
 	}
@@ -104,9 +104,6 @@ func (s menuState) menu() []Item {
 }
 
 func phoneMenus(b BridgeStatus) []Item {
-	if !b.Enabled {
-		return nil
-	}
 	var menus []Item
 	for _, p := range b.Phones {
 		menu := Item{ID: menuPhone + ":" + p.LocalID, Title: p.Label}
