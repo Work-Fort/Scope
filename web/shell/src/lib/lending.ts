@@ -14,10 +14,11 @@ export const HIVE = `/forts/${BRIDGE_FORT}/api/hive/v1`;
 
 export const isSerial = (d: Pick<DeviceBridgeDevice, 'kind'>): boolean => d.kind === 'serial';
 /** What the user calls the device. */
-export const nounOf = (d: Pick<DeviceBridgeDevice, 'kind'>): string => (isSerial(d) ? 'serial port' : 'phone');
+export const nounOf = (d: Pick<DeviceBridgeDevice, 'kind'>): string =>
+  (isSerial(d) ? 'serial port' : d.kind === 'browser' ? 'browser' : 'phone');
 /** Containers on this computer reach a phone that is shared with them, and nothing else, at `local_listen`. */
 export const sharesLocally = (d: DeviceBridgeDevice, localListen: string | null | undefined): boolean =>
-  !!localListen && !isSerial(d) && hostHas('lend_device_locally');
+  !!localListen && d.kind === 'adb' && hostHas('lend_device_locally');
 
 /** An agent. */
 export interface Target {

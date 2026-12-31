@@ -257,6 +257,21 @@ describe('DeviceBridgeSettings', () => {
     expect(document.querySelector('[data-device-bridge-serial]')).toBeNull();
   });
 
+  it('gives a browser and a serial port the same standing access as a phone, and nothing else', async () => {
+    const browser = (over: Partial<DeviceBridgeDevice> = {}) =>
+      pixel({ local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser', device_id: 'rdev_3', ...over });
+    await mount();
+    await show(browser(), serial());
+    expect(buttons()).toEqual(['Edit access to Isolated browser', 'Edit access to CP2102 (ttyUSB0)']);
+    await press('Edit access to Isolated browser');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Who can use Isolated browser');
+    expect(dialog()!.textContent).not.toMatch(/phone|lend|loan|extend|duration/i);
+    // Local containers reach phones only.
+    desktop.listeners.forEach((l) => l(base({ connection: 'no_nexus', local_listen: '172.17.0.1:15555', devices: [browser({ device_id: null })] })));
+    await settle();
+    expect(button(/^Share/)).toBeUndefined();
+  });
+
   it('keeps nothing for an adapter without an ID of its own', async () => {
     await mount();
     await show(serial({ session_only: true }));
