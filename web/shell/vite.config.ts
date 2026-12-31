@@ -55,8 +55,8 @@ export default defineConfig({
   build: {
     target: 'esnext',
     outDir: 'dist',
-    // The desktop app's windows for sudo requests (src/sudo), for a new browser (src/new-browser) and for an agent's step to another website (src/browser-request) have their own pages.
-    rolldownOptions: { input: ['index.html', 'sudo-approval.html', 'new-browser.html', 'browser-request.html'] },
+    // The desktop app's windows for sudo requests (src/sudo), for a new browser (src/new-browser) for an agent's step to another website (src/browser-request) and for sharing files (src/share-files) have their own pages.
+    rolldownOptions: { input: ['index.html', 'sudo-approval.html', 'new-browser.html', 'browser-request.html', 'share-files.html'] },
   },
   // The sudo window's highlighter (src/sudo/highlight-worker.ts) loads one language at a time.
   worker: { format: 'es', plugins: () => [leaveOutGrammars()] },

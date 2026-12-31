@@ -7,7 +7,7 @@ import {
   decodeHostMessage,
   encodeResponse,
   HOST_NAME,
-  MAX_FILE,
+  MAX_UNASKED,
   PROTOCOL_VERSION,
   type ExtensionMessage,
   type HostMessage,
@@ -15,7 +15,7 @@ import {
   type ShareEndReason,
 } from './protocol';
 import { ActionError, Session } from './session';
-import { SharedTab, type ApprovedFile } from './tab';
+import { SharedTab, type FileInfo } from './tab';
 import { Toolbar } from './toolbar';
 
 /** What the popup shows. */
@@ -25,10 +25,12 @@ export type View =
   | { status: 'shared'; working: boolean; agent: string; origin: string };
 
 /** What the popup asks for. */
-export type PopupRequest = { share: number } | { stop: true };
+export type PopupRequest = { share: number } | { files: true } | { stop: true };
 
 interface Share {
   id: string;
+  /** The desktop app has been told of it. */
+  known: boolean;
   tab: SharedTab;
   session: Session | null;
   lastGeneration: bigint;
@@ -37,10 +39,12 @@ interface Share {
 }
 
 interface Transfer {
-  parts: string[];
   received: number;
-  done(file: ApprovedFile): void;
-  failed(e: ActionError): void;
+  /** Ends when the page has every part so far. */
+  taken: Promise<void>;
+  take(part: string): Promise<void>;
+  done(file: FileInfo): void;
+  failed(e: Error): void;
 }
 
 /** How long the desktop app may take to say hello. */
@@ -89,6 +93,7 @@ export class Copilot {
     });
     port.onMessage.addListener((m: PopupRequest) => {
       if ('share' in m) void this.start(m.share, port);
+      else if ('files' in m) this.shareFiles();
       else if ('stop' in m) this.end('USER_STOPPED');
     });
     this.connect();
@@ -117,6 +122,7 @@ export class Copilot {
     this.failed = null;
     const share: Share = {
       id: crypto.randomUUID(),
+      known: false,
       session: null,
       lastGeneration: 0n,
       agent: '',
@@ -124,7 +130,7 @@ export class Copilot {
       tab: new SharedTab(new Debuggee(tabId), {
         blocked: ({ id, kind, origin, url }) => this.send({ blocked: { share_id: share.id, block_id: id, kind, origin, url } }),
         blockGone: (id) => this.send({ block_gone: { share_id: share.id, block_id: id } }),
-        file: (request, fileId, origin, signal) => this.file(request, fileId, origin, signal),
+        file: (request, fileId, origin, signal, take) => this.file(request, fileId, origin, signal, take),
       }),
     };
     this.share = share;
@@ -147,8 +153,15 @@ export class Copilot {
       return;
     }
     if (this.share !== share) return void this.letGo(share);
+    share.known = true;
     this.send({ share: { share_id: share.id, target_origin: share.origin } });
     this.show();
+  }
+
+  /** The desktop app opens its window, where the user chooses. */
+  private shareFiles(): void {
+    // Until it is known there, `start` still runs.
+    if (this.share?.known) this.send({ share_files: { share_id: this.share.id } });
   }
 
   /** The end of sharing. It is final: no other tab takes its place. */
@@ -328,14 +341,20 @@ export class Copilot {
 
   // Files come as content. Neither side ever names a path.
 
-  private file(request: Request, fileId: string, origin: string, signal: AbortSignal): Promise<ApprovedFile> {
+  private file(
+    request: Request,
+    fileId: string,
+    origin: string,
+    signal: AbortSignal,
+    take: (part: string) => Promise<void>,
+  ): Promise<FileInfo> {
     const id = crypto.randomUUID();
-    return new Promise<ApprovedFile>((resolve, reject) => {
+    return new Promise<FileInfo>((resolve, reject) => {
       const over = () => {
         this.transfers.delete(id);
         signal.removeEventListener('abort', stop);
       };
-      const failed = (e: ActionError) => {
+      const failed = (e: Error) => {
         over();
         reject(e);
       };
@@ -343,12 +362,12 @@ export class Copilot {
         failed(new ActionError(BrowserErrorCode.CANCELLED, 'Cancelled.'));
         this.send({ file_cancel: { transfer_id: id } });
       };
-      const done = (file: ApprovedFile) => {
+      const done = (file: FileInfo) => {
         over();
         resolve(file);
       };
       signal.addEventListener('abort', stop, { once: true });
-      this.transfers.set(id, { parts: [], received: 0, done, failed });
+      this.transfers.set(id, { received: 0, taken: Promise.resolve(), take, done, failed });
       this.send({
         file_request: {
           transfer_id: id,
@@ -366,13 +385,27 @@ export class Copilot {
     if (!transfer) return; // cancelled meanwhile
     const size = (m.data.length / 4) * 3 - (m.data.match(/=*$/)?.[0].length ?? 0);
     const received = transfer.received + size;
-    if (m.offset !== transfer.received || m.totalBytes > MAX_FILE || received > m.totalBytes || (size === 0 && m.totalBytes > 0)) {
-      transfer.failed(new ActionError(BrowserErrorCode.INVALID_REQUEST, 'The file could not be read.'));
-      this.send({ file_cancel: { transfer_id: m.transferId } });
-      return;
+    if (m.offset !== transfer.received || received > m.totalBytes || (size === 0 && m.totalBytes > 0)) {
+      return this.breakOff(m.transferId, new ActionError(BrowserErrorCode.INVALID_REQUEST, 'The file could not be read.'));
     }
     transfer.received = received;
-    transfer.parts.push(m.data);
-    if (received === m.totalBytes) transfer.done({ name: m.name, mimeType: m.mimeType, parts: transfer.parts });
+    // In order, and each part only once: what the page has isn't kept here.
+    transfer.taken = transfer.taken
+      .then(async () => {
+        if (this.transfers.get(m.transferId) !== transfer) return; // over meanwhile
+        if (size > 0) await transfer.take(m.data);
+        if (this.transfers.get(m.transferId) !== transfer) return;
+        if (received === m.totalBytes) transfer.done({ name: m.name, mimeType: m.mimeType });
+        else if (m.totalBytes > MAX_UNASKED) this.send({ file_received: { transfer_id: m.transferId, offset: received } });
+      })
+      .catch((e) => this.breakOff(m.transferId, e));
+  }
+
+  /** Nobody needs the rest of the file. */
+  private breakOff(id: string, why: Error): void {
+    const transfer = this.transfers.get(id);
+    if (!transfer) return;
+    transfer.failed(why);
+    this.send({ file_cancel: { transfer_id: id } });
   }
 }

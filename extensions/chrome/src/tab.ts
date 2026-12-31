@@ -5,7 +5,7 @@ import { CommandError, type Command, type Debuggee } from './debuggee';
 import { bounded } from './image';
 import { originOf } from './origin';
 import * as inPage from './page';
-import { MAX_RESPONSE, MAX_SCREENSHOT_CHUNK, type Policy, type Request } from './protocol';
+import { approvalOf, MAX_RESPONSE, MAX_SCREENSHOT_CHUNK, type Policy, type Request } from './protocol';
 import { ActionError, type Performer, type Result, type Run } from './session';
 
 /** How long an action waits for what it set off: a page that loads, or a popup. */
@@ -23,11 +23,10 @@ const MAX_SNAPSHOT = MAX_RESPONSE - 64 * 1024;
 const WORLD = 'workfort-copilot';
 const FRAMES = ['IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'FENCEDFRAME'];
 
-export interface ApprovedFile {
+/** What the page is told about a file besides its content. */
+export interface FileInfo {
   name: string;
   mimeType: string;
-  /** The content in base64, each part on its own. */
-  parts: string[];
 }
 
 export interface Blocked {
@@ -43,8 +42,11 @@ export interface TabHooks {
   blocked(b: Blocked): void;
   /** Nobody has to decide about it any more. */
   blockGone(id: string): void;
-  /** Gets a file from the desktop app, which checks its approval again. */
-  file(request: Request, fileId: string, origin: string, signal: AbortSignal): Promise<ApprovedFile>;
+  /**
+   * Gets a file from the desktop app, which checks its approval again. `take` gets the
+   * content in base64, one part after the other.
+   */
+  file(request: Request, fileId: string, origin: string, signal: AbortSignal, take: (part: string) => Promise<void>): Promise<FileInfo>;
 }
 
 interface Held extends Blocked {
@@ -344,6 +346,9 @@ export class SharedTab implements Performer {
 
   async perform(request: Request, run: Run): Promise<Result[]> {
     const { action } = request;
+    // It has nothing to do with the page. The desktop app knows the files, and fills in the page
+    // of the list that begins at this cursor.
+    if (action.case === 'listApprovedFiles') return [{ case: 'approvedFiles', value: { nextCursor: action.value.cursor } }];
     if (this.held) {
       throw this.held.kind === 'POPUP'
         ? refuse(BrowserErrorCode.POPUP_BLOCKED, 'The user has to decide about another window first.')
@@ -612,28 +617,57 @@ export class SharedTab implements Performer {
     );
   }
 
-  private async upload(run: Run, page: Page, request: Request, a: { elementRef: string; fileId: string }): Promise<void> {
+  private async upload(
+    run: Run,
+    page: Page,
+    request: Request,
+    a: { elementRef: string; fileId: string; fileIds: string[] },
+  ): Promise<void> {
+    const ids = a.fileIds.length ? a.fileIds : [a.fileId];
+    // All of them, before anything of the first one is asked for or attached.
     const check = () => {
-      const origins = this.policy?.files.get(a.fileId);
-      if (!origins) throw refuse(BrowserErrorCode.FILE_NOT_APPROVED, 'The user has not approved this file.');
-      if (!origins.includes(page.origin)) {
-        throw refuse(BrowserErrorCode.FILE_ORIGIN_MISMATCH, 'The user has not approved this file for this website.');
+      const approvals = ids.map((id) => this.policy && approvalOf(this.policy.files, id));
+      for (const approval of approvals) {
+        if (!approval) throw refuse(BrowserErrorCode.FILE_NOT_APPROVED, 'The user has not approved this file.');
+        const anywhere = approval.allowAnyOrigin && originOf(page.origin) === page.origin;
+        if (!page.origin || !(approval.origins.includes(page.origin) || anywhere)) {
+          throw refuse(BrowserErrorCode.FILE_ORIGIN_MISMATCH, 'The user has not approved this file for this website.');
+        }
       }
       if (!this.approved(page.origin)) throw notApproved();
     };
     check();
     const element = await this.element(run, page, a.elementRef);
-    const noField = 'The element is not a file field.';
-    const { value } = await during(run.signal, this.call(element, inPage.isFileField, []));
+    const noField = 'The element is not a file field, or not one for several files.';
+    const several = [{ value: ids.length > 1 }];
+    const { value } = await during(run.signal, this.call(element, inPage.isFileField, several));
     if (!value) throw refuse(BrowserErrorCode.INVALID_REQUEST, noField);
-    const file = await during(run.signal, this.hooks.file(request, a.fileId, page.origin, run.signal));
-    check(); // again: the user can have changed it meanwhile
-    run.touched = true;
-    const args = [page.origin, file.name, file.mimeType, file.parts].map((value) => ({ value }));
-    // The element belongs to the document that was checked. If that is gone, this fails.
-    const put = await during(run.signal, this.call(element, inPage.attachFile, args)).catch((e) => {
-      throw run.signal.aborted ? e : gone();
-    });
+    // The content waits in the isolated world, which the page can't see, until all of it is there.
+    const world = { executionContextId: page.world };
+    const upload = crypto.randomUUID();
+    const files: FileInfo[] = [];
+    let put: { value: boolean } | undefined;
+    try {
+      for (const [index, id] of ids.entries()) {
+        const take = async (part: string) => {
+          await this.call(world, inPage.keepPart, [{ value: upload }, { value: index }, { value: part }]);
+        };
+        const { name, mimeType } = await during(run.signal, this.hooks.file(request, id, page.origin, run.signal, take)).catch((e) => {
+          throw e instanceof CommandError && !run.signal.aborted ? gone() : e;
+        });
+        files.push({ name, mimeType });
+      }
+      check(); // again: the user can have changed it meanwhile
+      run.touched = true;
+      // The element belongs to the document that was checked. If that is gone, this fails.
+      put = await during(run.signal, this.call(element, inPage.attachFiles, [{ value: page.origin }, { value: upload }, { value: files }])).catch(
+        (e) => {
+          throw run.signal.aborted ? e : gone();
+        },
+      );
+    } finally {
+      if (!put) void this.undo(this.call(world, inPage.dropParts, [{ value: upload }]).catch(() => {}));
+    }
     if (!put.value) throw refuse(BrowserErrorCode.INVALID_REQUEST, noField);
   }
 
