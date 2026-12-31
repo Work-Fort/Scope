@@ -94,6 +94,7 @@ function normalizePrefs(raw?: Partial<NotificationPreferences> | null): Notifica
     criticalWhileMuted: Boolean(raw?.criticalWhileMuted),
     criticalRepeatSeconds: normalizeCriticalRepeat(raw?.criticalRepeatSeconds),
     criticalFlash: Boolean(raw?.criticalFlash),
+    directNotifications: Boolean(raw?.directNotifications),
   };
 }
 
@@ -173,6 +174,11 @@ export function setCriticalRepeatSeconds(criticalRepeatSeconds: number): void {
 /** Android: blink the camera light with critical alerts. */
 export function setCriticalFlash(criticalFlash: boolean): void {
   saveNotificationPrefs({ ...prefsSignal(), criticalFlash });
+}
+
+/** Android: connect to the fort directly instead of using push messages. */
+export function setDirectNotifications(directNotifications: boolean): void {
+  saveNotificationPrefs({ ...prefsSignal(), directNotifications });
 }
 
 export function setNotificationsMuted(muted: boolean): void {

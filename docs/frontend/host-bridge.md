@@ -104,7 +104,7 @@ The Android app (`android/`) has more. They are for `web/shell/src/lib/android-h
 | `android_sudo_open` | `view`: `list`, `device` or `jobs` | `null`; opens the native window |
 | `android_hardware_key_open` | `id` | `null`; opens the native window |
 | `android_hardware_key_status` | `id` | one word |
-| `android_notification_preferences_set` | `preferences` | the new state |
+| `android_notification_preferences_set` | `preferences` | the new state. `directNotifications: true` ends all push grants and keeps the app's own connection, at once; it only makes a difference where `status.pushAvailable` is `true` (Google Play builds) |
 | `android_notification_permission`, `android_battery_exemption` | | `null`; Android asks the user |
 | `android_push_retry` | | `null`; tries now to end the push grants for which `status.pushDisconnecting` is `true`. A `workfort:android-state` follows |
 | `android_store_update_check` | | asks Google Play for an update: `{ supported, available, downloaded, availableVersionCode?, error? }`. `supported` is `false` in builds that aren't for Google Play |

@@ -23,6 +23,7 @@ import {
 import ThemeSettings from './theme-settings';
 import AboutSettings from './about-settings';
 import CriticalAlertSettings from './critical-alert-settings';
+import DirectNotificationSettings from './direct-notification-settings';
 import NotificationScheduleSettings from './notification-schedule-settings';
 import NotificationSoundSettings from './notification-sound-settings';
 import TraySettings from './tray-settings';
@@ -172,6 +173,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                 <Show when={tab() === 'notifications'}>
                   <NotificationScheduleSettings />
                   <CriticalAlertSettings />
+                  <DirectNotificationSettings />
                   <NotificationSoundSettings />
                 </Show>
               </div>

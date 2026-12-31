@@ -1,6 +1,7 @@
 package com.workfort.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.Locale
@@ -16,6 +17,8 @@ data class NotificationPrefs(
     val criticalRepeatSeconds: Int = NotificationSchedule.DEFAULT_CRITICAL_REPEAT_SECONDS,
     /** Blink the rear camera flash for critical notifications. */
     val criticalFlash: Boolean = false,
+    /** Only the app's own connection to the fort: no wakes through Google or the push relay. */
+    val directNotifications: Boolean = false,
 )
 
 /**
@@ -91,8 +94,9 @@ object NotificationSchedule {
         suppressionReason(prefs, nowMinutes) != null
 }
 
-class NotificationPreferencesStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class NotificationPreferencesStore internal constructor(private val prefs: SharedPreferences) {
+    constructor(context: Context) :
+        this(context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
 
     fun load(): NotificationPrefs {
         val muted = prefs.getBoolean(KEY_MUTED, false)
@@ -115,6 +119,7 @@ class NotificationPreferencesStore(context: Context) {
                 prefs.getInt(KEY_CRITICAL_REPEAT, NotificationSchedule.DEFAULT_CRITICAL_REPEAT_SECONDS),
             ),
             criticalFlash = prefs.getBoolean(KEY_CRITICAL_FLASH, false),
+            directNotifications = prefs.getBoolean(KEY_DIRECT, false),
         )
     }
 
@@ -133,6 +138,7 @@ class NotificationPreferencesStore(context: Context) {
             criticalWhileMuted = next.criticalWhileMuted,
             criticalRepeatSeconds = NotificationSchedule.normalizeCriticalRepeat(next.criticalRepeatSeconds),
             criticalFlash = next.criticalFlash,
+            directNotifications = next.directNotifications,
         )
         prefs.edit()
             .putBoolean(KEY_MUTED, normalized.muted)
@@ -142,6 +148,7 @@ class NotificationPreferencesStore(context: Context) {
             .putBoolean(KEY_CRITICAL_WHILE_MUTED, normalized.criticalWhileMuted)
             .putInt(KEY_CRITICAL_REPEAT, normalized.criticalRepeatSeconds)
             .putBoolean(KEY_CRITICAL_FLASH, normalized.criticalFlash)
+            .putBoolean(KEY_DIRECT, normalized.directNotifications)
             .apply()
         return normalized
     }
@@ -173,6 +180,7 @@ class NotificationPreferencesStore(context: Context) {
             criticalWhileMuted = obj.optBoolean("criticalWhileMuted", current.criticalWhileMuted),
             criticalRepeatSeconds = obj.optInt("criticalRepeatSeconds", current.criticalRepeatSeconds),
             criticalFlash = obj.optBoolean("criticalFlash", current.criticalFlash),
+            directNotifications = obj.optBoolean("directNotifications", current.directNotifications),
         )
         return save(next)
     }
@@ -198,6 +206,7 @@ class NotificationPreferencesStore(context: Context) {
             put("criticalWhileMuted", current.criticalWhileMuted)
             put("criticalRepeatSeconds", current.criticalRepeatSeconds)
             put("criticalFlash", current.criticalFlash)
+            put("directNotifications", current.directNotifications)
             put("suppressedNow", reason != null)
             put("suppressionReason", reason ?: JSONObject.NULL)
         }.toString()
@@ -212,5 +221,6 @@ class NotificationPreferencesStore(context: Context) {
         private const val KEY_CRITICAL_WHILE_MUTED = "critical_while_muted"
         private const val KEY_CRITICAL_REPEAT = "critical_repeat_seconds"
         private const val KEY_CRITICAL_FLASH = "critical_flash"
+        private const val KEY_DIRECT = "direct_notifications"
     }
 }

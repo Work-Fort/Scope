@@ -75,6 +75,10 @@ export interface MobileServiceStatus {
   lastError: string | null;
   batteryOptimizationIgnored: boolean;
   notificationsGranted: boolean;
+  /** The build can get push messages through Google: only Google Play's. Older apps don't say. */
+  pushAvailable?: boolean;
+  /** The user wants no push messages, only the app's own connection to the fort. */
+  directNotifications?: boolean;
   /** The push relay or a fort still has to be told that this phone is signed out there. */
   pushDisconnecting?: boolean;
   /** The service stays in the background, with its lasting notification. */
@@ -101,6 +105,8 @@ export interface NotificationPreferences {
   criticalRepeatSeconds: number;
   /** Android: blink the camera light with critical alerts. */
   criticalFlash: boolean;
+  /** Android, Google Play builds: connect to the fort directly, without Google push or the WorkFort relay. */
+  directNotifications: boolean;
   suppressedNow?: boolean;
   suppressionReason?: 'muted' | 'quiet_hours' | null;
 }
@@ -185,6 +191,11 @@ declare global {
 /** The Android app with its native bridge (`WorkFortAndroid`): notifications, sounds, system bars. */
 export function isAndroid(): boolean {
   return typeof window !== 'undefined' && Boolean(window.WorkFortAndroid);
+}
+
+/** Whether this Android build can get push messages through Google, which the user may turn off. */
+export function androidPushAvailable(): boolean {
+  return isAndroid() && getMobileServiceStatus()?.pushAvailable === true;
 }
 
 /** Any Android app, also one whose host has no `WorkFortAndroid`. */

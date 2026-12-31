@@ -85,6 +85,10 @@ and `workfort/flow/v1/push_api.proto`.
   phone's current token, and neither refused the user in the last fetch. A fort without Flow needs only Sharkfin. If the
   open fort isn't covered, the service stays as in other builds. Android doesn't let it start in the background, so when
   coverage ends there, it starts the next time the app is opened.
+- **Direct notifications:** Settings > Notifications has a switch for users who want nothing to go through Google or the
+  relay (`directNotifications` in `NotificationPreferences`). While it is on, the service always runs as in other builds,
+  all grants are ended like those of a sign-out, no new ones are made, and wakes that still arrive are ignored. The relay
+  keeps this phone's enrollment, which can wake nothing without a grant. Turning it off makes new grants.
 - Not covered by any push: other services that have a notification stream, and the repeated reminders of critical
   notifications. Both work only while the service runs. The streams catch up when the app is opened.
 - `android_state` has the coverage of each fort in `status.pushCoverage`, and in `status.persistent` whether the service

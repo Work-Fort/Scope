@@ -189,3 +189,31 @@ for (const scheme of ['dark', 'light'] as const) {
     await page.screenshot({ path: `${dir}/critical-alert-${scheme}.png` });
   });
 }
+
+test('a Google Play build offers direct notifications, and warns while they are on', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.addInitScript(installAndroidMock);
+  await page.addInitScript(() => {
+    (window as any).WorkFortAndroid.getServiceStatus = () => JSON.stringify({ isAndroid: true, pushAvailable: true });
+  });
+  await openShell(page, 'web', 'light');
+  await openSettings(page);
+  const row = page.locator('[data-direct-notifications]');
+  const warning = page.locator('[data-direct-notifications-warning]');
+  await row.scrollIntoViewIfNeeded();
+  await expect(warning).toHaveCount(0);
+
+  await row.locator('void-switch').click();
+  await expect(warning).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__androidPrefs.directNotifications)).toBe(true);
+  // Directly below its row.
+  const [above, below] = [(await row.boundingBox())!, (await warning.boundingBox())!];
+  expect(below.y).toBeGreaterThanOrEqual(above.y + above.height - 1);
+  if (process.env.SCREENSHOT_DIR) {
+    await warning.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/direct-notifications.png` });
+  }
+
+  await row.locator('void-switch').click();
+  await expect(warning).toHaveCount(0);
+});

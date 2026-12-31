@@ -30,6 +30,9 @@ class PushWakes(
     class Coverage(val account: FortAccount, val chat: Boolean, val approvals: Boolean)
 
     interface Host {
+        /** The user wants no wakes, only the app's own connection: nothing is enrolled, and all grants end. */
+        fun directOnly(): Boolean
+
         /** The provider's token for this installation, or `null` when there is none now. */
         fun providerToken(): String?
 
@@ -89,7 +92,7 @@ class PushWakes(
 
     /** The data of a push: a `WakeEnvelope` or a `ChallengeEnvelope`, and nothing else. */
     fun onPush(data: Map<String, String>): Wake {
-        if (data["v"] != "1") return Wake.DROPPED
+        if (data["v"] != "1" || host.directOnly()) return Wake.DROPPED
         val route = data["route"]
         val challenge = data["challenge"]
         return try {
@@ -210,15 +213,17 @@ class PushWakes(
 
     /**
      * Brings everything up to date: after a start, a sign-in or sign-out, a new provider token,
-     * the first unlock, or when the network is back. [fetch] also reads what push may have missed.
+     * the first unlock, when the network is back, or when the user turned pushes off or on.
+     * [fetch] also reads what push may have missed.
      */
     fun reconcile(fetch: Boolean = false) {
         if (fetch) fetchAll = true
         try {
-            findServices()
+            if (!host.directOnly()) findServices()
             synchronized(managing) {
+                if (host.directOnly()) optOut()
                 val tried = cleanUp(emptySet())
-                enroll()
+                if (!host.directOnly()) enroll()
                 cleanUp(tried) // the grants that were just replaced
             }
             // The main fort has its stream, but that may be down as well.
@@ -253,7 +258,7 @@ class PushWakes(
     /** Only with a grant that the fort has, at a relay that knows this phone's current token. */
     private fun covered(key: FortAccountKey): Boolean {
         val account = accounts.get(key) ?: return false
-        return accounts.device() != null && accounts.proof() == null && key !in refused &&
+        return !host.directOnly() && accounts.device() != null && accounts.proof() == null && key !in refused &&
             account.routes.any { it.confirmed && it.expiresAt > clock() }
     }
 
@@ -278,6 +283,15 @@ class PushWakes(
         }
     }
 
+    /**
+     * Ends all grants and a proof that is under way. The relay's credential stays, as revoking the
+     * grants takes it, also later.
+     */
+    private fun optOut() {
+        if (accounts.proof() != null) accounts.setProof(null)
+        for (account in accounts.signedIn()) if (account.routes.isNotEmpty()) accounts.dropRoutes(account)
+    }
+
     /** Tells the relay and the forts of grants that aren't used any more. Each on its own. */
     private fun cleanUp(except: Set<String>): Set<String> {
         val all = readable { accounts.cleanups() }.filter { it.route !in except }
@@ -285,10 +299,24 @@ class PushWakes(
             val device = accounts.device()
             val relayDone = old.relayDone || device == null || attempt { relay.revokeRegistration(device.credential, old.route) }
             val token = old.sessionToken
-            val fortDone = old.fortDone || token == null || attempt { forts.unregister(old.serverUrl, token, old.route, old.service) }
+            val fortDone = old.fortDone || token == null || attempt { unregister(old, token) }
             accounts.cleaned(old.route, relayDone, fortDone, clock())
         }
         return all.map { it.route }.toSet()
+    }
+
+    /**
+     * With the token that the grant had. Flow's runs out all the time while its registration stays,
+     * so there the one of a user who is still signed in is tried as well.
+     */
+    private fun unregister(old: PushCleanup, token: String) {
+        try {
+            forts.unregister(old.serverUrl, token, old.route, old.service)
+        } catch (e: PushRefused) {
+            if (e.status != 401) throw e
+            val now = accounts.signedIn().firstOrNull { !it.key.isSignIn && it.key.service == old.service && it.serverUrl == old.serverUrl } ?: throw e
+            Session(now.key).ask { forts.unregister(it.serverUrl, it.sessionToken, old.route, old.service) }
+        }
     }
 
     /** `true` also when the other side doesn't know the session or grant any more: nothing is left to end. */
@@ -316,7 +344,8 @@ class PushWakes(
             return
         }
         for ((key, sender) in senders) {
-            if (clock() < relayRetryAt) return
+            // The user may turn pushes off meanwhile.
+            if (clock() < relayRetryAt || host.directOnly()) return
             val wait = register(key, sender)
             if (wait > 0) {
                 retryAt[key] = clock() + wait
