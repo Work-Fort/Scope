@@ -118,14 +118,22 @@ void-nav-bar {
   gap: var(--void-gap-inside);
   overflow-y: auto;
   scrollbar-gutter: stable;
-  /* Out to the dialog's edge, so that no focus ring is cut off. */
+  /* Out to the dialog's edge, so that no focus ring is cut off, and the scroll
+     bar is in that space, beside the groups. */
   margin-inline: calc(-1 * var(--void-container-padding));
-  padding-inline: var(--void-container-padding);
+  padding-inline-start: var(--void-container-padding);
 }
 
-/* Groups keep their height: the panel scrolls. */
+/* Groups keep their height: the panel scrolls. They are as wide as the tab
+   strip, whatever width the scroll bar has. */
+.settings-tabs {
+  container-type: inline-size;
+}
+
 .settings-panel > * {
   flex: none;
+  box-sizing: border-box;
+  inline-size: min(100cqi, 100%);
 }
 
 /* A tab, or a part of one, whose groups stand one below the other. */

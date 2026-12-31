@@ -49,7 +49,7 @@ describe('SettingsDialog', () => {
     applyTextScale(1.35);
     setClockPreference('h23');
     mount();
-    expect(segmented('Colour scheme').value).toBe('light');
+    expect(segmented('Color scheme').value).toBe('light');
     expect(segmented('Menu side').value).toBe('left');
     expect(segmented('Clock format').value).toBe('h23');
     expect(textSize().value).toBe(135);
@@ -57,8 +57,8 @@ describe('SettingsDialog', () => {
 
   it('sets Theme, Clock and Menu side directly and persists them', () => {
     mount();
-    expect(segments('Colour scheme')).toEqual([['light', 'Light'], ['dark', 'Dark']]);
-    change(segmented('Colour scheme'), 'light');
+    expect(segments('Color scheme')).toEqual([['light', 'Light'], ['dark', 'Dark']]);
+    change(segmented('Color scheme'), 'light');
     expect(theme()).toBe('light');
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(localStorage.getItem('wf-theme')).toBe('light');
@@ -129,11 +129,11 @@ describe('SettingsDialog', () => {
       ['about', 'About'],
     ]);
     expect(tabs.value).toBe('general');
-    expect(segmented('Colour scheme')).toBeTruthy();
+    expect(segmented('Color scheme')).toBeTruthy();
     // Names that do not clash with the Theme tab or its Text size knob.
     const labels = [...document.querySelectorAll('void-tabs-content[value="general"] void-row-text > span')]
       .map((s) => s.textContent);
-    expect(labels).toEqual(expect.arrayContaining(['Colour scheme', 'Text zoom']));
+    expect(labels).toEqual(expect.arrayContaining(['Color scheme', 'Text zoom']));
     expect(labels).not.toContain('Theme');
     expect(labels).not.toContain('Text size');
     expect(textSize().getAttribute('label') ?? (textSize() as unknown as { label: string }).label).toBe('Text zoom');

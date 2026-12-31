@@ -77,7 +77,6 @@ const LocalStackSettings: Component = () => {
     <div class="local-stack" data-local-stack>
       <div class="settings-actions">
         <void-button
-          size="sm"
           variant="filled"
           data-local-stack="apply"
           prop:disabled={localStack().applying || !localStack().updates?.pending}
@@ -86,7 +85,6 @@ const LocalStackSettings: Component = () => {
           Update containers
         </void-button>
         <void-button
-          size="sm"
           variant="outline"
           data-local-stack="check"
           prop:disabled={localStack().applying || localStack().checking}
@@ -113,7 +111,6 @@ const LocalStackSettings: Component = () => {
             </void-alert-description>
             <void-alert-actions>
               <void-button
-                size="sm"
                 variant="outline"
                 data-local-stack="wait"
                 ref={voidOn('void-button', 'void-click', () => cancelConfirm())}
@@ -121,7 +118,6 @@ const LocalStackSettings: Component = () => {
                 Wait
               </void-button>
               <void-button
-                size="sm"
                 variant="filled"
                 color="warning"
                 data-local-stack="confirm"

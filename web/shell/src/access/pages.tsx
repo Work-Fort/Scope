@@ -28,7 +28,7 @@ export const AccessSettings: Component<{ onLeave: () => void }> = (props) => {
         <Show
           when={list().length}
           fallback={
-            <void-rows><void-row><span class="quiet">No service in this fort shares its permissions with WorkFort yet.</span></void-row></void-rows>
+            <void-rows><void-row><span class="quiet">No service in this Fort shares its permissions with WorkFort yet.</span></void-row></void-rows>
           }
         >
           <void-rows>
@@ -42,7 +42,7 @@ export const AccessSettings: Component<{ onLeave: () => void }> = (props) => {
                       <span>{s().label}</span>
                       <Show when={problem()}><span data-void-type="caption">{problem()}</span></Show>
                     </void-row-text>
-                    <Button size="sm" label={`Open access to ${s().label}`} disabled={!!problem()} onPress={() => open(`service/${encodeURIComponent(s().name)}`)}>
+                    <Button label={`Open access to ${s().label}`} disabled={!!problem()} onPress={() => open(`service/${encodeURIComponent(s().name)}`)}>
                       Open
                     </Button>
                   </void-row>
@@ -60,7 +60,7 @@ export const AccessSettings: Component<{ onLeave: () => void }> = (props) => {
                 <span>Bundles</span>
                 <span data-void-type="caption">Sets of access that work in every service. Kept in Hive.</span>
               </void-row-text>
-              <Button size="sm" label="Open bundles" onPress={() => open('bundles')}>Open</Button>
+              <Button label="Open bundles" onPress={() => open('bundles')}>Open</Button>
             </void-row>
           </void-rows>
         </SettingsGroup>

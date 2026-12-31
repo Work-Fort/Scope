@@ -99,7 +99,6 @@ const AppUpdateSettings: Component = () => {
                                 <span class="about-settings__update-command">
                                   <span data-void-type="code" data-app-update="command">{update().command}</span>
                                   <void-button
-                                    size="sm"
                                     variant="outline"
                                     data-app-update="copy"
                                     aria-label="Copy update command"
@@ -121,7 +120,6 @@ const AppUpdateSettings: Component = () => {
                             </span>
                           </void-row-text>
                           <void-button
-                            size="sm"
                             variant="filled"
                             data-app-update="download"
                             ref={voidOn('void-button', 'void-click', () => openExternalUrl(latest().download_url))}
@@ -132,7 +130,7 @@ const AppUpdateSettings: Component = () => {
                       </Show>
                       <void-row data-app-update-row="notes">
                         <void-row-text><span>Release notes</span></void-row-text>
-                        <void-button size="sm" variant="outline">
+                        <void-button variant="outline">
                           <a
                             href={latest().release_url}
                             data-app-update="notes"
@@ -152,7 +150,6 @@ const AppUpdateSettings: Component = () => {
             </SettingsGroup>
             <div class="settings-actions">
               <void-button
-                size="sm"
                 variant="outline"
                 data-app-update="check"
                 prop:disabled={state().checking}

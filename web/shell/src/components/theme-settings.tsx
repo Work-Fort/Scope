@@ -25,6 +25,9 @@ import {
 import { voidOn } from '../lib/void-events';
 import SettingsGroup from './settings-group';
 
+/** Voidable's own name of this group has the British spelling. */
+const GROUP_LABELS: Partial<Record<string, string>> = { colour: 'Color' };
+
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const CUSTOM_FONT = '__custom';
 
@@ -150,11 +153,11 @@ const ThemeSettings: Component = () => {
     <div class="theme-settings" style={{ '--theme-settings-value-width': VALUE_WIDTH }}>
       {/* Stays in view below the tab strip while the knob list scrolls. */}
       <div class="settings-actions theme-settings__toolbar">
-        <void-button size="sm" variant="outline" prop:disabled={!canUndo()} ref={voidOn('void-button', 'void-click', () => undo())}>
+        <void-button variant="outline" prop:disabled={!canUndo()} ref={voidOn('void-button', 'void-click', () => undo())}>
           Undo
         </void-button>
-        <void-button size="sm" variant="outline" prop:disabled={!canReset()} ref={voidOn('void-button', 'void-click', () => resetToFortDefault())}>
-          Reset to fort default
+        <void-button variant="outline" prop:disabled={!canReset()} ref={voidOn('void-button', 'void-click', () => resetToFortDefault())}>
+          Reset to Fort default
         </void-button>
       </div>
       <SettingsGroup label="Theme">
@@ -207,7 +210,7 @@ const ThemeSettings: Component = () => {
       <For each={KNOB_GROUPS}>
         {(group) => (
           <Show when={KNOBS.some((k) => k.group === group.id)}>
-            <SettingsGroup name={group.id} label={group.label} heading>
+            <SettingsGroup name={group.id} label={GROUP_LABELS[group.id] ?? group.label} heading>
               <void-rows>
                 <For each={KNOBS.filter((k) => k.group === group.id)}>
                   {(knob) => (
@@ -232,10 +235,10 @@ const ThemeSettings: Component = () => {
           ref={voidOn('void-textarea', 'void-input', (e) => setImportText(e.detail.value))}
         />
         <div class="settings-actions">
-          <void-button size="sm" variant="filled" prop:disabled={!importText().trim()} ref={voidOn('void-button', 'void-click', handleImport)}>
+          <void-button variant="filled" prop:disabled={!importText().trim()} ref={voidOn('void-button', 'void-click', handleImport)}>
             Import
           </void-button>
-          <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => void handleCopy())}>
+          <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => void handleCopy())}>
             Copy as JSON
           </void-button>
         </div>

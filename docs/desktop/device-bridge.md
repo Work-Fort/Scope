@@ -182,7 +182,7 @@ empty (`DELETE`). The code is in `web/shell/src/lib/device-grants.ts` and
 
 ## Kill-switch
 
-Settings > General > "Share USB phones with the fort", and the tray menu's
+Settings > General > "Share USB phones with the Fort", and the tray menu's
 "Turn Off Device Bridge", turn the bridge off at once: the WebSocket closes
 (Nexus revokes every lease), the local listener stops, and the USB interfaces
 are released. The choice is remembered (`device-bridge.json` in the app config

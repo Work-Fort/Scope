@@ -217,7 +217,6 @@ const AboutSettings: Component = () => {
 
       <div class="settings-actions">
         <void-button
-          size="sm"
           variant="outline"
           data-about="copy"
           ref={voidOn('void-button', 'void-click', () => void copyDiagnostics())}

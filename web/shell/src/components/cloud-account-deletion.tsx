@@ -78,7 +78,7 @@ export const CloudAccountSettings: Component = () => (
             separate from this. Cancel a subscription bought in an app store in that store.
           </span>
         </void-row-text>
-        <void-button size="sm" variant="outline"><CloudAccountDeletionLink /></void-button>
+        <void-button variant="outline"><CloudAccountDeletionLink /></void-button>
       </void-row>
     </void-rows>
   </SettingsGroup>

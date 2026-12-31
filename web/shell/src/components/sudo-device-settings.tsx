@@ -30,7 +30,7 @@ const SudoDeviceSettings: Component<{ open: boolean }> = (props) => {
                 Servers that have this device’s key accept its answers to agents’ sudo requests.
               </span>
             </void-row-text>
-            <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => showSudoWindow('device'))}>
+            <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => showSudoWindow('device'))}>
               Show Key…
             </void-button>
           </void-row>
@@ -41,7 +41,7 @@ const SudoDeviceSettings: Component<{ open: boolean }> = (props) => {
                 Commands that agents can start or ask for on your servers: recent runs, and a switch to stop each job.
               </span>
             </void-row-text>
-            <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => showSudoWindow('jobs'))}>
+            <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => showSudoWindow('jobs'))}>
               Show Jobs…
             </void-button>
           </void-row>

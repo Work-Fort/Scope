@@ -66,7 +66,6 @@ const Updates: Component = () => {
       <div class="settings-actions">
         <Show when={downloaded() || available()}>
           <void-button
-            size="sm"
             variant="filled"
             data-store-update="update"
             ref={voidOn('void-button', 'void-click', () => openStoreUpdate())}
@@ -76,7 +75,6 @@ const Updates: Component = () => {
         </Show>
         <Show when={!downloaded()}>
           <void-button
-            size="sm"
             variant="outline"
             data-store-update="check"
             prop:disabled={checking()}
@@ -87,7 +85,6 @@ const Updates: Component = () => {
         </Show>
         <Show when={!downloaded() && !available()}>
           <void-button
-            size="sm"
             variant="outline"
             data-store-update="listing"
             ref={voidOn('void-button', 'void-click', () => openStoreUpdate(true))}

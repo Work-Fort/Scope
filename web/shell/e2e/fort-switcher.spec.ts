@@ -135,7 +135,7 @@ test('adds, renames and removes in Settings', async ({ page }, info) => {
 
   await choose(page, 'Acme', 'Remove');
   const dialog = page.locator('[data-dialog="remove-fort"]');
-  await expect(dialog).toContainText('signs out of the fort and deletes');
+  await expect(dialog).toContainText('signs out of the Fort and deletes');
   expect(await calls(page, 'remove_fort')).toEqual([]);
   await page.screenshot({ path: info.outputPath('remove.png') });
   await dialog.locator('[data-action="confirm-remove"]').click();
@@ -146,11 +146,11 @@ test('adds, renames and removes in Settings', async ({ page }, info) => {
   await openList(page);
   await page.locator('[data-action="add-fort"]').click();
   await settings.locator('input[name="fort_address"]').fill('bad');
-  await settings.locator('[data-form="add-fort"]').getByRole('button', { name: 'Add fort' }).click();
+  await settings.locator('[data-form="add-fort"]').getByRole('button', { name: 'Add Fort' }).click();
   await expect(settings.getByRole('alert')).toContainText('This address has no fort');
   await page.screenshot({ path: info.outputPath('add.png') });
   await settings.locator('input[name="fort_address"]').fill('acme.example');
-  await settings.locator('[data-form="add-fort"]').getByRole('button', { name: 'Add fort' }).click();
+  await settings.locator('[data-form="add-fort"]').getByRole('button', { name: 'Add Fort' }).click();
   await page.waitForURL(/\/forts\/acme/);
 });
 
@@ -229,12 +229,12 @@ for (const theme of ['dark', 'light'] as const) {
       const settings = page.locator('.fort-settings');
       await expect(settings.locator('[data-fort="down"]')).toContainText("Can't connect");
       await shoot('3-settings');
-      await settings.getByRole('button', { name: 'Add fort' }).click();
+      await settings.getByRole('button', { name: 'Add Fort' }).click();
       await expect(settings.locator('input[name="fort_address"]')).toBeVisible();
       await shoot('4-settings-add');
       await settings.locator('[data-form="add-fort"]').getByRole('button', { name: 'Cancel' }).click();
       await choose(page, 'Acme', 'Remove');
-      await expect(page.locator('[data-dialog="remove-fort"]')).toContainText('signs out of the fort and deletes');
+      await expect(page.locator('[data-dialog="remove-fort"]')).toContainText('signs out of the Fort and deletes');
       await shoot('5-settings-remove');
 
       await page.goto('/forts/down');

@@ -50,7 +50,7 @@ const ActionList: Component<{
             <span data-void-type="caption">{props.caption(item())}</span>
           </void-row-text>
           <Button
-            size="sm" label={`${props.action(item())} ${item().name}`} disabled={props.disabled(item())}
+            label={`${props.action(item())} ${item().name}`} disabled={props.disabled(item())}
             onPress={() => props.onAction(item())}
           >
             {props.action(item())}
@@ -176,7 +176,7 @@ export const DeviceAccessDialog: Component<{
       </p>
       <Show when={failure()}>
         <div role="alert" data-access-failed><Banner color="error">Could not load who can use this {nounOf(props.device)}. {failure()}</Banner></div>
-        <div><Button size="sm" onPress={loadSaved}>Try again</Button></div>
+        <div><Button onPress={loadSaved}>Try again</Button></div>
       </Show>
       <Show when={saved().state === 'loading'}><p class="device-dialog__quiet" aria-live="polite">Loading who can use this {nounOf(props.device)}…</p></Show>
       <Show when={saved().state === 'ready'}>
@@ -186,7 +186,7 @@ export const DeviceAccessDialog: Component<{
               Allowed agents & teams{draft().length ? ` (${draft().length})` : ''}
             </span>
             <Show when={draft().length > 1}>
-              <Button size="sm" disabled={busy()} onPress={() => drop(() => { setError(''); setDraft([]); })}>Remove all</Button>
+              <Button disabled={busy()} onPress={() => drop(() => { setError(''); setDraft([]); })}>Remove all</Button>
             </Show>
           </div>
           <Show when={draft().length} fallback={<p class="device-dialog__quiet">None. Add them below.</p>}>
@@ -214,7 +214,7 @@ export const DeviceAccessDialog: Component<{
               when={!listFailure()}
               fallback={<>
                 <Banner color="error">Could not load the {NOUN[kind()][1]}. {listFailure()}</Banner>
-                <div><Button size="sm" onPress={() => loadList(kind())}>Try again</Button></div>
+                <div><Button onPress={() => loadList(kind())}>Try again</Button></div>
               </>}
             >
               <ActionList
@@ -261,7 +261,7 @@ export const DeviceAccessRow: Component<{ device: DeviceBridgeDevice; active: bo
 
   const caption = () => {
     named();
-    if (!props.signedIn) return 'Sign in to the fort to see and change them.';
+    if (!props.signedIn) return 'Sign in to the Fort to see and change them.';
     const g = grants();
     if (g.state === 'loading') return 'Loading…';
     return g.state === 'failed' ? `Could not load them. ${g.message}` : grantsCaption(g.value, props.device);
@@ -276,7 +276,7 @@ export const DeviceAccessRow: Component<{ device: DeviceBridgeDevice; active: bo
         </void-row-text>
         <void-actions>
           <Button
-            size="sm" disabled={!props.signedIn}
+            disabled={!props.signedIn}
             label={`Edit access to ${props.device.label}`}
             onPress={() => setEditing(true)}
           >

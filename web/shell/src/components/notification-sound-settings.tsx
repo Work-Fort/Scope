@@ -77,7 +77,6 @@ const NotificationSoundSettings: Component = () => {
                   </void-row-text>
                   <void-actions>
                     <void-segmented-control
-                      size="sm"
                       aria-label={`${label()} notification sound`}
                       prop:value={mode()}
                       ref={voidOn('void-segmented-control', 'void-change', (e) =>
@@ -90,7 +89,6 @@ const NotificationSoundSettings: Component = () => {
                       <void-segmented-control-item value="muted">Muted</void-segmented-control-item>
                     </void-segmented-control>
                     <void-button
-                      size="sm"
                       variant="outline"
                       aria-label={`Preview ${label()} sound`}
                       prop:disabled={!appSound() || mode() !== 'app'}

@@ -204,7 +204,7 @@ const ReportLink: Component<{ text: string; button?: boolean; name: string; titl
         }
       >
         <void-button
-          size="sm" variant="outline" aria-haspopup="dialog" data-open-report={props.name}
+          variant="outline" aria-haspopup="dialog" data-open-report={props.name}
           ref={voidOn('void-button', 'void-click', () => setOpen(true))}
         >
           {props.text}
@@ -257,7 +257,7 @@ const Updates: Component<{ setting: Setting<UpdateNotices> }> = (props) => (
                   {(url) => (
                     <void-row data-update-notices="advisory">
                       <void-row-text><span>A security notice affects the version you run</span></void-row-text>
-                      <void-button size="sm" variant="outline">
+                      <void-button variant="outline">
                         <a href={url()} onClick={(e) => { e.preventDefault(); openExternalUrl(url()); }}>Read the notice</a>
                       </void-button>
                     </void-row>

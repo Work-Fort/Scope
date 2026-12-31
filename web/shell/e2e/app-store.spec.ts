@@ -571,7 +571,7 @@ for (const theme of ['dark', 'light'] as const) {
       await page.getByRole('button', { name: 'Menu', exact: true }).click();
       await page.locator('void-dropdown-menu-item[value="settings"]').click();
       const settings = page.locator('void-dialog.settings');
-      await expect(settings.getByText('Colour scheme')).toBeVisible();
+      await expect(settings.getByText('Color scheme')).toBeVisible();
       await expect(count).toBeVisible();
       await expect(count).toHaveText('5');
       await expect(settings).not.toContainText('Catalog source');

@@ -63,7 +63,7 @@ const FortSettings: Component = () => {
   onSettled(() => {
     void loadForts()
       .then((list) => checkForts(list))
-      .catch(() => setError('The list of forts could not be loaded.'));
+      .catch(() => setError('The list of Forts could not be loaded.'));
   });
 
   const shown = () => /^\/forts\/([^/]+)/.exec(window.location.pathname)?.[1] ?? fortName();
@@ -85,7 +85,7 @@ const FortSettings: Component = () => {
 
   const add = (e: Event) => {
     e.preventDefault();
-    if (!address().trim()) return void setError('Enter the address of the fort.');
+    if (!address().trim()) return void setError('Enter the address of the Fort.');
     void run(async () => {
       const fort = await addFort(name().trim(), address().trim());
       await loadForts();
@@ -123,7 +123,7 @@ const FortSettings: Component = () => {
         when={canManageForts()}
         fallback={
           <p class="fort-settings__note" data-forts-note>
-            The forts here are set up on the server that you opened in your browser. To add your own, use the WorkFort
+            The Forts here are set up on the server that you opened in your browser. To add your own, use the WorkFort
             app on your computer or phone.
           </p>
         }
@@ -132,11 +132,11 @@ const FortSettings: Component = () => {
           when={adding()}
           fallback={
             <div class="fort-settings__add">
-              <Button variant="filled" onPress={() => setAdding(true)}>Add fort</Button>
+              <Button variant="filled" onPress={() => setAdding(true)}>Add Fort</Button>
             </div>
           }
         >
-          <void-panel variant="bordered" class="settings-form" aria-label="Add fort">
+          <void-panel variant="bordered" class="settings-form" aria-label="Add Fort">
             <void-panel-body>
               <form class="fort-settings__form" data-form="add-fort" onSubmit={add}>
                 <void-field label="Fort address" required>
@@ -164,7 +164,7 @@ const FortSettings: Component = () => {
                 </void-field>
                 <void-actions justify="end">
                   <Button onPress={() => { setAdding(false); setError(''); }}>Cancel</Button>
-                  <void-button variant="filled" type="submit" prop:disabled={busy()}>Add fort</void-button>
+                  <void-button variant="filled" type="submit" prop:disabled={busy()}>Add Fort</void-button>
                 </void-actions>
               </form>
             </void-panel-body>
@@ -175,7 +175,7 @@ const FortSettings: Component = () => {
         <p class="fort-settings__error" role="alert">{error()}</p>
       </Show>
       <Show when={forts().length >= FORT_SEARCH_MIN}>
-        <Search label="Search forts by name or address" onInput={(text) => { setQuery(text); setLimit(PAGE); }} />
+        <Search label="Search Forts by name or address" onInput={(text) => { setQuery(text); setLimit(PAGE); }} />
       </Show>
       <Show when={found().length > 0}>
         <SettingsGroup label="Forts">
@@ -207,8 +207,8 @@ const FortSettings: Component = () => {
                         />
                       </void-field>
                       <void-actions>
-                        <Button size="sm" onPress={() => setRenaming(null)}>Cancel</Button>
-                        <void-button size="sm" variant="filled" type="submit" prop:disabled={busy()}>Save</void-button>
+                        <Button onPress={() => setRenaming(null)}>Cancel</Button>
+                        <void-button variant="filled" type="submit" prop:disabled={busy()}>Save</void-button>
                       </void-actions>
                     </form>
                   </Show>
@@ -218,7 +218,7 @@ const FortSettings: Component = () => {
                         {FORT_STATE_TEXT[fortState(f().name)]}
                       </void-state>
                       <Show when={fortState(f().name) === 'unreachable'}>
-                        <Button size="sm" label={`Try again to connect to ${nameOf(f())}`} onPress={() => void checkFort(f())}>
+                        <Button label={`Try again to connect to ${nameOf(f())}`} onPress={() => void checkFort(f())}>
                           Try again
                         </Button>
                       </Show>
@@ -244,7 +244,7 @@ const FortSettings: Component = () => {
         </SettingsGroup>
       </Show>
       <Show when={found().length === 0 && query().trim()}>
-        <p class="fort-settings__note" aria-live="polite">No fort matches</p>
+        <p class="fort-settings__note" aria-live="polite">No Fort matches</p>
       </Show>
       <Show when={found().length > limit()}>
         <div>
@@ -263,8 +263,8 @@ const FortSettings: Component = () => {
         >
           <void-dialog-title>Remove {removing() ? nameOf(removing()!) : ''}?</void-dialog-title>
           <void-dialog-description>
-            This device signs out of the fort and deletes its notifications, settings and last opened page here. Unsent
-            text is lost. Nothing in the fort itself is deleted, and you can add it again.
+            This device signs out of the Fort and deletes its notifications, settings and last opened page here. Unsent
+            text is lost. Nothing in the Fort itself is deleted, and you can add it again.
           </void-dialog-description>
           <void-dialog-actions>
             <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => setRemoving(null))}>Cancel</void-button>

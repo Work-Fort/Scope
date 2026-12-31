@@ -72,7 +72,7 @@ const base = (over: Partial<DeviceBridgeStatus> = {}): DeviceBridgeStatus => ({
 describe('deviceBridgeCaption', () => {
   it('explains the state', () => {
     expect(deviceBridgeCaption(base({ enabled: false }))).toMatch(/^Off/);
-    expect(deviceBridgeCaption(base())).toMatch(/Sharing USB phones/);
+    expect(deviceBridgeCaption(base())).toBe("Agents can use them in the Fort's VMs and jobs.");
     expect(deviceBridgeCaption(base({ connection: 'offline', error: 'HTTP 502' }))).toMatch(/HTTP 502/);
     expect(deviceBridgeCaption(base({ connection: 'no_nexus', local_listen: '172.17.0.1:15555' }))).toMatch(
       /adb connect 172\.17\.0\.1:15555/,
@@ -239,9 +239,9 @@ describe('DeviceBridgeSettings', () => {
     expect(button('Disconnect Pixel 5')!.textContent!.trim()).toBe('Disconnect');
     await press('Disconnect Pixel 5');
     expect(desktop.takeBackDevice).toHaveBeenCalledWith('rdev_1');
-    desktop.takeBackDevice.mockRejectedValue('Could not reach the fort.');
+    desktop.takeBackDevice.mockRejectedValue('Could not reach the Fort.');
     await press('Disconnect Pixel 5');
-    expect(toasts().some((t) => t.message === 'Could not disconnect Pixel 5. Could not reach the fort.')).toBe(true);
+    expect(toasts().some((t) => t.message === 'Could not disconnect Pixel 5. Could not reach the Fort.')).toBe(true);
   });
 
   it('shows what failed in the tray menu', async () => {
@@ -323,7 +323,7 @@ describe('DeviceBridgeSettings', () => {
     await mount();
     await elsewhere(pixel(), null);
     expect(document.querySelector('[data-device-bridge-elsewhere]')!.textContent).toContain(
-      'Open that fort to change who can use them. To share them with this fort instead, turn sharing off and on again.',
+      'Open that Fort to change who can use them. To share them with this Fort instead, turn sharing off and on again.',
     );
     expect(buttons()).toEqual([]);
     await elsewhere(used(), '127.0.0.1:15555');

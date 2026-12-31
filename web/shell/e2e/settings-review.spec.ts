@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Settings in the desktop app with several forts, a shared phone and a Local
- * WorkFort: every button with a word has a border, and no line has more than
- * four controls.
+ * WorkFort: every button with a word has a border and the normal height, no line
+ * has more than four controls, and the groups are as wide as the line under the tabs.
  *
- * `SETTINGS_REVIEW_SHOTS=<dir>` saves each tab at 1440x900 in both colour schemes.
+ * `SETTINGS_REVIEW_SHOTS=<dir>` saves each tab at 1440x900 in both colour schemes, and General on a phone.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
@@ -29,6 +29,14 @@ const BRIDGE = {
     },
   ],
 };
+const POLICY = { capabilities: ['workfort.policy.v1'], capability_base_paths: { 'workfort.policy.v1': '/v1/policy' } };
+const SOUNDS = { notification_path: '/n', notification_sounds: { default: '/ui/sounds/chime.wav' } };
+/** Apps with and without a sound of their own, and services that share their permissions. */
+const APPS = [
+  { name: 'hive', label: 'Hive', route: '/hive', connected: true, ui: true, version: '0.148.0', display: 'nav', ...POLICY },
+  { name: 'flow', label: 'Flow', route: '/flow', connected: true, ui: true, version: '0.59.0', display: 'nav', notification_path: '/n', ...POLICY },
+  { name: 'combine', label: 'Combine', route: '/combine', connected: true, ui: true, version: '0.22.0', display: 'nav', ...SOUNDS, ...POLICY },
+];
 const FORT_API: Record<string, unknown> = {
   '/hive/v1/agents': [
     { ID: 'agent-0', Name: 'Scope Lead', TeamID: 'team-0', NexusVMID: 'vm-0' },
@@ -45,6 +53,9 @@ const FORT_API: Record<string, unknown> = {
   },
 };
 
+// Headless Chromium hides scrollbars, and with them the space they take from the groups.
+test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
+
 const dialog = (page: Page) => page.locator('void-dialog.settings');
 
 async function openSettings(page: Page, scheme: 'dark' | 'light', down = ''): Promise<void> {
@@ -53,6 +64,8 @@ async function openSettings(page: Page, scheme: 'dark' | 'light', down = ''): Pr
   const h = new ShellHarness(page, 'desktop');
   h.fort = { name: FORT, label: 'Home', local: false, pylon: 'https://home.example', signed_in: true };
   h.otherForts = OTHERS;
+  const entries = h.serviceEntries.bind(h);
+  h.serviceEntries = () => [...entries().map((s) => ({ ...(s as object), ...SOUNDS })), ...APPS];
   await h.install();
   await page.route(
     (url) => url.pathname.replace('/forts/default/api', '') in FORT_API && url.pathname.startsWith('/forts/default/api/'),
@@ -91,12 +104,15 @@ async function show(page: Page, value: string): Promise<void> {
   if (value === 'forts') await expect(page.locator('.fort-settings [data-fort-state]').first()).toContainText('Connected');
 }
 
-/** Buttons with a word but no border or fill, and lines with more than four controls. */
+/** Buttons with a word but no border or fill, or lower than the normal height, and lines with more than four controls. */
 const faults = (page: Page) =>
   dialog(page).locator('void-tabs-content[active]').evaluate((panel) => {
     const seen = (el: Element) => el.getClientRects().length > 0;
-    const bare = [...panel.querySelectorAll('void-button')]
-      .filter((b) => seen(b) && b.textContent!.trim())
+    const words = [...panel.querySelectorAll('void-button')].filter((b) => seen(b) && b.textContent!.trim());
+    const small = words
+      .filter((b) => ((b as HTMLElement & { size?: string }).size ?? 'md') !== 'md')
+      .map((b) => b.textContent!.trim());
+    const bare = words
       .filter((b) => !['outline', 'filled'].includes((b as HTMLElement & { variant: string }).variant))
       .map((b) => b.textContent!.trim());
     const crowded = [...panel.querySelectorAll('void-row, .settings-actions')]
@@ -108,7 +124,7 @@ const faults = (page: Page) =>
         ).length,
       }))
       .filter((line) => line.controls > 4);
-    return { bare, crowded };
+    return { bare, small, crowded };
   });
 
 test('every tab has bordered buttons and at most four controls on a line', async ({ page }) => {
@@ -116,12 +132,41 @@ test('every tab has bordered buttons and at most four controls on a line', async
   await openSettings(page, 'dark', 'staging');
   for (const value of TABS) {
     await show(page, value);
-    expect(await faults(page), value).toEqual({ bare: [], crowded: [] });
+    expect(await faults(page), value).toEqual({ bare: [], small: [], crowded: [] });
   }
   await show(page, 'forts');
   const staging = dialog(page).locator('[data-fort="staging"]');
   await expect(staging.locator('void-button', { hasText: 'Try again' })).toHaveJSProperty('variant', 'outline');
 });
+
+/** How far the groups' sides are from those of the line under the tabs, and the panel's inside from the scroll bar. */
+const sides = (page: Page) =>
+  dialog(page).evaluate((root) => {
+    const strip = root.querySelector('void-tabs-list')!.getBoundingClientRect();
+    const panel = root.querySelector<HTMLElement>('void-tabs-content[active] > .settings-panel')!;
+    const scrollBar = panel.getBoundingClientRect().left + panel.clientLeft + panel.clientWidth;
+    return [...panel.querySelectorAll('.settings-group > void-panel')].map((group) => {
+      const box = group.getBoundingClientRect();
+      return { left: Math.abs(box.left - strip.left), right: Math.abs(box.right - strip.right), past: Math.max(0, box.right - scrollBar) };
+    });
+  });
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`the groups end where the line under the tabs ends at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await openSettings(page, 'dark');
+    for (const value of TABS) {
+      await show(page, value);
+      const groups = await sides(page);
+      expect(groups.length, value).toBeGreaterThan(0);
+      for (const { left, right, past } of groups) {
+        expect(left, `${value}: left`).toBeLessThanOrEqual(1);
+        expect(right, `${value}: right`).toBeLessThanOrEqual(1);
+        expect(past, `${value}: clear of the scroll bar`).toBeLessThanOrEqual(0);
+      }
+    }
+  });
+}
 
 for (const scheme of ['dark', 'light'] as const) {
   test(`screenshots (${scheme})`, async ({ page }) => {
@@ -135,3 +180,15 @@ for (const scheme of ['dark', 'light'] as const) {
     }
   });
 }
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test('screenshot of General', async ({ page }) => {
+    test.skip(!SHOTS, 'SETTINGS_REVIEW_SHOTS not set');
+    await openSettings(page, 'dark');
+    await show(page, 'general');
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOTS}/settings-general-390-dark.png` });
+  });
+});
