@@ -4,6 +4,7 @@ import { isHttpUrl, type CatalogApp, type CatalogEnvVar } from '../lib/app-catal
 import {
   appLauncherBackend,
   applyOidcContext,
+  fortTokenDefaults,
   fortTokenSettings,
   generateDeploy,
   initialDeployInputs,
@@ -111,8 +112,10 @@ const AppInstallDialog: Component<Props> = (props) => {
   const saved = backend ? {} : loadOidc(fort);
   const [oidc, setOidc] = createSignal<Partial<FortOidcContext>>(saved);
   const [edited, setEdited] = createSignal<Partial<FortOidcContext>>({});
-  /** Fort settings that WorkFort could not find out. No fort tells its audience. */
-  const [unknown, setUnknown] = createSignal<OidcKey[]>(!backend && !saved.audience ? used.filter((k) => k === 'audience') : []);
+  /** Fort settings that WorkFort could not find out. */
+  const [unknown, setUnknown] = createSignal<OidcKey[]>([]);
+  /** Whether it is known if the audience has to be asked for. */
+  const [audienceChecked, setAudienceChecked] = createSignal(!!backend || !!saved.audience || !used.includes('audience'));
   /** The fort's addresses to ask for on another server, which can't reach them. Stays while the user edits them. */
   const [ownAddresses, setOwnAddresses] = createSignal<OidcKey[]>([]);
   const [inputs, setInputs] = createSignal<DeployInputs>(initialDeployInputs(app, saved, opts));
@@ -153,20 +156,34 @@ const AppInstallDialog: Component<Props> = (props) => {
       : `The ${OIDC_LABELS[own[0]!]} only works on ${where}. Enter an address that the other server can reach.`;
   };
 
-  /** Fills in what is known of the fort; what the user entered goes first. */
-  async function findOidc() {
-    if (used.length === 0) return;
-    let found: Partial<FortOidcContext> = {};
-    try {
-      found = backend ? await backend.oidcContext() : await fortTokenSettings(fort);
-    } catch (e) {
-      if (backend) setOidcError(message(e, 'Could not read the Local WorkFort sign-in settings'));
-    }
+  /** Fills in what is known of the fort; what the user entered goes first. Asks for those of `keys` that are not known. */
+  function fillIn(found: Partial<FortOidcContext>, keys: OidcKey[]) {
     const next = { ...found, ...saved, ...untrack(edited) };
     setOidc(next);
     setInputs((cur) => applyOidcContext(app, cur, next));
     findOwnAddresses(next);
-    setUnknown((cur) => used.filter((k) => cur.includes(k) || !next[k]?.trim()));
+    setUnknown((cur) => used.filter((k) => cur.includes(k) || (keys.includes(k) && !next[k]?.trim())));
+  }
+
+  async function findOidc() {
+    if (used.length === 0) return;
+    if (backend) {
+      // Never what Pylon tells of itself: its loopback addresses don't work inside a container.
+      let found: Partial<FortOidcContext> = {};
+      try {
+        found = await backend.oidcContext();
+      } catch (e) {
+        setOidcError(message(e, 'Could not read the Local WorkFort sign-in settings'));
+      }
+      return fillIn(found, used);
+    }
+    const none = (): Partial<FortOidcContext> => ({});
+    const settings = fortTokenSettings(fort).catch(none);
+    const defaults = await fortTokenDefaults(fort).catch(none);
+    // The issuer can take long to answer: the audience doesn't wait for it.
+    fillIn(defaults, ['audience']);
+    setAudienceChecked(true);
+    fillIn({ ...(await settings), ...defaults }, used);
   }
   let ready: Promise<void> = Promise.resolve();
   onSettled(() => {
@@ -477,7 +494,7 @@ const AppInstallDialog: Component<Props> = (props) => {
             </div>
 
             <Show when={step() === 1}>
-              <StepHead title="Settings" text={asked().length > 0 ? undefined : 'WorkFort fills in the rest.'} />
+              <StepHead title="Settings" text={asked().length > 0 || !audienceChecked() ? undefined : 'WorkFort fills in the rest.'} />
               <Settings />
             </Show>
 

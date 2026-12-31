@@ -112,7 +112,7 @@ func (s *Server) tracked(w http.ResponseWriter, f func(http.ResponseWriter) *dom
 
 func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort string) {
 	ctx := r.Context()
-	who, _ := s.session(ctx, fort, r.Header)
+	who, signedOut := s.session(ctx, fort, r.Header)
 	services := s.services(ctx, fort)
 	// Pylon decides which hosted services a caller sees; the answer is theirs only.
 	if f, err := s.Lookup(ctx, fort); err == nil && f.PylonURL() != "" {
@@ -125,6 +125,16 @@ func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort strin
 	out := map[string]any{"fort": fort, "services": domain.FilterForRole(services, who.Role), "conflicts": []any{}}
 	if u := s.Auth.SignIn(fort); u != "" {
 		out["passport_url"] = u
+	}
+	// Pylon tells these to signed-in callers only, and so does Scope.
+	if signedOut == nil {
+		d := s.state(fort).TokenDefaults()
+		if d.Audience != "" {
+			out["oidc_audience"] = d.Audience
+		}
+		if d.JWKSURL != "" {
+			out["oidc_jwks_url"] = d.JWKSURL
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
