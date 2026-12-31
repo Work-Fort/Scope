@@ -8,6 +8,7 @@ import {
   pendingDeepLink,
   stripOneShotParams,
 } from '../lib/deep-link';
+import LoadingView from './loading-view';
 import Unavailable from './unavailable';
 
 const ServiceMount: Component<{
@@ -113,7 +114,11 @@ const ServiceMount: Component<{
 
   return (
     <Errored fallback={<Unavailable label={props.label} />}>
-      <Loading fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
+      {/* `on`: another app's page must not stay up, as if frozen, while this one loads. */}
+      <Loading
+        on={serviceName()}
+        fallback={<Show when={serviceName()} keyed>{(_name) => <LoadingView label={props.label} />}</Show>}
+      >
         <Show
           when={mod() || props.connected}
           fallback={

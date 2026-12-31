@@ -7,6 +7,7 @@ import { LOCAL_FORT } from '../lib/local-onboarding';
 import { parsePersisted } from '../lib/onboarding/deps';
 import { getLastLocation } from '../lib/last-location';
 import { voidOn } from '../lib/void-events';
+import LoadingView from './loading-view';
 import Redirect from './redirect';
 import OnboardingWizard from './onboarding-wizard';
 import { CloudAccountDeletionNote } from './cloud-account-deletion';
@@ -85,7 +86,7 @@ const FortPicker: Component = () => {
 
   return (
     <Errored fallback={<NoForts message="The list of forts could not be loaded. Reload to try again." />}>
-      <Loading fallback={<void-skeleton shape="rectangular" style="width: 100%; height: 200px;" />}>
+      <Loading fallback={<LoadingView label="your forts" compact />}>
         <Switch fallback={<NoForts message="No forts configured." />}>
           <Match when={wizard()}>
             <OnboardingWizard />

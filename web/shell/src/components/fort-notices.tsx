@@ -352,7 +352,7 @@ export const FortNoticeSetup: Component<{ fort: string; onDone: () => void }> = 
   const saving = () => notices.updates.saving() || notices.usage.saving();
   createEffect(() => settled() && !usable(), (skip) => { if (skip) props.onDone(); });
   return (
-    <Show when={settled() && usable()} fallback={<FortLoading />}>
+    <Show when={settled() && usable()} fallback={<FortLoading fort={props.fort} />}>
       <div class="fort-notices fort-notices--setup" data-fort-notice-setup>
         <h1>Before you start</h1>
         <p>
